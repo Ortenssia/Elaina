@@ -1,9 +1,9 @@
 #[cfg(test)]
 mod soak_tests {
-    use crate::loader::bootstrap::bootstrap;
     use crate::eventbus::EventBus;
     use crate::interface::command::{AppCommand, CommandHandler, CommandKind};
     use crate::interface::new_protocol_id;
+    use crate::loader::bootstrap::bootstrap;
 
     #[tokio::test]
     #[ignore]
@@ -24,9 +24,18 @@ mod soak_tests {
             }));
 
             let result = ctx.runtime.dispatch(command).await;
-            assert!(result.is_ok(), "TTS synthesis iteration {} failed: {:?}", i, result.err());
+            assert!(
+                result.is_ok(),
+                "TTS synthesis iteration {} failed: {:?}",
+                i,
+                result.err()
+            );
             let cmd_result = result.unwrap();
-            assert!(cmd_result.ok, "TTS synthesis iteration {} returned error: {:?}", i, cmd_result.error);
+            assert!(
+                cmd_result.ok,
+                "TTS synthesis iteration {} returned error: {:?}",
+                i, cmd_result.error
+            );
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
     }
@@ -84,7 +93,12 @@ mod soak_tests {
             }));
 
             let result = ctx.runtime.dispatch(command).await;
-            assert!(result.is_ok(), "Camera capture iteration {} failed: {:?}", i, result.err());
+            assert!(
+                result.is_ok(),
+                "Camera capture iteration {} failed: {:?}",
+                i,
+                result.err()
+            );
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
     }
@@ -104,7 +118,12 @@ mod soak_tests {
             );
 
             let result = ctx.runtime.dispatch(command).await;
-            assert!(result.is_ok(), "Desktop capture iteration {} failed: {:?}", i, result.err());
+            assert!(
+                result.is_ok(),
+                "Desktop capture iteration {} failed: {:?}",
+                i,
+                result.err()
+            );
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     }
@@ -136,7 +155,12 @@ mod soak_tests {
             }));
 
             let result = ctx.runtime.dispatch(command).await;
-            assert!(result.is_ok(), "Dialogue iteration {} failed: {:?}", i, result.err());
+            assert!(
+                result.is_ok(),
+                "Dialogue iteration {} failed: {:?}",
+                i,
+                result.err()
+            );
 
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         }
@@ -163,7 +187,12 @@ mod soak_tests {
                 .runtime
                 .tick_scheduler_from_system("interval", Some(10))
                 .await;
-            assert!(result.is_ok(), "Scheduler tick {} failed: {:?}", i, result.err());
+            assert!(
+                result.is_ok(),
+                "Scheduler tick {} failed: {:?}",
+                i,
+                result.err()
+            );
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     }
@@ -186,7 +215,11 @@ mod soak_tests {
             let result = ctx.runtime.handle_command(command).await;
             assert!(result.is_ok(), "Readiness gate check {} failed", i);
             let payload = result.unwrap().payload;
-            assert_eq!(payload["ready"], true, "Readiness gate failed at iteration {}", i);
+            assert_eq!(
+                payload["ready"], true,
+                "Readiness gate failed at iteration {}",
+                i
+            );
             assert_eq!(payload["version"], "object-architecture-v3.0.0");
         }
     }
@@ -209,8 +242,16 @@ mod soak_tests {
         }));
 
         let result = ctx.runtime.dispatch(command).await;
-        assert!(result.is_ok(), "Live provider call failed: {:?}", result.err());
+        assert!(
+            result.is_ok(),
+            "Live provider call failed: {:?}",
+            result.err()
+        );
         let cmd_result = result.unwrap();
-        assert!(cmd_result.ok, "Live provider returned error: {:?}", cmd_result.error);
+        assert!(
+            cmd_result.ok,
+            "Live provider returned error: {:?}",
+            cmd_result.error
+        );
     }
 }

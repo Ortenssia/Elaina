@@ -8,9 +8,9 @@ pub mod plugin;
 pub mod renderer;
 pub mod service;
 pub mod shared;
+pub mod supervisor;
 pub mod ui;
 pub mod vfs;
-pub mod supervisor;
 
 use thiserror::Error;
 

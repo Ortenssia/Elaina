@@ -184,7 +184,10 @@ pub fn v3_transition_framework_is_wired() -> bool {
             .release_gate
             .runtime_scopes
             .contains(&"v3_transition_framework")
-        && framework.release_gate.runtime_scopes.contains(&"proactive_os")
+        && framework
+            .release_gate
+            .runtime_scopes
+            .contains(&"proactive_os")
         && framework
             .release_gate
             .runtime_scopes

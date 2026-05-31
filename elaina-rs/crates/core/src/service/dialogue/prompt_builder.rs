@@ -173,11 +173,7 @@ fn get_lore_by_position(entries: &[crate::database::models::LoreEntry], pos: &st
     if filtered.is_empty() {
         return String::new();
     }
-    filtered.sort_by(|a, b| {
-        b.priority
-            .cmp(&a.priority)
-            .then_with(|| a.key.cmp(&b.key))
-    });
+    filtered.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.key.cmp(&b.key)));
     filtered
         .iter()
         .map(|e| format!("- 【设定名词: {}】: {}", e.key, e.value))

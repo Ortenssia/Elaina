@@ -69,11 +69,26 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     };
 
     let vfs_mount = Arc::new(crate::vfs::VfsMount::new());
-    vfs_mount.mount("/sys", Arc::new(crate::vfs::LocalFsBackend::new(root.join("Config"))));
-    vfs_mount.mount("/characters", Arc::new(crate::vfs::LocalFsBackend::new(root.join("Characters"))));
-    vfs_mount.mount("/engines", Arc::new(crate::vfs::LocalFsBackend::new(root.join("Voice/Engines"))));
-    vfs_mount.mount("/plugins", Arc::new(crate::vfs::LocalFsBackend::new(root.join("Plugins"))));
-    vfs_mount.mount("/shared", Arc::new(crate::vfs::LocalFsBackend::new(root.join("Data"))));
+    vfs_mount.mount(
+        "/sys",
+        Arc::new(crate::vfs::LocalFsBackend::new(root.join("Config"))),
+    );
+    vfs_mount.mount(
+        "/characters",
+        Arc::new(crate::vfs::LocalFsBackend::new(root.join("Characters"))),
+    );
+    vfs_mount.mount(
+        "/engines",
+        Arc::new(crate::vfs::LocalFsBackend::new(root.join("Voice/Engines"))),
+    );
+    vfs_mount.mount(
+        "/plugins",
+        Arc::new(crate::vfs::LocalFsBackend::new(root.join("Plugins"))),
+    );
+    vfs_mount.mount(
+        "/shared",
+        Arc::new(crate::vfs::LocalFsBackend::new(root.join("Data"))),
+    );
 
     let db_paths_to_try = [
         "/characters/Elaina/Background/Elaina_Memory.db",
@@ -135,10 +150,16 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         clients.clone(),
     ));
 
-    let supervisor = Arc::new(crate::supervisor::ExternalProcessSupervisor::new(event_bus.clone()));
+    let supervisor = Arc::new(crate::supervisor::ExternalProcessSupervisor::new(
+        event_bus.clone(),
+    ));
 
     let shared_config = Arc::new(std::sync::RwLock::new(config.clone()));
-    let tts_service = Arc::new(TtsService::new(shared_config.clone(), registry.clone(), supervisor.clone()));
+    let tts_service = Arc::new(TtsService::new(
+        shared_config.clone(),
+        registry.clone(),
+        supervisor.clone(),
+    ));
     let asr_service = Arc::new(AsrService::new(config.clone()));
     let interactive_voice = Arc::new(InteractiveVoiceCapability::new(
         config.tts_primary.provider.clone(),
@@ -188,7 +209,11 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
             Ok(discovered) => {
                 for plugin in discovered {
                     if let Err(e) = plugin.manifest.register_descriptors(&registry) {
-                        tracing::error!("Failed to register descriptors for plugin '{}': {}", plugin.manifest.id, e);
+                        tracing::error!(
+                            "Failed to register descriptors for plugin '{}': {}",
+                            plugin.manifest.id,
+                            e
+                        );
                     }
                     if let Some(impl_path) = &plugin.impl_path {
                         tracing::info!(
@@ -276,7 +301,10 @@ mod tests {
         }
 
         let provider_count = ctx.object_registry.list_providers().unwrap().len();
-        assert_eq!(provider_count, ctx.config.read().unwrap().providers.len() + 3);
+        assert_eq!(
+            provider_count,
+            ctx.config.read().unwrap().providers.len() + 3
+        );
 
         let object_ids: Vec<String> = ctx
             .object_registry
@@ -303,10 +331,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(
-            readiness.payload["version"],
-            "object-architecture-v3.0.0"
-        );
+        assert_eq!(readiness.payload["version"], "object-architecture-v3.0.0");
         assert_eq!(readiness.payload["ready"], true, "{}", readiness.payload);
     }
 }

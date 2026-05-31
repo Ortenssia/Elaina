@@ -455,8 +455,8 @@ Recommended next steps after v2.3 hardening:
 
 ### From code review
 
-- **`sqlite_memory.rs` still oversized** (837 lines) — split into smaller modules per roadmap rule (hard limit 500 lines).
-- **`runtime.rs` oversized** — split interface/runtime.rs when next touched.
+- **`sqlite_memory.rs` still oversized** (837 lines) — split into smaller modules per file-length guideline (🔴 must-split at 800+ lines).
+- **`runtime.rs` oversized** (2763 lines) — split interface/runtime.rs when next touched; the real fix is re-designing the handler registration so each scope registers itself instead of adding another match arm to a central dispatch.
 - **Long-term memory summarization** — periodic condensation of old dialogue turns.
 - **Add unit tests** for new `lock_conn()`, `escape_like_pattern()`, `fnv1a_64()`, and cancellation flow.
 - **Soak test coverage** — run existing ignored soak tests, add new ones for dialogue streaming with interruption.
@@ -468,6 +468,22 @@ Recommended next steps after v2.3 hardening:
 - Failed TTS service visible, recoverable, and audited from OS Console.
 - `cargo test --workspace` passes (including new unit tests for hardening code).
 - `npm run check:protocol` guards window and managed-window paths.
+
+## File-Length Guidelines
+
+Rust files are naturally longer than equivalent Python/JS/Go — type definitions, derive macros, trait impl blocks, doc comments, and `#[cfg(test)]` tests all add line count without adding cognitive load. A flat one-size-fits-all limit is therefore not appropriate.
+
+| Tier | Lines | Meaning |
+|------|-------|---------|
+| ✅ Normal | < 500 | No action needed |
+| 🟡 Review | 500–800 | Acceptable when the module has clear single responsibility. Ask "can this be split?" on each touch, but do not forcibly split. |
+| 🔴 Must-split | > 800 | Almost certainly has mixed responsibilities. Requires a split plan — not mechanical line-cutting, but splitting along responsibility boundaries. |
+
+The real measure is module *depth*, not line count. A 600-line file with one responsibility and a narrow public interface is better than five 120-line files that expose intricate cross-module contracts. The line-count gate is a **conversation starter**, not a build gate.
+
+Current must-split candidates:
+- `interface/runtime.rs` (2763 lines) — the central `CommandHandler` dispatcher has become a dumping ground; needs handler registration rather than another match arm
+- `database/sqlite_memory.rs` (865 lines) — multiple repository concerns mixed in one file
 
 ## Maturity Roadmap
 

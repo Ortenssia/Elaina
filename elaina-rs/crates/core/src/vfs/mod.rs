@@ -39,7 +39,7 @@ impl VfsPath {
 pub trait VfsNode: Send + Sync {
     /// Read the entire content of a file
     async fn read(&self, path: &VfsPath) -> Result<Vec<u8>>;
-    
+
     /// Read the content of a file as UTF-8 string
     async fn read_to_string(&self, path: &VfsPath) -> Result<String> {
         let bytes = self.read(path).await?;
@@ -127,10 +127,10 @@ impl VfsMount {
     fn find_mount(&self, path: &VfsPath) -> Result<(Arc<dyn VfsNode>, VfsPath)> {
         let mounts = self.mounts.read().unwrap();
         let path_str = path.as_str();
-        
+
         let mut longest_match = "";
         let mut matched_node = None;
-        
+
         for (prefix, node) in mounts.iter() {
             if path_str.starts_with(prefix) {
                 // Exact match or directory match
@@ -142,7 +142,7 @@ impl VfsMount {
                 }
             }
         }
-        
+
         if let Some(node) = matched_node {
             let relative_str = &path_str[longest_match.len()..];
             let relative = if relative_str.is_empty() {
@@ -152,7 +152,10 @@ impl VfsMount {
             };
             Ok((node, relative))
         } else {
-            Err(AppError::NotFound(format!("No mount point found for {}", path.as_str())))
+            Err(AppError::NotFound(format!(
+                "No mount point found for {}",
+                path.as_str()
+            )))
         }
     }
 }

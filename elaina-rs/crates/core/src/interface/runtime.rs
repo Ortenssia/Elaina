@@ -10,7 +10,6 @@ use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
 use crate::interface::registry::ObjectRegistry;
 use crate::interface::security::SecurityDecision;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus, ProtocolError};
-use chrono::Utc;
 use crate::loader::character::CharacterCatalog;
 use crate::loader::config::{
     load_runtime_config, save_runtime_config_vfs, update_skin_in_settings_vfs, RuntimeConfig,
@@ -35,6 +34,7 @@ use crate::service::task::{
 };
 use crate::service::v3_release::{build_v3_release_gate_snapshot, write_v3_release_evidence};
 use crate::{AppError, Result};
+use chrono::Utc;
 
 use crate::interface::security::SecurityGuard;
 
@@ -158,9 +158,7 @@ impl AppRuntime {
                             "Caller '{}' is authorized by security grant #{} for target '{}'",
                             decision.source, grant.id, decision.target
                         );
-                        decision
-                            .allowed_sources
-                            .push(format!("grant:{}", grant.id));
+                        decision.allowed_sources.push(format!("grant:{}", grant.id));
                     }
                 }
                 Err(error) => {
@@ -337,8 +335,9 @@ impl AppRuntime {
             "diagnostics_bundle" => self.diagnostics_bundle(),
             "proactive_os" => self.proactive_os_snapshot(),
             "v3_release_gate" => self.v3_release_gate_snapshot(),
-            "v3_transition_framework" => serde_json::to_value(v3_transition_framework())
-                .map_err(AppError::from),
+            "v3_transition_framework" => {
+                serde_json::to_value(v3_transition_framework()).map_err(AppError::from)
+            }
             "scheduler_jobs" => serde_json::to_value(self.scheduler.list()).map_err(AppError::from),
             "scheduler_state" => Ok(serde_json::json!({
                 "version": "scheduler-state-v1",
@@ -370,8 +369,9 @@ impl AppRuntime {
                 serde_json::to_value(self.repo.get_security_audit_log(limit)?)
                     .map_err(AppError::from)
             }
-            "security_grants" => serde_json::to_value(self.repo.get_security_grants()?)
-                .map_err(AppError::from),
+            "security_grants" => {
+                serde_json::to_value(self.repo.get_security_grants()?).map_err(AppError::from)
+            }
             "characters" => {
                 let catalog = CharacterCatalog::scan(get_characters_dir());
                 let summaries = catalog.summaries();
@@ -391,7 +391,9 @@ impl AppRuntime {
                 let wizard_data = if completed {
                     std::fs::read_to_string(&state_path)
                         .ok()
-                        .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
+                        .and_then(|content| {
+                            serde_json::from_str::<serde_json::Value>(&content).ok()
+                        })
                         .unwrap_or_else(|| serde_json::json!({}))
                 } else {
                     serde_json::json!({})
@@ -555,9 +557,7 @@ impl AppRuntime {
                     .unwrap_or(false);
                 self.enqueue_scheduler_job(command, id, execute).await
             }
-            "tick_scheduler" => {
-                self.tick_scheduler(command).await
-            }
+            "tick_scheduler" => self.tick_scheduler(command).await,
             "set_proactive_mode" => {
                 let mode = payload_str(command, "mode")?;
                 let mode = ProactiveModeId::from_wire(mode).ok_or_else(|| {
@@ -688,9 +688,11 @@ impl AppRuntime {
                     .and_then(serde_json::Value::as_str)
                     .map(ToString::to_string)
                     .unwrap_or_else(|| new_protocol_id("plan"));
-                let plan =
-                    self.action_plans
-                        .create_for_task(plan_id, &task, parse_requested_steps(&command.payload));
+                let plan = self.action_plans.create_for_task(
+                    plan_id,
+                    &task,
+                    parse_requested_steps(&command.payload),
+                );
                 self.persist_action_plan(&plan)?;
                 self.emit_action_plan_event(command, &plan, OperationStatus::Accepted);
                 serde_json::to_value(plan).map_err(AppError::from)
@@ -803,8 +805,11 @@ impl AppRuntime {
                     "completed_at": Utc::now().to_rfc3339(),
                     "wizard_data": wizard_data,
                 });
-                std::fs::write(&state_path, serde_json::to_string_pretty(&state).unwrap_or_default())
-                    .map_err(|e| AppError::Io(e))?;
+                std::fs::write(
+                    &state_path,
+                    serde_json::to_string_pretty(&state).unwrap_or_default(),
+                )
+                .map_err(|e| AppError::Io(e))?;
                 Ok(serde_json::json!({
                     "success": true,
                     "state_path": state_path,
@@ -1039,7 +1044,9 @@ impl AppRuntime {
         let task_ledger_ok =
             self.repo.list_task_records().is_ok() && self.repo.list_action_plans().is_ok();
         let scheduler_jobs = self.scheduler.list();
-        let scheduler_ok = scheduler_jobs.iter().any(|job| job.id == "startup_self_check")
+        let scheduler_ok = scheduler_jobs
+            .iter()
+            .any(|job| job.id == "startup_self_check")
             && scheduler_jobs
                 .iter()
                 .any(|job| job.id == "daily_memory_consolidation")
@@ -1051,8 +1058,10 @@ impl AppRuntime {
         let catalog = CharacterCatalog::scan(get_characters_dir());
         let active_character_id = self.get_active_character_id();
         let active_character_ok = catalog.find(&active_character_id).is_some();
-        let plugin_invoke_surface_ok =
-            matches!(command_kind_from_wire("plugin_invoke"), CommandKind::PluginInvoke);
+        let plugin_invoke_surface_ok = matches!(
+            command_kind_from_wire("plugin_invoke"),
+            CommandKind::PluginInvoke
+        );
         let service_command_surface_ok = matches!(
             command_kind_from_wire("speech_service_restart"),
             CommandKind::SpeechServiceRestart
@@ -1062,14 +1071,25 @@ impl AppRuntime {
         );
         let first_run_wizard_surface_ok = {
             let read_result = self.handle_settings_read(
-                &AppCommand::new("probe", "probe", "runtime.elaina", CommandKind::SettingsRead)
-                    .with_payload(serde_json::json!({ "scope": "first_run_state" })),
+                &AppCommand::new(
+                    "probe",
+                    "probe",
+                    "runtime.elaina",
+                    CommandKind::SettingsRead,
+                )
+                .with_payload(serde_json::json!({ "scope": "first_run_state" })),
             );
             read_result.is_ok()
         };
         let v3_transition_framework_ok = v3_transition_framework_is_wired()
-            && matches!(command_kind_from_wire("window_open"), CommandKind::WindowOpen)
-            && matches!(command_kind_from_wire("window_close"), CommandKind::WindowClose);
+            && matches!(
+                command_kind_from_wire("window_open"),
+                CommandKind::WindowOpen
+            )
+            && matches!(
+                command_kind_from_wire("window_close"),
+                CommandKind::WindowClose
+            );
         let proactive_os_surface_ok = self.proactive_os_snapshot().is_ok();
         let diagnostics_bundle_ok =
             self.repo.get_security_audit_log(1).is_ok() && self.scheduler_state_path.exists();
@@ -1215,9 +1235,13 @@ impl AppRuntime {
         task: &crate::service::task::TaskRecord,
         status: OperationStatus,
     ) {
-        let mut event = ObjectEvent::new(new_protocol_id("evt"), "runtime.task", EventKind::StateChanged)
-            .with_target("ui.frontend")
-            .with_status(status)
+        let mut event = ObjectEvent::new(
+            new_protocol_id("evt"),
+            "runtime.task",
+            EventKind::StateChanged,
+        )
+        .with_target("ui.frontend")
+        .with_status(status)
         .with_payload(serde_json::json!({
             "task": task,
             "task_id": task.id,
@@ -1371,7 +1395,9 @@ impl AppRuntime {
         serde_json::to_value(snapshot).map_err(AppError::from)
     }
 
-    fn build_diagnostics_bundle_value(&self) -> Result<crate::service::diagnostics::DiagnosticsBundle> {
+    fn build_diagnostics_bundle_value(
+        &self,
+    ) -> Result<crate::service::diagnostics::DiagnosticsBundle> {
         Ok(build_diagnostics_bundle(
             serde_json::json!({
                 "version": "object-architecture-v3.0.0",
@@ -1493,7 +1519,9 @@ impl AppRuntime {
         }
 
         if result.status == OperationStatus::Accepted {
-            return self.await_action_step_terminal_event(result, timeout_ms).await;
+            return self
+                .await_action_step_terminal_event(result, timeout_ms)
+                .await;
         }
 
         Ok(ActionStepPatch {
@@ -1530,7 +1558,10 @@ impl AppRuntime {
                     Ok(AppEvent::Object(event))
                         if event.correlation_id.as_deref() == Some(correlation_id.as_str())
                             && event.causation_id.as_deref() == Some(command_id.as_str())
-                            && event.status.as_ref().is_some_and(OperationStatus::is_terminal) =>
+                            && event
+                                .status
+                                .as_ref()
+                                .is_some_and(OperationStatus::is_terminal) =>
                     {
                         return Ok(event);
                     }
@@ -1670,11 +1701,13 @@ impl AppRuntime {
         if let Some(task) = self.tasks.update(
             &plan.task_id,
             TaskPatch {
-                status: Some(if action_plan_operation_status(plan) == OperationStatus::Finished {
-                    TaskStatus::Completed
-                } else {
-                    TaskStatus::Failed
-                }),
+                status: Some(
+                    if action_plan_operation_status(plan) == OperationStatus::Finished {
+                        TaskStatus::Completed
+                    } else {
+                        TaskStatus::Failed
+                    },
+                ),
                 last_error: Some(None),
                 ..TaskPatch::default()
             },
@@ -1716,8 +1749,13 @@ impl AppRuntime {
                                 if f_path.is_file() {
                                     if let Some(ext) = f_path.extension().and_then(|e| e.to_str()) {
                                         let ext_l = ext.to_lowercase();
-                                        if ext_l == "safetensors" || ext_l == "onnx" || ext_l == "pth" {
-                                            if let Some(stem) = f_path.file_stem().and_then(|s| s.to_str()) {
+                                        if ext_l == "safetensors"
+                                            || ext_l == "onnx"
+                                            || ext_l == "pth"
+                                        {
+                                            if let Some(stem) =
+                                                f_path.file_stem().and_then(|s| s.to_str())
+                                            {
                                                 sb_models.push(format!("{}/{}", dir_name, stem));
                                             }
                                         }
@@ -1743,11 +1781,13 @@ impl AppRuntime {
 
         // Add default fallback
         sb_models.push("default".to_string());
-        
+
         map.insert("Style-Bert-VITS2-JPEXTRA".to_string(), sb_models);
 
         // Helper to scan combinations for GPT-SoVITS
-        let scan_gpt_sovits = |gpt_dir: std::path::PathBuf, sovits_dir: std::path::PathBuf| -> Vec<String> {
+        let scan_gpt_sovits = |gpt_dir: std::path::PathBuf,
+                               sovits_dir: std::path::PathBuf|
+         -> Vec<String> {
             let mut gpt_files = Vec::new();
             let mut sovits_files = Vec::new();
 
@@ -1791,7 +1831,7 @@ impl AppRuntime {
 
             gpt_files.sort();
             sovits_files.sort();
-            
+
             let mut combos = Vec::new();
             combos.push("default".to_string());
             for g in &gpt_files {
@@ -1805,15 +1845,24 @@ impl AppRuntime {
         // 2. GPT-SoVITS-V2ProPlus
         let v2_gpt = root.join("Voice/Engines/GPT-SoVITS/GPT_weights_v2ProPlus");
         let v2_sovits = root.join("Voice/Engines/GPT-SoVITS/SoVITS_weights_v2ProPlus");
-        map.insert("GPT-SoVITS-V2ProPlus".to_string(), scan_gpt_sovits(v2_gpt, v2_sovits));
+        map.insert(
+            "GPT-SoVITS-V2ProPlus".to_string(),
+            scan_gpt_sovits(v2_gpt, v2_sovits),
+        );
 
         // 3. GPT-SoVITS-V4
         let v4_gpt = root.join("Voice/Engines/GPT-SoVITS/GPT_weights_v4");
         let v4_sovits = root.join("Voice/Engines/GPT-SoVITS/SoVITS_weights_v4");
-        map.insert("GPT-SoVITS-V4".to_string(), scan_gpt_sovits(v4_gpt, v4_sovits));
+        map.insert(
+            "GPT-SoVITS-V4".to_string(),
+            scan_gpt_sovits(v4_gpt, v4_sovits),
+        );
 
         // 4. CosyVoice3
-        map.insert("CosyVoice3".to_string(), vec!["Fun-CosyVoice3-0.5B".to_string(), "default".to_string()]);
+        map.insert(
+            "CosyVoice3".to_string(),
+            vec!["Fun-CosyVoice3-0.5B".to_string(), "default".to_string()],
+        );
 
         map
     }
@@ -1942,7 +1991,10 @@ fn security_grant_matches_command(
         return true;
     }
 
-    if let Some(required_keys) = scope.get("payload_has").and_then(serde_json::Value::as_array) {
+    if let Some(required_keys) = scope
+        .get("payload_has")
+        .and_then(serde_json::Value::as_array)
+    {
         let all_keys_present = required_keys
             .iter()
             .filter_map(serde_json::Value::as_str)
@@ -2026,7 +2078,10 @@ mod tests {
             &self.descriptor
         }
 
-        fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        fn execute<'a>(
+            &'a self,
+            input: CapabilityInput,
+        ) -> BoxFuture<'a, Result<CapabilityOutput>> {
             Box::pin(async move {
                 *self.seen_context.lock().unwrap() = Some(input.context);
                 Ok(CapabilityOutput {
@@ -2066,7 +2121,10 @@ mod tests {
     }
 
     impl CommandHandler for AsyncAcceptedHandler {
-        fn handle_command<'a>(&'a self, command: AppCommand) -> BoxFuture<'a, Result<CommandResult>> {
+        fn handle_command<'a>(
+            &'a self,
+            command: AppCommand,
+        ) -> BoxFuture<'a, Result<CommandResult>> {
             Box::pin(async move {
                 let event_bus = self.event_bus.clone();
                 let correlation_id = command.correlation_id.clone();
@@ -2199,13 +2257,11 @@ mod tests {
         let security = probe.seen_security().expect("missing security context");
         assert_eq!(security["source"], "plugin.weather");
         assert_eq!(security["allowed"], true);
-        assert!(
-            security["allowed_sources"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|source| source.as_str() == Some("grant:1"))
-        );
+        assert!(security["allowed_sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|source| source.as_str() == Some("grant:1")));
 
         match rx.recv().await.unwrap() {
             AppEvent::Object(event) => {
@@ -2243,9 +2299,9 @@ mod tests {
             Some(&ProtocolErrorKind::PermissionDenied)
         );
         let audit_log = runtime.repo.get_security_audit_log(10).unwrap();
-        assert!(audit_log.iter().any(|entry| {
-            entry["source"] == "plugin.weather" && entry["allowed"] == 0
-        }));
+        assert!(audit_log
+            .iter()
+            .any(|entry| { entry["source"] == "plugin.weather" && entry["allowed"] == 0 }));
     }
 
     #[tokio::test]
@@ -2444,13 +2500,15 @@ mod tests {
         .with_payload(serde_json::json!({ "scope": "memory_profile" }));
         let profile = runtime.handle_command(read).await.unwrap();
         let layers = profile.payload["layers"].as_array().unwrap();
-        assert!(layers
+        assert!(layers.iter().any(|layer| layer["id"] == "episodic_memory"));
+        assert!(profile.payload["audit"]
+            .as_array()
+            .unwrap()
             .iter()
-            .any(|layer| layer["id"] == "episodic_memory"));
-        assert!(profile.payload["audit"].as_array().unwrap().iter().any(|item| {
-            item["kind"] == "memory_audit"
-                && item["summary"] == "User approved memory profile check"
-        }));
+            .any(|item| {
+                item["kind"] == "memory_audit"
+                    && item["summary"] == "User approved memory profile check"
+            }));
     }
 
     #[tokio::test]
@@ -2530,9 +2588,9 @@ mod tests {
         let profile = build_memory_profile(runtime.repo.as_ref()).unwrap();
         assert!(profile.audit.iter().any(|item| {
             item.kind == "action_loop"
-                && item
-                    .summary
-                    .contains("Action loop completed for task 'Observe the desktop and answer aloud'")
+                && item.summary.contains(
+                    "Action loop completed for task 'Observe the desktop and answer aloud'",
+                )
         }));
     }
 
@@ -2616,7 +2674,10 @@ mod tests {
             .unwrap();
 
         assert_eq!(executed.payload["status"], "completed");
-        assert_eq!(runtime.tasks.get("task_exec").unwrap().status, TaskStatus::Completed);
+        assert_eq!(
+            runtime.tasks.get("task_exec").unwrap().status,
+            TaskStatus::Completed
+        );
         assert_eq!(
             runtime
                 .repo
@@ -2638,7 +2699,9 @@ mod tests {
         let (runtime, _rx) = test_runtime();
         runtime
             .registry
-            .register_object(Arc::new(AsyncAcceptedHandler::new(runtime.event_bus.clone())))
+            .register_object(Arc::new(AsyncAcceptedHandler::new(
+                runtime.event_bus.clone(),
+            )))
             .unwrap();
         runtime
             .handle_command(

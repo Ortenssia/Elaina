@@ -160,7 +160,9 @@ pub fn build_v3_release_gate_snapshot(
         ),
         release_check(
             "stable_backup_restore_flow",
-            backup_restore.smoke_manifest.contains(&"readiness_gate".to_string())
+            backup_restore
+                .smoke_manifest
+                .contains(&"readiness_gate".to_string())
                 && backup_restore
                     .restore_order
                     .contains(&"run_readiness_gate".to_string()),

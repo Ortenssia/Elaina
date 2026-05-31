@@ -49,7 +49,10 @@ pub fn build_provider_catalog(config: &RuntimeConfig) -> Vec<Arc<dyn Provider>> 
         let provider_config = config.providers.get(name);
         let supported_capabilities = supported_capabilities_for(config, name);
         let kinds = provider_kinds_for(config, name);
-        let kind = kinds.first().cloned().unwrap_or(ProviderKind::Custom("configured".into()));
+        let kind = kinds
+            .first()
+            .cloned()
+            .unwrap_or(ProviderKind::Custom("configured".into()));
         let vendor = provider_config
             .and_then(|pc| vendor_from_base_url(&pc.base_url))
             .or_else(|| infer_vendor_from_name(name));
@@ -146,7 +149,10 @@ fn infer_vendor_from_name(name: &str) -> Option<String> {
     let name_lower = name.to_lowercase();
     if name_lower.contains("deepseek") {
         Some("DeepSeek".into())
-    } else if name_lower.contains("bailian") || name_lower.contains("alibaba") || name_lower.contains("aliyun") {
+    } else if name_lower.contains("bailian")
+        || name_lower.contains("alibaba")
+        || name_lower.contains("aliyun")
+    {
         Some("Alibaba Cloud (Bailian)".into())
     } else if name_lower.contains("openai") {
         Some("OpenAI".into())
@@ -156,7 +162,10 @@ fn infer_vendor_from_name(name: &str) -> Option<String> {
         Some("Zhipu AI".into())
     } else if name_lower.contains("moonshot") || name_lower.contains("月之暗面") {
         Some("Moonshot".into())
-    } else if name_lower.contains("lmstudio") || name_lower.contains("ollama") || name_lower.contains("local") {
+    } else if name_lower.contains("lmstudio")
+        || name_lower.contains("ollama")
+        || name_lower.contains("local")
+    {
         Some("Local".into())
     } else {
         None

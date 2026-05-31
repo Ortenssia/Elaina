@@ -11,7 +11,10 @@ pub struct DiscoveredPlugin {
     pub impl_path: Option<std::path::PathBuf>,
 }
 
-pub fn discover_plugin_impls(plugin_dir: &Path, manifest: &PluginManifest) -> Option<std::path::PathBuf> {
+pub fn discover_plugin_impls(
+    plugin_dir: &Path,
+    manifest: &PluginManifest,
+) -> Option<std::path::PathBuf> {
     if let Some(runtime_impl) = &manifest.runtime_impl {
         let path = plugin_dir.join(runtime_impl);
         if path.exists() {
@@ -59,7 +62,12 @@ pub fn scan_plugins<P: AsRef<Path>>(plugins_dir: P) -> Result<Vec<DiscoveredPlug
             continue;
         }
 
-        let manifest_candidates = ["manifest.yaml", "manifest.json", "plugin.yaml", "plugin.toml"];
+        let manifest_candidates = [
+            "manifest.yaml",
+            "manifest.json",
+            "plugin.yaml",
+            "plugin.toml",
+        ];
         for candidate in &manifest_candidates {
             let manifest_path = path.join(candidate);
             if manifest_path.exists() {

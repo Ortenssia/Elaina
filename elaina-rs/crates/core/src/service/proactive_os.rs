@@ -240,7 +240,11 @@ fn build_timeline(tasks: Vec<TaskRecord>, action_plans: Vec<ActionPlan>) -> Vec<
             linked_id: Some(plan.task_id),
         });
     }
-    timeline.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.priority.cmp(&a.priority)));
+    timeline.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| b.priority.cmp(&a.priority))
+    });
     timeline.truncate(24);
     timeline
 }
@@ -333,8 +337,14 @@ mod tests {
     fn focus_and_quiet_modes_block_auto_execute() {
         let safe = job("daily_memory_consolidation", true, Vec::new());
 
-        assert!(!proactive_policy_allows_auto_execute(ProactiveModeId::Focus, &safe));
-        assert!(!proactive_policy_allows_auto_execute(ProactiveModeId::Quiet, &safe));
+        assert!(!proactive_policy_allows_auto_execute(
+            ProactiveModeId::Focus,
+            &safe
+        ));
+        assert!(!proactive_policy_allows_auto_execute(
+            ProactiveModeId::Quiet,
+            &safe
+        ));
     }
 
     #[test]

@@ -76,7 +76,10 @@ async fn search_brave(query: &str) -> String {
         let title = item["title"].as_str().unwrap_or("No Title");
         let snippet = item["description"].as_str().unwrap_or("");
         let url = item["url"].as_str().unwrap_or("");
-        results.push(format!("Title: {}\nSummary: {}\nURL: {}", title, snippet, url));
+        results.push(format!(
+            "Title: {}\nSummary: {}\nURL: {}",
+            title, snippet, url
+        ));
     }
 
     if results.is_empty() {

@@ -37,8 +37,8 @@ impl TtsService {
         registry: Arc<ObjectRegistry>,
         supervisor: Arc<crate::supervisor::ExternalProcessSupervisor>,
     ) -> Self {
-        let cache_dir = crate::loader::paths::get_project_root()
-            .join("Voice/Data/Process/tts_cache");
+        let cache_dir =
+            crate::loader::paths::get_project_root().join("Voice/Data/Process/tts_cache");
         std::fs::create_dir_all(&cache_dir).ok();
 
         let root = crate::loader::paths::get_project_root();
@@ -266,7 +266,9 @@ impl TtsService {
                         .unwrap_or_else(|| "unregistered".into()),
                     managed_pid: supervised.as_ref().and_then(|status| status.pid),
                     restart_attempts: supervised.as_ref().map(|status| status.restart_attempts),
-                    max_restart_attempts: supervised.as_ref().map(|status| status.max_restart_attempts),
+                    max_restart_attempts: supervised
+                        .as_ref()
+                        .map(|status| status.max_restart_attempts),
                     restart_limited: supervised.as_ref().map(|status| status.restart_limited),
                     log_path: supervised.and_then(|status| status.log_path),
                 }

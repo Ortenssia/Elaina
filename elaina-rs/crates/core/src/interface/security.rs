@@ -48,62 +48,92 @@ impl Default for SecurityGuard {
         let mut acl = HashMap::new();
 
         // 1. Camera access: only allowed for system.dialogue_engine, system.vision, and ui.frontend
-        acl.insert(CommandKind::CameraOpen, vec![
-            "system.dialogue_engine".to_string(),
-            "system.vision".to_string(),
-            "ui.frontend".to_string(),
-        ]);
-        acl.insert(CommandKind::CameraClose, vec![
-            "system.dialogue_engine".to_string(),
-            "system.vision".to_string(),
-            "ui.frontend".to_string(),
-        ]);
-        acl.insert(CommandKind::CameraCapture, vec![
-            "system.dialogue_engine".to_string(),
-            "system.vision".to_string(),
-            "ui.frontend".to_string(),
-        ]);
+        acl.insert(
+            CommandKind::CameraOpen,
+            vec![
+                "system.dialogue_engine".to_string(),
+                "system.vision".to_string(),
+                "ui.frontend".to_string(),
+            ],
+        );
+        acl.insert(
+            CommandKind::CameraClose,
+            vec![
+                "system.dialogue_engine".to_string(),
+                "system.vision".to_string(),
+                "ui.frontend".to_string(),
+            ],
+        );
+        acl.insert(
+            CommandKind::CameraCapture,
+            vec![
+                "system.dialogue_engine".to_string(),
+                "system.vision".to_string(),
+                "ui.frontend".to_string(),
+            ],
+        );
 
         // 2. Desktop Capture: only allowed for system.vision and ui.frontend
-        acl.insert(CommandKind::DesktopCapture, vec![
-            "system.vision".to_string(),
-            "ui.frontend".to_string(),
-        ]);
+        acl.insert(
+            CommandKind::DesktopCapture,
+            vec!["system.vision".to_string(), "ui.frontend".to_string()],
+        );
 
         // 3. Settings Write: only allowed for system.settings, ui.frontend
-        acl.insert(CommandKind::SettingsWrite, vec![
-            "system.settings".to_string(),
-            "runtime.action_loop".to_string(),
-            "ui.frontend".to_string(),
-        ]);
+        acl.insert(
+            CommandKind::SettingsWrite,
+            vec![
+                "system.settings".to_string(),
+                "runtime.action_loop".to_string(),
+                "ui.frontend".to_string(),
+            ],
+        );
 
         // 4. Plugin control: only allowed for system.plugin_manager, ui.frontend
-        acl.insert(CommandKind::PluginEnable, vec![
-            "system.plugin_manager".to_string(),
-            "ui.frontend".to_string(),
-        ]);
-        acl.insert(CommandKind::PluginDisable, vec![
-            "system.plugin_manager".to_string(),
-            "ui.frontend".to_string(),
-        ]);
-        acl.insert(CommandKind::PluginInvoke, vec![
-            "system.plugin_manager".to_string(),
-            "ui.frontend".to_string(),
-        ]);
+        acl.insert(
+            CommandKind::PluginEnable,
+            vec![
+                "system.plugin_manager".to_string(),
+                "ui.frontend".to_string(),
+            ],
+        );
+        acl.insert(
+            CommandKind::PluginDisable,
+            vec![
+                "system.plugin_manager".to_string(),
+                "ui.frontend".to_string(),
+            ],
+        );
+        acl.insert(
+            CommandKind::PluginInvoke,
+            vec![
+                "system.plugin_manager".to_string(),
+                "ui.frontend".to_string(),
+            ],
+        );
 
         // 5. Window Quit: only allowed for system.window_manager, ui.frontend
-        acl.insert(CommandKind::WindowQuit, vec![
-            "system.window_manager".to_string(),
-            "ui.frontend".to_string(),
-        ]);
-        acl.insert(CommandKind::WindowOpen, vec![
-            "system.window_manager".to_string(),
-            "ui.frontend".to_string(),
-        ]);
-        acl.insert(CommandKind::WindowClose, vec![
-            "system.window_manager".to_string(),
-            "ui.frontend".to_string(),
-        ]);
+        acl.insert(
+            CommandKind::WindowQuit,
+            vec![
+                "system.window_manager".to_string(),
+                "ui.frontend".to_string(),
+            ],
+        );
+        acl.insert(
+            CommandKind::WindowOpen,
+            vec![
+                "system.window_manager".to_string(),
+                "ui.frontend".to_string(),
+            ],
+        );
+        acl.insert(
+            CommandKind::WindowClose,
+            vec![
+                "system.window_manager".to_string(),
+                "ui.frontend".to_string(),
+            ],
+        );
 
         Self { acl }
     }

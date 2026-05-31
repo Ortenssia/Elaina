@@ -109,7 +109,8 @@ pub fn build_diagnostics_bundle(
         scheduler_recovery: SchedulerRecoveryReport {
             state_path: scheduler_state_path.to_string_lossy().to_string(),
             state_readable: scheduler_state_path.exists(),
-            corruption_recovery: "SchedulerStore::from_state_file preserves corrupt files and restores defaults",
+            corruption_recovery:
+                "SchedulerStore::from_state_file preserves corrupt files and restores defaults",
             recovered_job_count: scheduler_jobs.len(),
         },
         backup_restore: BackupRestorePlan {

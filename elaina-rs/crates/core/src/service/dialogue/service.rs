@@ -5,8 +5,8 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use futures::StreamExt;
 
-use crate::eventbus::{AppEvent, DialogueEvent as BusDialogueEvent, EventBus};
 use crate::engine::expression_resolver::ExpressionResolver;
+use crate::eventbus::{AppEvent, DialogueEvent as BusDialogueEvent, EventBus};
 use crate::interface::character::CharacterObject;
 use crate::interface::{AppObject, ObjectMetadata, ObjectType, SemanticEvent};
 use crate::loader::config::RuntimeConfig;
@@ -535,11 +535,14 @@ fn emit_semantic_events(
     intimacy: f64,
 ) {
     let correlation_id = event_bus.correlation_id().unwrap_or_default();
-    let action_str = reply.action_labels.first().map(|s| s.as_str()).unwrap_or("none");
+    let action_str = reply
+        .action_labels
+        .first()
+        .map(|s| s.as_str())
+        .unwrap_or("none");
 
-    let resolved = character.map(|char| {
-        ExpressionResolver::resolve(char, &reply.mood, action_str, intimacy)
-    });
+    let resolved =
+        character.map(|char| ExpressionResolver::resolve(char, &reply.mood, action_str, intimacy));
 
     event_bus.emit(AppEvent::Semantic(SemanticEvent::MessageRawReceived {
         raw: reply.raw.clone(),
@@ -586,10 +589,21 @@ fn emit_semantic_events(
     }));
     if let Some(resolved_val) = &resolved {
         if let Some(voice_group) = &resolved_val.voice_group {
-            reply.metadata.insert("voice_group".to_string(), serde_json::json!(voice_group));
+            reply
+                .metadata
+                .insert("voice_group".to_string(), serde_json::json!(voice_group));
         }
-        reply.metadata.insert("expression_id".to_string(), serde_json::json!(resolved_val.expression_id));
-        reply.metadata.insert("motion_group".to_string(), serde_json::json!(resolved_val.motion_group));
-        reply.metadata.insert("bubble_tone".to_string(), serde_json::json!(resolved_val.bubble_tone));
+        reply.metadata.insert(
+            "expression_id".to_string(),
+            serde_json::json!(resolved_val.expression_id),
+        );
+        reply.metadata.insert(
+            "motion_group".to_string(),
+            serde_json::json!(resolved_val.motion_group),
+        );
+        reply.metadata.insert(
+            "bubble_tone".to_string(),
+            serde_json::json!(resolved_val.bubble_tone),
+        );
     }
 }
