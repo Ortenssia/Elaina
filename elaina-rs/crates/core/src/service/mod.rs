@@ -9,6 +9,7 @@ pub mod release_gate;
 pub mod speech;
 pub mod scheduler;
 pub mod task;
+pub mod v3_release;
 pub mod vision;
 
 #[cfg(test)]

@@ -9,12 +9,14 @@ const read = (...parts) => readFileSync(join(repoRoot, ...parts), "utf8");
 const files = {
   packageJson: read("Web", "package.json"),
   frameworkDoc: read("Docs", "V3_TRANSITION_FRAMEWORK.md"),
+  evidenceDoc: read("Docs", "V3_RELEASE_EVIDENCE.md"),
   statusDoc: read("Docs", "OBJECT_ARCHITECTURE_STATUS.md"),
   commandBus: read("Web", "src", "Service", "commandBus.ts"),
   runtime: read("crates", "core", "src", "interface", "runtime.rs"),
   releaseGate: read("crates", "core", "src", "service", "release_gate.rs"),
   proactiveOs: read("crates", "core", "src", "service", "proactive_os.rs"),
   diagnostics: read("crates", "core", "src", "service", "diagnostics.rs"),
+  v3Release: read("crates", "core", "src", "service", "v3_release.rs"),
   scheduler: read("crates", "core", "src", "service", "scheduler.rs"),
   supervisor: read("crates", "core", "src", "supervisor", "mod.rs"),
 };
@@ -33,7 +35,7 @@ for (const command of ["window_open", "window_close"]) {
   }
 }
 
-for (const scope of ["readiness_gate", "v3_transition_framework", "proactive_os", "diagnostics_bundle"]) {
+for (const scope of ["readiness_gate", "v3_transition_framework", "proactive_os", "diagnostics_bundle", "v3_release_gate"]) {
   if (!files.releaseGate.includes(scope) || !files.runtime.includes(scope)) {
     violations.push(`${scope} must be exposed by the runtime and v3 release gate`);
   }
@@ -61,6 +63,20 @@ if (!files.scheduler.includes("preserve_corrupt_scheduler_state")) {
 
 if (!files.supervisor.includes("max_restart_attempts") || !files.supervisor.includes("restart_limited")) {
   violations.push("supervisor status must report restart limits");
+}
+
+for (const marker of ["V3ReleaseGateSnapshot", "InstallerUpdateManifest", "StableBackupRestoreFlow", "write_v3_release_evidence"]) {
+  if (!files.v3Release.includes(marker) && !files.runtime.includes(marker)) {
+    violations.push(`v3 release gate must include ${marker}`);
+  }
+}
+
+if (!files.runtime.includes('"object-architecture-v3.0.0"')) {
+  violations.push("readiness gate must report object-architecture-v3.0.0");
+}
+
+if (!files.evidenceDoc.includes("object-architecture-v3.0.0") || !files.evidenceDoc.includes("v3_release_gate")) {
+  violations.push("v3 release evidence doc must record the v3 runtime gate");
 }
 
 if (!files.packageJson.includes('"check:release-gate"')) {

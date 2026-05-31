@@ -136,8 +136,8 @@ pub fn v3_transition_framework() -> V3TransitionFramework {
                 id: "profiles_update",
                 title: "Profiles installer and update",
                 owner_surface: "runtime.elaina/settings",
-                status: "planned",
-                next_entry_point: "profile catalog and update manifest",
+                status: "active",
+                next_entry_point: "v3_release_gate runtime scope and release evidence report",
             },
         ],
         release_gate: V3ReleaseGate {
@@ -155,6 +155,7 @@ pub fn v3_transition_framework() -> V3TransitionFramework {
                 "v3_transition_framework",
                 "proactive_os",
                 "diagnostics_bundle",
+                "v3_release_gate",
             ],
             protocol_commands: vec![
                 "window_quit",
@@ -188,6 +189,10 @@ pub fn v3_transition_framework_is_wired() -> bool {
             .release_gate
             .runtime_scopes
             .contains(&"diagnostics_bundle")
+        && framework
+            .release_gate
+            .runtime_scopes
+            .contains(&"v3_release_gate")
         && framework
             .release_gate
             .protocol_commands

@@ -13,6 +13,7 @@ import type {
   SecurityGrant,
   ServiceLogTail,
   TaskRecord,
+  V3ReleaseGateSnapshot,
 } from "../../Service/commandBus";
 import type { SettingsTab } from "../../Service/settingsTypes";
 import type { TtsServiceStatus } from "../../Service/tts";
@@ -23,6 +24,7 @@ interface SettingsTabOSConsoleProps {
   readinessGate: ReadinessGate | null;
   proactiveOs: ProactiveOsSnapshot | null;
   diagnosticsBundle: DiagnosticsBundle | null;
+  v3ReleaseGate: V3ReleaseGateSnapshot | null;
   schedulerJobs: SchedulerJob[];
   schedulerState: SchedulerState | null;
   tasks: TaskRecord[];
@@ -49,6 +51,7 @@ interface SettingsTabOSConsoleProps {
   onTickScheduler: () => void;
   onSetProactiveMode: (mode: ProactiveModeId) => void;
   onWriteDiagnosticsBundle: () => void;
+  onWriteV3ReleaseEvidence: () => void;
 }
 
 const statusTone = (ok: boolean) =>
@@ -72,6 +75,7 @@ export const SettingsTabOSConsole = ({
   readinessGate,
   proactiveOs,
   diagnosticsBundle,
+  v3ReleaseGate,
   schedulerJobs,
   schedulerState,
   tasks,
@@ -98,6 +102,7 @@ export const SettingsTabOSConsole = ({
   onTickScheduler,
   onSetProactiveMode,
   onWriteDiagnosticsBundle,
+  onWriteV3ReleaseEvidence,
 }: SettingsTabOSConsoleProps) => {
   if (settingsTab !== "os") return null;
 
@@ -358,6 +363,56 @@ export const SettingsTabOSConsole = ({
                 manifest: {(diagnosticsBundle?.backup_restore.smoke_manifest ?? []).join(", ") || "none"}
               </div>
             </div>
+          </div>
+        </div>
+      </Panel>
+
+      <Panel title="v3.0 发布闸">
+        <div className="grid gap-4 xl:grid-cols-[0.9fr_1.1fr]">
+          <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-black text-[var(--elaina-gold)]">
+                {v3ReleaseGate?.version ?? "object-architecture-v3.0.0"}
+              </span>
+              <span className={`rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(Boolean(v3ReleaseGate?.ready))}`}>
+                {v3ReleaseGate?.ready ? "READY" : "CHECK"}
+              </span>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <MiniStat label="Profiles" value={`${v3ReleaseGate?.profile_catalog.character_count ?? characters.length}`} />
+              <MiniStat label="Active" value={v3ReleaseGate?.profile_catalog.active_character_id ?? (activeCharacterId || "unknown")} />
+              <MiniStat label="Commands" value={`${v3ReleaseGate?.release_evidence.required_commands.length ?? 0}`} />
+              <MiniStat label="Soak Targets" value={`${v3ReleaseGate?.release_evidence.soak_targets.length ?? 0}`} />
+            </div>
+            <button
+              className="mt-3 rounded-lg border border-[var(--elaina-gold)]/30 bg-[var(--elaina-gold)]/10 px-3 py-1.5 text-[10px] font-black text-[var(--elaina-gold)] hover:bg-[var(--elaina-gold)]/20"
+              onClick={onWriteV3ReleaseEvidence}
+            >
+              写入 v3 evidence
+            </button>
+          </div>
+          <div className="grid gap-2">
+            {(v3ReleaseGate?.final_checks ?? []).map((check) => (
+              <div key={check.id} className="grid grid-cols-[1fr_auto] gap-3 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+                <div className="min-w-0">
+                  <div className="font-bold">{check.id}</div>
+                  <div className="mt-1 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
+                    {JSON.stringify(check.details)}
+                  </div>
+                </div>
+                <span className={`self-start rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(check.ok)}`}>
+                  {check.ok ? "OK" : "FAIL"}
+                </span>
+              </div>
+            ))}
+            {!v3ReleaseGate && <EmptyLine text="还没有读取 v3_release_gate。" />}
+            {v3ReleaseGate && (
+              <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/30 p-3 text-[10px] text-[var(--elaina-text-muted)]">
+                update: {v3ReleaseGate.installer_update.update_manifest_path}
+                <br />
+                evidence: {v3ReleaseGate.release_evidence.evidence_dir}
+              </div>
+            )}
           </div>
         </div>
       </Panel>

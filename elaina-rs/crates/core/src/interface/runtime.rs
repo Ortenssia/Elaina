@@ -33,6 +33,7 @@ use crate::service::task::{
     default_required_capabilities, parse_requested_steps, ActionPlan, ActionPlanStore,
     ActionStepPatch, ActionStepStatus, TaskPatch, TaskStatus, TaskStore,
 };
+use crate::service::v3_release::{build_v3_release_gate_snapshot, write_v3_release_evidence};
 use crate::{AppError, Result};
 
 use crate::interface::security::SecurityGuard;
@@ -335,6 +336,7 @@ impl AppRuntime {
             "readiness_gate" => self.v1_readiness_gate(),
             "diagnostics_bundle" => self.diagnostics_bundle(),
             "proactive_os" => self.proactive_os_snapshot(),
+            "v3_release_gate" => self.v3_release_gate_snapshot(),
             "v3_transition_framework" => serde_json::to_value(v3_transition_framework())
                 .map_err(AppError::from),
             "scheduler_jobs" => serde_json::to_value(self.scheduler.list()).map_err(AppError::from),
@@ -569,6 +571,10 @@ impl AppRuntime {
             "write_diagnostics_bundle" => {
                 let bundle = self.build_diagnostics_bundle_value()?;
                 serde_json::to_value(write_diagnostics_bundle(bundle)?).map_err(AppError::from)
+            }
+            "write_v3_release_evidence" => {
+                let snapshot = self.build_v3_release_gate_snapshot()?;
+                serde_json::to_value(write_v3_release_evidence(snapshot)?).map_err(AppError::from)
             }
             "create_task" => {
                 let title = payload_str(command, "title")?;
@@ -1067,6 +1073,10 @@ impl AppRuntime {
         let proactive_os_surface_ok = self.proactive_os_snapshot().is_ok();
         let diagnostics_bundle_ok =
             self.repo.get_security_audit_log(1).is_ok() && self.scheduler_state_path.exists();
+        let v3_release_gate_ok = self
+            .build_v3_release_gate_snapshot()
+            .map(|snapshot| snapshot.ready)
+            .unwrap_or(false);
 
         let checks = vec![
             readiness_check(
@@ -1178,13 +1188,22 @@ impl AppRuntime {
                     "supervisor_restart_limit": 3
                 }),
             ),
+            readiness_check(
+                "v3_release_gate",
+                v3_release_gate_ok,
+                serde_json::json!({
+                    "scope": "v3_release_gate",
+                    "write_action": "write_v3_release_evidence",
+                    "version": "object-architecture-v3.0.0"
+                }),
+            ),
         ];
         let ready = checks
             .iter()
             .all(|check| check["ok"].as_bool().unwrap_or(false));
 
         Ok(serde_json::json!({
-            "version": "object-architecture-v2.3.0",
+            "version": "object-architecture-v3.0.0",
             "ready": ready,
             "checks": checks,
         }))
@@ -1354,7 +1373,11 @@ impl AppRuntime {
 
     fn build_diagnostics_bundle_value(&self) -> Result<crate::service::diagnostics::DiagnosticsBundle> {
         Ok(build_diagnostics_bundle(
-            self.v1_readiness_gate()?,
+            serde_json::json!({
+                "version": "object-architecture-v3.0.0",
+                "ready": self.scheduler_state_path.exists(),
+                "source": "diagnostics_snapshot"
+            }),
             &self.scheduler_state_path,
             self.scheduler.list(),
             self.tasks.list(),
@@ -1365,6 +1388,22 @@ impl AppRuntime {
 
     fn diagnostics_bundle(&self) -> Result<serde_json::Value> {
         serde_json::to_value(self.build_diagnostics_bundle_value()?).map_err(AppError::from)
+    }
+
+    fn build_v3_release_gate_snapshot(
+        &self,
+    ) -> Result<crate::service::v3_release::V3ReleaseGateSnapshot> {
+        let catalog = CharacterCatalog::scan(get_characters_dir());
+        Ok(build_v3_release_gate_snapshot(
+            self.get_active_character_id(),
+            catalog.summaries(),
+            self.build_diagnostics_bundle_value()?,
+            v3_transition_framework(),
+        ))
+    }
+
+    fn v3_release_gate_snapshot(&self) -> Result<serde_json::Value> {
+        serde_json::to_value(self.build_v3_release_gate_snapshot()?).map_err(AppError::from)
     }
 
     async fn execute_action_plan(&self, command: &AppCommand, plan_id: &str) -> Result<ActionPlan> {

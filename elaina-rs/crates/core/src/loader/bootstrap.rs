@@ -305,7 +305,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             readiness.payload["version"],
-            "object-architecture-v2.3.0"
+            "object-architecture-v3.0.0"
         );
         assert_eq!(readiness.payload["ready"], true, "{}", readiness.payload);
     }

@@ -416,6 +416,46 @@ export interface DiagnosticsWriteResult {
   bundle: DiagnosticsBundle;
 }
 
+export interface V3ReleaseGateSnapshot {
+  version: string;
+  target: string;
+  ready: boolean;
+  generated_at: string;
+  profile_catalog: {
+    active_character_id: string;
+    character_count: number;
+    profiles: CharacterSummary[];
+    profile_management_surface: string[];
+  };
+  installer_update: {
+    app_id: string;
+    channel: string;
+    update_policy: string;
+    update_manifest_path: string;
+    required_pre_update_steps: string[];
+    required_post_update_checks: string[];
+  };
+  backup_restore: {
+    checkpoint_dir: string;
+    backup_scopes: string[];
+    restore_order: string[];
+    smoke_manifest: string[];
+  };
+  release_evidence: {
+    evidence_dir: string;
+    required_commands: string[];
+    runtime_scopes: string[];
+    soak_targets: string[];
+  };
+  final_checks: Array<{ id: string; ok: boolean; details: unknown }>;
+}
+
+export interface V3ReleaseEvidenceWriteResult {
+  success: boolean;
+  path: string;
+  snapshot: V3ReleaseGateSnapshot;
+}
+
 export interface PluginInvokePayload {
   source: string;
   target: string;
@@ -781,6 +821,16 @@ export const commandBus = {
   writeDiagnosticsBundle: () =>
     dispatchProtocolPayload<DiagnosticsWriteResult>("runtime.elaina", "settings_write", {
       action: "write_diagnostics_bundle",
+    }),
+
+  getV3ReleaseGate: () =>
+    dispatchProtocolPayload<V3ReleaseGateSnapshot>("runtime.elaina", "settings_read", {
+      scope: "v3_release_gate",
+    }),
+
+  writeV3ReleaseEvidence: () =>
+    dispatchProtocolPayload<V3ReleaseEvidenceWriteResult>("runtime.elaina", "settings_write", {
+      action: "write_v3_release_evidence",
     }),
 
   setProactiveMode: (mode: ProactiveModeId) =>

@@ -19,6 +19,7 @@ import {
   type CapabilityDescriptor,
   type CharacterSummary,
   type DiagnosticsBundle,
+  type V3ReleaseGateSnapshot,
 } from "./commandBus";
 import type { RuntimeSnapshotUpdate } from "./runtimeSnapshot";
 import type { ClearScopes, NewLoreDraft, RouteKey, SettingsTab } from "./settingsTypes";
@@ -143,6 +144,7 @@ export const useSettingsController = ({
   const [schedulerState, setSchedulerState] = useState<SchedulerState | null>(null);
   const [proactiveOs, setProactiveOs] = useState<ProactiveOsSnapshot | null>(null);
   const [diagnosticsBundle, setDiagnosticsBundle] = useState<DiagnosticsBundle | null>(null);
+  const [v3ReleaseGate, setV3ReleaseGate] = useState<V3ReleaseGateSnapshot | null>(null);
   const [memoryProfile, setMemoryProfile] = useState<MemoryProfile | null>(null);
   const [serviceLogTail, setServiceLogTail] = useState<ServiceLogTail | null>(null);
 
@@ -188,6 +190,9 @@ export const useSettingsController = ({
 
         const diagnosticsData = await commandBus.getDiagnosticsBundle();
         setDiagnosticsBundle(diagnosticsData);
+
+        const v3ReleaseData = await commandBus.getV3ReleaseGate();
+        setV3ReleaseGate(v3ReleaseData);
 
         const loreData = await commandBus.getLoreEntries();
         setLoreEntries(loreData);
@@ -476,6 +481,7 @@ export const useSettingsController = ({
         schedulerData,
         proactiveData,
         diagnosticsData,
+        v3ReleaseData,
         services,
         auditData,
         grantData,
@@ -488,6 +494,7 @@ export const useSettingsController = ({
         commandBus.getSchedulerState(),
         commandBus.getProactiveOs(),
         commandBus.getDiagnosticsBundle(),
+        commandBus.getV3ReleaseGate(),
         commandBus.getTtsServiceStatus(),
         commandBus.getSecurityAuditLog(),
         commandBus.getSecurityGrants(),
@@ -501,6 +508,7 @@ export const useSettingsController = ({
       setSchedulerJobs(schedulerData.jobs);
       setProactiveOs(proactiveData);
       setDiagnosticsBundle(diagnosticsData);
+      setV3ReleaseGate(v3ReleaseData);
       setTtsServices(services);
       setSecurityAuditLog(auditData);
       setSecurityGrants(grantData);
@@ -512,10 +520,11 @@ export const useSettingsController = ({
   };
 
   const refreshSchedulerQueues = async () => {
-    const [schedulerData, proactiveData, diagnosticsData, taskData, actionPlanData] = await Promise.all([
+    const [schedulerData, proactiveData, diagnosticsData, v3ReleaseData, taskData, actionPlanData] = await Promise.all([
       commandBus.getSchedulerState(),
       commandBus.getProactiveOs(),
       commandBus.getDiagnosticsBundle(),
+      commandBus.getV3ReleaseGate(),
       commandBus.listTasks(),
       commandBus.listActionPlans(),
     ]);
@@ -523,6 +532,7 @@ export const useSettingsController = ({
     setSchedulerJobs(schedulerData.jobs);
     setProactiveOs(proactiveData);
     setDiagnosticsBundle(diagnosticsData);
+    setV3ReleaseGate(v3ReleaseData);
     setTasks(taskData);
     setActionPlans(actionPlanData);
   };
@@ -544,6 +554,16 @@ export const useSettingsController = ({
       showSystemNotice(`诊断包已写入: ${result.path}`, 6000);
     } catch (err) {
       showSystemNotice(`诊断包导出失败: ${err}`, 6000);
+    }
+  };
+
+  const writeV3ReleaseEvidence = async () => {
+    try {
+      const result = await commandBus.writeV3ReleaseEvidence();
+      setV3ReleaseGate(result.snapshot);
+      showSystemNotice(`v3 release evidence 已写入: ${result.path}`, 7000);
+    } catch (err) {
+      showSystemNotice(`v3 release evidence 写入失败: ${err}`, 7000);
     }
   };
 
@@ -811,6 +831,7 @@ export const useSettingsController = ({
     schedulerState,
     proactiveOs,
     diagnosticsBundle,
+    v3ReleaseGate,
     memoryProfile,
     serviceLogTail,
     registeredProviders,
@@ -833,6 +854,7 @@ export const useSettingsController = ({
     tickScheduler,
     setProactiveMode,
     writeDiagnosticsBundle,
+    writeV3ReleaseEvidence,
     updateRoute,
     routeProviderOptions,
     routeModelOptions,

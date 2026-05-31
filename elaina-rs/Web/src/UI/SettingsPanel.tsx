@@ -23,6 +23,7 @@ import type {
   SecurityGrant,
   ServiceLogTail,
   TaskRecord,
+  V3ReleaseGateSnapshot,
 } from "../Service/commandBus";
 import { SettingsTabGeneral } from "./Settings/SettingsTabGeneral";
 import { SettingsTabMemory } from "./Settings/SettingsTabMemory";
@@ -88,6 +89,7 @@ export interface SettingsPanelModel {
   schedulerState: SchedulerState | null;
   proactiveOs: ProactiveOsSnapshot | null;
   diagnosticsBundle: DiagnosticsBundle | null;
+  v3ReleaseGate: V3ReleaseGateSnapshot | null;
   tasks: TaskRecord[];
   actionPlans: ActionPlan[];
   memoryProfile: MemoryProfile | null;
@@ -126,6 +128,7 @@ export interface SettingsPanelActions {
   onTickScheduler: () => void;
   onSetProactiveMode: (mode: ProactiveModeId) => void;
   onWriteDiagnosticsBundle: () => void;
+  onWriteV3ReleaseEvidence: () => void;
   onForceState: (newIntimacy: number | null, newMood: string | null) => void;
   onSetSkin: () => void;
   onClearMemory: () => void;
@@ -176,6 +179,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     schedulerState,
     proactiveOs,
     diagnosticsBundle,
+    v3ReleaseGate,
     tasks,
     actionPlans,
     memoryProfile,
@@ -213,6 +217,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     onTickScheduler,
     onSetProactiveMode,
     onWriteDiagnosticsBundle,
+    onWriteV3ReleaseEvidence,
     onForceState,
     onSetSkin,
     onClearMemory,
@@ -281,6 +286,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           schedulerState={schedulerState}
           proactiveOs={proactiveOs}
           diagnosticsBundle={diagnosticsBundle}
+          v3ReleaseGate={v3ReleaseGate}
           tasks={tasks}
           actionPlans={actionPlans}
           memoryProfile={memoryProfile}
@@ -305,6 +311,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           onTickScheduler={onTickScheduler}
           onSetProactiveMode={onSetProactiveMode}
           onWriteDiagnosticsBundle={onWriteDiagnosticsBundle}
+          onWriteV3ReleaseEvidence={onWriteV3ReleaseEvidence}
         />
 
         <SettingsTabGeneral

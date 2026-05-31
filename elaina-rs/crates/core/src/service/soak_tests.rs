@@ -187,7 +187,7 @@ mod soak_tests {
             assert!(result.is_ok(), "Readiness gate check {} failed", i);
             let payload = result.unwrap().payload;
             assert_eq!(payload["ready"], true, "Readiness gate failed at iteration {}", i);
-            assert_eq!(payload["version"], "object-architecture-v2.3.0");
+            assert_eq!(payload["version"], "object-architecture-v3.0.0");
         }
     }
 

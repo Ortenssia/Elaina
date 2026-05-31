@@ -14,6 +14,7 @@ import type {
   SecurityGrant,
   ServiceLogTail,
   TaskRecord,
+  V3ReleaseGateSnapshot,
 } from "./commandBus";
 import type { RuntimeSnapshot } from "./runtimeSnapshot";
 import type {
@@ -51,6 +52,7 @@ interface SettingsControllerForPanel {
   schedulerState: SchedulerState | null;
   proactiveOs: ProactiveOsSnapshot | null;
   diagnosticsBundle: DiagnosticsBundle | null;
+  v3ReleaseGate: V3ReleaseGateSnapshot | null;
   refreshOsConsole: () => void;
   runSchedulerJob: (id: string) => void;
   enableSchedulerJob: (id: string) => void;
@@ -58,6 +60,7 @@ interface SettingsControllerForPanel {
   tickScheduler: () => void;
   setProactiveMode: (mode: ProactiveModeId) => void;
   writeDiagnosticsBundle: () => void;
+  writeV3ReleaseEvidence: () => void;
   refreshTtsServiceStatus: () => void;
   registeredCapabilities: CapabilityDescriptor[];
   registeredProviders: ProviderDescriptor[];
@@ -141,6 +144,7 @@ export const useSettingsPanelBinding = ({
     schedulerState: settings.schedulerState,
     proactiveOs: settings.proactiveOs,
     diagnosticsBundle: settings.diagnosticsBundle,
+    v3ReleaseGate: settings.v3ReleaseGate,
     tasks: settings.tasks,
     actionPlans: settings.actionPlans,
     memoryProfile: settings.memoryProfile,
@@ -179,6 +183,7 @@ export const useSettingsPanelBinding = ({
     onTickScheduler: settings.tickScheduler,
     onSetProactiveMode: settings.setProactiveMode,
     onWriteDiagnosticsBundle: settings.writeDiagnosticsBundle,
+    onWriteV3ReleaseEvidence: settings.writeV3ReleaseEvidence,
     onForceState: settings.forceState,
     onSetSkin: settings.setSkin,
     onClearMemory: settings.clearMemory,

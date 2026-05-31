@@ -2,9 +2,9 @@
 
 ## Current Version
 
-`object-architecture-v2.3.0`
+`object-architecture-v3.0.0`
 
-This version hardens the dialogue pipeline against crashes and data loss, closes the cancellation gap, and fixes cross-cutting correctness bugs discovered during the code review pass.
+This version closes the v3 daily-role OS release gate: protocol closure, proactive modes, diagnostics/recovery, profile management, installer/update runway, backup/restore flow, and release evidence are all visible through runtime scopes and the OS Console.
 
 ## V3 Transition
 
@@ -19,6 +19,14 @@ The active v3.0 route is pinned in [V3_TRANSITION_FRAMEWORK.md](./V3_TRANSITION_
 `turn_2` is now active in code: `runtime.elaina` exposes `settings_read { scope: "proactive_os" }`, supports `settings_write { action: "set_proactive_mode" }`, and scheduler auto-execution is constrained by focus, quiet, companion, and maintenance policies. The OS console surfaces proactive mode controls, safe-auto-execute counts, task/action timeline, and permission-center summary.
 
 `turn_3` is now active in code: `runtime.elaina` exposes `settings_read { scope: "diagnostics_bundle" }`, supports `settings_write { action: "write_diagnostics_bundle" }`, scheduler state corruption is preserved to a `.corrupt.*` copy while defaults are restored, and supervisor/TTS status reports restart attempts, restart limits, and restart-limited state. The OS console surfaces degraded-state, diagnostics export, scheduler recovery, and backup/restore smoke metadata.
+
+`turn_4` is now active in code: `runtime.elaina` exposes `settings_read { scope: "v3_release_gate" }`, supports `settings_write { action: "write_v3_release_evidence" }`, readiness reports `object-architecture-v3.0.0`, and the OS console surfaces profile catalog, installer/update manifest, stable backup/restore flow, release commands, soak targets, and evidence output path.
+
+`object-architecture-v3.0.0` closes the transition program:
+- `v3_release_gate` returns profile catalog, installer/update manifest, backup/restore flow, release evidence requirements, and final checks.
+- `write_v3_release_evidence` writes a timestamped JSON evidence report under `Data/Runtime/release_evidence`.
+- Readiness gate includes `v3_release_gate` and reports `object-architecture-v3.0.0`.
+- Release gate script verifies the v3 runtime scopes, diagnostics/recovery, scheduler corruption recovery, supervisor restart limits, and release evidence surface.
 
 `object-architecture-v2.3.0` introduces the stability and correctness hardening pass:
 - **Mutex poisoning recovery**: `SQLiteMemoryRepository` now uses a `lock_conn()` helper that recovers from poisoned Mutex state instead of panicking on all 26 lock sites. SQLite WAL mode ensures the connection remains usable after recovery.
@@ -407,7 +415,7 @@ The v2.3.0 pass was source-validated: `cargo check --workspace`, `cargo test -p 
 
 `cargo fmt --check` parses the Rust sources far enough to produce formatting diffs, but the repository has pre-existing rustfmt drift in unrelated files, so it is not currently a clean formatting gate.
 
-The expected current runtime gate is: `settings_read { scope: "readiness_gate" }` reports `object-architecture-v2.3.0` and includes all v2.x hardening checks.
+The expected current runtime gate is: `settings_read { scope: "readiness_gate" }` reports `object-architecture-v3.0.0` and includes all v3 transition checks.
 
 Soak tests in `service/soak_tests.rs` are all `#[ignore]` and require real services/hardware. Run with `cargo test --workspace -- --ignored`.
 

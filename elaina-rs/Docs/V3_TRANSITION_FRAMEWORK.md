@@ -73,6 +73,12 @@ Required outcomes:
 - Stable backup/restore flow.
 - Release-gate evidence report.
 
+Runtime surface:
+- `runtime.elaina` exposes `settings_read { scope: "v3_release_gate" }`.
+- `runtime.elaina` supports `settings_write { action: "write_v3_release_evidence" }`.
+- Readiness gate reports `object-architecture-v3.0.0` and includes a `v3_release_gate` check.
+- OS Console surfaces profile catalog, installer/update manifest, backup/restore flow, and release evidence path.
+
 Exit gate:
 - `cargo test --workspace`
 - `npm run build`
@@ -94,6 +100,7 @@ Required runtime scopes:
 - `v3_transition_framework`
 - `proactive_os`
 - `diagnostics_bundle`
+- `v3_release_gate`
 
 Required protocol commands:
 - `window_quit`
