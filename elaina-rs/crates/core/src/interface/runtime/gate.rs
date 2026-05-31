@@ -256,7 +256,7 @@ impl super::AppRuntime {
                 serde_json::json!({
                     "scope": "v4_release_gate",
                     "write_action": "write_v4_release_evidence",
-                    "version": "object-architecture-v4.0.1"
+                    "version": "object-architecture-v4.1.0"
                 }),
             ),
         ];
@@ -265,7 +265,7 @@ impl super::AppRuntime {
             .all(|check| check["ok"].as_bool().unwrap_or(false));
 
         Ok(serde_json::json!({
-            "version": "object-architecture-v4.0.1",
+            "version": "object-architecture-v4.1.0",
             "ready": ready,
             "checks": checks,
         }))
@@ -288,7 +288,7 @@ impl super::AppRuntime {
     ) -> Result<crate::service::diagnostics::DiagnosticsBundle> {
         Ok(build_diagnostics_bundle(
             serde_json::json!({
-                "version": "object-architecture-v4.0.1",
+                "version": "object-architecture-v4.1.0",
                 "ready": self.scheduler_state_path.exists(),
                 "source": "diagnostics_snapshot"
             }),

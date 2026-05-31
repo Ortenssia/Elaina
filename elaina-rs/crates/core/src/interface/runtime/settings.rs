@@ -12,6 +12,7 @@ use crate::loader::paths::{
     get_characters_dir, get_config_dir, get_project_root, list_available_skins,
 };
 use crate::renderer::resource::ensure_psd_cache;
+use crate::service::agent::web_search::clear_browser_page_cache;
 use crate::service::diagnostics::write_diagnostics_bundle;
 use crate::service::memory::profile::build_memory_profile;
 use crate::service::memory::rules::classify_intimacy_level;
@@ -323,6 +324,14 @@ impl super::AppRuntime {
             "write_v4_release_evidence" => {
                 let snapshot = self.build_v4_release_gate_snapshot()?;
                 serde_json::to_value(write_v4_release_evidence(snapshot)?).map_err(AppError::from)
+            }
+            "clear_browser_page_cache" => {
+                let (path, removed_files) = clear_browser_page_cache()?;
+                Ok(serde_json::json!({
+                    "success": true,
+                    "cache_path": path.display().to_string(),
+                    "removed_files": removed_files,
+                }))
             }
             "create_task" => {
                 let title = payload_str(command, "title")?;

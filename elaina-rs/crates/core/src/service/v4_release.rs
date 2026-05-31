@@ -209,9 +209,9 @@ pub fn build_v4_release_gate_snapshot(
     let ready = final_checks.iter().all(|check| check.ok);
 
     V4ReleaseGateSnapshot {
-        version: "object-architecture-v4.0.1",
-        target: "elaina-object-architecture-v4.0",
-        baseline: "object-architecture-v3.3.0",
+        version: "object-architecture-v4.1.0",
+        target: "elaina-personal-role-os-v4.1",
+        baseline: "object-architecture-v4.0.1",
         ready,
         generated_at: Utc::now(),
         backend_protocol,
@@ -338,7 +338,7 @@ mod tests {
         };
         let diagnostics = build_diagnostics_bundle(
             serde_json::json!({ "ready": true }),
-            std::path::Path::new("Data/Runtime/scheduler_state.json"),
+            std::path::Path::new("Characters/Elaina/World/Runtime/scheduler_state.json"),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -356,8 +356,9 @@ mod tests {
             "elaina.backend.v1.0",
         );
 
-        assert_eq!(snapshot.version, "object-architecture-v4.0.1");
-        assert_eq!(snapshot.target, "elaina-object-architecture-v4.0");
+        assert_eq!(snapshot.version, "object-architecture-v4.1.0");
+        assert_eq!(snapshot.target, "elaina-personal-role-os-v4.1");
+        assert_eq!(snapshot.baseline, "object-architecture-v4.0.1");
         assert!(snapshot.ready);
         assert!(snapshot
             .platform_requirements

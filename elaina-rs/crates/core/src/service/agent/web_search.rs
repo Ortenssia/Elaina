@@ -1,4 +1,25 @@
+use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::env;
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const PAGE_READ_MAX_BYTES: usize = 1_500_000;
+const PAGE_TEXT_MAX_CHARS: usize = 16_000;
+const CACHE_SCHEMA_VERSION: &str = "elaina.browser.page-cache.v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebPageReadResult {
+    pub version: String,
+    pub url: String,
+    pub title: String,
+    pub text: String,
+    pub cached_at_unix: u64,
+    pub cache_path: String,
+    pub truncated: bool,
+}
 
 /// Search the web using a configured backend.
 ///
@@ -31,6 +52,162 @@ pub async fn web_search(query: &str) -> String {
             other
         ),
     }
+}
+
+/// Fetch a page with a lightweight HTTP client and extract readable text.
+///
+/// This is the "A" side of the Elaina browser design: cheap, deterministic,
+/// cacheable page reading for agent context. It intentionally does not execute
+/// JavaScript; pages that require rendering should be opened through the
+/// dedicated Elaina browser window.
+pub async fn read_web_page(url: &str) -> String {
+    let url = match normalize_http_url(url) {
+        Ok(url) => url,
+        Err(message) => return message,
+    };
+
+    let client = match reqwest::Client::builder()
+        .user_agent("ElainaBrowser/0.1 (+local companion assistant)")
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return format!("Error building HTTP client: {}", e),
+    };
+
+    let response = match client.get(url.clone()).send().await {
+        Ok(response) => response,
+        Err(error) => return format!("Error reading web page: {}", error),
+    };
+
+    let status = response.status();
+    if !status.is_success() {
+        return format!("Error reading web page: HTTP {}", status);
+    }
+
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+
+    let bytes = match response.bytes().await {
+        Ok(bytes) => bytes,
+        Err(error) => return format!("Error reading page body: {}", error),
+    };
+
+    let byte_truncated = bytes.len() > PAGE_READ_MAX_BYTES;
+    let body = String::from_utf8_lossy(&bytes[..bytes.len().min(PAGE_READ_MAX_BYTES)]).to_string();
+    let (title, text) = if content_type.contains("html") || looks_like_html(&body) {
+        extract_readable_html(&body)
+    } else {
+        ("Untitled".to_string(), normalize_whitespace(&body))
+    };
+
+    let (text, text_truncated) = truncate_chars(&text, PAGE_TEXT_MAX_CHARS);
+    let result = WebPageReadResult {
+        version: CACHE_SCHEMA_VERSION.to_string(),
+        url: url.to_string(),
+        title,
+        text,
+        cached_at_unix: unix_now(),
+        cache_path: String::new(),
+        truncated: byte_truncated || text_truncated,
+    };
+
+    match write_page_cache(&result) {
+        Ok(cache_path) => {
+            let mut result = result;
+            result.cache_path = cache_path.display().to_string();
+            format_page_read_result(&result)
+        }
+        Err(error) => {
+            let mut rendered = format_page_read_result(&result);
+            rendered.push_str(&format!("\n\nCache: not written ({})", error));
+            rendered
+        }
+    }
+}
+
+pub async fn extract_web_links(url: &str) -> String {
+    let url = match normalize_http_url(url) {
+        Ok(url) => url,
+        Err(message) => return message,
+    };
+    let client = match reqwest::Client::builder()
+        .user_agent("ElainaBrowser/0.1 (+local companion assistant)")
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return format!("Error building HTTP client: {}", e),
+    };
+    let html = match client.get(url.clone()).send().await {
+        Ok(response) => match response.text().await {
+            Ok(text) => text,
+            Err(error) => return format!("Error reading page body: {}", error),
+        },
+        Err(error) => return format!("Error reading web page: {}", error),
+    };
+
+    let Ok(link_re) = Regex::new("(?is)<a\\s+[^>]*href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>") else {
+        return "Error building link extractor.".to_string();
+    };
+    let tag_re = Regex::new("(?is)<[^>]+>").ok();
+    let mut links = Vec::new();
+    for captures in link_re.captures_iter(&html).take(80) {
+        let raw_href = captures.get(1).map(|m| m.as_str()).unwrap_or("").trim();
+        if raw_href.is_empty() || raw_href.starts_with('#') || raw_href.starts_with("javascript:") {
+            continue;
+        }
+        let absolute = match url.join(raw_href) {
+            Ok(url) if matches!(url.scheme(), "http" | "https") => url,
+            _ => continue,
+        };
+        let raw_label = captures.get(2).map(|m| m.as_str()).unwrap_or("");
+        let label = if let Some(tag_re) = &tag_re {
+            normalize_whitespace(&decode_html_entities(&tag_re.replace_all(raw_label, " ")))
+        } else {
+            normalize_whitespace(&decode_html_entities(raw_label))
+        };
+        links.push(format!(
+            "- {}{}",
+            absolute,
+            if label.is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", label)
+            }
+        ));
+    }
+
+    if links.is_empty() {
+        "No links found.".to_string()
+    } else {
+        links.join("\n")
+    }
+}
+
+pub fn validate_browser_url(url: &str) -> Result<String, String> {
+    normalize_http_url(url).map(|url| url.to_string())
+}
+
+pub fn clear_browser_page_cache() -> std::io::Result<(PathBuf, usize)> {
+    let cache_dir = browser_cache_dir();
+    if !cache_dir.exists() {
+        return Ok((cache_dir, 0));
+    }
+
+    let mut removed = 0;
+    for entry in fs::read_dir(&cache_dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            fs::remove_file(entry.path())?;
+            removed += 1;
+        }
+    }
+    Ok((cache_dir, removed))
 }
 
 async fn search_brave(query: &str) -> String {
@@ -86,5 +263,199 @@ async fn search_brave(query: &str) -> String {
         "No results found.".to_string()
     } else {
         results.join("\n\n")
+    }
+}
+
+fn normalize_http_url(raw: &str) -> Result<reqwest::Url, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Error: URL cannot be empty.".to_string());
+    }
+    let url =
+        reqwest::Url::parse(trimmed).map_err(|error| format!("Error: invalid URL: {}", error))?;
+    match url.scheme() {
+        "http" | "https" => Ok(url),
+        other => Err(format!(
+            "Error: unsupported URL scheme '{}'. Only http and https are allowed.",
+            other
+        )),
+    }
+}
+
+fn looks_like_html(body: &str) -> bool {
+    let lower = body
+        .get(..body.len().min(512))
+        .unwrap_or(body)
+        .to_lowercase();
+    lower.contains("<html") || lower.contains("<body") || lower.contains("<!doctype html")
+}
+
+fn extract_readable_html(html: &str) -> (String, String) {
+    let title = Regex::new("(?is)<title[^>]*>(.*?)</title>")
+        .ok()
+        .and_then(|re| re.captures(html))
+        .and_then(|captures| captures.get(1).map(|m| decode_html_entities(m.as_str())))
+        .map(|title| normalize_whitespace(&title))
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| "Untitled".to_string());
+
+    let mut cleaned = html.to_string();
+    for pattern in [
+        "(?is)<script[^>]*>.*?</script>",
+        "(?is)<style[^>]*>.*?</style>",
+        "(?is)<noscript[^>]*>.*?</noscript>",
+        "(?is)<svg[^>]*>.*?</svg>",
+        "(?is)<!--.*?-->",
+    ] {
+        if let Ok(re) = Regex::new(pattern) {
+            cleaned = re.replace_all(&cleaned, " ").to_string();
+        }
+    }
+
+    if let Ok(block_re) =
+        Regex::new("(?is)</(p|div|section|article|main|header|footer|li|h[1-6]|tr)>")
+    {
+        cleaned = block_re.replace_all(&cleaned, "\n").to_string();
+    }
+    if let Ok(tag_re) = Regex::new("(?is)<[^>]+>") {
+        cleaned = tag_re.replace_all(&cleaned, " ").to_string();
+    }
+
+    let text = normalize_whitespace(&decode_html_entities(&cleaned));
+    (title, text)
+}
+
+fn decode_html_entities(input: &str) -> String {
+    input
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+}
+
+fn normalize_whitespace(input: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    let mut last_was_space = false;
+    let mut newline_count = 0;
+
+    for ch in input.chars() {
+        if ch == '\n' || ch == '\r' {
+            if newline_count < 2 {
+                output.push('\n');
+            }
+            newline_count += 1;
+            last_was_space = false;
+        } else if ch.is_whitespace() {
+            if !last_was_space {
+                output.push(' ');
+            }
+            last_was_space = true;
+            newline_count = 0;
+        } else {
+            output.push(ch);
+            last_was_space = false;
+            newline_count = 0;
+        }
+    }
+
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn truncate_chars(input: &str, max_chars: usize) -> (String, bool) {
+    let mut output = String::new();
+    for (index, ch) in input.chars().enumerate() {
+        if index >= max_chars {
+            return (output, true);
+        }
+        output.push(ch);
+    }
+    (output, false)
+}
+
+fn format_page_read_result(result: &WebPageReadResult) -> String {
+    format!(
+        "Title: {}\nURL: {}\nTruncated: {}\nCache: {}\n\n{}",
+        result.title, result.url, result.truncated, result.cache_path, result.text
+    )
+}
+
+fn write_page_cache(result: &WebPageReadResult) -> std::io::Result<PathBuf> {
+    let cache_dir = browser_cache_dir();
+    fs::create_dir_all(&cache_dir)?;
+    let cache_path = cache_dir.join(format!("{}.json", fnv1a_64_hex(&result.url)));
+    let mut cached = result.clone();
+    cached.cache_path = cache_path.display().to_string();
+    let json = serde_json::to_string_pretty(&cached).map_err(std::io::Error::other)?;
+    let mut file = fs::File::create(&cache_path)?;
+    file.write_all(json.as_bytes())?;
+    Ok(cache_path)
+}
+
+fn browser_cache_dir() -> PathBuf {
+    crate::loader::paths::get_elaina_world_dir()
+        .join("Browser")
+        .join("page_cache")
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default()
+}
+
+fn fnv1a_64_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in input.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_extraction_removes_script_and_keeps_title() {
+        let html = r#"
+            <html><head><title>Test &amp; Page</title><script>secret()</script></head>
+            <body><h1>Hello</h1><p>World&nbsp;again.</p></body></html>
+        "#;
+
+        let (title, text) = extract_readable_html(html);
+
+        assert_eq!(title, "Test & Page");
+        assert!(text.contains("Hello"));
+        assert!(text.contains("World again."));
+        assert!(!text.contains("secret"));
+    }
+
+    #[test]
+    fn browser_url_allows_only_http_and_https() {
+        assert!(validate_browser_url("https://example.com").is_ok());
+        assert!(validate_browser_url("http://example.com").is_ok());
+        assert!(validate_browser_url("file:///C:/secret.txt").is_err());
+    }
+
+    #[test]
+    fn cache_key_is_stable() {
+        assert_eq!(
+            fnv1a_64_hex("https://example.com"),
+            fnv1a_64_hex("https://example.com")
+        );
+        assert_ne!(
+            fnv1a_64_hex("https://example.com/a"),
+            fnv1a_64_hex("https://example.com/b")
+        );
     }
 }

@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { commandBus } from "./commandBus";
 
 export interface ObjectEventEnvelope {
   protocol_version: string;
@@ -130,6 +131,19 @@ export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers)
     if (!payload || typeof payload !== "object") return;
     if ("SkinChanged" in payload) {
       window.location.reload();
+    }
+    if ("BrowserOpen" in payload) {
+      const data = payload.BrowserOpen as { url?: string; title?: string };
+      const url = String(data.url ?? "");
+      if (url) {
+        void commandBus.openElainaBrowser({
+          url,
+          title: data.title || "Elaina 观测镜",
+        });
+      }
+    }
+    if ("BrowserClose" in payload) {
+      void commandBus.closeElainaBrowser();
     }
     if ("CharacterChanged" in payload) {
       window.location.reload();

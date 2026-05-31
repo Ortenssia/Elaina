@@ -1,5 +1,6 @@
 import React from "react";
 import type { CapabilityDescriptor, ProviderDescriptor, SecurityGrant } from "../../Service/commandBus";
+import { commandBus } from "../../Service/commandBus";
 import type { SettingsTab } from "../../Service/settingsTypes";
 
 interface AgentProfile {
@@ -65,6 +66,8 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
   const [mcpEndpoints, setMcpEndpoints] = React.useState<McpEndpoint[]>(() =>
     loadJson("elaina_mcp_endpoints", []),
   );
+  const [browserUrl, setBrowserUrl] = React.useState("https://search.brave.com/");
+  const [browserCacheStatus, setBrowserCacheStatus] = React.useState("");
 
   if (settingsTab !== "extensions") return null;
 
@@ -82,6 +85,52 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
 
   return (
     <div className="flex flex-col gap-4 text-sm">
+      <section className="rounded-xl border border-amber-300/20 bg-amber-400/10 p-3">
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <div>
+            <div className="text-zinc-100 font-bold">Elaina 观测镜</div>
+            <div className="text-[11px] text-zinc-300/80">
+              使用独立 WebView profile 打开网页，和你的主浏览器数据隔离。
+            </div>
+          </div>
+          <span className="rounded-full border border-amber-200/25 bg-black/20 px-2 py-1 text-[10px] font-bold text-amber-100">
+            Browser Service
+          </span>
+        </div>
+        <div className="grid grid-cols-[1fr_84px_84px_84px] gap-2">
+          <input
+            value={browserUrl}
+            onChange={(event) => setBrowserUrl(event.target.value)}
+            className="min-w-0 px-3 py-2 rounded-lg bg-[#101a36]/80 border border-white/10 text-white"
+            placeholder="https://example.com"
+          />
+          <button
+            onClick={() => void commandBus.openElainaBrowser({ url: browserUrl, title: "Elaina 观测镜" })}
+            className="px-3 py-2 rounded-lg bg-amber-600/90 hover:bg-amber-500 text-white text-xs font-bold"
+          >
+            打开
+          </button>
+          <button
+            onClick={() => void commandBus.closeElainaBrowser()}
+            className="px-3 py-2 rounded-lg bg-zinc-700/90 hover:bg-zinc-600 text-white text-xs font-bold"
+          >
+            关闭
+          </button>
+          <button
+            onClick={async () => {
+              const result = await commandBus.clearBrowserPageCache();
+              setBrowserCacheStatus(`已清理 ${result.removed_files} 个页面缓存`);
+            }}
+            className="px-3 py-2 rounded-lg bg-zinc-700/90 hover:bg-zinc-600 text-white text-xs font-bold"
+          >
+            清缓存
+          </button>
+        </div>
+        {browserCacheStatus && (
+          <div className="mt-2 text-[11px] text-amber-100/80">{browserCacheStatus}</div>
+        )}
+      </section>
+
       <section className="rounded-xl border border-white/10 bg-white/5 p-3">
         <div className="flex items-center justify-between gap-3 mb-3">
           <div>

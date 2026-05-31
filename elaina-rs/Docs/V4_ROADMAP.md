@@ -1,10 +1,10 @@
 # V4 Roadmap
 
-Target: `elaina-object-architecture-v4.0`
+Target: `elaina-personal-role-os-v4.1`
 
 Baseline: `object-architecture-v3.3.0`
 
-Current release gate: `object-architecture-v4.0.1`
+Current release gate: `object-architecture-v4.1.0`
 
 ## Positioning
 
@@ -180,13 +180,17 @@ Conversation 2: promote protocol and semantic-event evidence toward v4 by wiring
 
 Conversation 3: close the remaining platform graduation checks, bump the runtime readiness version to `object-architecture-v4.0.0`, and produce final v4 release evidence. Status: complete.
 
-## v4.0.1 Release Hygiene
+## v4.1.0 Personal Role OS Foundation
 
-v4.0.1 is the first patch release after the v4.0 platform gate. It does not expand the platform surface; it keeps the shipped runtime and release documentation synchronized.
+v4.1.0 is the first foundation hardening release after the v4.0 platform gate. It shifts the line of work from broad platform graduation toward a reliable personal role OS that can later support cyber-life experiments.
 
 Deliverables:
 
-- Bump readiness and v4 release gate reporting to `object-architecture-v4.0.1`.
+- Bump readiness and v4 release gate reporting to `object-architecture-v4.1.0`.
 - Synchronize README, roadmap, and architecture status with the current release gate.
-- Teach `npm run check:release-gate` to reject stale v4.0.0 documentation and stale core-test counts.
-- Preserve the v4.0 evidence loop: `cargo check --workspace`, `cargo test -p elaina-core`, `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+- Add the two-layer Elaina browser design: lightweight HTTP page reading plus a dedicated visual browser window.
+- Keep browser/page-reader artifacts in `Characters/Elaina/World` while leaving memory in Memora / the configured memory repository.
+- Give `browser.elaina` an isolated WebView profile and restrict external URLs to `http` and `https`.
+- Move Elaina-created TODO and scheduler artifacts into World.
+- Refresh the settings shell into clearer OS/model/provider surfaces.
+- Preserve the evidence loop: `cargo check --workspace`, `cargo test -p elaina-core`, `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.

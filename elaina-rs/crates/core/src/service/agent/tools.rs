@@ -7,13 +7,83 @@ pub fn get_agent_tools() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "web_search",
-                "description": "Searches the web using DuckDuckGo to get current information.",
+                "description": "Searches the web using the configured search backend to get current information.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "query": {"type": "string", "description": "The search query string."}
                     },
                     "required": ["query"],
+                    "additionalProperties": false,
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "read_web_page",
+                "description": "Reads a public http/https web page through Elaina's lightweight page reader. It does not execute JavaScript; use open_elaina_browser when a page needs visual inspection.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string", "description": "The http or https URL to read."}
+                    },
+                    "required": ["url"],
+                    "additionalProperties": false,
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "open_elaina_browser",
+                "description": "Opens a public http/https URL in Elaina's dedicated browser window (观测镜) using an isolated browser profile.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string", "description": "The http or https URL to open."},
+                        "title": {"type": "string", "description": "Optional browser window title."}
+                    },
+                    "required": ["url"],
+                    "additionalProperties": false,
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "extract_web_links",
+                "description": "Extracts public http/https links from a page without executing JavaScript.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string", "description": "The http or https URL to inspect."}
+                    },
+                    "required": ["url"],
+                    "additionalProperties": false,
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "close_elaina_browser",
+                "description": "Closes Elaina's dedicated browser window if it is open.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false,
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "clear_browser_page_cache",
+                "description": "Clears Elaina's lightweight web page text cache under Characters/Elaina/World/Browser/page_cache.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
                     "additionalProperties": false,
                 }
             }
@@ -76,7 +146,7 @@ pub fn get_agent_tools() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "manage_todos",
-                "description": "Manages a local markdown TODO checklist file (TODO.md) in the workspace.",
+                "description": "Manages Elaina's local markdown TODO checklist file under Characters/Elaina/World/TODO.md.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -117,6 +187,32 @@ pub async fn execute_tool(
             let query = args.get("query").and_then(|q| q.as_str()).unwrap_or("");
             web_search(query).await
         }
+        "read_web_page" => {
+            let url = args.get("url").and_then(|u| u.as_str()).unwrap_or("");
+            read_web_page(url).await
+        }
+        "open_elaina_browser" => {
+            let url = args.get("url").and_then(|u| u.as_str()).unwrap_or("");
+            let title = args
+                .get("title")
+                .and_then(|t| t.as_str())
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or("Elaina 观测镜");
+            open_elaina_browser(url, title, event_bus)
+        }
+        "extract_web_links" => {
+            let url = args.get("url").and_then(|u| u.as_str()).unwrap_or("");
+            extract_web_links(url).await
+        }
+        "close_elaina_browser" => close_elaina_browser(event_bus),
+        "clear_browser_page_cache" => match clear_browser_page_cache() {
+            Ok((path, removed)) => format!(
+                "Cleared Elaina browser page cache: removed {} files from {}",
+                removed,
+                path.display()
+            ),
+            Err(error) => format!("Error clearing browser page cache: {}", error),
+        },
         "read_file" => {
             let filepath = args.get("filepath").and_then(|f| f.as_str()).unwrap_or("");
             read_file(filepath)
@@ -145,7 +241,30 @@ pub async fn execute_tool(
     }
 }
 
-pub use super::web_search::web_search;
+pub use super::web_search::{
+    clear_browser_page_cache, extract_web_links, read_web_page, validate_browser_url, web_search,
+};
+
+fn open_elaina_browser(url: &str, title: &str, event_bus: &crate::eventbus::EventBus) -> String {
+    let url = match validate_browser_url(url) {
+        Ok(url) => url,
+        Err(message) => return message,
+    };
+    event_bus.emit(crate::eventbus::AppEvent::Ui(
+        crate::eventbus::UiEvent::BrowserOpen {
+            url: url.clone(),
+            title: title.to_string(),
+        },
+    ));
+    format!("Requested Elaina browser open: {}", url)
+}
+
+fn close_elaina_browser(event_bus: &crate::eventbus::EventBus) -> String {
+    event_bus.emit(crate::eventbus::AppEvent::Ui(
+        crate::eventbus::UiEvent::BrowserClose,
+    ));
+    "Requested Elaina browser close.".to_string()
+}
 
 // ── Tool 2: Read File ────────────────────────────────────────────────────────
 
@@ -355,8 +474,8 @@ fn change_avatar_skin(skin_name: &str, event_bus: &crate::eventbus::EventBus) ->
 // ── Tool 5: Manage Todos ─────────────────────────────────────────────────────
 
 fn manage_todos(action: &str, task_text: &str, task_index: i32) -> String {
-    let root = crate::loader::paths::get_project_root();
-    let todo_path = root.join("TODO.md");
+    let world_dir = crate::loader::paths::get_elaina_world_dir();
+    let todo_path = world_dir.join("TODO.md");
 
     let mut todos = Vec::new();
     if todo_path.exists() {
@@ -377,7 +496,8 @@ fn manage_todos(action: &str, task_text: &str, task_index: i32) -> String {
     let msg = match action_lower.as_str() {
         "list" => {
             if todos.is_empty() {
-                return "Task list in TODO.md is currently empty.".to_string();
+                return "Task list in Characters/Elaina/World/TODO.md is currently empty."
+                    .to_string();
             }
             let mut formatted = vec!["Elaina's Task Board:".to_string()];
             for (idx, task) in todos.iter().enumerate() {
@@ -436,8 +556,12 @@ fn manage_todos(action: &str, task_text: &str, task_index: i32) -> String {
         file_content.push('\n');
     }
 
+    if let Err(e) = std::fs::create_dir_all(&world_dir) {
+        return format!("Error creating Elaina World directory: {}", e);
+    }
+
     match std::fs::write(&todo_path, file_content) {
         Ok(_) => msg,
-        Err(e) => format!("Error saving TODO.md: {}", e),
+        Err(e) => format!("Error saving Characters/Elaina/World/TODO.md: {}", e),
     }
 }

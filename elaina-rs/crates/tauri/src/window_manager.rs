@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -26,6 +26,12 @@ pub struct WindowDescriptor {
     pub always_on_top: bool,
 }
 
+impl WindowDescriptor {
+    fn is_elaina_browser_window(&self) -> bool {
+        self.id == "browser.elaina"
+    }
+}
+
 pub struct WindowManager {
     app_handle: AppHandle,
     managed_windows: Mutex<HashMap<String, bool>>,
@@ -41,14 +47,40 @@ impl WindowManager {
 
     pub fn open_window(&self, descriptor: WindowDescriptor) -> Result<()> {
         let mut managed = self.managed_windows.lock().unwrap();
+        let is_browser = descriptor.is_elaina_browser_window();
 
-        // If already open, just focus it
+        // If already open, focus app windows. The dedicated browser is reopened
+        // so a new requested URL replaces the current page while preserving the
+        // isolated profile directory.
         if let Some(window) = self.app_handle.get_webview_window(&descriptor.id) {
-            let _ = window.set_focus();
-            return Ok(());
+            if is_browser {
+                let _ = window.close();
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            } else {
+                let _ = window.set_focus();
+                return Ok(());
+            }
         }
 
-        let url = WebviewUrl::App("index.html".into());
+        let url = if descriptor.url.starts_with("http://") || descriptor.url.starts_with("https://")
+        {
+            if !is_browser {
+                return Err("External URLs are only allowed for browser.elaina".to_string());
+            }
+            WebviewUrl::External(
+                Url::parse(&descriptor.url)
+                    .map_err(|error| format!("Invalid browser URL: {error}"))?,
+            )
+        } else {
+            WebviewUrl::App(descriptor.url.clone().into())
+        };
+
+        if is_browser
+            && !(descriptor.url.starts_with("http://") || descriptor.url.starts_with("https://"))
+        {
+            return Err("browser.elaina only opens http/https URLs".to_string());
+        }
+
         let init_script = format!("window.__ELAINA_WINDOW_ID__ = '{}';", descriptor.id);
         let mut builder = WebviewWindowBuilder::new(&self.app_handle, &descriptor.id, url)
             .initialization_script(&init_script)
@@ -63,7 +95,14 @@ impl WindowManager {
 
         #[cfg(target_os = "windows")]
         {
-            if let Ok(mut local_data) = self.app_handle.path().app_local_data_dir() {
+            if descriptor.is_elaina_browser_window() {
+                let profile_dir = elaina_core::loader::paths::get_elaina_world_dir()
+                    .join("Browser")
+                    .join("elaina_profile");
+                std::fs::create_dir_all(&profile_dir)
+                    .map_err(|error| format!("Failed to create Elaina browser profile: {error}"))?;
+                builder = builder.data_directory(profile_dir);
+            } else if let Ok(mut local_data) = self.app_handle.path().app_local_data_dir() {
                 local_data.push(format!("profile_{}", descriptor.id));
                 builder = builder.data_directory(local_data);
             }

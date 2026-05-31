@@ -271,7 +271,7 @@ mod tests {
         };
         let diagnostics = build_diagnostics_bundle(
             serde_json::json!({ "ready": true }),
-            std::path::Path::new("Data/Runtime/scheduler_state.json"),
+            std::path::Path::new("Characters/Elaina/World/Runtime/scheduler_state.json"),
             Vec::new(),
             Vec::new(),
             Vec::new(),

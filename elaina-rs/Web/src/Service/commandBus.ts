@@ -463,6 +463,17 @@ export interface PluginInvokePayload {
   payload?: Record<string, unknown>;
 }
 
+export interface ElainaBrowserOpenPayload {
+  url: string;
+  title?: string;
+}
+
+export interface BrowserCacheClearResult {
+  success: boolean;
+  cache_path: string;
+  removed_files: number;
+}
+
 export interface HitZoneDescriptor {
   id: string;
   name: string;
@@ -1054,6 +1065,31 @@ export const commandBus = {
 
   closeWindow: (id: ManagedWindowId) =>
     dispatchProtocolCommand("window.main", "window_close", { id }).then(() => undefined),
+
+  closeElainaBrowser: () =>
+    dispatchProtocolCommand("window.main", "window_close", { id: "browser.elaina" }).then(
+      () => undefined,
+    ),
+
+  openElainaBrowser: ({ url, title }: ElainaBrowserOpenPayload) =>
+    dispatchProtocolCommand("window.main", "window_open", {
+      descriptor: {
+        id: "browser.elaina",
+        title: title || "Elaina 观测镜",
+        url,
+        width: 1180,
+        height: 780,
+        resizable: true,
+        transparent: false,
+        decorations: true,
+        always_on_top: false,
+      },
+    }).then(() => undefined),
+
+  clearBrowserPageCache: () =>
+    dispatchProtocolPayload<BrowserCacheClearResult>("runtime.elaina", "settings_write", {
+      action: "clear_browser_page_cache",
+    }),
 
   getMyLabel: () =>
     invoke<string>("get_my_label"),

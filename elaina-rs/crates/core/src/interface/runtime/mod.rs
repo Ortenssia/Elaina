@@ -2,14 +2,14 @@
 // Handler methods live in submodules by responsibility.
 // See Docs/OBJECT_ARCHITECTURE_STATUS.md#file-length-guidelines for the split policy.
 
-pub mod helpers;
-mod settings;
-mod scheduler;
 mod executor;
 mod gate;
-mod tts_scan;
+pub mod helpers;
+mod scheduler;
+mod settings;
 #[cfg(test)]
 mod tests;
+mod tts_scan;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -24,14 +24,10 @@ use crate::interface::security::SecurityDecision;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus, ProtocolError};
 use crate::loader::character::CharacterCatalog;
 use crate::loader::config::RuntimeConfig;
-use crate::loader::paths::{
-    get_characters_dir, get_project_root,
-};
+use crate::loader::paths::{get_characters_dir, get_elaina_world_dir, get_project_root};
 use crate::service::proactive_os::ProactiveModeId;
 use crate::service::scheduler::SchedulerStore;
-use crate::service::task::{
-    ActionPlanStore, TaskStore,
-};
+use crate::service::task::{ActionPlanStore, TaskStore};
 use crate::{AppError, Result};
 
 use crate::interface::security::SecurityGuard;
@@ -70,10 +66,26 @@ impl AppRuntime {
             tracing::warn!("Failed to restore action plans: {error}");
             Vec::new()
         });
-        let scheduler_state_path = get_project_root()
+        let scheduler_state_path = get_elaina_world_dir()
+            .join("Runtime")
+            .join("scheduler_state.json");
+        let legacy_scheduler_state_path = get_project_root()
             .join("Data")
             .join("Runtime")
             .join("scheduler_state.json");
+        if !scheduler_state_path.exists() && legacy_scheduler_state_path.exists() {
+            if let Some(parent) = scheduler_state_path.parent() {
+                if let Err(error) = std::fs::create_dir_all(parent) {
+                    tracing::warn!("Failed to create Elaina World runtime directory: {error}");
+                } else if let Err(error) =
+                    std::fs::copy(&legacy_scheduler_state_path, &scheduler_state_path)
+                {
+                    tracing::warn!(
+                        "Failed to migrate scheduler state into Elaina World directory: {error}"
+                    );
+                }
+            }
+        }
         let scheduler =
             SchedulerStore::from_state_file(&scheduler_state_path).unwrap_or_else(|error| {
                 tracing::warn!("Failed to restore scheduler state: {error}");

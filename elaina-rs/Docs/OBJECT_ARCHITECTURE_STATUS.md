@@ -2,9 +2,17 @@
 
 ## Current Version
 
-`object-architecture-v4.0.1`
+`object-architecture-v4.1.0`
 
-v4.0.1 is a release-hygiene patch on top of the v4.0 companion platform gate. It keeps the shipped runtime version, v4 release snapshot, README, roadmap, and architecture status synchronized, and extends `npm run check:release-gate` so stale release docs are caught automatically. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (94 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+v4.1.0 is the personal role OS foundation hardening release on top of the v4.0 companion platform gate. It adds Elaina's two-layer browser design, gives the dedicated browser an isolated World-owned profile, moves Elaina-created page cache/TODO/scheduler artifacts under `Characters/Elaina/World`, documents the Memora-vs-World data boundary, and refreshes the settings surface around OS control and model routing. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (97 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+
+v4.1.0 foundation highlights:
+- `web_search` is now complemented by `read_web_page`, `extract_web_links`, `open_elaina_browser`, `close_elaina_browser`, and `clear_browser_page_cache`.
+- `browser.elaina` accepts only `http` and `https` external URLs and stores its WebView profile under `Characters/Elaina/World/Browser/elaina_profile`.
+- Lightweight page-reader cache writes to `Characters/Elaina/World/Browser/page_cache`.
+- Elaina's self-managed TODO board writes to `Characters/Elaina/World/TODO.md`.
+- Scheduler state persists under `Characters/Elaina/World/Runtime/scheduler_state.json`, with legacy `Data/Runtime/scheduler_state.json` migration when needed.
+- Memora remains the memory home; `World` is reserved for files Elaina creates through actions such as captured web notes, notes, drawings, browser artifacts, and similar external artifacts.
 
 ## V3 Transition
 
@@ -178,7 +186,7 @@ The active v3.0 route is pinned in [V3_TRANSITION_FRAMEWORK.md](./V3_TRANSITION_
 - OS Console exposes a manual `Tick` control and displays whether each scheduler job auto-executes or only queues an action plan.
 
 `object-architecture-v2.0.0` persists scheduler policy and closes the daily OS milestone:
-- `SchedulerStore` can restore and persist scheduler state from `Data/Runtime/scheduler_state.json`.
+- `SchedulerStore` can restore and persist scheduler state from `Characters/Elaina/World/Runtime/scheduler_state.json`, migrating the legacy `Data/Runtime/scheduler_state.json` copy when needed.
 - Runtime startup initializes the scheduler state file when it is missing and merges persisted state with built-in default OS jobs.
 - Job enable/disable changes, last task ID, last plan ID, and last run timestamp now survive process restart.
 - Startup jobs use an in-process fired set, so they run once per process start while still preserving last-run timestamps for audit.
@@ -446,8 +454,8 @@ Future features should attach to this object layer instead of being added direct
 The v3 transition program is closed and v3.3 is the active baseline. The next line of work is tracked in [V4_ROADMAP.md](./V4_ROADMAP.md): v3.4 through v3.9 are stabilization and platform-readiness milestones, and v4.0 is the first companion-platform release.
 
 The active v4 push is closed:
-- `settings_read { scope: "readiness_gate" }` returns `object-architecture-v4.0.1`.
-- `settings_read { scope: "v4_release_gate" }` returns `object-architecture-v4.0.1` with `ready == true`.
+- `settings_read { scope: "readiness_gate" }` returns `object-architecture-v4.1.0`.
+- `settings_read { scope: "v4_release_gate" }` returns `object-architecture-v4.1.0` with `ready == true`.
 - `settings_write { action: "write_v4_release_evidence" }` writes a final v4 evidence report.
 - `npm run smoke:v4-release` writes v4 release evidence and fails if the gate is not ready.
 - The semantic event surface is now schema-gated through `semantic_event_schema_manifest()` and covers the required v4 events: `MessageRawReceived`, `ReplyParsed`, `WorldInfoInjected`, `ActionExtracted`, and `VoiceTextReady`.

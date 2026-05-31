@@ -58,6 +58,8 @@ pub enum UiEvent {
     IntimacyUpdated { score: f64, level: String },
     MoodUpdated { mood: String },
     SkinChanged { path: String },
+    BrowserOpen { url: String, title: String },
+    BrowserClose,
     ExternalProcessCrashed { id: String },
     SettingsUpdated { settings: String },
     CharacterChanged { id: String },

@@ -272,6 +272,28 @@ pub(crate) fn mirror_ui_event(
             }),
             None,
         ),
+        UiEvent::BrowserOpen { url, title } => (
+            "ui.backend",
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "ui",
+                "event": "browser_open",
+                "url": url,
+                "title": title
+            }),
+            None,
+        ),
+        UiEvent::BrowserClose => (
+            "ui.backend",
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "ui",
+                "event": "browser_close"
+            }),
+            None,
+        ),
         UiEvent::SettingsUpdated { settings } => (
             "ui.backend",
             EventKind::StateChanged,

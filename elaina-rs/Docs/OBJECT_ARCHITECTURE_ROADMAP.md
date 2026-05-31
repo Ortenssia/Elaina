@@ -234,7 +234,7 @@ The system currently has:
 - Memory OS profile: episodic, semantic, preference, procedural, relationship, and lore layers.
 - Security ledger: protected capability checks, audit log, scoped grants, expiry, and plugin invocation preservation.
 - Task kernel: durable tasks, action plans, step state, executor, and async terminal-event waiting.
-- Scheduler: startup, interval, idle, and manual jobs with persisted policy under `Data/Runtime/scheduler_state.json`.
+- Scheduler: startup, interval, idle, and manual jobs with persisted policy under `Characters/Elaina/World/Runtime/scheduler_state.json`.
 - Service supervisor: managed Python-backed speech services with status, restart/recover, and log-tail access.
 - OS Console: operator cockpit for readiness, scheduler, task/action queues, memory, character, TTS services, security audit, and grants.
 

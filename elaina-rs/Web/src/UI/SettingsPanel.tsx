@@ -146,6 +146,52 @@ interface SettingsPanelProps {
   model: SettingsPanelModel;
 }
 
+const settingsChapters: {
+  title: string;
+  hint: string;
+  items: [SettingsTab, string, string][];
+}[] = [
+  {
+    title: "星相中枢",
+    hint: "运行、模型与人格",
+    items: [
+      ["os", "OS 控制台", "调度、任务、诊断"],
+      ["models", "魔力源流", "模型与路由"],
+      ["preferences", "旅伴偏好", "语言、窗口、主动陪伴"],
+    ],
+  },
+  {
+    title: "契约工房",
+    hint: "接口、权限与扩展",
+    items: [
+      ["providers", "接口契约", "提供商与密钥"],
+      ["security", "权限结界", "授权与审计"],
+      ["extensions", "使魔扩展", "插件与能力"],
+    ],
+  },
+  {
+    title: "旅行手札",
+    hint: "角色、记忆与状态",
+    items: [
+      ["wardrobe", "衣装间", "角色与外观"],
+      ["memory", "记忆书库", "世界书与记忆"],
+      ["status", "观测镜", "状态与语音服务"],
+    ],
+  },
+];
+
+const tabMeta: Record<SettingsTab, { title: string; subtitle: string; sigil: string }> = {
+  os: { title: "OS 控制台", subtitle: "检查运行核心、调度任务、诊断证据与主动陪伴策略。", sigil: "✦" },
+  models: { title: "魔力源流", subtitle: "把思考、感知、听写与声音炼成绑定到各自的模型契约。", sigil: "✧" },
+  providers: { title: "接口契约", subtitle: "管理 OpenAI-compatible 端点、本地服务和模型清单来源。", sigil: "◇" },
+  preferences: { title: "旅伴偏好", subtitle: "调整交互语言、窗口行为、主动陪伴和日常语气。", sigil: "☽" },
+  status: { title: "观测镜", subtitle: "查看亲密度、心情、语音服务和当前运行状态。", sigil: "◈" },
+  wardrobe: { title: "衣装间", subtitle: "切换角色、服装与当前外观。", sigil: "✿" },
+  memory: { title: "记忆书库", subtitle: "整理世界书、记忆计数和清理范围。", sigil: "▣" },
+  security: { title: "权限结界", subtitle: "审计能力调用，授予或撤销插件权限。", sigil: "⬖" },
+  extensions: { title: "使魔扩展", subtitle: "查看插件能力、运行时绑定和扩展授权。", sigil: "⬗" },
+};
+
 export default function SettingsPanel(props: SettingsPanelProps) {
   const {
     actions,
@@ -234,16 +280,19 @@ export default function SettingsPanel(props: SettingsPanelProps) {
 
   return (
     <div
-      className="w-full h-full bg-[var(--elaina-bg-surface)]/80 backdrop-blur-2xl border border-[var(--elaina-border-glass)] p-6 shadow-[0_12px_40px_rgba(0,0,0,0.65)] flex flex-col gap-4 relative text-[var(--elaina-text-main)] font-serif rounded-2xl overflow-hidden"
+      className="w-full h-full bg-[linear-gradient(135deg,rgba(20,13,33,0.88),rgba(32,20,48,0.76)_52%,rgba(15,10,28,0.86))] backdrop-blur-2xl border border-[var(--elaina-border-glass)] p-5 shadow-[0_12px_40px_rgba(0,0,0,0.65)] flex flex-col gap-4 relative text-[var(--elaina-text-main)] font-serif rounded-2xl overflow-hidden"
       onMouseDown={(event) => event.stopPropagation()}
     >
       <h3
         data-tauri-drag-region
         className="text-lg font-bold flex items-center justify-between border-b border-[var(--elaina-border-glass)] pb-3 text-[var(--elaina-gold)] drop-shadow-[0_0_8px_var(--elaina-gold-glow)] cursor-move select-none"
       >
-        <div className="flex items-center gap-2" data-tauri-drag-region>
-          <span className="text-[20px] animate-starShimmer" data-tauri-drag-region>✨</span>
-          <span data-tauri-drag-region>星相仪 (魔女设定)</span>
+        <div className="flex items-center gap-3" data-tauri-drag-region>
+          <span className="text-[22px] animate-starShimmer" data-tauri-drag-region>✦</span>
+          <span data-tauri-drag-region>星相仪</span>
+          <span className="text-xs font-semibold text-[var(--elaina-text-muted)]" data-tauri-drag-region>
+            魔女设定书
+          </span>
         </div>
         <button
           onClick={onClose}
@@ -254,148 +303,188 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         </button>
       </h3>
 
-      <div className="flex flex-wrap gap-1 border-b border-white/10 text-sm font-semibold">
-        {[
-          ["os", "OS 控制台"],
-          ["models", "🤖 模型与路由"],
-          ["providers", "🔌 提供商"],
-          ["preferences", "⚙️ 偏好"],
-          ["status", "🔮 状态"],
-          ["wardrobe", "👘 衣柜"],
-          ["memory", "🧹 记忆"],
-          ["security", "🛡️ 安全"],
-          ["extensions", "🧩 扩展"],
-        ].map(([tab, label]) => (
-          <button
-            key={tab}
-            onClick={() => onSetSettingsTab(tab as SettingsTab)}
-            className={`px-4 py-2.5 rounded-t-lg border-b-2 transition-all font-bold tracking-wider ${
-              settingsTab === tab
-                ? "bg-[var(--elaina-bg-deep)] border-[var(--elaina-gold)] text-[var(--elaina-gold)] shadow-[inset_0_-4px_12px_rgba(248,216,122,0.1)]"
-                : "border-transparent text-[var(--elaina-text-muted)] hover:text-white hover:bg-white/5"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <div className="grid min-h-0 flex-1 grid-cols-[230px_minmax(0,1fr)] gap-4">
+        <aside className="min-h-0 overflow-y-auto rounded-2xl border border-white/10 bg-[#120d20]/55 p-3 shadow-[inset_0_0_24px_rgba(248,216,122,0.04)]">
+          <div className="mb-3 rounded-xl border border-[var(--elaina-gold)]/20 bg-[var(--elaina-gold)]/10 px-3 py-2">
+            <div className="text-xs font-bold text-[var(--elaina-gold)]">设定章节</div>
+            <div className="text-[11px] leading-5 text-[var(--elaina-text-muted)]">像翻书一样切换，不把所有咒式摊在一页。</div>
+          </div>
+          <div className="flex flex-col gap-3">
+            {settingsChapters.map((chapter) => (
+              <section key={chapter.title} className="flex flex-col gap-1.5">
+                <div className="px-2">
+                  <div className="text-[11px] font-bold tracking-[0.18em] text-[var(--elaina-gold)]/80">
+                    {chapter.title}
+                  </div>
+                  <div className="text-[10px] text-[var(--elaina-text-muted)]">{chapter.hint}</div>
+                </div>
+                {chapter.items.map(([tab, label, hint]) => {
+                  const active = settingsTab === tab;
+                  return (
+                    <button
+                      key={tab}
+                      onClick={() => onSetSettingsTab(tab)}
+                      className={`group relative flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-all ${
+                        active
+                          ? "border-[var(--elaina-gold)]/60 bg-[linear-gradient(90deg,rgba(248,216,122,0.18),rgba(124,92,191,0.22))] text-white shadow-[0_0_18px_rgba(248,216,122,0.12)]"
+                          : "border-transparent bg-white/[0.03] text-[var(--elaina-text-muted)] hover:border-white/15 hover:bg-white/[0.07] hover:text-white"
+                      }`}
+                    >
+                      <span
+                        className={`grid h-8 w-8 flex-shrink-0 place-items-center rounded-lg border text-sm ${
+                          active
+                            ? "border-[var(--elaina-gold)]/50 bg-black/20 text-[var(--elaina-gold)]"
+                            : "border-white/10 bg-black/10 text-[var(--elaina-text-muted)]"
+                        }`}
+                      >
+                        {tabMeta[tab].sigil}
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-bold">{label}</span>
+                        <span className="block truncate text-[10px] opacity-75">{hint}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </section>
+            ))}
+          </div>
+        </aside>
 
-      <div className="flex-1 overflow-y-auto max-h-[calc(100vh-170px)] pr-1 scrollbar-none">
-        <SettingsTabOSConsole
-          settingsTab={settingsTab}
-          readinessGate={readinessGate}
-          schedulerJobs={schedulerJobs}
-          schedulerState={schedulerState}
-          proactiveOs={proactiveOs}
-          diagnosticsBundle={diagnosticsBundle}
-          v3ReleaseGate={v3ReleaseGate}
-          tasks={tasks}
-          actionPlans={actionPlans}
-          memoryProfile={memoryProfile}
-          memoryCounts={memoryCounts}
-          ttsServices={ttsServices}
-          ttsServiceBusy={ttsServiceBusy}
-          securityAuditLog={securityAuditLog}
-          securityGrants={securityGrants}
-          characters={characters}
-          activeCharacterId={activeCharacterId}
-          serviceLogTail={serviceLogTail}
-          onRefresh={onRefreshOsConsole}
-          onRefreshTtsServices={onRefreshTtsServices}
-          onStartTtsService={onStartTtsService}
-          onStopTtsService={onStopTtsService}
-          onRestartTtsService={onRestartTtsService}
-          onRecoverFailedTtsServices={onRecoverFailedTtsServices}
-          onReadTtsServiceLogs={onReadTtsServiceLogs}
-          onRunSchedulerJob={onRunSchedulerJob}
-          onEnableSchedulerJob={onEnableSchedulerJob}
-          onDisableSchedulerJob={onDisableSchedulerJob}
-          onTickScheduler={onTickScheduler}
-          onSetProactiveMode={onSetProactiveMode}
-          onWriteDiagnosticsBundle={onWriteDiagnosticsBundle}
-          onWriteV3ReleaseEvidence={onWriteV3ReleaseEvidence}
-        />
+        <main className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0f1428]/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+          <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+            <div>
+              <div className="flex items-center gap-2 text-xl font-bold text-[var(--elaina-gold)]">
+                <span>{tabMeta[settingsTab].sigil}</span>
+                <span>{tabMeta[settingsTab].title}</span>
+              </div>
+              <div className="mt-1 text-xs leading-5 text-[var(--elaina-text-muted)]">{tabMeta[settingsTab].subtitle}</div>
+            </div>
+            {runtimeConfig && (
+              <div className="hidden rounded-full border border-emerald-300/25 bg-emerald-400/10 px-3 py-1 text-xs font-bold text-emerald-100 md:block">
+                当前设定已载入
+              </div>
+            )}
+          </div>
 
-        <SettingsTabGeneral
-          settingsTab={settingsTab}
-          runtimeConfig={runtimeConfig}
-          modelPresets={modelPresets}
-          registeredProviders={registeredProviders}
-          registeredCapabilities={registeredCapabilities}
-          onUpdateRoute={onUpdateRoute}
-          onRouteProviderOptions={onRouteProviderOptions}
-          onRouteModelOptions={onRouteModelOptions}
-          onUpdateProvider={onUpdateProvider}
-          onUpdateCompanion={onUpdateCompanion}
-          onUpdateRoast={onUpdateRoast}
-          fetchingState={fetchingState}
-          onAddProvider={onAddProvider}
-          onDeleteProvider={onDeleteProvider}
-          onRenameProvider={onRenameProvider}
-          onFetchModels={onFetchModels}
-        />
+          <div className="min-h-0 flex-1 overflow-y-auto p-5 pr-4 scrollbar-none">
+            <SettingsTabOSConsole
+              settingsTab={settingsTab}
+              readinessGate={readinessGate}
+              schedulerJobs={schedulerJobs}
+              schedulerState={schedulerState}
+              proactiveOs={proactiveOs}
+              diagnosticsBundle={diagnosticsBundle}
+              v3ReleaseGate={v3ReleaseGate}
+              tasks={tasks}
+              actionPlans={actionPlans}
+              memoryProfile={memoryProfile}
+              memoryCounts={memoryCounts}
+              ttsServices={ttsServices}
+              ttsServiceBusy={ttsServiceBusy}
+              securityAuditLog={securityAuditLog}
+              securityGrants={securityGrants}
+              characters={characters}
+              activeCharacterId={activeCharacterId}
+              serviceLogTail={serviceLogTail}
+              onRefresh={onRefreshOsConsole}
+              onRefreshTtsServices={onRefreshTtsServices}
+              onStartTtsService={onStartTtsService}
+              onStopTtsService={onStopTtsService}
+              onRestartTtsService={onRestartTtsService}
+              onRecoverFailedTtsServices={onRecoverFailedTtsServices}
+              onReadTtsServiceLogs={onReadTtsServiceLogs}
+              onRunSchedulerJob={onRunSchedulerJob}
+              onEnableSchedulerJob={onEnableSchedulerJob}
+              onDisableSchedulerJob={onDisableSchedulerJob}
+              onTickScheduler={onTickScheduler}
+              onSetProactiveMode={onSetProactiveMode}
+              onWriteDiagnosticsBundle={onWriteDiagnosticsBundle}
+              onWriteV3ReleaseEvidence={onWriteV3ReleaseEvidence}
+            />
 
-        {settingsTab === "status" && (
-          <StatusTab
-            levelDesc={levelDesc}
-            currentMood={currentMood}
-            intimacy={intimacy}
-            ttsServices={ttsServices}
-            ttsServiceBusy={ttsServiceBusy}
-            activeTtsProvider={runtimeConfig?.tts_primary.provider}
-            onRefreshTtsServices={onRefreshTtsServices}
-            onStartAllTtsServices={onStartAllTtsServices}
-            onStartTtsService={onStartTtsService}
-            onForceState={onForceState}
-            onSelectTtsProvider={onSelectTtsProvider}
-          />
-        )}
+            <SettingsTabGeneral
+              settingsTab={settingsTab}
+              runtimeConfig={runtimeConfig}
+              modelPresets={modelPresets}
+              registeredProviders={registeredProviders}
+              registeredCapabilities={registeredCapabilities}
+              onUpdateRoute={onUpdateRoute}
+              onRouteProviderOptions={onRouteProviderOptions}
+              onRouteModelOptions={onRouteModelOptions}
+              onUpdateProvider={onUpdateProvider}
+              onUpdateCompanion={onUpdateCompanion}
+              onUpdateRoast={onUpdateRoast}
+              fetchingState={fetchingState}
+              onAddProvider={onAddProvider}
+              onDeleteProvider={onDeleteProvider}
+              onRenameProvider={onRenameProvider}
+              onFetchModels={onFetchModels}
+            />
 
-        <SettingsTabAppearance
-          settingsTab={settingsTab}
-          skins={skins}
-          currentSkinPath={currentSkinPath}
-          selectedSkinPath={selectedSkinPath}
-          onSetSelectedSkinPath={onSetSelectedSkinPath}
-          onSetSkin={onSetSkin}
-          characters={characters}
-          activeCharacterId={activeCharacterId}
-          onSwitchCharacter={onSwitchCharacter}
-        />
+            {settingsTab === "status" && (
+              <StatusTab
+                levelDesc={levelDesc}
+                currentMood={currentMood}
+                intimacy={intimacy}
+                ttsServices={ttsServices}
+                ttsServiceBusy={ttsServiceBusy}
+                activeTtsProvider={runtimeConfig?.tts_primary.provider}
+                onRefreshTtsServices={onRefreshTtsServices}
+                onStartAllTtsServices={onStartAllTtsServices}
+                onStartTtsService={onStartTtsService}
+                onForceState={onForceState}
+                onSelectTtsProvider={onSelectTtsProvider}
+              />
+            )}
 
-        <SettingsTabMemory
-          settingsTab={settingsTab}
-          memoryCounts={memoryCounts}
-          clearScopes={clearScopes}
-          loreEntries={loreEntries}
-          newLore={newLore}
-          onSetClearScopes={onSetClearScopes}
-          onSetNewLore={onSetNewLore}
-          onClearMemory={onClearMemory}
-          onSaveLore={onSaveLore}
-          onDeleteLore={onDeleteLore}
-        />
+            <SettingsTabAppearance
+              settingsTab={settingsTab}
+              skins={skins}
+              currentSkinPath={currentSkinPath}
+              selectedSkinPath={selectedSkinPath}
+              onSetSelectedSkinPath={onSetSelectedSkinPath}
+              onSetSkin={onSetSkin}
+              characters={characters}
+              activeCharacterId={activeCharacterId}
+              onSwitchCharacter={onSwitchCharacter}
+            />
 
-        <SettingsTabSecurity
-          settingsTab={settingsTab}
-          auditLog={securityAuditLog}
-          auditCount={memoryCounts.security_audit_log ?? 0}
-          grantCount={memoryCounts.security_grants ?? 0}
-          grants={securityGrants}
-          capabilities={registeredCapabilities}
-          onRefresh={onRefreshSecurityAuditLog}
-          onGrant={onGrantSecurityCapability}
-          onRevoke={onRevokeSecurityCapability}
-        />
+            <SettingsTabMemory
+              settingsTab={settingsTab}
+              memoryCounts={memoryCounts}
+              clearScopes={clearScopes}
+              loreEntries={loreEntries}
+              newLore={newLore}
+              onSetClearScopes={onSetClearScopes}
+              onSetNewLore={onSetNewLore}
+              onClearMemory={onClearMemory}
+              onSaveLore={onSaveLore}
+              onDeleteLore={onDeleteLore}
+            />
 
-        <SettingsTabExtensions
-          settingsTab={settingsTab}
-          providers={registeredProviders}
-          capabilities={registeredCapabilities}
-          grants={securityGrants}
-          onGrant={onGrantSecurityCapability}
-          onRevoke={onRevokeSecurityCapability}
-        />
+            <SettingsTabSecurity
+              settingsTab={settingsTab}
+              auditLog={securityAuditLog}
+              auditCount={memoryCounts.security_audit_log ?? 0}
+              grantCount={memoryCounts.security_grants ?? 0}
+              grants={securityGrants}
+              capabilities={registeredCapabilities}
+              onRefresh={onRefreshSecurityAuditLog}
+              onGrant={onGrantSecurityCapability}
+              onRevoke={onRevokeSecurityCapability}
+            />
+
+            <SettingsTabExtensions
+              settingsTab={settingsTab}
+              providers={registeredProviders}
+              capabilities={registeredCapabilities}
+              grants={securityGrants}
+              onGrant={onGrantSecurityCapability}
+              onRevoke={onRevokeSecurityCapability}
+            />
+          </div>
+        </main>
       </div>
 
       <div className="flex border-t border-[var(--elaina-border-glass)] pt-4 mt-auto justify-between gap-3">
@@ -405,12 +494,14 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           className="px-6 py-2 text-sm font-bold text-white bg-emerald-600/90 hover:bg-emerald-500 disabled:opacity-50 rounded-xl transition-all shadow-[0_4px_12px_rgba(5,150,105,0.3)] tracking-wider"
         >
           铭刻设定
+          <span className="ml-2 text-xs opacity-75">保存</span>
         </button>
         <button
           onClick={onClose}
           className="px-6 py-2 text-sm font-bold text-white bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] hover:opacity-90 rounded-xl transition-all shadow-[0_4px_12px_rgba(124,92,191,0.4)] tracking-wider"
         >
           合上书本
+          <span className="ml-2 text-xs opacity-75">关闭</span>
         </button>
       </div>
     </div>

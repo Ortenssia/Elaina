@@ -17,6 +17,10 @@ const files = {
   releaseGate: read("crates", "core", "src", "service", "release_gate.rs"),
   proactiveOs: read("crates", "core", "src", "service", "proactive_os.rs"),
   diagnostics: read("crates", "core", "src", "service", "diagnostics.rs"),
+  browserDesign: read("Docs", "ELAINA_BROWSER_DESIGN.md"),
+  webSearch: read("crates", "core", "src", "service", "agent", "web_search.rs"),
+  agentTools: read("crates", "core", "src", "service", "agent", "tools.rs"),
+  windowManager: read("crates", "tauri", "src", "window_manager.rs"),
   readme: read("README.md"),
   roadmapDoc: read("Docs", "V4_ROADMAP.md"),
   v3Release: read("crates", "core", "src", "service", "v3_release.rs"),
@@ -85,7 +89,7 @@ for (const marker of ["V3ReleaseGateSnapshot", "InstallerUpdateManifest", "Stabl
   }
 }
 
-for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v4.0.1"]) {
+for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v4.1.0"]) {
   if (!files.v4Release.includes(marker) && !files.runtime.includes(marker)) {
     violations.push(`v4 release gate must include ${marker}`);
   }
@@ -101,6 +105,28 @@ if (!files.v4Smoke.includes("write_v4_release_evidence") || !files.packageJson.i
   violations.push("v4 release smoke must write v4 release evidence");
 }
 
+for (const marker of ["read_web_page", "extract_web_links", "open_elaina_browser", "clear_browser_page_cache"]) {
+  if (!files.agentTools.includes(marker) || !files.webSearch.includes(marker.replace("open_elaina_browser", "validate_browser_url"))) {
+    violations.push(`v4.1 browser foundation must include ${marker}`);
+  }
+}
+
+for (const marker of [
+  "Characters/Elaina/World/Browser/page_cache",
+  "Characters/Elaina/World/Browser/elaina_profile",
+  "Characters/Elaina/World/TODO.md",
+  "Characters/Elaina/World/Runtime/scheduler_state.json",
+  "Memora",
+]) {
+  if (!files.browserDesign.includes(marker)) {
+    violations.push(`v4.1 browser/World design doc must include ${marker}`);
+  }
+}
+
+if (!files.windowManager.includes("browser.elaina") || !files.windowManager.includes("get_elaina_world_dir")) {
+  violations.push("browser.elaina must use the World-owned profile directory");
+}
+
 for (const marker of ["SemanticEventSchema", "SEMANTIC_EVENT_SCHEMA_VERSION", "semantic_event_surface_is_v4_ready"]) {
   if (!files.semanticEvents.includes(marker)) {
     violations.push(`semantic event surface must include ${marker}`);
@@ -113,8 +139,8 @@ for (const semanticEvent of ["MessageRawReceived", "ReplyParsed", "WorldInfoInje
   }
 }
 
-if (!files.runtime.includes('"object-architecture-v4.0.1"')) {
-  violations.push("readiness gate must report object-architecture-v4.0.1");
+if (!files.runtime.includes('"object-architecture-v4.1.0"')) {
+  violations.push("readiness gate must report object-architecture-v4.1.0");
 }
 
 for (const [label, contents] of [
@@ -122,12 +148,12 @@ for (const [label, contents] of [
   ["architecture status", files.statusDoc],
   ["v4 roadmap", files.roadmapDoc],
 ]) {
-  if (!contents.includes("object-architecture-v4.0.1")) {
-    violations.push(`${label} must track object-architecture-v4.0.1`);
+  if (!contents.includes("object-architecture-v4.1.0")) {
+    violations.push(`${label} must track object-architecture-v4.1.0`);
   }
 }
 
-if (!files.readme.includes("94 passed, 6 ignored") || !files.statusDoc.includes("94 passed, 6 ignored")) {
+if (!files.readme.includes("97 passed, 6 ignored") || !files.statusDoc.includes("97 passed, 6 ignored")) {
   violations.push("release docs must record the current elaina-core test count");
 }
 
