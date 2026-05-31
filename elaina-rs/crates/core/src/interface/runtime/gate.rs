@@ -4,13 +4,11 @@ use crate::loader::character::CharacterCatalog;
 use crate::loader::paths::get_characters_dir;
 use crate::service::diagnostics::build_diagnostics_bundle;
 use crate::service::memory::profile::build_memory_profile;
-use crate::service::memory::rules::classify_intimacy_level;
 use crate::service::proactive_os::build_proactive_os_snapshot;
 use crate::service::release_gate::{v3_transition_framework, v3_transition_framework_is_wired};
 use crate::service::scheduler::SchedulerStore;
-use crate::service::v3_release::{build_v3_release_gate_snapshot, write_v3_release_evidence};
+use crate::service::v3_release::build_v3_release_gate_snapshot;
 use crate::interface::command::{AppCommand, CommandKind};
-use crate::interface::{ObjectEvent, OperationStatus, EventKind, new_protocol_id};
 use crate::{AppError, Result};
 
 impl super::AppRuntime {

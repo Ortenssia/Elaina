@@ -1,12 +1,11 @@
 use super::helpers::*;
 use chrono::Utc;
 
-use crate::eventbus::AppEvent;
-use crate::interface::command::{AppCommand, CommandKind};
+use crate::interface::command::AppCommand;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus};
 use crate::service::proactive_os::{proactive_policy_allows_auto_execute, ProactiveModeId};
-use crate::service::scheduler::{reset_steps_for_run, SchedulerJobStatus, SchedulerTick};
-use crate::service::task::{ActionPlan, TaskPatch, TaskStatus};
+use crate::service::scheduler::{reset_steps_for_run, SchedulerJobStatus};
+use crate::service::task::ActionPlan;
 use crate::{AppError, Result};
 
 impl super::AppRuntime {
