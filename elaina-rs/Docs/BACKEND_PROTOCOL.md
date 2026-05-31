@@ -1,4 +1,4 @@
-# Elaina Backend Protocol v0.3
+# Elaina Backend Protocol v1.0
 
 ## 1. Purpose
 
@@ -30,7 +30,7 @@ Every command, command result, and object event carries:
 
 ```json
 {
-  "protocol_version": "elaina.backend.v0.3"
+  "protocol_version": "elaina.backend.v1.0"
 }
 ```
 
@@ -42,9 +42,9 @@ Compatibility rule:
 
 ## 3.1. v1.0 Candidate Contract
 
-`elaina.backend.v1.0` is the v4.0 protocol target. v0.3 remains the current transport contract until the v1.0 candidate is implemented and release-gated.
+`elaina.backend.v1.0` is the v4.0 protocol contract. The v0.3 transport shape is preserved for compatibility, but newly generated commands, results, and object events now identify the stable v1.0 protocol version.
 
-The v1.0 candidate keeps the current envelope shape and tightens the rules around payloads, lifecycle events, and compatibility:
+The v1.0 contract keeps the current envelope shape and tightens the rules around payloads, lifecycle events, and compatibility:
 
 - `protocol_version`, `id`, `source`, `target`, `kind`, `correlation_id`, `causation_id`, `payload`, and `timestamp` remain stable envelope fields.
 - Command and event payloads should include `schema_id` and `schema_version` when they cross a feature boundary or plugin boundary.
@@ -54,7 +54,7 @@ The v1.0 candidate keeps the current envelope shape and tightens the rules aroun
 - Legacy `dialogue-event`, `multimodal-event`, and `ui-event` channels are compatibility adapters. New feature behavior must be represented as `ObjectEvent` first.
 - Plugin calls must preserve the plugin `source` through authorization, nested dispatch, terminal events, and security audit entries.
 
-v1.0 graduation requires:
+v1.0 graduation evidence:
 
 - Rust and TypeScript protocol types to be checked against the same schema source or an equivalent drift-detection gate.
 - Protocol boundary checks to cover command dispatch, managed windows, object-event consumers, and plugin invocation.
@@ -127,7 +127,7 @@ Commands request work from a target object.
 
 ```json
 {
-  "protocol_version": "elaina.backend.v0.3",
+  "protocol_version": "elaina.backend.v1.0",
   "id": "cmd_...",
   "source": "ui.frontend",
   "target": "engine.dialogue",
@@ -157,7 +157,7 @@ Command results report whether the command was accepted or failed synchronously.
 
 ```json
 {
-  "protocol_version": "elaina.backend.v0.3",
+  "protocol_version": "elaina.backend.v1.0",
   "command_id": "cmd_...",
   "ok": true,
   "status": "accepted",
@@ -181,7 +181,7 @@ Events describe state changes, output, operation progress, render changes, and l
 
 ```json
 {
-  "protocol_version": "elaina.backend.v0.3",
+  "protocol_version": "elaina.backend.v1.0",
   "id": "evt_...",
   "source": "engine.dialogue",
   "target": "ui.frontend",

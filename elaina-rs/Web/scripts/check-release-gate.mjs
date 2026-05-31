@@ -19,6 +19,7 @@ const files = {
   diagnostics: read("crates", "core", "src", "service", "diagnostics.rs"),
   v3Release: read("crates", "core", "src", "service", "v3_release.rs"),
   v4Release: read("crates", "core", "src", "service", "v4_release.rs"),
+  v4Smoke: read("crates", "core", "src", "bin", "v4_release_smoke.rs"),
   semanticEvents: read("crates", "core", "src", "interface", "semantic_events.rs"),
   scheduler: read("crates", "core", "src", "service", "scheduler.rs"),
   supervisor: read("crates", "core", "src", "supervisor", "mod.rs"),
@@ -82,10 +83,20 @@ for (const marker of ["V3ReleaseGateSnapshot", "InstallerUpdateManifest", "Stabl
   }
 }
 
-for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v4.0.0-candidate.2"]) {
+for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v4.0.0"]) {
   if (!files.v4Release.includes(marker) && !files.runtime.includes(marker)) {
     violations.push(`v4 release gate must include ${marker}`);
   }
+}
+
+for (const marker of ["memory_os_explainability", "autonomous_approval_center", "distribution_backup_restore_loop"]) {
+  if (!files.v4Release.includes(marker)) {
+    violations.push(`v4 release gate must close ${marker}`);
+  }
+}
+
+if (!files.v4Smoke.includes("write_v4_release_evidence") || !files.packageJson.includes('"smoke:v4-release"')) {
+  violations.push("v4 release smoke must write v4 release evidence");
 }
 
 for (const marker of ["SemanticEventSchema", "SEMANTIC_EVENT_SCHEMA_VERSION", "semantic_event_surface_is_v4_ready"]) {
@@ -100,8 +111,8 @@ for (const semanticEvent of ["MessageRawReceived", "ReplyParsed", "WorldInfoInje
   }
 }
 
-if (!files.runtime.includes('"object-architecture-v3.3.0"')) {
-  violations.push("readiness gate must report object-architecture-v3.3.0");
+if (!files.runtime.includes('"object-architecture-v4.0.0"')) {
+  violations.push("readiness gate must report object-architecture-v4.0.0");
 }
 
 if (!files.evidenceDoc.includes("object-architecture-v3.3.0") || !files.evidenceDoc.includes("v3_release_gate")) {

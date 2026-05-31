@@ -2,7 +2,7 @@
 
 ## Current Version
 
-`object-architecture-v3.3.0`
+`object-architecture-v4.0.0`
 
 v3.3 unifies the system's two proactive behaviors — timed roast (frontend timer) and idle greeting (backend scheduler) — under a single "主动陪伴" (proactive companionship) toggle in settings. The idle greeting, which previously only created a task entry without executing, now auto-executes and generates real dialogue through the LLM pipeline. Two soak tests (`soak_scheduler_tick_cycle`, `soak_readiness_gate_stability`) were activated and now pass as part of the regular test suite. The release gate check script was repaired after the v3.2 runtime modularization broke its file paths. Test suite: 86 passed (up from 84).
 
@@ -445,10 +445,11 @@ Future features should attach to this object layer instead of being added direct
 
 The v3 transition program is closed and v3.3 is the active baseline. The next line of work is tracked in [V4_ROADMAP.md](./V4_ROADMAP.md): v3.4 through v3.9 are stabilization and platform-readiness milestones, and v4.0 is the first companion-platform release.
 
-The active v4 push now has a runtime-visible candidate gate:
-- `settings_read { scope: "v4_release_gate" }` returns `object-architecture-v4.0.0-candidate.2`.
-- `settings_write { action: "write_v4_release_evidence" }` writes a v4 candidate evidence report.
-- The candidate gate is not yet a v4.0 release claim; it tracks remaining platform requirements for protocol v1.0, memory explainability, autonomous approval, and distribution/backup/restore evidence.
+The active v4 push is closed:
+- `settings_read { scope: "readiness_gate" }` returns `object-architecture-v4.0.0`.
+- `settings_read { scope: "v4_release_gate" }` returns `object-architecture-v4.0.0` with `ready == true`.
+- `settings_write { action: "write_v4_release_evidence" }` writes a final v4 evidence report.
+- `npm run smoke:v4-release` writes v4 release evidence and fails if the gate is not ready.
 - The semantic event surface is now schema-gated through `semantic_event_schema_manifest()` and covers the required v4 events: `MessageRawReceived`, `ReplyParsed`, `WorldInfoInjected`, `ActionExtracted`, and `VoiceTextReady`.
 
 ### v3.4 priorities

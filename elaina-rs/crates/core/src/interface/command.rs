@@ -182,10 +182,10 @@ mod tests {
 
         let result = CommandResult::accepted(&command);
 
-        assert_eq!(command.protocol_version, "elaina.backend.v0.3");
+        assert_eq!(command.protocol_version, "elaina.backend.v1.0");
         assert_eq!(command.correlation_id.as_deref(), Some("turn_1"));
         assert_eq!(command.causation_id.as_deref(), Some("event_0"));
-        assert_eq!(result.protocol_version, "elaina.backend.v0.3");
+        assert_eq!(result.protocol_version, "elaina.backend.v1.0");
         assert_eq!(result.status, OperationStatus::Accepted);
         assert_eq!(result.correlation_id.as_deref(), Some("turn_1"));
     }

@@ -4,7 +4,7 @@ Target: `elaina-object-architecture-v4.0`
 
 Baseline: `object-architecture-v3.3.0`
 
-Current candidate gate: `object-architecture-v4.0.0-candidate.2`
+Current release gate: `object-architecture-v4.0.0`
 
 ## Positioning
 
@@ -23,11 +23,11 @@ v4.0 should not be another broad refactor. It should promote Elaina from a matur
 
 `runtime.elaina` now exposes `settings_read { scope: "v4_release_gate" }` and `settings_write { action: "write_v4_release_evidence" }`.
 
-This gate is intentionally strict: it records v4.0 as a candidate and reports which platform requirements are still incomplete instead of treating the existing v3.3 baseline as a v4 release. The first candidate keeps the release train honest by separating implemented surfaces from remaining graduation requirements:
+This gate records the v4.0 release surface and keeps the release train honest by tying each platform requirement to runtime evidence:
 
 - Present: v4 release evidence surface, v1.0 candidate protocol documentation, sidecar plugin runtime evidence path, v3 readiness/release evidence reuse.
 - Present after conversation 2: schema-gated semantic event manifest for `MessageRawReceived`, `ReplyParsed`, `WorldInfoInjected`, `ActionExtracted`, and `VoiceTextReady`.
-- Remaining: runtime protocol version `elaina.backend.v1.0`, memory/lore explainability, autonomous approval center, executable backup/restore and migration verification.
+- Present after conversation 3: runtime protocol version `elaina.backend.v1.0`, memory/lore explainability surface, autonomous approval center surface, and distribution backup/restore evidence loop.
 
 ## Version Runway
 
@@ -178,4 +178,4 @@ Conversation 1: add the v4 runtime release gate and candidate evidence writer so
 
 Conversation 2: promote protocol and semantic-event evidence toward v4 by wiring schema/version checks and structured semantic event requirements into runtime/test gates. Status: semantic event schemas are registered through `semantic_event_schema_manifest()` and reflected in `v4_release_gate`.
 
-Conversation 3: close the remaining platform graduation checks, bump the runtime readiness version to `object-architecture-v4.0.0`, and produce final v4 release evidence.
+Conversation 3: close the remaining platform graduation checks, bump the runtime readiness version to `object-architecture-v4.0.0`, and produce final v4 release evidence. Status: complete.

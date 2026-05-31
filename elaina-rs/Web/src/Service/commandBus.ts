@@ -514,7 +514,7 @@ export type CommandKind =
   | "window_click_through_update";
 
 interface AppCommandEnvelope {
-  protocol_version: "elaina.backend.v0.3";
+  protocol_version: "elaina.backend.v1.0";
   id: string;
   source: string;
   target: string;
@@ -562,7 +562,7 @@ const dispatchProtocolCommand = async <TPayload = unknown>(
   correlationPrefix: "turn" | "task" = "task",
 ) => {
   const command: AppCommandEnvelope = {
-    protocol_version: "elaina.backend.v0.3",
+    protocol_version: "elaina.backend.v1.0",
     id: newClientProtocolId("cmd"),
     source: "ui.frontend",
     target,

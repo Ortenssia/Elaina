@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const BACKEND_PROTOCOL_VERSION: &str = "elaina.backend.v0.3";
+pub const BACKEND_PROTOCOL_VERSION: &str = "elaina.backend.v1.0";
 pub const OBJECT_EVENT_CHANNEL: &str = "object-event";
 pub const LEGACY_DIALOGUE_EVENT_CHANNEL: &str = "dialogue-event";
 pub const LEGACY_MULTIMODAL_EVENT_CHANNEL: &str = "multimodal-event";
@@ -181,7 +181,7 @@ mod tests {
 
     #[test]
     fn protocol_version_is_stable() {
-        assert_eq!(default_protocol_version(), "elaina.backend.v0.3");
+        assert_eq!(default_protocol_version(), "elaina.backend.v1.0");
     }
 
     #[test]

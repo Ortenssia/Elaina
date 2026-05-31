@@ -113,7 +113,7 @@ mod tests {
             .with_causation("cmd_1")
             .with_status(OperationStatus::Started);
 
-        assert_eq!(event.protocol_version, "elaina.backend.v0.3");
+        assert_eq!(event.protocol_version, "elaina.backend.v1.0");
         assert_eq!(event.target.as_deref(), Some("ui.frontend"));
         assert_eq!(event.correlation_id.as_deref(), Some("turn_1"));
         assert_eq!(event.causation_id.as_deref(), Some("cmd_1"));

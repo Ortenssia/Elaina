@@ -11,6 +11,7 @@
     "check:release-gate": "node scripts/check-release-gate.mjs",
     "smoke:readiness": "cargo run -p elaina-core --bin readiness_smoke",
     "smoke:plugin-runtime": "cargo run -p elaina-core --bin plugin_runtime_smoke",
+    "smoke:v4-release": "cargo run -p elaina-core --bin v4_release_smoke",
     "preview": "vite preview",
     "tauri": "tauri"
   },
