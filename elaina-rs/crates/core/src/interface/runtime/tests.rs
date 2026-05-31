@@ -1,0 +1,803 @@
+use super::*;
+    use crate::database::sqlite_memory::SQLiteMemoryRepository;
+    use crate::eventbus::AppEvent;
+    use crate::interface::{
+        Capability, CapabilityDescriptor, CapabilityKind, CapabilityOutput, ProtocolErrorKind,
+    };
+    use futures::future::BoxFuture;
+    use serde_json::Value;
+    use std::sync::{Arc, Mutex};
+
+    struct SecurityContextProbe {
+        metadata: ObjectMetadata,
+        descriptor: CapabilityDescriptor,
+        seen_context: Mutex<Option<Value>>,
+    }
+
+    impl SecurityContextProbe {
+        fn new() -> Self {
+            Self {
+                metadata: ObjectMetadata::new(
+                    "capability.camera_capture",
+                    ObjectType::Capability,
+                    "Camera Capture Probe",
+                ),
+                descriptor: CapabilityDescriptor {
+                    id: "capability.camera_capture".into(),
+                    kind: CapabilityKind::CameraCapture,
+                    name: "Camera Capture Probe".into(),
+                    input_schema: Value::Null,
+                    output_schema: Value::Null,
+                    description: String::new(),
+                    extra: serde_json::json!({ "source": "test.security" }),
+                },
+                seen_context: Mutex::new(None),
+            }
+        }
+
+        fn seen_security(&self) -> Option<Value> {
+            self.seen_context
+                .lock()
+                .ok()
+                .and_then(|context| context.clone())
+                .and_then(|context| context.get("security").cloned())
+        }
+    }
+
+    impl AppObject for SecurityContextProbe {
+        fn metadata(&self) -> &ObjectMetadata {
+            &self.metadata
+        }
+    }
+
+    impl Capability for SecurityContextProbe {
+        fn descriptor(&self) -> &CapabilityDescriptor {
+            &self.descriptor
+        }
+
+        fn execute<'a>(
+            &'a self,
+            input: CapabilityInput,
+        ) -> BoxFuture<'a, Result<CapabilityOutput>> {
+            Box::pin(async move {
+                *self.seen_context.lock().unwrap() = Some(input.context);
+                Ok(CapabilityOutput {
+                    payload: serde_json::json!({"ok": true}),
+                    artifacts: Vec::new(),
+                })
+            })
+        }
+    }
+
+    struct AsyncAcceptedHandler {
+        metadata: ObjectMetadata,
+        event_bus: EventBus,
+    }
+
+    impl AsyncAcceptedHandler {
+        fn new(event_bus: EventBus) -> Self {
+            Self {
+                metadata: ObjectMetadata::new(
+                    "engine.async_test",
+                    ObjectType::Engine,
+                    "Async Test Engine",
+                ),
+                event_bus,
+            }
+        }
+    }
+
+    impl AppObject for AsyncAcceptedHandler {
+        fn metadata(&self) -> &ObjectMetadata {
+            &self.metadata
+        }
+
+        fn as_command_handler(&self) -> Option<&dyn CommandHandler> {
+            Some(self)
+        }
+    }
+
+    impl CommandHandler for AsyncAcceptedHandler {
+        fn handle_command<'a>(
+            &'a self,
+            command: AppCommand,
+        ) -> BoxFuture<'a, Result<CommandResult>> {
+            Box::pin(async move {
+                let event_bus = self.event_bus.clone();
+                let correlation_id = command.correlation_id.clone();
+                let causation_id = command.id.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    let mut event = ObjectEvent::new(
+                        new_protocol_id("evt"),
+                        "engine.async_test",
+                        EventKind::CapabilityFinished,
+                    )
+                    .with_target("runtime.action_loop")
+                    .with_status(OperationStatus::Finished)
+                    .with_causation(causation_id)
+                    .with_payload(serde_json::json!({
+                        "async_terminal": true
+                    }));
+                    if let Some(correlation_id) = correlation_id {
+                        event = event.with_correlation(correlation_id);
+                    }
+                    event_bus.emit_object(event);
+                });
+                Ok(CommandResult::accepted(&command))
+            })
+        }
+    }
+
+    fn test_runtime() -> (AppRuntime, tokio::sync::broadcast::Receiver<AppEvent>) {
+        let (event_bus, rx) = EventBus::new(16);
+        let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
+        let runtime = AppRuntime::new(
+            RuntimeConfig::default(),
+            repo,
+            event_bus,
+            Arc::new(crate::vfs::VfsMount::new()),
+        );
+        (runtime, rx)
+    }
+
+    #[tokio::test]
+    async fn dispatch_authorized_capability_carries_security_context() {
+        let (runtime, mut rx) = test_runtime();
+        let probe = Arc::new(SecurityContextProbe::new());
+        runtime.registry.register_capability(probe.clone()).unwrap();
+
+        let command = AppCommand::new(
+            "cmd_camera",
+            "ui.frontend",
+            "capability.camera_capture",
+            CommandKind::CameraCapture,
+        );
+        let result = runtime.dispatch(command).await.unwrap();
+
+        assert!(result.ok);
+        assert_eq!(runtime.repo.get_security_audit_log(10).unwrap().len(), 1);
+        let security = probe.seen_security().expect("missing security context");
+        assert_eq!(security["source"], "ui.frontend");
+        assert_eq!(security["allowed"], true);
+        assert_eq!(security["protected"], true);
+
+        match rx.recv().await.unwrap() {
+            AppEvent::Object(event) => {
+                assert_eq!(event.source, "security.guard");
+                assert_eq!(event.kind, EventKind::SecurityAudit);
+                assert_eq!(event.status, Some(OperationStatus::Finished));
+            }
+            _ => panic!("expected security audit event"),
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_denied_command_emits_security_audit_failure() {
+        let (runtime, mut rx) = test_runtime();
+        let command = AppCommand::new(
+            "cmd_camera",
+            "plugin.weather",
+            "capability.camera_capture",
+            CommandKind::CameraCapture,
+        );
+        let result = runtime.dispatch(command).await.unwrap();
+
+        assert!(!result.ok);
+        let audit_log = runtime.repo.get_security_audit_log(10).unwrap();
+        assert_eq!(audit_log.len(), 1);
+        assert_eq!(audit_log[0]["allowed"], 0);
+        assert_eq!(
+            result.error.as_ref().map(|error| &error.kind),
+            Some(&ProtocolErrorKind::PermissionDenied)
+        );
+
+        match rx.recv().await.unwrap() {
+            AppEvent::Object(event) => {
+                assert_eq!(event.source, "security.guard");
+                assert_eq!(event.kind, EventKind::SecurityAudit);
+                assert_eq!(event.status, Some(OperationStatus::Failed));
+                assert_eq!(event.payload["allowed"], false);
+                assert!(event.error.is_some());
+            }
+            _ => panic!("expected security audit event"),
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_denied_static_acl_can_use_persistent_grant() {
+        let (runtime, mut rx) = test_runtime();
+        let probe = Arc::new(SecurityContextProbe::new());
+        runtime.registry.register_capability(probe.clone()).unwrap();
+        runtime
+            .repo
+            .upsert_security_grant(
+                "plugin.weather",
+                "capability.camera_capture",
+                None,
+                "Weather plugin can attach a camera snapshot to a user-requested report",
+                &serde_json::json!({}),
+                None,
+                "ui.frontend",
+            )
+            .unwrap();
+
+        let command = AppCommand::new(
+            "cmd_camera",
+            "plugin.weather",
+            "capability.camera_capture",
+            CommandKind::CameraCapture,
+        );
+        let result = runtime.dispatch(command).await.unwrap();
+
+        assert!(result.ok);
+        let security = probe.seen_security().expect("missing security context");
+        assert_eq!(security["source"], "plugin.weather");
+        assert_eq!(security["allowed"], true);
+        assert!(security["allowed_sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|source| source.as_str() == Some("grant:1")));
+
+        match rx.recv().await.unwrap() {
+            AppEvent::Object(event) => {
+                assert_eq!(event.source, "security.guard");
+                assert_eq!(event.kind, EventKind::SecurityAudit);
+                assert_eq!(event.status, Some(OperationStatus::Finished));
+                assert_eq!(event.payload["allowed"], true);
+            }
+            _ => panic!("expected security audit event"),
+        }
+    }
+
+    #[tokio::test]
+    async fn plugin_invoke_preserves_plugin_source_and_denies_without_grant() {
+        let (runtime, _rx) = test_runtime();
+        let command = AppCommand::new(
+            "cmd_plugin_invoke",
+            "ui.frontend",
+            "runtime.elaina",
+            CommandKind::PluginInvoke,
+        )
+        .with_payload(serde_json::json!({
+            "source": "plugin.weather",
+            "target": "capability.camera_capture",
+            "kind": "camera_capture",
+            "payload": {"user_confirmed": true}
+        }));
+
+        let result = runtime.dispatch(command).await.unwrap();
+        assert!(result.ok);
+        let nested: CommandResult = serde_json::from_value(result.payload).unwrap();
+        assert!(!nested.ok);
+        assert_eq!(
+            nested.error.as_ref().map(|error| &error.kind),
+            Some(&ProtocolErrorKind::PermissionDenied)
+        );
+        let audit_log = runtime.repo.get_security_audit_log(10).unwrap();
+        assert!(audit_log
+            .iter()
+            .any(|entry| { entry["source"] == "plugin.weather" && entry["allowed"] == 0 }));
+    }
+
+    #[tokio::test]
+    async fn plugin_invoke_uses_security_grant_for_nested_capability_call() {
+        let (runtime, _rx) = test_runtime();
+        let probe = Arc::new(SecurityContextProbe::new());
+        runtime.registry.register_capability(probe.clone()).unwrap();
+        runtime
+            .repo
+            .upsert_security_grant(
+                "plugin.weather",
+                "capability.camera_capture",
+                Some(&CommandKind::CameraCapture),
+                "Weather plugin can attach a user-confirmed camera snapshot",
+                &serde_json::json!({
+                    "payload_equals": {
+                        "user_confirmed": true
+                    }
+                }),
+                None,
+                "ui.frontend",
+            )
+            .unwrap();
+
+        let command = AppCommand::new(
+            "cmd_plugin_invoke_granted",
+            "ui.frontend",
+            "runtime.elaina",
+            CommandKind::PluginInvoke,
+        )
+        .with_payload(serde_json::json!({
+            "source": "plugin.weather",
+            "target": "capability.camera_capture",
+            "kind": "camera_capture",
+            "payload": {"user_confirmed": true}
+        }));
+
+        let result = runtime.dispatch(command).await.unwrap();
+        assert!(result.ok);
+        let nested: CommandResult = serde_json::from_value(result.payload).unwrap();
+        assert!(nested.ok);
+        let security = probe.seen_security().expect("missing security context");
+        assert_eq!(security["source"], "plugin.weather");
+        assert_eq!(security["allowed"], true);
+        assert_eq!(security["target"], "capability.camera_capture");
+    }
+
+    #[tokio::test]
+    async fn dispatch_ignores_expired_security_grant() {
+        let (runtime, _rx) = test_runtime();
+        let probe = Arc::new(SecurityContextProbe::new());
+        runtime.registry.register_capability(probe).unwrap();
+        runtime
+            .repo
+            .upsert_security_grant(
+                "plugin.weather",
+                "capability.camera_capture",
+                None,
+                "Temporary camera access",
+                &serde_json::json!({}),
+                Some("2000-01-01 00:00:00"),
+                "ui.frontend",
+            )
+            .unwrap();
+
+        let command = AppCommand::new(
+            "cmd_expired_camera",
+            "plugin.weather",
+            "capability.camera_capture",
+            CommandKind::CameraCapture,
+        );
+        let result = runtime.dispatch(command).await.unwrap();
+
+        assert!(!result.ok);
+        assert_eq!(
+            result.error.as_ref().map(|error| &error.kind),
+            Some(&ProtocolErrorKind::PermissionDenied)
+        );
+    }
+
+    #[tokio::test]
+    async fn dispatch_security_grant_scope_must_match_payload() {
+        let (runtime, _rx) = test_runtime();
+        let probe = Arc::new(SecurityContextProbe::new());
+        runtime.registry.register_capability(probe).unwrap();
+        runtime
+            .repo
+            .upsert_security_grant(
+                "plugin.weather",
+                "capability.camera_capture",
+                None,
+                "Only allow user-confirmed camera captures",
+                &serde_json::json!({
+                    "payload_equals": {
+                        "user_confirmed": true
+                    }
+                }),
+                None,
+                "ui.frontend",
+            )
+            .unwrap();
+
+        let denied = AppCommand::new(
+            "cmd_scoped_camera_denied",
+            "plugin.weather",
+            "capability.camera_capture",
+            CommandKind::CameraCapture,
+        )
+        .with_payload(serde_json::json!({ "user_confirmed": false }));
+        assert!(!runtime.dispatch(denied).await.unwrap().ok);
+
+        let allowed = AppCommand::new(
+            "cmd_scoped_camera_allowed",
+            "plugin.weather",
+            "capability.camera_capture",
+            CommandKind::CameraCapture,
+        )
+        .with_payload(serde_json::json!({ "user_confirmed": true }));
+        assert!(runtime.dispatch(allowed).await.unwrap().ok);
+    }
+
+    #[tokio::test]
+    async fn runtime_can_create_and_list_personal_tasks() {
+        let (runtime, mut rx) = test_runtime();
+        let command = AppCommand::new(
+            "cmd_create_task",
+            "ui.frontend",
+            "runtime.elaina",
+            CommandKind::SettingsWrite,
+        )
+        .with_payload(serde_json::json!({
+            "action": "create_task",
+            "title": "Summarize today",
+            "priority": 80,
+            "schedule": "daily",
+            "required_capabilities": ["capability.world_book_search"],
+            "memory_context": {"scope": "daily_review"}
+        }));
+
+        let result = runtime.handle_command(command).await.unwrap();
+        assert!(result.ok);
+        assert_eq!(result.payload["title"], "Summarize today");
+        assert_eq!(result.payload["status"], "pending");
+
+        match rx.recv().await.unwrap() {
+            AppEvent::Object(event) => {
+                assert_eq!(event.source, "runtime.task");
+                assert_eq!(event.kind, EventKind::StateChanged);
+                assert_eq!(event.status, Some(OperationStatus::Accepted));
+            }
+            _ => panic!("expected task object event"),
+        }
+
+        let read = AppCommand::new(
+            "cmd_read_tasks",
+            "ui.frontend",
+            "runtime.elaina",
+            CommandKind::SettingsRead,
+        )
+        .with_payload(serde_json::json!({ "scope": "tasks" }));
+        let listed = runtime.handle_command(read).await.unwrap();
+        assert_eq!(listed.payload.as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn runtime_exposes_memory_profile_and_audit_recording() {
+        let (runtime, mut rx) = test_runtime();
+        let record = AppCommand::new(
+            "cmd_memory_audit",
+            "ui.frontend",
+            "runtime.elaina",
+            CommandKind::SettingsWrite,
+        )
+        .with_payload(serde_json::json!({
+            "action": "record_memory_audit",
+            "summary": "User approved memory profile check",
+            "event_type": "memory_audit"
+        }));
+
+        let result = runtime.handle_command(record).await.unwrap();
+        assert!(result.ok);
+        match rx.recv().await.unwrap() {
+            AppEvent::Object(event) => {
+                assert_eq!(event.source, "service.memory");
+                assert_eq!(event.payload["event"], "memory_audit_recorded");
+            }
+            _ => panic!("expected memory audit object event"),
+        }
+
+        let read = AppCommand::new(
+            "cmd_memory_profile",
+            "ui.frontend",
+            "runtime.elaina",
+            CommandKind::SettingsRead,
+        )
+        .with_payload(serde_json::json!({ "scope": "memory_profile" }));
+        let profile = runtime.handle_command(read).await.unwrap();
+        let layers = profile.payload["layers"].as_array().unwrap();
+        assert!(layers.iter().any(|layer| layer["id"] == "episodic_memory"));
+        assert!(profile.payload["audit"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item["kind"] == "memory_audit"
+                    && item["summary"] == "User approved memory profile check"
+            }));
+    }
+
+    #[tokio::test]
+    async fn runtime_closes_multimodal_action_loop_into_memory() {
+        let (runtime, _rx) = test_runtime();
+        let create_task = AppCommand::new(
+            "cmd_loop_task",
+            "ui.frontend",
+            "runtime.elaina",
+            CommandKind::SettingsWrite,
+        )
+        .with_payload(serde_json::json!({
+            "action": "create_task",
+            "id": "task_loop",
+            "title": "Observe the desktop and answer aloud",
+            "required_capabilities": [
+                "capability.vision_analysis",
+                "capability.speech_synthesis",
+                "capability.world_book_search"
+            ],
+            "memory_context": {"source": "integration_test"}
+        }));
+        runtime.handle_command(create_task).await.unwrap();
+
+        let create_plan = AppCommand::new(
+            "cmd_loop_plan",
+            "ui.frontend",
+            "runtime.elaina",
+            CommandKind::SettingsWrite,
+        )
+        .with_payload(serde_json::json!({
+            "action": "create_action_plan",
+            "id": "plan_loop",
+            "task_id": "task_loop"
+        }));
+        let plan_result = runtime.handle_command(create_plan).await.unwrap();
+        let steps: Vec<crate::service::task::ActionStep> =
+            serde_json::from_value(plan_result.payload["steps"].clone()).unwrap();
+        assert!(steps.iter().any(|step| step.modality == "vision"));
+        assert!(steps.iter().any(|step| step.modality == "speech"));
+        assert!(steps.iter().any(|step| step.modality == "dialogue"));
+        assert_eq!(steps.last().unwrap().id, "memory_writeback");
+
+        let start_plan = AppCommand::new(
+            "cmd_loop_start",
+            "ui.frontend",
+            "runtime.elaina",
+            CommandKind::SettingsWrite,
+        )
+        .with_payload(serde_json::json!({
+            "action": "start_action_plan",
+            "id": "plan_loop"
+        }));
+        runtime.handle_command(start_plan).await.unwrap();
+
+        let mut final_plan = serde_json::Value::Null;
+        for step in steps {
+            let complete_step = AppCommand::new(
+                format!("cmd_complete_{}", step.id),
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "complete_action_step",
+                "plan_id": "plan_loop",
+                "step_id": step.id,
+                "result": {"ok": true}
+            }));
+            final_plan = runtime.handle_command(complete_step).await.unwrap().payload;
+        }
+
+        assert_eq!(final_plan["status"], "completed");
+        let task = runtime.tasks.get("task_loop").unwrap();
+        assert_eq!(task.status, TaskStatus::Completed);
+
+        let profile = build_memory_profile(runtime.repo.as_ref()).unwrap();
+        assert!(profile.audit.iter().any(|item| {
+            item.kind == "action_loop"
+                && item.summary.contains(
+                    "Action loop completed for task 'Observe the desktop and answer aloud'",
+                )
+        }));
+    }
+
+    #[tokio::test]
+    async fn runtime_execute_action_plan_dispatches_steps_and_persists() {
+        let (runtime, _rx) = test_runtime();
+        runtime
+            .handle_command(
+                AppCommand::new(
+                    "cmd_task_exec",
+                    "ui.frontend",
+                    "runtime.elaina",
+                    CommandKind::SettingsWrite,
+                )
+                .with_payload(serde_json::json!({
+                    "action": "create_task",
+                    "id": "task_exec",
+                    "title": "Run internal action loop"
+                })),
+            )
+            .await
+            .unwrap();
+
+        runtime
+            .handle_command(
+                AppCommand::new(
+                    "cmd_plan_exec",
+                    "ui.frontend",
+                    "runtime.elaina",
+                    CommandKind::SettingsWrite,
+                )
+                .with_payload(serde_json::json!({
+                    "action": "create_action_plan",
+                    "id": "plan_exec",
+                    "task_id": "task_exec",
+                    "steps": [
+                        {
+                            "id": "memory_context",
+                            "modality": "memory",
+                            "target": "runtime.elaina",
+                            "command_kind": "settings_read",
+                            "payload": {"scope": "memory_profile"},
+                            "status": "pending",
+                            "result": null,
+                            "error": null
+                        },
+                        {
+                            "id": "memory_writeback",
+                            "modality": "memory",
+                            "target": "runtime.elaina",
+                            "command_kind": "settings_write",
+                            "payload": {
+                                "action": "record_memory_audit",
+                                "event_type": "action_loop",
+                                "summary": "Executor completed internal plan"
+                            },
+                            "status": "pending",
+                            "result": null,
+                            "error": null
+                        }
+                    ]
+                })),
+            )
+            .await
+            .unwrap();
+
+        let executed = runtime
+            .handle_command(
+                AppCommand::new(
+                    "cmd_execute_plan",
+                    "ui.frontend",
+                    "runtime.elaina",
+                    CommandKind::SettingsWrite,
+                )
+                .with_payload(serde_json::json!({
+                    "action": "execute_action_plan",
+                    "id": "plan_exec"
+                })),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(executed.payload["status"], "completed");
+        assert_eq!(
+            runtime.tasks.get("task_exec").unwrap().status,
+            TaskStatus::Completed
+        );
+        assert_eq!(
+            runtime
+                .repo
+                .get_action_plan("plan_exec")
+                .unwrap()
+                .unwrap()
+                .status,
+            crate::service::task::ActionPlanStatus::Completed
+        );
+        assert!(build_memory_profile(runtime.repo.as_ref())
+            .unwrap()
+            .audit
+            .iter()
+            .any(|item| item.summary == "Executor completed internal plan"));
+    }
+
+    #[tokio::test]
+    async fn runtime_executor_waits_for_async_terminal_event_before_completing_step() {
+        let (runtime, _rx) = test_runtime();
+        runtime
+            .registry
+            .register_object(Arc::new(AsyncAcceptedHandler::new(
+                runtime.event_bus.clone(),
+            )))
+            .unwrap();
+        runtime
+            .handle_command(
+                AppCommand::new(
+                    "cmd_task_async",
+                    "ui.frontend",
+                    "runtime.elaina",
+                    CommandKind::SettingsWrite,
+                )
+                .with_payload(serde_json::json!({
+                    "action": "create_task",
+                    "id": "task_async",
+                    "title": "Wait for async terminal event"
+                })),
+            )
+            .await
+            .unwrap();
+        runtime
+            .handle_command(
+                AppCommand::new(
+                    "cmd_plan_async",
+                    "ui.frontend",
+                    "runtime.elaina",
+                    CommandKind::SettingsWrite,
+                )
+                .with_payload(serde_json::json!({
+                    "action": "create_action_plan",
+                    "id": "plan_async",
+                    "task_id": "task_async",
+                    "steps": [
+                        {
+                            "id": "async_engine",
+                            "modality": "engine",
+                            "target": "engine.async_test",
+                            "command_kind": "custom_async",
+                            "payload": {},
+                            "status": "pending",
+                            "result": null,
+                            "error": null
+                        }
+                    ]
+                })),
+            )
+            .await
+            .unwrap();
+
+        let executed = runtime
+            .handle_command(
+                AppCommand::new(
+                    "cmd_execute_async_plan",
+                    "ui.frontend",
+                    "runtime.elaina",
+                    CommandKind::SettingsWrite,
+                )
+                .with_correlation("task_async_corr")
+                .with_payload(serde_json::json!({
+                    "action": "execute_action_plan",
+                    "id": "plan_async",
+                    "async_step_timeout_ms": 500
+                })),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(executed.payload["status"], "completed");
+        assert_eq!(
+            executed.payload["steps"][0]["result"]["payload"]["async_terminal"],
+            true
+        );
+        assert_eq!(
+            runtime.tasks.get("task_async").unwrap().status,
+            TaskStatus::Completed
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_restores_tasks_and_action_plans_from_repo() {
+        let (runtime, _rx) = test_runtime();
+        runtime
+            .handle_command(
+                AppCommand::new(
+                    "cmd_persist_task",
+                    "ui.frontend",
+                    "runtime.elaina",
+                    CommandKind::SettingsWrite,
+                )
+                .with_payload(serde_json::json!({
+                    "action": "create_task",
+                    "id": "task_persist",
+                    "title": "Persist me"
+                })),
+            )
+            .await
+            .unwrap();
+        runtime
+            .handle_command(
+                AppCommand::new(
+                    "cmd_persist_plan",
+                    "ui.frontend",
+                    "runtime.elaina",
+                    CommandKind::SettingsWrite,
+                )
+                .with_payload(serde_json::json!({
+                    "action": "create_action_plan",
+                    "id": "plan_persist",
+                    "task_id": "task_persist"
+                })),
+            )
+            .await
+            .unwrap();
+
+        let restored = AppRuntime::new(
+            RuntimeConfig::default(),
+            runtime.repo.clone(),
+            runtime.event_bus.clone(),
+            Arc::new(crate::vfs::VfsMount::new()),
+        );
+
+        assert!(restored.tasks.get("task_persist").is_some());
+        assert!(restored.action_plans.get("plan_persist").is_some());
+    }
+
