@@ -19,6 +19,7 @@ const files = {
   diagnostics: read("crates", "core", "src", "service", "diagnostics.rs"),
   v3Release: read("crates", "core", "src", "service", "v3_release.rs"),
   v4Release: read("crates", "core", "src", "service", "v4_release.rs"),
+  semanticEvents: read("crates", "core", "src", "interface", "semantic_events.rs"),
   scheduler: read("crates", "core", "src", "service", "scheduler.rs"),
   supervisor: read("crates", "core", "src", "supervisor", "mod.rs"),
 };
@@ -81,9 +82,21 @@ for (const marker of ["V3ReleaseGateSnapshot", "InstallerUpdateManifest", "Stabl
   }
 }
 
-for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v4.0.0-candidate.1"]) {
+for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v4.0.0-candidate.2"]) {
   if (!files.v4Release.includes(marker) && !files.runtime.includes(marker)) {
     violations.push(`v4 release gate must include ${marker}`);
+  }
+}
+
+for (const marker of ["SemanticEventSchema", "SEMANTIC_EVENT_SCHEMA_VERSION", "semantic_event_surface_is_v4_ready"]) {
+  if (!files.semanticEvents.includes(marker)) {
+    violations.push(`semantic event surface must include ${marker}`);
+  }
+}
+
+for (const semanticEvent of ["MessageRawReceived", "ReplyParsed", "WorldInfoInjected", "ActionExtracted", "VoiceTextReady"]) {
+  if (!files.semanticEvents.includes(semanticEvent) || !files.v4Release.includes("v4_required_semantic_event_types")) {
+    violations.push(`v4 semantic event gate must cover ${semanticEvent}`);
   }
 }
 

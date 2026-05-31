@@ -2,6 +2,10 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::path::PathBuf;
 
+use crate::interface::{
+    semantic_event_schema_manifest, semantic_event_surface_is_v4_ready,
+    v4_required_semantic_event_types,
+};
 use crate::loader::paths::get_project_root;
 use crate::service::v3_release::V3ReleaseGateSnapshot;
 use crate::{AppError, Result};
@@ -70,6 +74,8 @@ pub fn build_v4_release_gate_snapshot(
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     let v3_release_ready = v3_snapshot.ready;
+    let semantic_event_surface_ready = semantic_event_surface_is_v4_ready();
+    let semantic_event_schema_manifest = semantic_event_schema_manifest();
 
     let backend_protocol = V4BackendProtocolGate {
         current_protocol_version: current_protocol_version.clone(),
@@ -113,16 +119,12 @@ pub fn build_v4_release_gate_snapshot(
         requirement(
             "structured_semantic_event_bus",
             "Structured semantic event bus",
-            false,
+            semantic_event_surface_ready,
             serde_json::json!({
-                "required_events": [
-                    "MessageRawReceived",
-                    "ReplyParsed",
-                    "WorldInfoInjected",
-                    "ActionExtracted",
-                    "VoiceTextReady"
-                ],
-                "status": "reply pipeline exists, but v4 schema-gated semantic event surface is not complete"
+                "required_events": v4_required_semantic_event_types(),
+                "schema_version": crate::interface::SEMANTIC_EVENT_SCHEMA_VERSION,
+                "schema_manifest": semantic_event_schema_manifest,
+                "status": "schema-gated semantic event surface is registered"
             }),
         ),
         requirement(
@@ -173,12 +175,14 @@ pub fn build_v4_release_gate_snapshot(
 
     let final_checks = platform_requirements
         .iter()
-        .map(|requirement| release_check(requirement.id, requirement.ok, requirement.evidence.clone()))
+        .map(|requirement| {
+            release_check(requirement.id, requirement.ok, requirement.evidence.clone())
+        })
         .collect::<Vec<_>>();
     let ready = final_checks.iter().all(|check| check.ok);
 
     V4ReleaseGateSnapshot {
-        version: "object-architecture-v4.0.0-candidate.1",
+        version: "object-architecture-v4.0.0-candidate.2",
         target: "elaina-object-architecture-v4.0",
         baseline: "object-architecture-v3.3.0",
         ready,
@@ -299,13 +303,19 @@ mod tests {
             "elaina.backend.v0.3",
         );
 
-        assert_eq!(snapshot.version, "object-architecture-v4.0.0-candidate.1");
+        assert_eq!(snapshot.version, "object-architecture-v4.0.0-candidate.2");
         assert_eq!(snapshot.target, "elaina-object-architecture-v4.0");
         assert!(!snapshot.ready);
         assert!(snapshot
             .platform_requirements
             .iter()
             .any(|requirement| requirement.id == "backend_protocol_v1" && !requirement.ok));
+        assert!(snapshot
+            .platform_requirements
+            .iter()
+            .any(
+                |requirement| requirement.id == "structured_semantic_event_bus" && requirement.ok
+            ));
         assert!(snapshot
             .release_evidence
             .runtime_scopes

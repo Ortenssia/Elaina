@@ -60,6 +60,26 @@ v1.0 graduation requires:
 - Protocol boundary checks to cover command dispatch, managed windows, object-event consumers, and plugin invocation.
 - Release evidence to include at least one async command lifecycle, one plugin command path, and one readiness gate read.
 
+### 3.2. Semantic Event Schemas
+
+The v4 semantic interaction surface is schema-gated in Rust through `interface::semantic_events`:
+
+- Schema version: `1.0`
+- Manifest function: `semantic_event_schema_manifest()`
+- Runtime gate predicate: `semantic_event_surface_is_v4_ready()`
+
+The required v4 semantic event schemas are:
+
+| Event | Schema ID | Required fields |
+|---|---|---|
+| `MessageRawReceived` | `elaina.semantic.message_raw_received` | `raw`, `correlation_id` |
+| `ReplyParsed` | `elaina.semantic.reply_parsed` | `reply`, `correlation_id` |
+| `WorldInfoInjected` | `elaina.semantic.world_info_injected` | `entries`, `correlation_id` |
+| `ActionExtracted` | `elaina.semantic.action_extracted` | `actions`, `correlation_id` |
+| `VoiceTextReady` | `elaina.semantic.voice_text_ready` | `text`, `mood`, `correlation_id` |
+
+`ExpressionChanged` is also schema-registered as `elaina.semantic.expression_changed`; it is not part of the minimum v4 gate but remains available for renderer/expression consumers.
+
 ## 4. Identity Rules
 
 All IDs are strings because objects and plugins need stable external names.

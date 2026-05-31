@@ -256,7 +256,7 @@ impl super::AppRuntime {
                 serde_json::json!({
                     "scope": "v4_release_gate",
                     "write_action": "write_v4_release_evidence",
-                    "version": "object-architecture-v4.0.0-candidate.1"
+                    "version": "object-architecture-v4.0.0-candidate.2"
                 }),
             ),
         ];
