@@ -1,0 +1,239 @@
+use serde_json::Value;
+
+use crate::loader::config::RuntimeConfig;
+use crate::service::memory::models::MemoryContext;
+
+#[derive(Debug, Clone)]
+pub struct DialoguePrompt {
+    pub system_prompt: String,
+    pub messages: Vec<Value>,
+    pub user_payload: String,
+    pub mood: String,
+}
+
+/// Build the full dialogue prompt from memory context, persona, and user input.
+pub fn build_dialogue_prompt(
+    config: &RuntimeConfig,
+    base_system_prompt: &str,
+    memory_context: &MemoryContext,
+    user_prompt: &str,
+    vision_context: &str,
+    audio_context: &str,
+) -> DialoguePrompt {
+    // Build user payload
+    let user_payload = build_user_payload(user_prompt, audio_context, vision_context);
+
+    // Extract intimacy
+    let intimacy = memory_context
+        .character_states
+        .get("intimacy")
+        .map(|s| s.val_num)
+        .unwrap_or(20.0);
+    let mood = memory_context
+        .character_states
+        .get("mood")
+        .map(|s| s.val_text.clone())
+        .unwrap_or_else(|| "Normal".to_string());
+
+    // Format auxiliary sections
+    let user_facts = format_user_facts(&memory_context.user_facts);
+    let relevant_history = format_relevant_history(&memory_context.relevant_history);
+    let behavior = behavior_guideline(intimacy);
+
+    let lore_before = get_lore_by_position(&memory_context.lore_entries, "before_system");
+    let lore_after = get_lore_by_position(&memory_context.lore_entries, "after_system");
+    let lore_in_context = get_lore_by_position(&memory_context.lore_entries, "in_context");
+
+    let mut system_prompt = String::new();
+    if !lore_before.is_empty() {
+        system_prompt.push_str(&format!(
+            "# 唤醒的世界背景设定知识 (World Book Lore - Before System)\n{}\n\n",
+            lore_before
+        ));
+    }
+
+    system_prompt.push_str(&format!(
+        "# 你当前的状态 (Dynamic State)\n\
+         - 亲密度评分: {:.1}/100 (关系定位: {})\n\
+         - 当前心情: {}\n\
+         - 关于旅行者（用户）的已知事实:\n{}\n\n\
+         {}\n\n",
+        intimacy,
+        intimacy_level_zh(intimacy),
+        mood,
+        user_facts,
+        behavior,
+    ));
+
+    if !lore_after.is_empty() {
+        system_prompt.push_str(&format!(
+            "# 唤醒的世界背景设定知识 (World Book Lore - After System)\n{}\n\n",
+            lore_after
+        ));
+    }
+    if !lore_in_context.is_empty() {
+        system_prompt.push_str(&format!(
+            "# 唤醒的世界背景设定知识 (World Book Lore)\n{}\n\n",
+            lore_in_context
+        ));
+    }
+    if !relevant_history.is_empty() {
+        system_prompt.push_str(&format!(
+            "# 检索出的相关记忆片段 (Relevant Long-Term Memories)\n{}\n\n",
+            relevant_history
+        ));
+    }
+
+    system_prompt.push_str("----------------------------------------\n");
+    system_prompt.push_str(base_system_prompt);
+    system_prompt.push_str(&format!(
+        "\n\n## 交互语言\n\
+        - 当前界面交互语言偏好: {}\n\
+        - 无论界面显示哪种语言，你仍必须输出 JA 与 ZH 两段，供语音和字幕分别使用。",
+        interaction_language_label(&config.companion.interaction_language)
+    ));
+    system_prompt.push_str("\n\n## 核心响应约束\n\
+        1. 格式严格：【MOOD】→【ACTION】→【JA】→【ZH】\n\
+        2. 【ACTION】只能输出英文动作ID，多个用逗号分隔，例如 raise_chin, smile_proud；不能写中文动作描写\n\
+        3. 【JA】必须是一句或多句完整日语，至少包含2个日文假名或日文汉字，不允许只输出标点、拟声省略号或空白\n\
+        4. 【ZH】必须使用简体中文，字数60-120，1-3段，无空行；动作、心理、旁白不能混入【ZH】\n\
+        5. 表情符号基于好感度\n\
+        6. 如果你无法组织日语，也必须在【JA】中输出可朗读的日语短句，不能用“。。。！”、“……”之类占位");
+
+    let messages = build_messages(memory_context, &user_payload);
+
+    DialoguePrompt {
+        system_prompt,
+        messages,
+        user_payload,
+        mood,
+    }
+}
+
+fn interaction_language_label(value: &str) -> &'static str {
+    match value {
+        "ja" => "日语",
+        "bilingual" => "中日双语",
+        _ => "中文",
+    }
+}
+
+fn build_user_payload(user_prompt: &str, audio: &str, vision: &str) -> String {
+    let mut payload = user_prompt.to_string();
+    if !audio.is_empty() {
+        payload.push_str(&format!("\n\n[ASRテキスト] {}", audio));
+    }
+    if !vision.is_empty() {
+        payload.push_str(&format!("\n\n[視覚要約] {}", vision));
+    }
+    payload
+}
+
+fn format_user_facts(facts: &[crate::database::models::UserFact]) -> String {
+    if facts.is_empty() {
+        return "  (暂无)".to_string();
+    }
+    facts
+        .iter()
+        .map(|f| format!("  - {}: {} (置信度: {:.2})", f.key, f.value, f.confidence))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn format_relevant_history(turns: &[crate::database::models::DialogueTurn]) -> String {
+    if turns.is_empty() {
+        return String::new();
+    }
+    turns
+        .iter()
+        .map(|t| {
+            let role = if t.sender == "user" {
+                "旅行者"
+            } else {
+                "イレイナ"
+            };
+            format!("{}: {}", role, t.zh_text)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn get_lore_by_position(entries: &[crate::database::models::LoreEntry], pos: &str) -> String {
+    let mut filtered: Vec<_> = entries
+        .iter()
+        .filter(|e| {
+            let p = e.insertion_position.trim().to_lowercase();
+            if pos == "in_context" {
+                p == "in_context" || p.is_empty() || (p != "before_system" && p != "after_system")
+            } else {
+                p == pos
+            }
+        })
+        .collect();
+    if filtered.is_empty() {
+        return String::new();
+    }
+    filtered.sort_by(|a, b| {
+        b.priority
+            .cmp(&a.priority)
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    filtered
+        .iter()
+        .map(|e| format!("- 【设定名词: {}】: {}", e.key, e.value))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn behavior_guideline(intimacy: f64) -> String {
+    if intimacy <= 15.0 {
+        "- 语气冷淡疏离，保持距离，偶尔带刺的吐槽\n- 用最小篇幅回应，不做不必要的互动".into()
+    } else if intimacy <= 50.0 {
+        "- 日常毒舌吐槽风格，理性旁观态度\n- 正常交流，但保持魔女的矜持与优雅".into()
+    } else if intimacy <= 85.0 {
+        "- 亲切的朋友，偶尔毒舌的傲娇学姐\n- 愿意主动分享旅行的见闻与想法".into()
+    } else {
+        "- 极其温柔甜美，托付一生的旅伴\n- 可以撒娇、展现柔软的一面，放心地表达情感".into()
+    }
+}
+
+fn intimacy_level_zh(score: f64) -> &'static str {
+    if score <= 15.0 {
+        "冷淡、带刺的戒备关系"
+    } else if score <= 50.0 {
+        "正常的毒舌吐槽、冷静旁观的旅行者"
+    } else if score <= 85.0 {
+        "亲切的朋友、偶尔毒舌的傲娇学姐"
+    } else {
+        "极其温柔甜美、托付一生的旅伴"
+    }
+}
+
+fn build_messages(memory_context: &MemoryContext, user_payload: &str) -> Vec<Value> {
+    let mut messages = Vec::new();
+
+    for turn in &memory_context.short_term_history {
+        if turn.sender == "user" {
+            messages.push(serde_json::json!({
+                "role": "user",
+                "content": turn.zh_text,
+            }));
+        } else {
+            let content = format!(
+                "【ACTION】\nnone\n【JA】\n{}\n【ZH】\n{}",
+                turn.ja_text, turn.zh_text
+            );
+            messages.push(serde_json::json!({
+                "role": "assistant",
+                "content": content,
+            }));
+        }
+    }
+
+    messages.push(serde_json::json!({
+        "role": "user",
+        "content": user_payload,
+    }));
+
+    messages
+}

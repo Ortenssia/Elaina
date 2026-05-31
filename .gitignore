@@ -1,0 +1,72 @@
+# ── Python ───────────────────────────────────────────────────────
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.conda/
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# ── Rust ─────────────────────────────────────────────────────────
+**/target/
+.cache/
+
+# ── Node / Web ───────────────────────────────────────────────────
+**/node_modules/
+
+# ── Claude Code ──────────────────────────────────────────────────
+.claude/
+.codegraph/
+.cursor/
+
+# ── Local configuration & secrets ────────────────────────────────
+.env
+.env.local
+Config/setting.yaml
+Startup/
+
+# ── Build artifacts ──────────────────────────────────────────────
+build/
+build_mingw/
+dist/
+Tool/build/cache/
+Tool/archive/
+Tool/debug/artifacts/
+diagnostics/
+mouth_zoomed.png
+clothing_info.json
+new_clothing_layers.json
+
+# ── Model downloads / asset caches ───────────────────────────────
+/models/
+/Models/
+/voice_data/
+/Voice/
+/runtime/
+/logs/
+Data/Logs/
+Data/Runtime/
+Config/elaina_memory.db
+/temp/
+*.log
+*.db-journal
+*.db-wal
+*.db-shm
+
+# ── Character assets (user-provided, not distributed) ─────────────
+# Individual character directories contain copyrighted Live2D models,
+# voice samples, and PSD assets that the user must provide separately.
+# Only the _template scaffold is shared.
+Characters/*
+!Characters/_template/
+weight.json
+
+# ── Vision training data ──────────────────────────────────────────
+Vision/See-Through/
+Vision/See-Through/training/
+
+# ── OS junk ──────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db

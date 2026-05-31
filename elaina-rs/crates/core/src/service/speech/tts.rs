@@ -1,0 +1,516 @@
+use std::path::PathBuf;
+
+use futures::future::BoxFuture;
+use serde_json::{json, Value};
+
+use super::tts_providers::{
+    has_japanese_kana, is_style_bert_provider, normalize_tts_provider, resolve_ref_audio,
+    synthesize_cosyvoice3, synthesize_gpt_sovits, synthesize_style_bert,
+};
+
+use super::tts_service_manager::{get_manifest, is_port_online, TTS_SERVICES};
+use super::tts_wav::looks_like_audio;
+
+use crate::interface::{
+    AppCommand, AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind,
+    CapabilityOutput, CommandHandler, CommandKind, CommandResult, ObjectMetadata, ObjectType,
+};
+use crate::loader::config::RuntimeConfig;
+use crate::Result;
+
+use crate::interface::ObjectRegistry;
+use std::sync::Arc;
+
+pub struct TtsService {
+    metadata: ObjectMetadata,
+    capability: CapabilityDescriptor,
+    config: Arc<std::sync::RwLock<RuntimeConfig>>,
+    cache_dir: PathBuf,
+    voice_desc: Option<crate::loader::voice_descriptor::VoiceDescriptor>,
+    registry: Arc<ObjectRegistry>,
+    supervisor: Arc<crate::supervisor::ExternalProcessSupervisor>,
+}
+
+impl TtsService {
+    pub fn new(
+        config: Arc<std::sync::RwLock<RuntimeConfig>>,
+        registry: Arc<ObjectRegistry>,
+        supervisor: Arc<crate::supervisor::ExternalProcessSupervisor>,
+    ) -> Self {
+        let cache_dir = crate::loader::paths::get_project_root()
+            .join("Voice/Data/Process/tts_cache");
+        std::fs::create_dir_all(&cache_dir).ok();
+
+        let root = crate::loader::paths::get_project_root();
+        let voice_path = root.join("Characters").join("Elaina").join("voice.yaml");
+        let voice_desc = if voice_path.exists() {
+            if let Ok(content) = std::fs::read_to_string(&voice_path) {
+                serde_yaml::from_str::<crate::loader::voice_descriptor::VoiceDescriptor>(&content)
+                    .ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        for spec in TTS_SERVICES {
+            if let Ok(manifest) = get_manifest(spec) {
+                let _ = supervisor.register(manifest);
+            }
+        }
+
+        Self {
+            metadata: ObjectMetadata::new(
+                "service.tts",
+                ObjectType::Service,
+                "Text To Speech Service",
+            ),
+            capability: CapabilityDescriptor {
+                id: "capability.speech_synthesis".into(),
+                kind: CapabilityKind::SpeechSynthesis,
+                name: "Speech Synthesis".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["text"],
+                    "properties": {
+                        "text": { "type": "string" },
+                        "mood": { "type": "string" }
+                    }
+                }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "wav_path": { "type": "string" }
+                    }
+                }),
+                description: "Synthesize speech audio from text.".into(),
+                extra: json!({ "source": "system.speech" }),
+            },
+            config,
+            cache_dir,
+            voice_desc,
+            registry,
+            supervisor,
+        }
+    }
+
+    /// Synthesize speech from text. Returns path to the generated WAV file.
+    pub async fn synthesize(
+        &self,
+        text: &str,
+        mood: &str,
+        params: Option<serde_json::Value>,
+    ) -> Result<String> {
+        let clean = strip_inner_voice(text);
+        if clean.trim().is_empty() {
+            return Ok(String::new());
+        }
+
+        let mut config = self.config.read().unwrap().clone();
+        if let Some(ref params_val) = params {
+            if let Some(prov_override) = params_val.get("provider").and_then(Value::as_str) {
+                config.tts_primary.provider = prov_override.to_string();
+            }
+            if let Some(model_override) = params_val.get("model").and_then(Value::as_str) {
+                config.tts_primary.model = model_override.to_string();
+            }
+            if let Some(lang_override) = params_val.get("language").and_then(Value::as_str) {
+                config.companion.tts_speech_mode = match lang_override {
+                    "zh" | "zh_only" => "zh_only".to_string(),
+                    "ja" | "ja_only" => "ja_only".to_string(),
+                    "auto" | "bilingual" => "bilingual".to_string(),
+                    other => other.to_string(),
+                };
+            }
+        }
+        let provider = normalize_tts_provider(&config.tts_primary.provider)?;
+        if is_style_bert_provider(provider) && !has_japanese_kana(&clean) {
+            return Err(crate::AppError::Api(format!(
+                "Style-Bert JP-Extra requires Japanese kana text; rejected non-Japanese voice text: {clean:?}"
+            )));
+        }
+
+        let root = crate::loader::paths::get_project_root();
+        let ref_audio = if let Some(ref desc) = self.voice_desc {
+            if let Some(path) = desc.ref_audio_map.get(mood) {
+                let abs_path = if path.is_relative() {
+                    root.join(path)
+                } else {
+                    path.clone()
+                };
+                if abs_path.exists() {
+                    abs_path
+                } else {
+                    resolve_ref_audio(mood)
+                }
+            } else {
+                resolve_ref_audio(mood)
+            }
+        } else {
+            resolve_ref_audio(mood)
+        };
+        let ext = "wav";
+
+        let cache_seed = format!("{}|{}|{}|{}", provider, clean, mood, ref_audio.display());
+        let cache_hash = fnv1a_64(cache_seed.as_bytes());
+        let cache_key = format!("elaina_rs_{:016x}.{ext}", cache_hash);
+        let cache_path = self.cache_dir.join(&cache_key);
+
+        if cache_path.exists() && cache_path.metadata().map(|m| m.len()).unwrap_or(0) > 1024 {
+            return Ok(cache_path.to_string_lossy().to_string());
+        }
+
+        tracing::info!(
+            "TTS synthesis requested: provider={}, mood={}, text_len={}",
+            provider,
+            mood,
+            clean.len()
+        );
+
+        let provider_id = format!("provider.{provider}");
+        let primary_result = if let Ok(Some(obj)) = self.registry.get_object(&provider_id) {
+            if let Some(tts_prov) = obj.as_tts_provider() {
+                let voice_desc = self.voice_desc.clone().unwrap_or_default();
+                tts_prov.synthesize(&clean, mood, &voice_desc).await
+            } else {
+                Err(crate::AppError::Config(format!(
+                    "Object {provider_id} is registered but does not implement TtsProvider"
+                )))
+            }
+        } else {
+            // Fallback for custom configured providers that aren't registered yet or are loaded dynamically
+            if is_style_bert_provider(provider) {
+                synthesize_style_bert(&clean, mood, self.voice_desc.as_ref(), &config).await
+            } else if provider == "gpt-sovits-v2proplus" || provider == "gpt-sovits-v4" {
+                synthesize_gpt_sovits(&clean, provider, &ref_audio, &config).await
+            } else if provider == "cosyvoice3" {
+                synthesize_cosyvoice3(&clean).await
+            } else {
+                Err(crate::AppError::Config(format!(
+                    "Unsupported TTS provider '{provider}'. Allowed: GPT-SoVITS-V2ProPlus, GPT-SoVITS-V4, Style-Bert-VITS2-JPEXTRA, CosyVoice3"
+                )))
+            }
+        };
+
+        let bytes = match primary_result {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!(
+                    "Primary TTS provider {} failed: {}. Attempting online fallback...",
+                    provider,
+                    e
+                );
+                let mut fallback_bytes = None;
+                for spec in TTS_SERVICES {
+                    if spec.id != provider && is_port_online(spec.port) {
+                        tracing::info!("Attempting fallback to TTS provider: {}", spec.id);
+                        let fallback_res = if spec.id == "style-bert-vits2-jpextra" {
+                            synthesize_style_bert(&clean, mood, self.voice_desc.as_ref(), &config)
+                                .await
+                        } else if spec.id == "gpt-sovits-v2proplus" || spec.id == "gpt-sovits-v4" {
+                            synthesize_gpt_sovits(&clean, spec.id, &ref_audio, &config).await
+                        } else if spec.id == "cosyvoice3" {
+                            synthesize_cosyvoice3(&clean).await
+                        } else {
+                            Err(crate::AppError::Config(format!(
+                                "Unsupported provider: {}",
+                                spec.id
+                            )))
+                        };
+
+                        if let Ok(b) = fallback_res {
+                            tracing::info!("Fallback to {} succeeded!", spec.id);
+                            fallback_bytes = Some(b);
+                            break;
+                        }
+                    }
+                }
+
+                if let Some(b) = fallback_bytes {
+                    b
+                } else {
+                    return Err(e); // If all fallbacks fail, return original error
+                }
+            }
+        };
+
+        if !looks_like_audio(&bytes, ext) {
+            return Err(crate::AppError::Api(format!(
+                "TTS provider {provider} returned non-audio payload"
+            )));
+        }
+
+        std::fs::write(&cache_path, bytes)?;
+        Ok(cache_path.to_string_lossy().to_string())
+    }
+
+    /// Check if the TTS service is reachable.
+    pub fn healthcheck(&self) -> bool {
+        true
+    }
+
+    pub fn get_tts_service_status(&self) -> Vec<TtsServiceStatus> {
+        TTS_SERVICES
+            .iter()
+            .map(|spec| {
+                let supervised = self.supervisor.status(spec.id).ok();
+                TtsServiceStatus {
+                    service: spec.id.into(),
+                    label: spec.label.into(),
+                    port: spec.port,
+                    online: is_port_online(spec.port),
+                    supervisor_status: supervised
+                        .as_ref()
+                        .map(|status| format!("{:?}", status.status).to_ascii_lowercase())
+                        .unwrap_or_else(|| "unregistered".into()),
+                    managed_pid: supervised.as_ref().and_then(|status| status.pid),
+                    log_path: supervised.and_then(|status| status.log_path),
+                }
+            })
+            .collect()
+    }
+
+    pub async fn start_tts_service(&self, service: &str) -> std::result::Result<(), String> {
+        let spec = TTS_SERVICES
+            .iter()
+            .find(|spec| spec.id == service)
+            .ok_or_else(|| format!("Unknown TTS service '{}'", service))?;
+        if is_port_online(spec.port) {
+            return Ok(());
+        }
+        self.supervisor
+            .start(spec.id)
+            .await
+            .map_err(|e| format!("Failed to start TTS: {}", e))?;
+        Ok(())
+    }
+
+    pub async fn start_all_tts_services(&self) -> std::result::Result<(), String> {
+        for spec in TTS_SERVICES {
+            if !is_port_online(spec.port) {
+                self.supervisor
+                    .start(spec.id)
+                    .await
+                    .map_err(|e| format!("Failed to start TTS {}: {}", spec.id, e))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn stop_tts_service(&self, service: &str) -> std::result::Result<(), String> {
+        let spec = TTS_SERVICES
+            .iter()
+            .find(|spec| spec.id == service)
+            .ok_or_else(|| format!("Unknown TTS service '{}'", service))?;
+        self.supervisor
+            .stop(spec.id)
+            .await
+            .map_err(|e| format!("Failed to stop TTS {}: {}", spec.id, e))?;
+        Ok(())
+    }
+
+    pub async fn restart_tts_service(&self, service: &str) -> std::result::Result<(), String> {
+        let spec = TTS_SERVICES
+            .iter()
+            .find(|spec| spec.id == service)
+            .ok_or_else(|| format!("Unknown TTS service '{}'", service))?;
+        self.supervisor
+            .restart(spec.id)
+            .await
+            .map_err(|e| format!("Failed to restart TTS {}: {}", spec.id, e))?;
+        Ok(())
+    }
+
+    pub fn get_tts_service_logs(
+        &self,
+        service: &str,
+        max_bytes: usize,
+    ) -> std::result::Result<serde_json::Value, String> {
+        let spec = TTS_SERVICES
+            .iter()
+            .find(|spec| spec.id == service)
+            .ok_or_else(|| format!("Unknown TTS service '{}'", service))?;
+        let logs = self
+            .supervisor
+            .read_log_tail(spec.id, max_bytes)
+            .map_err(|e| format!("Failed to read TTS logs {}: {}", spec.id, e))?;
+        serde_json::to_value(logs).map_err(|e| e.to_string())
+    }
+
+    pub async fn recover_failed_tts_services(&self) -> Vec<TtsServiceStatus> {
+        self.supervisor.recover_failed().await;
+        self.get_tts_service_status()
+    }
+}
+
+/// Deterministic FNV-1a 64-bit hash for stable cache keys across process restarts.
+fn fnv1a_64(data: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in data {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn strip_inner_voice(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut skip_until: Option<char> = None;
+
+    for ch in text.chars() {
+        match skip_until {
+            Some(end) if ch == end => skip_until = None,
+            Some(_) => {}
+            None => match ch {
+                '(' => skip_until = Some(')'),
+                '（' => skip_until = Some('）'),
+                '[' => skip_until = Some(']'),
+                '【' => skip_until = Some('】'),
+                _ => output.push(ch),
+            },
+        }
+    }
+
+    output.trim().to_string()
+}
+
+pub fn is_speakable_text(text: &str) -> bool {
+    super::tts_providers::is_speakable_text(text)
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub struct TtsServiceStatus {
+    pub service: String,
+    pub label: String,
+    pub port: u16,
+    pub online: bool,
+    pub supervisor_status: String,
+    pub managed_pid: Option<u32>,
+    pub log_path: Option<String>,
+}
+
+impl AppObject for TtsService {
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
+
+    fn as_command_handler(&self) -> Option<&dyn CommandHandler> {
+        Some(self)
+    }
+}
+
+impl CommandHandler for TtsService {
+    fn handle_command<'a>(&'a self, command: AppCommand) -> BoxFuture<'a, Result<CommandResult>> {
+        Box::pin(async move {
+            let payload = match command.kind {
+                CommandKind::SpeechServiceStatus => {
+                    serde_json::to_value(self.get_tts_service_status())?
+                }
+                CommandKind::SpeechServiceStart => {
+                    let service = command
+                        .payload
+                        .get("service")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            crate::AppError::Parse("Missing 'service' in payload".into())
+                        })?;
+                    self.start_tts_service(service)
+                        .await
+                        .map_err(crate::AppError::Other)?;
+                    Value::Null
+                }
+                CommandKind::SpeechServiceStartAll => {
+                    self.start_all_tts_services()
+                        .await
+                        .map_err(crate::AppError::Other)?;
+                    Value::Null
+                }
+                CommandKind::SpeechServiceStop => {
+                    let service = command
+                        .payload
+                        .get("service")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            crate::AppError::Parse("Missing 'service' in payload".into())
+                        })?;
+                    self.stop_tts_service(service)
+                        .await
+                        .map_err(crate::AppError::Other)?;
+                    Value::Null
+                }
+                CommandKind::SpeechServiceRestart => {
+                    let service = command
+                        .payload
+                        .get("service")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            crate::AppError::Parse("Missing 'service' in payload".into())
+                        })?;
+                    self.restart_tts_service(service)
+                        .await
+                        .map_err(crate::AppError::Other)?;
+                    Value::Null
+                }
+                CommandKind::SpeechServiceLogs => {
+                    let service = command
+                        .payload
+                        .get("service")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            crate::AppError::Parse("Missing 'service' in payload".into())
+                        })?;
+                    let max_bytes = command
+                        .payload
+                        .get("max_bytes")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(16_384) as usize;
+                    self.get_tts_service_logs(service, max_bytes)
+                        .map_err(crate::AppError::Other)?
+                }
+                CommandKind::SpeechServiceRecover => {
+                    serde_json::to_value(self.recover_failed_tts_services().await)?
+                }
+                _ => {
+                    return Err(crate::AppError::Unsupported(format!(
+                        "Command kind {:?} not supported by TtsService",
+                        command.kind
+                    )))
+                }
+            };
+            Ok(CommandResult::finished(&command, payload))
+        })
+    }
+}
+
+impl Capability for TtsService {
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.capability
+    }
+
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            let text = input
+                .payload
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| crate::AppError::Parse("Missing 'text' in payload".into()))?;
+            let mood = input
+                .payload
+                .get("mood")
+                .and_then(Value::as_str)
+                .unwrap_or("Normal");
+            let wav_path = self
+                .synthesize(text, mood, Some(input.payload.clone()))
+                .await?;
+            Ok(CapabilityOutput {
+                payload: json!({ "wav_path": wav_path }),
+                artifacts: if wav_path.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![wav_path]
+                },
+            })
+        })
+    }
+}

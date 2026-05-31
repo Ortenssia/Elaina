@@ -1,0 +1,595 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use futures::future::BoxFuture;
+use futures::StreamExt;
+
+use crate::eventbus::{AppEvent, DialogueEvent as BusDialogueEvent, EventBus};
+use crate::engine::expression_resolver::ExpressionResolver;
+use crate::interface::character::CharacterObject;
+use crate::interface::{AppObject, ObjectMetadata, ObjectType, SemanticEvent};
+use crate::loader::config::RuntimeConfig;
+use crate::service::dialogue::bilingual_parser::{BilingualReply, BilingualStreamParser};
+use crate::service::dialogue::prompt_builder::build_dialogue_prompt;
+use crate::service::dialogue::stream_runner::stream_agent_chat;
+use crate::service::memory::service::MemoryService;
+use crate::service::providers::openai_compat_client::OpenAiCompatClient;
+use crate::Result;
+
+pub struct DialogueService {
+    metadata: ObjectMetadata,
+    config: RuntimeConfig,
+    system_prompt: String,
+    memory_service: Arc<MemoryService>,
+    clients: HashMap<String, OpenAiCompatClient>,
+    /// Cancellation flag for in-progress streaming dialogue.
+    /// Set to `true` when the user interrupts; checked at yield points
+    /// in streaming loops to terminate the operation early.
+    cancel_flag: Arc<AtomicBool>,
+}
+
+impl DialogueService {
+    pub fn new(
+        config: RuntimeConfig,
+        system_prompt: String,
+        memory_service: Arc<MemoryService>,
+        clients: HashMap<String, OpenAiCompatClient>,
+    ) -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "service.dialogue",
+                ObjectType::Service,
+                "Dialogue Service",
+            ),
+            config,
+            system_prompt,
+            memory_service,
+            clients,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Signal the current streaming operation to stop as soon as possible.
+    /// Safe to call from any thread; the flag is checked at the next yield point.
+    pub fn cancel_current_stream(&self) {
+        self.cancel_flag.store(true, Ordering::SeqCst);
+    }
+
+    /// Reset the cancellation flag before starting a new streaming operation.
+    fn reset_cancel_flag(&self) {
+        self.cancel_flag.store(false, Ordering::SeqCst);
+    }
+
+    /// Check whether cancellation has been requested.
+    fn is_cancelled(&self) -> bool {
+        self.cancel_flag.load(Ordering::Relaxed)
+    }
+
+    // ── Non-streaming bilingual reply ──────────────────────────
+
+    pub async fn reply_bilingual(
+        &self,
+        user_prompt: &str,
+        vision_context: &str,
+        audio_context: &str,
+    ) -> Result<BilingualReply> {
+        let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
+        let prompt = build_dialogue_prompt(
+            &self.config,
+            &self.system_prompt,
+            &mem_ctx,
+            user_prompt,
+            vision_context,
+            audio_context,
+        );
+
+        let client = self
+            .clients
+            .get(&self.config.reason_primary.provider)
+            .ok_or_else(|| crate::AppError::NotFound("Primary client not found".into()))?;
+
+        let raw = client
+            .chat(
+                &self.config.reason_primary.model,
+                &prompt.system_prompt,
+                &prompt.user_payload,
+            )
+            .await?;
+
+        let mut reply = crate::service::dialogue::bilingual_parser::parse_bilingual(&raw);
+        if !prompt.mood.is_empty() && reply.mood == "Normal" {
+            reply.mood = prompt.mood;
+        }
+
+        // Run post-processing pipeline
+        let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
+        let _ = pipeline.process(&mut reply);
+
+        // Async memory consolidation
+        self.memory_service.consolidate_async(
+            user_prompt.to_string(),
+            reply.ja_text.clone(),
+            reply.zh_text.clone(),
+        );
+
+        Ok(reply)
+    }
+
+    // ── Streaming bilingual reply ──────────────────────────────
+
+    pub async fn reply_bilingual_stream(
+        &self,
+        user_prompt: &str,
+        vision_context: &str,
+        audio_context: &str,
+        event_bus: EventBus,
+    ) -> Result<()> {
+        // Reset cancellation flag for this new operation
+        self.reset_cancel_flag();
+
+        // Check for fast reply
+        let fast_path = crate::loader::paths::get_project_root().join("Config/fast_replies.yaml");
+        if fast_path.exists() {
+            let fast_mgr = crate::service::dialogue::fast_reply::FastReplyManager::load(&fast_path);
+            if let Some((zh, ja, _audio)) = fast_mgr.get_fast_reply(user_prompt) {
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
+                    action: "none".to_string(),
+                }));
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
+                    text: zh.clone(),
+                }));
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
+                    text: ja.clone(),
+                }));
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
+                self.memory_service.consolidate_async(
+                    user_prompt.to_string(),
+                    ja.clone(),
+                    zh.clone(),
+                );
+                let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
+                    display_zh: zh.clone(),
+                    display_ja: ja.clone(),
+                    voice_text: ja.clone(),
+                    mood: "Normal".to_string(),
+                    action_labels: Vec::new(),
+                    raw: format!("ZH: {}\nJA: {}", zh, ja),
+                    metadata: std::collections::HashMap::new(),
+                    ja_text: ja.clone(),
+                    zh_text: zh.clone(),
+                    action_text: "none".to_string(),
+                };
+                let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
+                let _ = pipeline.process(&mut reply);
+                emit_semantic_events(&event_bus, &mut reply, None, 0.0);
+                return Ok(());
+            }
+        }
+
+        // Keywords indicating the user might want to run agent tools
+        let tool_keywords = vec![
+            "音量",
+            "声音",
+            "静音",
+            "调大",
+            "调小",
+            "吵",
+            "换衣服",
+            "换皮肤",
+            "换立绘",
+            "换装扮",
+            "换常服",
+            "换外套",
+            "皮肤",
+            "立绘",
+            "装扮",
+            "常服",
+            "常装",
+            "服饰",
+            "外套",
+            "任务",
+            "待办",
+            "todo",
+            "TODO",
+            "清单",
+            "写作业",
+            "跑步",
+            "搜索",
+            "上网",
+            "联网",
+            "查一下",
+            "查找",
+            "网络",
+            "网页",
+            "网站",
+            "新闻",
+            "最新",
+            "当前",
+            "今天",
+            "现在",
+            "资料",
+            "来源",
+            "链接",
+            "价格",
+            "天气",
+        ];
+
+        let prompt_lower = user_prompt.to_lowercase();
+        let has_tool_intent = tool_keywords.iter().any(|kw| prompt_lower.contains(kw));
+
+        if has_tool_intent {
+            let mut final_audio_context = audio_context.to_string();
+
+            // Check for web search intent
+            let search_keywords = vec![
+                "搜索",
+                "上网",
+                "联网",
+                "查一下",
+                "查找",
+                "网络",
+                "网页",
+                "网站",
+                "新闻",
+                "最新",
+                "当前",
+                "今天",
+                "现在",
+                "资料",
+                "来源",
+                "链接",
+                "价格",
+                "天气",
+                "search",
+                "web",
+                "internet",
+                "latest",
+                "news",
+            ];
+            let has_search_intent = search_keywords.iter().any(|kw| prompt_lower.contains(kw));
+            if has_search_intent {
+                let search_result = crate::service::agent::tools::web_search(user_prompt).await;
+                if !search_result.starts_with("Error") && !search_result.is_empty() {
+                    final_audio_context = format!(
+                        "{}\n\n[网络搜索结果]\n{}",
+                        final_audio_context, search_result
+                    )
+                    .trim()
+                    .to_string();
+                }
+            }
+
+            let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
+            let prompt = build_dialogue_prompt(
+                &self.config,
+                &self.system_prompt,
+                &mem_ctx,
+                user_prompt,
+                vision_context,
+                &final_audio_context,
+            );
+
+            let tools = crate::service::agent::tools::get_agent_tools();
+            let mut messages = prompt.messages.clone();
+
+            let bus_clone = event_bus.clone();
+            let response_msg = crate::service::dialogue::chat_runner::run_agent_chat_with_tools(
+                &self.config,
+                &self.clients,
+                &prompt.system_prompt,
+                &mut messages,
+                Some(&tools),
+                &move |name, args| {
+                    let bus = bus_clone.clone();
+                    let n = name.to_string();
+                    let a = args.to_string();
+                    Box::pin(async move {
+                        crate::service::agent::tools::execute_tool(&n, &a, &bus).await
+                    }) as BoxFuture<'static, String>
+                },
+            )
+            .await?;
+
+            let content = response_msg["content"].as_str().unwrap_or("");
+            let mut reply = crate::service::dialogue::bilingual_parser::parse_bilingual(content);
+            if !prompt.mood.is_empty() && reply.mood == "Normal" {
+                reply.mood = prompt.mood;
+            }
+            let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
+            let _ = pipeline.process(&mut reply);
+
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::MoodChanged {
+                mood: reply.mood.clone(),
+                intimacy: 0.0,
+            }));
+            if reply.action_text != "none" {
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
+                    action: reply.action_text.clone(),
+                }));
+            }
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
+                text: reply.ja_text.clone(),
+            }));
+
+            let zh_chars: Vec<char> = reply.zh_text.chars().collect();
+            for chunk in zh_chars.chunks(2) {
+                if self.is_cancelled() {
+                    event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
+                        text: "cancelled".into(),
+                    }));
+                    event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
+                    return Ok(());
+                }
+                let chunk_str: String = chunk.iter().collect();
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
+                    text: chunk_str,
+                }));
+                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            }
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
+            emit_semantic_events(&event_bus, &mut reply, None, 0.0);
+
+            self.memory_service.consolidate_async(
+                user_prompt.to_string(),
+                reply.ja_text,
+                reply.zh_text,
+            );
+            return Ok(());
+        }
+
+        let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
+        let prompt = build_dialogue_prompt(
+            &self.config,
+            &self.system_prompt,
+            &mem_ctx,
+            user_prompt,
+            vision_context,
+            audio_context,
+        );
+
+        let mut stream = stream_agent_chat(
+            &self.config,
+            &self.clients,
+            &prompt.system_prompt,
+            &prompt.messages,
+        )
+        .await?;
+
+        let mut parser = BilingualStreamParser::new();
+        let mut ja_accum = String::new();
+        let mut zh_accum = String::new();
+
+        while let Some(chunk) = stream.next().await {
+            if self.is_cancelled() {
+                break;
+            }
+            match chunk {
+                Ok(text) => {
+                    let events = parser.add_chunk(&text);
+                    for (etype, etext) in events {
+                        match etype.as_str() {
+                            "mood" => {
+                                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::MoodChanged {
+                                    mood: etext.clone(),
+                                    intimacy: 0.0,
+                                }));
+                            }
+                            "action" => {
+                                event_bus.emit(AppEvent::Dialogue(
+                                    BusDialogueEvent::ActionChanged {
+                                        action: etext.clone(),
+                                    },
+                                ));
+                            }
+                            "zh_token" => {
+                                zh_accum.push_str(&etext);
+                                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
+                                    text: etext,
+                                }));
+                            }
+                            "ja_sentence" => {
+                                ja_accum.push_str(&etext);
+                                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
+                                    text: etext,
+                                }));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+
+        // Finalize: reapply scene-pipeline parse_bilingual on the raw buffer
+        // to catch empty-/punctuation-only JA that the streaming parser may have
+        // accepted from partial Region data.
+        let final_events = parser.finalize();
+        for (etype, etext) in final_events {
+            match etype.as_str() {
+                "action" => {
+                    event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
+                        action: etext,
+                    }));
+                }
+                "zh_token" => {
+                    zh_accum.push_str(&etext);
+                    event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
+                        text: etext,
+                    }));
+                }
+                _ => {}
+            }
+        }
+
+        // Recover from streaming parser punct-only JA by reparsing entire buffer
+        if ja_accum.trim().is_empty() || !crate::service::speech::tts::is_speakable_text(&ja_accum)
+        {
+            let fallback =
+                crate::service::dialogue::bilingual_parser::parse_bilingual(&parser.buffer());
+            if !fallback.ja_text.trim().is_empty()
+                && crate::service::speech::tts::is_speakable_text(&fallback.ja_text)
+            {
+                tracing::info!(
+                    "JA recovered from final bilingual parse (original JA was {:?})",
+                    ja_accum
+                );
+                let recovered = fallback.ja_text.trim().to_string();
+                if fallback.action_text != "none" {
+                    event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
+                        action: fallback.action_text.clone(),
+                    }));
+                }
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
+                    text: recovered.clone(),
+                }));
+                ja_accum = recovered;
+                if zh_accum.trim().is_empty() && !fallback.zh_text.trim().is_empty() {
+                    zh_accum = fallback.zh_text.trim().to_string();
+                    event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
+                        text: zh_accum.clone(),
+                    }));
+                }
+            }
+        }
+
+        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
+
+        let mut final_reply = crate::service::dialogue::reply_pipeline::ParsedReply {
+            display_zh: zh_accum.clone(),
+            display_ja: ja_accum.clone(),
+            voice_text: ja_accum.clone(),
+            mood: "Normal".to_string(),
+            action_labels: Vec::new(),
+            raw: parser.buffer().clone(),
+            metadata: std::collections::HashMap::new(),
+            ja_text: ja_accum.clone(),
+            zh_text: zh_accum.clone(),
+            action_text: "none".to_string(),
+        };
+        let parsed = crate::service::dialogue::bilingual_parser::parse_bilingual(&parser.buffer());
+        final_reply.mood = parsed.mood;
+        final_reply.action_labels = parsed.action_labels;
+        final_reply.action_text = parsed.action_text;
+
+        let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
+        let _ = pipeline.process(&mut final_reply);
+        emit_semantic_events(&event_bus, &mut final_reply, None, 0.0);
+
+        self.memory_service
+            .consolidate_async(user_prompt.to_string(), ja_accum, zh_accum);
+        Ok(())
+    }
+
+    pub async fn chat_custom(
+        &self,
+        provider: &str,
+        model: &str,
+        system_prompt: &str,
+        messages: &[serde_json::Value],
+    ) -> Result<String> {
+        let provider = if provider.is_empty() {
+            &self.config.reason_primary.provider
+        } else {
+            provider
+        };
+        let model = if model.is_empty() {
+            &self.config.reason_primary.model
+        } else {
+            model
+        };
+
+        let client = self.clients.get(provider).ok_or_else(|| {
+            crate::AppError::NotFound(format!("Client not found for provider: {}", provider))
+        })?;
+
+        let res = client
+            .chat_agent(model, system_prompt, messages, None, Some(4096))
+            .await?;
+        if let Some(content) = res["choices"][0]["message"]["content"].as_str() {
+            Ok(content.trim().to_string())
+        } else if let Some(content) = res["choices"][0]["message"]["content"].as_array() {
+            let full_text = content
+                .iter()
+                .filter_map(|part| part["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("");
+            Ok(full_text.trim().to_string())
+        } else {
+            Ok("[no final answer returned]".to_string())
+        }
+    }
+}
+
+impl AppObject for DialogueService {
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
+}
+
+fn emit_semantic_events(
+    event_bus: &EventBus,
+    reply: &mut crate::service::dialogue::reply_pipeline::ParsedReply,
+    character: Option<&dyn CharacterObject>,
+    intimacy: f64,
+) {
+    let correlation_id = event_bus.correlation_id().unwrap_or_default();
+    let action_str = reply.action_labels.first().map(|s| s.as_str()).unwrap_or("none");
+
+    let resolved = character.map(|char| {
+        ExpressionResolver::resolve(char, &reply.mood, action_str, intimacy)
+    });
+
+    event_bus.emit(AppEvent::Semantic(SemanticEvent::MessageRawReceived {
+        raw: reply.raw.clone(),
+        correlation_id: correlation_id.clone(),
+    }));
+    event_bus.emit(AppEvent::Semantic(SemanticEvent::ReplyParsed {
+        reply: reply.clone(),
+        correlation_id: correlation_id.clone(),
+    }));
+    event_bus.emit(AppEvent::Semantic(SemanticEvent::VoiceTextReady {
+        text: reply.voice_text.clone(),
+        mood: reply.mood.clone(),
+        correlation_id: correlation_id.clone(),
+    }));
+    let actions = if !reply.action_labels.is_empty() {
+        reply.action_labels.clone()
+    } else if reply.action_text != "none" && !reply.action_text.is_empty() {
+        vec![reply.action_text.clone()]
+    } else {
+        Vec::new()
+    };
+    if !actions.is_empty() {
+        event_bus.emit(AppEvent::Semantic(SemanticEvent::ActionExtracted {
+            actions: actions.clone(),
+            correlation_id: correlation_id.clone(),
+        }));
+    }
+    let expression = resolved
+        .as_ref()
+        .map(|r| r.expression_id.as_str())
+        .unwrap_or(&reply.mood);
+    let motion_group = resolved
+        .as_ref()
+        .map(|r| r.motion_group.as_str())
+        .unwrap_or(action_str);
+    let _bubble_tone = resolved
+        .as_ref()
+        .map(|r| r.bubble_tone.as_str())
+        .unwrap_or("neutral");
+    event_bus.emit(AppEvent::Semantic(SemanticEvent::ExpressionChanged {
+        expression: expression.to_string(),
+        mood: reply.mood.clone(),
+        action: motion_group.to_string(),
+    }));
+    if let Some(resolved_val) = &resolved {
+        if let Some(voice_group) = &resolved_val.voice_group {
+            reply.metadata.insert("voice_group".to_string(), serde_json::json!(voice_group));
+        }
+        reply.metadata.insert("expression_id".to_string(), serde_json::json!(resolved_val.expression_id));
+        reply.metadata.insert("motion_group".to_string(), serde_json::json!(resolved_val.motion_group));
+        reply.metadata.insert("bubble_tone".to_string(), serde_json::json!(resolved_val.bubble_tone));
+    }
+}

@@ -1,0 +1,182 @@
+import { useEffect, useRef } from "react";
+import { commandBus } from "./commandBus";
+import { wireCompanionEventBus, type ObjectEventEnvelope } from "./eventBus";
+import { applyObjectRuntimeEvent, createObjectRuntimeState } from "./objectRuntimeState";
+import type { TtsServiceStatus } from "./tts";
+
+interface CompanionDialogueStreamController {
+  appendJa: (text: string) => void;
+  appendZh: (text: string) => void;
+  beginStream: (mood?: string) => void;
+  clearIdleTimer: () => void;
+  finish: (speak?: boolean) => { hasVoice: boolean; mood: string; speech: string };
+  markFinalized: () => void;
+  scheduleIdleFinish: (finish: () => void, durationMs?: number) => void;
+  setAction: (action: string) => void;
+  setMood: (mood: string) => void;
+}
+
+interface CompanionAudioController {
+  playWav: (wavPath: string, onDone?: () => void) => void;
+}
+
+interface CompanionBubbleController {
+  clearBubbleTimer: () => void;
+  scheduleBubbleHide: (durationMs?: number, fallbackText?: string) => void;
+  showUserBubble: (text: string, durationMs?: number) => void;
+}
+
+interface CompanionEventBridgeOptions {
+  audio: CompanionAudioController;
+  bubbles: CompanionBubbleController;
+  dialogueStream: CompanionDialogueStreamController;
+  finishDialogueTurn: (speak?: boolean) => void;
+  scheduleDialogueIdleFinish: (durationMs?: number) => void;
+  setCharacterState: (intimacy?: number | null, mood?: string | null) => void;
+  setCurrentMood: (mood: string) => void;
+  setInputDisabled: (disabled: boolean) => void;
+  setMascotMood: (mood: string) => void;
+  setMascotMotionGroup: (motionGroup: string) => void;
+  setMediaBusy: (busy: boolean) => void;
+  setStatusText: (statusText: string) => void;
+  showSystemNotice: (text: string, durationMs?: number) => void;
+  statusText: string;
+  setTtsServices?: (services: TtsServiceStatus[]) => void;
+}
+
+export const useCompanionEventBridge = ({
+  audio,
+  bubbles,
+  dialogueStream,
+  finishDialogueTurn,
+  scheduleDialogueIdleFinish,
+  setCharacterState,
+  setCurrentMood,
+  setInputDisabled,
+  setMascotMood,
+  setMascotMotionGroup,
+  setMediaBusy,
+  setStatusText,
+  showSystemNotice,
+  statusText,
+  setTtsServices,
+}: CompanionEventBridgeOptions) => {
+  const objectRuntimeStateRef = useRef(createObjectRuntimeState());
+  const statusTextRef = useRef(statusText);
+
+  useEffect(() => {
+    statusTextRef.current = statusText;
+  }, [statusText]);
+
+  const trackObjectEvent = (event: ObjectEventEnvelope) => {
+    const effect = applyObjectRuntimeEvent(objectRuntimeStateRef.current, event);
+    if (effect.phase === "ignored") return;
+
+    if (effect.role === "dialogue" && (effect.phase === "failed" || effect.phase === "cancelled")) {
+      dialogueStream.markFinalized();
+      dialogueStream.clearIdleTimer();
+    }
+
+    if (effect.dialogueBeginMood) {
+      dialogueStream.beginStream(effect.dialogueBeginMood);
+    }
+    if (effect.zhText) {
+      dialogueStream.appendZh(effect.zhText);
+      scheduleDialogueIdleFinish();
+    }
+    if (effect.jaText) {
+      dialogueStream.appendJa(effect.jaText);
+      scheduleDialogueIdleFinish();
+    }
+    if (effect.action) {
+      dialogueStream.setAction(effect.action);
+    }
+    if (effect.mood && effect.role === "dialogue") {
+      dialogueStream.setMood(effect.mood);
+      setMascotMood(effect.mood);
+      setCurrentMood(effect.mood);
+    }
+    if (effect.streamFinished) {
+      finishDialogueTurn(true);
+    }
+    if (effect.role === "memory" && (effect.mood || typeof effect.intimacy === "number")) {
+      setCharacterState(effect.intimacy ?? null, effect.mood ?? null);
+      if (effect.mood) setMascotMood(effect.mood);
+    }
+    if (effect.asrText) {
+      bubbles.showUserBubble(effect.asrText, 7000);
+    }
+    if (effect.ttsWavPath !== undefined) {
+      if (!effect.ttsWavPath) {
+        setStatusText("ready");
+        bubbles.scheduleBubbleHide(2000);
+      } else {
+        setStatusText("speaking");
+        bubbles.clearBubbleTimer();
+        audio.playWav(effect.ttsWavPath, () => {
+          setStatusText("ready");
+          bubbles.scheduleBubbleHide(1500);
+        });
+      }
+    }
+    if (effect.visionSummary !== undefined) {
+      if (effect.visionSummary) {
+        showSystemNotice(effect.visionSummary, 10000);
+        void commandBus.sendDialogueText(
+          `根据你刚才看到的画面，用伊蕾娜的口吻简短吐槽或回应：${effect.visionSummary}`,
+        );
+      }
+      setMediaBusy(false);
+    }
+
+    if (typeof effect.inputDisabled === "boolean") setInputDisabled(effect.inputDisabled);
+    if (typeof effect.mediaBusy === "boolean") setMediaBusy(effect.mediaBusy);
+    if (effect.statusText) setStatusText(effect.statusText);
+    if (effect.resetThinkingStatus && statusTextRef.current === "thinking") setStatusText("ready");
+
+    if (effect.message) {
+      const prefix = effect.role === "speech" ? "语音合成失败：" : "";
+      showSystemNotice(`${prefix}${effect.message}`, 8000);
+    }
+  };
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    void wireCompanionEventBus({
+      onObjectEvent: trackObjectEvent,
+      onSemanticEvent: (event) => {
+        if (event.event_type === "expression_changed") {
+          const p = event.payload;
+          if (p?.mood) setMascotMood(p.mood);
+          if (p?.expression) setMascotMotionGroup(`expr_${p.expression}`);
+          if (p?.action && p.action !== "none") setMascotMotionGroup(`action_${p.action}`);
+        }
+      },
+      onProcessCrashed: async (id) => {
+        showSystemNotice(`⚠️ 外部组件异常退出: ${id}`, 10000);
+        if (setTtsServices) {
+          try {
+            const status = await commandBus.getTtsServiceStatus();
+            setTtsServices(status);
+          } catch (err) {
+            console.error("Failed to reload TTS services after process crash:", err);
+          }
+        }
+      },
+    }).then((cleanup) => {
+      if (disposed) {
+        cleanup();
+        return;
+      }
+      unlisten = cleanup;
+    });
+
+    return () => {
+      disposed = true;
+      dialogueStream.clearIdleTimer();
+      if (unlisten) unlisten();
+    };
+  }, []);
+};

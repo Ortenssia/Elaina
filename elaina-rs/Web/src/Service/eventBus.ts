@@ -1,0 +1,156 @@
+import { listen } from "@tauri-apps/api/event";
+
+export interface ObjectEventEnvelope {
+  protocol_version: string;
+  id: string;
+  source: string;
+  target?: string | null;
+  kind: string | Record<string, unknown>;
+  correlation_id?: string | null;
+  causation_id?: string | null;
+  status?: string | null;
+  payload?: Record<string, unknown>;
+  error?: {
+    kind: string | Record<string, unknown>;
+    code: string;
+    message: string;
+    retryable?: boolean;
+    details?: unknown;
+  } | null;
+  timestamp: string;
+}
+
+export interface SemanticEventPayload {
+  event_type: "message_raw_received" | "reply_parsed" | "world_info_injected" | "action_extracted" | "voice_text_ready" | "expression_changed" | string;
+  payload: any;
+}
+
+interface CompanionEventBusHandlers {
+  onZhToken?: (text: string) => void;
+  onJaSentence?: (text: string) => void;
+  onActionChanged?: (action: string) => void;
+  onMoodChanged?: (mood: string) => void;
+  onStreamFinished?: () => void;
+  onConsolidated?: (mood: string | null, intimacy: number | null) => void;
+  onDialogueError?: (text: string) => void;
+  onTtsSynthesized?: (wavPath: string) => void;
+  onTtsError?: (text: string) => void;
+  onVisionResult?: (summary: string) => void;
+  onAsrResult?: (text: string) => void;
+  onObjectEvent?: (event: ObjectEventEnvelope) => void;
+  onSemanticEvent?: (event: SemanticEventPayload) => void;
+  onProcessCrashed?: (id: string) => void;
+}
+
+const parsePayload = (payload: unknown) => {
+  if (typeof payload === "string") {
+    try {
+      return JSON.parse(payload);
+    } catch {
+      return {};
+    }
+  }
+  return payload as Record<string, unknown>;
+};
+
+export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers) => {
+  const unObject = await listen("object-event", (event) => {
+    const payload = parsePayload(event.payload);
+    if (!payload || typeof payload !== "object") return;
+    if (typeof payload.id !== "string" || typeof payload.source !== "string") return;
+    handlers.onObjectEvent?.(payload as unknown as ObjectEventEnvelope);
+  });
+
+  const unDialogue = await listen("dialogue-event", (event) => {
+    const payload = parsePayload(event.payload);
+    if (!payload || typeof payload !== "object") return;
+
+    if ("ZhToken" in payload) {
+      const text = String((payload.ZhToken as { text?: string }).text ?? "");
+      handlers.onZhToken?.(text);
+      return;
+    }
+    if ("JaSentence" in payload) {
+      const text = String((payload.JaSentence as { text?: string }).text ?? "");
+      handlers.onJaSentence?.(text);
+      return;
+    }
+    if ("ActionChanged" in payload) {
+      const action = String((payload.ActionChanged as { action?: string }).action ?? "none");
+      handlers.onActionChanged?.(action);
+      return;
+    }
+    if ("MoodChanged" in payload) {
+      const mood = String((payload.MoodChanged as { mood?: string }).mood ?? "Normal");
+      handlers.onMoodChanged?.(mood);
+      return;
+    }
+    if ("StreamFinished" in payload) {
+      handlers.onStreamFinished?.();
+      return;
+    }
+    if ("Consolidated" in payload) {
+      const data = payload.Consolidated as { mood?: string; intimacy?: number };
+      handlers.onConsolidated?.(data.mood ?? null, typeof data.intimacy === "number" ? data.intimacy : null);
+      return;
+    }
+    if ("Error" in payload) {
+      const text = String((payload.Error as { text?: string }).text ?? "对话发生错误");
+      handlers.onDialogueError?.(text);
+    }
+  });
+
+  const unMultimodal = await listen("multimodal-event", (event) => {
+    const payload = parsePayload(event.payload);
+    if (!payload || typeof payload !== "object") return;
+
+    if ("TtsSynthesized" in payload) {
+      const wavPath = String((payload.TtsSynthesized as { wav_path?: string }).wav_path ?? "");
+      handlers.onTtsSynthesized?.(wavPath);
+      return;
+    }
+    if ("TtsError" in payload) {
+      const text = String((payload.TtsError as { text?: string }).text ?? "语音合成失败");
+      handlers.onTtsError?.(text);
+      return;
+    }
+    if ("VisionResult" in payload) {
+      const summary = String((payload.VisionResult as { summary?: string }).summary ?? "");
+      handlers.onVisionResult?.(summary);
+      return;
+    }
+    if ("AsrResult" in payload) {
+      const text = String((payload.AsrResult as { text?: string }).text ?? "");
+      handlers.onAsrResult?.(text);
+    }
+  });
+
+  const unUi = await listen("ui-event", (event) => {
+    const payload = parsePayload(event.payload);
+    if (!payload || typeof payload !== "object") return;
+    if ("SkinChanged" in payload) {
+      window.location.reload();
+    }
+    if ("CharacterChanged" in payload) {
+      window.location.reload();
+    }
+    if ("ExternalProcessCrashed" in payload) {
+      const id = String((payload.ExternalProcessCrashed as { id?: string }).id ?? "");
+      handlers.onProcessCrashed?.(id);
+    }
+  });
+
+  const unSemantic = await listen("semantic-event", (event) => {
+    const payload = parsePayload(event.payload);
+    if (!payload || typeof payload !== "object") return;
+    handlers.onSemanticEvent?.(payload as unknown as SemanticEventPayload);
+  });
+
+  return () => {
+    unObject();
+    unDialogue();
+    unMultimodal();
+    unUi();
+    unSemantic();
+  };
+};

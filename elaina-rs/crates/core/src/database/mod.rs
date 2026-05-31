@@ -1,0 +1,157 @@
+pub mod migrations;
+pub mod models;
+pub mod sqlite_dialogue;
+pub mod sqlite_lore;
+pub mod sqlite_memory;
+
+use crate::interface::command::CommandKind;
+use crate::interface::security::SecurityDecision;
+use crate::service::task::{ActionPlan, TaskRecord};
+use crate::Result;
+use models::*;
+use std::collections::HashMap;
+
+/// Unified memory repository trait — single trait per architecture decision.
+pub trait MemoryRepo: Send + Sync {
+    // ── Dialogue turns ──────────────────────────────────────────
+    fn add_dialogue_turn(
+        &self,
+        sender: &str,
+        zh_text: &str,
+        ja_text: &str,
+        mood_state: &str,
+        session_id: &str,
+    ) -> Result<()>;
+
+    fn get_recent_dialogue_turns(
+        &self,
+        limit: usize,
+        session_id: &str,
+    ) -> Result<Vec<DialogueTurn>>;
+
+    fn search_dialogue_history(
+        &self,
+        query: &str,
+        limit: usize,
+        session_id: &str,
+    ) -> Result<Vec<DialogueTurn>>;
+
+    // ── User facts (EAV) ────────────────────────────────────────
+    fn upsert_user_fact(&self, key: &str, value: &str, confidence: f64) -> Result<()>;
+    fn get_all_user_facts(&self) -> Result<Vec<UserFact>>;
+
+    // ── Character state (EAV) ────────────────────────────────────
+    fn set_character_state(&self, key: &str, val_text: &str, val_num: f64) -> Result<()>;
+    fn get_character_state(&self, key: &str) -> Result<Option<CharacterState>>;
+    fn get_all_character_states(&self) -> Result<HashMap<String, CharacterState>>;
+
+    // ── Episodic milestones ──────────────────────────────────────
+    fn add_episodic_milestone(&self, event_type: &str, description: &str) -> Result<()>;
+    fn get_recent_milestones(&self, limit: usize) -> Result<Vec<serde_json::Value>>;
+
+    // ── World Book lore ──────────────────────────────────────────
+    fn add_lore_entry(
+        &self,
+        key: &str,
+        value: &str,
+        is_active: bool,
+        source: &str,
+        secondary_keys: &str,
+        priority: i32,
+        insertion_position: &str,
+        scan_depth: i32,
+        scope: &str,
+        match_mode: &str,
+        case_sensitive: bool,
+    ) -> Result<()>;
+
+    fn delete_lore_entry(&self, key: &str) -> Result<()>;
+    fn get_all_lore_entries(&self) -> Result<Vec<LoreEntry>>;
+    fn query_lore_entries(&self, text: &str) -> Result<Vec<LoreEntry>>;
+
+    // ── Maintenance ──────────────────────────────────────────────
+    fn get_memory_counts(&self) -> Result<HashMap<String, i64>>;
+    fn get_memory_snapshot(&self, limit: usize) -> Result<serde_json::Value>;
+    fn append_security_audit(
+        &self,
+        decision: &SecurityDecision,
+        correlation_id: Option<&str>,
+        causation_id: Option<&str>,
+    ) -> Result<()>;
+    fn get_security_audit_log(&self, limit: usize) -> Result<Vec<serde_json::Value>>;
+    fn get_security_grants(&self) -> Result<Vec<SecurityGrant>>;
+    fn get_security_grant(
+        &self,
+        source: &str,
+        target: &str,
+        kind: &CommandKind,
+    ) -> Result<Option<SecurityGrant>>;
+    fn get_security_grant_candidates(
+        &self,
+        source: &str,
+        target: &str,
+        kind: &CommandKind,
+    ) -> Result<Vec<SecurityGrant>>;
+    fn upsert_security_grant(
+        &self,
+        source: &str,
+        target: &str,
+        kind: Option<&CommandKind>,
+        reason: &str,
+        scope_json: &serde_json::Value,
+        expires_at: Option<&str>,
+        granted_by: &str,
+    ) -> Result<SecurityGrant>;
+    fn revoke_security_grant(
+        &self,
+        source: &str,
+        target: &str,
+        kind: Option<&CommandKind>,
+    ) -> Result<()>;
+
+    // ── Task and action-plan ledger ──────────────────────────────
+    fn upsert_task_record(&self, task: &TaskRecord) -> Result<()>;
+    fn list_task_records(&self) -> Result<Vec<TaskRecord>>;
+    fn get_task_record(&self, id: &str) -> Result<Option<TaskRecord>>;
+    fn upsert_action_plan(&self, plan: &ActionPlan) -> Result<()>;
+    fn list_action_plans(&self) -> Result<Vec<ActionPlan>>;
+    fn get_action_plan(&self, id: &str) -> Result<Option<ActionPlan>>;
+
+    fn clear_memory(
+        &self,
+        dialogue_history: bool,
+        user_facts: bool,
+        milestones: bool,
+        reset_character: bool,
+        custom_lore: bool,
+    ) -> Result<HashMap<String, i64>>;
+
+    fn clear_memory_by_time_range(
+        &self,
+        start: &str,
+        end: &str,
+        dialogue_history: bool,
+        user_facts: bool,
+        milestones: bool,
+        custom_lore: bool,
+    ) -> Result<HashMap<String, i64>>;
+
+    fn clear_memory_by_keyword(
+        &self,
+        keyword: &str,
+        dialogue_history: bool,
+        user_facts: bool,
+        milestones: bool,
+        custom_lore: bool,
+    ) -> Result<HashMap<String, i64>>;
+
+    // ── Embedding cache ──────────────────────────────────────────
+    fn get_cached_embedding(&self, namespace: &str, text_hash: &str) -> Result<Option<Vec<f32>>>;
+    fn insert_cached_embedding(
+        &self,
+        namespace: &str,
+        text_hash: &str,
+        text: &str,
+        embedding: &[f32],
+    ) -> Result<()>;
+}

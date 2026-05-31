@@ -1,0 +1,377 @@
+# Elaina Backend Protocol v0.3
+
+## 1. Purpose
+
+The backend protocol is the stable contract between the frontend shell, Tauri command adapters, runtime objects, engines, services, providers, repositories, renderers, and plugins.
+
+The long-term target is:
+
+```text
+UI -> Command envelope -> AppRuntime -> AppObject/Capability/Provider
+Backend -> Event envelope -> frontend event bus
+```
+
+Business behavior may evolve, but command/result/event envelopes must stay stable across refactors.
+
+## 2. Current Transport
+
+The protocol is transport-neutral, but the current implementation uses Tauri:
+
+- Request/response commands use `invoke(...)`.
+- Backend push events use Tauri event channels.
+- The canonical event channel is `object-event`.
+- Legacy channels `dialogue-event`, `multimodal-event`, and `ui-event` are allowed only during migration.
+
+Transport adapters must not own business rules. They only translate frontend calls into protocol envelopes and translate protocol results/errors back to the caller.
+
+## 3. Versioning
+
+Every command, command result, and object event carries:
+
+```json
+{
+  "protocol_version": "elaina.backend.v0.3"
+}
+```
+
+Compatibility rule:
+
+- Patch-level payload additions must be optional.
+- Removing or renaming envelope fields requires a new protocol version.
+- Feature-specific payload schema changes must update that payload schema version, not the envelope version.
+
+## 4. Identity Rules
+
+All IDs are strings because objects and plugins need stable external names.
+
+Required namespaces:
+
+```text
+runtime.*
+engine.*
+service.*
+provider.*
+capability.*
+renderer.*
+repository.*
+plugin.*
+ui.*
+window.*
+```
+
+Examples:
+
+```text
+runtime.elaina
+engine.dialogue
+engine.multimodal
+service.memory
+provider.MainmodelAPI
+capability.speech_synthesis
+ui.frontend
+window.main
+```
+
+Generated IDs should use a short typed prefix:
+
+```text
+cmd_<timestamp_or_counter>
+evt_<timestamp_or_counter>
+turn_<timestamp_or_counter>
+task_<timestamp_or_counter>
+```
+
+## 5. Command Envelope
+
+Commands request work from a target object.
+
+```json
+{
+  "protocol_version": "elaina.backend.v0.3",
+  "id": "cmd_...",
+  "source": "ui.frontend",
+  "target": "engine.dialogue",
+  "kind": "dialogue_send_text",
+  "correlation_id": "turn_...",
+  "causation_id": "evt_...",
+  "payload": {},
+  "timestamp": "2026-05-29T00:00:00Z"
+}
+```
+
+Field rules:
+
+- `id` is unique for the command.
+- `source` and `target` are object IDs.
+- `kind` is a stable command kind.
+- `correlation_id` groups all work and events for one user-visible operation.
+- `causation_id` points to the command/event that caused this command, if any.
+- `payload` is command-specific JSON.
+- `timestamp` is UTC.
+
+Commands should be accepted quickly. Long work must continue through events.
+
+## 6. Command Result Envelope
+
+Command results report whether the command was accepted or failed synchronously.
+
+```json
+{
+  "protocol_version": "elaina.backend.v0.3",
+  "command_id": "cmd_...",
+  "ok": true,
+  "status": "accepted",
+  "correlation_id": "turn_...",
+  "payload": {},
+  "error": null,
+  "timestamp": "2026-05-29T00:00:00Z"
+}
+```
+
+Rules:
+
+- `accepted` means the target accepted responsibility for the operation.
+- `finished` is allowed only for short synchronous commands.
+- Long-running commands must emit lifecycle events and finish through `object-event`.
+- `failed` means the command was rejected before ownership transferred.
+
+## 7. Object Event Envelope
+
+Events describe state changes, output, operation progress, render changes, and lifecycle milestones.
+
+```json
+{
+  "protocol_version": "elaina.backend.v0.3",
+  "id": "evt_...",
+  "source": "engine.dialogue",
+  "target": "ui.frontend",
+  "kind": "output_delta",
+  "correlation_id": "turn_...",
+  "causation_id": "cmd_...",
+  "status": "delta",
+  "payload": {},
+  "error": null,
+  "timestamp": "2026-05-29T00:00:00Z"
+}
+```
+
+Rules:
+
+- Every event must name the object that produced it in `source`.
+- `target` may be omitted for broadcast events.
+- `correlation_id` is mandatory for user-visible tasks.
+- `status` is mandatory for operation lifecycle events.
+- `payload` must be JSON-serializable and should reference a schema in docs or descriptors.
+- `error` is present only for failed/cancelled flows.
+
+## 8. Operation Lifecycle
+
+Every long-running operation follows this state machine:
+
+```text
+accepted -> started -> delta* -> finished
+                    \-> failed
+                    \-> cancelled
+```
+
+Terminal states:
+
+- `finished`
+- `failed`
+- `cancelled`
+
+Invariant:
+
+```text
+For every started operation, exactly one terminal event must be emitted for the same correlation_id.
+```
+
+Frontend implication:
+
+- UI busy state is keyed by `correlation_id`.
+- UI unlocks only on `finished`, `failed`, or `cancelled`.
+- Concurrent operations cannot share a correlation ID unless they intentionally belong to one user-visible operation.
+
+## 9. Canonical Event Kinds
+
+Envelope-level event kinds are broad and stable:
+
+```text
+object_created
+object_updated
+object_removed
+input_received
+output_started
+output_delta
+output_finished
+output_failed
+capability_started
+capability_finished
+capability_failed
+render_region_updated
+render_hit_changed
+state_changed
+custom
+```
+
+Feature-specific meaning lives in payload fields, not in new envelope fields.
+
+Recommended payload keys:
+
+```text
+dialogue: zh_text, ja_text, mood, action, token, sentence
+speech: text, mood, wav_path, mouth_open
+vision: instruction, image_paths, summary
+memory: entries, counts, changed_keys
+render: bounds, hit_regions, visible, z_index
+provider: provider_id, model, latency_ms
+```
+
+## 10. Error Model
+
+Protocol errors use structured data:
+
+```json
+{
+  "kind": "provider_unavailable",
+  "code": "tts.provider_offline",
+  "message": "Configured TTS provider is not reachable",
+  "retryable": true,
+  "details": {}
+}
+```
+
+Error kind is one of:
+
+```text
+bad_request
+unauthorized
+not_found
+conflict
+unsupported
+cancelled
+timeout
+provider_unavailable
+internal
+custom
+```
+
+Rules:
+
+- User-facing text should be derived from `message`.
+- Program logic should branch on `kind` or `code`, not text matching.
+- Provider errors must preserve enough `details` for diagnostics without leaking secrets.
+
+## 11. Capability and Provider Discovery
+
+Capabilities and providers are registry-visible.
+
+Frontend and settings should discover:
+
+- `get_registered_objects`
+- `get_registered_capabilities`
+- `get_registered_providers`
+
+Rules:
+
+- New TTS/ASR/Vision backends register as providers.
+- Reusable actions register as capabilities.
+- Dialogue flow should select capabilities/providers through descriptors, not hard-coded backend branches.
+
+## 12. Plugin Descriptors
+
+Plugin manifests may register:
+
+- object descriptors
+- capability descriptors
+- provider descriptors
+
+Descriptor registration does not imply executable code is loaded. Runtime-bound plugin implementations must still provide an object/capability/provider implementation.
+
+Plugin manifests may also declare a security profile:
+
+- `source_id`: the caller principal used for audit and later authorization, defaulting to `plugin.<id>`.
+- `trusted`: whether the plugin is treated as a trusted local/system extension. This is descriptive today and must not bypass ACL by itself.
+- `permissions`: a list of requested capability IDs plus human-readable reasons.
+
+When loaded, the runtime injects the plugin profile into descriptor `extra.plugin`; each plugin capability also receives `extra.permission` when its capability ID appears in the permission list. Security UI surfaces missing permission declarations so plugin authors can make sensitive intent explicit before runtime bindings or user grants are added.
+
+User-approved plugin access is stored in `security_grants`:
+
+- `source`: plugin caller principal, usually `plugin.<id>`.
+- `target`: protected capability/object ID such as `capability.camera_capture`.
+- `kind`: optional serialized `CommandKind`; empty means any command kind for that source/target pair.
+- `scope_json`: optional grant scope. Empty object means all payloads for the source/target/kind. Supported keys today are `payload_has` and `payload_equals`.
+- `expires_at`: optional expiry timestamp. Expired grants remain visible in the ledger but are ignored by dispatch.
+- `allowed`, `reason`, `granted_by`, `created_at`, `updated_at`: audit metadata for review and revocation.
+
+`SecurityGuard` evaluates the static ACL first. If a protected command is denied, `AppRuntime` may allow it when an active grant matches the command source, target, kind, expiry, and scope. Grant changes are routed through `settings_write` actions `grant_security_capability` and `revoke_security_capability`; the Security settings tab reads `security_grants` alongside `security_audit_log`.
+
+## 13. Migration Plan
+
+Phase A: Envelope adoption
+
+- Keep legacy events for compatibility.
+- Mirror important legacy events as `object-event`.
+- All new backend events use `ObjectEvent` first.
+
+Phase B: Command routing
+
+- Tauri commands become thin adapters.
+- Runtime dispatch owns command routing.
+- Direct `ctx.repo` / `ctx.service` calls disappear from Tauri command handlers unless they are compatibility shims.
+- The current compatibility entry point is `dispatch_app_command`, which accepts a versioned `AppCommand` and returns a `CommandResult`.
+- `runtime.elaina` handles short synchronous protocol commands for runtime/status reads, skin discovery, memory counts/history, character state updates, memory clearing, world-book CRUD, runtime config persistence, and skin switching.
+- `window.main` handles Tauri shell/window protocol commands for app quit, launch mode detection, and global pointer position.
+- `window.main` handles renderer hit-region updates by applying `window_click_through_update` payloads to backend `RenderableObject` state, returning the updated `render_state`, and emitting canonical `render_region_updated` events.
+- `AppRuntime::dispatch` can also execute registered `capability.*` targets and return their `CapabilityOutput.payload` as a finished `CommandResult`.
+- `engine.dialogue` handles `dialogue_custom_agent` for synchronous custom-agent text generation through the same protocol transport.
+
+Phase C: Frontend bus
+
+- Frontend adds `CommandBus` and `ObjectEventBus`.
+- `App.tsx` stops calling raw `invoke(...)` for feature behavior.
+- Frontend object runtime state reducers fold `ObjectEvent` lifecycle envelopes into UI operation state.
+- Frontend runtime snapshots group `runtime.elaina`-owned settings/status/memory/TTS service state behind reducer actions instead of scattering each field as independent feature state.
+- Frontend hooks such as `useRuntimeSnapshot` expose object snapshot controllers to `App.tsx`, keeping reducer wiring out of the top-level view.
+- Frontend bootstrap hooks such as `useRuntimeBootstrap` own launch-mode detection, backend readiness, runtime config loading, and TTS service probing so the top-level shell can stay focused on view composition.
+- Companion media hooks such as `useCompanionAudio` own active audio playback and lip-sync state, giving the shell a controller API instead of direct playback refs.
+- Companion UI hooks such as `useCompanionSpeechBubbles` own assistant/user speech bubble state and timer cleanup, giving dialogue controllers reusable presentation state.
+- Companion dialogue hooks such as `useCompanionDialogueStream` own bilingual stream buffers, action labels, finalization, and idle-finish timers, moving the character conversation loop out of the shell component.
+- Companion event hooks such as `useCompanionEventBridge` own legacy/object event subscriptions and translate backend events into dialogue/audio/bubble/runtime-state controller calls.
+- Canonical `ObjectEvent` payloads are now the primary frontend driver for dialogue tokens, mood/action changes, stream completion, TTS wav playback, ASR text bubbles, vision summaries, and memory consolidation; legacy dialogue and multimodal channels remain optional compatibility adapters.
+- Companion input hooks such as `useCompanionInputMedia` own microphone, camera, desktop capture, and vision-analysis input workflows, giving the shell capability-style media controls.
+- Companion interaction hooks such as `useCompanionInteractions` own welcome lines, hover/long-hover greetings, mascot part-click reactions, timed roast prompts, and interaction voice playback as character behavior instead of shell behavior.
+- Companion voice hooks such as `useCompanionVoice` own speech synthesis, TTS provider readiness, and legacy fallback playback instead of keeping voice provider branching inside the shell.
+- Companion presentation hooks such as `useCompanionPresentation` own status text, transient notices, control visibility, keyboard/settings/voice toggles, chat input state, mascot mood, and mascot motion so `App.tsx` can stay a controller composition layer without local React state.
+- Companion chat hooks such as `useCompanionChatController` own prompt submission, dialogue stream startup, audio interruption, command dispatch, idle-finish scheduling, and error recovery so the shell does not call `CommandBus` directly for chat behavior.
+- Companion stage views such as `CompanionStage` compose the visible character scene from controller outputs, keeping header badges, bubbles, mascot canvas, chat input, camera preview, and controls out of the top-level shell.
+- `CompanionStage` accepts typed `model`, `refs`, and `actions` contracts so the visible character scene has a stable frontend object boundary instead of a long list of loose props.
+- Stage binding hooks such as `useCompanionStageBinding` own stage model/action/ref assembly and call renderer synchronization hooks, keeping DOM hit-region refs and `renderer.toolbar` updates out of `App.tsx`.
+- Settings panel views such as `SettingsPanel` accept typed `model` and `actions` contracts, while binding hooks such as `useSettingsPanelBinding` assemble runtime snapshot data and settings-controller capabilities for the panel.
+- Shell panel views such as `LoadingScreen` and `DialoguePlatform` accept typed model/action contracts, while binding hooks such as `useShellPanelsBinding` assemble bootstrap state, platform visibility, close actions, and post-loading welcome behavior.
+- Settings hooks such as `useSettingsController` own runtime config editing, settings refresh, TTS service control, wardrobe switching, memory clearing, and world-book CRUD, so the shell binds views to controller capabilities instead of owning settings business rules.
+- Window shell hooks such as `useWindowShell` own platform visibility, app quit, drag handling, Escape-key exit, window sizing, and always-on-top behavior so desktop shell mechanics stay separate from companion behavior.
+- Renderer hooks such as `useToolbarRenderSync` own frontend DOM bounds-to-`renderer.*` synchronization for toolbar, chat, camera preview, and settings hit regions; those updates travel through `window.main` as protocol commands and update backend `RenderableObject` state used by hit testing.
+- Frontend object runtime state folds `render_region_updated` events back into a latest-render-state cache keyed by `renderer.*` object ID.
+- Legacy listeners remain only as adapters.
+- `CommandBus` should prefer `dispatch_app_command` for targets that already implement `CommandHandler`, and keep named legacy invokes only for commands whose backend object/capability routing is not complete yet.
+- Frontend feature/system calls should now go through `dispatch_app_command`; named legacy invokes remain only as backend compatibility shims while their old callers are retired.
+- `npm run check:protocol` guards that frontend source files do not bypass the protocol transport.
+
+Phase D: Strict lifecycle
+
+- Every started task emits one terminal event.
+- Interrupt maps to `cancelled`, not silent stop.
+- Provider failures map to structured `ProtocolError`.
+
+## 14. Acceptance Gates
+
+Before a backend feature is considered protocol-compliant:
+
+- It accepts a versioned `AppCommand` or exposes a registered `Capability`.
+- It emits `ObjectEvent` envelopes for async progress.
+- It uses `correlation_id` for user-visible work.
+- It emits exactly one terminal event after `started`.
+- It reports errors as `ProtocolError`.
+- It has a test proving envelope fields and lifecycle behavior.

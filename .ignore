@@ -1,0 +1,24 @@
+# Runtime assets, third-party engines, and generated files are intentionally
+# outside the primary code-analysis surface.
+.antigravitycli/
+.claude/
+.codegraph/
+.conda/
+.cursor/
+.pytest_cache/
+__pycache__/
+Tool/build/cache/
+
+Models/
+Startup/
+Vision/
+Voice/
+Startup/WebUI/
+Tool/archive/
+
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+build/
+dist/

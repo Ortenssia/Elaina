@@ -1,0 +1,493 @@
+import { useEffect, useRef, useState } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { PhysicalPosition } from "@tauri-apps/api/dpi";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { commandBus, type HitZoneDescriptor } from "../Service/commandBus";
+import { Layer, MascotLayout, drawMoodOverlays, drawProceduralMouth } from "./MascotCanvas/MascotDrawing";
+import { useMascotMotion } from "./MascotCanvas/MotionController";
+import { RenderedLayer, triggerPartAtClientPoint } from "./MascotCanvas/HitTestController";
+import { syncRenderObject } from "../Renderer/RenderObjectSync";
+
+interface MascotCanvasProps {
+  mouthOpenVal?: number; // 0.0 to 1.0
+  mood?: string; // e.g. "Normal", "Happy", "Teasing", "Sulking", "Angry", "Proud", "Sad", "Depressed"
+  motionGroup?: string; // "Idle", "Tap", "Flick"
+  onPartClick?: (partName: string) => void;
+  onHoverChange?: (hovered: boolean) => void;
+}
+
+const HEAD_KEYWORDS = [
+  "face", "eyebrow", "eyelash", "irides", "eyewhite", "eyewear",
+  "ears", "nose", "mouth", "cheek", "blush", "眼", "眉", "嘴", "鼻", "脸", "耳"
+];
+
+const BODY_KEYWORDS = [
+  "neck", "topwear", "bottomwear", "legwear", "footwear",
+  "handwear", "objects", "body", "torso", "arm", "hand", "leg",
+  "脖", "颈", "衣", "裙", "腿", "脚", "鞋", "手", "身体"
+];
+
+export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", motionGroup = "Idle", onPartClick, onHoverChange }: MascotCanvasProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [layout, setLayout] = useState<MascotLayout | null>(null);
+  const [images, setImages] = useState<Record<string, HTMLImageElement>>({});
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [hitZones, setHitZones] = useState<HitZoneDescriptor[]>([]);
+
+  const { updateMotion, isMouseOverMascotRef } = useMascotMotion(mouthOpenVal, mood, motionGroup);
+
+  // Ref to track drawn coordinates of each layer for hit testing
+  const renderedLayersRef = useRef<RenderedLayer[]>([]);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startScreenX: number;
+    startScreenY: number;
+    startWindowX: number;
+    startWindowY: number;
+    scaleFactor: number;
+    moved: boolean;
+  } | null>(null);
+
+  // Load layout from Rust backend on mount
+  useEffect(() => {
+    commandBus.loadMascotLayout<MascotLayout>()
+      .then((data) => {
+        setLayout(data);
+      })
+      .catch((err) => {
+        console.error("Failed to load mascot layout:", err);
+        setError(String(err));
+        setLayout(null);
+        setLoading(false);
+      });
+
+    commandBus.getHitZones()
+      .then((zones) => setHitZones(zones))
+      .catch(() => {});
+  }, []);
+
+  // Pre-load all image layers
+  useEffect(() => {
+    if (!layout) return;
+
+    let loadedCount = 0;
+    const loadedImages: Record<string, HTMLImageElement> = {};
+    const layers = layout.layers;
+
+    if (layers.length === 0) {
+      setLoading(false);
+      return;
+    }
+
+    layers.forEach((layer) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      let fullPath = `${layout.cache_dir}/${layer.filename}`;
+      if (fullPath.startsWith("//?/")) {
+        fullPath = fullPath.substring(4);
+      } else if (fullPath.startsWith("\\\\?\\")) {
+        fullPath = fullPath.substring(4);
+      }
+      fullPath = fullPath.replace(/\\/g, "/");
+      img.src = convertFileSrc(fullPath);
+      img.onload = () => {
+        loadedCount++;
+        loadedImages[layer.filename] = img;
+        if (loadedCount === layers.length) {
+          setImages(loadedImages);
+          setLoading(false);
+        }
+      };
+      img.onerror = (e) => {
+        console.error(`Failed to load image: ${fullPath}`, e);
+        loadedCount++;
+        if (loadedCount === layers.length) {
+          setImages(loadedImages);
+          if (Object.keys(loadedImages).length === 0) {
+            setError(`所有图层图片加载失败，请检查 Tauri 资源访问权限。最后尝试路径: ${fullPath}`);
+          }
+          setLoading(false);
+        }
+      };
+    });
+  }, [layout]);
+
+  // Main rendering loop
+  useEffect(() => {
+    if (loading || !layout || Object.keys(images).length === 0) return;
+
+    let animId: number;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const sortedLayers = [...layout.layers].sort((a, b) => {
+      const depthA = getAdjustedDepth(a);
+      const depthB = getAdjustedDepth(b);
+      return depthB - depthA;
+    });
+
+    function getAdjustedDepth(l: Layer) {
+      let depth = l.depth;
+      const nameLower = l.name.toLowerCase();
+      if (nameLower.includes("eyebrow") || nameLower.includes("眉")) {
+        depth = 0.33;
+      } else if (nameLower.includes("eyewear") || nameLower.includes("眼镜")) {
+        depth = 0.32;
+      } else if (nameLower.includes("mouth") || nameLower.includes("嘴")) {
+        depth = 0.15;
+      } else if (nameLower.includes("nose") || nameLower.includes("鼻")) {
+        depth = 0.30;
+      } else if (nameLower.includes("behind") || nameLower.includes("后")) {
+        depth = 0.82;
+      }
+      return depth;
+    }
+
+    let faceDepth = 0.3568;
+    let bodyDepth = 0.55;
+    for (const l of layout.layers) {
+      if (l.name.toLowerCase().includes("face") || l.name.includes("脸")) {
+        faceDepth = l.depth;
+        break;
+      }
+    }
+    for (const l of layout.layers) {
+      if (l.name.toLowerCase().includes("topwear") || l.name.includes("衣")) {
+        bodyDepth = l.depth;
+        break;
+      }
+    }
+
+    const render = () => {
+      const now = Date.now() / 1000;
+      const motion = updateMotion();
+
+      const rect = canvas.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const displayWidth = Math.floor(rect.width * dpr);
+      const displayHeight = Math.floor(rect.height * dpr);
+      if (displayWidth > 0 && displayHeight > 0) {
+        if (canvas.width !== displayWidth || canvas.height !== displayHeight) {
+          canvas.width = displayWidth;
+          canvas.height = displayHeight;
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+        }
+      }
+
+      const width = canvas.width;
+      const height = canvas.height;
+
+      ctx.clearRect(0, 0, width, height);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+
+      layout.layers.forEach((layer) => {
+        if (layer.visible === false) return;
+        minX = Math.min(minX, layer.x);
+        maxX = Math.max(maxX, layer.x + layer.width);
+        minY = Math.min(minY, layer.y);
+        maxY = Math.max(maxY, layer.y + layer.height);
+      });
+
+      const charWidth = maxX - minX;
+      const charHeight = maxY - minY;
+
+      const c_w = charWidth > 0 ? charWidth : layout.canvas_width;
+      const c_h = charHeight > 0 ? charHeight : layout.canvas_height;
+      const charCenterX = minX + c_w / 2;
+      const charCenterY = minY + c_h / 2;
+
+      const padding = 0.04;
+      const scale = Math.min((width * (1.0 - padding)) / c_w, (height * (1.0 - padding)) / c_h);
+      const offsetX = width / 2 - charCenterX * scale;
+      const offsetY = height / 2 - charCenterY * scale;
+
+      const focusDepth = 0.55;
+      const maxShiftX = 8.0;
+      const maxShiftY = 5.0;
+
+      let faceBounds: [number, number, number, number] | null = null;
+      let mouthBounds: [number, number, number, number] | null = null;
+
+      // Clear layers info ref
+      renderedLayersRef.current = [];
+
+      sortedLayers.forEach((layer) => {
+        if (layer.visible === false) return;
+        const img = images[layer.filename];
+        if (!img) return;
+
+        const nameLower = layer.name.toLowerCase().trim();
+
+        let shiftDepth = bodyDepth;
+        if (nameLower.includes("hair") || nameLower.includes("发") || nameLower.includes("髪")) {
+          shiftDepth = layer.depth;
+        } else if (HEAD_KEYWORDS.some((kw) => nameLower.includes(kw))) {
+          shiftDepth = faceDepth;
+        } else if (BODY_KEYWORDS.some((kw) => nameLower.includes(kw))) {
+          shiftDepth = bodyDepth;
+        }
+
+        const shiftX = (focusDepth - shiftDepth) * maxShiftX * (motion.tilt.x / 30.0);
+        const shiftY = (focusDepth - shiftDepth) * maxShiftY * (motion.tilt.y / 30.0);
+
+        let dx = offsetX + (layer.x + shiftX) * scale;
+        let dy = offsetY + (layer.y + shiftY) * scale;
+        let dw = layer.width * scale;
+        let dh = layer.height * scale;
+
+        const isMouth = nameLower.includes("mouth") || nameLower.includes("嘴");
+        const isEyebrow = nameLower.includes("eyebrow") || nameLower.includes("眉");
+        const isEye = (nameLower.includes("eyelash") || nameLower.includes("irides") || nameLower.includes("eyewhite") || nameLower.includes("眼")) && !nameLower.includes("eyebrow");
+
+        const isHeadLayer = HEAD_KEYWORDS.some((kw) => nameLower.includes(kw)) || nameLower.includes("hair") || nameLower.includes("发") || nameLower.includes("髪");
+        if (isHeadLayer) {
+          dx += motion.headX * scale;
+          dy += (motion.breathOffset * 0.55 + motion.headY) * scale;
+        } else {
+          if (BODY_KEYWORDS.some((kw) => nameLower.includes(kw))) {
+            const originalH = dh;
+            dh = dh * (1.0 + motion.breathExpand * 0.006);
+            dy -= (dh - originalH) * 0.42;
+          }
+          dy += (motion.breathOffset * 0.22 + motion.bodyY) * scale;
+        }
+
+        if (nameLower === "face" || nameLower === "脸") {
+          faceBounds = [dx, dy, dw, dh];
+        } else if (!faceBounds && (nameLower.includes("face") || nameLower.includes("脸")) && !nameLower.includes("shadow") && !nameLower.includes("eyebrow") && !nameLower.includes("eyelash")) {
+          faceBounds = [dx, dy, dw, dh];
+        }
+
+        if (isEyebrow) {
+          let eyebrowOffset = -motion.mouthVisual * 0.35;
+          if (["Happy", "Teasing", "Proud"].includes(mood)) {
+            eyebrowOffset = -1.2 - motion.mouthVisual * 0.8;
+          } else if (mood === "Angry") {
+            eyebrowOffset = 1.0;
+          } else if (["Sulking", "Sad", "Depressed"].includes(mood)) {
+            eyebrowOffset = 1.4;
+          }
+          dy += eyebrowOffset * scale;
+        }
+
+        if (isEye) {
+          let moodSquint = 1.0;
+          if (["Happy", "Teasing", "Proud"].includes(mood)) {
+            moodSquint = 0.94;
+          } else if (["Sulking", "Sad", "Depressed"].includes(mood)) {
+            moodSquint = 0.90;
+          }
+          const centerY = dy + dh / 2;
+          dh = dh * motion.blinkScaleY * moodSquint;
+          dy = centerY - dh / 2;
+        }
+
+        if (isMouth) {
+          const baseScaleW = 1.0 + 0.15 * motion.mouthVisual;
+          const baseScaleH = 1.0 + 0.45 * motion.mouthVisual;
+          const originalW = dw;
+          const originalH = dh;
+          dw = Math.max(dw * baseScaleW, 4.0 * scale);
+          dh = Math.max(dh * baseScaleH, 1.2 * scale);
+          dx -= (dw - originalW) / 2.0;
+          dy -= (dh - originalH) / 2.0;
+          mouthBounds = [dx, dy, dw, dh];
+        }
+
+        renderedLayersRef.current.unshift({ name: layer.name, filename: layer.filename, dx, dy, dw, dh });
+
+        const isHair = nameLower.includes("hair") || nameLower.includes("发") || nameLower.includes("髪");
+        ctx.save();
+        if (isHair) {
+          const headSway = -motion.tilt.x * 0.0018;
+          const motionSway = -motion.headX * 0.008;
+          const shx = 0.03 * Math.sin(now * 2.5) + 0.01 * Math.sin(now * 6.0) + headSway + motionSway;
+          const anchorX = dx + dw / 2;
+          const anchorY = dy;
+          ctx.translate(anchorX, anchorY);
+          ctx.transform(1, 0, shx, 1, 0, 0); // shear X
+          ctx.translate(-anchorX, -anchorY);
+        }
+
+        if (isMouth) {
+          const openVal = motion.mouthVisual;
+          if (openVal < 0.15) {
+            ctx.save();
+            ctx.globalAlpha = 1.0 - (openVal / 0.15);
+            ctx.drawImage(img, dx, dy, dw, dh);
+            ctx.restore();
+          }
+          if (openVal > 0.05) {
+            ctx.save();
+            ctx.globalAlpha = openVal < 0.15 ? (openVal - 0.05) / 0.10 : 1.0;
+            drawProceduralMouth(ctx, mouthBounds ?? [dx, dy, dw, dh], faceBounds, openVal, mood);
+            ctx.restore();
+          }
+        } else {
+          ctx.drawImage(img, dx, dy, dw, dh);
+        }
+        ctx.restore();
+      });
+
+      if (faceBounds !== null) {
+        drawMoodOverlays(ctx, faceBounds[0], faceBounds[1], faceBounds[2], faceBounds[3], mouthBounds, mood, layout.effects ?? null);
+      }
+
+      animId = requestAnimationFrame(render);
+    };
+
+    render();
+
+    return () => cancelAnimationFrame(animId);
+  }, [loading, images, layout, updateMotion, mood]);
+
+  // Sync mascot bounds and hit regions to backend compositor
+  useEffect(() => {
+    if (loading || !layout || Object.keys(images).length === 0) return;
+
+    const syncInterval = setInterval(() => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+
+      const rect = canvas.getBoundingClientRect();
+      const bounds = {
+        x: rect.left,
+        y: rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+
+      const hitRegions = renderedLayersRef.current.map((layer) => {
+        const x = rect.left + (layer.dx / canvas.width) * rect.width;
+        const y = rect.top + (layer.dy / canvas.height) * rect.height;
+        const width = (layer.dw / canvas.width) * rect.width;
+        const height = (layer.dh / canvas.height) * rect.height;
+
+        return {
+          id: layer.name,
+          bounds: { x, y, width, height },
+          behavior: "interactive" as const,
+        };
+      });
+
+      syncRenderObject("renderer.mascot", true, 10, bounds, hitRegions);
+    }, 250);
+
+    return () => {
+      clearInterval(syncInterval);
+      syncRenderObject("renderer.mascot", false, 10, null, []);
+    };
+  }, [loading, layout, images]);
+
+  const handlePointerEnter = () => {
+    isMouseOverMascotRef.current = true;
+    onHoverChange?.(true);
+  };
+
+  const handlePointerLeave = () => {
+    isMouseOverMascotRef.current = false;
+    onHoverChange?.(false);
+  };
+
+  const handlePointerDown = async (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0) return;
+    const appWindow = getCurrentWindow();
+    const pos = await appWindow.outerPosition();
+    const scaleFactor = await appWindow.scaleFactor();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startScreenX: e.screenX,
+      startScreenY: e.screenY,
+      startWindowX: pos.x,
+      startWindowY: pos.y,
+      scaleFactor,
+      moved: false,
+    };
+  };
+
+  const handlePointerMove = async (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+
+    const dx = e.screenX - drag.startScreenX;
+    const dy = e.screenY - drag.startScreenY;
+    if (!drag.moved && Math.hypot(dx, dy) <= 5) return;
+
+    drag.moved = true;
+    await getCurrentWindow().setPosition(new PhysicalPosition(
+      Math.round(drag.startWindowX + dx * drag.scaleFactor),
+      Math.round(drag.startWindowY + dy * drag.scaleFactor),
+    ));
+  };
+
+  const handlePartClickWithZones = (partName: string) => {
+    if (hitZones.length > 0) {
+      const matched = hitZones.find(
+        (z) => z.id === partName || z.name === partName,
+      );
+      if (matched) {
+        if (matched.reaction_type === "dialogue" && matched.dialogue_keys.length > 0) {
+          const text = matched.dialogue_keys[0];
+          void commandBus.sendDialogueText(text);
+          return;
+        }
+      }
+    }
+    onPartClick?.(partName);
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = dragStateRef.current;
+    dragStateRef.current = null;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.currentTarget.releasePointerCapture(e.pointerId);
+
+    if (!drag.moved) {
+      triggerPartAtClientPoint(
+        e.clientX,
+        e.clientY,
+        e.currentTarget,
+        renderedLayersRef.current,
+        images,
+        offscreenCanvasRef.current,
+        handlePartClickWithZones,
+      );
+    }
+  };
+
+  return (
+    <div className="relative w-full h-full flex items-center justify-center pointer-events-none select-none">
+      {loading ? (
+        <div className="text-purple-400 animate-pulse text-sm">正在加载魔女魔法阵...✨</div>
+      ) : error ? (
+        <div className="text-red-400 text-xs px-4 text-center">无法加载看板娘：{error}</div>
+      ) : (
+        <canvas
+          ref={canvasRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={() => {
+            dragStateRef.current = null;
+          }}
+          onPointerEnter={handlePointerEnter}
+          onPointerLeave={handlePointerLeave}
+          className="w-full h-full max-w-full max-h-full bg-transparent cursor-pointer pointer-events-auto"
+        />
+      )}
+    </div>
+  );
+}

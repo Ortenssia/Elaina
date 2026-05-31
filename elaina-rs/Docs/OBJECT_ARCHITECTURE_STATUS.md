@@ -1,0 +1,553 @@
+# Object Architecture Status
+
+## Current Version
+
+`object-architecture-v2.3.0`
+
+This version hardens the dialogue pipeline against crashes and data loss, closes the cancellation gap, and fixes cross-cutting correctness bugs discovered during the code review pass.
+
+`object-architecture-v2.3.0` introduces the stability and correctness hardening pass:
+- **Mutex poisoning recovery**: `SQLiteMemoryRepository` now uses a `lock_conn()` helper that recovers from poisoned Mutex state instead of panicking on all 26 lock sites. SQLite WAL mode ensures the connection remains usable after recovery.
+- **Stream error propagation**: `OpenAiCompatClient::chat_agent_stream` no longer silently discards network errors mid-stream. Chunk-level errors now propagate as `Err(AppError)` to the stream consumer so callers can detect truncated replies.
+- **Dialogue cancellation**: The `// TODO: set cancellation token` in `DialogueEngine::Interrupt` is replaced with a working `Arc<AtomicBool>` cancel flag on `DialogueService`. `reply_bilingual_stream` checks the flag at yield points, and `cancel_current_stream()` is called from the Interrupt handler. Cancelled operations emit canonical terminal events with preserved correlation IDs.
+- **Bilingual parser index fix**: `BilingualStreamParser::add_chunk` no longer resets `last_ja_idx` to `ja_chars.len()` each call. Instead it tracks the absolute end position of the last emitted speakable sentence, so un-sentenced fragments between chunks are preserved and matched when the next chunk provides sentence-ending punctuation.
+- **SQL LIKE injection fix**: `clear_memory_by_keyword` now escapes `%`, `_`, and `\` metacharacters via `escape_like_pattern()`, and all LIKE clauses use `ESCAPE '\'` to prevent accidental wildcard expansion.
+- **Hardcoded path removal**: `F:/Elaina/` paths in `service.rs` (fast_replies), `tts.rs` (cache_dir), and `tts_providers.rs` (resolve_ref_audio) replaced with `get_project_root().join(...)`, making the project relocatable.
+- **TTS cache determinism**: Replaced `DefaultHasher` (random per-process seed) with FNV-1a 64-bit hash for TTS cache keys, so cached audio survives process restarts.
+- **Provider consistency**: `stream_agent_chat` now returns `Err` when the primary provider is absent from the client map, matching `chat_runner.rs` behavior instead of silently falling through to backup.
+- **Tool keyword precision**: Removed single-character `"换"` from `tool_keywords`; replaced with compound forms (`"换衣服"`, `"换皮肤"`, etc.) to eliminate false-positive agent-tool activation.
+- **Typo fix**: `"Sumg"` → `"Smug"` in `tts_providers.rs::resolve_ref_audio` mood folder mapping.
+- Readiness gate now reports `object-architecture-v2.3.0`.
+- Bootstrap test asserts readiness gate reports `object-architecture-v2.3.0`.
+
+`object-architecture-v2.2.0` introduces the reply pipeline and plugin runtime:
+- **Reply pipeline deduplication**: Removed duplicate `is_speakable_text` and `sanitize_action_text` from `bilingual_parser.rs`; now imports from `reply_pipeline/validate_japanese` and `reply_pipeline/sanitize_action` respectively.
+- **Expression resolver wiring**: `emit_semantic_events()` now accepts `character: Option<&dyn CharacterObject>` and `intimacy: f64`, calls `ExpressionResolver::resolve()` to compute the actual `expression_id` and `motion_group`, and emits them in the `ExpressionChanged` semantic event with resolved metadata written back into the reply.
+- **Deterministic lore injection**: `get_lore_by_position()` in `prompt_builder.rs` now sorts entries by priority descending then key ascending within each position group, ensuring deterministic prompt ordering across runs.
+- **Plugin runtime discovery**: Added `PluginManifest.runtime_impl` field for specifying implementation files. Added `plugin/runtime.rs` with `discover_plugin_impls()` and `scan_plugins()` that discover runtime implementation files (`.wasm`, `.dll`, `.so`, `.dylib`) alongside manifests. Bootstrap now uses `scan_plugins()` for manifest loading with implementation path tracking.
+- Added 2 unit tests for plugin runtime discovery.
+- Readiness gate now includes `plugin_runtime` check and reports `object-architecture-v2.2.0`.
+
+`object-architecture-v2.1.0` introduces the daily OS polish pass:
+- Added `OutfitDescriptor.keywords` field to `character.rs`: outfits can now declare keyword lists that auto-activate matching world book lore entries regardless of user query content.
+- `context_builder.rs` now supports `build_memory_context_with_keywords()` which accepts outfit keywords and checks them against lore entry keys via `is_lore_triggered_by_keywords()`.
+- Added 5 unit tests for keyword auto-activation covering substring, case-insensitive, no-match, empty-keywords, and multi-key scenarios.
+- Added `useCompanionExpressionController` hook: mascot mood and motion group state are now owned by a dedicated expression controller instead of `useCompanionPresentation`.
+- `useCompanionPresentation` no longer exposes `mascotMood`, `setMascotMood`, `motionGroup`, or `setMotionGroup`.
+- `App.tsx` now composes the expression controller alongside other controllers, keeping presentation focused on UI chrome state.
+- Added first-run setup wizard: `runtime.elaina` supports `settings_read { scope: "first_run_state" }` and `settings_write { action: "complete_first_run" }`, persisted to `Data/Runtime/first_run_state.json`.
+- Frontend `CommandBus` exposes `getFirstRunState()` and `completeFirstRun(wizardData)`.
+- Added `useFirstRunWizard` hook managing wizard step navigation, data collection, and completion persistence.
+- Added `SetupWizard` component with 6 steps: Welcome, Models, Voice, Character, Scheduler, Complete.
+- `App.tsx` shows the setup wizard on first run before the main companion stage.
+- Added `service/soak_tests.rs` with 8 ignored integration tests covering TTS synthesis loops, service lifecycle, camera capture, desktop capture, dialogue roundtrips, scheduler ticks, readiness gate stability, and live provider API calls.
+- Readiness gate now includes `first_run_wizard` check and reports `object-architecture-v2.1.0`.
+- Bootstrap test asserts readiness gate reports `object-architecture-v2.1.0`.
+
+`object-architecture-v2.0.0` closes the Rust personal role OS v2.0 line: the system is observable, recoverable, permissioned, task-driven, action-driven, automatically scheduled, and durable enough for daily operation experiments.
+
+`object-architecture-v0.9.0` standardizes character authoring:
+- Added `Characters/_template/` as the installable-character scaffold.
+- `CharacterCatalog` now skips underscore-prefixed template/internal directories.
+- Character loading now auto-discovers `Persona/*.md`, `Persona/*.yaml`, and `Persona/*.yml`, merges prompt fragments into the character system prompt, and ignores generated analysis dumps such as `*_generated.md`.
+- Character summaries now include health status, issue count, issue details, and discovered persona files.
+- `persona.rs` no longer assumes the active character is Elaina when resolving skin persona context; it resolves the character from the active skin path/catalog and falls back to the first discovered character.
+
+`object-architecture-v0.10.0` promotes Python-backed speech services into managed runtime services:
+- `ExternalProcessSupervisor` now tracks service kind, label, restart policy, PID, last error, and lifecycle status (`stopped`, `starting`, `healthy`, `degraded`, `failed`, `stopping`).
+- TTS service manifests now register as managed `tts` services with labels and restart policy metadata.
+- TTS service status now reports supervisor status and managed PID in addition to port reachability.
+
+`object-architecture-v0.11.0` introduces the minimum personal task kernel:
+- Added `service.task` with `TaskRecord`, `TaskStatus`, `TaskPatch`, and an in-runtime `TaskStore`.
+- `runtime.elaina` now supports `settings_read { scope: "tasks" }`.
+- `runtime.elaina` now supports `settings_write` actions `create_task`, `update_task`, and `cancel_task`.
+- Task changes emit canonical `ObjectEvent` state changes from `runtime.task` with task payload, task ID, and lifecycle status.
+- Frontend `CommandBus` exposes `listTasks()`, `createTask()`, `updateTask()`, and `cancelTask()`.
+
+`object-architecture-v0.12.0` introduces a memory OS profile and audit slice:
+- Added `service.memory.profile` to project existing repository data into explicit memory layers: episodic, semantic, preference, procedural, relationship, and lore.
+- `runtime.elaina` now supports `settings_read { scope: "memory_profile" }`.
+- `runtime.elaina` now supports `settings_write { action: "record_memory_audit" }`, persisted as an episodic milestone and mirrored as a canonical `ObjectEvent` from `service.memory`.
+- Frontend `CommandBus` exposes `getMemoryProfile()` and `recordMemoryAudit()`.
+
+`object-architecture-v0.13.0` introduces task-driven multimodal action plans:
+- Added `ActionPlan`, `ActionStep`, `ActionPlanStore`, and per-step statuses under `service.task`.
+- `runtime.elaina` now supports `settings_read { scope: "action_plans" }`.
+- `runtime.elaina` now supports `settings_write` actions `create_action_plan`, `start_action_plan`, `complete_action_step`, and `fail_action_step`.
+- Default action plans project task capabilities into explicit memory, vision, speech, dialogue, tool, and memory-writeback steps.
+- Frontend `CommandBus` exposes `listActionPlans()`, `createActionPlan()`, `startActionPlan()`, `completeActionStep()`, and `failActionStep()`.
+
+`object-architecture-v0.14.0` closes the first multimodal action loop:
+- Starting an action plan marks its task running and emits canonical `ObjectEvent` updates from `runtime.action_loop`.
+- Completing action steps advances the plan cursor and starts the next step.
+- Completing the final step marks the plan completed, marks the task completed, records an `action_loop` episodic milestone, and emits a memory audit event from `service.memory`.
+- Added an integration-style runtime test proving a task with vision, speech, world-book, dialogue, and memory writeback steps closes into a completed task and persisted action-loop audit.
+
+`object-architecture-v0.15.0` adds the first action executor:
+- `runtime.elaina` now supports `settings_write { action: "execute_action_plan" }`.
+- The executor dispatches each `ActionStep` as a protocol command from `runtime.action_loop` to its declared target object.
+- Step results are written back into the `ActionPlan`, the cursor advances automatically, and terminal plan status is reflected into the owning task.
+- `runtime.action_loop` is now an authorized caller for protected `settings_write` actions needed by memory writeback.
+- Frontend `CommandBus` exposes `executeActionPlan(id)`.
+
+`object-architecture-v0.16.0` adds a durable task/action-plan ledger:
+- Migration `0012_task_action_plan_ledger` creates `task_records` and `action_plans` tables.
+- `MemoryRepo` now exposes task/action-plan upsert, list, and get operations.
+- `AppRuntime` restores tasks and action plans from the repository at startup.
+- Task and action-plan mutations are persisted as they occur.
+- Added tests proving executor-dispatched plans persist and a fresh runtime can restore task/plan state from the repository.
+
+`object-architecture-v0.17.0` hardens managed Python-backed services:
+- `ExternalProcessSupervisor` now tracks per-service log paths and redirects managed process stdout/stderr into append-only service logs.
+- The supervisor exposes restart, failed-service recovery, and bounded log-tail reads in addition to start/stop/status.
+- TTS service manifests now write logs under `Data/Logs/services/<service>.log`.
+- `service.tts` now supports protocol commands `speech_service_stop`, `speech_service_restart`, `speech_service_logs`, and `speech_service_recover`.
+- Frontend `CommandBus` exposes `stopTtsService()`, `restartTtsService()`, `getTtsServiceLogs()`, and `recoverFailedTtsServices()`.
+- Added a supervisor test proving registered services surface log paths and bounded log tails.
+
+`object-architecture-v0.18.0` introduces a controlled plugin runtime invocation slice:
+- Added protocol command `plugin_invoke` handled by `runtime.elaina`.
+- Plugin invocation requires the requested nested source to use the `plugin.*` namespace.
+- The runtime dispatches nested plugin commands with the plugin source preserved, so protected capabilities still pass through `SecurityGuard`, persistent security grants, and audit events.
+- `SecurityGuard` protects `plugin_invoke` itself, allowing only `ui.frontend` and `system.plugin_manager` to initiate plugin runtime calls.
+- Frontend `CommandBus` exposes `invokePlugin()` for grant-aware plugin calls.
+- Added runtime tests proving plugin camera access is denied without a grant and succeeds with a scoped persistent grant while preserving `plugin.weather` as the capability caller.
+
+`object-architecture-v0.19.0` hardens the action executor around async terminal events:
+- `execute_action_plan` no longer treats `CommandResult::accepted` as step completion.
+- Accepted async commands are tracked by `correlation_id` and the accepted command ID as `causation_id`.
+- The executor waits for a terminal `ObjectEvent` with matching correlation/causation before completing or failing the step.
+- Terminal `finished` events complete the step with event payload metadata; terminal `failed`, `cancelled`, closed subscriptions, and timeouts fail the step.
+- `settings_write { action: "execute_action_plan", async_step_timeout_ms }` can tune the wait timeout.
+- Added a runtime test with an async test engine that returns `accepted`, emits a delayed terminal event, and proves the plan is not completed until the terminal event is observed.
+
+`object-architecture-v1.0.0` adds the release readiness gate:
+- `runtime.elaina` now supports `settings_read { scope: "readiness_gate" }`.
+- The readiness gate reports required object registration, required capability registration, TTS service management command surface, plugin invocation surface, memory profile layers, security ledger access, task/action ledger access, and active character catalog health.
+- Frontend `CommandBus` exposes `getReadinessGate()`.
+- Bootstrap tests assert the assembled runtime reports the current object-architecture version and `ready: true`.
+- The v1.0 validation gate is: `cargo check --workspace`, `cargo test --workspace`, `npm run check:protocol`, and `npm run build`.
+
+`object-architecture-v1.1.0` introduces the OS Console cockpit:
+- Added an `OS 控制台` settings tab as the default settings entry point.
+- The console aggregates readiness gate status, task/action-plan queues, memory profile layers, TTS service supervisor status, service logs, security audit, plugin grants, and active character state.
+- `useSettingsController` now loads and refreshes readiness, tasks, action plans, memory profile, TTS services, security audit, and grants as one OS-level snapshot.
+- The console can start, stop, restart, recover, refresh, and inspect logs for managed TTS/Python services through existing protocol commands.
+- `SettingsPanel` now routes OS cockpit model/actions explicitly instead of hiding system state inside separate tabs.
+- This is the first step from v1.0 kernel toward v2.0 daily OS: observable, recoverable, and operator-friendly.
+
+`object-architecture-v1.2.0` introduces the runtime scheduler:
+- Added `service.scheduler` with default OS jobs for startup self-check, daily memory consolidation, idle proactive greeting, and manual vision follow-up.
+- `runtime.elaina` now owns a `SchedulerStore` and exposes `settings_read { scope: "scheduler_jobs" }`.
+- `runtime.elaina` now supports `settings_write` actions `run_scheduler_job`, `enable_scheduler_job`, and `disable_scheduler_job`.
+- Running a scheduler job creates a durable `TaskRecord`, creates a matching `ActionPlan`, emits canonical task/action/scheduler events, and records the scheduler job's last task/plan/run timestamp.
+- The readiness gate now includes `runtime_scheduler` and reports `object-architecture-v1.2.0`.
+- Frontend `CommandBus`, `useSettingsController`, `SettingsPanel`, and `SettingsTabOSConsole` expose scheduler jobs as first-class OS cockpit controls.
+- The system now has a minimum path from passive kernel to daily OS behavior: scheduled intent -> task ledger -> action plan -> optional executor.
+
+`object-architecture-v1.3.0` introduces automatic scheduler ticks:
+- `SchedulerJob` now distinguishes `auto_execute` safe jobs from queue-only jobs.
+- `SchedulerStore` can compute due jobs for startup, interval, idle, and all-purpose ticks.
+- `runtime.elaina` now supports `settings_write { action: "tick_scheduler" }` and returns triggered/failed job results.
+- `AppRuntime::tick_scheduler_from_system()` lets trusted runtime code tick the scheduler without routing through frontend transport.
+- The Tauri bootstrap now starts a background scheduler loop after the object graph is assembled: startup tick runs once, interval/idle ticks run every 60 seconds.
+- The existing cursor hit-test loop now updates last user activity, giving idle jobs a real local signal instead of a UI-only approximation.
+- OS Console exposes a manual `Tick` control and displays whether each scheduler job auto-executes or only queues an action plan.
+
+`object-architecture-v2.0.0` persists scheduler policy and closes the daily OS milestone:
+- `SchedulerStore` can restore and persist scheduler state from `Data/Runtime/scheduler_state.json`.
+- Runtime startup initializes the scheduler state file when it is missing and merges persisted state with built-in default OS jobs.
+- Job enable/disable changes, last task ID, last plan ID, and last run timestamp now survive process restart.
+- Startup jobs use an in-process fired set, so they run once per process start while still preserving last-run timestamps for audit.
+- `runtime.elaina` exposes `settings_read { scope: "scheduler_state" }` with the state path and persisted jobs.
+- The readiness gate now checks scheduler persistence and reports `object-architecture-v2.0.0`.
+- OS Console displays the scheduler state path so the operator can see whether policy durability is active.
+- v2.0 represents a practical Rust personal role OS baseline: object protocol, capability registry, character/memory layers, security ledger, task/action loop, async executor, service supervisor, OS cockpit, automatic scheduler, and durable scheduler policy.
+
+`object-architecture-v0.5.0` introduces the Character OS foundation: multi-character discovery, character catalog registration, active character switching, and a unified character directory structure.
+
+`object-architecture-v0.6.0` introduces the Outfit extension, ExpressionResolver, and frontend character switcher:
+
+`object-architecture-v0.7.0` introduces the LorebookEngine:
+
+`object-architecture-v0.8.0` integrates ExpressionResolver, hit_zones, skin_lore, and view binding:
+- `useCompanionEventBridge` now subscribes to `semantic-event` `ExpressionChanged`, routing `mood` → `setMascotMood` and `expression`/`action` → `setMascotMotionGroup`.
+- `MotionController` extended with 5 new motion groups: `action_wave` (side swing), `action_nod` (head nod), `action_shake` (head shake), generic `action_*`/`expr_*` (gentle bounce), `mood_*` (idle-level pulse).
+- `AppRuntime` added `"hit_zones"` settings_read scope returning current outfit hit_zones.
+- Frontend `commandBus.getHitZones()` fetches hit_zones, `MascotCanvas` loads them and routes clicks by `reaction_type`: `dialogue` → `sendDialogueText`.
+- `persona.rs` rewritten to use `CharacterCatalog` for active character lookup, and merges `wardrobe.yaml` outfit skin_lore with per-directory `skin_lore.yaml` from `Clothing/*/skin_lore.yaml`.
+- Created sample `Clothing/泳装/skin_lore.yaml`.
+- `LoreEntry` extended with `match_mode` (substring/word/regex/exact) and `case_sensitive` fields.
+- DB migration 0006 adds `match_mode` and `case_sensitive` columns to `world_book`.
+- `context_builder.rs` rewritten: `is_scope_active()` cross-filters `LoreEntry.scope` against `OutfitDescriptor.lore_scope` tags and active skin path.
+- Enhanced trigger matching: word boundary (`\b`), regex, exact match, case-sensitive substring.
+- `LoreBudget` struct controls max chars (default 2000) and max entries (default 10) to prevent context overflow.
+- `MemoryService::get_memory_context_with_scope()` passes outfit lore_scope to context builder.
+- Consolidator now auto-persists `new_lore` from LLM extraction to DB with `source: "consolidation"` and priority 50.
+- Frontend `LoreEntry` type updated with all 11 fields.
+- `SettingsTabMemory` UI now exposes match_mode, insertion_position, scan_depth, scope, and case_sensitive editors.
+- 8 new unit tests for context_builder covering all match modes, scope filtering, and budget control.
+- Extended `OutfitDescriptor` with `hit_zones`, `voice_groups`, `lore_scope`, and `expression_overrides`.
+- Added `HitZone`, `HitRect`, `OutfitVoiceGroups` structs for data-driven click regions and voice routing.
+- `CharacterObject` trait now exposes `hit_zones()`, `voice_groups()`, `lore_scope()` default methods.
+- `resolve_from_voice_groups()` in `interactive_voice.rs` checks outfit voice groups before falling back to directory scan.
+- New `ExpressionResolver` module: resolves mood + action + intimacy → expression_id + motion_group + bubble_tone.
+- `SemanticEvent::ExpressionChanged` now carries `action` field and is emitted in `emit_semantic_events`.
+- `expressions.yaml` expanded to 15 mood mappings.
+- `wardrobe.yaml` expanded to 12 outfits with hit_zones and voice_groups.
+- Frontend `SettingsTabAppearance` now shows a character selector grid when multiple characters exist.
+- `useSettingsController` fetches `listCharacters()` and exposes `switchCharacter()`.
+- `eventBus.ts` handles `CharacterChanged` UI event by reloading the page.
+
+`object-architecture-v0.3.1` was the first runnable rs refactor checkpoint after the frontend controller split: the app builds, the protocol boundary is guarded, the Rust workspace checks and tests pass, and the rs project has its own CodeGraph index.
+
+`object-architecture-v0.4.0` begins the renderer/window protocol loop: frontend render-region synchronization now updates backend `RenderableObject` state, returns the updated render state, emits canonical `render_region_updated` object events, and folds those events into frontend object runtime state.
+
+`object-architecture-v0.4.1` makes frontend dialogue, speech, ASR, and vision presentation effects object-event driven: the object runtime reducer now interprets canonical payloads for dialogue tokens, mood/action changes, stream completion, TTS wav output, ASR text, vision summaries, and memory consolidation. Legacy dialogue/multimodal listeners remain available only as optional compatibility adapters.
+
+`object-architecture-v0.4.2` moves the remaining top-level companion presentation state out of `App.tsx`: status text, system notices, floating-control visibility, keyboard/settings/voice toggles, chat input disabled state, hover delay, mascot mood, and mascot motion now live in `useCompanionPresentation`, leaving the app shell closer to a controller composition layer.
+
+`object-architecture-v0.4.3` moves the chat-send workflow and floating-control toggle behavior out of `App.tsx`: `useCompanionChatController` now owns user prompt submission, dialogue stream startup, audio interruption, command dispatch, idle completion scheduling, and error recovery, while `useCompanionPresentation` exposes controller-level toggle methods for keyboard, settings, and voice state.
+
+`object-architecture-v0.4.4` introduces `CompanionStage` as the dedicated visible companion stage: header badges, assistant/user bubbles, transient notices, mascot canvas, chat panel, camera preview, and control bar now compose under `Web/src/UI/CompanionStage.tsx` instead of being laid out directly in `App.tsx`.
+
+`object-architecture-v0.4.5` tightens the stage boundary into three explicit contracts: `CompanionStageModel` for visible state, `CompanionStageRefs` for render/hit-test DOM references, and `CompanionStageActions` for user interaction callbacks. `App.tsx` now passes the stage as `{ model, refs, actions }` instead of a long list of individual props.
+
+`object-architecture-v0.4.6` moves stage binding out of `App.tsx`: `useCompanionStageBinding` now owns stage model/action/ref assembly and toolbar render-object synchronization, including the DOM references needed by `renderer.toolbar` hit-region updates.
+
+`object-architecture-v0.4.7` moves settings panel binding out of `App.tsx`: `SettingsPanel` now accepts typed `SettingsPanelModel` and `SettingsPanelActions`, while `useSettingsPanelBinding` assembles runtime snapshot state, settings controller state, and panel actions into that stable settings object boundary.
+
+`object-architecture-v0.4.8` moves shell-level panel binding out of `App.tsx`: `LoadingScreen` and `DialoguePlatform` now accept typed model/action contracts, while `useShellPanelsBinding` assembles loading-screen state, platform visibility, close actions, and post-loading welcome behavior.
+
+`object-architecture-v0.5.0` introduces the Character OS foundation:
+- Unified directory structure: `Models/` renamed to `Characters/`, yaml descriptors co-located with character assets.
+- `CharacterCatalog` scans `Characters/` to discover all characters with `character.yaml`.
+- Bootstrap now registers all discovered characters via catalog instead of hardcoding `Elaina`.
+- `AppRuntime` tracks `active_character_id` with getter/setter.
+- `SettingsRead` scope `"characters"` returns character summaries and active character ID.
+- `SettingsWrite` action `"switch_character"` validates and switches the active character, emits `CharacterChanged` UI event.
+- Frontend `commandBus.listCharacters()` and `commandBus.switchCharacter(id)` methods.
+- `UiEvent::CharacterChanged` variant with mirror support.
+
+## Completed
+
+- Added the formal roadmap:
+  - `Docs/OBJECT_ARCHITECTURE_ROADMAP.md`
+- Added the core interface module:
+  - `Src/Core/interface/mod.rs`
+  - `Src/Core/interface/object.rs`
+  - `Src/Core/interface/lifecycle.rs`
+  - `Src/Core/interface/capability.rs`
+  - `Src/Core/interface/provider.rs`
+  - `Src/Core/interface/renderer.rs`
+  - `Src/Core/interface/repository.rs`
+  - `Src/Core/interface/command.rs`
+  - `Src/Core/interface/event.rs`
+  - `Src/Core/interface/registry.rs`
+- Added `ObjectRegistry`.
+- Added `DescriptorObject` as a compatibility adapter for existing services.
+- Registered current bootstrap objects:
+  - `runtime.elaina`
+  - `database.memory`
+  - `service.dialogue`
+  - `service.memory`
+  - `service.tts`
+  - `service.asr`
+  - `service.vision`
+  - `engine.dialogue`
+  - `engine.multimodal`
+- Registered medium-term capabilities:
+  - `capability.speech_synthesis`
+  - `capability.speech_recognition`
+  - `capability.vision_analysis`
+  - `capability.desktop_capture`
+  - `capability.camera_capture`
+  - `capability.world_book_search`
+- Registered runtime-configured providers from `RuntimeConfig.providers`.
+- Added plugin manifest descriptor registration for objects, capabilities, and providers.
+- Added plugin manifest security metadata (`source_id`, `trusted`, `permissions`) and surfaced declared/missing plugin capability permissions in the Security settings tab.
+- Added runtime `SecurityGuard` authorization/audit events, persistent `security_audit_log` review data, and persistent scoped/expiring plugin `security_grants` with Security-tab grant/revoke controls.
+- Added backend protocol v0.3:
+  - `Docs/BACKEND_PROTOCOL.md`
+  - versioned command/result/event envelopes
+  - structured protocol errors
+  - operation lifecycle statuses
+  - migration rules for legacy event channels
+- Began executing protocol adoption:
+  - Tauri dialogue, audio, TTS, and vision commands now generate protocol command IDs and correlation IDs.
+  - `DialogueEngine` emits `ObjectEvent` lifecycle events for text/audio dialogue operations.
+  - `MultimodalEngine` emits `ObjectEvent` lifecycle events for speech synthesis, speech recognition, and vision analysis.
+  - `EventBus` mirrors legacy dialogue, multimodal, and UI events into canonical `ObjectEvent` delta/state payloads.
+  - Actor-provided event contexts attach source, target, correlation ID, and causation ID to mirrored legacy events.
+  - Frontend event bus can subscribe to canonical `object-event` envelopes while keeping legacy handlers.
+  - Frontend operation state now tracks `ObjectEvent` lifecycle statuses by correlation ID for dialogue and media busy/error state.
+  - Frontend `CommandBus` now centralizes Tauri command access for the App shell, settings/status, memory, world book, custom agent chat, speech synthesis, dialogue history, mascot layout, cursor polling, desktop capture, camera capture, and vision analysis.
+  - Direct frontend `invoke(...)` usage is now isolated to `Web/src/Service/commandBus.ts`, while UI/components call named command methods.
+  - Added `dispatch_app_command` as a compatibility protocol transport endpoint.
+  - Frontend `CommandBus` now sends `AppCommand` envelopes through `dispatch_app_command` for dialogue text, dialogue audio, speech synthesis, and vision analysis.
+  - `runtime.elaina` now implements `CommandHandler` for short synchronous runtime commands:
+    - status/config/skin/memory/dialogue-history reads
+    - character state updates
+    - memory clearing
+    - world-book read/upsert/delete
+  - Frontend `CommandBus` now uses protocol envelopes for those runtime commands instead of named legacy invokes.
+  - `AppRuntime::dispatch` now executes registered `capability.*` targets.
+  - Frontend desktop capture and camera frame persistence now use `AppCommand` envelopes targeting `capability.desktop_capture` and `capability.camera_capture`.
+  - `engine.dialogue` now handles synchronous custom-agent chat through `dialogue_custom_agent`.
+  - Frontend custom agent calls now use protocol envelopes instead of the legacy `send_custom_agent_message` invoke.
+  - Added `capability.interactive_voice` for pre-recorded mascot interaction voice lookup.
+  - Frontend interactive voice lookup now uses a protocol envelope targeting `capability.interactive_voice`.
+  - Added `capability.renderer_resource` for renderer avatar and mascot layout resource loading.
+  - Frontend avatar path and mascot layout reads now use protocol envelopes targeting `capability.renderer_resource`.
+  - `service.tts` now handles TTS service status/start/start-all commands through `CommandHandler`.
+  - Frontend TTS service management now uses protocol envelopes targeting `service.tts`.
+  - `runtime.elaina` now handles settings writes for runtime config persistence and skin switching.
+  - Frontend runtime config save and skin switching now use protocol envelopes targeting `runtime.elaina`.
+  - Registered `window.main` as the main Tauri shell/window object descriptor.
+  - Frontend app quit, launch mode detection, and global cursor polling now use protocol envelopes targeting `window.main`.
+  - Added a frontend object runtime state reducer that folds `ObjectEvent` lifecycle envelopes into UI operation effects.
+  - Added a frontend runtime snapshot reducer for `runtime.elaina`-owned UI state such as character status, runtime config, skins, memory counts, world-book entries, and TTS service snapshots.
+  - Added `useRuntimeSnapshot` so `App.tsx` consumes a runtime snapshot controller instead of owning the reducer wiring directly.
+  - Added `useRuntimeBootstrap` so backend readiness, runtime config loading, TTS service probing, and launch-mode detection are handled by a frontend bootstrap controller instead of the top-level shell component.
+  - Added `useCompanionAudio` so character audio playback, active audio cleanup, and lip-sync mouth openness are owned by a companion audio controller instead of scattered refs in `App.tsx`.
+  - Added `useCompanionSpeechBubbles` so assistant/user bubble state and hide timers are owned by a companion UI controller instead of the top-level shell component.
+  - Added `useCompanionDialogueStream` so bilingual streaming text buffers, action labels, dialogue finalization, and idle-finish timers are owned by a reusable companion dialogue controller.
+  - Added `useCompanionEventBridge` so legacy/object event subscription, dialogue stream event handling, TTS playback events, ASR/vision feedback, and object operation tracking are owned by a companion event controller instead of `App.tsx`.
+  - Added `useCompanionInputMedia` so microphone recording, camera stream/frame capture, desktop vision capture, and input media busy state are owned by a companion input controller instead of `App.tsx`.
+  - Added `useCompanionInteractions` so welcome lines, hover/long-hover behavior, part-click reactions, timed roast prompts, and pre-recorded interaction voice playback are owned by a companion behavior controller instead of `App.tsx`.
+  - Added `useCompanionVoice` so TTS synthesis, provider readiness checks, and legacy TTS fallback are owned by a companion voice controller instead of `App.tsx`.
+  - Added `useSettingsController` so runtime config edits, settings modal data loading, TTS service management, skin switching, memory clearing, and world-book CRUD are owned by a settings/runtime controller instead of `App.tsx`.
+  - Added `useWindowShell` so platform visibility, app quit, drag handling, Escape-key exit, window sizing, and always-on-top behavior are owned by a window shell controller instead of `App.tsx`.
+  - Added `useToolbarRenderSync` so toolbar, chat panel, camera preview, and settings modal hit regions are synchronized as `renderer.toolbar` state instead of being calculated directly in `App.tsx`.
+  - Initialized a dedicated CodeGraph index for the rs refactor workspace so structural exploration targets `F:\Elaina\elaina-rs` instead of the older Python-root index.
+  - `window.main` now emits canonical `render_region_updated` object events after `window_click_through_update` successfully updates a backend `RenderableObject`.
+  - Frontend object runtime state now recognizes renderer object events and caches the latest `render_state` per `renderer.*` object.
+  - Added a Rust unit test proving render-region update events preserve command context and render-state payloads.
+  - Frontend object runtime state now interprets canonical dialogue, speech, ASR, vision, and memory payload events into presentation effects.
+  - `useCompanionEventBridge` now drives dialogue stream updates, TTS playback, ASR bubbles, vision follow-up prompts, and memory/mood updates from `ObjectEvent` effects instead of primary legacy dialogue/multimodal callbacks.
+  - Legacy dialogue and multimodal channel handlers are now optional compatibility adapters in the frontend event bus.
+  - Added `useCompanionPresentation` so companion status text, system notices, control visibility, chat input state, mascot mood, and mascot motion are owned by a presentation controller instead of `App.tsx`.
+  - `App.tsx` now composes controllers without declaring local React state directly.
+  - Added `useCompanionChatController` so prompt submission and dialogue-start orchestration are owned by a chat controller instead of `App.tsx`.
+  - `useCompanionPresentation` now exposes keyboard/settings/voice toggle methods, including voice-disable audio cleanup, so `ControlBar` actions no longer require inline shell logic.
+  - `App.tsx` no longer imports `commandBus` directly.
+  - Added `CompanionStage` so the main companion scene is a dedicated UI composition boundary instead of inline `App.tsx` JSX.
+  - `App.tsx` no longer imports the individual companion stage widgets (`HeaderBadges`, `SpeechBubble`, `UserSpeechBubble`, `MascotCanvas`, `ChatPanel`, `CameraPreview`, `ControlBar`) directly.
+  - `CompanionStage` now exposes typed `model`, `refs`, and `actions` contracts so the visible stage behaves like a single frontend object boundary.
+  - Added `useCompanionStageBinding` so stage binding, stage DOM refs, and toolbar render synchronization are owned by one controller instead of `App.tsx`.
+  - `SettingsPanel` now exposes typed `model` and `actions` contracts instead of a long list of loose props.
+  - Added `useSettingsPanelBinding` so settings panel state/action assembly is owned by a binding controller instead of `App.tsx`.
+  - `LoadingScreen` now exposes typed `LoadingScreenModel` and `LoadingScreenActions`.
+  - `DialoguePlatform` now exposes typed `DialoguePlatformModel` and `DialoguePlatformActions`.
+  - Added `useShellPanelsBinding` so loading and dialogue-platform shell panel assembly is owned by a binding controller instead of inline `App.tsx` JSX callbacks.
+  - Added `npm run check:protocol` to guard the frontend boundary: `CommandBus` is the only frontend Tauri invoke caller, and it may only invoke `dispatch_app_command`.
+  - Legacy `dialogue-event`, `multimodal-event`, and `ui-event` remain available for current frontend compatibility.
+- Added Tauri registry inspection commands:
+  - `get_registered_capabilities`
+  - `get_registered_providers`
+- Routed desktop capture and camera frame persistence through capability objects.
+- Added Tauri command:
+  - `get_registered_objects`
+- Added workspace-level architecture folders:
+  - `Interface`
+  - `Main`
+  - `Engine`
+  - `Service`
+  - `Loader`
+  - `Renderer`
+  - `UI`
+  - `Database`
+  - `Plugin`
+  - `Shared`
+- Added first crate-level layer landing zones:
+- `Src/Core/mainlayer`
+- `Src/Core/plugin`
+- `Src/Core/shared`
+- `Src/Tauri/bridge`
+- `Src/Tauri/command`
+- `Src/Tauri/event`
+- `Src/Tauri/window`
+- `Src/Tauri/tray`
+- `Src/Web/Interface`
+- `Src/Web/Main`
+- `Src/Web/Engine`
+- `Src/Web/Service`
+- `Src/Web/Renderer`
+- `Src/Web/UI`
+- `Src/Web/Shared`
+- Moved the temporary workspace-level architecture folders under `Src`.
+- Moved all former source roots into the unified source root:
+  - `core/src` -> `Src/Core`
+  - `tauri/src` -> `Src/Tauri`
+  - `web/src` -> `Src/Web`
+- Updated Cargo and Vite/TypeScript/Tailwind entry points to use the unified source root.
+- Consolidated workspace structure by moving Cargo workspace manifests (`Core/Cargo.toml`, `Tauri/Cargo.toml`) directly into `Src/Core/` and `Src/Tauri/` directories, removing root-level configuration folders.
+- Normalized project directory casing to PascalCase (`Core`, `Tauri`, `Web`, `Docs`, `Src`), while preserving standard casing for configuration files (like `tauri.conf.json`, `Cargo.toml`).
+- Cleaned up obsolete duplicate source files at the root of `Web/` to avoid development confusion.
+
+
+## Validation
+
+The v2.3.0 pass was source-validated: `cargo check --workspace`, `cargo test -p elaina-core`, and `npm run check:protocol` all pass. `npm run build` still needs verification for the frontend Web bundle.
+
+`cargo fmt --check` parses the Rust sources far enough to produce formatting diffs, but the repository has pre-existing rustfmt drift in unrelated files, so it is not currently a clean formatting gate.
+
+The expected current runtime gate is: `settings_read { scope: "readiness_gate" }` reports `object-architecture-v2.3.0` and includes all v2.x hardening checks.
+
+Soak tests in `service/soak_tests.rs` are all `#[ignore]` and require real services/hardware. Run with `cargo test --workspace -- --ignored`.
+
+CodeGraph for `F:\Elaina\elaina-rs` may be temporarily unavailable if its SQLite database is locked by the watcher.
+
+Live provider tests are marked ignored because they require network/API access.
+
+## Why This Matters
+
+This version creates the stable vocabulary for future refactors:
+
+- `AppObject`
+- `Lifecycle`
+- `Capability`
+- `Provider`
+- `RenderableObject`
+- `Repository`
+- `AppCommand`
+- `ObjectEvent`
+- `ObjectRegistry`
+
+Future features should attach to this object layer instead of being added directly into large UI, command, or database files.
+
+## Next Version Target
+
+`object-architecture-v2.4.0` (Proactive Personal OS)
+
+Recommended next steps after v2.3 hardening:
+
+### Remaining from roadmap
+
+- **Protocol closure** (partial from v2.2): Convert managed-window commands to protocol commands; ensure `npm run check:protocol` also guards window paths.
+- **Interaction pipeline maturity**: Add malformed-output tests for missing JA blocks, punctuation-only output, mixed Chinese/Japanese voice text, and unsafe action IDs.
+- **Scheduler proactive behaviors**: Idle proactive greeting generates real dialogue via the dialogue engine, not just a task entry.
+- **Service supervisor resilience**: Add restart limits, log rotation, and automatic recovery policies.
+- **Plugin runtime loading**: Load `.wasm`/`.dll`/`.so` implementations as runtime objects.
+
+### From code review
+
+- **`sqlite_memory.rs` still oversized** (837 lines) — split into smaller modules per roadmap rule (hard limit 500 lines).
+- **`runtime.rs` oversized** — split interface/runtime.rs when next touched.
+- **Long-term memory summarization** — periodic condensation of old dialogue turns.
+- **Add unit tests** for new `lock_conn()`, `escape_like_pattern()`, `fnv1a_64()`, and cancellation flow.
+- **Soak test coverage** — run existing ignored soak tests, add new ones for dialogue streaming with interruption.
+
+### v2.4 acceptance gates
+
+- Overnight idle run: no leaked tasks, no stuck busy states, no unbounded log growth.
+- User interruption → `cancelled` event with preserved correlation ID, UI returns to ready state.
+- Failed TTS service visible, recoverable, and audited from OS Console.
+- `cargo test --workspace` passes (including new unit tests for hardening code).
+- `npm run check:protocol` guards window and managed-window paths.
+
+## Maturity Roadmap
+
+### v2.1: Daily-Use Entry And Diagnostics
+
+Goal: make the existing OS kernel understandable and recoverable for a normal operator.
+
+Deliverables:
+
+- First-run setup wizard for model provider, TTS provider, active character, voice service policy, and scheduler policy.
+- OS Console diagnostics export.
+- Readiness gate details mapped to concrete repair actions.
+- Explicit display of scheduler persistence, service logs, active character health, plugin grants, and failed task/action plans.
+
+Acceptance:
+
+- A fresh machine can reach `readiness_gate.ready = true` through guided setup.
+- A failed TTS service can be diagnosed and restarted without reading logs manually.
+- A user can tell why the system is not ready from the OS Console alone.
+
+### v2.2: Protocol Closure
+
+Goal: remove the remaining bypasses so the object protocol is the only feature boundary.
+
+Deliverables:
+
+- Managed window open/close routed through `window.*` protocol commands instead of raw frontend `invoke`.
+- Legacy event channels kept only as compatibility adapters.
+- Every started operation emits exactly one terminal `ObjectEvent`.
+- Dialogue, TTS, ASR, vision, scheduler, and plugin calls share consistent cancellation, timeout, and error semantics.
+
+Acceptance:
+
+- `npm run check:protocol` also guards window/managed-window paths.
+- No new feature directly calls Tauri invoke outside the protocol bus.
+- User interruption maps to `cancelled` with correlation IDs preserved.
+
+### v2.3: Interaction Pipeline Maturity
+
+Goal: make role output deterministic, speakable, and extensible.
+
+Deliverables:
+
+- Reply pipeline status synchronized with implementation.
+- Structured parsing for display text, voice text, mood, action, expression, and lore signals.
+- Deterministic world-info/lore injection order.
+- Expression/motion controller separated from generic presentation state.
+- Outfit/skin keywords activate scoped lore and expression overrides.
+
+Acceptance:
+
+- Chinese-only or malformed Japanese never reaches JP-Extra TTS.
+- Action/narration/inner voice never enters spoken text.
+- Renderer, TTS, memory, and expression systems consume separate event fields rather than parsing display text.
+
+### v2.4: Proactive Personal OS
+
+Goal: move from passive companion to controlled proactive assistant.
+
+Deliverables:
+
+- Scheduler policies for startup self-check, memory consolidation, idle greeting, visual follow-up, and user-defined recurring tasks.
+- Safe auto-execution only for trusted, low-risk jobs; sensitive jobs remain queue-only until approved.
+- Modes such as focus, quiet, companion, and maintenance.
+- Task/action-plan history surfaced as a timeline.
+
+Acceptance:
+
+- The system can create, execute, audit, and persist a useful daily task without frontend hand-holding.
+- Idle and scheduled behavior respects mode, permissions, and user activity.
+
+### v2.5: Reliability And Recovery
+
+Goal: survive long-running daily use.
+
+Deliverables:
+
+- Soak tests for TTS services, camera capture, desktop capture, dialogue provider, scheduler loop, and database persistence.
+- Service supervisor policies for restart limits, log rotation, degraded state, and recovery attempts.
+- SQLite backup/restore and migration verification.
+- Corrupt scheduler-state recovery.
+- Diagnostics bundle suitable for bug reports.
+
+Acceptance:
+
+- Overnight idle run does not leak tasks, lock UI state, or accumulate unbounded logs.
+- Service failure becomes visible, recoverable, and audited.
+
+### v3.0: Mature Daily Role OS
+
+Goal: a non-developer can install, configure, use, update, diagnose, and trust the system.
+
+Deliverables:
+
+- Installer/update path.
+- Permission center for plugins and sensitive capabilities.
+- Multi-character and multi-profile management.
+- Stable backup, restore, and migration flow.
+- Release gate covering compile, tests, frontend build, protocol boundary, runtime readiness, and at least one soak suite.
+
+Acceptance:
+
+- A clean install can become usable without editing config files.
+- Routine failures are repairable from the UI.
+- The system can run as a daily companion OS rather than a development build.

@@ -1,0 +1,424 @@
+import { useEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { commandBus } from "../Service/commandBus";
+import { LoadingStyles } from "./Loading/LoadingAnimation";
+import { LoadingSteps } from "./Loading/LoadingSteps";
+
+export interface LoadingStep {
+  id: string;
+  label: string;
+  sublabel?: string;
+  status: "pending" | "loading" | "done" | "error";
+}
+
+export interface LoadingScreenModel {
+  steps: LoadingStep[];
+  visible: boolean;
+  launchMode?: "prod" | "dev";
+}
+
+export interface LoadingScreenActions {
+  onAnimationEnd?: (chosenLine: string) => void;
+}
+
+interface Props {
+  actions?: LoadingScreenActions;
+  model: LoadingScreenModel;
+}
+
+const OPENING_LINES = [
+  "在那个和平国洛贝塔里，有一位14岁就通过了魔术考试、成为史上最年轻见习魔女的少女。这位才华横溢、前途无量的美少女，究竟会是谁呢？——没错，就是本小姐！✨",
+  "戴着这枚彰显魔女（魔女）身份的胸针，披着一头灰色秀发（灰色の髪），其美貌与才能散发的光芒，连太阳见了都不由眯起眼睛的美女，究竟是谁呢？——没错，就是本小姐（私です）——『灰の魔女（灰之魔女）』。",
+  "这位不输给色彩斑斓的鲜花，美得如花般绽放的人是谁呢？——没错，就是本小姐（私です）——『灰の魔女（灰之魔女）』。",
+  "有人说，旅途中最美的风景，不是山川大地，而是走在路上那个灰发少女（灰色の髪の少女）的背影——当然，那个人就是本小姐（私保存）。",
+  "无论走到哪里，都会让周围的空气变得明亮起来；无论遇到什么，都能以优雅从容的姿态化解——这样完美的少女，就是本小姐（私です）——「灰の魔女（灰之魔女）」。",
+];
+
+export default function LoadingScreen({ actions, model }: Props) {
+  const { steps, visible, launchMode = "prod" } = model;
+  const { onAnimationEnd } = actions ?? {};
+  const [fadingOut, setFadingOut] = useState(false);
+  const [hidden, setHidden] = useState(false);
+  const [openingLine] = useState(
+    () => OPENING_LINES[Math.floor(Math.random() * OPENING_LINES.length)]
+  );
+  const [displayedText, setDisplayedText] = useState("");
+  const [textDone, setTextDone] = useState(false);
+  const typingRef = useRef<number | null>(null);
+  const prevVisible = useRef(visible);
+
+  const [devLogs, setDevLogs] = useState<string[]>([]);
+  const [avatarUrl, setAvatarUrl] = useState<string>("");
+
+  useEffect(() => {
+    commandBus.getAvatarPath()
+      .then((path) => {
+        setAvatarUrl(convertFileSrc(path));
+      })
+      .catch((err) => {
+        console.warn("Failed to load avatar path:", err);
+      });
+  }, []);
+
+  const getPoeticProgressText = () => {
+    const total = steps.length;
+    const done = steps.filter((s) => s.status === "done").length;
+    const progressVal = total > 0 ? done / total : 0;
+    if (progressVal < 0.25) return "旅行开始，正在翻开冒险日志...";
+    if (progressVal < 0.5) return "整理行囊，调配备用魔法药剂...";
+    if (progressVal < 0.75) return "感知周围的以太流，唤醒魔法声带...";
+    return "灰之魔女伊蕾娜，降临！";
+  };
+
+  useEffect(() => {
+    if (launchMode === "dev" && visible) {
+      const logs: string[] = [];
+      steps.forEach((s) => {
+        if (s.status === "loading") {
+          logs.push(`[${new Date().toLocaleTimeString()}] [BOOTING] Loading service: "${s.id}" - ${s.label}...`);
+        } else if (s.status === "done") {
+          logs.push(`[${new Date().toLocaleTimeString()}] [SUCCESS] Ready: "${s.id}" -> ${s.sublabel || "active"}`);
+        } else if (s.status === "error") {
+          logs.push(`[${new Date().toLocaleTimeString()}] [FAIL] Error in: "${s.id}" -> ${s.sublabel || "failed"}`);
+        }
+      });
+      setDevLogs((prev) => {
+        const merged = [...prev];
+        logs.forEach((line) => {
+          if (!merged.includes(line)) {
+            merged.push(line);
+          }
+        });
+        return merged;
+      });
+    }
+  }, [steps, launchMode, visible]);
+
+  const handleSkipLoading = () => {
+    setFadingOut(true);
+    window.setTimeout(() => {
+      setHidden(true);
+      onAnimationEnd?.(openingLine);
+    }, 450);
+  };
+
+  useEffect(() => {
+    if (!visible) return;
+    if (launchMode === "dev") {
+      setTextDone(true);
+      return;
+    }
+    let i = 0;
+    setDisplayedText("");
+    setTextDone(false);
+
+    const type = () => {
+      if (i < openingLine.length) {
+        i++;
+        setDisplayedText(openingLine.slice(0, i));
+        const delay = openingLine[i - 1] === "。" || openingLine[i - 1] === "——" ? 320 : 42;
+        typingRef.current = window.setTimeout(type, delay);
+      } else {
+        setTextDone(true);
+      }
+    };
+    typingRef.current = window.setTimeout(type, 600);
+    return () => {
+      if (typingRef.current) clearTimeout(typingRef.current);
+    };
+  }, [visible, openingLine, launchMode]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const allDone = steps.length > 0 && steps.every((s) => s.status === "done" || s.status === "error");
+    if (allDone && textDone) {
+      const timer = window.setTimeout(() => {
+        setFadingOut(true);
+        window.setTimeout(() => {
+          setHidden(true);
+          onAnimationEnd?.(openingLine);
+        }, 700);
+      }, 800);
+      return () => clearTimeout(timer);
+    }
+  }, [steps, textDone, visible, onAnimationEnd]);
+
+  useEffect(() => {
+    if (!visible && prevVisible.current) {
+      setFadingOut(false);
+      setHidden(false);
+    }
+    prevVisible.current = visible;
+  }, [visible]);
+
+  if (!visible || hidden) return null;
+
+  const totalSteps = steps.length;
+  const doneCount = steps.filter((s) => s.status === "done").length;
+  const progress = totalSteps > 0 ? doneCount / totalSteps : 0;
+
+  return (
+    <>
+      <LoadingStyles />
+
+      <div
+        style={{
+          position: "fixed",
+          inset: 0,
+          zIndex: 9999,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          background: "linear-gradient(160deg, #0f0a1e 0%, #1a0f35 45%, #0d1a2e 100%)",
+          transition: "opacity 0.7s ease",
+          opacity: fadingOut ? 0 : 1,
+          pointerEvents: fadingOut ? "none" : "auto",
+          cursor: "move",
+        }}
+        data-tauri-drag-region
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          const target = e.target as HTMLElement | null;
+          if (target?.closest("button, input, textarea, select, a")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const appWindow = getCurrentWindow();
+          void appWindow.startDragging().catch((err) => console.debug("Window drag ignored:", err));
+        }}
+      >
+        {/* Ambient glow blobs */}
+        <div style={{
+          position: "absolute", width: 320, height: 320, borderRadius: "50%",
+          background: "radial-gradient(circle, rgba(124,92,191,0.18) 0%, transparent 70%)",
+          top: "10%", left: "50%", transform: "translateX(-50%)",
+          animation: "ls-pulse-ring 4s ease-in-out infinite",
+          pointerEvents: "none",
+        }} />
+        <div style={{
+          position: "absolute", width: 200, height: 200, borderRadius: "50%",
+          background: "radial-gradient(circle, rgba(99,165,255,0.10) 0%, transparent 70%)",
+          bottom: "15%", right: "20%",
+          animation: "ls-pulse-ring 5s ease-in-out infinite 1s",
+          pointerEvents: "none",
+        }} />
+
+        {/* Mascot avatar orb */}
+        <div style={{
+          width: 80, height: 80, borderRadius: "50%",
+          background: "linear-gradient(135deg, #7c5cbf 0%, #4a3075 50%, #2a1a50 100%)",
+          boxShadow: "0 0 32px rgba(124,92,191,0.55), 0 0 64px rgba(124,92,191,0.2)",
+          display: "flex", alignItems: "center", justifyContent: "center",
+          marginBottom: 20,
+          animation: "ls-float 3s ease-in-out infinite",
+          flexShrink: 0,
+          overflow: "hidden",
+        }}
+        data-tauri-drag-region
+        >
+          {avatarUrl && (
+            <img
+              src={avatarUrl}
+              alt="Elaina"
+              style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "50%", pointerEvents: "none" }}
+            />
+          )}
+        </div>
+
+        {/* Title */}
+        <div style={{
+          fontFamily: "'Noto Serif SC', 'LXGW WenKai', serif",
+          fontSize: 22, fontWeight: 700, letterSpacing: "0.12em",
+          background: "linear-gradient(90deg, #c4a8f5, #e8d5ff, #a78bda, #c4a8f5)",
+          backgroundSize: "200% auto",
+          WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent",
+          animation: "ls-shimmer 3s linear infinite",
+          marginBottom: 6,
+        }}
+        data-tauri-drag-region
+        >
+          伊蕾娜
+        </div>
+        <div style={{
+          fontSize: 11, color: "rgba(196,168,245,0.5)", letterSpacing: "0.25em",
+          textTransform: "uppercase", marginBottom: 28, fontFamily: "monospace",
+        }}>
+          ELAINA COMPANION
+        </div>
+
+        {/* Opening quote typewriter */}
+        {launchMode !== "dev" && (
+          <div style={{
+            maxWidth: 380,
+            minHeight: 64,
+            padding: "20px 24px",
+            background: "rgba(124,92,191,0.05)",
+            border: "1px solid rgba(196,168,245,0.15)",
+            borderRadius: 16,
+            fontSize: 13,
+            lineHeight: 1.8,
+            color: "rgba(232,213,255,0.88)",
+            fontFamily: "'Noto Serif SC', 'Source Han Serif SC', serif",
+            marginBottom: 32,
+            textAlign: "center",
+            letterSpacing: "0.06em",
+            position: "relative",
+            boxShadow: "0 8px 32px rgba(0,0,0,0.4)",
+            backdropFilter: "blur(4px)",
+            flexShrink: 0,
+          }}
+          data-tauri-drag-region
+          >
+            <span style={{
+              position: "absolute",
+              left: 10,
+              top: 4,
+              color: "rgba(196,168,245,0.15)",
+              fontSize: 32,
+              fontFamily: "Georgia, serif",
+              pointerEvents: "none",
+              userSelect: "none",
+            }}>“</span>
+
+            <div style={{ padding: "0 10px", wordBreak: "break-all" }}>
+              {displayedText}
+              {!textDone && (
+                <span style={{
+                  display: "inline-block",
+                  width: 2,
+                  height: "1.1em",
+                  background: "#c4a8f5",
+                  marginLeft: 2,
+                  animation: "ls-pulse-ring 0.8s ease-in-out infinite",
+                  verticalAlign: "middle",
+                }} />
+              )}
+            </div>
+
+            <span style={{
+              position: "absolute",
+              right: 10,
+              bottom: -2,
+              color: "rgba(196,168,245,0.15)",
+              fontSize: 32,
+              fontFamily: "Georgia, serif",
+              pointerEvents: "none",
+              userSelect: "none",
+            }}>”</span>
+          </div>
+        )}
+
+        {/* Step list or Magic Circle */}
+        <LoadingSteps steps={steps} devLogs={devLogs} launchMode={launchMode} />
+
+        {launchMode !== "dev" && (
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", marginBottom: 8, width: 300 }}>
+            <div style={{ position: "relative", width: 140, height: 140, marginBottom: 16, display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <svg width="140" height="140" style={{ position: "absolute", animation: "ls-spin 8s linear infinite" }}>
+                <circle cx="70" cy="70" r="60" stroke="#7c5cbf" strokeWidth="1.5" fill="none" strokeDasharray="5 15" strokeOpacity="0.4" />
+              </svg>
+              <svg width="120" height="120" style={{ position: "absolute", animation: "ls-spin 4s linear infinite reverse" }}>
+                <circle cx="60" cy="60" r="48" stroke="#c4a8f5" strokeWidth="2" fill="none" strokeDasharray="20 10 5 10" strokeOpacity="0.6" />
+              </svg>
+              <div style={{
+                width: 72, height: 72, borderRadius: "50%",
+                background: "radial-gradient(circle, rgba(196,168,245,0.25) 0%, transparent 70%)",
+                animation: "ls-pulse-ring 2s ease-in-out infinite",
+                display: "flex", alignItems: "center", justifyContent: "center",
+                fontSize: 24,
+              }}>
+                ✨
+              </div>
+            </div>
+            <div style={{
+              fontSize: 13,
+              color: "rgba(232, 213, 255, 0.85)",
+              fontWeight: 500,
+              letterSpacing: "0.05em",
+              marginBottom: 16,
+              fontFamily: "'Noto Serif SC', 'Source Han Serif SC', serif",
+              height: 20,
+              textAlign: "center",
+            }}>
+              {getPoeticProgressText()}
+            </div>
+          </div>
+        )}
+
+        {/* Progress bar */}
+        <div style={{ width: 300, marginBottom: 12 }}>
+          <div style={{
+            height: 4, borderRadius: 99,
+            background: "rgba(255,255,255,0.07)",
+            overflow: "hidden", position: "relative",
+          }}>
+            <div style={{
+              height: "100%", borderRadius: 99,
+              background: "linear-gradient(90deg, #7c5cbf, #c4a8f5)",
+              width: `${progress * 100}%`,
+              transition: "width 0.5s cubic-bezier(.4,0,.2,1)",
+              position: "relative",
+            }}>
+              {progress > 0 && progress < 1 && (
+                <div style={{
+                  position: "absolute", top: 0, bottom: 0, width: "40%",
+                  background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.35), transparent)",
+                  animation: "ls-bar-shine 1.4s linear infinite",
+                }} />
+              )}
+            </div>
+          </div>
+          <div style={{
+            display: "flex", justifyContent: "space-between", marginTop: 6,
+            fontSize: 10, color: "rgba(196,168,245,0.4)", fontFamily: "monospace",
+          }}>
+            <span>{doneCount}/{totalSteps} 引擎就绪</span>
+            <span>{Math.round(progress * 100)}%</span>
+          </div>
+        </div>
+
+        {/* Bottom hint */}
+        <div style={{
+          fontSize: 10, color: "rgba(196,168,245,0.28)", letterSpacing: "0.1em",
+          fontFamily: "monospace", marginTop: 4,
+        }}>
+          {progress >= 1 ? "本小姐准备好了，稍等一下..." : "正在为本小姐的登场做准备..."}
+        </div>
+
+        {/* Developer Bypass Skip Button */}
+        {launchMode === "dev" && (
+          <button
+            onClick={handleSkipLoading}
+            style={{
+              width: 300,
+              padding: "8px 12px",
+              background: "rgba(124, 92, 191, 0.2)",
+              border: "1px solid rgba(196, 168, 245, 0.35)",
+              borderRadius: 8,
+              fontSize: 11,
+              color: "#e8d5ff",
+              cursor: "pointer",
+              transition: "all 0.2s ease",
+              marginTop: 14,
+              fontWeight: 600,
+              textAlign: "center",
+              boxShadow: "0 4px 12px rgba(124, 92, 191, 0.15)",
+              pointerEvents: "auto",
+            }}
+            onMouseOver={(e) => {
+              e.currentTarget.style.background = "rgba(124, 92, 191, 0.35)";
+              e.currentTarget.style.borderColor = "rgba(196, 168, 245, 0.65)";
+            }}
+            onMouseOut={(e) => {
+              e.currentTarget.style.background = "rgba(124, 92, 191, 0.2)";
+              e.currentTarget.style.borderColor = "rgba(196, 168, 245, 0.35)";
+            }}
+          >
+            ⚡ 跳过并进入应用 (开发调试)
+          </button>
+        )}
+      </div>
+    </>
+  );
+}

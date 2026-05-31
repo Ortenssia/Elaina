@@ -1,0 +1,196 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use futures::future::BoxFuture;
+use serde_json::Value;
+
+use crate::database::MemoryRepo;
+use crate::interface::{
+    AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
+    ObjectMetadata, ObjectType,
+};
+use crate::loader::config::RuntimeConfig;
+use crate::service::memory::consolidator::consolidate_memory_exchange;
+use crate::service::memory::context_builder::{build_memory_context, LoreBudget};
+use crate::service::memory::models::MemoryContext;
+use crate::service::memory::scheduler::WorkingMemoryBudget;
+use crate::service::memory::semantic::SemanticMemoryRetriever;
+use crate::service::providers::openai_compat_client::OpenAiCompatClient;
+use crate::Result;
+
+pub struct MemoryService {
+    metadata: ObjectMetadata,
+    capability: CapabilityDescriptor,
+    repo: Arc<dyn MemoryRepo>,
+    clients: HashMap<String, OpenAiCompatClient>,
+    config: RuntimeConfig,
+    retriever: SemanticMemoryRetriever,
+}
+
+impl MemoryService {
+    pub fn new(
+        repo: Arc<dyn MemoryRepo>,
+        clients: HashMap<String, OpenAiCompatClient>,
+        config: RuntimeConfig,
+    ) -> Self {
+        Self {
+            metadata: ObjectMetadata::new("service.memory", ObjectType::Service, "Memory Service"),
+            capability: CapabilityDescriptor {
+                id: "capability.world_book_search".into(),
+                kind: CapabilityKind::KnowledgeSearch,
+                name: "World Book Search".into(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "required": ["text"],
+                    "properties": {
+                        "text": { "type": "string" }
+                    }
+                }),
+                output_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "entries": { "type": "array" }
+                    }
+                }),
+                description: "Search active world-book lore entries relevant to text.".into(),
+                extra: serde_json::json!({ "source": "system.memory" }),
+            },
+            repo,
+            clients,
+            config,
+            retriever: SemanticMemoryRetriever::new(),
+        }
+    }
+
+    pub async fn get_memory_context(&self, user_query: &str) -> Result<MemoryContext> {
+        self.get_memory_context_with_scope(user_query, &[]).await
+    }
+
+    pub async fn get_memory_context_with_scope(
+        &self,
+        user_query: &str,
+        outfit_scope: &[String],
+    ) -> Result<MemoryContext> {
+        let client = self.clients.get(&self.config.reason_primary.provider);
+        let embedding_model = std::env::var("ELAINA_EMBEDDING_MODEL")
+            .unwrap_or_else(|_| self.config.memory.embedding_model.clone());
+        build_memory_context(
+            self.repo.as_ref(),
+            Some(&self.retriever),
+            client,
+            &embedding_model,
+            user_query,
+            &self.config.companion.session_id,
+            &self.config.companion.skin,
+            outfit_scope,
+            WorkingMemoryBudget::from(&self.config.memory),
+            LoreBudget::from(&self.config.memory),
+        )
+        .await
+    }
+
+    /// Spawn async consolidation (fire-and-forget, replacing Python's threading.Thread).
+    pub fn consolidate_async(
+        self: &Arc<Self>,
+        user_input: String,
+        ja_text: String,
+        zh_text: String,
+    ) {
+        let self_ref = self.clone();
+        tokio::spawn(async move {
+            if let Some(client) = self_ref
+                .clients
+                .get(&self_ref.config.reason_primary.provider)
+            {
+                let _ = consolidate_memory_exchange(
+                    self_ref.repo.as_ref(),
+                    client,
+                    &self_ref.config.reason_primary.model,
+                    &user_input,
+                    &ja_text,
+                    &zh_text,
+                    &self_ref.config.companion.session_id,
+                )
+                .await;
+            }
+        });
+    }
+
+    pub async fn generate_lore_from_seed(&self, seed_word: &str) -> Result<Value> {
+        if let Some(client) = self.clients.get(&self.config.reason_primary.provider) {
+            crate::service::memory::lore_builder::generate_lore_from_seed(
+                client,
+                &self.config.reason_primary.model,
+                seed_word,
+            )
+            .await
+        } else {
+            Err(crate::AppError::NotFound(
+                "No primary reasoning client configured".into(),
+            ))
+        }
+    }
+
+    pub async fn extract_lore_from_text(&self, raw_text: &str) -> Result<Value> {
+        if let Some(client) = self.clients.get(&self.config.reason_primary.provider) {
+            crate::service::memory::lore_builder::extract_lore_from_text(
+                client,
+                &self.config.reason_primary.model,
+                raw_text,
+            )
+            .await
+        } else {
+            Err(crate::AppError::NotFound(
+                "No primary reasoning client configured".into(),
+            ))
+        }
+    }
+
+    pub async fn run_maintenance(&self, apply_safe_updates: bool) -> Result<Value> {
+        if let Some(client) = self.clients.get(&self.config.reason_primary.provider) {
+            crate::service::memory::maintenance::run_memory_maintenance(
+                self.repo.as_ref(),
+                client,
+                &self.config.reason_primary.model,
+                apply_safe_updates,
+            )
+            .await
+        } else {
+            Err(crate::AppError::NotFound(
+                "No primary reasoning client configured".into(),
+            ))
+        }
+    }
+
+    pub fn repo(&self) -> &dyn MemoryRepo {
+        self.repo.as_ref()
+    }
+}
+
+impl AppObject for MemoryService {
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
+}
+
+impl Capability for MemoryService {
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.capability
+    }
+
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            let text = input
+                .payload
+                .get("text")
+                .or_else(|| input.payload.get("query"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| crate::AppError::Parse("Missing 'text' in payload".into()))?;
+            let entries = self.repo.query_lore_entries(text)?;
+            Ok(CapabilityOutput {
+                payload: serde_json::json!({ "entries": entries }),
+                artifacts: Vec::new(),
+            })
+        })
+    }
+}

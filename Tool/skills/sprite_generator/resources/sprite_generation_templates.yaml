@@ -1,0 +1,35 @@
+# Character Sprite and Sheet Generation Templates
+# Optimized for OpenAI DALL-E 3 and Google Imagen 3
+
+styles:
+  anime:
+    name: "Classic Anime Sprite (经典日式立绘)"
+    aspect_ratio: "2:3"
+    imagen_tags: "anime key visual, crisp clean line art, vibrant flat colors, cell shading, highly detailed hair and eyes, studio lighting"
+    dalle_desc: "Crisp and clean anime key visual style, masterfully drawn line art, rich cel shading, highly detailed hair and eyes, uniform studio lighting, vibrant color palette."
+    isolation_tags: "isolated on a solid flat white background, zero shadows, no floor textures, clean edges, easy to crop"
+    negative_prompt: "realistic, 3d, rendering, sketch, draft, blurry, lowres, dark background, shadows on wall, platform, ground textures"
+
+  semi_realistic:
+    name: "Semi-Realistic Digital Art (半写实数码厚涂)"
+    aspect_ratio: "2:3"
+    imagen_tags: "semi-realistic fantasy digital painting, high-end concept art, soft volumetric lighting, intricate fabric textures, smooth skin shading"
+    dalle_desc: "A stunning semi-realistic digital illustration, detailed concept art painting, soft volumetric lighting, intricate details on outfits, delicate skin and hair rendering."
+    isolation_tags: "isolated on a solid flat neutral gray background, studio lighting, zero floor reflection, sharp clean margins"
+    negative_prompt: "flat cartoon, anime cel shading, sketch, photorealistic, 3d model, shadows on wall, messy borders"
+
+  chibi:
+    name: "Chibi SD Character (Cute Q版二头身)"
+    aspect_ratio: "1:1"
+    imagen_tags: "chibi style, 2-headed scale, super deformed, cute adorable expression, big shiny eyes, rounded soft shapes, simple flat colors"
+    dalle_desc: "An adorable chibi style illustration, super-deformed 2-headed scale, extremely cute facial expression, large sparkling eyes, soft shapes, clean outline."
+    isolation_tags: "isolated on a plain white background, solid background, zero shadows, clean borders"
+    negative_prompt: "tall proportions, realistic, complex textures, complex shading, dark background, shadows"
+
+  character_sheet:
+    name: "Concept Art Character Sheet (多视角/三视图)"
+    aspect_ratio: "16:9"
+    imagen_tags: "character design concept sheet, multi-angle view, front view, side view, back view, standing full body, orthographic projection, detailed design turnarounds"
+    dalle_desc: "A character design concept sheet showing multiple views of the same character, including a full-body front view, a full-body side view, and a full-body back view. Arranged in an orthographic character design style."
+    isolation_tags: "arranged horizontally on a solid flat white background, zero shadows, clean margins"
+    negative_prompt: "perspective view, dynamic poses, background decorations, shadows, realistic photo, sketch"

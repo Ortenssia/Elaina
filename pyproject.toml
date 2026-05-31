@@ -1,0 +1,40 @@
+[project]
+name = "elaina-local-runtime"
+version = "0.1.0"
+description = "Local runtime for Elaina character agent"
+requires-python = ">=3.11"
+dependencies = [
+  "pyyaml>=6.0",
+  "requests>=2.32",
+  "live2d-py>=0.6",
+  "PySide6>=6.5",
+  "pyopengl>=3.1",
+  "pillow>=10.0",
+  "sounddevice>=0.4",
+  "webrtcvad-wheels>=2.0",
+  "numpy>=1.24",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["Tool/debug"]
+pythonpath = ["elaina-py/Core"]
+cache_dir = "Tool/build/cache/pytest"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["elaina-py/Core", "Tool"]
+exclude = [
+  ".codegraph",
+  ".conda",
+  "Models",
+  "Startup",
+  "Vision/See-Through",
+  "Voice/Engines",
+  "Voice/Elaina/processed",
+  "Startup/WebUI",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]

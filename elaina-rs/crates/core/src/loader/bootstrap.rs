@@ -1,0 +1,312 @@
+use std::sync::Arc;
+
+use crate::database::sqlite_memory::SQLiteMemoryRepository;
+use crate::database::MemoryRepo;
+use crate::engine::dialogue_engine::DialogueEngine;
+use crate::engine::multimodal_engine::MultimodalEngine;
+use crate::eventbus::EventBus;
+use crate::interface::runtime::AppRuntime;
+use crate::interface::{AppObject, DescriptorObject, ObjectMetadata, ObjectRegistry, ObjectType};
+use crate::loader::config::load_runtime_config;
+use crate::loader::env::load_dotenv;
+use crate::loader::paths::get_config_dir;
+use crate::loader::paths::get_project_root;
+use crate::loader::persona::load_persona_system_prompt;
+use crate::renderer::resource::RendererResourceCapability;
+use crate::service::dialogue::service::DialogueService;
+use crate::service::media::{CameraCaptureCapability, DesktopCaptureCapability};
+use crate::service::memory::service::MemoryService;
+use crate::service::providers::catalog::build_provider_catalog;
+use crate::service::providers::client_factory::build_clients;
+use crate::service::speech::asr::AsrService;
+use crate::service::speech::interactive_voice::InteractiveVoiceCapability;
+use crate::service::speech::tts::TtsService;
+use crate::service::vision::service::VisionService;
+use crate::Result;
+
+/// The fully assembled application context, held by the Tauri shell.
+#[derive(Clone)]
+pub struct AppContext {
+    pub config: Arc<std::sync::RwLock<crate::loader::config::RuntimeConfig>>,
+    pub repo: Arc<dyn MemoryRepo>,
+    pub event_bus: EventBus,
+    pub dialogue_service: Arc<DialogueService>,
+    pub memory_service: Arc<MemoryService>,
+    pub tts_service: Arc<TtsService>,
+    pub asr_service: Arc<AsrService>,
+    pub vision_service: Arc<VisionService>,
+    pub object_registry: Arc<ObjectRegistry>,
+    pub system_prompt: String,
+    pub dialogue_engine: Arc<DialogueEngine>,
+    pub multimodal_engine: Arc<MultimodalEngine>,
+    pub runtime: Arc<AppRuntime>,
+    pub vfs_mount: Arc<crate::vfs::VfsMount>,
+    pub process_supervisor: Arc<crate::supervisor::ExternalProcessSupervisor>,
+}
+
+/// Bootstrap the entire runtime: load config, create DB, build services.
+pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
+    let root = get_project_root();
+    load_dotenv(&root.join(".env"));
+
+    let config_dir = get_config_dir();
+    let config = match load_runtime_config(&config_dir) {
+        Ok(cfg) => cfg,
+        Err(_) => {
+            // First run: no setting.yaml found. Generate a default config
+            // with env-var placeholders so the first-run wizard can guide
+            // the user through provider setup.
+            std::fs::create_dir_all(&config_dir)?;
+            let default_yaml = crate::loader::config::DEFAULT_SETTING_YAML;
+            let setting_path = config_dir.join("setting.yaml");
+            std::fs::write(&setting_path, default_yaml)?;
+            tracing::info!(
+                "First run: generated default config at {}",
+                setting_path.display()
+            );
+            load_runtime_config(&config_dir)?
+        }
+    };
+
+    let vfs_mount = Arc::new(crate::vfs::VfsMount::new());
+    vfs_mount.mount("/sys", Arc::new(crate::vfs::LocalFsBackend::new(root.join("Config"))));
+    vfs_mount.mount("/characters", Arc::new(crate::vfs::LocalFsBackend::new(root.join("Characters"))));
+    vfs_mount.mount("/engines", Arc::new(crate::vfs::LocalFsBackend::new(root.join("Voice/Engines"))));
+    vfs_mount.mount("/plugins", Arc::new(crate::vfs::LocalFsBackend::new(root.join("Plugins"))));
+    vfs_mount.mount("/shared", Arc::new(crate::vfs::LocalFsBackend::new(root.join("Data"))));
+
+    let db_paths_to_try = [
+        "/characters/Elaina/Background/Elaina_Memory.db",
+        "/characters/Elaina/Elaina_Memory.db",
+        "/sys/elaina_memory.db",
+        "/shared/elaina_memory.db",
+    ];
+
+    let mut db_path = None;
+    for path in db_paths_to_try {
+        if let Ok(Some(local)) = crate::vfs::VfsNode::resolve_local_path(
+            vfs_mount.as_ref(),
+            &crate::vfs::VfsPath::new(path),
+        ) {
+            if local.exists() {
+                db_path = Some(local);
+                break;
+            }
+        }
+    }
+
+    let db_path = db_path.unwrap_or_else(|| {
+        crate::vfs::VfsNode::resolve_local_path(
+            vfs_mount.as_ref(),
+            &crate::vfs::VfsPath::new("/characters/Elaina/Background/Elaina_Memory.db"),
+        )
+        .unwrap()
+        .unwrap()
+    });
+    let repo = Arc::new(SQLiteMemoryRepository::new(
+        db_path
+            .to_str()
+            .unwrap_or("Characters/Elaina/Background/Elaina_Memory.db"),
+    )?);
+
+    let clients = build_clients(&config);
+
+    let system_prompt = load_persona_system_prompt(&config.companion.skin)?;
+
+    let repo_dyn = repo.clone() as Arc<dyn MemoryRepo>;
+    let runtime = Arc::new(AppRuntime::new(
+        config.clone(),
+        repo_dyn,
+        event_bus.clone(),
+        vfs_mount.clone(),
+    ));
+    let registry = runtime.registry.clone();
+
+    let memory_service = Arc::new(MemoryService::new(
+        repo.clone(),
+        clients.clone(),
+        config.clone(),
+    ));
+
+    let dialogue_service = Arc::new(DialogueService::new(
+        config.clone(),
+        system_prompt.clone(),
+        memory_service.clone(),
+        clients.clone(),
+    ));
+
+    let supervisor = Arc::new(crate::supervisor::ExternalProcessSupervisor::new(event_bus.clone()));
+
+    let shared_config = Arc::new(std::sync::RwLock::new(config.clone()));
+    let tts_service = Arc::new(TtsService::new(shared_config.clone(), registry.clone(), supervisor.clone()));
+    let asr_service = Arc::new(AsrService::new(config.clone()));
+    let interactive_voice = Arc::new(InteractiveVoiceCapability::new(
+        config.tts_primary.provider.clone(),
+    ));
+    let renderer_resource = Arc::new(RendererResourceCapability::new(
+        config.companion.skin.clone(),
+    ));
+    let vision_service = Arc::new(VisionService::new(clients, config.clone()));
+    let desktop_capture = Arc::new(DesktopCaptureCapability::new());
+    let camera_capture = Arc::new(CameraCaptureCapability::new());
+    registry.register_object(runtime.clone() as Arc<dyn AppObject>)?;
+    registry.register_object(Arc::new(DescriptorObject::new(ObjectMetadata::new(
+        "window.main",
+        ObjectType::Window,
+        "Main Window",
+    ))))?;
+
+    let characters_dir = get_project_root().join("Characters");
+    let catalog = crate::loader::character::CharacterCatalog::scan(&characters_dir);
+    for character in catalog.characters {
+        registry.register_object(Arc::new(character) as Arc<dyn AppObject>)?;
+    }
+
+    let renderable_mascot = Arc::new(crate::renderer::renderable_mascot::RenderableMascot::new());
+    let renderable_bubble = Arc::new(crate::renderer::renderable_bubble::RenderableBubble::new());
+    let renderable_toolbar =
+        Arc::new(crate::renderer::renderable_toolbar::RenderableToolbar::new());
+    registry.register_object(renderable_mascot.clone() as Arc<dyn AppObject>)?;
+    registry.register_object(renderable_bubble.clone() as Arc<dyn AppObject>)?;
+    registry.register_object(renderable_toolbar.clone() as Arc<dyn AppObject>)?;
+
+    registry.register_object(repo.clone() as Arc<dyn AppObject>)?;
+    registry.register_capability(memory_service.clone())?;
+    registry.register_object(dialogue_service.clone() as Arc<dyn AppObject>)?;
+    registry.register_capability(tts_service.clone())?;
+    registry.register_capability(asr_service.clone())?;
+    registry.register_capability(interactive_voice)?;
+    registry.register_capability(renderer_resource)?;
+    registry.register_capability(vision_service.clone())?;
+    registry.register_capability(desktop_capture)?;
+    registry.register_capability(camera_capture)?;
+
+    // Scan and load plugin manifests + discover runtime implementations
+    let plugins_dir = get_project_root().join("Plugins");
+    if plugins_dir.exists() {
+        match crate::plugin::runtime::scan_plugins(&plugins_dir) {
+            Ok(discovered) => {
+                for plugin in discovered {
+                    if let Err(e) = plugin.manifest.register_descriptors(&registry) {
+                        tracing::error!("Failed to register descriptors for plugin '{}': {}", plugin.manifest.id, e);
+                    }
+                    if let Some(impl_path) = &plugin.impl_path {
+                        tracing::info!(
+                            "Plugin '{}' has runtime implementation at {}",
+                            plugin.manifest.id,
+                            impl_path.display()
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!("Failed to scan plugins: {e}");
+            }
+        }
+    }
+
+    for provider in build_provider_catalog(&config) {
+        registry.register_provider(provider)?;
+    }
+
+    let dialogue_engine = Arc::new(DialogueEngine::spawn(
+        dialogue_service.clone(),
+        asr_service.clone(),
+        event_bus.clone(),
+    ));
+    registry.register_object(dialogue_engine.clone() as Arc<dyn AppObject>)?;
+
+    let multimodal_engine = Arc::new(MultimodalEngine::spawn(
+        tts_service.clone(),
+        asr_service.clone(),
+        vision_service.clone(),
+        event_bus.clone(),
+    ));
+    registry.register_object(multimodal_engine.clone() as Arc<dyn AppObject>)?;
+
+    Ok(AppContext {
+        config: shared_config,
+        repo: repo as Arc<dyn MemoryRepo>,
+        event_bus,
+        dialogue_service,
+        memory_service,
+        tts_service,
+        asr_service,
+        vision_service,
+        object_registry: registry.clone(),
+        system_prompt,
+        dialogue_engine,
+        multimodal_engine,
+        runtime,
+        vfs_mount,
+        process_supervisor: supervisor,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interface::CommandHandler;
+
+    #[tokio::test]
+    async fn test_bootstrap_registers_medium_term_capabilities_and_providers() {
+        let (event_bus, _rx) = EventBus::new(128);
+        let ctx = bootstrap(event_bus).await.unwrap();
+
+        let capability_ids: Vec<String> = ctx
+            .object_registry
+            .list_capabilities()
+            .unwrap()
+            .into_iter()
+            .map(|capability| capability.id)
+            .collect();
+
+        for expected in [
+            "capability.speech_synthesis",
+            "capability.speech_recognition",
+            "capability.vision_analysis",
+            "capability.desktop_capture",
+            "capability.camera_capture",
+            "capability.world_book_search",
+        ] {
+            assert!(
+                capability_ids.iter().any(|id| id == expected),
+                "missing registered capability {expected}"
+            );
+        }
+
+        let provider_count = ctx.object_registry.list_providers().unwrap().len();
+        assert_eq!(provider_count, ctx.config.read().unwrap().providers.len() + 3);
+
+        let object_ids: Vec<String> = ctx
+            .object_registry
+            .list_objects()
+            .unwrap()
+            .into_iter()
+            .map(|object| object.id)
+            .collect();
+        assert!(
+            object_ids.iter().any(|id| id == "window.main"),
+            "missing registered window.main descriptor"
+        );
+
+        let readiness = ctx
+            .runtime
+            .handle_command(
+                crate::interface::AppCommand::new(
+                    "cmd_readiness_gate",
+                    "ui.frontend",
+                    "runtime.elaina",
+                    crate::interface::CommandKind::SettingsRead,
+                )
+                .with_payload(serde_json::json!({ "scope": "readiness_gate" })),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            readiness.payload["version"],
+            "object-architecture-v2.3.0"
+        );
+        assert_eq!(readiness.payload["ready"], true, "{}", readiness.payload);
+    }
+}

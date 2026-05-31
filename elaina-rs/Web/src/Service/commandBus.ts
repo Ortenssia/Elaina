@@ -1,0 +1,858 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
+import type { RuntimeConfig, TtsServiceStatus } from "./tts";
+
+export interface RuntimeStatus {
+  intimacy: number;
+  mood: string;
+  level_description: string;
+}
+
+export interface SkinInfo {
+  name: string;
+  path: string;
+}
+
+export interface ProviderDescriptor {
+  id: string;
+  kind: "llm" | "multimodal" | "tts" | "asr" | "vision" | "storage" | "renderer" | "device" | "custom" | string;
+  name: string;
+  vendor?: string | null;
+  kinds?: Array<"llm" | "multimodal" | "tts" | "asr" | "vision" | "storage" | "renderer" | "device" | "custom" | string>;
+  supported_capabilities: string[];
+  config_schema: any;
+  description: string;
+}
+
+export interface CapabilityDescriptor {
+  id: string;
+  kind: "dialogue" | "text_generation" | "speech_synthesis" | "speech_recognition" | "interactive_voice_lookup" | "vision_analysis" | "camera_capture" | "desktop_capture" | "knowledge_search" | "memory_mutation" | "window_control" | "rendering" | string;
+  name: string;
+  input_schema: any;
+  output_schema: any;
+  description: string;
+  extra?: any;
+}
+
+export interface SkinCatalog {
+  success: boolean;
+  skins: SkinInfo[];
+  current_skin: string;
+}
+
+export interface MemoryCounts {
+  dialogue_history: number;
+  user_facts: number;
+  episodic_milestones: number;
+  world_book_total: number;
+  world_book_custom: number;
+  security_audit_log?: number;
+  security_grants?: number;
+}
+
+export interface MemoryInfo {
+  success: boolean;
+  counts: MemoryCounts;
+}
+
+export interface ClearMemoryPayload {
+  dialogue_history: boolean;
+  user_facts: boolean;
+  episodic_milestones: boolean;
+  custom_lore: boolean;
+  reset_character_state: boolean;
+}
+
+export interface LoreEntry {
+  key: string;
+  value: string;
+  is_active: boolean;
+  source: string;
+  secondary_keys: string;
+  priority: number;
+  insertion_position: string;
+  scan_depth: number;
+  scope: string;
+  match_mode: string;
+  case_sensitive: boolean;
+}
+
+export type LoreUpsertPayload = LoreEntry;
+
+export interface InteractiveVoiceResponse {
+  wav_path: string;
+  voice_key: string;
+  voice_group: string;
+  category: string;
+  fallback_used: boolean;
+}
+
+export interface CharacterSummary {
+  id: string;
+  name: string;
+  display_name: string;
+  outfit_count: number;
+  languages: string[];
+  health?: {
+    status: "ready" | "degraded" | "broken" | string;
+    issue_count: number;
+    issues: Array<{ code: string; message: string }>;
+    persona_files: string[];
+  };
+}
+
+export interface CharacterCatalog {
+  success: boolean;
+  characters: CharacterSummary[];
+  active_character_id: string;
+}
+
+export type TaskStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
+
+export interface TaskRecord {
+  id: string;
+  title: string;
+  source: string;
+  priority: number;
+  schedule?: string | null;
+  status: TaskStatus;
+  required_capabilities: string[];
+  memory_context: unknown;
+  last_error?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateTaskPayload {
+  title: string;
+  id?: string;
+  priority?: number;
+  schedule?: string | null;
+  required_capabilities?: string[];
+  memory_context?: unknown;
+}
+
+export interface UpdateTaskPayload {
+  id: string;
+  title?: string;
+  priority?: number;
+  schedule?: string | null;
+  status?: TaskStatus;
+  required_capabilities?: string[];
+  memory_context?: unknown;
+  last_error?: string | null;
+}
+
+export type ActionPlanStatus = "planned" | "running" | "completed" | "failed" | "cancelled";
+export type ActionStepStatus = "pending" | "running" | "completed" | "failed" | "skipped";
+
+export interface ActionStep {
+  id: string;
+  modality: string;
+  target: string;
+  command_kind: string;
+  payload: unknown;
+  status: ActionStepStatus;
+  result?: unknown | null;
+  error?: string | null;
+}
+
+export interface ActionPlan {
+  id: string;
+  task_id: string;
+  status: ActionPlanStatus;
+  cursor: number;
+  steps: ActionStep[];
+  created_at: string;
+  updated_at: string;
+}
+
+export type ScheduleTrigger = "startup" | "interval" | "idle" | "manual";
+export type SchedulerJobStatus = "enabled" | "disabled";
+
+export interface SchedulerJob {
+  id: string;
+  title: string;
+  trigger: ScheduleTrigger;
+  status: SchedulerJobStatus;
+  priority: number;
+  interval_minutes?: number | null;
+  idle_after_minutes?: number | null;
+  auto_execute: boolean;
+  required_capabilities: string[];
+  memory_context: unknown;
+  steps: ActionStep[];
+  last_task_id?: string | null;
+  last_plan_id?: string | null;
+  last_run_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SchedulerRunResult {
+  job: SchedulerJob;
+  task: TaskRecord;
+  plan: ActionPlan;
+  executed: boolean;
+}
+
+export interface SchedulerTickResult {
+  success: boolean;
+  tick: "startup" | "interval" | "idle" | "all" | string;
+  idle_minutes?: number | null;
+  triggered: SchedulerRunResult[];
+  failed: Array<{ job_id: string; error: string }>;
+}
+
+export interface SchedulerState {
+  version: string;
+  state_path: string;
+  jobs: SchedulerJob[];
+}
+
+export interface MemoryLayerProfile {
+  id: string;
+  label: string;
+  count: number;
+  writable: boolean;
+  description: string;
+}
+
+export interface MemoryAuditItem {
+  kind: string;
+  summary: string;
+  source: string;
+}
+
+export interface MemoryProfile {
+  layers: MemoryLayerProfile[];
+  audit: MemoryAuditItem[];
+}
+
+export interface ReadinessCheck {
+  id: string;
+  ok: boolean;
+  details: unknown;
+}
+
+export interface ReadinessGate {
+  version: string;
+  ready: boolean;
+  checks: ReadinessCheck[];
+}
+
+export interface CustomAgentMessage { role: "user" | "assistant"; content: string; }
+
+export interface CustomAgentRequest {
+  provider: string;
+  model: string;
+  system_prompt: string;
+  messages: CustomAgentMessage[];
+}
+
+export interface VisionAnalyzePayload {
+  instruction: string;
+  image_paths: string[];
+}
+
+export interface DesktopCapturePayload { include_mascot: boolean; }
+
+export interface CameraFramePayload { data_url: string; }
+
+export interface SecurityAuditEntry {
+  id: number;
+  timestamp: string;
+  command_id: string;
+  correlation_id: string;
+  causation_id: string;
+  source: string;
+  target: string;
+  kind: string;
+  protected: number;
+  allowed: number;
+  reason: string;
+  allowed_sources: string;
+}
+
+export interface SecurityGrant {
+  id: number;
+  source: string;
+  target: string;
+  kind: string;
+  allowed: boolean;
+  reason: string;
+  scope_json: unknown;
+  expires_at?: string | null;
+  granted_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ServiceLogTail {
+  id: string;
+  log_path?: string | null;
+  tail: string;
+}
+
+export interface PluginInvokePayload {
+  source: string;
+  target: string;
+  kind: CommandKind;
+  payload?: Record<string, unknown>;
+}
+
+export interface HitZoneDescriptor {
+  id: string;
+  name: string;
+  rect?: { x: number; y: number; width: number; height: number } | null;
+  reaction_type: string;
+  dialogue_keys: string[];
+}
+
+export interface Bounds { x: number; y: number; width: number; height: number; }
+
+export type HitBehavior = "pass_through" | "interactive" | "drag" | "block";
+
+export interface HitRegion {
+  id: string;
+  bounds: Bounds;
+  behavior: HitBehavior;
+  alpha_threshold?: number;
+  metadata?: Record<string, unknown>;
+}
+
+export type CommandKind =
+  | "dialogue_send_text"
+  | "dialogue_send_audio"
+  | "camera_capture"
+  | "desktop_capture"
+  | "dialogue_custom_agent"
+  | "knowledge_search"
+  | "render_resource_read"
+  | "settings_read"
+  | "settings_write"
+  | "speech_interactive_voice"
+  | "speech_service_start"
+  | "speech_service_start_all"
+  | "speech_service_stop"
+  | "speech_service_restart"
+  | "speech_service_logs"
+  | "speech_service_recover"
+  | "speech_service_status"
+  | "speech_transcribe"
+  | "speech_synthesize"
+  | "state_update"
+  | "vision_analyze"
+  | "window_launch_mode_read"
+  | "window_quit"
+  | "pointer_position_read"
+  | "plugin_invoke"
+  | "window_click_through_update";
+
+interface AppCommandEnvelope {
+  protocol_version: "elaina.backend.v0.3";
+  id: string;
+  source: string;
+  target: string;
+  kind: CommandKind;
+  correlation_id?: string;
+  causation_id?: string;
+  payload: Record<string, unknown>;
+  timestamp: string;
+}
+
+interface ProtocolErrorEnvelope {
+  kind: string | Record<string, unknown>;
+  code: string;
+  message: string;
+  retryable?: boolean;
+  details?: unknown;
+}
+
+interface CommandResultEnvelope<TPayload = unknown> {
+  protocol_version: string;
+  command_id: string;
+  ok: boolean;
+  status: string;
+  correlation_id?: string | null;
+  payload?: TPayload;
+  error?: ProtocolErrorEnvelope | null;
+  timestamp: string;
+}
+
+interface PathPayload {
+  path?: string;
+}
+
+let commandCounter = 0;
+
+const newClientProtocolId = (prefix: string) => {
+  commandCounter += 1;
+  return `${prefix}_${Date.now()}_${commandCounter}`;
+};
+
+const dispatchProtocolCommand = async <TPayload = unknown>(
+  target: string,
+  kind: CommandKind,
+  payload: Record<string, unknown>,
+  correlationPrefix: "turn" | "task" = "task",
+) => {
+  const command: AppCommandEnvelope = {
+    protocol_version: "elaina.backend.v0.3",
+    id: newClientProtocolId("cmd"),
+    source: "ui.frontend",
+    target,
+    kind,
+    correlation_id: newClientProtocolId(correlationPrefix),
+    payload,
+    timestamp: new Date().toISOString(),
+  };
+  const result = await invoke<CommandResultEnvelope<TPayload>>("dispatch_app_command", { command });
+  if (!result.ok) {
+    throw new Error(result.error?.message ?? `Command ${result.command_id} failed`);
+  }
+  return result;
+};
+
+const dispatchProtocolPayload = async <TPayload>(
+  target: string,
+  kind: CommandKind,
+  payload: Record<string, unknown>,
+  correlationPrefix: "turn" | "task" = "task",
+) => {
+  const result = await dispatchProtocolCommand<TPayload>(target, kind, payload, correlationPrefix);
+  return result.payload as TPayload;
+};
+
+export const commandBus = {
+  quitApp: () =>
+    dispatchProtocolCommand("window.main", "window_quit", {}).then(() => undefined),
+
+  getLaunchMode: () =>
+    dispatchProtocolPayload<string>("window.main", "window_launch_mode_read", {}),
+
+  getRegisteredProviders: () =>
+    invoke<ProviderDescriptor[]>("get_registered_providers").then((provs) =>
+      provs.map((p) => ({
+        ...p,
+        kind: typeof p.kind === "string" ? p.kind : (p.kind && (p.kind as any).custom) || Object.keys(p.kind as any)[0] || "",
+      }))
+    ),
+
+  getRegisteredCapabilities: () =>
+    invoke<CapabilityDescriptor[]>("get_registered_capabilities").then((caps) =>
+      caps.map((c) => ({
+        ...c,
+        kind: typeof c.kind === "string" ? c.kind : (c.kind && (c.kind as any).custom) || Object.keys(c.kind as any)[0] || "",
+      }))
+    ),
+
+  getStatus: () =>
+    dispatchProtocolPayload<RuntimeStatus>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "status" },
+    ),
+
+  getRuntimeConfig: () =>
+    dispatchProtocolPayload<RuntimeConfig>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "runtime_config" },
+    ),
+
+  saveRuntimeConfig: (config: RuntimeConfig) =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", {
+      action: "save_runtime_config",
+      config,
+    }).then(() => undefined),
+
+  fetchModelsFromProvider: (baseUrl: string, apiKey: string) =>
+    invoke<string[]>("fetch_models_from_provider", { baseUrl, apiKey }),
+
+  getSystemStats: () =>
+    invoke<string>("get_system_stats"),
+
+  getSkins: () =>
+    dispatchProtocolPayload<SkinCatalog>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "skins" },
+    ),
+
+  setSkin: (skinPath: string) =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", {
+      action: "set_skin",
+      skin_path: skinPath,
+    }).then(() => undefined),
+
+  forceState: (intimacy: number | null, mood: string | null) =>
+    dispatchProtocolCommand("runtime.elaina", "state_update", {
+      action: "force_state",
+      intimacy,
+      mood,
+    }).then(() => undefined),
+
+  updateIntimacy: (delta: number) =>
+    dispatchProtocolPayload<number>("runtime.elaina", "state_update", {
+      action: "update_intimacy",
+      delta,
+    }),
+
+  getMemoryInfo: () =>
+    dispatchProtocolPayload<MemoryInfo>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "memory_info" },
+    ),
+
+  getMemoryProfile: () =>
+    dispatchProtocolPayload<MemoryProfile>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "memory_profile" },
+    ),
+
+  getReadinessGate: () =>
+    dispatchProtocolPayload<ReadinessGate>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "readiness_gate" },
+    ),
+
+  recordMemoryAudit: (summary: string, eventType: string = "memory_audit") =>
+    dispatchProtocolPayload<{ success: boolean; event_type: string; summary: string }>(
+      "runtime.elaina",
+      "settings_write",
+      { action: "record_memory_audit", summary, event_type: eventType },
+    ),
+
+  clearMemory: (payload: ClearMemoryPayload) =>
+    dispatchProtocolCommand("runtime.elaina", "state_update", {
+      action: "clear_memory",
+      ...payload,
+    }).then(() => undefined),
+
+  getLoreEntries: () =>
+    dispatchProtocolPayload<LoreEntry[]>("runtime.elaina", "knowledge_search", {
+      action: "lore_entries",
+    }),
+
+  upsertLoreEntry: (payload: LoreUpsertPayload) =>
+    dispatchProtocolCommand("runtime.elaina", "knowledge_search", {
+      action: "upsert_lore_entry",
+      ...payload,
+    }).then(() => undefined),
+
+  deleteLoreEntry: (key: string) =>
+    dispatchProtocolCommand("runtime.elaina", "knowledge_search", {
+      action: "delete_lore_entry",
+      key,
+    }).then(() => undefined),
+
+  getTtsServiceStatus: () =>
+    dispatchProtocolPayload<TtsServiceStatus[]>("service.tts", "speech_service_status", {}),
+
+  startTtsService: (service: string) =>
+    dispatchProtocolCommand("service.tts", "speech_service_start", { service }).then(
+      () => undefined,
+    ),
+
+  startAllTtsServices: () =>
+    dispatchProtocolCommand("service.tts", "speech_service_start_all", {}).then(() => undefined),
+
+  stopTtsService: (service: string) =>
+    dispatchProtocolCommand("service.tts", "speech_service_stop", { service }).then(
+      () => undefined,
+    ),
+
+  restartTtsService: (service: string) =>
+    dispatchProtocolCommand("service.tts", "speech_service_restart", { service }).then(
+      () => undefined,
+    ),
+
+  getTtsServiceLogs: (service: string, maxBytes: number = 16_384) =>
+    dispatchProtocolPayload<ServiceLogTail>("service.tts", "speech_service_logs", {
+      service,
+      max_bytes: maxBytes,
+    }),
+
+  recoverFailedTtsServices: () =>
+    dispatchProtocolPayload<TtsServiceStatus[]>("service.tts", "speech_service_recover", {}),
+
+  invokePlugin: (request: PluginInvokePayload) =>
+    dispatchProtocolPayload<CommandResultEnvelope>("runtime.elaina", "plugin_invoke", {
+      source: request.source,
+      target: request.target,
+      kind: request.kind,
+      payload: request.payload ?? {},
+    }),
+
+  getAvatarPath: () =>
+    dispatchProtocolPayload<string>("capability.renderer_resource", "render_resource_read", {
+      resource: "avatar_path",
+    }),
+
+  loadMascotLayout: <TLayout>() =>
+    dispatchProtocolPayload<TLayout>("capability.renderer_resource", "render_resource_read", {
+      resource: "mascot_layout",
+    }),
+
+  getGlobalCursorPosition: () =>
+    dispatchProtocolPayload<[number, number]>("window.main", "pointer_position_read", {}),
+
+  sendDialogueText: (text: string) =>
+    dispatchProtocolCommand("engine.dialogue", "dialogue_send_text", { text }, "turn").then(
+      () => undefined,
+    ),
+
+  sendDialogueAudio: (audio: number[]) =>
+    dispatchProtocolCommand("engine.dialogue", "dialogue_send_audio", { audio }, "turn").then(
+      () => undefined,
+    ),
+
+  getDialogueHistory: (limit: number) =>
+    dispatchProtocolPayload<unknown[]>("runtime.elaina", "settings_read", {
+      scope: "dialogue_history",
+      limit,
+    }),
+
+  listTasks: () =>
+    dispatchProtocolPayload<TaskRecord[]>("runtime.elaina", "settings_read", {
+      scope: "tasks",
+    }),
+
+  listActionPlans: () =>
+    dispatchProtocolPayload<ActionPlan[]>("runtime.elaina", "settings_read", {
+      scope: "action_plans",
+    }),
+
+  listSchedulerJobs: () =>
+    dispatchProtocolPayload<SchedulerJob[]>("runtime.elaina", "settings_read", {
+      scope: "scheduler_jobs",
+    }),
+
+  getSchedulerState: () =>
+    dispatchProtocolPayload<SchedulerState>("runtime.elaina", "settings_read", {
+      scope: "scheduler_state",
+    }),
+
+  runSchedulerJob: (id: string, execute: boolean = false) =>
+    dispatchProtocolPayload<SchedulerRunResult>("runtime.elaina", "settings_write", {
+      action: "run_scheduler_job",
+      id,
+      execute,
+    }),
+
+  enableSchedulerJob: (id: string) =>
+    dispatchProtocolPayload<SchedulerJob>("runtime.elaina", "settings_write", {
+      action: "enable_scheduler_job",
+      id,
+    }),
+
+  disableSchedulerJob: (id: string) =>
+    dispatchProtocolPayload<SchedulerJob>("runtime.elaina", "settings_write", {
+      action: "disable_scheduler_job",
+      id,
+    }),
+
+  tickScheduler: (tick: "startup" | "interval" | "idle" | "all" = "all", idleMinutes?: number) =>
+    dispatchProtocolPayload<SchedulerTickResult>("runtime.elaina", "settings_write", {
+      action: "tick_scheduler",
+      tick,
+      ...(idleMinutes === undefined ? {} : { idle_minutes: idleMinutes }),
+    }),
+
+  createTask: (payload: CreateTaskPayload) =>
+    dispatchProtocolPayload<TaskRecord>("runtime.elaina", "settings_write", {
+      action: "create_task",
+      ...payload,
+    } as Record<string, unknown>),
+
+  updateTask: (payload: UpdateTaskPayload) =>
+    dispatchProtocolPayload<TaskRecord>("runtime.elaina", "settings_write", {
+      action: "update_task",
+      ...payload,
+    } as Record<string, unknown>),
+
+  cancelTask: (id: string) =>
+    dispatchProtocolPayload<TaskRecord>("runtime.elaina", "settings_write", {
+      action: "cancel_task",
+      id,
+    }),
+
+  createActionPlan: (taskId: string, steps?: ActionStep[]) =>
+    dispatchProtocolPayload<ActionPlan>("runtime.elaina", "settings_write", {
+      action: "create_action_plan",
+      task_id: taskId,
+      ...(steps ? { steps } : {}),
+    }),
+
+  startActionPlan: (id: string) =>
+    dispatchProtocolPayload<ActionPlan>("runtime.elaina", "settings_write", {
+      action: "start_action_plan",
+      id,
+    }),
+
+  executeActionPlan: (id: string) =>
+    dispatchProtocolPayload<ActionPlan>("runtime.elaina", "settings_write", {
+      action: "execute_action_plan",
+      id,
+    }),
+
+  completeActionStep: (planId: string, stepId: string, result?: unknown) =>
+    dispatchProtocolPayload<ActionPlan>("runtime.elaina", "settings_write", {
+      action: "complete_action_step",
+      plan_id: planId,
+      step_id: stepId,
+      result: result ?? null,
+    }),
+
+  failActionStep: (planId: string, stepId: string, error: string) =>
+    dispatchProtocolPayload<ActionPlan>("runtime.elaina", "settings_write", {
+      action: "fail_action_step",
+      plan_id: planId,
+      step_id: stepId,
+      error,
+    }),
+
+  getSecurityAuditLog: (limit: number = 80) =>
+    dispatchProtocolPayload<SecurityAuditEntry[]>("runtime.elaina", "settings_read", {
+      scope: "security_audit_log",
+      limit,
+    }),
+
+  getSecurityGrants: () =>
+    dispatchProtocolPayload<SecurityGrant[]>("runtime.elaina", "settings_read", {
+      scope: "security_grants",
+    }),
+
+  grantSecurityCapability: (
+    source: string,
+    target: string,
+    reason: string,
+    scope: Record<string, unknown> = {},
+    expiresAt?: string | null,
+  ) =>
+    dispatchProtocolPayload<SecurityGrant>("runtime.elaina", "settings_write", {
+      action: "grant_security_capability",
+      source,
+      target,
+      reason,
+      scope_json: scope,
+      expires_at: expiresAt ?? null,
+    }),
+
+  revokeSecurityCapability: (source: string, target: string) =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", {
+      action: "revoke_security_capability",
+      source,
+      target,
+    }).then(() => undefined),
+
+  sendCustomAgentMessage: (request: CustomAgentRequest) =>
+    dispatchProtocolPayload<string>("engine.dialogue", "dialogue_custom_agent", {
+      ...request,
+    }),
+
+  synthesizeSpeech: (text: string, mood: string) =>
+    dispatchProtocolCommand("engine.multimodal", "speech_synthesize", { text, mood }, "task").then(
+      () => undefined,
+    ),
+
+  resolveInteractiveVoice: (partName: string, dialogueKey: string | undefined, intimacy: number) =>
+    dispatchProtocolPayload<InteractiveVoiceResponse>(
+      "capability.interactive_voice",
+      "speech_interactive_voice",
+      {
+        part_name: partName,
+        dialogue_key: dialogueKey ?? null,
+        intimacy,
+      },
+    ),
+
+  captureDesktop: (payload: DesktopCapturePayload) =>
+    dispatchProtocolPayload<PathPayload>(
+      "capability.desktop_capture",
+      "desktop_capture",
+      { ...payload },
+    ).then((result) => result.path ?? ""),
+
+  saveCameraFrame: (payload: CameraFramePayload) =>
+    dispatchProtocolPayload<PathPayload>(
+      "capability.camera_capture",
+      "camera_capture",
+      { ...payload },
+    ).then((result) => result.path ?? ""),
+
+  analyzeVision: (payload: VisionAnalyzePayload) =>
+    dispatchProtocolCommand("engine.multimodal", "vision_analyze", { ...payload }, "task").then(
+      () => undefined,
+    ),
+
+  updateWindowClickThrough: (
+    objectId: string,
+    visible: boolean,
+    zIndex: number,
+    bounds: Bounds | null,
+    hitRegions: HitRegion[],
+  ) =>
+    dispatchProtocolCommand("window.main", "window_click_through_update", {
+      object_id: objectId,
+      visible,
+      z_index: zIndex,
+      bounds,
+      hit_regions: hitRegions,
+    }).then(() => undefined),
+
+  listCharacters: () =>
+    dispatchProtocolPayload<CharacterCatalog>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "characters" },
+    ),
+
+  switchCharacter: (characterId: string) =>
+    dispatchProtocolPayload<{ success: boolean; active_character_id: string }>(
+      "runtime.elaina",
+      "settings_write",
+      { action: "switch_character", character_id: characterId },
+    ),
+
+  getHitZones: () =>
+    dispatchProtocolPayload<HitZoneDescriptor[]>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "hit_zones" },
+    ),
+
+  getTtsModels: () =>
+    dispatchProtocolPayload<Record<string, string[]>>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "tts_models" },
+    ),
+
+  getFirstRunState: () =>
+    dispatchProtocolPayload<{ completed: boolean; state_path: string; wizard_data: any }>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "first_run_state" },
+    ),
+
+  completeFirstRun: (wizardData: Record<string, any>) =>
+    dispatchProtocolPayload<{ success: boolean; state_path: string }>(
+      "runtime.elaina",
+      "settings_write",
+      { action: "complete_first_run", wizard_data: wizardData },
+    ),
+
+  openWindow: (descriptor: ManagedWindowDescriptor) =>
+    invoke("open_window_cmd", { descriptorJson: JSON.stringify(descriptor) }),
+
+  closeWindow: (id: ManagedWindowId) =>
+    invoke("close_window_cmd", { id }),
+
+  getMyLabel: () =>
+    invoke<string>("get_my_label"),
+};

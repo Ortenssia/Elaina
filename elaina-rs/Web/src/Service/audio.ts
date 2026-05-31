@@ -1,0 +1,117 @@
+import { convertFileSrc as tauriConvertFileSrc } from "@tauri-apps/api/core";
+
+export interface AudioPlaybackHandle {
+  stop: () => void;
+}
+
+let sharedAudioContext: AudioContext | null = null;
+
+const getAudioContext = () => {
+  if (!sharedAudioContext) {
+    sharedAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
+  }
+  return sharedAudioContext;
+};
+
+const normalizeAudioPath = (path: string) => tauriConvertFileSrc(path.replace(/\\/g, "/"));
+
+export const installAudioGestureUnlock = () => {
+  const handleGesture = () => {
+    if (sharedAudioContext && sharedAudioContext.state === "suspended") {
+      void sharedAudioContext.resume();
+    }
+  };
+  window.addEventListener("click", handleGesture);
+  window.addEventListener("pointerdown", handleGesture);
+  return () => {
+    window.removeEventListener("click", handleGesture);
+    window.removeEventListener("pointerdown", handleGesture);
+  };
+};
+
+export async function blobTo16kPcm(blob: Blob): Promise<Uint8Array> {
+  const arrayBuffer = await blob.arrayBuffer();
+  const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
+  const decoded = await audioContext.decodeAudioData(arrayBuffer.slice(0));
+  const input = decoded.getChannelData(0);
+  const ratio = decoded.sampleRate / 16000;
+  const outputLength = Math.floor(input.length / ratio);
+  const pcm = new Int16Array(outputLength);
+
+  for (let i = 0; i < outputLength; i++) {
+    const sourceIndex = Math.min(input.length - 1, Math.floor(i * ratio));
+    const sample = Math.max(-1, Math.min(1, input[sourceIndex]));
+    pcm[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+  }
+
+  await audioContext.close();
+  return new Uint8Array(pcm.buffer);
+}
+
+export const playAudioWithLipSync = (
+  wavPath: string,
+  onVolumeChange: (vol: number) => void,
+  onEnded: () => void
+): AudioPlaybackHandle => {
+  const audio = new Audio();
+  audio.crossOrigin = "anonymous";
+  audio.src = normalizeAudioPath(wavPath);
+
+  const audioContext = getAudioContext();
+  if (audioContext.state === "suspended") {
+    void audioContext.resume();
+  }
+
+  const source = audioContext.createMediaElementSource(audio);
+  const analyser = audioContext.createAnalyser();
+  analyser.fftSize = 256;
+  source.connect(analyser);
+  analyser.connect(audioContext.destination);
+
+  const bufferLength = analyser.frequencyBinCount;
+  const dataArray = new Uint8Array(bufferLength);
+  let animId = 0;
+  let finalized = false;
+
+  const finalize = () => {
+    if (finalized) return;
+    finalized = true;
+    cancelAnimationFrame(animId);
+    source.disconnect();
+    analyser.disconnect();
+    onVolumeChange(0);
+    onEnded();
+  };
+
+  const checkVolume = () => {
+    analyser.getByteTimeDomainData(dataArray);
+    let sum = 0;
+    for (let i = 0; i < bufferLength; i++) {
+      const val = (dataArray[i] - 128) / 128.0;
+      sum += val * val;
+    }
+    const rms = Math.sqrt(sum / bufferLength);
+    // Smooth power curve mapping without sudden step thresholds
+    let targetMouth = Math.min(1.0, Math.pow(Math.max(0.0, (rms - 0.005) * 25.0), 0.8));
+    if (targetMouth < 0.02) targetMouth = 0.0;
+    onVolumeChange(targetMouth);
+    animId = requestAnimationFrame(checkVolume);
+  };
+
+  audio.onplay = () => {
+    if (audioContext.state === "suspended") {
+      void audioContext.resume();
+    }
+    checkVolume();
+  };
+  audio.onended = finalize;
+  audio.onerror = () => finalize();
+  audio.play().catch(() => finalize());
+
+  return {
+    stop: () => {
+      audio.pause();
+      finalize();
+    },
+  };
+};

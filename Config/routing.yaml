@@ -1,0 +1,17 @@
+routing:
+  cloud_enabled: false
+  fallback:
+    enabled: true
+    max_retry: 2
+    timeout_ms: 8000
+  vision:
+    on_demand_only: true
+    concurrent_jobs: 1
+  degrade:
+    gpu_threshold_percent: 80
+    ram_threshold_percent: 85
+    action_order:
+      - lower_fps
+      - disable_vision
+      - shorten_reply
+

@@ -1,0 +1,216 @@
+#[cfg(test)]
+mod soak_tests {
+    use crate::loader::bootstrap::bootstrap;
+    use crate::eventbus::EventBus;
+    use crate::interface::command::{AppCommand, CommandHandler, CommandKind};
+    use crate::interface::new_protocol_id;
+
+    #[tokio::test]
+    #[ignore]
+    async fn soak_tts_style_bert_synthesis() {
+        let (event_bus, _rx) = EventBus::new(128);
+        let ctx = bootstrap(event_bus).await.unwrap();
+
+        for i in 0..10 {
+            let command = AppCommand::new(
+                &new_protocol_id("cmd_soak_tts"),
+                "ui.frontend",
+                "capability.speech_synthesis",
+                CommandKind::SpeechSynthesize,
+            )
+            .with_payload(serde_json::json!({
+                "text": format!("テスト文章番号{}。これはソークテストです。", i),
+                "mood": "Normal",
+            }));
+
+            let result = ctx.runtime.dispatch(command).await;
+            assert!(result.is_ok(), "TTS synthesis iteration {} failed: {:?}", i, result.err());
+            let cmd_result = result.unwrap();
+            assert!(cmd_result.ok, "TTS synthesis iteration {} returned error: {:?}", i, cmd_result.error);
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn soak_tts_service_lifecycle() {
+        let (event_bus, _rx) = EventBus::new(128);
+        let ctx = bootstrap(event_bus).await.unwrap();
+
+        for i in 0..3 {
+            let start = AppCommand::new(
+                &new_protocol_id("cmd_soak_start"),
+                "ui.frontend",
+                "service.tts",
+                CommandKind::SpeechServiceStartAll,
+            );
+            let start_result = ctx.runtime.dispatch(start).await;
+            assert!(start_result.is_ok(), "TTS start iteration {} failed", i);
+
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+
+            let stop = AppCommand::new(
+                &new_protocol_id("cmd_soak_stop"),
+                "ui.frontend",
+                "service.tts",
+                CommandKind::SpeechServiceStop,
+            )
+            .with_payload(serde_json::json!({
+                "service": "style_bert_vits2"
+            }));
+            let stop_result = ctx.runtime.dispatch(stop).await;
+            assert!(stop_result.is_ok(), "TTS stop iteration {} failed", i);
+
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn soak_camera_capture_frames() {
+        let (event_bus, _rx) = EventBus::new(128);
+        let ctx = bootstrap(event_bus).await.unwrap();
+
+        for i in 0..20 {
+            let command = AppCommand::new(
+                &new_protocol_id("cmd_soak_cam"),
+                "ui.frontend",
+                "capability.camera_capture",
+                CommandKind::CameraCapture,
+            )
+            .with_payload(serde_json::json!({
+                "data_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+                "filename": format!("soak_frame_{}.png", i),
+            }));
+
+            let result = ctx.runtime.dispatch(command).await;
+            assert!(result.is_ok(), "Camera capture iteration {} failed: {:?}", i, result.err());
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn soak_desktop_capture() {
+        let (event_bus, _rx) = EventBus::new(128);
+        let ctx = bootstrap(event_bus).await.unwrap();
+
+        for i in 0..5 {
+            let command = AppCommand::new(
+                &new_protocol_id("cmd_soak_desktop"),
+                "ui.frontend",
+                "capability.desktop_capture",
+                CommandKind::DesktopCapture,
+            );
+
+            let result = ctx.runtime.dispatch(command).await;
+            assert!(result.is_ok(), "Desktop capture iteration {} failed: {:?}", i, result.err());
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn soak_dialogue_roundtrip_with_memory() {
+        let (event_bus, _rx) = EventBus::new(128);
+        let ctx = bootstrap(event_bus).await.unwrap();
+
+        let prompts = [
+            "你好，今天天气怎么样？",
+            "给我讲一个关于旅行的故事",
+            "你觉得什么是自由？",
+            "你最喜欢吃什么？",
+            "描述一下你今天的穿着",
+        ];
+
+        for (i, prompt) in prompts.iter().enumerate() {
+            let command = AppCommand::new(
+                &new_protocol_id("cmd_soak_dialogue"),
+                "ui.frontend",
+                "engine.dialogue",
+                CommandKind::DialogueSendText,
+            )
+            .with_correlation(new_protocol_id("turn_soak"))
+            .with_payload(serde_json::json!({
+                "text": prompt,
+            }));
+
+            let result = ctx.runtime.dispatch(command).await;
+            assert!(result.is_ok(), "Dialogue iteration {} failed: {:?}", i, result.err());
+
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        }
+
+        let profile_cmd = AppCommand::new(
+            &new_protocol_id("cmd_soak_profile"),
+            "ui.frontend",
+            "runtime.elaina",
+            CommandKind::SettingsRead,
+        )
+        .with_payload(serde_json::json!({ "scope": "memory_profile" }));
+        let profile = ctx.runtime.handle_command(profile_cmd).await.unwrap();
+        assert!(profile.payload["layers"].as_array().unwrap().len() >= 6);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn soak_scheduler_tick_cycle() {
+        let (event_bus, _rx) = EventBus::new(128);
+        let ctx = bootstrap(event_bus).await.unwrap();
+
+        for i in 0..5 {
+            let result = ctx
+                .runtime
+                .tick_scheduler_from_system("interval", Some(10))
+                .await;
+            assert!(result.is_ok(), "Scheduler tick {} failed: {:?}", i, result.err());
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn soak_readiness_gate_stability() {
+        let (event_bus, _rx) = EventBus::new(128);
+        let ctx = bootstrap(event_bus).await.unwrap();
+
+        for i in 0..50 {
+            let command = AppCommand::new(
+                &new_protocol_id("cmd_soak_readiness"),
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsRead,
+            )
+            .with_payload(serde_json::json!({ "scope": "readiness_gate" }));
+
+            let result = ctx.runtime.handle_command(command).await;
+            assert!(result.is_ok(), "Readiness gate check {} failed", i);
+            let payload = result.unwrap().payload;
+            assert_eq!(payload["ready"], true, "Readiness gate failed at iteration {}", i);
+            assert_eq!(payload["version"], "object-architecture-v2.3.0");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn soak_live_provider_api() {
+        let (event_bus, _rx) = EventBus::new(128);
+        let ctx = bootstrap(event_bus).await.unwrap();
+
+        let command = AppCommand::new(
+            &new_protocol_id("cmd_soak_provider"),
+            "ui.frontend",
+            "engine.dialogue",
+            CommandKind::DialogueSendText,
+        )
+        .with_correlation(new_protocol_id("turn_live"))
+        .with_payload(serde_json::json!({
+            "text": "你好，请简短回答：1+1等于几？",
+        }));
+
+        let result = ctx.runtime.dispatch(command).await;
+        assert!(result.is_ok(), "Live provider call failed: {:?}", result.err());
+        let cmd_result = result.unwrap();
+        assert!(cmd_result.ok, "Live provider returned error: {:?}", cmd_result.error);
+    }
+}

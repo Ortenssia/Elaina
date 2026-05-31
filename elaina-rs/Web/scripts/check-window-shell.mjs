@@ -1,0 +1,117 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const webRoot = fileURLToPath(new URL("..", import.meta.url));
+const src = (...parts) => readFileSync(join(webRoot, "src", ...parts), "utf8");
+const tauri = (...parts) =>
+  readFileSync(join(webRoot, "..", "crates", "tauri", "src", ...parts), "utf8");
+
+const files = {
+  app: src("App.tsx"),
+  controller: src("Service", "useManagedWindowController.ts"),
+  managedWindows: src("Service", "managedWindows.ts"),
+  stageBinding: src("Service", "useCompanionStageBinding.ts"),
+  presentation: src("Service", "useCompanionPresentation.ts"),
+  windowShell: src("Service", "useWindowShell.ts"),
+  windowManager: tauri("window_manager.rs"),
+};
+
+const violations = [];
+const idsMatch = files.managedWindows.match(/MANAGED_WINDOW_IDS\s*=\s*\[([^\]]+)\]/);
+const managedWindowIds = idsMatch
+  ? Array.from(idsMatch[1].matchAll(/"([^"]+)"/g), (match) => match[1])
+  : [];
+
+if (managedWindowIds.length === 0) {
+  violations.push("managed window ids must be declared in MANAGED_WINDOW_IDS");
+}
+
+for (const [name, text] of Object.entries(files)) {
+  if (/index\.html#(?:settings|platform)/.test(text)) {
+    violations.push(`${name} uses hash routing for managed windows; use ?window=...`);
+  }
+}
+
+for (const id of managedWindowIds) {
+  const descriptorPattern = new RegExp(
+    `${id}:\\s*\\{[\\s\\S]*id:\\s*"${id}"[\\s\\S]*url:\\s*"index\\.html\\?window=${id}"`,
+  );
+  if (!descriptorPattern.test(files.managedWindows)) {
+    violations.push(`managed windows registry must define ${id} as index.html?window=${id}`);
+  }
+
+  if (!new RegExp(`case\\s+"${id}"`).test(files.app)) {
+    violations.push(`App router must render registered managed window '${id}'`);
+  }
+}
+
+if (!/isManagedWindowId\(rawTarget\)/.test(files.app)) {
+  violations.push("App router must validate window targets with isManagedWindowId");
+}
+
+if (!/case\s+"unknown"/.test(files.app) || !/Unknown managed window target/.test(files.app)) {
+  violations.push("App router must render a visible error for unknown managed window targets");
+}
+
+if (/openWindow\(\s*\{/.test(files.presentation) || /openWindow\(\s*\{/.test(files.windowShell)) {
+  violations.push("managed windows must be opened from MANAGED_WINDOWS descriptors, not inline objects");
+}
+
+if (/openWindow\(/.test(files.presentation) || /closeWindow\(/.test(files.presentation)) {
+  violations.push("presentation must use useManagedWindowController instead of direct window commands");
+}
+
+if (/openWindow\(/.test(files.windowShell) || /closeWindow\(/.test(files.windowShell)) {
+  violations.push("window shell must use useManagedWindowController instead of direct window commands");
+}
+
+if (!/useManagedWindowController\("settings"\)/.test(files.presentation)) {
+  violations.push("settings window must use useManagedWindowController(\"settings\")");
+}
+
+if (!/useManagedWindowController\("platform"\)/.test(files.windowShell)) {
+  violations.push("platform window must use useManagedWindowController(\"platform\")");
+}
+
+if (!/listen<ManagedWindowClosedPayload>\("managed-window-closed"/.test(files.controller)) {
+  violations.push("managed window controller must listen for managed-window-closed");
+}
+
+if (!/commandBus\.openWindow\(MANAGED_WINDOWS\[id\]\)/.test(files.controller)) {
+  violations.push("managed window controller must open registered MANAGED_WINDOWS descriptors");
+}
+
+if (!/catch\s*\(error\)\s*\{[\s\S]*setIsOpen\(false\)[\s\S]*throw error/.test(files.controller)) {
+  violations.push("managed window controller must roll back open state and rethrow on open failure");
+}
+
+if (!/commandBus\.closeWindow\(id\)/.test(files.controller)) {
+  violations.push("managed window controller must close by managed window id");
+}
+
+if (!/emit_to\(\s*"main",\s*"managed-window-closed"/s.test(files.windowManager)) {
+  violations.push("WindowManager must emit managed-window-closed on child window destruction");
+}
+
+if (!/showSettings:\s*settingsWindowOpen/.test(files.app)) {
+  violations.push("ControlBar settings active state must use settingsWindowOpen, not overlay state");
+}
+
+if (/showSettings:\s*isFullScreenOverlay/.test(files.stageBinding)) {
+  violations.push("useCompanionStageBinding must not wire settings icon active state to isFullScreenOverlay");
+}
+
+if (!/isFullScreenOverlay:\s*showSettings\s*\|\|\s*showPlatform\s*\|\|\s*loadingVisible/.test(files.app)) {
+  violations.push("Main overlay hit-region expression changed; review window state separation");
+}
+
+if (violations.length > 0) {
+  console.error("Window shell check failed:");
+  for (const violation of violations) {
+    console.error(`- ${violation}`);
+  }
+  process.exit(1);
+}
+
+console.log("Window shell check passed.");

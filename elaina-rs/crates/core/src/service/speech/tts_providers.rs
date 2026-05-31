@@ -1,0 +1,374 @@
+use super::tts_wav::{combine_wav_chunks, looks_like_audio};
+use crate::loader::config::RuntimeConfig;
+use crate::Result;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+static CURRENT_GPT_SOVITS_WEIGHTS: OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, String>>,
+> = OnceLock::new();
+
+pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
+    let normalized = provider.trim().to_lowercase().replace('_', "-");
+    let canonical = match normalized.as_str() {
+        "gpt-sovits-v2proplus" | "gpt-sovits-v2-pro-plus" => "gpt-sovits-v2proplus",
+        "gpt-sovits-v4" => "gpt-sovits-v4",
+        "style-bert-vits2-jpextra"
+        | "style-bert-vits2-extra"
+        | "style-bert-vits2"
+        | "style-bert-vits" => "style-bert-vits2-jpextra",
+        "cosyvoice3" | "cosy-voice3" | "cosyvoice" => "cosyvoice3",
+        "speechapi" => "style-bert-vits2-jpextra",
+        _ => {
+            return Err(crate::AppError::Config(format!(
+                "Unsupported TTS provider '{}'. Allowed: GPT-SoVITS-V2ProPlus, GPT-SoVITS-V4, Style-Bert-VITS2-JPEXTRA, CosyVoice3",
+                provider
+            )));
+        }
+    };
+    Ok(canonical)
+}
+
+pub fn is_style_bert_provider(provider: &str) -> bool {
+    provider == "style-bert-vits2-jpextra"
+}
+
+pub async fn synthesize_style_bert(
+    text: &str,
+    mood: &str,
+    voice_desc: Option<&crate::loader::voice_descriptor::VoiceDescriptor>,
+    config: &RuntimeConfig,
+) -> Result<Vec<u8>> {
+    let mut style = style_from_mood(mood).to_string();
+    let mut speed = speed_from_mood(mood).to_string();
+
+    if let Some(desc) = voice_desc {
+        if let Some(override_style) = desc.style_overrides.get(mood) {
+            style = override_style.clone();
+        }
+        if let Some(override_speed) = desc.speed_overrides.get(mood) {
+            speed = override_speed.to_string();
+        }
+    }
+
+    let chunks = split_text_for_tts(text, 90)
+        .into_iter()
+        .filter(|chunk| is_speakable_text(chunk))
+        .collect::<Vec<_>>();
+    if chunks.is_empty() {
+        tracing::warn!(
+            "Skip Style-Bert synthesis because text has no speakable content: {:?}",
+            text
+        );
+        return Ok(Vec::new());
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()?;
+
+    let mut audio_chunks = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        let lang = style_bert_language_for_chunk(&chunk, config);
+        tracing::info!(
+            "Style-Bert request: lang={}, style={}, chars={}, preview={:?}",
+            lang,
+            style,
+            chunk.chars().count(),
+            chunk.chars().take(24).collect::<String>()
+        );
+        let mut query = vec![
+            ("text", chunk.as_str()),
+            ("encoding", "utf-8"),
+            ("language", lang),
+            ("style", style.as_str()),
+            ("style_weight", "1.2"),
+            ("speed", speed.as_str()),
+            ("auto_split", "false"),
+            ("split_interval", "0.18"),
+        ];
+
+        let model_val = &config.tts_primary.model;
+        let model_name_str: String;
+        let speaker_name_str: String;
+        if !model_val.is_empty() && model_val != "default" {
+            if model_val.contains('/') {
+                let parts: Vec<&str> = model_val.split('/').collect();
+                if parts.len() == 2 {
+                    model_name_str = parts[1].to_string();
+                    speaker_name_str = parts[0].to_string();
+                } else {
+                    model_name_str = model_val.clone();
+                    speaker_name_str = model_val.clone();
+                }
+            } else {
+                model_name_str = model_val.clone();
+                speaker_name_str = model_val.clone();
+            }
+            query.push(("model_name", &model_name_str));
+            query.push(("speaker_name", &speaker_name_str));
+        } else {
+            query.push(("model_id", "0"));
+            query.push(("speaker_name", "Elaina"));
+        }
+
+        let resp = client
+            .post("http://127.0.0.1:5000/voice")
+            .query(&query)
+            .send()
+            .await?
+            .error_for_status()?;
+        let bytes = resp.bytes().await?.to_vec();
+        if !looks_like_audio(&bytes, "wav") {
+            return Err(crate::AppError::Api(
+                "Style-Bert-VITS2 returned non-audio payload".into(),
+            ));
+        }
+        audio_chunks.push(bytes);
+    }
+
+    combine_wav_chunks(&audio_chunks, 180)
+}
+
+pub async fn synthesize_gpt_sovits(
+    text: &str,
+    provider: &str,
+    ref_audio: &Path,
+    config: &RuntimeConfig,
+) -> Result<Vec<u8>> {
+    let model_str = &config.tts_primary.model;
+    if model_str.contains('|') {
+        let cache_map = CURRENT_GPT_SOVITS_WEIGHTS
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let should_set = {
+            let mut guard = cache_map.lock().unwrap();
+            let current = guard.get(provider).map(|s| s.as_str());
+            if current == Some(model_str) {
+                false
+            } else {
+                guard.insert(provider.to_string(), model_str.to_string());
+                true
+            }
+        };
+
+        if should_set {
+            let parts: Vec<&str> = model_str.split('|').map(|s| s.trim()).collect();
+            if parts.len() == 2 {
+                let gpt_name = parts[0];
+                let sovits_name = parts[1];
+
+                let (gpt_folder, sovits_folder) = if provider == "gpt-sovits-v4" {
+                    ("GPT_weights_v4", "SoVITS_weights_v4")
+                } else {
+                    ("GPT_weights_v2ProPlus", "SoVITS_weights_v2ProPlus")
+                };
+
+                let gpt_rel_path = format!("{}/{}", gpt_folder, gpt_name);
+                let sovits_rel_path = format!("{}/{}", sovits_folder, sovits_name);
+
+                let set_gpt_url = if provider == "gpt-sovits-v4" {
+                    format!(
+                        "http://127.0.0.1:9881/set_gpt_weights?weights_path={}",
+                        gpt_rel_path
+                    )
+                } else {
+                    format!(
+                        "http://127.0.0.1:9880/set_gpt_weights?weights_path={}",
+                        gpt_rel_path
+                    )
+                };
+
+                let set_sovits_url = if provider == "gpt-sovits-v4" {
+                    format!(
+                        "http://127.0.0.1:9881/set_sovits_weights?weights_path={}",
+                        sovits_rel_path
+                    )
+                } else {
+                    format!(
+                        "http://127.0.0.1:9880/set_sovits_weights?weights_path={}",
+                        sovits_rel_path
+                    )
+                };
+
+                tracing::info!(
+                    "Setting GPT-SoVITS weights for {}: gpt={}, sovits={}",
+                    provider,
+                    gpt_rel_path,
+                    sovits_rel_path
+                );
+                let set_client = reqwest::Client::new();
+                let _ = set_client.get(&set_gpt_url).send().await;
+                let _ = set_client.get(&set_sovits_url).send().await;
+            }
+        }
+    }
+
+    let lang = match config.companion.tts_speech_mode.as_str() {
+        "zh_only" => "zh",
+        "bilingual" => "auto",
+        _ => "ja",
+    };
+    let url = if provider == "gpt-sovits-v4" {
+        "http://127.0.0.1:9881/tts"
+    } else {
+        "http://127.0.0.1:9880/tts"
+    };
+    let body = serde_json::json!({
+        "text": text,
+        "text_lang": lang,
+        "ref_audio_path": ref_audio.to_string_lossy(),
+        "prompt_text": reference_prompt(ref_audio),
+        "prompt_lang": "ja",
+        "text_split_method": "cut5",
+        "batch_size": 1,
+        "parallel_infer": false,
+        "sample_steps": 32,
+        "speed_factor": 1.0,
+        "streaming_mode": false
+    });
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(90))
+        .build()?;
+    let resp = client
+        .post(url)
+        .json(&body)
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(resp.bytes().await?.to_vec())
+}
+
+pub async fn synthesize_cosyvoice3(text: &str) -> Result<Vec<u8>> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()?;
+    let resp = client
+        .post("http://127.0.0.1:5001/v1/tts")
+        .json(&serde_json::json!({ "text": text }))
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(resp.bytes().await?.to_vec())
+}
+
+pub fn reference_prompt(ref_audio: &Path) -> String {
+    let transcript = ref_audio.with_file_name(format!(
+        "{}_transcript.txt",
+        ref_audio.file_stem().and_then(|s| s.to_str()).unwrap_or("")
+    ));
+    if let Ok(text) = std::fs::read_to_string(transcript) {
+        let text = text.trim();
+        if !text.is_empty() {
+            return text.to_string();
+        }
+    }
+    "他の受験生があまり幸いにも弱かったので".into()
+}
+
+fn style_bert_language_for_chunk(_chunk: &str, _config: &RuntimeConfig) -> &'static str {
+    "JP"
+}
+
+fn style_from_mood(mood: &str) -> &'static str {
+    let mood = mood.to_lowercase();
+    if mood.contains("happy") || mood.contains("teasing") {
+        "Happy"
+    } else if mood.contains("angry") {
+        "Angry"
+    } else if mood.contains("annoyed") {
+        "Annoyed"
+    } else if mood.contains("sad") || mood.contains("sulking") {
+        "Sad"
+    } else if mood.contains("scared") || mood.contains("fear") {
+        "Scared"
+    } else if mood.contains("surprised") {
+        "Surprised"
+    } else {
+        "Neutral"
+    }
+}
+
+fn speed_from_mood(mood: &str) -> &'static str {
+    let mood = mood.to_lowercase();
+    if mood.contains("sad") || mood.contains("sulking") {
+        "0.90"
+    } else if mood.contains("angry") || mood.contains("surprised") {
+        "1.08"
+    } else if mood.contains("happy") || mood.contains("teasing") {
+        "1.02"
+    } else {
+        "1.0"
+    }
+}
+
+pub fn is_speakable_text(text: &str) -> bool {
+    text.chars().filter(|ch| ch.is_alphanumeric()).count() >= 2
+}
+
+pub fn has_japanese_kana(text: &str) -> bool {
+    text.chars()
+        .any(|ch| matches!(ch, '\u{3040}'..='\u{309f}' | '\u{30a0}'..='\u{30ff}'))
+}
+
+fn split_text_for_tts(text: &str, max_chars: usize) -> Vec<String> {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return vec![];
+    }
+
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    for ch in normalized.chars() {
+        current.push(ch);
+        let is_break = matches!(
+            ch,
+            '。' | '！' | '？' | '!' | '?' | '、' | ',' | '，' | '…' | '.'
+        );
+        if current.chars().count() >= max_chars || (is_break && current.chars().count() >= 28) {
+            chunks.push(current.trim().to_string());
+            current.clear();
+        }
+    }
+    if !current.trim().is_empty() {
+        chunks.push(current.trim().to_string());
+    }
+    chunks
+}
+
+pub fn resolve_ref_audio(mood: &str) -> PathBuf {
+    let base = crate::loader::paths::get_project_root().join("Characters/Elaina/Voice/ref");
+    let mood_lower = mood.to_lowercase();
+    let folder = if mood_lower.contains("happy") || mood_lower.contains("teasing") {
+        "Happy"
+    } else if mood_lower.contains("sulking") || mood_lower.contains("sad") {
+        "Sad"
+    } else if mood_lower.contains("angry") || mood_lower.contains("annoyed") {
+        "Angry"
+    } else if mood_lower.contains("proud") || mood_lower.contains("smug") {
+        "Smug"
+    } else if mood_lower.contains("gentle") {
+        "Gentle"
+    } else if mood_lower.contains("confused") {
+        "Confused"
+    } else {
+        "Neutral"
+    };
+
+    let folder_path = base.join(folder);
+    let preferred = folder_path.join("Neutral_Soft_01.wav");
+    if preferred.exists() {
+        return preferred;
+    }
+
+    if let Ok(entries) = std::fs::read_dir(&folder_path) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("wav") {
+                return path;
+            }
+        }
+    }
+
+    base.join("Neutral/Neutral_Soft_01.wav")
+}

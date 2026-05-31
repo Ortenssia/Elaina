@@ -1,0 +1,33 @@
+import type { ClearMemoryPayload } from "./commandBus";
+
+export type SettingsTab =
+  | "os"
+  | "models"
+  | "providers"
+  | "preferences"
+  | "status"
+  | "wardrobe"
+  | "memory"
+  | "security";
+
+export type RouteKey =
+  | "reason_primary"
+  | "reason_backup"
+  | "vision_primary"
+  | "asr_primary"
+  | "tts_primary";
+
+export type ClearScopes = ClearMemoryPayload;
+
+export interface NewLoreDraft {
+  key: string;
+  value: string;
+  secondary_keys: string;
+  priority: number;
+  is_active: boolean;
+  insertion_position: string;
+  scan_depth: number;
+  scope: string;
+  match_mode: string;
+  case_sensitive: boolean;
+}

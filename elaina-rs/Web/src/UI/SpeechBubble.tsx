@@ -1,0 +1,88 @@
+import { useEffect, useRef } from "react";
+import { syncRenderObject } from "../Renderer/RenderObjectSync";
+
+interface SpeechBubbleProps {
+  bubbleVisible: boolean;
+  bubbleText: string;
+  actionText?: string;
+}
+
+export default function SpeechBubble(props: SpeechBubbleProps) {
+  const { bubbleVisible, bubbleText, actionText } = props;
+  const actionLabel = labelForAction(actionText ?? "none");
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const bubbleEl = bubbleRef.current;
+    if (!bubbleEl) return;
+
+    const updateBounds = () => {
+      const rect = bubbleEl.getBoundingClientRect();
+      const bounds = {
+        x: rect.left,
+        y: rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+      syncRenderObject(
+        "renderer.bubble",
+        bubbleVisible,
+        50,
+        bubbleVisible ? bounds : null,
+        bubbleVisible
+          ? [
+              {
+                id: "bubble_body",
+                bounds,
+                behavior: "interactive",
+              },
+            ]
+          : [],
+      );
+    };
+
+    updateBounds();
+
+    let intervalId: number | undefined;
+    if (bubbleVisible) {
+      intervalId = window.setInterval(updateBounds, 250);
+    }
+
+    return () => {
+      if (intervalId) clearInterval(intervalId);
+      syncRenderObject("renderer.bubble", false, 50, null, []);
+    };
+  }, [bubbleVisible]);
+
+  return (
+    <div
+      ref={bubbleRef}
+      className={`w-full bg-[var(--elaina-bg-glass)] backdrop-blur-2xl border border-[var(--elaina-border-glass)] p-5 rounded-3xl shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_0_12px_rgba(196,168,245,0.05)] transition-all duration-500 transform ${
+        bubbleVisible ? "opacity-100 scale-100 translate-y-0 pointer-events-auto" : "opacity-0 scale-95 -translate-y-4 pointer-events-none"
+      }`}
+    >
+      <p className="text-[var(--elaina-text-main)] text-[13px] font-semibold leading-loose font-serif tracking-wide drop-shadow-sm">{bubbleText}</p>
+      {actionLabel && (
+        <div className="mt-3 inline-flex max-w-full rounded-full border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/80 px-3 py-1 text-[11px] font-semibold text-[var(--elaina-gold)] shadow-[0_0_8px_var(--elaina-gold-glow)]">
+          {actionLabel}
+        </div>
+      )}
+      {/* Small tail pointing to Elaina */}
+      <div className="absolute top-[40px] -right-[6px] w-3 h-3 bg-[var(--elaina-bg-glass)] border-t border-r border-[var(--elaina-border-glass)] transform rotate-45 backdrop-blur-2xl"></div>
+    </div>
+  );
+}
+
+function labelForAction(actionText: string) {
+  const firstAction = actionText.split(",").map((item) => item.trim()).find(Boolean) ?? "none";
+  const labels: Record<string, string> = {
+    raise_chin: "得意地扬起下巴",
+    smile_proud: "露出得意的笑容",
+    puff_cheek: "鼓起脸颊",
+    pout: "有点不满",
+    wink: "轻轻眨眼",
+    nod: "点了点头",
+    none: "",
+  };
+  return labels[firstAction] ?? firstAction.replace(/[_-]/g, " ");
+}

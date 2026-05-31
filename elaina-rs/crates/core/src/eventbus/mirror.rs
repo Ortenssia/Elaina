@@ -1,0 +1,309 @@
+use super::{DialogueEvent, MultimodalEvent, UiEvent};
+use crate::interface::{EventKind, OperationStatus, ProtocolError, ProtocolErrorKind};
+
+pub(crate) fn mirror_dialogue_event(
+    event: &DialogueEvent,
+) -> (
+    &'static str,
+    EventKind,
+    OperationStatus,
+    serde_json::Value,
+    Option<ProtocolError>,
+) {
+    match event {
+        DialogueEvent::MoodChanged { mood, intimacy } => (
+            "engine.dialogue",
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "dialogue",
+                "event": "mood_changed",
+                "mood": mood,
+                "intimacy": intimacy
+            }),
+            None,
+        ),
+        DialogueEvent::ActionChanged { action } => (
+            "engine.dialogue",
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "dialogue",
+                "event": "action_changed",
+                "action": action
+            }),
+            None,
+        ),
+        DialogueEvent::ZhToken { text } => (
+            "engine.dialogue",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "dialogue",
+                "event": "zh_token",
+                "text": text
+            }),
+            None,
+        ),
+        DialogueEvent::JaSentence { text } => (
+            "engine.dialogue",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "dialogue",
+                "event": "ja_sentence",
+                "text": text
+            }),
+            None,
+        ),
+        DialogueEvent::StreamFinished => (
+            "engine.dialogue",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "dialogue",
+                "event": "stream_finished"
+            }),
+            None,
+        ),
+        DialogueEvent::Consolidated {
+            mood,
+            intimacy,
+            new_lore,
+        } => (
+            "service.memory",
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "memory",
+                "event": "consolidated",
+                "mood": mood,
+                "intimacy": intimacy,
+                "new_lore": new_lore
+            }),
+            None,
+        ),
+        DialogueEvent::Error { text } => (
+            "engine.dialogue",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "dialogue",
+                "event": "error"
+            }),
+            Some(ProtocolError::new(
+                ProtocolErrorKind::Internal,
+                "dialogue.legacy_error",
+                text,
+            )),
+        ),
+    }
+}
+
+pub(crate) fn mirror_multimodal_event(
+    event: &MultimodalEvent,
+) -> (
+    &'static str,
+    EventKind,
+    OperationStatus,
+    serde_json::Value,
+    Option<ProtocolError>,
+) {
+    match event {
+        MultimodalEvent::TtsSynthesized { wav_path } => (
+            "engine.multimodal",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "multimodal",
+                "event": "tts_synthesized",
+                "capability_id": "capability.speech_synthesis",
+                "wav_path": wav_path
+            }),
+            None,
+        ),
+        MultimodalEvent::TtsError { text } => (
+            "engine.multimodal",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "multimodal",
+                "event": "tts_error",
+                "capability_id": "capability.speech_synthesis"
+            }),
+            Some(ProtocolError::new(
+                ProtocolErrorKind::ProviderUnavailable,
+                "tts.legacy_error",
+                text,
+            )),
+        ),
+        MultimodalEvent::AsrResult { text } => (
+            "engine.multimodal",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "multimodal",
+                "event": "asr_result",
+                "capability_id": "capability.speech_recognition",
+                "text": text
+            }),
+            None,
+        ),
+        MultimodalEvent::VisionResult { summary } => (
+            "engine.multimodal",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "multimodal",
+                "event": "vision_result",
+                "capability_id": "capability.vision_analysis",
+                "summary": summary
+            }),
+            None,
+        ),
+        MultimodalEvent::LipSync { mouth_open } => (
+            "engine.multimodal",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "multimodal",
+                "event": "lip_sync",
+                "mouth_open": mouth_open
+            }),
+            None,
+        ),
+        MultimodalEvent::AudioPlaybackStarted => (
+            "engine.multimodal",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "multimodal",
+                "event": "audio_playback_started"
+            }),
+            None,
+        ),
+        MultimodalEvent::AudioPlaybackFinished => (
+            "engine.multimodal",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "multimodal",
+                "event": "audio_playback_finished"
+            }),
+            None,
+        ),
+    }
+}
+
+pub(crate) fn mirror_ui_event(
+    event: &UiEvent,
+) -> (
+    &'static str,
+    EventKind,
+    OperationStatus,
+    serde_json::Value,
+    Option<ProtocolError>,
+) {
+    match event {
+        UiEvent::BubbleShow { text, duration_ms } => (
+            "ui.backend",
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "ui",
+                "event": "bubble_show",
+                "text": text,
+                "duration_ms": duration_ms
+            }),
+            None,
+        ),
+        UiEvent::BubbleHide => (
+            "ui.backend",
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "ui",
+                "event": "bubble_hide"
+            }),
+            None,
+        ),
+        UiEvent::StatusChanged { status } => (
+            "ui.backend",
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "ui",
+                "event": "status_changed",
+                "status": status
+            }),
+            None,
+        ),
+        UiEvent::IntimacyUpdated { score, level } => (
+            "ui.backend",
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "ui",
+                "event": "intimacy_updated",
+                "score": score,
+                "level": level
+            }),
+            None,
+        ),
+        UiEvent::MoodUpdated { mood } => (
+            "ui.backend",
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "ui",
+                "event": "mood_updated",
+                "mood": mood
+            }),
+            None,
+        ),
+        UiEvent::SkinChanged { path } => (
+            "ui.backend",
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "ui",
+                "event": "skin_changed",
+                "path": path
+            }),
+            None,
+        ),
+        UiEvent::SettingsUpdated { settings } => (
+            "ui.backend",
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "ui",
+                "event": "settings_updated",
+                "settings": settings
+            }),
+            None,
+        ),
+        UiEvent::CharacterChanged { id } => (
+            "ui.backend",
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "ui",
+                "event": "character_changed",
+                "id": id
+            }),
+            None,
+        ),
+        UiEvent::ExternalProcessCrashed { id } => (
+            "ui.backend",
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "ui",
+                "event": "external_process_crashed",
+                "id": id
+            }),
+            None,
+        ),
+    }
+}

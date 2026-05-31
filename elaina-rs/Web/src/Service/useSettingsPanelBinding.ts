@@ -1,0 +1,186 @@
+import type {
+  ActionPlan,
+  CapabilityDescriptor,
+  CharacterSummary,
+  MemoryProfile,
+  ProviderDescriptor,
+  ReadinessGate,
+  SchedulerJob,
+  SchedulerState,
+  SecurityAuditEntry,
+  SecurityGrant,
+  ServiceLogTail,
+  TaskRecord,
+} from "./commandBus";
+import type { RuntimeSnapshot } from "./runtimeSnapshot";
+import type {
+  ClearScopes,
+  NewLoreDraft,
+  RouteKey,
+  SettingsTab,
+} from "./settingsTypes";
+import type {
+  CompanionConfig,
+  ModelRoute,
+  ProviderConfig,
+} from "./tts";
+import { MODEL_PRESETS } from "./useSettingsController";
+import type {
+  SettingsPanelActions,
+  SettingsPanelModel,
+} from "../UI/SettingsPanel";
+
+interface SettingsControllerForPanel {
+  activeCharacterId: string;
+  actionPlans: ActionPlan[];
+  characters: CharacterSummary[];
+  clearMemory: () => void;
+  clearScopes: ClearScopes;
+  deleteLore: (key: string) => void;
+  deleteProvider: (name: string) => void;
+  fetchingState: Record<string, boolean>;
+  forceState: (newIntimacy: number | null, newMood: string | null) => void;
+  handleFetchModels: (name: string, baseUrl: string, apiKey: string) => void;
+  newLore: NewLoreDraft;
+  memoryProfile: MemoryProfile | null;
+  readinessGate: ReadinessGate | null;
+  schedulerJobs: SchedulerJob[];
+  schedulerState: SchedulerState | null;
+  refreshOsConsole: () => void;
+  runSchedulerJob: (id: string) => void;
+  enableSchedulerJob: (id: string) => void;
+  disableSchedulerJob: (id: string) => void;
+  tickScheduler: () => void;
+  refreshTtsServiceStatus: () => void;
+  registeredCapabilities: CapabilityDescriptor[];
+  registeredProviders: ProviderDescriptor[];
+  renameProvider: (oldName: string, newName: string) => void;
+  routeModelOptions: (key: RouteKey) => string[];
+  routeProviderOptions: (key: RouteKey) => string[];
+  saveLore: () => void;
+  saveRuntimeConfig: () => void;
+  setClearScopes: (scopes: ClearScopes) => void;
+  setNewLore: (lore: NewLoreDraft) => void;
+  setSettingsTab: (tab: SettingsTab) => void;
+  setSkin: () => void;
+  settingsTab: SettingsTab;
+  startAllTtsServices: () => void;
+  startTtsService: (service: string) => void;
+  switchCharacter: (characterId: string) => void;
+  updateCompanion: (patch: Partial<CompanionConfig>) => void;
+  updateProvider: (name: string, patch: Partial<ProviderConfig>) => void;
+  updateRoast: (patch: Partial<CompanionConfig["roast"]>) => void;
+  updateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
+  addProvider: (name: string) => void;
+  selectTtsProvider: (provider: string) => void;
+  securityAuditLog: SecurityAuditEntry[];
+  securityGrants: SecurityGrant[];
+  serviceLogTail: ServiceLogTail | null;
+  tasks: TaskRecord[];
+  stopTtsService: (service: string) => void;
+  restartTtsService: (service: string) => void;
+  recoverFailedTtsServices: () => void;
+  readTtsServiceLogs: (service: string) => void;
+  refreshSecurityAuditLog: () => void;
+  grantSecurityCapability: (source: string, target: string, reason: string) => void;
+  revokeSecurityCapability: (source: string, target: string) => void;
+}
+
+interface UseSettingsPanelBindingParams {
+  onClose: () => void;
+  onSetSelectedSkinPath: (path: string) => void;
+  settings: SettingsControllerForPanel;
+  showSettings: boolean;
+  snapshot: RuntimeSnapshot;
+}
+
+export const useSettingsPanelBinding = ({
+  onClose,
+  onSetSelectedSkinPath,
+  settings,
+  showSettings,
+  snapshot,
+}: UseSettingsPanelBindingParams) => {
+  const hash = window.location.hash.replace(/^#/, "");
+  const searcher = new URLSearchParams(window.location.search);
+  const windowTarget = hash || searcher.get("window") || "main";
+
+  const model: SettingsPanelModel = {
+    showSettings: showSettings || windowTarget === "settings",
+    settingsTab: settings.settingsTab,
+    runtimeConfig: snapshot.runtimeConfig,
+    modelPresets: MODEL_PRESETS,
+    skins: snapshot.skins,
+    currentSkinPath: snapshot.currentSkinPath,
+    selectedSkinPath: snapshot.selectedSkinPath,
+    memoryCounts: snapshot.memoryCounts,
+    clearScopes: settings.clearScopes,
+    loreEntries: snapshot.loreEntries,
+    newLore: settings.newLore,
+    levelDesc: snapshot.levelDesc,
+    currentMood: snapshot.currentMood,
+    intimacy: snapshot.intimacy,
+    ttsServices: snapshot.ttsServices,
+    ttsServiceBusy: snapshot.ttsServiceBusy,
+    registeredProviders: settings.registeredProviders,
+    registeredCapabilities: settings.registeredCapabilities,
+    fetchingState: settings.fetchingState,
+    characters: settings.characters,
+    activeCharacterId: settings.activeCharacterId,
+    securityAuditLog: settings.securityAuditLog,
+    securityGrants: settings.securityGrants,
+    readinessGate: settings.readinessGate,
+    schedulerJobs: settings.schedulerJobs,
+    schedulerState: settings.schedulerState,
+    tasks: settings.tasks,
+    actionPlans: settings.actionPlans,
+    memoryProfile: settings.memoryProfile,
+    serviceLogTail: settings.serviceLogTail,
+  };
+
+  const actions: SettingsPanelActions = {
+    onClose,
+    onSetSettingsTab: settings.setSettingsTab,
+    onSetSelectedSkinPath,
+    onSetClearScopes: settings.setClearScopes,
+    onSetNewLore: settings.setNewLore,
+    onUpdateRoute: settings.updateRoute,
+    onRouteProviderOptions: settings.routeProviderOptions,
+    onRouteModelOptions: settings.routeModelOptions,
+    onUpdateProvider: settings.updateProvider,
+    onAddProvider: settings.addProvider,
+    onDeleteProvider: settings.deleteProvider,
+    onRenameProvider: settings.renameProvider,
+    onFetchModels: settings.handleFetchModels,
+    onUpdateCompanion: settings.updateCompanion,
+    onUpdateRoast: settings.updateRoast,
+    onSaveRuntimeConfig: settings.saveRuntimeConfig,
+    onSelectTtsProvider: settings.selectTtsProvider,
+    onRefreshTtsServices: settings.refreshTtsServiceStatus,
+    onStartAllTtsServices: settings.startAllTtsServices,
+    onStartTtsService: settings.startTtsService,
+    onStopTtsService: settings.stopTtsService,
+    onRestartTtsService: settings.restartTtsService,
+    onRecoverFailedTtsServices: settings.recoverFailedTtsServices,
+    onReadTtsServiceLogs: settings.readTtsServiceLogs,
+    onRefreshOsConsole: settings.refreshOsConsole,
+    onRunSchedulerJob: settings.runSchedulerJob,
+    onEnableSchedulerJob: settings.enableSchedulerJob,
+    onDisableSchedulerJob: settings.disableSchedulerJob,
+    onTickScheduler: settings.tickScheduler,
+    onForceState: settings.forceState,
+    onSetSkin: settings.setSkin,
+    onClearMemory: settings.clearMemory,
+    onSaveLore: settings.saveLore,
+    onDeleteLore: settings.deleteLore,
+    onSwitchCharacter: settings.switchCharacter,
+    onRefreshSecurityAuditLog: settings.refreshSecurityAuditLog,
+    onGrantSecurityCapability: settings.grantSecurityCapability,
+    onRevokeSecurityCapability: settings.revokeSecurityCapability,
+  };
+
+  return {
+    actions,
+    model,
+  };
+};

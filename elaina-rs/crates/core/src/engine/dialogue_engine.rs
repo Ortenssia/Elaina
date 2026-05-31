@@ -1,0 +1,422 @@
+use std::sync::Arc;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::eventbus::{AppEvent, DialogueEvent, EventBus, MultimodalEvent};
+use crate::interface::{
+    new_protocol_id, AppCommand, AppObject, CommandHandler, CommandResult, CorrelationId,
+    EventKind, ObjectEvent, ObjectMetadata, ObjectType, OperationStatus, ProtocolError,
+};
+use crate::service::dialogue::service::DialogueService;
+use crate::service::speech::asr::AsrService;
+
+pub enum DialogueCommand {
+    ProcessText {
+        causation_id: String,
+        correlation_id: CorrelationId,
+        user_input: String,
+        session_id: String,
+    },
+    ProcessAudio {
+        causation_id: String,
+        correlation_id: CorrelationId,
+        pcm_bytes: Vec<u8>,
+    },
+    Interrupt {
+        causation_id: String,
+        correlation_id: CorrelationId,
+    },
+    CustomAgent {
+        provider: String,
+        model: String,
+        system_prompt: String,
+        messages: Vec<serde_json::Value>,
+        response_tx: oneshot::Sender<crate::Result<String>>,
+    },
+}
+
+/// DialogueEngine runs as an independent actor, receiving commands via mpsc channel.
+pub struct DialogueEngine {
+    metadata: ObjectMetadata,
+    command_tx: mpsc::UnboundedSender<DialogueCommand>,
+}
+
+impl DialogueEngine {
+    /// Spawn the actor and return a handle to send commands to it.
+    pub fn spawn(service: Arc<DialogueService>, asr: Arc<AsrService>, event_bus: EventBus) -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        tokio::spawn(async move {
+            tracing::info!("DialogueEngine actor started");
+            while let Some(cmd) = rx.recv().await {
+                match cmd {
+                    DialogueCommand::ProcessText {
+                        causation_id,
+                        correlation_id,
+                        user_input,
+                        session_id: _,
+                    } => {
+                        tracing::info!("DialogueEngine: processing text input");
+                        let op_bus = event_bus.with_context(
+                            "engine.dialogue",
+                            Some("ui.frontend".into()),
+                            Some(correlation_id.clone()),
+                            Some(causation_id.clone()),
+                        );
+                        emit_dialogue_lifecycle(
+                            &event_bus,
+                            EventKind::OutputStarted,
+                            OperationStatus::Started,
+                            &correlation_id,
+                            &causation_id,
+                            serde_json::json!({ "input_type": "text" }),
+                            None,
+                        );
+                        op_bus.emit(AppEvent::Dialogue(DialogueEvent::ZhToken {
+                            text: "思考中...".into(),
+                        }));
+                        match service
+                            .reply_bilingual_stream(&user_input, "", "", op_bus.clone())
+                            .await
+                        {
+                            Ok(()) => emit_dialogue_lifecycle(
+                                &event_bus,
+                                EventKind::OutputFinished,
+                                OperationStatus::Finished,
+                                &correlation_id,
+                                &causation_id,
+                                serde_json::json!({ "input_type": "text" }),
+                                None,
+                            ),
+                            Err(e) => {
+                                op_bus.emit(AppEvent::Dialogue(DialogueEvent::Error {
+                                    text: e.to_string(),
+                                }));
+                                emit_dialogue_lifecycle(
+                                    &event_bus,
+                                    EventKind::OutputFailed,
+                                    OperationStatus::Failed,
+                                    &correlation_id,
+                                    &causation_id,
+                                    serde_json::Value::Null,
+                                    Some(ProtocolError::from(&e)),
+                                );
+                            }
+                        }
+                    }
+                    DialogueCommand::ProcessAudio {
+                        causation_id,
+                        correlation_id,
+                        pcm_bytes,
+                    } => {
+                        tracing::info!("DialogueEngine: processing audio input");
+                        let op_bus = event_bus.with_context(
+                            "engine.dialogue",
+                            Some("ui.frontend".into()),
+                            Some(correlation_id.clone()),
+                            Some(causation_id.clone()),
+                        );
+                        emit_dialogue_lifecycle(
+                            &event_bus,
+                            EventKind::OutputStarted,
+                            OperationStatus::Started,
+                            &correlation_id,
+                            &causation_id,
+                            serde_json::json!({ "input_type": "audio" }),
+                            None,
+                        );
+                        match asr.transcribe_bytes(&pcm_bytes, 16000).await {
+                            Ok(asr_text) if !asr_text.trim().is_empty() => {
+                                op_bus.emit(AppEvent::Multimodal(MultimodalEvent::AsrResult {
+                                    text: asr_text.trim().to_string(),
+                                }));
+                                op_bus.emit(AppEvent::Dialogue(DialogueEvent::ZhToken {
+                                    text: "思考中...".into(),
+                                }));
+                                match service
+                                    .reply_bilingual_stream(
+                                        asr_text.trim(),
+                                        "",
+                                        asr_text.trim(),
+                                        op_bus.clone(),
+                                    )
+                                    .await
+                                {
+                                    Ok(()) => emit_dialogue_lifecycle(
+                                        &event_bus,
+                                        EventKind::OutputFinished,
+                                        OperationStatus::Finished,
+                                        &correlation_id,
+                                        &causation_id,
+                                        serde_json::json!({ "input_type": "audio" }),
+                                        None,
+                                    ),
+                                    Err(e) => {
+                                        op_bus.emit(AppEvent::Dialogue(DialogueEvent::Error {
+                                            text: e.to_string(),
+                                        }));
+                                        emit_dialogue_lifecycle(
+                                            &event_bus,
+                                            EventKind::OutputFailed,
+                                            OperationStatus::Failed,
+                                            &correlation_id,
+                                            &causation_id,
+                                            serde_json::Value::Null,
+                                            Some(ProtocolError::from(&e)),
+                                        );
+                                    }
+                                }
+                            }
+                            Ok(_) => {
+                                let message = "没有识别到清晰语音。";
+                                op_bus.emit(AppEvent::Dialogue(DialogueEvent::Error {
+                                    text: message.into(),
+                                }));
+                                emit_dialogue_lifecycle(
+                                    &event_bus,
+                                    EventKind::OutputFailed,
+                                    OperationStatus::Failed,
+                                    &correlation_id,
+                                    &causation_id,
+                                    serde_json::Value::Null,
+                                    Some(ProtocolError::new(
+                                        crate::interface::ProtocolErrorKind::BadRequest,
+                                        "audio.empty_transcript",
+                                        message,
+                                    )),
+                                );
+                            }
+                            Err(e) => {
+                                op_bus.emit(AppEvent::Dialogue(DialogueEvent::Error {
+                                    text: e.to_string(),
+                                }));
+                                emit_dialogue_lifecycle(
+                                    &event_bus,
+                                    EventKind::OutputFailed,
+                                    OperationStatus::Failed,
+                                    &correlation_id,
+                                    &causation_id,
+                                    serde_json::Value::Null,
+                                    Some(ProtocolError::from(&e)),
+                                );
+                            }
+                        }
+                    }
+                    DialogueCommand::Interrupt {
+                        causation_id,
+                        correlation_id,
+                    } => {
+                        tracing::info!("DialogueEngine: interrupted");
+                        // Cancel the in-progress streaming operation
+                        service.cancel_current_stream();
+                        emit_dialogue_lifecycle(
+                            &event_bus,
+                            EventKind::OutputFailed,
+                            OperationStatus::Cancelled,
+                            &correlation_id,
+                            &causation_id,
+                            serde_json::Value::Null,
+                            Some(ProtocolError::new(
+                                crate::interface::ProtocolErrorKind::Cancelled,
+                                "dialogue.cancelled",
+                                "Dialogue operation was interrupted.",
+                            )),
+                        );
+                    }
+                    DialogueCommand::CustomAgent {
+                        provider,
+                        model,
+                        system_prompt,
+                        messages,
+                        response_tx,
+                    } => {
+                        let result = service
+                            .chat_custom(&provider, &model, &system_prompt, &messages)
+                            .await;
+                        let _ = response_tx.send(result);
+                    }
+                }
+            }
+        });
+
+        Self {
+            metadata: ObjectMetadata::new("engine.dialogue", ObjectType::Engine, "Dialogue Engine"),
+            command_tx: tx,
+        }
+    }
+
+    pub fn send_text(&self, text: &str, session_id: &str) {
+        self.send_text_tracked(
+            new_protocol_id("cmd"),
+            new_protocol_id("turn"),
+            text,
+            session_id,
+        );
+    }
+
+    pub fn send_text_tracked(
+        &self,
+        causation_id: String,
+        correlation_id: CorrelationId,
+        text: &str,
+        session_id: &str,
+    ) {
+        let _ = self.command_tx.send(DialogueCommand::ProcessText {
+            causation_id,
+            correlation_id,
+            user_input: text.to_string(),
+            session_id: session_id.to_string(),
+        });
+    }
+
+    pub fn send_audio(&self, pcm: Vec<u8>) {
+        self.send_audio_tracked(new_protocol_id("cmd"), new_protocol_id("turn"), pcm);
+    }
+
+    pub fn send_audio_tracked(
+        &self,
+        causation_id: String,
+        correlation_id: CorrelationId,
+        pcm: Vec<u8>,
+    ) {
+        let _ = self.command_tx.send(DialogueCommand::ProcessAudio {
+            causation_id,
+            correlation_id,
+            pcm_bytes: pcm,
+        });
+    }
+
+    pub fn interrupt(&self) {
+        self.interrupt_tracked(new_protocol_id("cmd"), new_protocol_id("turn"));
+    }
+
+    pub fn interrupt_tracked(&self, causation_id: String, correlation_id: CorrelationId) {
+        let _ = self.command_tx.send(DialogueCommand::Interrupt {
+            causation_id,
+            correlation_id,
+        });
+    }
+}
+
+impl AppObject for DialogueEngine {
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
+
+    fn as_command_handler(&self) -> Option<&dyn CommandHandler> {
+        Some(self)
+    }
+}
+
+impl CommandHandler for DialogueEngine {
+    fn handle_command<'a>(
+        &'a self,
+        command: AppCommand,
+    ) -> futures::future::BoxFuture<'a, crate::Result<CommandResult>> {
+        Box::pin(async move {
+            let correlation_id = command
+                .correlation_id
+                .clone()
+                .unwrap_or_else(|| format!("turn_{}", command.id));
+            match command.kind {
+                crate::interface::CommandKind::DialogueSendText => {
+                    let text = command
+                        .payload
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| {
+                            crate::AppError::Parse("Missing 'text' in payload".into())
+                        })?;
+                    let session_id = command
+                        .payload
+                        .get("session_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("default");
+                    self.send_text_tracked(command.id.clone(), correlation_id, text, session_id);
+                }
+                crate::interface::CommandKind::DialogueSendAudio => {
+                    let audio_val = command.payload.get("audio").ok_or_else(|| {
+                        crate::AppError::Parse("Missing 'audio' in payload".into())
+                    })?;
+                    let audio: Vec<u8> = serde_json::from_value(audio_val.clone())?;
+                    self.send_audio_tracked(command.id.clone(), correlation_id, audio);
+                }
+                crate::interface::CommandKind::DialogueInterrupt => {
+                    self.interrupt_tracked(command.id.clone(), correlation_id);
+                }
+                crate::interface::CommandKind::DialogueCustomAgent => {
+                    let provider = command
+                        .payload
+                        .get("provider")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let model = command
+                        .payload
+                        .get("model")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let system_prompt = command
+                        .payload
+                        .get("system_prompt")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| {
+                            crate::AppError::Parse("Missing 'system_prompt' in payload".into())
+                        })?
+                        .to_string();
+                    let messages: Vec<serde_json::Value> = serde_json::from_value(
+                        command.payload.get("messages").cloned().ok_or_else(|| {
+                            crate::AppError::Parse("Missing 'messages' in payload".into())
+                        })?,
+                    )?;
+                    let (response_tx, response_rx) = oneshot::channel();
+                    self.command_tx
+                        .send(DialogueCommand::CustomAgent {
+                            provider,
+                            model,
+                            system_prompt,
+                            messages,
+                            response_tx,
+                        })
+                        .map_err(|_| {
+                            crate::AppError::Other("DialogueEngine actor is not running".into())
+                        })?;
+                    let reply = response_rx.await.map_err(|_| {
+                        crate::AppError::Other(
+                            "DialogueEngine custom agent response dropped".into(),
+                        )
+                    })??;
+                    return Ok(CommandResult::finished(&command, serde_json::json!(reply)));
+                }
+                _ => {
+                    return Err(crate::AppError::Unsupported(format!(
+                        "Command kind {:?} not supported by DialogueEngine",
+                        command.kind
+                    )))
+                }
+            }
+            Ok(CommandResult::accepted(&command))
+        })
+    }
+}
+
+fn emit_dialogue_lifecycle(
+    event_bus: &EventBus,
+    kind: EventKind,
+    status: OperationStatus,
+    correlation_id: &str,
+    causation_id: &str,
+    payload: serde_json::Value,
+    error: Option<ProtocolError>,
+) {
+    let mut event = ObjectEvent::new(new_protocol_id("evt"), "engine.dialogue", kind)
+        .with_target("ui.frontend")
+        .with_correlation(correlation_id.to_string())
+        .with_causation(causation_id.to_string())
+        .with_status(status)
+        .with_payload(payload);
+    if let Some(error) = error {
+        event = event.with_error(error);
+    }
+    event_bus.emit_object(event);
+}

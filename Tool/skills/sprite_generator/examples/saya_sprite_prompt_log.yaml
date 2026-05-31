@@ -1,0 +1,48 @@
+# Sprite Generation Walkthrough Example: Saya (the Coal Witch / 沙耶)
+# Demonstrates 5-stage progressive prompt refinement
+
+character_metadata:
+  name: "Saya (沙耶)"
+  title: "The Coal Witch (炭之魔女)"
+  core_identity: "Young female witch, optimistic, slightly clumsy, highly determined, dark charcoal-black hair, energetic purple eyes."
+
+stages:
+  stage_1_identity:
+    title: "Stage 1: Core Anatomy & Facial Identity"
+    input_brief: "Young female witch, short charcoal-black hair, purple eyes, energetic and smiling."
+    dalle_prompt: "A young female anime witch, short messy charcoal-black hair with a single neat strand sticking up, bright energetic purple eyes, cheerful wide smile."
+    imagen_prompt: "young female anime witch, short messy charcoal-black hair, cowlick, energetic purple eyes, wide smile, cheerful expression"
+    verification_check: "Verify that the hair is dark charcoal-black and eyes are a vibrant violet/purple, with a cheerful smiling expression."
+
+  stage_2_outfit:
+    title: "Stage 2: Outfit, Fabric & Magic Accessories"
+    input_brief: "Wears a dark grey witch robe with a large yellow collar bow and a pointed witch hat."
+    dalle_prompt: "A young female anime witch with short messy charcoal-black hair and energetic purple eyes, wearing a dark grey witch robe, a prominent bright yellow bow tied at the collar, and a slightly oversized pointed black witch hat with a yellow ribbon."
+    imagen_prompt: "young female anime witch, short messy charcoal-black hair, purple eyes, dark grey witch robe, large yellow bow collar tie, oversized pointed black witch hat, yellow ribbon trim"
+    verification_check: "Confirm the witch hat features a yellow ribbon and the robe collar has a prominent yellow bow tie."
+
+  stage_3_pose:
+    title: "Stage 3: Dynamic Pose & Gesture"
+    input_brief: "Holding a magic broom, waving her hand cheerfully, standing full body."
+    dalle_prompt: "Full body shot of a young female anime witch with short messy charcoal-black hair and purple eyes, wearing a dark grey witch robe, a large yellow collar bow, and a pointed witch hat. She is standing in a cheerful pose, holding a classic wooden magic broom in one hand and waving happily to the viewer with her other hand."
+    imagen_prompt: "full body shot, young female anime witch, short charcoal-black hair, purple eyes, dark grey witch robe, yellow collar bow, pointed black witch hat, standing, holding wooden magic broom in one hand, waving hand cheerfully"
+    verification_check: "Check that it is a full-body standing shot, showing both feet clearly and holding the broom without anatomical glitching."
+
+  stage_4_isolation:
+    title: "Stage 4: Background Isolation for Live2D Cutout"
+    input_brief: "Isolate character on flat white background with zero shadows."
+    dalle_prompt: "A full body shot of a young female anime witch with short charcoal-black hair and purple eyes, wearing a dark grey witch robe, yellow collar bow, and pointed witch hat, standing and holding a magic broom, waving. The character is completely isolated on a plain, solid, flat white background with absolutely no shadows, no floor textures, and no margins. Edges are sharp and clean."
+    imagen_prompt: "full body shot, young female anime witch, short charcoal-black hair, purple eyes, dark grey witch robe, yellow collar bow, pointed black witch hat, standing, holding magic broom, waving, isolated on a solid flat white background, zero shadows, clean borders, studio lighting"
+    verification_check: "Ensure the white background has zero gray gradients, zero soft drop shadows under the boots, and clean crop outlines."
+
+  stage_5_style_render:
+    title: "Stage 5: Style Calibration (Anime & Character Sheet)"
+    production_prompts:
+      dalle_3_final_sprite:
+        prompt: "A masterfully drawn full-body anime character sprite of Saya, a young witch with short messy charcoal-black hair and energetic violet eyes. She wears a dark grey witch robe with a large bright yellow collar bow, and a pointed black witch hat with a yellow band. She stands cheerfully, holding a wooden broom in one hand and waving happily. The entire character is completely isolated on a solid, flat, plain white background with absolutely no shadows, no platforms, and no ambient occlusion. The style is crisp cel shading with highly detailed clean line art and vibrant, professional ACGN key visual colors."
+      imagen_3_final_sprite:
+        prompt: "full body anime sprite, Saya the coal witch, short messy charcoal-black hair, energetic violet eyes, dark grey witch robe, large yellow collar bow, pointed black witch hat, standing, holding wooden broom, waving hand, isolated on a solid flat white background, crisp clean line art, vibrant flat colors, cell shading, zero shadows, no floor reflection, studio lighting, highly detailed --ar 2:3"
+      dalle_3_concept_sheet:
+        prompt: "A professional character design concept sheet showing multiple orthographic views of the anime witch Saya. Includes a full-body front view standing, a full-body side view, and a full-body back view. She has short charcoal-black hair, purple eyes, and wears a dark grey witch robe with a yellow collar bow and a pointed hat. The layout is arranged clean and horizontally on a solid, plain, flat white background with absolutely no shadows or decorative floor grids, rendered in a clean flat concept art style for anime production."
+      imagen_3_concept_sheet:
+        prompt: "character design concept sheet, multi-angle turnaround, front view, side view, back view, standing full body, Saya the witch, short charcoal-black hair, dark grey robe, yellow bow, pointed hat, orthographic projection, arranged horizontally, solid flat white background, zero shadows, clean margins, crisp anime vector style --ar 16:9"

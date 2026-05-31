@@ -1,0 +1,195 @@
+import type { ObjectEventEnvelope } from "./eventBus";
+import {
+  objectEventStatus,
+  isObjectOperationStarted,
+  isObjectOperationTerminal,
+  objectEventMessage,
+  objectOperationId,
+  objectOperationRole,
+  type ObjectOperationRole,
+} from "./objectEvents";
+
+export interface ObjectRuntimeState {
+  activeDialogueOperationIds: Set<string>;
+  activeMediaOperationIds: Set<string>;
+  renderObjects: Map<string, Record<string, unknown>>;
+}
+
+export type ObjectRuntimeEventPhase =
+  | "started"
+  | "delta"
+  | "finished"
+  | "failed"
+  | "cancelled"
+  | "ignored";
+
+export interface ObjectRuntimeEffect {
+  operationId: string;
+  role: ObjectOperationRole;
+  phase: ObjectRuntimeEventPhase;
+  inputDisabled?: boolean;
+  mediaBusy?: boolean;
+  renderObjectId?: string;
+  statusText?: string;
+  resetThinkingStatus?: boolean;
+  message?: string;
+  dialogueBeginMood?: string;
+  zhText?: string;
+  jaText?: string;
+  action?: string;
+  mood?: string;
+  intimacy?: number | null;
+  streamFinished?: boolean;
+  ttsWavPath?: string;
+  visionSummary?: string;
+  asrText?: string;
+}
+
+export const createObjectRuntimeState = (): ObjectRuntimeState => ({
+  activeDialogueOperationIds: new Set(),
+  activeMediaOperationIds: new Set(),
+  renderObjects: new Map(),
+});
+
+export const applyObjectRuntimeEvent = (
+  state: ObjectRuntimeState,
+  event: ObjectEventEnvelope,
+): ObjectRuntimeEffect => {
+  const operationId = objectOperationId(event);
+  const role = objectOperationRole(event);
+  const payload = event.payload ?? {};
+  const eventName = typeof payload.event === "string" ? payload.event : "";
+
+  if (isObjectOperationStarted(event)) {
+    if (role === "dialogue") {
+      state.activeDialogueOperationIds.add(operationId);
+      return {
+        operationId,
+        role,
+        phase: "started",
+        inputDisabled: true,
+        statusText: "thinking",
+      };
+    }
+    if (role === "media") {
+      state.activeMediaOperationIds.add(operationId);
+      return {
+        operationId,
+        role,
+        phase: "started",
+        mediaBusy: true,
+        statusText: "thinking",
+      };
+    }
+    if (role === "speech") {
+      return { operationId, role, phase: "started", statusText: "synthesizing" };
+    }
+  }
+
+  if (objectEventStatus(event) === "delta") {
+    if (role === "dialogue") {
+      if (eventName === "zh_token") {
+        const text = typeof payload.text === "string" ? payload.text : "";
+        if (text === "思考中...") {
+          return { operationId, role, phase: "delta", dialogueBeginMood: "Normal" };
+        }
+        return { operationId, role, phase: "delta", zhText: text, statusText: "responding" };
+      }
+      if (eventName === "ja_sentence") {
+        const text = typeof payload.text === "string" ? payload.text : "";
+        return { operationId, role, phase: "delta", jaText: text, statusText: "responding" };
+      }
+      if (eventName === "action_changed") {
+        const action = typeof payload.action === "string" ? payload.action : "none";
+        return { operationId, role, phase: "delta", action };
+      }
+      if (eventName === "mood_changed") {
+        const mood = typeof payload.mood === "string" ? payload.mood : "Normal";
+        const intimacy = typeof payload.intimacy === "number" ? payload.intimacy : null;
+        return { operationId, role, phase: "delta", mood, intimacy };
+      }
+      if (eventName === "stream_finished") {
+        return { operationId, role, phase: "delta", streamFinished: true };
+      }
+      if (eventName === "asr_result") {
+        const text = typeof payload.text === "string" ? payload.text : "";
+        return { operationId, role, phase: "delta", asrText: text };
+      }
+    }
+
+    if (role === "speech" && eventName === "tts_synthesized") {
+      const wavPath = typeof payload.wav_path === "string" ? payload.wav_path : "";
+      return { operationId, role, phase: "delta", ttsWavPath: wavPath };
+    }
+
+    if (role === "media" && eventName === "vision_result") {
+      const summary = typeof payload.summary === "string" ? payload.summary : "";
+      return { operationId, role, phase: "delta", visionSummary: summary };
+    }
+
+    if (role === "memory" && eventName === "consolidated") {
+      const mood = typeof payload.mood === "string" ? payload.mood : null;
+      const intimacy = typeof payload.intimacy === "number" ? payload.intimacy : null;
+      return { operationId, role, phase: "delta", mood: mood ?? undefined, intimacy };
+    }
+  }
+
+  if (!isObjectOperationTerminal(event)) {
+    return { operationId, role, phase: "ignored" };
+  }
+
+  const phase = event.status as ObjectRuntimeEventPhase;
+  if (role === "dialogue") {
+    state.activeDialogueOperationIds.delete(operationId);
+    if (phase === "failed" || phase === "cancelled") {
+      return {
+        operationId,
+        role,
+        phase,
+        inputDisabled: false,
+        statusText: phase === "cancelled" ? "ready" : "error",
+        message: objectEventMessage(event),
+      };
+    }
+    if (state.activeDialogueOperationIds.size === 0) {
+      return { operationId, role, phase, inputDisabled: false };
+    }
+    return { operationId, role, phase };
+  }
+
+  if (role === "media") {
+    state.activeMediaOperationIds.delete(operationId);
+    return {
+      operationId,
+      role,
+      phase,
+      mediaBusy: state.activeMediaOperationIds.size > 0,
+      resetThinkingStatus: state.activeMediaOperationIds.size === 0,
+      message: phase === "failed" ? objectEventMessage(event) : "",
+    };
+  }
+
+  if (role === "speech" && phase === "failed") {
+    return {
+      operationId,
+      role,
+      phase,
+      statusText: "ready",
+      message: objectEventMessage(event),
+    };
+  }
+
+  if (role === "renderer") {
+    const renderState = payload.render_state;
+    if (renderState && typeof renderState === "object" && !Array.isArray(renderState)) {
+      const objectId =
+        typeof (renderState as Record<string, unknown>).object_id === "string"
+          ? ((renderState as Record<string, unknown>).object_id as string)
+          : event.source;
+      state.renderObjects.set(objectId, renderState as Record<string, unknown>);
+      return { operationId, role, phase, renderObjectId: objectId };
+    }
+  }
+
+  return { operationId, role, phase };
+};

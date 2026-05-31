@@ -1,0 +1,483 @@
+use std::sync::{Arc, Mutex};
+
+use elaina_core::eventbus::AppEvent;
+use elaina_core::eventbus::EventBus;
+use elaina_core::interface::runtime::AppRuntime;
+use elaina_core::loader::bootstrap::bootstrap;
+use elaina_core::loader::bootstrap::AppContext;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::Emitter;
+use tauri::Manager;
+use tokio::sync::broadcast;
+
+mod commands;
+pub mod window_manager;
+
+pub struct AppState {
+    pub app_context: Option<Arc<AppContext>>,
+    pub event_bus: EventBus,
+    pub window_manager: Option<Arc<window_manager::WindowManager>>,
+    pub last_pointer_position: Option<(i32, i32)>,
+    pub last_user_activity_at: std::time::Instant,
+}
+
+pub type ManagedAppState = Mutex<AppState>;
+
+fn start_scheduler_loop(runtime: Arc<AppRuntime>, app_handle: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = runtime.tick_scheduler_from_system("startup", None).await {
+            tracing::warn!("Startup scheduler tick failed: {error}");
+        }
+
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+
+            if let Err(error) = runtime.tick_scheduler_from_system("interval", None).await {
+                tracing::warn!("Interval scheduler tick failed: {error}");
+            }
+
+            let idle_minutes = app_handle
+                .state::<ManagedAppState>()
+                .lock()
+                .ok()
+                .map(|state| state.last_user_activity_at.elapsed().as_secs() / 60)
+                .unwrap_or(0);
+
+            if let Err(error) = runtime
+                .tick_scheduler_from_system("idle", Some(idle_minutes as i64))
+                .await
+            {
+                tracing::warn!("Idle scheduler tick failed: {error}");
+            }
+        }
+    });
+}
+
+#[tauri::command]
+async fn fetch_models_from_provider(
+    base_url: String,
+    api_key: String,
+) -> Result<Vec<String>, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let url = format!("{}/models", base_url.trim_end_matches('/'));
+    let mut req = client.get(&url);
+    if !api_key.is_empty() {
+        req = req.header("Authorization", format!("Bearer {api_key}"));
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Failed to send request: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Server returned error status: {}", resp.status()));
+    }
+
+    let data: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse JSON: {e}"))?;
+
+    let mut models = Vec::new();
+    if let Some(arr) = data["data"].as_array() {
+        for item in arr {
+            if let Some(id) = item["id"].as_str() {
+                models.push(id.to_string());
+            }
+        }
+    } else if let Some(arr) = data.as_array() {
+        for item in arr {
+            if let Some(id) = item.as_str() {
+                models.push(id.to_string());
+            } else if let Some(id) = item["id"].as_str() {
+                models.push(id.to_string());
+            }
+        }
+    } else if let Some(id) = data["id"].as_str() {
+        models.push(id.to_string());
+    }
+
+    if models.is_empty() {
+        return Err("No models found in response".to_string());
+    }
+
+    Ok(models)
+}
+
+#[tauri::command]
+async fn get_system_stats() -> std::result::Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        let script = r#"
+            $cpu = (Get-CimInstance Win32_Processor).LoadPercentage;
+            if ($cpu -eq $null) { $cpu = 0 }
+            $os = Get-CimInstance Win32_OperatingSystem;
+            $memTotal = $os.TotalVisibleMemorySize;
+            $memFree = $os.FreePhysicalMemory;
+            $memPercent = [Math]::Round((($memTotal - $memFree) / $memTotal) * 100);
+            $appMemBytes = (Get-Process -Name "elaina-tauri" -ErrorAction SilentlyContinue | Measure-Object -Property WorkingSet64 -Sum).Sum;
+            if ($appMemBytes -eq $null) { $appMemBytes = 0 }
+            $appMemMB = [Math]::Round($appMemBytes / 1MB);
+            
+            $cpuTemp = 0;
+            $thermal = Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue;
+            if ($thermal) {
+                $first = $thermal | Select-Object -First 1;
+                $cpuTemp = $first.Temperature - 273;
+                if ($cpuTemp -lt 0 -or $cpuTemp -gt 150) { $cpuTemp = 0 }
+            }
+            
+            $gpu = 0;
+            $gpuTemp = 0;
+            if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+                $gpuStats = nvidia-smi --query-gpu=utilization.gpu,temperature.gpu --format=csv,noheader,nounits 2>$null;
+                if ($gpuStats) {
+                    $parts = $gpuStats.Split(",");
+                    if ($parts.Length -eq 2) {
+                        $gpu = [int]($parts[0].Trim());
+                        $gpuTemp = [int]($parts[1].Trim());
+                    }
+                }
+            }
+            Write-Output "$cpu|$memPercent|$appMemMB|$cpuTemp|$gpu|$gpuTemp"
+        "#;
+
+        let mut cmd = Command::new("powershell");
+        cmd.args(&["-NoProfile", "-Command", script]);
+
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        if let Ok(output) = cmd.output() {
+            if output.status.success() {
+                let out_str = String::from_utf8_lossy(&output.stdout);
+                let trimmed = out_str.trim().to_string();
+                if !trimmed.is_empty() {
+                    return Ok(trimmed);
+                }
+            }
+        }
+    }
+
+    Ok("0|0|0".to_string())
+}
+
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+fn get_my_label(window: tauri::WebviewWindow) -> String {
+    window.label().to_string()
+}
+
+#[tauri::command]
+async fn open_window_cmd(
+    _app: tauri::AppHandle,
+    state: tauri::State<'_, ManagedAppState>,
+    descriptor_json: String,
+) -> Result<(), String> {
+    let descriptor: crate::window_manager::WindowDescriptor =
+        serde_json::from_str(&descriptor_json).map_err(|e| e.to_string())?;
+    let wm = {
+        let lock = state.lock().map_err(|e| e.to_string())?;
+        lock.window_manager.clone()
+    };
+    if let Some(wm) = wm {
+        wm.open_window(descriptor).map_err(|e| e.to_string())
+    } else {
+        Err("Window manager not initialized".to_string())
+    }
+}
+
+#[tauri::command]
+async fn close_window_cmd(
+    _app: tauri::AppHandle,
+    state: tauri::State<'_, ManagedAppState>,
+    id: String,
+) -> Result<(), String> {
+    let wm = {
+        let lock = state.lock().map_err(|e| e.to_string())?;
+        lock.window_manager.clone()
+    };
+    if let Some(wm) = wm {
+        wm.close_window(&id).map_err(|e| e.to_string())
+    } else {
+        Err("Window manager not initialized".to_string())
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let (event_bus, _rx) = EventBus::new(1024);
+
+    let bootstrap_bus = event_bus.clone();
+    let forward_bus = event_bus.clone();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .manage(Mutex::new(AppState {
+            app_context: None,
+            event_bus: forward_bus,
+            window_manager: None,
+            last_pointer_position: None,
+            last_user_activity_at: std::time::Instant::now(),
+        }))
+        .setup(move |app| {
+            let app_handle = app.handle().clone();
+
+            if let Ok(mut state) = app_handle.state::<ManagedAppState>().lock() {
+                state.window_manager = Some(Arc::new(window_manager::WindowManager::new(
+                    app_handle.clone(),
+                )));
+            }
+
+            setup_tray(app)?;
+
+            // Bootstrap async
+            tauri::async_runtime::spawn({
+                let app_handle = app_handle.clone();
+                let bootstrap_bus = bootstrap_bus.clone();
+                async move {
+                    match bootstrap(bootstrap_bus).await {
+                        Ok(ctx) => {
+                            let ctx = Arc::new(ctx);
+                            let scheduler_runtime = ctx.runtime.clone();
+                            let state = app_handle.state::<ManagedAppState>();
+                            if let Ok(mut s) = state.lock() {
+                                s.app_context = Some(ctx.clone());
+                            }
+                            tracing::info!("Bootstrap complete");
+                            start_scheduler_loop(scheduler_runtime, app_handle.clone());
+
+                            // Start background window hit-test compositor loop
+                            if let Some(window) = app_handle.get_webview_window("main") {
+                                let app_handle_for_loop = app_handle.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    loop {
+                                        tokio::time::sleep(std::time::Duration::from_millis(35))
+                                            .await;
+
+                                        let (cx, cy) =
+                                            match crate::commands::window::read_global_cursor_position()
+                                            {
+                                                Ok(pos) => pos,
+                                                Err(_) => continue,
+                                            };
+
+                                        if let Ok(mut s) = app_handle_for_loop
+                                            .state::<ManagedAppState>()
+                                            .lock()
+                                        {
+                                            let current = Some((cx, cy));
+                                            if s.last_pointer_position != current {
+                                                s.last_pointer_position = current;
+                                                s.last_user_activity_at = std::time::Instant::now();
+                                            }
+                                        }
+
+                                        let pos = match window.outer_position() {
+                                            Ok(p) => p,
+                                            Err(_) => continue,
+                                        };
+                                        let size = match window.outer_size() {
+                                            Ok(s) => s,
+                                            Err(_) => continue,
+                                        };
+                                        let scale_factor = match window.scale_factor() {
+                                            Ok(sf) => sf,
+                                            Err(_) => continue,
+                                        };
+
+                                        let inside = cx >= pos.x
+                                            && cx <= pos.x + size.width as i32
+                                            && cy >= pos.y
+                                            && cy <= pos.y + size.height as i32;
+                                        if inside {
+                                            let local_x = (cx - pos.x) as f64 / scale_factor;
+                                            let local_y = (cy - pos.y) as f64 / scale_factor;
+                                            let point = elaina_core::interface::renderer::Point {
+                                                x: local_x,
+                                                y: local_y,
+                                            };
+
+                                            let mut hit = false;
+                                            let app_ctx = {
+                                                if let Ok(s) =
+                                                    app_handle_for_loop.state::<ManagedAppState>().lock()
+                                                {
+                                                    s.app_context.clone()
+                                                } else {
+                                                    None
+                                                }
+                                            };
+
+                                            if let Some(ctx) = app_ctx {
+                                                if let Ok(objects) = ctx.object_registry.list_objects() {
+                                                    for obj_meta in objects {
+                                                        if let Ok(Some(obj)) =
+                                                            ctx.object_registry.get_object(&obj_meta.id)
+                                                        {
+                                                            if let Some(hit_source) = obj.as_hit_test() {
+                                                                if hit_source.hit_test(point).is_some() {
+                                                                    hit = true;
+                                                                    break;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            let _ = window.set_ignore_cursor_events(!hit);
+                                        } else {
+                                            let _ = window.set_ignore_cursor_events(true);
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            tracing::error!("Bootstrap failed: {}", e);
+                        }
+                    }
+                }
+            });
+
+            // Event forwarding
+            let mut event_rx = event_bus.subscribe();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let event = match event_rx.recv().await {
+                        Ok(e) => e,
+                        Err(broadcast::error::RecvError::Lagged(n)) => {
+                            tracing::warn!("EventBus lagged by {} events", n);
+                            continue;
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    };
+
+                    let (event_type, payload) = match &event {
+                        AppEvent::Dialogue(d) => ("dialogue-event", serde_json::to_string(d).ok()),
+                        AppEvent::Multimodal(m) => {
+                            ("multimodal-event", serde_json::to_string(m).ok())
+                        }
+                        AppEvent::Ui(u) => ("ui-event", serde_json::to_string(u).ok()),
+                        AppEvent::Object(o) => ("object-event", serde_json::to_string(o).ok()),
+                        AppEvent::Semantic(s) => ("semantic-event", serde_json::to_string(s).ok()),
+                    };
+
+                    if let (et, Some(json)) = (event_type, payload) {
+                        let _ = app_handle.emit(et, json);
+                    }
+                }
+            });
+
+            #[cfg(debug_assertions)]
+            {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_shadow(false);
+                    let _ = window.open_devtools();
+                }
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_shadow(false);
+                }
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            quit_app,
+            get_my_label,
+            fetch_models_from_provider,
+            commands::protocol::dispatch_app_command,
+            commands::status::get_registered_objects,
+            commands::status::get_registered_capabilities,
+            commands::status::get_registered_providers,
+            commands::status::list_characters,
+            commands::status::switch_character,
+            open_window_cmd,
+            close_window_cmd,
+            get_system_stats,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                if let Ok(state) = _app_handle.state::<ManagedAppState>().lock() {
+                    if let Some(ctx) = &state.app_context {
+                        tauri::async_runtime::block_on(async {
+                            ctx.process_supervisor.stop_all().await;
+                        });
+                    }
+                }
+            }
+        });
+}
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, "show", "显示", true, None::<&str>)?;
+    let hide_item = MenuItem::with_id(app, "hide", "隐藏", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_item, &hide_item, &quit_item])?;
+    let icon = app
+        .default_window_icon()
+        .cloned()
+        .ok_or_else(|| tauri::Error::AssetNotFound("default window icon".into()))?;
+
+    TrayIconBuilder::new()
+        .tooltip("Elaina")
+        .icon(icon)
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            "hide" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(window) = app.get_webview_window("main") {
+                    let visible = window.is_visible().unwrap_or(false);
+                    if visible {
+                        let _ = window.hide();
+                    } else {
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                }
+            }
+        })
+        .build(app)?;
+
+    Ok(())
+}

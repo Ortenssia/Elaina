@@ -1,0 +1,46 @@
+import type { ObjectEventEnvelope } from "./eventBus";
+
+export type ObjectOperationRole = "dialogue" | "media" | "speech" | "memory" | "renderer" | "other";
+
+export const objectEventStatus = (event: ObjectEventEnvelope) => {
+  return typeof event.status === "string" ? event.status : "";
+};
+
+export const isObjectOperationStarted = (event: ObjectEventEnvelope) => {
+  return objectEventStatus(event) === "started";
+};
+
+export const isObjectOperationTerminal = (event: ObjectEventEnvelope) => {
+  const status = objectEventStatus(event);
+  return status === "finished" || status === "failed" || status === "cancelled";
+};
+
+export const objectEventMessage = (event: ObjectEventEnvelope) => {
+  if (event.error?.message) return event.error.message;
+  const payload = event.payload ?? {};
+  for (const key of ["message", "text", "summary"]) {
+    const value = payload[key];
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return "";
+};
+
+export const objectOperationRole = (event: ObjectEventEnvelope): ObjectOperationRole => {
+  const payload = event.payload ?? {};
+  const domain = typeof payload.domain === "string" ? payload.domain : "";
+  const capabilityId = typeof payload.capability_id === "string" ? payload.capability_id : "";
+  const kind = typeof event.kind === "string" ? event.kind : "";
+
+  if (event.source === "engine.dialogue" || domain === "dialogue") return "dialogue";
+  if (capabilityId === "capability.vision_analysis") return "media";
+  if (capabilityId === "capability.speech_synthesis") return "speech";
+  if (capabilityId === "capability.speech_recognition") return "dialogue";
+  if (domain === "memory" || event.source === "service.memory") return "memory";
+  if (event.source === "engine.multimodal" && domain === "multimodal") return "media";
+  if (event.source.startsWith("renderer.") || kind.startsWith("render_")) return "renderer";
+  return "other";
+};
+
+export const objectOperationId = (event: ObjectEventEnvelope) => {
+  return event.correlation_id || event.id;
+};

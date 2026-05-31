@@ -1,0 +1,9 @@
+app:
+  name: elaina-local-runtime
+  timezone: Asia/Shanghai
+  log_level: INFO
+
+runtime:
+  default_mode: standard
+  heartbeat_interval_ms: 1000
+

@@ -1,0 +1,473 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+
+use crate::loader::env::env_expand;
+use crate::Result;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderConfig {
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_timeout")]
+    pub timeout_seconds: u32,
+    #[serde(default = "default_max_tokens")]
+    pub max_tokens: u32,
+    #[serde(default = "default_temperature")]
+    pub temperature: f64,
+}
+
+fn default_timeout() -> u32 {
+    60
+}
+fn default_max_tokens() -> u32 {
+    1200
+}
+fn default_temperature() -> f64 {
+    0.5
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ModelRoute {
+    pub provider: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoastConfig {
+    #[serde(default = "default_roast_interval")]
+    pub interval_minutes: u32,
+    #[serde(default)]
+    pub style: String,
+    #[serde(default)]
+    pub length: String,
+}
+
+fn default_roast_interval() -> u32 {
+    5
+}
+
+impl Default for RoastConfig {
+    fn default() -> Self {
+        RoastConfig {
+            interval_minutes: 5,
+            style: "sarcastic".into(),
+            length: "medium".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CompanionConfig {
+    #[serde(default = "default_mic_mode")]
+    pub mic_mode: String,
+    #[serde(default = "default_tts_mode")]
+    pub tts_speech_mode: String,
+    #[serde(default = "default_interaction_language")]
+    pub interaction_language: String,
+    #[serde(default)]
+    pub voice_thoughts: bool,
+    #[serde(default)]
+    pub interactive_mode: bool,
+    #[serde(default)]
+    pub skin: String,
+    #[serde(default = "default_session")]
+    pub session_id: String,
+    #[serde(default)]
+    pub alarm_sound: String,
+    #[serde(default)]
+    pub roast: RoastConfig,
+    #[serde(default = "default_always_on_top")]
+    pub always_on_top: bool,
+    #[serde(default = "default_window_size")]
+    pub window_size: String,
+}
+
+fn default_mic_mode() -> String {
+    "quick".into()
+}
+fn default_tts_mode() -> String {
+    "ja_only".into()
+}
+fn default_interaction_language() -> String {
+    "zh".into()
+}
+fn default_session() -> String {
+    "default".into()
+}
+fn default_always_on_top() -> bool {
+    true
+}
+fn default_window_size() -> String {
+    "850x650".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RuntimeConfig {
+    pub reason_primary: ModelRoute,
+    pub reason_backup: ModelRoute,
+    pub vision_primary: ModelRoute,
+    pub asr_primary: ModelRoute,
+    pub tts_primary: ModelRoute,
+    #[serde(default)]
+    pub providers: HashMap<String, ProviderConfig>,
+    #[serde(default)]
+    pub companion: CompanionConfig,
+    #[serde(default)]
+    pub memory: MemoryConfig,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ConfigFile {
+    #[serde(default)]
+    runtime: RuntimeSection,
+    #[serde(default)]
+    companion: CompanionConfig,
+    #[serde(default)]
+    reason_primary: Option<ModelRoute>,
+    #[serde(default)]
+    reason_backup: Option<ModelRoute>,
+    #[serde(default)]
+    vision_primary: Option<ModelRoute>,
+    #[serde(default)]
+    asr_primary: Option<ModelRoute>,
+    #[serde(default)]
+    tts_primary: Option<ModelRoute>,
+    #[serde(default)]
+    providers: HashMap<String, ProviderConfig>,
+    #[serde(default)]
+    memory: Option<MemoryConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RuntimeSection {
+    #[serde(default)]
+    models: RuntimeModels,
+    #[serde(default)]
+    providers: HashMap<String, ProviderConfig>,
+    #[serde(default)]
+    memory: Option<MemoryConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RuntimeModels {
+    #[serde(default)]
+    reason_primary: Option<ModelRoute>,
+    #[serde(default)]
+    reason_backup: Option<ModelRoute>,
+    #[serde(default)]
+    vision_primary: Option<ModelRoute>,
+    #[serde(default)]
+    asr_primary: Option<ModelRoute>,
+    #[serde(default)]
+    tts_primary: Option<ModelRoute>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MemoryConfig {
+    pub context_window_tokens: u32,
+    pub reserved_output_tokens: u32,
+    pub system_prompt_tokens: u32,
+    pub facts_ratio: f64,
+    pub lore_ratio: f64,
+    pub relevant_history_ratio: f64,
+    pub min_dialogue_tokens: u32,
+    pub max_lore_chars: usize,
+    pub max_lore_entries: usize,
+    pub embedding_model: String,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            context_window_tokens: 8192,
+            reserved_output_tokens: 1200,
+            system_prompt_tokens: 1200,
+            facts_ratio: 0.15,
+            lore_ratio: 0.25,
+            relevant_history_ratio: 0.30,
+            min_dialogue_tokens: 500,
+            max_lore_chars: 3500,
+            max_lore_entries: 16,
+            embedding_model: "text-embedding-3-small".into(),
+        }
+    }
+}
+
+impl MemoryConfig {
+    pub fn input_budget_tokens(&self) -> usize {
+        self.context_window_tokens
+            .saturating_sub(self.reserved_output_tokens)
+            .max(self.min_dialogue_tokens) as usize
+    }
+}
+
+impl RuntimeConfig {
+    pub fn resolve(&mut self) {
+        for provider in self.providers.values_mut() {
+            provider.base_url = env_expand(&provider.base_url);
+            provider.api_key = env_expand(&provider.api_key);
+        }
+    }
+}
+
+impl ConfigFile {
+    fn into_runtime_config(self) -> Result<RuntimeConfig> {
+        let models = self.runtime.models;
+        let providers = if self.runtime.providers.is_empty() {
+            self.providers
+        } else {
+            self.runtime.providers
+        };
+        let memory = self.runtime.memory.or(self.memory).unwrap_or_default();
+
+        Ok(RuntimeConfig {
+            reason_primary: route_or_err(
+                models.reason_primary.or(self.reason_primary),
+                "reason_primary",
+            )?,
+            reason_backup: route_or_err(
+                models.reason_backup.or(self.reason_backup),
+                "reason_backup",
+            )?,
+            vision_primary: route_or_err(
+                models.vision_primary.or(self.vision_primary),
+                "vision_primary",
+            )?,
+            asr_primary: route_or_err(models.asr_primary.or(self.asr_primary), "asr_primary")?,
+            tts_primary: route_or_err(models.tts_primary.or(self.tts_primary), "tts_primary")?,
+            providers,
+            companion: self.companion,
+            memory,
+        })
+    }
+}
+
+fn route_or_err(route: Option<ModelRoute>, name: &str) -> Result<ModelRoute> {
+    route.ok_or_else(|| crate::AppError::Config(format!("Missing model route: {name}")))
+}
+
+/// Load RuntimeConfig from `Config/setting.yaml`, falling back to legacy files.
+pub fn load_runtime_config(config_dir: &Path) -> Result<RuntimeConfig> {
+    let candidates = [
+        config_dir.join("setting.yaml"),
+        config_dir.join("runtime.yaml"),
+        config_dir.join("runtime.config.yaml"),
+    ];
+
+    for candidate in &candidates {
+        if candidate.exists() {
+            let content = std::fs::read_to_string(candidate)?;
+            let raw: ConfigFile = serde_yaml::from_str(&content)?;
+            let mut config = raw.into_runtime_config()?;
+            config.resolve();
+            return Ok(config);
+        }
+    }
+
+    Err(crate::AppError::Config(
+        "No config file found in Config/ directory".into(),
+    ))
+}
+
+/// Save RuntimeConfig to `Config/setting.yaml`
+pub fn save_runtime_config(config: &RuntimeConfig) -> crate::Result<()> {
+    let doc = serde_json::json!({
+        "runtime": {
+            "providers": config.providers,
+            "models": {
+                "reason_primary": config.reason_primary,
+                "reason_backup": config.reason_backup,
+                "vision_primary": config.vision_primary,
+                "asr_primary": config.asr_primary,
+                "tts_primary": config.tts_primary,
+            },
+            "memory": config.memory,
+        },
+        "companion": config.companion,
+    });
+    let yaml = serde_yaml::to_string(&doc).map_err(|e| crate::AppError::Config(e.to_string()))?;
+    let setting_path = crate::loader::paths::get_config_dir().join("setting.yaml");
+    if let Some(parent) = setting_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&setting_path, yaml)?;
+    Ok(())
+}
+
+/// Default setting.yaml content generated on first run.
+/// All API keys reference environment variables so the user only needs a `.env` file.
+pub const DEFAULT_SETTING_YAML: &str = r##"# =============================================================================
+# Elaina Desktop Companion — Runtime Configuration
+# =============================================================================
+# Generated on first run. Edit via the setup wizard (recommended) or directly.
+# API keys use ${ENV_VAR} syntax — resolved from environment or .env file.
+#
+# Minimal .env file (copy .env.example):
+#   MAINMODELAPI_BASE_URL="https://api.deepseek.com"
+#   MAINMODELAPI_API_KEY="sk-your-key-here"
+#   MULTIMODELAPI_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
+#   MULTIMODELAPI_API_KEY="sk-your-key-here"
+#   SPEECHAPI_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
+#   SPEECHAPI_API_KEY="sk-your-key-here"
+# =============================================================================
+
+companion:
+  alarm_sound: 小自恋的得意之声.wav
+  always_on_top: true
+  interaction_language: zh
+  interactive_mode: false
+  mic_mode: quick
+  roast:
+    intervalMinutes: 5
+    length: medium
+    style: sarcastic
+  session_id: default
+  skin: ""
+  tts_speech_mode: ja_only
+  voice_thoughts: false
+  window_size: 850x650
+
+runtime:
+  memory:
+    contextWindowTokens: 8192
+    embeddingModel: text-embedding-3-small
+    factsRatio: 0.15
+    loreRatio: 0.25
+    maxLoreChars: 3500
+    maxLoreEntries: 16
+    minDialogueTokens: 500
+    relevantHistoryRatio: 0.3
+    reservedOutputTokens: 1200
+    systemPromptTokens: 1200
+
+  models:
+    reason_primary:
+      provider: MainmodelAPI
+      model: deepseek-chat
+    reason_backup:
+      provider: MainmodelAPI
+      model: deepseek-chat
+    vision_primary:
+      provider: MultimodelAPI
+      model: qwen-vl-plus
+    asr_primary:
+      provider: SpeechAPI
+      model: qwen3.5-omni-plus-2026-03-15
+    tts_primary:
+      provider: Style-Bert-VITS2-JPEXTRA
+      model: Elaina/Elaina_e100_s41000
+
+  providers:
+    MainmodelAPI:
+      base_url: ${MAINMODELAPI_BASE_URL}
+      api_key: ${MAINMODELAPI_API_KEY}
+      max_tokens: 3000
+      temperature: 0.5
+      timeout_seconds: 60
+
+    MultimodelAPI:
+      base_url: ${MULTIMODELAPI_BASE_URL}
+      api_key: ${MULTIMODELAPI_API_KEY}
+      max_tokens: 3000
+      temperature: 0.2
+      timeout_seconds: 45
+
+    SpeechAPI:
+      base_url: ${SPEECHAPI_BASE_URL}
+      api_key: ${SPEECHAPI_API_KEY}
+      max_tokens: 960
+      temperature: 0.2
+      timeout_seconds: 45
+"##;
+
+/// Update companion skin in settings yaml directly
+pub fn update_skin_in_settings(skin_path: &str) -> crate::Result<()> {
+    let setting_path = crate::loader::paths::get_config_dir().join("setting.yaml");
+    if setting_path.exists() {
+        let content = std::fs::read_to_string(&setting_path)?;
+        let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
+        for line in &mut lines {
+            if line.trim().starts_with("skin:") {
+                let indent = line.len() - line.trim_start().len();
+                *line = format!("{}skin: \"{}\"", " ".repeat(indent), skin_path);
+                break;
+            }
+        }
+        std::fs::write(&setting_path, lines.join("\n"))?;
+    }
+    Ok(())
+}
+
+/// Save RuntimeConfig through VFS
+pub async fn save_runtime_config_vfs(
+    vfs: &crate::vfs::VfsMount,
+    config: &RuntimeConfig,
+) -> crate::Result<()> {
+    use crate::vfs::VfsNode;
+    let doc = serde_json::json!({
+        "runtime": {
+            "providers": config.providers,
+            "models": {
+                "reason_primary": config.reason_primary,
+                "reason_backup": config.reason_backup,
+                "vision_primary": config.vision_primary,
+                "asr_primary": config.asr_primary,
+                "tts_primary": config.tts_primary,
+            },
+            "memory": config.memory,
+        },
+        "companion": config.companion,
+    });
+    let yaml = serde_yaml::to_string(&doc).map_err(|e| crate::AppError::Config(e.to_string()))?;
+    vfs.write(
+        &crate::vfs::VfsPath::new("/sys/setting.yaml"),
+        yaml.as_bytes(),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Update companion skin in settings yaml directly via VFS
+pub async fn update_skin_in_settings_vfs(
+    vfs: &crate::vfs::VfsMount,
+    skin_path: &str,
+) -> crate::Result<()> {
+    use crate::vfs::VfsNode;
+    let vfs_path = crate::vfs::VfsPath::new("/sys/setting.yaml");
+    if vfs.exists(&vfs_path).await.unwrap_or(false) {
+        let content = vfs.read_to_string(&vfs_path).await?;
+        let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
+        for line in &mut lines {
+            if line.trim().starts_with("skin:") {
+                let indent = line.len() - line.trim_start().len();
+                *line = format!("{}skin: \"{}\"", " ".repeat(indent), skin_path);
+                break;
+            }
+        }
+        vfs.write(&vfs_path, lines.join("\n").as_bytes()).await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_env_expand_url() {
+        std::env::set_var("TEST_BASE_URL", "https://api.example.com");
+        let result = env_expand("${TEST_BASE_URL}");
+        assert_eq!(result, "https://api.example.com");
+    }
+
+    #[test]
+    fn test_env_expand_inline_key() {
+        let result = env_expand("${sk-abc123}");
+        assert_eq!(result, "sk-abc123");
+    }
+}

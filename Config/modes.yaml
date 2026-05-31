@@ -1,0 +1,19 @@
+modes:
+  focus:
+    avatar_fps: 24
+    vision_enabled: false
+    max_reply_tokens: 120
+    cpu_budget_percent: 30
+    gpu_budget_percent: 35
+  standard:
+    avatar_fps: 30
+    vision_enabled: true
+    max_reply_tokens: 220
+    cpu_budget_percent: 45
+    gpu_budget_percent: 50
+  demo:
+    avatar_fps: 45
+    vision_enabled: true
+    max_reply_tokens: 320
+    cpu_budget_percent: 60
+    gpu_budget_percent: 70
