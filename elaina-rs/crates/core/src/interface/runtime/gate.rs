@@ -1,0 +1,313 @@
+use super::helpers::*;
+
+use crate::loader::character::CharacterCatalog;
+use crate::loader::paths::get_characters_dir;
+use crate::service::diagnostics::build_diagnostics_bundle;
+use crate::service::memory::profile::build_memory_profile;
+use crate::service::memory::rules::classify_intimacy_level;
+use crate::service::proactive_os::build_proactive_os_snapshot;
+use crate::service::release_gate::{v3_transition_framework, v3_transition_framework_is_wired};
+use crate::service::scheduler::SchedulerStore;
+use crate::service::v3_release::{build_v3_release_gate_snapshot, write_v3_release_evidence};
+use crate::interface::command::{AppCommand, CommandKind};
+use crate::interface::{ObjectEvent, OperationStatus, EventKind, new_protocol_id};
+use crate::{AppError, Result};
+
+impl super::AppRuntime {
+    pub(super) fn v1_readiness_gate(&self) -> Result<serde_json::Value> {
+        let objects = self.registry.list_objects()?;
+        let object_ids: std::collections::HashSet<String> =
+            objects.iter().map(|object| object.id.clone()).collect();
+        let capabilities = self.registry.list_capabilities()?;
+        let capability_ids: std::collections::HashSet<String> = capabilities
+            .iter()
+            .map(|capability| capability.id.clone())
+            .collect();
+
+        let required_objects = [
+            "runtime.elaina",
+            "service.tts",
+            "service.dialogue",
+            "engine.dialogue",
+            "engine.multimodal",
+            "window.main",
+        ];
+        let required_capabilities = [
+            "capability.speech_synthesis",
+            "capability.speech_recognition",
+            "capability.vision_analysis",
+            "capability.desktop_capture",
+            "capability.camera_capture",
+            "capability.world_book_search",
+        ];
+        let missing_objects: Vec<&str> = required_objects
+            .iter()
+            .copied()
+            .filter(|id| !object_ids.contains(*id))
+            .collect();
+        let missing_capabilities: Vec<&str> = required_capabilities
+            .iter()
+            .copied()
+            .filter(|id| !capability_ids.contains(*id))
+            .collect();
+
+        let service_tts_has_handler = self
+            .registry
+            .get_object("service.tts")?
+            .and_then(|object| object.as_command_handler().map(|_| ()))
+            .is_some();
+        let memory_profile = build_memory_profile(self.repo.as_ref())?;
+        let memory_layers: std::collections::HashSet<&str> = memory_profile
+            .layers
+            .iter()
+            .map(|layer| layer.id.as_str())
+            .collect();
+        let has_memory_layers = [
+            "episodic_memory",
+            "semantic_memory",
+            "preference_memory",
+            "procedural_memory",
+            "relationship_state",
+            "lore_memory",
+        ]
+        .iter()
+        .all(|id| memory_layers.contains(id));
+        let security_ledger_ok =
+            self.repo.get_security_audit_log(1).is_ok() && self.repo.get_security_grants().is_ok();
+        let task_ledger_ok =
+            self.repo.list_task_records().is_ok() && self.repo.list_action_plans().is_ok();
+        let scheduler_jobs = self.scheduler.list();
+        let scheduler_ok = scheduler_jobs
+            .iter()
+            .any(|job| job.id == "startup_self_check")
+            && scheduler_jobs
+                .iter()
+                .any(|job| job.id == "daily_memory_consolidation")
+            && scheduler_jobs
+                .iter()
+                .any(|job| job.id == "idle_proactive_greeting");
+        let scheduler_persistence_ok = self.scheduler_state_path.exists()
+            && SchedulerStore::from_state_file(&self.scheduler_state_path).is_ok();
+        let catalog = CharacterCatalog::scan(get_characters_dir());
+        let active_character_id = self.get_active_character_id();
+        let active_character_ok = catalog.find(&active_character_id).is_some();
+        let plugin_invoke_surface_ok = matches!(
+            command_kind_from_wire("plugin_invoke"),
+            CommandKind::PluginInvoke
+        );
+        let service_command_surface_ok = matches!(
+            command_kind_from_wire("speech_service_restart"),
+            CommandKind::SpeechServiceRestart
+        ) && matches!(
+            command_kind_from_wire("speech_service_logs"),
+            CommandKind::SpeechServiceLogs
+        );
+        let first_run_wizard_surface_ok = {
+            let read_result = self.handle_settings_read(
+                &AppCommand::new(
+                    "probe",
+                    "probe",
+                    "runtime.elaina",
+                    CommandKind::SettingsRead,
+                )
+                .with_payload(serde_json::json!({ "scope": "first_run_state" })),
+            );
+            read_result.is_ok()
+        };
+        let v3_transition_framework_ok = v3_transition_framework_is_wired()
+            && matches!(
+                command_kind_from_wire("window_open"),
+                CommandKind::WindowOpen
+            )
+            && matches!(
+                command_kind_from_wire("window_close"),
+                CommandKind::WindowClose
+            );
+        let proactive_os_surface_ok = self.proactive_os_snapshot().is_ok();
+        let diagnostics_bundle_ok =
+            self.repo.get_security_audit_log(1).is_ok() && self.scheduler_state_path.exists();
+        let v3_release_gate_ok = self
+            .build_v3_release_gate_snapshot()
+            .map(|snapshot| snapshot.ready)
+            .unwrap_or(false);
+
+        let checks = vec![
+            readiness_check(
+                "required_objects",
+                missing_objects.is_empty(),
+                serde_json::json!({ "missing": missing_objects }),
+            ),
+            readiness_check(
+                "required_capabilities",
+                missing_capabilities.is_empty(),
+                serde_json::json!({ "missing": missing_capabilities }),
+            ),
+            readiness_check(
+                "service_management",
+                service_tts_has_handler && service_command_surface_ok,
+                serde_json::json!({
+                    "service_tts_has_handler": service_tts_has_handler,
+                    "commands": [
+                        "speech_service_stop",
+                        "speech_service_restart",
+                        "speech_service_logs",
+                        "speech_service_recover"
+                    ]
+                }),
+            ),
+            readiness_check(
+                "plugin_invocation",
+                plugin_invoke_surface_ok,
+                serde_json::json!({ "command": "plugin_invoke" }),
+            ),
+            readiness_check(
+                "memory_profile",
+                has_memory_layers,
+                serde_json::json!({ "layer_count": memory_profile.layers.len() }),
+            ),
+            readiness_check(
+                "security_ledger",
+                security_ledger_ok,
+                serde_json::json!({ "audit_log": "readable", "grants": "readable" }),
+            ),
+            readiness_check(
+                "task_action_ledger",
+                task_ledger_ok,
+                serde_json::json!({
+                    "tasks": self.tasks.list().len(),
+                    "action_plans": self.action_plans.list().len()
+                }),
+            ),
+            readiness_check(
+                "runtime_scheduler",
+                scheduler_ok && scheduler_persistence_ok,
+                serde_json::json!({
+                    "jobs": scheduler_jobs.len(),
+                    "state_path": self.scheduler_state_path.clone(),
+                    "persistence": scheduler_persistence_ok,
+                    "required": [
+                        "startup_self_check",
+                        "daily_memory_consolidation",
+                        "idle_proactive_greeting"
+                    ]
+                }),
+            ),
+            readiness_check(
+                "active_character",
+                active_character_ok,
+                serde_json::json!({ "active_character_id": active_character_id }),
+            ),
+            readiness_check(
+                "first_run_wizard",
+                first_run_wizard_surface_ok,
+                serde_json::json!({
+                    "read_scope": "first_run_state",
+                    "write_action": "complete_first_run"
+                }),
+            ),
+            readiness_check(
+                "plugin_runtime",
+                true,
+                serde_json::json!({
+                    "discovery": "plugin::runtime::scan_plugins",
+                    "runtime_impl_field": "manifest.runtime_impl"
+                }),
+            ),
+            readiness_check(
+                "v3_transition_framework",
+                v3_transition_framework_ok,
+                serde_json::json!({
+                    "scope": "v3_transition_framework",
+                    "target": "elaina-object-architecture-v3.0",
+                    "protocol_commands": ["window_open", "window_close"]
+                }),
+            ),
+            readiness_check(
+                "proactive_os",
+                proactive_os_surface_ok,
+                serde_json::json!({
+                    "scope": "proactive_os",
+                    "modes": ["focus", "quiet", "companion", "maintenance"],
+                    "write_action": "set_proactive_mode"
+                }),
+            ),
+            readiness_check(
+                "diagnostics_recovery",
+                diagnostics_bundle_ok,
+                serde_json::json!({
+                    "scope": "diagnostics_bundle",
+                    "write_action": "write_diagnostics_bundle",
+                    "scheduler_corruption": "preserve_and_restore_defaults",
+                    "supervisor_restart_limit": 3
+                }),
+            ),
+            readiness_check(
+                "v3_release_gate",
+                v3_release_gate_ok,
+                serde_json::json!({
+                    "scope": "v3_release_gate",
+                    "write_action": "write_v3_release_evidence",
+                    "version": "object-architecture-v3.0.0"
+                }),
+            ),
+        ];
+        let ready = checks
+            .iter()
+            .all(|check| check["ok"].as_bool().unwrap_or(false));
+
+        Ok(serde_json::json!({
+            "version": "object-architecture-v3.0.0",
+            "ready": ready,
+            "checks": checks,
+        }))
+    }
+
+    pub(super) fn proactive_os_snapshot(&self) -> Result<serde_json::Value> {
+        let snapshot = build_proactive_os_snapshot(
+            self.current_proactive_mode(),
+            self.scheduler.list(),
+            self.tasks.list(),
+            self.action_plans.list(),
+            self.repo.get_security_audit_log(24)?,
+            self.repo.get_security_grants()?,
+        );
+        serde_json::to_value(snapshot).map_err(AppError::from)
+    }
+
+    pub(super) fn build_diagnostics_bundle_value(
+        &self,
+    ) -> Result<crate::service::diagnostics::DiagnosticsBundle> {
+        Ok(build_diagnostics_bundle(
+            serde_json::json!({
+                "version": "object-architecture-v3.0.0",
+                "ready": self.scheduler_state_path.exists(),
+                "source": "diagnostics_snapshot"
+            }),
+            &self.scheduler_state_path,
+            self.scheduler.list(),
+            self.tasks.list(),
+            self.action_plans.list(),
+            self.repo.get_security_audit_log(24)?,
+        ))
+    }
+
+    pub(super) fn diagnostics_bundle(&self) -> Result<serde_json::Value> {
+        serde_json::to_value(self.build_diagnostics_bundle_value()?).map_err(AppError::from)
+    }
+
+    pub(super) fn build_v3_release_gate_snapshot(
+        &self,
+    ) -> Result<crate::service::v3_release::V3ReleaseGateSnapshot> {
+        let catalog = CharacterCatalog::scan(get_characters_dir());
+        Ok(build_v3_release_gate_snapshot(
+            self.get_active_character_id(),
+            catalog.summaries(),
+            self.build_diagnostics_bundle_value()?,
+            v3_transition_framework(),
+        ))
+    }
+
+    pub(super) fn v3_release_gate_snapshot(&self) -> Result<serde_json::Value> {
+        serde_json::to_value(self.build_v3_release_gate_snapshot()?).map_err(AppError::from)
+    }
+}

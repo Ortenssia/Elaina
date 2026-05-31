@@ -1,0 +1,166 @@
+use super::helpers::*;
+use chrono::Utc;
+
+use crate::eventbus::AppEvent;
+use crate::interface::command::{AppCommand, CommandKind};
+use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus};
+use crate::service::proactive_os::{proactive_policy_allows_auto_execute, ProactiveModeId};
+use crate::service::scheduler::{reset_steps_for_run, SchedulerJobStatus, SchedulerTick};
+use crate::service::task::{ActionPlan, TaskPatch, TaskStatus};
+use crate::{AppError, Result};
+
+impl super::AppRuntime {
+    pub(super) fn emit_task_event(
+        &self,
+        command: &AppCommand,
+        task: &crate::service::task::TaskRecord,
+        status: OperationStatus,
+    ) {
+        let mut event = ObjectEvent::new(
+            new_protocol_id("evt"),
+            "runtime.task",
+            EventKind::StateChanged,
+        )
+        .with_target("ui.frontend")
+        .with_status(status)
+        .with_payload(serde_json::json!({
+            "task": task,
+            "task_id": task.id,
+            "task_status": task.status.clone(),
+        }));
+        if let Some(correlation_id) = &command.correlation_id {
+            event = event.with_correlation(correlation_id.clone());
+        }
+        event = event.with_causation(command.id.clone());
+        self.event_bus.emit_object(event);
+    }
+
+    pub(super) async fn enqueue_scheduler_job(
+        &self,
+        command: &AppCommand,
+        job_id: &str,
+        execute: bool,
+    ) -> Result<serde_json::Value> {
+        let job = self
+            .scheduler
+            .get(job_id)
+            .ok_or_else(|| AppError::NotFound(format!("Scheduler job '{job_id}' not found")))?;
+        if job.status != SchedulerJobStatus::Enabled {
+            return Err(AppError::Unsupported(format!(
+                "Scheduler job '{job_id}' is disabled"
+            )));
+        }
+
+        let task_id = new_protocol_id("task_sched");
+        let plan_id = new_protocol_id("plan_sched");
+        let task = self.tasks.create(
+            task_id.clone(),
+            job.title.clone(),
+            "runtime.scheduler".into(),
+            job.priority,
+            Some(format!("{:?}", job.trigger).to_lowercase()),
+            job.required_capabilities.clone(),
+            serde_json::json!({
+                "scheduler_job_id": job.id.clone(),
+                "scheduler_trigger": job.trigger.clone(),
+                "scheduler_context": job.memory_context.clone(),
+            }),
+        );
+        self.persist_task(&task)?;
+        self.emit_task_event(command, &task, OperationStatus::Accepted);
+
+        let plan = self.action_plans.create_for_task(
+            plan_id.clone(),
+            &task,
+            Some(reset_steps_for_run(&job.steps)),
+        );
+        self.persist_action_plan(&plan)?;
+        self.emit_action_plan_event(command, &plan, OperationStatus::Accepted);
+
+        let updated_job = self
+            .scheduler
+            .mark_run(job_id, &task_id, &plan_id)
+            .ok_or_else(|| AppError::NotFound(format!("Scheduler job '{job_id}' not found")))?;
+        self.persist_scheduler_state()?;
+        self.emit_scheduler_event(command, &updated_job, OperationStatus::Accepted);
+
+        if execute {
+            let executed_plan = self.execute_action_plan(command, &plan_id).await?;
+            return Ok(serde_json::json!({
+                "job": updated_job,
+                "task": task,
+                "plan": executed_plan,
+                "executed": true,
+            }));
+        }
+
+        Ok(serde_json::json!({
+            "job": updated_job,
+            "task": task,
+            "plan": plan,
+            "executed": false,
+        }))
+    }
+
+    pub(super) async fn tick_scheduler(&self, command: &AppCommand) -> Result<serde_json::Value> {
+        let tick = parse_scheduler_tick(
+            command
+                .payload
+                .get("tick")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("interval"),
+        )?;
+        let idle_minutes = command
+            .payload
+            .get("idle_minutes")
+            .and_then(serde_json::Value::as_i64);
+        let now = Utc::now();
+        let due_jobs = self.scheduler.due_jobs(tick, now, idle_minutes);
+        let proactive_mode = self.current_proactive_mode();
+        let mut triggered = Vec::new();
+        let mut failed = Vec::new();
+
+        for job in due_jobs {
+            let job_id = job.id.clone();
+            let auto_execute =
+                job.auto_execute && proactive_policy_allows_auto_execute(proactive_mode, &job);
+            match self
+                .enqueue_scheduler_job(command, &job_id, auto_execute)
+                .await
+            {
+                Ok(result) => triggered.push(result),
+                Err(error) => failed.push(serde_json::json!({
+                    "job_id": job_id,
+                    "error": error.to_string(),
+                })),
+            }
+        }
+
+        Ok(serde_json::json!({
+            "success": failed.is_empty(),
+            "tick": format!("{:?}", tick).to_lowercase(),
+            "idle_minutes": idle_minutes,
+            "triggered": triggered,
+            "failed": failed,
+        }))
+    }
+
+    pub(super) fn persist_task(&self, task: &crate::service::task::TaskRecord) -> Result<()> {
+        self.repo.upsert_task_record(task)
+    }
+
+    pub(super) fn persist_action_plan(&self, plan: &ActionPlan) -> Result<()> {
+        self.repo.upsert_action_plan(plan)
+    }
+
+    pub(super) fn persist_scheduler_state(&self) -> Result<()> {
+        self.scheduler.persist_to_file(&self.scheduler_state_path)
+    }
+
+    pub(super) fn current_proactive_mode(&self) -> ProactiveModeId {
+        self.proactive_mode
+            .read()
+            .map(|mode| *mode)
+            .unwrap_or_default()
+    }
+}
