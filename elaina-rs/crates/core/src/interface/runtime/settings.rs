@@ -13,14 +13,15 @@ use crate::loader::paths::{
 };
 use crate::renderer::resource::ensure_psd_cache;
 use crate::service::agent::web_search::clear_browser_page_cache;
+use crate::service::agent::world_artifacts::build_world_artifact_context;
 use crate::service::diagnostics::write_diagnostics_bundle;
 use crate::service::memory::profile::build_memory_profile;
 use crate::service::memory::rules::classify_intimacy_level;
 use crate::service::proactive_os::ProactiveModeId;
 use crate::service::release_gate::v3_transition_framework;
 use crate::service::task::{
-    default_required_capabilities, parse_requested_steps, ActionStepPatch,
-    ActionStepStatus, TaskPatch, TaskStatus,
+    default_required_capabilities, parse_requested_steps, parse_world_artifact_refs,
+    ActionStepPatch, ActionStepStatus, TaskPatch, TaskStatus,
 };
 use crate::service::v3_release::write_v3_release_evidence;
 use crate::service::v4_release::write_v4_release_evidence;
@@ -75,6 +76,9 @@ impl super::AppRuntime {
             "tasks" => serde_json::to_value(self.tasks.list()).map_err(AppError::from),
             "action_plans" => {
                 serde_json::to_value(self.action_plans.list()).map_err(AppError::from)
+            }
+            "world_artifacts" => {
+                build_world_artifact_context(&command.payload).map_err(AppError::Other)
             }
             "dialogue_history" => {
                 let limit = command
@@ -141,13 +145,17 @@ impl super::AppRuntime {
                     .unwrap_or_default();
                 Ok(serde_json::to_value(hit_zones).unwrap_or_default())
             }
+            "life_state" => self.life_state_snapshot(),
             scope => Err(AppError::Unsupported(format!(
                 "Settings read scope '{scope}' is not supported"
             ))),
         }
     }
 
-    pub(super) async fn handle_plugin_invoke(&self, command: &AppCommand) -> Result<serde_json::Value> {
+    pub(super) async fn handle_plugin_invoke(
+        &self,
+        command: &AppCommand,
+    ) -> Result<serde_json::Value> {
         let source = payload_str(command, "source")?;
         if !source.starts_with("plugin.") {
             return Err(AppError::PermissionDenied(format!(
@@ -176,7 +184,10 @@ impl super::AppRuntime {
         serde_json::to_value(result).map_err(AppError::from)
     }
 
-    pub(super) async fn handle_settings_write(&self, command: &AppCommand) -> Result<serde_json::Value> {
+    pub(super) async fn handle_settings_write(
+        &self,
+        command: &AppCommand,
+    ) -> Result<serde_json::Value> {
         match payload_str(command, "action")? {
             "save_runtime_config" => {
                 let config_value = command
@@ -449,6 +460,7 @@ impl super::AppRuntime {
                     plan_id,
                     &task,
                     parse_requested_steps(&command.payload),
+                    Some(parse_world_artifact_refs(&command.payload)),
                 );
                 self.persist_action_plan(&plan)?;
                 self.emit_action_plan_event(command, &plan, OperationStatus::Accepted);
@@ -648,7 +660,10 @@ impl super::AppRuntime {
         }
     }
 
-    pub(super) fn handle_knowledge_command(&self, command: &AppCommand) -> Result<serde_json::Value> {
+    pub(super) fn handle_knowledge_command(
+        &self,
+        command: &AppCommand,
+    ) -> Result<serde_json::Value> {
         match payload_str(command, "action")? {
             "lore_entries" => {
                 serde_json::to_value(self.repo.get_all_lore_entries()?).map_err(AppError::from)

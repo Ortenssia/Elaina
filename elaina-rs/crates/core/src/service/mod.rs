@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod diagnostics;
 pub mod dialogue;
+pub mod life;
 pub mod media;
 pub mod memory;
 pub mod proactive_os;

@@ -256,7 +256,16 @@ impl super::AppRuntime {
                 serde_json::json!({
                     "scope": "v4_release_gate",
                     "write_action": "write_v4_release_evidence",
-                    "version": "object-architecture-v4.3.0"
+                    "version": "object-architecture-v4.4.0"
+                }),
+            ),
+            readiness_check(
+                "life_engine",
+                self.life_state_snapshot().is_ok(),
+                serde_json::json!({
+                    "scope": "life_state",
+                    "module": "service::life",
+                    "persistence": "Characters/Elaina/World/Life/life_state.json",
                 }),
             ),
         ];
@@ -265,7 +274,7 @@ impl super::AppRuntime {
             .all(|check| check["ok"].as_bool().unwrap_or(false));
 
         Ok(serde_json::json!({
-            "version": "object-architecture-v4.3.0",
+            "version": "object-architecture-v5.0.0",
             "ready": ready,
             "checks": checks,
         }))
@@ -288,7 +297,7 @@ impl super::AppRuntime {
     ) -> Result<crate::service::diagnostics::DiagnosticsBundle> {
         Ok(build_diagnostics_bundle(
             serde_json::json!({
-                "version": "object-architecture-v4.3.0",
+                "version": "object-architecture-v5.0.0",
                 "ready": self.scheduler_state_path.exists(),
                 "source": "diagnostics_snapshot"
             }),

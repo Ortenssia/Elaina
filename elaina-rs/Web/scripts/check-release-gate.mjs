@@ -21,6 +21,7 @@ const files = {
   webSearch: read("crates", "core", "src", "service", "agent", "web_search.rs"),
   worldArtifacts: read("crates", "core", "src", "service", "agent", "world_artifacts.rs"),
   agentTools: read("crates", "core", "src", "service", "agent", "tools.rs"),
+  taskService: read("crates", "core", "src", "service", "task.rs"),
   windowManager: read("crates", "tauri", "src", "window_manager.rs"),
   readme: read("README.md"),
   roadmapDoc: read("Docs", "V4_ROADMAP.md"),
@@ -90,7 +91,7 @@ for (const marker of ["V3ReleaseGateSnapshot", "InstallerUpdateManifest", "Stabl
   }
 }
 
-for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v4.3.0"]) {
+for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v5.0.0"]) {
   if (!files.v4Release.includes(marker) && !files.runtime.includes(marker)) {
     violations.push(`v4 release gate must include ${marker}`);
   }
@@ -122,6 +123,16 @@ for (const marker of ["clip_web_page_to_world", "search_world_artifacts"]) {
   if (!files.agentTools.includes(marker) || (!files.worldArtifacts.includes(marker) && !files.webSearch.includes(marker))) {
     violations.push(`v4.3 World capture/retrieval tools must include ${marker}`);
   }
+}
+
+for (const marker of ["world_artifact_context", "WorldArtifactReference", "world_artifacts"]) {
+  if (!files.taskService.includes(marker) && !files.runtime.includes(marker)) {
+    violations.push(`v4.4 action plans must carry World artifact context marker ${marker}`);
+  }
+}
+
+if (!files.runtime.includes('"world_artifacts"') || !files.worldArtifacts.includes("elaina.world.artifact-context.v1")) {
+  violations.push("v4.4 runtime must expose structured World artifact context");
 }
 
 for (const marker of ["Characters/Elaina/World/Artifacts", "web_clip", "drawing", "observation", "Memora remains the memory home"]) {
@@ -158,8 +169,8 @@ for (const semanticEvent of ["MessageRawReceived", "ReplyParsed", "WorldInfoInje
   }
 }
 
-if (!files.runtime.includes('"object-architecture-v4.3.0"')) {
-  violations.push("readiness gate must report object-architecture-v4.3.0");
+if (!files.runtime.includes('"object-architecture-v5.0.0"')) {
+  violations.push("readiness gate must report object-architecture-v4.4.0");
 }
 
 for (const [label, contents] of [
@@ -167,12 +178,12 @@ for (const [label, contents] of [
   ["architecture status", files.statusDoc],
   ["v4 roadmap", files.roadmapDoc],
 ]) {
-  if (!contents.includes("object-architecture-v4.3.0")) {
-    violations.push(`${label} must track object-architecture-v4.3.0`);
+  if (!contents.includes("object-architecture-v5.0.0")) {
+    violations.push(`${label} must track object-architecture-v4.4.0`);
   }
 }
 
-if (!files.readme.includes("105 passed, 6 ignored") || !files.statusDoc.includes("105 passed, 6 ignored")) {
+if (!files.readme.includes("147 passed, 6 ignored") || !files.statusDoc.includes("147 passed, 6 ignored")) {
   violations.push("release docs must record the current elaina-core test count");
 }
 
@@ -190,6 +201,20 @@ if (!files.packageJson.includes("npm run check:release-gate")) {
 
 if (!files.statusDoc.includes("V3_TRANSITION_FRAMEWORK.md")) {
   violations.push("architecture status must link to the v3 transition framework");
+}
+
+// V5 Life OS gate
+if (!files.runtime.includes('"life_state"') || !files.runtime.includes("life_engine")) {
+  violations.push("v5.0 runtime must expose life_state scope and life_engine field");
+}
+
+const V5_ROADMAP = read("Docs", "V5_ROADMAP.md");
+if (!V5_ROADMAP.includes("Life Engine") || !V5_ROADMAP.includes("object-architecture-v5.0.0")) {
+  violations.push("V5 roadmap must define the Life Engine and v5.0.0 target");
+}
+
+if (!files.readme.includes("V5_ROADMAP.md")) {
+  violations.push("README must link to V5_ROADMAP.md");
 }
 
 if (violations.length > 0) {

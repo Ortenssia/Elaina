@@ -2,11 +2,14 @@
 
 ## Current Version
 
-`object-architecture-v4.3.0`
+`object-architecture-v4.4.0`
 
-v4.3.0 is the World capture/retrieval release for the personal role OS foundation. It keeps the v4.2 artifact library, then connects the lightweight browser reader to World through `clip_web_page_to_world` and makes saved action artifacts keyword-searchable through `search_world_artifacts`. Memora remains the memory home; World is only for files Elaina creates through actions. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (105 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+v4.4.0 is the World artifact planning release for the personal role OS foundation. It keeps the v4.3 capture/retrieval surface, then makes World artifacts explicit action-plan inputs through `ActionPlan.world_artifacts`, a default `world_artifact_context` step, and `settings_read { scope: "world_artifacts" }`. Memora remains the memory home; World is only for files Elaina creates through actions. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (147 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
 
-v4.3.0 foundation highlights:
+v4.4.0 foundation highlights:
+- `ActionPlan.world_artifacts` records which World artifacts a plan should use.
+- Default action plans insert `world_artifact_context` before capability/dialogue steps when artifact references are present.
+- `settings_read { scope: "world_artifacts" }` returns structured artifact context from explicit paths, search query, or list mode.
 - `clip_web_page_to_world` reads a public `http` or `https` page through the lightweight page reader and persists it as a `web_clip` artifact.
 - `search_world_artifacts` searches bounded markdown artifacts by keyword and optional kind filter.
 - `write_world_artifact`, `list_world_artifacts`, and `read_world_artifact` provide a bounded agent surface for Elaina's action-created files.
@@ -454,38 +457,48 @@ Future features should attach to this object layer instead of being added direct
 
 ## Next Version Target
 
-`object-architecture-v3.4.0` (Clean v4 Runway)
+`object-architecture-v5.0.0` (Life OS)
 
-The v3 transition program is closed and v3.3 is the active baseline. The next line of work is tracked in [V4_ROADMAP.md](./V4_ROADMAP.md): v3.4 through v3.9 are stabilization and platform-readiness milestones, and v4.0 is the first companion-platform release.
+The v4 companion platform push is closed at `object-architecture-v4.4.0`. Elaina has a body and tools: object protocol, task/action loop, scheduler, proactive modes, World artifacts, browser, memory explainability, and semantic event pipeline.
+
+The next line of work is tracked in [V5_ROADMAP.md](./V5_ROADMAP.md): v5.x gives Elaina a **mind and life** — internal state that evolves independently of user input, emotions with inertia, private thoughts, time awareness, relationship evolution, autonomous intentions, life narrative, and environmental awareness.
 
 The active v4 push is closed:
-- `settings_read { scope: "readiness_gate" }` returns `object-architecture-v4.3.0`.
-- `settings_read { scope: "v4_release_gate" }` returns `object-architecture-v4.3.0` with `ready == true`.
+- `settings_read { scope: "readiness_gate" }` returns `object-architecture-v4.4.0`.
+- `settings_read { scope: "v4_release_gate" }` returns `object-architecture-v4.4.0` with `ready == true`.
 - `settings_write { action: "write_v4_release_evidence" }` writes a final v4 evidence report.
 - `npm run smoke:v4-release` writes v4 release evidence and fails if the gate is not ready.
 - The semantic event surface is now schema-gated through `semantic_event_schema_manifest()` and covers the required v4 events: `MessageRawReceived`, `ReplyParsed`, `WorldInfoInjected`, `ActionExtracted`, and `VoiceTextReady`.
 
-### v3.4 priorities
+### v5.0 Life Engine Foundation
 
-- **Clean baseline**: remove low-risk warnings and machine-specific fallbacks.
-- **Readiness evidence**: add `npm run smoke:readiness`, which records `settings_read { scope: "readiness_gate" }` under `Data/Runtime/release_evidence`, falling back to `target/readiness_evidence` in restricted environments.
-- **Release hygiene**: keep `cargo check --workspace`, `cargo test --workspace`, and `npm run build` green.
-- **Roadmap sync**: keep v3.4 to v4.0 deliverables visible in docs and release evidence.
+The V5 line begins. The Life Engine adds a persistent internal state model that ticks alongside the scheduler:
 
-### v4 runway
+- **LifeState**: needs (curiosity, expression, connection, rest), emotion vector (valence/arousal), energy level, time context, relationship snapshot.
+- **LifeEngine tick**: runs every 60s, evolves internal state, persists to `Characters/Elaina/World/Life/life_state.json`.
+- **No new privilege**: the life engine produces intentions; the existing scheduler, task system, and security model execute them.
+- **Release hygiene**: all existing v4.4 gates must stay green. New gates cover life state persistence, emotion decay, need cycles, and energy model.
 
-- **v3.5 Protocol hardening**: prepare the `elaina.backend.v1.0` candidate contract.
-- **v3.6 Semantic pipeline**: finish structured reply and semantic event channels.
-- **v3.7 Memory OS explainability**: add long-term summarization and lore injection diagnostics.
-- **v3.8 Plugin runtime preview**: sidecar process selected as the preview runtime path; `runtime_impl` capability descriptors can now execute through an isolated sidecar, and `npm run smoke:plugin-runtime` proves discovery, grant-aware invocation, and audit.
-- **v3.9 Distribution RC**: validate clean install, backup/restore, migration, and tiered soak evidence.
+### v5 runway
 
-### v3.4 acceptance gates
+- **v5.0 Life Engine Foundation**: core tick loop, LifeState schema, emotion/need/energy models, persistence.
+- **v5.1 Emotion & Drive Maturity**: emotion blending, trigger rules, expression mapping, need priority resolution.
+- **v5.2 Internal Monologue**: private thought stream, threshold-triggered generation, ring buffer persistence.
+- **v5.3 Time Awareness & Daily Rhythm**: time phase detection, rhythm profiles, seasonal awareness, time-since-interaction.
+- **v5.4 Relationship Evolution Engine**: relationship phases, intimacy/trust metrics, milestones, behavior adaptation.
+- **v5.5 Autonomous Intention Engine**: LifeIntent generation from internal state, intent competition, scheduler integration.
+- **v5.6 Life Narrative & Self-Reflection**: daily diary (World artifacts), growth markers, self-reflection cycle.
+- **v5.7 Environmental Awareness**: user presence tracking, activity pattern learning, screen context (permission-gated).
+- **v5.8 Life OS Release Candidate**: integration, 30-day soak simulation, life state migration, release evidence.
+
+### v5.0 acceptance gates
 
 - `cargo check --workspace`
-- `cargo test --workspace`
+- `cargo test -p elaina-core`
 - `npm run build`
-- `npm run smoke:readiness` can report `ready == true` on a configured environment.
+- `npm run smoke:readiness` reports `ready == true` with life engine check.
+- Life state persists across restarts and evolves with idle time.
+- All v4.4 gates still pass.
 
 ## File-Length Guidelines
 

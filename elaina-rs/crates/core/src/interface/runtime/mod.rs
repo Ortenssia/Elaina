@@ -25,6 +25,7 @@ use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus,
 use crate::loader::character::CharacterCatalog;
 use crate::loader::config::RuntimeConfig;
 use crate::loader::paths::{get_characters_dir, get_elaina_world_dir, get_project_root};
+use crate::service::life::{LifeConfig, LifeEngine};
 use crate::service::proactive_os::ProactiveModeId;
 use crate::service::scheduler::SchedulerStore;
 use crate::service::task::{ActionPlanStore, TaskStore};
@@ -47,6 +48,7 @@ pub struct AppRuntime {
     pub scheduler: SchedulerStore,
     pub scheduler_state_path: PathBuf,
     pub proactive_mode: RwLock<ProactiveModeId>,
+    pub life_engine: RwLock<LifeEngine>,
 }
 
 impl AppRuntime {
@@ -94,6 +96,10 @@ impl AppRuntime {
         if let Err(error) = scheduler.persist_to_file(&scheduler_state_path) {
             tracing::warn!("Failed to initialize scheduler state file: {error}");
         }
+        let life_engine = LifeEngine::new(
+            &get_elaina_world_dir(),
+            LifeConfig::default(),
+        );
         Self {
             metadata: ObjectMetadata::new("runtime.elaina", ObjectType::Runtime, "Elaina Runtime"),
             registry: Arc::new(ObjectRegistry::new()),
@@ -108,6 +114,7 @@ impl AppRuntime {
             scheduler,
             scheduler_state_path,
             proactive_mode: RwLock::new(ProactiveModeId::default()),
+            life_engine: RwLock::new(life_engine),
         }
     }
 
@@ -145,6 +152,28 @@ impl AppRuntime {
         .with_payload(payload)
         .with_correlation(new_protocol_id("sched"));
         self.tick_scheduler(&command).await
+    }
+
+    /// Tick the life engine. Called from the system scheduler loop alongside scheduler ticks.
+    pub fn tick_life_engine(&self) {
+        if let Ok(mut engine) = self.life_engine.write() {
+            engine.tick(chrono::Utc::now());
+        }
+    }
+
+    /// Record a user interaction in the life engine (dialogue exchange, input, etc.).
+    pub fn record_life_interaction(&self) {
+        if let Ok(mut engine) = self.life_engine.write() {
+            engine.record_interaction(chrono::Utc::now());
+        }
+    }
+
+    /// Get a snapshot of the current life state.
+    pub fn life_state_snapshot(&self) -> Result<serde_json::Value> {
+        self.life_engine
+            .read()
+            .map(|engine| engine.snapshot())
+            .map_err(|_| AppError::Other("Failed to read life engine state".into()))
     }
 
     pub fn authorize_command(&self, command: &AppCommand) -> Result<()> {
