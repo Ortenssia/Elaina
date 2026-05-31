@@ -168,6 +168,75 @@ pub fn get_agent_tools() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "write_world_artifact",
+                "description": "Writes an Elaina-created action artifact under Characters/Elaina/World/Artifacts. Use this for web clips, self-written notes, drawing records, observations, and drafts; do not use it for Memora memory.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {
+                            "type": "string",
+                            "description": "Artifact kind: note, web_clip, drawing, observation, or draft."
+                        },
+                        "title": {
+                            "type": "string",
+                            "description": "Human-readable artifact title."
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "Markdown-safe artifact body."
+                        },
+                        "source_url": {
+                            "type": "string",
+                            "description": "Optional http/https source URL for web-derived artifacts."
+                        }
+                    },
+                    "required": ["kind", "title", "content"],
+                    "additionalProperties": false,
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "list_world_artifacts",
+                "description": "Lists Elaina-created action artifacts under Characters/Elaina/World/Artifacts without reading Memora memory.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {
+                            "type": "string",
+                            "description": "Optional kind filter: note, web_clip, drawing, observation, or draft."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of artifacts to return, clamped from 1 to 100."
+                        }
+                    },
+                    "additionalProperties": false,
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "read_world_artifact",
+                "description": "Reads one Elaina-created artifact from Characters/Elaina/World/Artifacts by relative artifact path.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Path returned by write_world_artifact or list_world_artifacts, such as Artifacts/note/example.md."
+                        }
+                    },
+                    "required": ["path"],
+                    "additionalProperties": false,
+                }
+            }
+        }),
     ]
 }
 
@@ -236,6 +305,37 @@ pub async fn execute_tool(
                 .and_then(|i| i.as_i64())
                 .unwrap_or(-1) as i32;
             manage_todos(action, task_text, task_index)
+        }
+        "write_world_artifact" => {
+            let kind = args
+                .get("kind")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let title = args
+                .get("title")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let content = args
+                .get("content")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let source_url = args.get("source_url").and_then(|value| value.as_str());
+            super::world_artifacts::write_world_artifact(kind, title, content, source_url)
+        }
+        "list_world_artifacts" => {
+            let kind = args.get("kind").and_then(|value| value.as_str());
+            let limit = args
+                .get("limit")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(20) as usize;
+            super::world_artifacts::list_world_artifacts(kind, limit)
+        }
+        "read_world_artifact" => {
+            let path = args
+                .get("path")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            super::world_artifacts::read_world_artifact(path)
         }
         _ => format!("Unknown tool: {}", name),
     }

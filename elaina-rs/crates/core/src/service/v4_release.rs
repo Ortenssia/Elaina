@@ -189,6 +189,17 @@ pub fn build_v4_release_gate_snapshot(
             }),
         ),
         requirement(
+            "world_artifact_library",
+            "World action artifact library",
+            true,
+            serde_json::json!({
+                "storage_root": "Characters/Elaina/World/Artifacts",
+                "agent_tools": ["write_world_artifact", "list_world_artifacts", "read_world_artifact"],
+                "artifact_kinds": ["note", "web_clip", "drawing", "observation", "draft"],
+                "memory_boundary": "Memora remains the memory home; World stores action-created external artifacts."
+            }),
+        ),
+        requirement(
             "v4_release_evidence",
             "v4 release evidence",
             readiness_ready && v3_release_ready,
@@ -209,9 +220,9 @@ pub fn build_v4_release_gate_snapshot(
     let ready = final_checks.iter().all(|check| check.ok);
 
     V4ReleaseGateSnapshot {
-        version: "object-architecture-v4.1.0",
-        target: "elaina-personal-role-os-v4.1",
-        baseline: "object-architecture-v4.0.1",
+        version: "object-architecture-v4.2.0",
+        target: "elaina-personal-role-os-v4.2",
+        baseline: "object-architecture-v4.1.0",
         ready,
         generated_at: Utc::now(),
         backend_protocol,
@@ -356,9 +367,9 @@ mod tests {
             "elaina.backend.v1.0",
         );
 
-        assert_eq!(snapshot.version, "object-architecture-v4.1.0");
-        assert_eq!(snapshot.target, "elaina-personal-role-os-v4.1");
-        assert_eq!(snapshot.baseline, "object-architecture-v4.0.1");
+        assert_eq!(snapshot.version, "object-architecture-v4.2.0");
+        assert_eq!(snapshot.target, "elaina-personal-role-os-v4.2");
+        assert_eq!(snapshot.baseline, "object-architecture-v4.1.0");
         assert!(snapshot.ready);
         assert!(snapshot
             .platform_requirements

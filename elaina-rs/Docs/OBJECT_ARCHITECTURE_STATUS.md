@@ -2,17 +2,20 @@
 
 ## Current Version
 
-`object-architecture-v4.1.0`
+`object-architecture-v4.2.0`
 
-v4.1.0 is the personal role OS foundation hardening release on top of the v4.0 companion platform gate. It adds Elaina's two-layer browser design, gives the dedicated browser an isolated World-owned profile, moves Elaina-created page cache/TODO/scheduler artifacts under `Characters/Elaina/World`, documents the Memora-vs-World data boundary, and refreshes the settings surface around OS control and model routing. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (97 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+v4.2.0 is the World artifact library release for the personal role OS foundation. It keeps the v4.1 browser/profile/TODO/scheduler boundary, then adds agent-callable tools for Elaina-created action artifacts under `Characters/Elaina/World/Artifacts`: web clips, notes, drawing records, observations, and drafts. Memora remains the memory home; World is only for files Elaina creates through actions. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (102 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
 
-v4.1.0 foundation highlights:
+v4.2.0 foundation highlights:
+- `write_world_artifact`, `list_world_artifacts`, and `read_world_artifact` provide a bounded agent surface for Elaina's action-created files.
+- World artifact kinds are `note`, `web_clip`, `drawing`, `observation`, and `draft`.
+- Artifact reads are restricted to `Characters/Elaina/World/Artifacts` and capped so the agent cannot use the tool as an arbitrary filesystem reader.
+- Memora remains the memory home; `World` stores external action artifacts, not long-term memory.
 - `web_search` is now complemented by `read_web_page`, `extract_web_links`, `open_elaina_browser`, `close_elaina_browser`, and `clear_browser_page_cache`.
 - `browser.elaina` accepts only `http` and `https` external URLs and stores its WebView profile under `Characters/Elaina/World/Browser/elaina_profile`.
 - Lightweight page-reader cache writes to `Characters/Elaina/World/Browser/page_cache`.
 - Elaina's self-managed TODO board writes to `Characters/Elaina/World/TODO.md`.
 - Scheduler state persists under `Characters/Elaina/World/Runtime/scheduler_state.json`, with legacy `Data/Runtime/scheduler_state.json` migration when needed.
-- Memora remains the memory home; `World` is reserved for files Elaina creates through actions such as captured web notes, notes, drawings, browser artifacts, and similar external artifacts.
 
 ## V3 Transition
 
@@ -454,8 +457,8 @@ Future features should attach to this object layer instead of being added direct
 The v3 transition program is closed and v3.3 is the active baseline. The next line of work is tracked in [V4_ROADMAP.md](./V4_ROADMAP.md): v3.4 through v3.9 are stabilization and platform-readiness milestones, and v4.0 is the first companion-platform release.
 
 The active v4 push is closed:
-- `settings_read { scope: "readiness_gate" }` returns `object-architecture-v4.1.0`.
-- `settings_read { scope: "v4_release_gate" }` returns `object-architecture-v4.1.0` with `ready == true`.
+- `settings_read { scope: "readiness_gate" }` returns `object-architecture-v4.2.0`.
+- `settings_read { scope: "v4_release_gate" }` returns `object-architecture-v4.2.0` with `ready == true`.
 - `settings_write { action: "write_v4_release_evidence" }` writes a final v4 evidence report.
 - `npm run smoke:v4-release` writes v4 release evidence and fails if the gate is not ready.
 - The semantic event surface is now schema-gated through `semantic_event_schema_manifest()` and covers the required v4 events: `MessageRawReceived`, `ReplyParsed`, `WorldInfoInjected`, `ActionExtracted`, and `VoiceTextReady`.

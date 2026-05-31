@@ -1,10 +1,10 @@
 # V4 Roadmap
 
-Target: `elaina-personal-role-os-v4.1`
+Target: `elaina-personal-role-os-v4.2`
 
 Baseline: `object-architecture-v3.3.0`
 
-Current release gate: `object-architecture-v4.1.0`
+Current release gate: `object-architecture-v4.2.0`
 
 ## Positioning
 
@@ -194,3 +194,17 @@ Deliverables:
 - Move Elaina-created TODO and scheduler artifacts into World.
 - Refresh the settings shell into clearer OS/model/provider surfaces.
 - Preserve the evidence loop: `cargo check --workspace`, `cargo test -p elaina-core`, `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+
+## v4.2.0 World Artifact Library
+
+v4.2.0 turns `Characters/Elaina/World` from a passive directory into a bounded artifact library for Elaina's actions. This is the next foundation step before more ambitious cyber-life behavior: she needs a place to leave durable traces of what she saw, made, and wrote without confusing those traces with Memora memory.
+
+Deliverables:
+
+- Bump readiness and v4 release gate reporting to `object-architecture-v4.2.0`.
+- Add `write_world_artifact`, `list_world_artifacts`, and `read_world_artifact` agent tools.
+- Store artifacts under `Characters/Elaina/World/Artifacts/<kind>/`.
+- Support `note`, `web_clip`, `drawing`, `observation`, and `draft` artifact kinds.
+- Keep reads bounded to the World artifact root and cap file size for safe agent access.
+- Preserve the Memora boundary: long-term memory remains in Memora / the configured memory repository; World stores action-created files such as web clips, notes, drawing records, observations, and drafts.
+- Extend release-gate checks so World artifact tools, docs, and runtime version cannot drift.
