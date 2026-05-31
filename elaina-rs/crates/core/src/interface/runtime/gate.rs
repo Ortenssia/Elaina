@@ -7,8 +7,9 @@ use crate::service::memory::profile::build_memory_profile;
 use crate::service::proactive_os::build_proactive_os_snapshot;
 use crate::service::release_gate::{v3_transition_framework, v3_transition_framework_is_wired};
 use crate::service::scheduler::SchedulerStore;
-use crate::service::v3_release::build_v3_release_gate_snapshot;
 use crate::interface::command::{AppCommand, CommandKind};
+use crate::service::v3_release::build_v3_release_gate_snapshot;
+use crate::service::v4_release::build_v4_release_gate_snapshot;
 use crate::{AppError, Result};
 
 impl super::AppRuntime {
@@ -128,6 +129,7 @@ impl super::AppRuntime {
             .build_v3_release_gate_snapshot()
             .map(|snapshot| snapshot.ready)
             .unwrap_or(false);
+        let v4_release_gate_surface_ok = self.build_v3_release_gate_snapshot().is_ok();
 
         let checks = vec![
             readiness_check(
@@ -248,6 +250,15 @@ impl super::AppRuntime {
                     "version": "object-architecture-v3.3.0"
                 }),
             ),
+            readiness_check(
+                "v4_release_gate_surface",
+                v4_release_gate_surface_ok,
+                serde_json::json!({
+                    "scope": "v4_release_gate",
+                    "write_action": "write_v4_release_evidence",
+                    "version": "object-architecture-v4.0.0-candidate.1"
+                }),
+            ),
         ];
         let ready = checks
             .iter()
@@ -307,5 +318,19 @@ impl super::AppRuntime {
 
     pub(super) fn v3_release_gate_snapshot(&self) -> Result<serde_json::Value> {
         serde_json::to_value(self.build_v3_release_gate_snapshot()?).map_err(AppError::from)
+    }
+
+    pub(super) fn build_v4_release_gate_snapshot(
+        &self,
+    ) -> Result<crate::service::v4_release::V4ReleaseGateSnapshot> {
+        Ok(build_v4_release_gate_snapshot(
+            self.v1_readiness_gate()?,
+            self.build_v3_release_gate_snapshot()?,
+            crate::interface::BACKEND_PROTOCOL_VERSION,
+        ))
+    }
+
+    pub(super) fn v4_release_gate_snapshot(&self) -> Result<serde_json::Value> {
+        serde_json::to_value(self.build_v4_release_gate_snapshot()?).map_err(AppError::from)
     }
 }

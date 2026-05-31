@@ -18,6 +18,7 @@ const files = {
   proactiveOs: read("crates", "core", "src", "service", "proactive_os.rs"),
   diagnostics: read("crates", "core", "src", "service", "diagnostics.rs"),
   v3Release: read("crates", "core", "src", "service", "v3_release.rs"),
+  v4Release: read("crates", "core", "src", "service", "v4_release.rs"),
   scheduler: read("crates", "core", "src", "service", "scheduler.rs"),
   supervisor: read("crates", "core", "src", "supervisor", "mod.rs"),
 };
@@ -41,6 +42,12 @@ for (const command of ["window_open", "window_close"]) {
 for (const scope of ["readiness_gate", "v3_transition_framework", "proactive_os", "diagnostics_bundle", "v3_release_gate"]) {
   if (!files.releaseGate.includes(scope) || !files.runtime.includes(scope)) {
     violations.push(`${scope} must be exposed by the runtime and v3 release gate`);
+  }
+}
+
+for (const scope of ["v4_release_gate", "write_v4_release_evidence"]) {
+  if (!files.runtime.includes(scope)) {
+    violations.push(`${scope} must be exposed by the runtime as the v4 platform gate surface`);
   }
 }
 
@@ -71,6 +78,12 @@ if (!files.supervisor.includes("max_restart_attempts") || !files.supervisor.incl
 for (const marker of ["V3ReleaseGateSnapshot", "InstallerUpdateManifest", "StableBackupRestoreFlow", "write_v3_release_evidence"]) {
   if (!files.v3Release.includes(marker) && !files.runtime.includes(marker)) {
     violations.push(`v3 release gate must include ${marker}`);
+  }
+}
+
+for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v4.0.0-candidate.1"]) {
+  if (!files.v4Release.includes(marker) && !files.runtime.includes(marker)) {
+    violations.push(`v4 release gate must include ${marker}`);
   }
 }
 

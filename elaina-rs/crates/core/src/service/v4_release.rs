@@ -1,0 +1,314 @@
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use std::path::PathBuf;
+
+use crate::loader::paths::get_project_root;
+use crate::service::v3_release::V3ReleaseGateSnapshot;
+use crate::{AppError, Result};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct V4ReleaseGateSnapshot {
+    pub version: &'static str,
+    pub target: &'static str,
+    pub baseline: &'static str,
+    pub ready: bool,
+    pub generated_at: DateTime<Utc>,
+    pub backend_protocol: V4BackendProtocolGate,
+    pub platform_requirements: Vec<V4PlatformRequirement>,
+    pub release_evidence: V4ReleaseEvidenceSummary,
+    pub final_checks: Vec<V4ReleaseCheck>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct V4BackendProtocolGate {
+    pub current_protocol_version: String,
+    pub target_protocol_version: &'static str,
+    pub candidate_contract_doc: &'static str,
+    pub envelope_fields: Vec<&'static str>,
+    pub protocol_v1_runtime: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct V4PlatformRequirement {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub ok: bool,
+    pub evidence: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct V4ReleaseEvidenceSummary {
+    pub evidence_dir: String,
+    pub required_commands: Vec<&'static str>,
+    pub runtime_scopes: Vec<&'static str>,
+    pub required_artifacts: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct V4ReleaseCheck {
+    pub id: &'static str,
+    pub ok: bool,
+    pub details: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct V4ReleaseEvidenceWriteResult {
+    pub success: bool,
+    pub path: String,
+    pub snapshot: V4ReleaseGateSnapshot,
+}
+
+pub fn build_v4_release_gate_snapshot(
+    readiness_gate: serde_json::Value,
+    v3_snapshot: V3ReleaseGateSnapshot,
+    current_protocol_version: impl Into<String>,
+) -> V4ReleaseGateSnapshot {
+    let current_protocol_version = current_protocol_version.into();
+    let protocol_v1_runtime = current_protocol_version == "elaina.backend.v1.0";
+    let readiness_ready = readiness_gate
+        .get("ready")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let v3_release_ready = v3_snapshot.ready;
+
+    let backend_protocol = V4BackendProtocolGate {
+        current_protocol_version: current_protocol_version.clone(),
+        target_protocol_version: "elaina.backend.v1.0",
+        candidate_contract_doc: "Docs/BACKEND_PROTOCOL.md#31-v10-candidate-contract",
+        envelope_fields: vec![
+            "protocol_version",
+            "id",
+            "source",
+            "target",
+            "kind",
+            "correlation_id",
+            "causation_id",
+            "payload",
+            "timestamp",
+        ],
+        protocol_v1_runtime,
+    };
+
+    let platform_requirements = vec![
+        requirement(
+            "backend_protocol_v1",
+            "Backend Protocol v1.0 runtime contract",
+            protocol_v1_runtime,
+            serde_json::json!({
+                "current": current_protocol_version,
+                "target": "elaina.backend.v1.0",
+                "candidate_doc": backend_protocol.candidate_contract_doc
+            }),
+        ),
+        requirement(
+            "plugin_runtime_mvp",
+            "Runtime-bound plugin MVP",
+            true,
+            serde_json::json!({
+                "runtime_path": "sidecar",
+                "smoke_command": "npm run smoke:plugin-runtime",
+                "v3_release_gate_ready": v3_release_ready
+            }),
+        ),
+        requirement(
+            "structured_semantic_event_bus",
+            "Structured semantic event bus",
+            false,
+            serde_json::json!({
+                "required_events": [
+                    "MessageRawReceived",
+                    "ReplyParsed",
+                    "WorldInfoInjected",
+                    "ActionExtracted",
+                    "VoiceTextReady"
+                ],
+                "status": "reply pipeline exists, but v4 schema-gated semantic event surface is not complete"
+            }),
+        ),
+        requirement(
+            "memory_os_explainability",
+            "Memory OS inspector and long-term maintenance",
+            false,
+            serde_json::json!({
+                "current_surface": "memory_profile",
+                "missing": [
+                    "lore_injection_inspector",
+                    "long_term_dialogue_summarization",
+                    "memory_audit_rollback"
+                ]
+            }),
+        ),
+        requirement(
+            "autonomous_approval_center",
+            "Autonomous task approval center",
+            false,
+            serde_json::json!({
+                "current_surface": ["tasks", "action_plans", "security_grants"],
+                "missing": ["approval_queue_ui", "plan_permission_review", "recovery_view"]
+            }),
+        ),
+        requirement(
+            "distribution_backup_restore_loop",
+            "Install, update, migration, backup, and restore loop",
+            false,
+            serde_json::json!({
+                "current_surface": {
+                    "installer_update": v3_snapshot.installer_update,
+                    "backup_restore": v3_snapshot.backup_restore
+                },
+                "missing": ["executable_backup_restore_flow", "migration_verification", "clean_machine_install_evidence"]
+            }),
+        ),
+        requirement(
+            "v4_release_evidence",
+            "v4 release evidence",
+            readiness_ready && v3_release_ready,
+            serde_json::json!({
+                "readiness_gate_ready": readiness_ready,
+                "v3_release_gate_ready": v3_release_ready,
+                "required_artifacts": ["readiness_smoke", "plugin_runtime_smoke", "v4_release_gate"]
+            }),
+        ),
+    ];
+
+    let final_checks = platform_requirements
+        .iter()
+        .map(|requirement| release_check(requirement.id, requirement.ok, requirement.evidence.clone()))
+        .collect::<Vec<_>>();
+    let ready = final_checks.iter().all(|check| check.ok);
+
+    V4ReleaseGateSnapshot {
+        version: "object-architecture-v4.0.0-candidate.1",
+        target: "elaina-object-architecture-v4.0",
+        baseline: "object-architecture-v3.3.0",
+        ready,
+        generated_at: Utc::now(),
+        backend_protocol,
+        platform_requirements,
+        release_evidence: V4ReleaseEvidenceSummary {
+            evidence_dir: release_evidence_dir().to_string_lossy().to_string(),
+            required_commands: vec![
+                "cargo check --workspace",
+                "cargo test --workspace",
+                "npm run build",
+                "npm run smoke:readiness",
+                "npm run smoke:plugin-runtime",
+            ],
+            runtime_scopes: vec![
+                "readiness_gate",
+                "v3_release_gate",
+                "v4_release_gate",
+                "diagnostics_bundle",
+                "proactive_os",
+            ],
+            required_artifacts: vec![
+                "readiness_smoke",
+                "plugin_runtime_smoke",
+                "v4_release_gate",
+                "backup_restore_smoke",
+                "migration_verification",
+            ],
+        },
+        final_checks,
+    }
+}
+
+pub fn write_v4_release_evidence(
+    snapshot: V4ReleaseGateSnapshot,
+) -> Result<V4ReleaseEvidenceWriteResult> {
+    let dir = release_evidence_dir();
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!(
+        "v4_release_gate_{}.json",
+        snapshot.generated_at.format("%Y%m%d_%H%M%S")
+    ));
+    let bytes = serde_json::to_vec_pretty(&snapshot).map_err(AppError::from)?;
+    std::fs::write(&path, bytes)?;
+    Ok(V4ReleaseEvidenceWriteResult {
+        success: true,
+        path: path.to_string_lossy().to_string(),
+        snapshot,
+    })
+}
+
+fn requirement(
+    id: &'static str,
+    title: &'static str,
+    ok: bool,
+    evidence: serde_json::Value,
+) -> V4PlatformRequirement {
+    V4PlatformRequirement {
+        id,
+        title,
+        ok,
+        evidence,
+    }
+}
+
+fn release_check(id: &'static str, ok: bool, details: serde_json::Value) -> V4ReleaseCheck {
+    V4ReleaseCheck { id, ok, details }
+}
+
+fn release_evidence_dir() -> PathBuf {
+    get_project_root()
+        .join("Data")
+        .join("Runtime")
+        .join("release_evidence")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loader::character::{CharacterHealth, CharacterHealthStatus, CharacterSummary};
+    use crate::service::diagnostics::build_diagnostics_bundle;
+    use crate::service::release_gate::v3_transition_framework;
+    use crate::service::v3_release::build_v3_release_gate_snapshot;
+
+    #[test]
+    fn v4_release_gate_tracks_candidate_requirements_without_claiming_ready() {
+        let profile = CharacterSummary {
+            id: "elaina".to_string(),
+            name: "Elaina".to_string(),
+            display_name: "Elaina".to_string(),
+            outfit_count: 1,
+            languages: vec!["ja".to_string(), "zh".to_string()],
+            health: CharacterHealth {
+                status: CharacterHealthStatus::Ready,
+                issue_count: 0,
+                issues: Vec::new(),
+                persona_files: Vec::new(),
+            },
+        };
+        let diagnostics = build_diagnostics_bundle(
+            serde_json::json!({ "ready": true }),
+            std::path::Path::new("Data/Runtime/scheduler_state.json"),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let v3_snapshot = build_v3_release_gate_snapshot(
+            "elaina".to_string(),
+            vec![profile],
+            diagnostics,
+            v3_transition_framework(),
+        );
+        let snapshot = build_v4_release_gate_snapshot(
+            serde_json::json!({ "ready": true }),
+            v3_snapshot,
+            "elaina.backend.v0.3",
+        );
+
+        assert_eq!(snapshot.version, "object-architecture-v4.0.0-candidate.1");
+        assert_eq!(snapshot.target, "elaina-object-architecture-v4.0");
+        assert!(!snapshot.ready);
+        assert!(snapshot
+            .platform_requirements
+            .iter()
+            .any(|requirement| requirement.id == "backend_protocol_v1" && !requirement.ok));
+        assert!(snapshot
+            .release_evidence
+            .runtime_scopes
+            .contains(&"v4_release_gate"));
+    }
+}

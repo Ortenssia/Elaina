@@ -4,6 +4,8 @@ Target: `elaina-object-architecture-v4.0`
 
 Baseline: `object-architecture-v3.3.0`
 
+Current candidate gate: `object-architecture-v4.0.0-candidate.1`
+
 ## Positioning
 
 v3.3 closes the daily companion OS baseline: object protocol routing, proactive companionship, diagnostics, release evidence, and the v3 release gate are all present.
@@ -16,6 +18,15 @@ v4.0 should not be another broad refactor. It should promote Elaina from a matur
 - Explainable long-term memory and lore injection.
 - Controlled autonomous action with approval, audit, and recovery.
 - Install, update, backup, restore, and migration flows suitable for non-developer use.
+
+## Current Runtime Gate
+
+`runtime.elaina` now exposes `settings_read { scope: "v4_release_gate" }` and `settings_write { action: "write_v4_release_evidence" }`.
+
+This gate is intentionally strict: it records v4.0 as a candidate and reports which platform requirements are still incomplete instead of treating the existing v3.3 baseline as a v4 release. The first candidate keeps the release train honest by separating implemented surfaces from remaining graduation requirements:
+
+- Present: v4 release evidence surface, v1.0 candidate protocol documentation, sidecar plugin runtime evidence path, v3 readiness/release evidence reuse.
+- Remaining: runtime protocol version `elaina.backend.v1.0`, schema-gated semantic events, memory/lore explainability, autonomous approval center, executable backup/restore and migration verification.
 
 ## Version Runway
 
@@ -159,3 +170,11 @@ Turn 2: start v3.4 evidence automation and protocol v1.0 candidate documentation
 Turn 3: implement the first semantic event additions and malformed-output tests.
 
 Turn 4: choose the v3.8 plugin runtime preview path and add the smallest executable plugin smoke target. Status: sidecar preview and `npm run smoke:plugin-runtime` are implemented.
+
+## Three-Conversation v4 Push
+
+Conversation 1: add the v4 runtime release gate and candidate evidence writer so every remaining v4 requirement is queryable from the running object runtime. Status: `v4_release_gate` and `write_v4_release_evidence` are implemented as candidate.1.
+
+Conversation 2: promote protocol and semantic-event evidence toward v4 by wiring schema/version checks and structured semantic event requirements into runtime/test gates.
+
+Conversation 3: close the remaining platform graduation checks, bump the runtime readiness version to `object-architecture-v4.0.0`, and produce final v4 release evidence.

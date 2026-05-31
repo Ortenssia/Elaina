@@ -10,6 +10,7 @@ pub mod scheduler;
 pub mod speech;
 pub mod task;
 pub mod v3_release;
+pub mod v4_release;
 pub mod vision;
 
 #[cfg(test)]

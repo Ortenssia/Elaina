@@ -22,6 +22,7 @@ use crate::service::task::{
     ActionStepStatus, TaskPatch, TaskStatus,
 };
 use crate::service::v3_release::write_v3_release_evidence;
+use crate::service::v4_release::write_v4_release_evidence;
 use crate::{AppError, Result};
 
 impl super::AppRuntime {
@@ -60,6 +61,7 @@ impl super::AppRuntime {
             "diagnostics_bundle" => self.diagnostics_bundle(),
             "proactive_os" => self.proactive_os_snapshot(),
             "v3_release_gate" => self.v3_release_gate_snapshot(),
+            "v4_release_gate" => self.v4_release_gate_snapshot(),
             "v3_transition_framework" => {
                 serde_json::to_value(v3_transition_framework()).map_err(AppError::from)
             }
@@ -317,6 +319,10 @@ impl super::AppRuntime {
             "write_v3_release_evidence" => {
                 let snapshot = self.build_v3_release_gate_snapshot()?;
                 serde_json::to_value(write_v3_release_evidence(snapshot)?).map_err(AppError::from)
+            }
+            "write_v4_release_evidence" => {
+                let snapshot = self.build_v4_release_gate_snapshot()?;
+                serde_json::to_value(write_v4_release_evidence(snapshot)?).map_err(AppError::from)
             }
             "create_task" => {
                 let title = payload_str(command, "title")?;
