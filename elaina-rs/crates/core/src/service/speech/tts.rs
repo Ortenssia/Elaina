@@ -522,3 +522,33 @@ impl Capability for TtsService {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::fnv1a_64;
+
+    #[test]
+    fn fnv1a_64_is_deterministic() {
+        let a = fnv1a_64(b"hello world");
+        let b = fnv1a_64(b"hello world");
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn fnv1a_64_different_inputs_different_hashes() {
+        let h1 = fnv1a_64(b"hello");
+        let h2 = fnv1a_64(b"world");
+        assert_ne!(h1, h2);
+    }
+
+    #[test]
+    fn fnv1a_64_known_vector() {
+        // FNV-1a 64-bit: empty input → 0xcbf29ce484222325
+        assert_eq!(fnv1a_64(b""), 0xcbf29ce484222325);
+    }
+
+    #[test]
+    fn fnv1a_64_empty_vs_nonempty() {
+        assert_ne!(fnv1a_64(b""), fnv1a_64(b"a"));
+    }
+}

@@ -863,3 +863,41 @@ impl AppObject for SQLiteMemoryRepository {
         &self.metadata
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_conn_recovers_from_poisoned_mutex() {
+        let repo = SQLiteMemoryRepository::new_in_memory().unwrap();
+        // Poison the mutex by panicking while holding the lock
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = repo.conn.lock().unwrap();
+            panic!("simulated panic inside DB operation");
+        }));
+        assert!(result.is_err());
+        // After poisoning, lock_conn should recover and return a usable guard
+        let guard = repo.lock_conn();
+        // Verify the connection is still usable
+        guard
+            .execute_batch("CREATE TABLE IF NOT EXISTS test_recovery (id INTEGER);")
+            .unwrap();
+    }
+
+    #[test]
+    fn escape_like_pattern_escapes_special_chars() {
+        assert_eq!(escape_like_pattern("hello"), "hello");
+        assert_eq!(escape_like_pattern("100%"), "100\\%");
+        assert_eq!(escape_like_pattern("a_b"), "a\\_b");
+        assert_eq!(escape_like_pattern(r"path\to"), "path\\\\to");
+        assert_eq!(escape_like_pattern("%wild_card%"), "\\%wild\\_card\\%");
+    }
+
+    #[test]
+    fn escape_like_pattern_noop_on_safe_input() {
+        assert_eq!(escape_like_pattern("hello world"), "hello world");
+        assert_eq!(escape_like_pattern("abc123"), "abc123");
+        assert_eq!(escape_like_pattern(""), "");
+    }
+}

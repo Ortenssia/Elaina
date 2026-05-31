@@ -185,8 +185,8 @@ pub fn build_v3_release_gate_snapshot(
     let ready = final_checks.iter().all(|check| check.ok);
 
     V3ReleaseGateSnapshot {
-        version: "object-architecture-v3.0.0",
-        target: "elaina-object-architecture-v3.0",
+        version: "object-architecture-v3.2.0",
+        target: "elaina-object-architecture-v3.2",
         ready,
         generated_at: Utc::now(),
         profile_catalog: ProfileCatalogSummary {
@@ -284,7 +284,7 @@ mod tests {
             v3_transition_framework(),
         );
 
-        assert_eq!(snapshot.version, "object-architecture-v3.0.0");
+        assert_eq!(snapshot.version, "object-architecture-v3.2.0");
         assert!(snapshot.ready);
         assert!(snapshot
             .release_evidence

@@ -2,9 +2,9 @@
 
 ## Current Version
 
-`object-architecture-v3.0.0`
+`object-architecture-v3.2.0`
 
-This version closes the v3 daily-role OS release gate: protocol closure, proactive modes, diagnostics/recovery, profile management, installer/update runway, backup/restore flow, and release evidence are all visible through runtime scopes and the OS Console.
+v3.2 ships the structural re-organization pass: `interface/runtime.rs` (the largest file in the codebase at 2763 lines) has been modularized into 7 submodule files, each under 800 lines. The file-length guidelines were revised from a one-size-fits-all 500-line hard limit to a tiered 500/800 approach informed by Rust community practice. Quality foundation items (README, `cargo fmt`, `npm run build`, pre-release checklist) are in place. New unit tests cover `lock_conn()` mutex poisoning recovery, `escape_like_pattern()` SQL LIKE escaping, and `fnv1a_64()` TTS cache determinism, bringing the test suite from 77 to 84 tests. The `sqlite_memory.rs` split is deferred to v3.3 (865 lines, 65 over threshold).
 
 ## V3 Transition
 
