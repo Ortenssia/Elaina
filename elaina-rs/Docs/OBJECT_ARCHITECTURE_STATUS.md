@@ -471,19 +471,27 @@ Recommended next steps after v2.3 hardening:
 
 ## File-Length Guidelines
 
-Rust files are naturally longer than equivalent Python/JS/Go — type definitions, derive macros, trait impl blocks, doc comments, and `#[cfg(test)]` tests all add line count without adding cognitive load. A flat one-size-fits-all limit is therefore not appropriate.
+## File Organization Guidelines
 
-| Tier | Lines | Meaning |
-|------|-------|---------|
-| ✅ Normal | < 500 | No action needed |
-| 🟡 Review | 500–800 | Acceptable when the module has clear single responsibility. Ask "can this be split?" on each touch, but do not forcibly split. |
-| 🔴 Must-split | > 800 | Almost certainly has mixed responsibilities. Requires a split plan — not mechanical line-cutting, but splitting along responsibility boundaries. |
+The decision to split a file is driven by three questions, in descending order of importance:
 
-The real measure is module *depth*, not line count. A 600-line file with one responsibility and a narrow public interface is better than five 120-line files that expose intricate cross-module contracts. The line-count gate is a **conversation starter**, not a build gate.
+1. **Mixed responsibilities?** — Does the file serve more than one distinct concern? (A "concern" means: if someone describes what this file does, would they need the word "and"?)
+2. **Bug-prone boundaries?** — Are there implicit ordering dependencies, duplicated logic, or cross-cutting state that would benefit from an explicit interface?
+3. **Hard to read/maintain?** — Does a developer need to scroll past 300 lines of unrelated code to find what they're editing?
 
-Current must-split candidates:
-- `interface/runtime.rs` (2763 lines) — the central `CommandHandler` dispatcher has become a dumping ground; needs handler registration rather than another match arm
-- `database/sqlite_memory.rs` (865 lines) — multiple repository concerns mixed in one file
+Line count is **not** a primary criterion. It is a trailing indicator — a file with mixed concerns *tends* to be long, but length alone doesn't make a file bad. Rust files carry more lines than equivalent logic in other languages due to type annotations, derive macros, trait impls, and `#[cfg(test)]` modules; these add line count without adding cognitive load.
+
+| Signal | Lines | What it means |
+|--------|-------|---------------|
+| ✅ Clean | < 500 | Unlikely to be hiding mixed concerns |
+| 🟡 Check | 500–800 | Worth asking the three questions above on each touch, but do not split solely for line count |
+| 🔴 Investigate | > 800 | High probability of mixed concerns — investigate, but the fix may be *design change* (extracting an interface, registering handlers) rather than *file cutting* (splitting one large coherent module into many small ones) |
+
+The correct outcome of an 🔴 investigation might be: "this file is 900 lines of a single well-scoped abstraction; leave it alone." The wrong outcome is always: mechanical line-cutting that replaces one large coherent module with several small files that expose intricate cross-module contracts. A 600-line file with one responsibility is better than five 120-line files whose relationships you have to reconstruct.
+
+Current 🔴 investigate candidates:
+- `database/sqlite_memory.rs` (865 lines) — three repository concerns share one file: security audit/grants, task/action-plan persistence, and core memory operations. Splitting along these seams would reduce the chance of accidentally mixing security ledger queries with memory queries
+- `interface/runtime/settings.rs` (708 lines) — 🟡, not 🔴. Single responsibility (command handler surface). Investigated, kept as-is: splitting into read/write halves would create cross-file dependencies (`handle_settings_write` calls `handle_settings_read` for `first_run_state` detection) without reducing cognitive load
 
 ## Maturity Roadmap
 
