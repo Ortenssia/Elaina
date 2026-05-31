@@ -53,6 +53,7 @@ Files that typically contain version strings:
 - [ ] `npm run check:release-gate` passes against the new version
 - [ ] Release evidence can be written: `settings_write { action: "write_v3_release_evidence" }`
 - [ ] If preparing v3.4 or later, `npm run smoke:readiness` writes readiness smoke evidence or is explicitly deferred with rationale
+- [ ] If preparing v3.8 or later, `npm run smoke:plugin-runtime` writes plugin runtime smoke evidence or is explicitly deferred with rationale
 
 ### 7. File-Length Audit
 

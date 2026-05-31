@@ -208,7 +208,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         match crate::plugin::runtime::scan_plugins(&plugins_dir) {
             Ok(discovered) => {
                 for plugin in discovered {
-                    if let Err(e) = plugin.manifest.register_descriptors(&registry) {
+                    if let Err(e) = plugin.register_descriptors(&registry) {
                         tracing::error!(
                             "Failed to register descriptors for plugin '{}': {}",
                             plugin.manifest.id,

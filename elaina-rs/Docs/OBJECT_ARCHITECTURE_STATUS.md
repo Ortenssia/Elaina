@@ -457,7 +457,7 @@ The v3 transition program is closed and v3.3 is the active baseline. The next li
 - **v3.5 Protocol hardening**: prepare the `elaina.backend.v1.0` candidate contract.
 - **v3.6 Semantic pipeline**: finish structured reply and semantic event channels.
 - **v3.7 Memory OS explainability**: add long-term summarization and lore injection diagnostics.
-- **v3.8 Plugin runtime preview**: load at least one executable plugin capability/provider path.
+- **v3.8 Plugin runtime preview**: sidecar process selected as the preview runtime path; `runtime_impl` capability descriptors can now execute through an isolated sidecar, and `npm run smoke:plugin-runtime` proves discovery, grant-aware invocation, and audit.
 - **v3.9 Distribution RC**: validate clean install, backup/restore, migration, and tiered soak evidence.
 
 ### v3.4 acceptance gates

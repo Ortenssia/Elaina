@@ -95,14 +95,16 @@ Acceptance:
 
 Goal: move plugins from descriptors to executable runtime extensions.
 
+Chosen preview path: sidecar process. WASM remains a possible future runtime, but v3.8 intentionally does not implement both paths.
+
 Deliverables:
 
-- Choose one runtime implementation path for the preview: sidecar process or WASM. Do not implement both in the same milestone.
-- Load runtime-bound plugin capabilities/providers from plugin directories.
+- Choose one runtime implementation path for the preview: sidecar process or WASM. Do not implement both in the same milestone. Status: sidecar selected.
+- Load runtime-bound plugin capabilities/providers from plugin directories. Status: capability descriptors with `runtime_impl` are bound to an isolated one-shot sidecar invocation.
 - Preserve plugin source identity through `plugin_invoke`, authorization, command dispatch, and audit.
-- Add plugin failure isolation so a broken plugin cannot crash core runtime.
+- Add plugin failure isolation so a broken plugin cannot crash core runtime. Status: sidecars run out-of-process with timeout, exit-status, stderr, UTF-8, and JSON parse failures mapped to runtime errors.
 - Extend grant scopes for files, devices, network, model calls, and selected capabilities.
-- Ship one minimal plugin example.
+- Ship one minimal plugin example. Status: `npm run smoke:plugin-runtime` generates and invokes an echo sidecar plugin as release evidence.
 
 Acceptance:
 
@@ -156,4 +158,4 @@ Turn 2: start v3.4 evidence automation and protocol v1.0 candidate documentation
 
 Turn 3: implement the first semantic event additions and malformed-output tests.
 
-Turn 4: choose the v3.8 plugin runtime preview path and add the smallest executable plugin smoke target.
+Turn 4: choose the v3.8 plugin runtime preview path and add the smallest executable plugin smoke target. Status: sidecar preview and `npm run smoke:plugin-runtime` are implemented.

@@ -308,6 +308,14 @@ Plugin manifests may register:
 
 Descriptor registration does not imply executable code is loaded. Runtime-bound plugin implementations must still provide an object/capability/provider implementation.
 
+The v3.8 preview runtime path is sidecar process execution. A plugin manifest may set `runtime_impl` to a relative executable or script path inside the plugin directory. When `scan_plugins` discovers that path, declared capabilities are registered as runtime-bound capabilities. Invocation rules:
+
+- `plugin_invoke` still creates the nested command, preserving the plugin `source`.
+- `SecurityGuard` and persistent `security_grants` authorize the nested command before the sidecar runs.
+- The sidecar receives JSON on stdin with `schema_id: "elaina.plugin.sidecar.invoke"`, `schema_version: "0.1"`, `plugin_id`, `source_id`, `capability_id`, and the original `CapabilityInput`.
+- The sidecar returns JSON on stdout. It may return `{ "ok": true, "payload": {}, "artifacts": [] }`, `{ "ok": false, "error": "..." }`, or a raw JSON payload value.
+- Timeout, non-zero exit, stderr, invalid UTF-8, and invalid JSON are treated as plugin runtime failures, not core runtime crashes.
+
 Plugin manifests may also declare a security profile:
 
 - `source_id`: the caller principal used for audit and later authorization, defaulting to `plugin.<id>`.

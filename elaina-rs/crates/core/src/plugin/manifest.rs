@@ -1,8 +1,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::future::BoxFuture;
+use tokio::io::AsyncWriteExt;
 
 use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityOutput,
@@ -56,6 +60,14 @@ impl PluginManifest {
     }
 
     pub fn register_descriptors(&self, registry: &ObjectRegistry) -> Result<()> {
+        self.register_descriptors_with_runtime(registry, None)
+    }
+
+    pub fn register_descriptors_with_runtime(
+        &self,
+        registry: &ObjectRegistry,
+        runtime_impl: Option<PathBuf>,
+    ) -> Result<()> {
         let security_profile = self.security_profile();
         let mut plugin_metadata = ObjectMetadata::new(
             format!("plugin.{}", self.id),
@@ -63,7 +75,12 @@ impl PluginManifest {
             self.name.clone(),
         );
         plugin_metadata.version = self.version.clone();
-        plugin_metadata.extra = security_profile.to_extra();
+        plugin_metadata.extra = merge_extra(
+            security_profile.to_extra(),
+            json!({
+                "runtime": runtime_extra(runtime_impl.as_ref()),
+            }),
+        );
         registry.register_object(Arc::new(DescriptorObject::new(plugin_metadata)))?;
 
         for object in &self.objects {
@@ -81,6 +98,7 @@ impl PluginManifest {
             registry.register_capability(Arc::new(ManifestCapability::new(
                 capability.clone(),
                 &security_profile,
+                runtime_impl.clone(),
             )))?;
         }
 
@@ -101,6 +119,19 @@ impl PluginManifest {
             trusted: self.trusted,
             permissions: self.permissions.clone(),
         }
+    }
+}
+
+fn runtime_extra(runtime_impl: Option<&PathBuf>) -> Value {
+    match runtime_impl {
+        Some(path) => json!({
+            "kind": "sidecar",
+            "path": path,
+            "protocol": "elaina.plugin.sidecar.v0.1",
+        }),
+        None => json!({
+            "kind": "descriptor_only",
+        }),
     }
 }
 
@@ -140,10 +171,22 @@ fn merge_extra(existing: Value, addition: Value) -> Value {
 struct ManifestCapability {
     metadata: ObjectMetadata,
     descriptor: CapabilityDescriptor,
+    runtime_binding: Option<PluginRuntimeBinding>,
+}
+
+#[derive(Debug, Clone)]
+struct PluginRuntimeBinding {
+    plugin_id: String,
+    source_id: String,
+    impl_path: PathBuf,
 }
 
 impl ManifestCapability {
-    fn new(mut descriptor: CapabilityDescriptor, profile: &PluginSecurityProfile) -> Self {
+    fn new(
+        mut descriptor: CapabilityDescriptor,
+        profile: &PluginSecurityProfile,
+        runtime_impl: Option<PathBuf>,
+    ) -> Self {
         let permission = profile.permission_for(&descriptor.id).cloned();
         descriptor.description = if permission.is_some() {
             descriptor.description
@@ -157,6 +200,7 @@ impl ManifestCapability {
             json!({
                 "plugin": profile.to_extra(),
                 "permission": permission,
+                "runtime": runtime_extra(runtime_impl.as_ref()),
             }),
         );
         Self {
@@ -166,6 +210,11 @@ impl ManifestCapability {
                 descriptor.name.clone(),
             ),
             descriptor,
+            runtime_binding: runtime_impl.map(|impl_path| PluginRuntimeBinding {
+                plugin_id: profile.plugin_id.clone(),
+                source_id: profile.source_id.clone(),
+                impl_path,
+            }),
         }
     }
 }
@@ -181,14 +230,161 @@ impl Capability for ManifestCapability {
         &self.descriptor
     }
 
-    fn execute<'a>(&'a self, _input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
         Box::pin(async move {
-            Err(AppError::Unsupported(format!(
-                "Plugin capability {} has no runtime binding",
-                self.descriptor.id
-            )))
+            if let Some(binding) = self.runtime_binding.clone() {
+                execute_sidecar_capability(&binding, &self.descriptor.id, input).await
+            } else {
+                Err(AppError::Unsupported(format!(
+                    "Plugin capability {} has no runtime binding",
+                    self.descriptor.id
+                )))
+            }
         })
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct SidecarCapabilityOutput {
+    #[serde(default = "default_sidecar_ok")]
+    ok: bool,
+    #[serde(default)]
+    payload: Value,
+    #[serde(default)]
+    artifacts: Vec<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+fn default_sidecar_ok() -> bool {
+    true
+}
+
+async fn execute_sidecar_capability(
+    binding: &PluginRuntimeBinding,
+    capability_id: &str,
+    input: CapabilityInput,
+) -> Result<CapabilityOutput> {
+    let envelope = json!({
+        "schema_id": "elaina.plugin.sidecar.invoke",
+        "schema_version": "0.1",
+        "plugin_id": binding.plugin_id,
+        "source_id": binding.source_id,
+        "capability_id": capability_id,
+        "input": input,
+    });
+    let mut command = sidecar_command(&binding.impl_path)?;
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = command.spawn().map_err(AppError::Io)?;
+    if let Some(stdin) = child.stdin.as_mut() {
+        stdin
+            .write_all(serde_json::to_string(&envelope)?.as_bytes())
+            .await
+            .map_err(AppError::Io)?;
+    }
+    drop(child.stdin.take());
+
+    let output = tokio::time::timeout(Duration::from_secs(5), child.wait_with_output())
+        .await
+        .map_err(|_| {
+            AppError::Other(format!(
+                "Plugin sidecar '{}' timed out",
+                binding.impl_path.display()
+            ))
+        })?
+        .map_err(AppError::Io)?;
+
+    if !output.status.success() {
+        return Err(AppError::Other(format!(
+            "Plugin sidecar '{}' exited with status {:?}: {}",
+            binding.impl_path.display(),
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+
+    let stdout = String::from_utf8(output.stdout).map_err(|error| {
+        AppError::Parse(format!(
+            "Plugin sidecar '{}' returned non-UTF8 output: {error}",
+            binding.impl_path.display()
+        ))
+    })?;
+    let value: Value = serde_json::from_str(stdout.trim()).map_err(|error| {
+        AppError::Parse(format!(
+            "Plugin sidecar '{}' returned invalid JSON: {error}",
+            binding.impl_path.display()
+        ))
+    })?;
+    let output = if value.get("payload").is_some()
+        || value.get("artifacts").is_some()
+        || value.get("ok").is_some()
+        || value.get("error").is_some()
+    {
+        serde_json::from_value::<SidecarCapabilityOutput>(value)?
+    } else {
+        SidecarCapabilityOutput {
+            ok: true,
+            payload: value,
+            artifacts: Vec::new(),
+            error: None,
+        }
+    };
+    if !output.ok {
+        return Err(AppError::Other(output.error.unwrap_or_else(|| {
+            format!("Plugin sidecar '{}' failed", binding.impl_path.display())
+        })));
+    }
+
+    Ok(CapabilityOutput {
+        payload: output.payload,
+        artifacts: output.artifacts,
+    })
+}
+
+fn sidecar_command(path: &std::path::Path) -> Result<tokio::process::Command> {
+    let command_path = command_safe_path(path);
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mut command = match extension.as_str() {
+        "cmd" | "bat" if cfg!(target_os = "windows") => {
+            let mut command = tokio::process::Command::new("cmd");
+            command.arg("/C").arg(&command_path);
+            command
+        }
+        "ps1" if cfg!(target_os = "windows") => {
+            let mut command = tokio::process::Command::new("powershell");
+            command
+                .arg("-NoProfile")
+                .arg("-ExecutionPolicy")
+                .arg("Bypass")
+                .arg("-File")
+                .arg(&command_path);
+            command
+        }
+        _ => tokio::process::Command::new(&command_path),
+    };
+    if let Some(parent) = path.parent() {
+        command.current_dir(command_safe_path(parent));
+    }
+    Ok(command)
+}
+
+fn command_safe_path(path: &std::path::Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path.to_path_buf()
 }
 
 struct ManifestProvider {
