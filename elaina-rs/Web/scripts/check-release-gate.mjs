@@ -14,6 +14,9 @@ const files = {
   runtime: read("crates", "core", "src", "interface", "runtime.rs"),
   releaseGate: read("crates", "core", "src", "service", "release_gate.rs"),
   proactiveOs: read("crates", "core", "src", "service", "proactive_os.rs"),
+  diagnostics: read("crates", "core", "src", "service", "diagnostics.rs"),
+  scheduler: read("crates", "core", "src", "service", "scheduler.rs"),
+  supervisor: read("crates", "core", "src", "supervisor", "mod.rs"),
 };
 
 const violations = [];
@@ -30,7 +33,7 @@ for (const command of ["window_open", "window_close"]) {
   }
 }
 
-for (const scope of ["readiness_gate", "v3_transition_framework", "proactive_os"]) {
+for (const scope of ["readiness_gate", "v3_transition_framework", "proactive_os", "diagnostics_bundle"]) {
   if (!files.releaseGate.includes(scope) || !files.runtime.includes(scope)) {
     violations.push(`${scope} must be exposed by the runtime and v3 release gate`);
   }
@@ -44,6 +47,20 @@ for (const mode of ["focus", "quiet", "companion", "maintenance"]) {
 
 if (!files.proactiveOs.includes("proactive_policy_allows_auto_execute")) {
   violations.push("proactive OS must expose a scheduler auto-execute policy");
+}
+
+for (const marker of ["DiagnosticsBundle", "BackupRestorePlan", "write_diagnostics_bundle"]) {
+  if (!files.diagnostics.includes(marker) && !files.runtime.includes(marker)) {
+    violations.push(`diagnostics gate must include ${marker}`);
+  }
+}
+
+if (!files.scheduler.includes("preserve_corrupt_scheduler_state")) {
+  violations.push("scheduler state corruption must preserve a corrupt copy and recover defaults");
+}
+
+if (!files.supervisor.includes("max_restart_attempts") || !files.supervisor.includes("restart_limited")) {
+  violations.push("supervisor status must report restart limits");
 }
 
 if (!files.packageJson.includes('"check:release-gate"')) {

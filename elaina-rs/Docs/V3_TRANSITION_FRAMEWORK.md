@@ -52,6 +52,12 @@ Required outcomes:
 - SQLite backup/restore plan and smoke path.
 - Scheduler-state corruption recovery.
 
+Runtime surface:
+- `runtime.elaina` exposes `settings_read { scope: "diagnostics_bundle" }`.
+- `runtime.elaina` supports `settings_write { action: "write_diagnostics_bundle" }`.
+- Scheduler state loading preserves corrupt state files and restores default jobs.
+- Service supervisor status reports restart attempts, max restart attempts, and restart-limited state.
+
 Exit gate:
 - `cargo test -p elaina-core`
 - Supervisor recovery tests.
@@ -87,6 +93,7 @@ Required runtime scopes:
 - `readiness_gate`
 - `v3_transition_framework`
 - `proactive_os`
+- `diagnostics_bundle`
 
 Required protocol commands:
 - `window_quit`

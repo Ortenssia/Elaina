@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod diagnostics;
 pub mod dialogue;
 pub mod media;
 pub mod memory;

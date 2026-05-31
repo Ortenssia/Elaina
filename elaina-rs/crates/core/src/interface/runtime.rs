@@ -19,6 +19,7 @@ use crate::loader::paths::{
     get_characters_dir, get_config_dir, get_project_root, list_available_skins,
 };
 use crate::renderer::resource::ensure_psd_cache;
+use crate::service::diagnostics::{build_diagnostics_bundle, write_diagnostics_bundle};
 use crate::service::memory::profile::build_memory_profile;
 use crate::service::memory::rules::classify_intimacy_level;
 use crate::service::proactive_os::{
@@ -332,6 +333,7 @@ impl AppRuntime {
             "memory_profile" => serde_json::to_value(build_memory_profile(self.repo.as_ref())?)
                 .map_err(AppError::from),
             "readiness_gate" => self.v1_readiness_gate(),
+            "diagnostics_bundle" => self.diagnostics_bundle(),
             "proactive_os" => self.proactive_os_snapshot(),
             "v3_transition_framework" => serde_json::to_value(v3_transition_framework())
                 .map_err(AppError::from),
@@ -563,6 +565,10 @@ impl AppRuntime {
                     *guard = mode;
                 }
                 self.proactive_os_snapshot()
+            }
+            "write_diagnostics_bundle" => {
+                let bundle = self.build_diagnostics_bundle_value()?;
+                serde_json::to_value(write_diagnostics_bundle(bundle)?).map_err(AppError::from)
             }
             "create_task" => {
                 let title = payload_str(command, "title")?;
@@ -1059,6 +1065,8 @@ impl AppRuntime {
             && matches!(command_kind_from_wire("window_open"), CommandKind::WindowOpen)
             && matches!(command_kind_from_wire("window_close"), CommandKind::WindowClose);
         let proactive_os_surface_ok = self.proactive_os_snapshot().is_ok();
+        let diagnostics_bundle_ok =
+            self.repo.get_security_audit_log(1).is_ok() && self.scheduler_state_path.exists();
 
         let checks = vec![
             readiness_check(
@@ -1158,6 +1166,16 @@ impl AppRuntime {
                     "scope": "proactive_os",
                     "modes": ["focus", "quiet", "companion", "maintenance"],
                     "write_action": "set_proactive_mode"
+                }),
+            ),
+            readiness_check(
+                "diagnostics_recovery",
+                diagnostics_bundle_ok,
+                serde_json::json!({
+                    "scope": "diagnostics_bundle",
+                    "write_action": "write_diagnostics_bundle",
+                    "scheduler_corruption": "preserve_and_restore_defaults",
+                    "supervisor_restart_limit": 3
                 }),
             ),
         ];
@@ -1332,6 +1350,21 @@ impl AppRuntime {
             self.repo.get_security_grants()?,
         );
         serde_json::to_value(snapshot).map_err(AppError::from)
+    }
+
+    fn build_diagnostics_bundle_value(&self) -> Result<crate::service::diagnostics::DiagnosticsBundle> {
+        Ok(build_diagnostics_bundle(
+            self.v1_readiness_gate()?,
+            &self.scheduler_state_path,
+            self.scheduler.list(),
+            self.tasks.list(),
+            self.action_plans.list(),
+            self.repo.get_security_audit_log(24)?,
+        ))
+    }
+
+    fn diagnostics_bundle(&self) -> Result<serde_json::Value> {
+        serde_json::to_value(self.build_diagnostics_bundle_value()?).map_err(AppError::from)
     }
 
     async fn execute_action_plan(&self, command: &AppCommand, plan_id: &str) -> Result<ActionPlan> {

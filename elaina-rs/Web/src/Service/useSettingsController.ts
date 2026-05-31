@@ -18,6 +18,7 @@ import {
   type TaskRecord,
   type CapabilityDescriptor,
   type CharacterSummary,
+  type DiagnosticsBundle,
 } from "./commandBus";
 import type { RuntimeSnapshotUpdate } from "./runtimeSnapshot";
 import type { ClearScopes, NewLoreDraft, RouteKey, SettingsTab } from "./settingsTypes";
@@ -141,6 +142,7 @@ export const useSettingsController = ({
   const [schedulerJobs, setSchedulerJobs] = useState<SchedulerJob[]>([]);
   const [schedulerState, setSchedulerState] = useState<SchedulerState | null>(null);
   const [proactiveOs, setProactiveOs] = useState<ProactiveOsSnapshot | null>(null);
+  const [diagnosticsBundle, setDiagnosticsBundle] = useState<DiagnosticsBundle | null>(null);
   const [memoryProfile, setMemoryProfile] = useState<MemoryProfile | null>(null);
   const [serviceLogTail, setServiceLogTail] = useState<ServiceLogTail | null>(null);
 
@@ -183,6 +185,9 @@ export const useSettingsController = ({
 
         const proactiveData = await commandBus.getProactiveOs();
         setProactiveOs(proactiveData);
+
+        const diagnosticsData = await commandBus.getDiagnosticsBundle();
+        setDiagnosticsBundle(diagnosticsData);
 
         const loreData = await commandBus.getLoreEntries();
         setLoreEntries(loreData);
@@ -470,6 +475,7 @@ export const useSettingsController = ({
         actionPlanData,
         schedulerData,
         proactiveData,
+        diagnosticsData,
         services,
         auditData,
         grantData,
@@ -481,6 +487,7 @@ export const useSettingsController = ({
         commandBus.listActionPlans(),
         commandBus.getSchedulerState(),
         commandBus.getProactiveOs(),
+        commandBus.getDiagnosticsBundle(),
         commandBus.getTtsServiceStatus(),
         commandBus.getSecurityAuditLog(),
         commandBus.getSecurityGrants(),
@@ -493,6 +500,7 @@ export const useSettingsController = ({
       setSchedulerState(schedulerData);
       setSchedulerJobs(schedulerData.jobs);
       setProactiveOs(proactiveData);
+      setDiagnosticsBundle(diagnosticsData);
       setTtsServices(services);
       setSecurityAuditLog(auditData);
       setSecurityGrants(grantData);
@@ -504,15 +512,17 @@ export const useSettingsController = ({
   };
 
   const refreshSchedulerQueues = async () => {
-    const [schedulerData, proactiveData, taskData, actionPlanData] = await Promise.all([
+    const [schedulerData, proactiveData, diagnosticsData, taskData, actionPlanData] = await Promise.all([
       commandBus.getSchedulerState(),
       commandBus.getProactiveOs(),
+      commandBus.getDiagnosticsBundle(),
       commandBus.listTasks(),
       commandBus.listActionPlans(),
     ]);
     setSchedulerState(schedulerData);
     setSchedulerJobs(schedulerData.jobs);
     setProactiveOs(proactiveData);
+    setDiagnosticsBundle(diagnosticsData);
     setTasks(taskData);
     setActionPlans(actionPlanData);
   };
@@ -524,6 +534,16 @@ export const useSettingsController = ({
       showSystemNotice(`主动模式已切换为 ${mode}。`, 2500);
     } catch (err) {
       showSystemNotice(`主动模式切换失败: ${err}`, 5000);
+    }
+  };
+
+  const writeDiagnosticsBundle = async () => {
+    try {
+      const result = await commandBus.writeDiagnosticsBundle();
+      setDiagnosticsBundle(result.bundle);
+      showSystemNotice(`诊断包已写入: ${result.path}`, 6000);
+    } catch (err) {
+      showSystemNotice(`诊断包导出失败: ${err}`, 6000);
     }
   };
 
@@ -790,6 +810,7 @@ export const useSettingsController = ({
     schedulerJobs,
     schedulerState,
     proactiveOs,
+    diagnosticsBundle,
     memoryProfile,
     serviceLogTail,
     registeredProviders,
@@ -811,6 +832,7 @@ export const useSettingsController = ({
     disableSchedulerJob,
     tickScheduler,
     setProactiveMode,
+    writeDiagnosticsBundle,
     updateRoute,
     routeProviderOptions,
     routeModelOptions,

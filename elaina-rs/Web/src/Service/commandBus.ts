@@ -375,6 +375,47 @@ export interface ServiceLogTail {
   tail: string;
 }
 
+export interface DiagnosticsBundle {
+  version: string;
+  generated_at: string;
+  readiness_gate: unknown;
+  degraded_state: {
+    status: "ready" | "degraded" | string;
+    failed_tasks: number;
+    running_tasks: number;
+    failed_action_plans: number;
+    running_action_plans: number;
+    scheduler_jobs: number;
+    supervisor_policy: {
+      restart_limit: number;
+      degraded_state_visible: boolean;
+      recovery_command: string;
+      log_tail_command: string;
+    };
+  };
+  scheduler_recovery: {
+    state_path: string;
+    state_readable: boolean;
+    corruption_recovery: string;
+    recovered_job_count: number;
+  };
+  backup_restore: {
+    checkpoint_dir: string;
+    sqlite_candidates: string[];
+    smoke_manifest: string[];
+    restore_order: string[];
+  };
+  task_count: number;
+  action_plan_count: number;
+  recent_security_audit: unknown[];
+}
+
+export interface DiagnosticsWriteResult {
+  success: boolean;
+  path: string;
+  bundle: DiagnosticsBundle;
+}
+
 export interface PluginInvokePayload {
   source: string;
   target: string;
@@ -730,6 +771,16 @@ export const commandBus = {
   getProactiveOs: () =>
     dispatchProtocolPayload<ProactiveOsSnapshot>("runtime.elaina", "settings_read", {
       scope: "proactive_os",
+    }),
+
+  getDiagnosticsBundle: () =>
+    dispatchProtocolPayload<DiagnosticsBundle>("runtime.elaina", "settings_read", {
+      scope: "diagnostics_bundle",
+    }),
+
+  writeDiagnosticsBundle: () =>
+    dispatchProtocolPayload<DiagnosticsWriteResult>("runtime.elaina", "settings_write", {
+      action: "write_diagnostics_bundle",
     }),
 
   setProactiveMode: (mode: ProactiveModeId) =>

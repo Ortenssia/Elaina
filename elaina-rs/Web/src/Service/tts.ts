@@ -74,6 +74,9 @@ export interface TtsServiceStatus {
   online: boolean;
   supervisor_status?: string;
   managed_pid?: number | null;
+  restart_attempts?: number;
+  max_restart_attempts?: number;
+  restart_limited?: boolean;
   log_path?: string | null;
 }
 

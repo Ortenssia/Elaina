@@ -12,6 +12,7 @@ import type {
   ProviderDescriptor,
   CapabilityDescriptor,
   CharacterSummary,
+  DiagnosticsBundle,
   MemoryProfile,
   ProactiveModeId,
   ProactiveOsSnapshot,
@@ -86,6 +87,7 @@ export interface SettingsPanelModel {
   schedulerJobs: SchedulerJob[];
   schedulerState: SchedulerState | null;
   proactiveOs: ProactiveOsSnapshot | null;
+  diagnosticsBundle: DiagnosticsBundle | null;
   tasks: TaskRecord[];
   actionPlans: ActionPlan[];
   memoryProfile: MemoryProfile | null;
@@ -123,6 +125,7 @@ export interface SettingsPanelActions {
   onDisableSchedulerJob: (id: string) => void;
   onTickScheduler: () => void;
   onSetProactiveMode: (mode: ProactiveModeId) => void;
+  onWriteDiagnosticsBundle: () => void;
   onForceState: (newIntimacy: number | null, newMood: string | null) => void;
   onSetSkin: () => void;
   onClearMemory: () => void;
@@ -172,6 +175,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     schedulerJobs,
     schedulerState,
     proactiveOs,
+    diagnosticsBundle,
     tasks,
     actionPlans,
     memoryProfile,
@@ -208,6 +212,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     onDisableSchedulerJob,
     onTickScheduler,
     onSetProactiveMode,
+    onWriteDiagnosticsBundle,
     onForceState,
     onSetSkin,
     onClearMemory,
@@ -275,6 +280,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           schedulerJobs={schedulerJobs}
           schedulerState={schedulerState}
           proactiveOs={proactiveOs}
+          diagnosticsBundle={diagnosticsBundle}
           tasks={tasks}
           actionPlans={actionPlans}
           memoryProfile={memoryProfile}
@@ -298,6 +304,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           onDisableSchedulerJob={onDisableSchedulerJob}
           onTickScheduler={onTickScheduler}
           onSetProactiveMode={onSetProactiveMode}
+          onWriteDiagnosticsBundle={onWriteDiagnosticsBundle}
         />
 
         <SettingsTabGeneral

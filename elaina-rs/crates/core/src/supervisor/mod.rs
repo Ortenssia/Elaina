@@ -55,6 +55,9 @@ pub struct ExternalServiceStatus {
     pub label: String,
     pub status: ProcessStatus,
     pub pid: Option<u32>,
+    pub restart_attempts: u32,
+    pub max_restart_attempts: u32,
+    pub restart_limited: bool,
     pub expected_port: Option<u16>,
     pub health_check_url: Option<String>,
     pub last_error: Option<String>,
@@ -73,6 +76,8 @@ pub struct ManagedProcess {
     status: RwLock<ProcessStatus>,
     pid: RwLock<Option<u32>>,
     last_error: RwLock<Option<String>>,
+    restart_attempts: RwLock<u32>,
+    max_restart_attempts: u32,
     child_opt: Mutex<Option<tokio::process::Child>>,
 }
 
@@ -83,6 +88,8 @@ impl ManagedProcess {
             status: RwLock::new(ProcessStatus::Stopped),
             pid: RwLock::new(None),
             last_error: RwLock::new(None),
+            restart_attempts: RwLock::new(0),
+            max_restart_attempts: 3,
             child_opt: Mutex::new(None),
         }
     }
@@ -114,6 +121,9 @@ impl ManagedProcess {
             label: self.manifest.label.clone(),
             status: self.status(),
             pid: *self.pid.read().unwrap(),
+            restart_attempts: *self.restart_attempts.read().unwrap(),
+            max_restart_attempts: self.max_restart_attempts,
+            restart_limited: *self.restart_attempts.read().unwrap() >= self.max_restart_attempts,
             expected_port: self.manifest.expected_port,
             health_check_url: self.manifest.health_check_url.clone(),
             last_error: self.last_error.read().unwrap().clone(),
@@ -165,6 +175,18 @@ impl ExternalProcessSupervisor {
         if child_guard.is_some() {
             return Ok(()); // Already running
         }
+        if *proc.restart_attempts.read().unwrap() >= proc.max_restart_attempts {
+            *proc.status.write().unwrap() = ProcessStatus::Failed;
+            *proc.last_error.write().unwrap() = Some(format!(
+                "Restart limit reached ({}/{})",
+                *proc.restart_attempts.read().unwrap(),
+                proc.max_restart_attempts
+            ));
+            return Err(AppError::Other(format!(
+                "Restart limit reached for {}",
+                proc.manifest.id
+            )));
+        }
 
         *proc.status.write().unwrap() = ProcessStatus::Starting;
 
@@ -200,6 +222,7 @@ impl ExternalProcessSupervisor {
             Ok(child) => {
                 *proc.pid.write().unwrap() = child.id();
                 *proc.last_error.write().unwrap() = None;
+                *proc.restart_attempts.write().unwrap() += 1;
                 *child_guard = Some(child);
                 *proc.status.write().unwrap() = ProcessStatus::Degraded;
 
@@ -265,6 +288,7 @@ impl ExternalProcessSupervisor {
                 .filter_map(|(id, proc)| {
                     if proc.manifest.restart == RestartPolicy::OnFailure
                         && proc.status() == ProcessStatus::Failed
+                        && *proc.restart_attempts.read().unwrap() < proc.max_restart_attempts
                     {
                         Some(id.clone())
                     } else {
@@ -416,6 +440,8 @@ mod tests {
         assert_eq!(status.status, ProcessStatus::Stopped);
         assert_eq!(status.kind, "test");
         assert_eq!(status.label, "Test Service");
+        assert_eq!(status.max_restart_attempts, 3);
+        assert!(!status.restart_limited);
     }
 
     #[test]
@@ -449,5 +475,40 @@ mod tests {
         let tail = supervisor.read_log_tail("service.log", 12).unwrap();
         assert_eq!(tail.tail, "econd\nthird\n");
         let _ = std::fs::remove_file(log_path);
+    }
+
+    #[tokio::test]
+    async fn restart_limit_blocks_start_and_is_reported() {
+        let (event_bus, _rx) = EventBus::new(8);
+        let supervisor = ExternalProcessSupervisor::new(event_bus);
+        supervisor
+            .register(ExternalServiceManifest {
+                id: "service.limited".into(),
+                kind: "test".into(),
+                label: "Limited Service".into(),
+                command: "missing-command".into(),
+                args: Vec::new(),
+                cwd: PathBuf::from("."),
+                env: HashMap::new(),
+                health_check_url: None,
+                expected_port: None,
+                restart: RestartPolicy::OnFailure,
+                log_path: None,
+            })
+            .unwrap();
+        let proc = supervisor
+            .processes
+            .read()
+            .unwrap()
+            .get("service.limited")
+            .cloned()
+            .unwrap();
+        *proc.restart_attempts.write().unwrap() = proc.max_restart_attempts;
+
+        let result = supervisor.start("service.limited").await;
+        assert!(result.is_err());
+        let status = supervisor.status("service.limited").unwrap();
+        assert_eq!(status.status, ProcessStatus::Failed);
+        assert!(status.restart_limited);
     }
 }

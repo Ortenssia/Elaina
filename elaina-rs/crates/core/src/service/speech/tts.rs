@@ -265,6 +265,9 @@ impl TtsService {
                         .map(|status| format!("{:?}", status.status).to_ascii_lowercase())
                         .unwrap_or_else(|| "unregistered".into()),
                     managed_pid: supervised.as_ref().and_then(|status| status.pid),
+                    restart_attempts: supervised.as_ref().map(|status| status.restart_attempts),
+                    max_restart_attempts: supervised.as_ref().map(|status| status.max_restart_attempts),
+                    restart_limited: supervised.as_ref().map(|status| status.restart_limited),
                     log_path: supervised.and_then(|status| status.log_path),
                 }
             })
@@ -387,6 +390,9 @@ pub struct TtsServiceStatus {
     pub online: bool,
     pub supervisor_status: String,
     pub managed_pid: Option<u32>,
+    pub restart_attempts: Option<u32>,
+    pub max_restart_attempts: Option<u32>,
+    pub restart_limited: Option<bool>,
     pub log_path: Option<String>,
 }
 

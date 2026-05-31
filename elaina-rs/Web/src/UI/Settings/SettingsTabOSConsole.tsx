@@ -1,6 +1,7 @@
 import type {
   ActionPlan,
   CharacterSummary,
+  DiagnosticsBundle,
   MemoryCounts,
   MemoryProfile,
   ProactiveModeId,
@@ -21,6 +22,7 @@ interface SettingsTabOSConsoleProps {
   settingsTab: SettingsTab;
   readinessGate: ReadinessGate | null;
   proactiveOs: ProactiveOsSnapshot | null;
+  diagnosticsBundle: DiagnosticsBundle | null;
   schedulerJobs: SchedulerJob[];
   schedulerState: SchedulerState | null;
   tasks: TaskRecord[];
@@ -46,6 +48,7 @@ interface SettingsTabOSConsoleProps {
   onDisableSchedulerJob: (id: string) => void;
   onTickScheduler: () => void;
   onSetProactiveMode: (mode: ProactiveModeId) => void;
+  onWriteDiagnosticsBundle: () => void;
 }
 
 const statusTone = (ok: boolean) =>
@@ -68,6 +71,7 @@ export const SettingsTabOSConsole = ({
   settingsTab,
   readinessGate,
   proactiveOs,
+  diagnosticsBundle,
   schedulerJobs,
   schedulerState,
   tasks,
@@ -93,6 +97,7 @@ export const SettingsTabOSConsole = ({
   onDisableSchedulerJob,
   onTickScheduler,
   onSetProactiveMode,
+  onWriteDiagnosticsBundle,
 }: SettingsTabOSConsoleProps) => {
   if (settingsTab !== "os") return null;
 
@@ -311,6 +316,52 @@ export const SettingsTabOSConsole = ({
         </div>
       </Panel>
 
+      <Panel title="可靠性与诊断">
+        <div className="grid gap-4 xl:grid-cols-[0.9fr_1.1fr]">
+          <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-black text-[var(--elaina-gold)]">Diagnostics Bundle</span>
+              <span className={`rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(diagnosticsBundle?.degraded_state.status !== "degraded")}`}>
+                {diagnosticsBundle?.degraded_state.status ?? "unknown"}
+              </span>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <MiniStat label="Failed Tasks" value={`${diagnosticsBundle?.degraded_state.failed_tasks ?? 0}`} />
+              <MiniStat label="Failed Plans" value={`${diagnosticsBundle?.degraded_state.failed_action_plans ?? 0}`} />
+              <MiniStat label="Restart Limit" value={`${diagnosticsBundle?.degraded_state.supervisor_policy.restart_limit ?? 0}`} />
+              <MiniStat label="Scheduler Jobs" value={`${diagnosticsBundle?.scheduler_recovery.recovered_job_count ?? schedulerJobs.length}`} />
+            </div>
+            <button
+              className="mt-3 rounded-lg border border-[var(--elaina-gold)]/30 bg-[var(--elaina-gold)]/10 px-3 py-1.5 text-[10px] font-black text-[var(--elaina-gold)] hover:bg-[var(--elaina-gold)]/20"
+              onClick={onWriteDiagnosticsBundle}
+            >
+              导出诊断包
+            </button>
+          </div>
+
+          <div className="grid gap-2">
+            <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+              <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">Scheduler Recovery</div>
+              <div className="mt-2 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
+                {diagnosticsBundle?.scheduler_recovery.state_path ?? schedulerState?.state_path ?? "not loaded"}
+              </div>
+              <div className="mt-2 text-[11px] leading-relaxed text-[var(--elaina-text-muted)]">
+                {diagnosticsBundle?.scheduler_recovery.corruption_recovery ?? "scheduler recovery report not loaded"}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+              <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">Backup / Restore Smoke</div>
+              <div className="mt-2 text-[11px] leading-relaxed text-[var(--elaina-text-muted)]">
+                checkpoint: {diagnosticsBundle?.backup_restore.checkpoint_dir ?? "not loaded"}
+              </div>
+              <div className="mt-2 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
+                manifest: {(diagnosticsBundle?.backup_restore.smoke_manifest ?? []).join(", ") || "none"}
+              </div>
+            </div>
+          </div>
+        </div>
+      </Panel>
+
       <Panel title="服务主管">
         <div className="mb-3 flex flex-wrap gap-2">
           <button className="rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/60 px-3 py-1.5 font-bold hover:bg-white/5" onClick={onRefreshTtsServices}>
@@ -335,6 +386,10 @@ export const SettingsTabOSConsole = ({
                 </div>
                 <div className="mt-1 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
                   127.0.0.1:{service.port} · pid {service.managed_pid ?? "-"} · {service.log_path ?? "no log path"}
+                </div>
+                <div className="mt-1 text-[10px] text-[var(--elaina-text-muted)]">
+                  restart {service.restart_attempts ?? 0}/{service.max_restart_attempts ?? 0}
+                  {service.restart_limited ? " · limit reached" : ""}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">

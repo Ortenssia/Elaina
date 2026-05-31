@@ -76,8 +76,20 @@ impl SchedulerStore {
             return Ok(Self::with_defaults());
         }
 
-        let bytes = std::fs::read(path)?;
-        let state: SchedulerStateFile = serde_json::from_slice(&bytes)?;
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                preserve_corrupt_scheduler_state(path, &format!("read_failed: {error}"));
+                return Ok(Self::with_defaults());
+            }
+        };
+        let state: SchedulerStateFile = match serde_json::from_slice(&bytes) {
+            Ok(state) => state,
+            Err(error) => {
+                preserve_corrupt_scheduler_state(path, &format!("parse_failed: {error}"));
+                return Ok(Self::with_defaults());
+            }
+        };
         Ok(Self {
             jobs: RwLock::new(merge_scheduler_jobs(default_scheduler_jobs(), state.jobs)),
             startup_fired: RwLock::new(HashSet::new()),
@@ -385,6 +397,22 @@ fn merge_scheduler_jobs(
     merged
 }
 
+fn preserve_corrupt_scheduler_state(path: &Path, reason: &str) {
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let backup_name = format!("{}.corrupt.{}", file_name, Utc::now().timestamp());
+    let backup_path = path.with_file_name(backup_name);
+    if let Err(error) = std::fs::copy(path, &backup_path) {
+        tracing::warn!("Failed to preserve corrupt scheduler state ({reason}): {error}");
+    } else {
+        tracing::warn!(
+            "Recovered corrupt scheduler state ({reason}); preserved copy at {}",
+            backup_path.display()
+        );
+    }
+}
+
 fn scheduler_step(
     id: &str,
     modality: &str,
@@ -521,5 +549,39 @@ mod tests {
             .any(|job| job.id == "startup_self_check"));
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn corrupt_scheduler_state_recovers_to_defaults_and_preserves_copy() {
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("elaina_scheduler_state_corrupt_{}.json", suffix));
+        std::fs::write(&path, "{not valid json").unwrap();
+
+        let restored = SchedulerStore::from_state_file(&path).unwrap();
+        assert!(restored.get("startup_self_check").is_some());
+        assert!(restored.get("daily_memory_consolidation").is_some());
+
+        let parent = path.parent().unwrap();
+        let file_name = path.file_name().unwrap().to_string_lossy().to_string();
+        let preserved = std::fs::read_dir(parent)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .find(|candidate| {
+                candidate
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(&format!("{file_name}.corrupt.")))
+            });
+        assert!(preserved.is_some());
+
+        let _ = std::fs::remove_file(&path);
+        if let Some(preserved) = preserved {
+            let _ = std::fs::remove_file(preserved);
+        }
     }
 }

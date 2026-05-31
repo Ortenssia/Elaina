@@ -129,8 +129,8 @@ pub fn v3_transition_framework() -> V3TransitionFramework {
                 id: "reliability",
                 title: "Reliability and recovery",
                 owner_surface: "supervisor/runtime diagnostics",
-                status: "planned",
-                next_entry_point: "diagnostics bundle and degraded-state report",
+                status: "active",
+                next_entry_point: "diagnostics_bundle runtime scope and supervisor restart limits",
             },
             V3CapabilityTrack {
                 id: "profiles_update",
@@ -150,7 +150,12 @@ pub fn v3_transition_framework() -> V3TransitionFramework {
                 "npm run check:release-gate",
                 "npm run build",
             ],
-            runtime_scopes: vec!["readiness_gate", "v3_transition_framework", "proactive_os"],
+            runtime_scopes: vec![
+                "readiness_gate",
+                "v3_transition_framework",
+                "proactive_os",
+                "diagnostics_bundle",
+            ],
             protocol_commands: vec![
                 "window_quit",
                 "window_launch_mode_read",
@@ -179,6 +184,10 @@ pub fn v3_transition_framework_is_wired() -> bool {
             .runtime_scopes
             .contains(&"v3_transition_framework")
         && framework.release_gate.runtime_scopes.contains(&"proactive_os")
+        && framework
+            .release_gate
+            .runtime_scopes
+            .contains(&"diagnostics_bundle")
         && framework
             .release_gate
             .protocol_commands
