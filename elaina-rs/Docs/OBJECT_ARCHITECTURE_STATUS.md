@@ -16,6 +16,8 @@ The active v3.0 route is pinned in [V3_TRANSITION_FRAMEWORK.md](./V3_TRANSITION_
 
 `runtime.elaina` exposes `settings_read { scope: "v3_transition_framework" }`, and the readiness gate includes a `v3_transition_framework` check so the v3 route is visible from runtime, frontend, and release-gate scripts.
 
+`turn_2` is now active in code: `runtime.elaina` exposes `settings_read { scope: "proactive_os" }`, supports `settings_write { action: "set_proactive_mode" }`, and scheduler auto-execution is constrained by focus, quiet, companion, and maintenance policies. The OS console surfaces proactive mode controls, safe-auto-execute counts, task/action timeline, and permission-center summary.
+
 `object-architecture-v2.3.0` introduces the stability and correctness hardening pass:
 - **Mutex poisoning recovery**: `SQLiteMemoryRepository` now uses a `lock_conn()` helper that recovers from poisoned Mutex state instead of panicking on all 26 lock sites. SQLite WAL mode ensures the connection remains usable after recovery.
 - **Stream error propagation**: `OpenAiCompatClient::chat_agent_stream` no longer silently discards network errors mid-stream. Chunk-level errors now propagate as `Err(AppError)` to the stream consumer so callers can detect truncated replies.

@@ -13,6 +13,8 @@ import type {
   CapabilityDescriptor,
   CharacterSummary,
   MemoryProfile,
+  ProactiveModeId,
+  ProactiveOsSnapshot,
   ReadinessGate,
   SchedulerJob,
   SchedulerState,
@@ -83,6 +85,7 @@ export interface SettingsPanelModel {
   readinessGate: ReadinessGate | null;
   schedulerJobs: SchedulerJob[];
   schedulerState: SchedulerState | null;
+  proactiveOs: ProactiveOsSnapshot | null;
   tasks: TaskRecord[];
   actionPlans: ActionPlan[];
   memoryProfile: MemoryProfile | null;
@@ -119,6 +122,7 @@ export interface SettingsPanelActions {
   onEnableSchedulerJob: (id: string) => void;
   onDisableSchedulerJob: (id: string) => void;
   onTickScheduler: () => void;
+  onSetProactiveMode: (mode: ProactiveModeId) => void;
   onForceState: (newIntimacy: number | null, newMood: string | null) => void;
   onSetSkin: () => void;
   onClearMemory: () => void;
@@ -167,6 +171,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     readinessGate,
     schedulerJobs,
     schedulerState,
+    proactiveOs,
     tasks,
     actionPlans,
     memoryProfile,
@@ -202,6 +207,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     onEnableSchedulerJob,
     onDisableSchedulerJob,
     onTickScheduler,
+    onSetProactiveMode,
     onForceState,
     onSetSkin,
     onClearMemory,
@@ -268,6 +274,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           readinessGate={readinessGate}
           schedulerJobs={schedulerJobs}
           schedulerState={schedulerState}
+          proactiveOs={proactiveOs}
           tasks={tasks}
           actionPlans={actionPlans}
           memoryProfile={memoryProfile}
@@ -290,6 +297,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           onEnableSchedulerJob={onEnableSchedulerJob}
           onDisableSchedulerJob={onDisableSchedulerJob}
           onTickScheduler={onTickScheduler}
+          onSetProactiveMode={onSetProactiveMode}
         />
 
         <SettingsTabGeneral

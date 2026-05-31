@@ -6,6 +6,8 @@ import {
   type MemoryCounts,
   type MemoryProfile,
   type ProviderDescriptor,
+  type ProactiveModeId,
+  type ProactiveOsSnapshot,
   type ReadinessGate,
   type SchedulerJob,
   type SchedulerState,
@@ -138,6 +140,7 @@ export const useSettingsController = ({
   const [actionPlans, setActionPlans] = useState<ActionPlan[]>([]);
   const [schedulerJobs, setSchedulerJobs] = useState<SchedulerJob[]>([]);
   const [schedulerState, setSchedulerState] = useState<SchedulerState | null>(null);
+  const [proactiveOs, setProactiveOs] = useState<ProactiveOsSnapshot | null>(null);
   const [memoryProfile, setMemoryProfile] = useState<MemoryProfile | null>(null);
   const [serviceLogTail, setServiceLogTail] = useState<ServiceLogTail | null>(null);
 
@@ -177,6 +180,9 @@ export const useSettingsController = ({
         const schedulerData = await commandBus.getSchedulerState();
         setSchedulerState(schedulerData);
         setSchedulerJobs(schedulerData.jobs);
+
+        const proactiveData = await commandBus.getProactiveOs();
+        setProactiveOs(proactiveData);
 
         const loreData = await commandBus.getLoreEntries();
         setLoreEntries(loreData);
@@ -463,6 +469,7 @@ export const useSettingsController = ({
         taskData,
         actionPlanData,
         schedulerData,
+        proactiveData,
         services,
         auditData,
         grantData,
@@ -473,6 +480,7 @@ export const useSettingsController = ({
         commandBus.listTasks(),
         commandBus.listActionPlans(),
         commandBus.getSchedulerState(),
+        commandBus.getProactiveOs(),
         commandBus.getTtsServiceStatus(),
         commandBus.getSecurityAuditLog(),
         commandBus.getSecurityGrants(),
@@ -484,6 +492,7 @@ export const useSettingsController = ({
       setActionPlans(actionPlanData);
       setSchedulerState(schedulerData);
       setSchedulerJobs(schedulerData.jobs);
+      setProactiveOs(proactiveData);
       setTtsServices(services);
       setSecurityAuditLog(auditData);
       setSecurityGrants(grantData);
@@ -495,15 +504,27 @@ export const useSettingsController = ({
   };
 
   const refreshSchedulerQueues = async () => {
-    const [schedulerData, taskData, actionPlanData] = await Promise.all([
+    const [schedulerData, proactiveData, taskData, actionPlanData] = await Promise.all([
       commandBus.getSchedulerState(),
+      commandBus.getProactiveOs(),
       commandBus.listTasks(),
       commandBus.listActionPlans(),
     ]);
     setSchedulerState(schedulerData);
     setSchedulerJobs(schedulerData.jobs);
+    setProactiveOs(proactiveData);
     setTasks(taskData);
     setActionPlans(actionPlanData);
+  };
+
+  const setProactiveMode = async (mode: ProactiveModeId) => {
+    try {
+      const snapshot = await commandBus.setProactiveMode(mode);
+      setProactiveOs(snapshot);
+      showSystemNotice(`主动模式已切换为 ${mode}。`, 2500);
+    } catch (err) {
+      showSystemNotice(`主动模式切换失败: ${err}`, 5000);
+    }
   };
 
   const runSchedulerJob = async (id: string) => {
@@ -768,6 +789,7 @@ export const useSettingsController = ({
     actionPlans,
     schedulerJobs,
     schedulerState,
+    proactiveOs,
     memoryProfile,
     serviceLogTail,
     registeredProviders,
@@ -788,6 +810,7 @@ export const useSettingsController = ({
     enableSchedulerJob,
     disableSchedulerJob,
     tickScheduler,
+    setProactiveMode,
     updateRoute,
     routeProviderOptions,
     routeModelOptions,

@@ -210,6 +210,54 @@ export interface SchedulerState {
   jobs: SchedulerJob[];
 }
 
+export type ProactiveModeId = "focus" | "quiet" | "companion" | "maintenance";
+
+export interface ProactiveMode {
+  id: ProactiveModeId;
+  label: string;
+  scheduler_behavior: string;
+  auto_execute: string;
+  interruption_policy: string;
+}
+
+export interface AutoExecutePolicy {
+  mode: ProactiveModeId;
+  auto_execute_allowed: boolean;
+  allowed_job_ids: string[];
+  queue_only_job_ids: string[];
+  blocked_job_ids: string[];
+  review_required_capabilities: string[];
+}
+
+export interface TimelineItem {
+  id: string;
+  kind: "task" | "action_plan" | string;
+  title: string;
+  status: string;
+  priority: number;
+  source: string;
+  updated_at: string;
+  interruptible: boolean;
+  linked_id?: string | null;
+}
+
+export interface PermissionCenterSummary {
+  active_grants: number;
+  expired_grants: number;
+  denied_audit_entries: number;
+  recent_audit_entries: number;
+  protected_surfaces: string[];
+}
+
+export interface ProactiveOsSnapshot {
+  version: string;
+  current_mode: ProactiveModeId;
+  modes: ProactiveMode[];
+  auto_execute_policy: AutoExecutePolicy;
+  timeline: TimelineItem[];
+  permission_center: PermissionCenterSummary;
+}
+
 export interface MemoryLayerProfile {
   id: string;
   label: string;
@@ -677,6 +725,17 @@ export const commandBus = {
   getSchedulerState: () =>
     dispatchProtocolPayload<SchedulerState>("runtime.elaina", "settings_read", {
       scope: "scheduler_state",
+    }),
+
+  getProactiveOs: () =>
+    dispatchProtocolPayload<ProactiveOsSnapshot>("runtime.elaina", "settings_read", {
+      scope: "proactive_os",
+    }),
+
+  setProactiveMode: (mode: ProactiveModeId) =>
+    dispatchProtocolPayload<ProactiveOsSnapshot>("runtime.elaina", "settings_write", {
+      action: "set_proactive_mode",
+      mode,
     }),
 
   runSchedulerJob: (id: string, execute: boolean = false) =>

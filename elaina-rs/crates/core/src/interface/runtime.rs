@@ -21,6 +21,9 @@ use crate::loader::paths::{
 use crate::renderer::resource::ensure_psd_cache;
 use crate::service::memory::profile::build_memory_profile;
 use crate::service::memory::rules::classify_intimacy_level;
+use crate::service::proactive_os::{
+    build_proactive_os_snapshot, proactive_policy_allows_auto_execute, ProactiveModeId,
+};
 use crate::service::release_gate::{v3_transition_framework, v3_transition_framework_is_wired};
 use crate::service::scheduler::{
     reset_steps_for_run, SchedulerJobStatus, SchedulerStore, SchedulerTick,
@@ -46,6 +49,7 @@ pub struct AppRuntime {
     pub action_plans: ActionPlanStore,
     pub scheduler: SchedulerStore,
     pub scheduler_state_path: PathBuf,
+    pub proactive_mode: RwLock<ProactiveModeId>,
 }
 
 impl AppRuntime {
@@ -90,6 +94,7 @@ impl AppRuntime {
             action_plans: ActionPlanStore::from_plans(action_plans),
             scheduler,
             scheduler_state_path,
+            proactive_mode: RwLock::new(ProactiveModeId::default()),
         }
     }
 
@@ -327,6 +332,7 @@ impl AppRuntime {
             "memory_profile" => serde_json::to_value(build_memory_profile(self.repo.as_ref())?)
                 .map_err(AppError::from),
             "readiness_gate" => self.v1_readiness_gate(),
+            "proactive_os" => self.proactive_os_snapshot(),
             "v3_transition_framework" => serde_json::to_value(v3_transition_framework())
                 .map_err(AppError::from),
             "scheduler_jobs" => serde_json::to_value(self.scheduler.list()).map_err(AppError::from),
@@ -547,6 +553,16 @@ impl AppRuntime {
             }
             "tick_scheduler" => {
                 self.tick_scheduler(command).await
+            }
+            "set_proactive_mode" => {
+                let mode = payload_str(command, "mode")?;
+                let mode = ProactiveModeId::from_wire(mode).ok_or_else(|| {
+                    AppError::Unsupported(format!("Proactive mode '{mode}' is not supported"))
+                })?;
+                if let Ok(mut guard) = self.proactive_mode.write() {
+                    *guard = mode;
+                }
+                self.proactive_os_snapshot()
             }
             "create_task" => {
                 let title = payload_str(command, "title")?;
@@ -1042,6 +1058,7 @@ impl AppRuntime {
         let v3_transition_framework_ok = v3_transition_framework_is_wired()
             && matches!(command_kind_from_wire("window_open"), CommandKind::WindowOpen)
             && matches!(command_kind_from_wire("window_close"), CommandKind::WindowClose);
+        let proactive_os_surface_ok = self.proactive_os_snapshot().is_ok();
 
         let checks = vec![
             readiness_check(
@@ -1132,6 +1149,15 @@ impl AppRuntime {
                     "scope": "v3_transition_framework",
                     "target": "elaina-object-architecture-v3.0",
                     "protocol_commands": ["window_open", "window_close"]
+                }),
+            ),
+            readiness_check(
+                "proactive_os",
+                proactive_os_surface_ok,
+                serde_json::json!({
+                    "scope": "proactive_os",
+                    "modes": ["focus", "quiet", "companion", "maintenance"],
+                    "write_action": "set_proactive_mode"
                 }),
             ),
         ];
@@ -1248,12 +1274,14 @@ impl AppRuntime {
             .and_then(serde_json::Value::as_i64);
         let now = Utc::now();
         let due_jobs = self.scheduler.due_jobs(tick, now, idle_minutes);
+        let proactive_mode = self.current_proactive_mode();
         let mut triggered = Vec::new();
         let mut failed = Vec::new();
 
         for job in due_jobs {
             let job_id = job.id.clone();
-            let auto_execute = job.auto_execute;
+            let auto_execute =
+                job.auto_execute && proactive_policy_allows_auto_execute(proactive_mode, &job);
             match self
                 .enqueue_scheduler_job(command, &job_id, auto_execute)
                 .await
@@ -1285,6 +1313,25 @@ impl AppRuntime {
 
     fn persist_scheduler_state(&self) -> Result<()> {
         self.scheduler.persist_to_file(&self.scheduler_state_path)
+    }
+
+    fn current_proactive_mode(&self) -> ProactiveModeId {
+        self.proactive_mode
+            .read()
+            .map(|mode| *mode)
+            .unwrap_or_default()
+    }
+
+    fn proactive_os_snapshot(&self) -> Result<serde_json::Value> {
+        let snapshot = build_proactive_os_snapshot(
+            self.current_proactive_mode(),
+            self.scheduler.list(),
+            self.tasks.list(),
+            self.action_plans.list(),
+            self.repo.get_security_audit_log(24)?,
+            self.repo.get_security_grants()?,
+        );
+        serde_json::to_value(snapshot).map_err(AppError::from)
     }
 
     async fn execute_action_plan(&self, command: &AppCommand, plan_id: &str) -> Result<ActionPlan> {

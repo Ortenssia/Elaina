@@ -3,6 +3,8 @@ import type {
   CapabilityDescriptor,
   CharacterSummary,
   MemoryProfile,
+  ProactiveModeId,
+  ProactiveOsSnapshot,
   ProviderDescriptor,
   ReadinessGate,
   SchedulerJob,
@@ -46,11 +48,13 @@ interface SettingsControllerForPanel {
   readinessGate: ReadinessGate | null;
   schedulerJobs: SchedulerJob[];
   schedulerState: SchedulerState | null;
+  proactiveOs: ProactiveOsSnapshot | null;
   refreshOsConsole: () => void;
   runSchedulerJob: (id: string) => void;
   enableSchedulerJob: (id: string) => void;
   disableSchedulerJob: (id: string) => void;
   tickScheduler: () => void;
+  setProactiveMode: (mode: ProactiveModeId) => void;
   refreshTtsServiceStatus: () => void;
   registeredCapabilities: CapabilityDescriptor[];
   registeredProviders: ProviderDescriptor[];
@@ -132,6 +136,7 @@ export const useSettingsPanelBinding = ({
     readinessGate: settings.readinessGate,
     schedulerJobs: settings.schedulerJobs,
     schedulerState: settings.schedulerState,
+    proactiveOs: settings.proactiveOs,
     tasks: settings.tasks,
     actionPlans: settings.actionPlans,
     memoryProfile: settings.memoryProfile,
@@ -168,6 +173,7 @@ export const useSettingsPanelBinding = ({
     onEnableSchedulerJob: settings.enableSchedulerJob,
     onDisableSchedulerJob: settings.disableSchedulerJob,
     onTickScheduler: settings.tickScheduler,
+    onSetProactiveMode: settings.setProactiveMode,
     onForceState: settings.forceState,
     onSetSkin: settings.setSkin,
     onClearMemory: settings.clearMemory,

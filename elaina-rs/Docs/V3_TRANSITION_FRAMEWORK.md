@@ -32,6 +32,11 @@ Required outcomes:
 - Task/action timeline UI for user review and interruption.
 - Permission center for security grants and audit review.
 
+Runtime surface:
+- `runtime.elaina` exposes `settings_read { scope: "proactive_os" }`.
+- `runtime.elaina` supports `settings_write { action: "set_proactive_mode", mode }`.
+- Scheduler ticks apply `proactive_policy_allows_auto_execute()` before executing due jobs automatically.
+
 Exit gate:
 - Scheduler tick tests.
 - Permission grant/audit tests.
@@ -81,6 +86,7 @@ Required commands:
 Required runtime scopes:
 - `readiness_gate`
 - `v3_transition_framework`
+- `proactive_os`
 
 Required protocol commands:
 - `window_quit`

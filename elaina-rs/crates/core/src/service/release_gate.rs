@@ -122,8 +122,8 @@ pub fn v3_transition_framework() -> V3TransitionFramework {
                 id: "proactive_os",
                 title: "Proactive personal OS",
                 owner_surface: "runtime.scheduler",
-                status: "planned",
-                next_entry_point: "scheduler modes and task timeline",
+                status: "active",
+                next_entry_point: "proactive_os runtime scope and OS console controls",
             },
             V3CapabilityTrack {
                 id: "reliability",
@@ -150,7 +150,7 @@ pub fn v3_transition_framework() -> V3TransitionFramework {
                 "npm run check:release-gate",
                 "npm run build",
             ],
-            runtime_scopes: vec!["readiness_gate", "v3_transition_framework"],
+            runtime_scopes: vec!["readiness_gate", "v3_transition_framework", "proactive_os"],
             protocol_commands: vec![
                 "window_quit",
                 "window_launch_mode_read",
@@ -178,6 +178,7 @@ pub fn v3_transition_framework_is_wired() -> bool {
             .release_gate
             .runtime_scopes
             .contains(&"v3_transition_framework")
+        && framework.release_gate.runtime_scopes.contains(&"proactive_os")
         && framework
             .release_gate
             .protocol_commands

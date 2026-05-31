@@ -3,6 +3,8 @@ import type {
   CharacterSummary,
   MemoryCounts,
   MemoryProfile,
+  ProactiveModeId,
+  ProactiveOsSnapshot,
   ReadinessGate,
   SchedulerJob,
   SchedulerState,
@@ -18,6 +20,7 @@ import type { ReactNode } from "react";
 interface SettingsTabOSConsoleProps {
   settingsTab: SettingsTab;
   readinessGate: ReadinessGate | null;
+  proactiveOs: ProactiveOsSnapshot | null;
   schedulerJobs: SchedulerJob[];
   schedulerState: SchedulerState | null;
   tasks: TaskRecord[];
@@ -42,6 +45,7 @@ interface SettingsTabOSConsoleProps {
   onEnableSchedulerJob: (id: string) => void;
   onDisableSchedulerJob: (id: string) => void;
   onTickScheduler: () => void;
+  onSetProactiveMode: (mode: ProactiveModeId) => void;
 }
 
 const statusTone = (ok: boolean) =>
@@ -63,6 +67,7 @@ const countByStatus = <T extends { status: string }>(items: T[], status: string)
 export const SettingsTabOSConsole = ({
   settingsTab,
   readinessGate,
+  proactiveOs,
   schedulerJobs,
   schedulerState,
   tasks,
@@ -87,6 +92,7 @@ export const SettingsTabOSConsole = ({
   onEnableSchedulerJob,
   onDisableSchedulerJob,
   onTickScheduler,
+  onSetProactiveMode,
 }: SettingsTabOSConsoleProps) => {
   if (settingsTab !== "os") return null;
 
@@ -113,7 +119,7 @@ export const SettingsTabOSConsole = ({
               Elaina 系统控制台
             </h4>
             <p className="mt-2 max-w-[620px] text-[11px] leading-relaxed text-[var(--elaina-text-muted)]">
-              这里聚合内核自检、行动队列、服务主管、插件安全、记忆层和角色状态。v2.0 的目标不是更多按钮，而是让系统能被观察、恢复和托管。
+              这里聚合内核自检、行动队列、服务主管、主动模式、插件安全、记忆层和角色状态。v3.0 的目标是让 Elaina 能被观察、打断、授权和托管。
             </p>
           </div>
           <button
@@ -132,6 +138,81 @@ export const SettingsTabOSConsole = ({
           <MetricCard label="TTS Services" value={`${onlineServices}/${ttsServices.length}`} sub={ttsServiceBusy ? `busy: ${ttsServiceBusy}` : "supervised"} tone={onlineServices ? "live" : "warn"} />
         </div>
       </div>
+
+      <Panel title="主动 OS">
+        <div className="grid gap-4 xl:grid-cols-[0.9fr_1.1fr]">
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+              {(proactiveOs?.modes ?? []).map((mode) => {
+                const active = proactiveOs?.current_mode === mode.id;
+                return (
+                  <button
+                    key={mode.id}
+                    onClick={() => onSetProactiveMode(mode.id)}
+                    className={`min-h-[78px] rounded-2xl border px-3 py-2 text-left transition-all ${
+                      active
+                        ? "border-[var(--elaina-gold)] bg-[var(--elaina-gold)]/15 text-[var(--elaina-gold)] shadow-[0_0_18px_rgba(248,216,122,0.12)]"
+                        : "border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 text-[var(--elaina-text-main)] hover:bg-white/5"
+                    }`}
+                  >
+                    <div className="text-sm font-black">{mode.label}</div>
+                    <div className="mt-1 text-[10px] leading-snug text-[var(--elaina-text-muted)]">
+                      {mode.scheduler_behavior}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            {!proactiveOs && <EmptyLine text="还没有读取 proactive_os。" />}
+            {proactiveOs && (
+              <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-black text-[var(--elaina-gold)]">
+                    {proactiveOs.current_mode.toUpperCase()} 策略
+                  </span>
+                  <span className={`rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(proactiveOs.auto_execute_policy.auto_execute_allowed)}`}>
+                    {proactiveOs.auto_execute_policy.auto_execute_allowed ? "AUTO READY" : "QUEUE ONLY"}
+                  </span>
+                </div>
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  <MiniStat label="Allowed" value={`${proactiveOs.auto_execute_policy.allowed_job_ids.length}`} />
+                  <MiniStat label="Queue" value={`${proactiveOs.auto_execute_policy.queue_only_job_ids.length}`} />
+                  <MiniStat label="Blocked" value={`${proactiveOs.auto_execute_policy.blocked_job_ids.length}`} />
+                </div>
+                <div className="mt-3 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+                  review: {proactiveOs.auto_execute_policy.review_required_capabilities.join(", ")}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="grid gap-3">
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+              <MiniStat label="Active Grants" value={`${proactiveOs?.permission_center.active_grants ?? 0}`} />
+              <MiniStat label="Expired" value={`${proactiveOs?.permission_center.expired_grants ?? 0}`} />
+              <MiniStat label="Denied" value={`${proactiveOs?.permission_center.denied_audit_entries ?? 0}`} />
+              <MiniStat label="Audit" value={`${proactiveOs?.permission_center.recent_audit_entries ?? 0}`} />
+            </div>
+            <div className="max-h-72 overflow-auto rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+              <div className="mb-2 text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">Task / Action Timeline</div>
+              <div className="grid gap-2">
+                {(proactiveOs?.timeline ?? []).slice(0, 8).map((item) => (
+                  <div key={`${item.kind}:${item.id}`} className="grid grid-cols-[1fr_auto] gap-3 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 px-3 py-2">
+                    <div className="min-w-0">
+                      <div className="truncate font-bold">{item.title}</div>
+                      <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
+                        {item.kind} · {item.source} · {item.updated_at}
+                      </div>
+                    </div>
+                    <span className={`self-start text-[10px] font-black ${lifecycleTone(item.status)}`}>{item.status}</span>
+                  </div>
+                ))}
+                {(!proactiveOs || proactiveOs.timeline.length === 0) && <EmptyLine text="暂无任务时间线。" />}
+              </div>
+            </div>
+          </div>
+        </div>
+      </Panel>
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1.15fr_0.85fr]">
         <Panel title="内核自检">

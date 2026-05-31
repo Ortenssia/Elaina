@@ -13,6 +13,7 @@ const files = {
   commandBus: read("Web", "src", "Service", "commandBus.ts"),
   runtime: read("crates", "core", "src", "interface", "runtime.rs"),
   releaseGate: read("crates", "core", "src", "service", "release_gate.rs"),
+  proactiveOs: read("crates", "core", "src", "service", "proactive_os.rs"),
 };
 
 const violations = [];
@@ -29,10 +30,20 @@ for (const command of ["window_open", "window_close"]) {
   }
 }
 
-for (const scope of ["readiness_gate", "v3_transition_framework"]) {
+for (const scope of ["readiness_gate", "v3_transition_framework", "proactive_os"]) {
   if (!files.releaseGate.includes(scope) || !files.runtime.includes(scope)) {
     violations.push(`${scope} must be exposed by the runtime and v3 release gate`);
   }
+}
+
+for (const mode of ["focus", "quiet", "companion", "maintenance"]) {
+  if (!files.proactiveOs.includes(mode)) {
+    violations.push(`proactive OS must define ${mode} mode`);
+  }
+}
+
+if (!files.proactiveOs.includes("proactive_policy_allows_auto_execute")) {
+  violations.push("proactive OS must expose a scheduler auto-execute policy");
 }
 
 if (!files.packageJson.includes('"check:release-gate"')) {
