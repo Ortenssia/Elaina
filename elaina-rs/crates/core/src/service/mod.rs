@@ -3,6 +3,7 @@ pub mod dialogue;
 pub mod media;
 pub mod memory;
 pub mod providers;
+pub mod release_gate;
 pub mod speech;
 pub mod scheduler;
 pub mod task;

@@ -241,6 +241,39 @@ export interface ReadinessGate {
   checks: ReadinessCheck[];
 }
 
+export interface V3TransitionStage {
+  id: string;
+  title: string;
+  goal: string;
+  required_outcomes: string[];
+  exit_gate: string[];
+}
+
+export interface V3CapabilityTrack {
+  id: string;
+  title: string;
+  owner_surface: string;
+  status: string;
+  next_entry_point: string;
+}
+
+export interface V3ReleaseGate {
+  id: string;
+  required_commands: string[];
+  runtime_scopes: string[];
+  protocol_commands: string[];
+  soak_targets: string[];
+}
+
+export interface V3TransitionFramework {
+  version: string;
+  target: string;
+  current_baseline: string;
+  stages: V3TransitionStage[];
+  capability_tracks: V3CapabilityTrack[];
+  release_gate: V3ReleaseGate;
+}
+
 export interface CustomAgentMessage { role: "user" | "assistant"; content: string; }
 
 export interface CustomAgentRequest {
@@ -344,6 +377,8 @@ export type CommandKind =
   | "state_update"
   | "vision_analyze"
   | "window_launch_mode_read"
+  | "window_open"
+  | "window_close"
   | "window_quit"
   | "pointer_position_read"
   | "plugin_invoke"
@@ -518,6 +553,13 @@ export const commandBus = {
       "runtime.elaina",
       "settings_read",
       { scope: "readiness_gate" },
+    ),
+
+  getV3TransitionFramework: () =>
+    dispatchProtocolPayload<V3TransitionFramework>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "v3_transition_framework" },
     ),
 
   recordMemoryAudit: (summary: string, eventType: string = "memory_audit") =>
@@ -848,10 +890,10 @@ export const commandBus = {
     ),
 
   openWindow: (descriptor: ManagedWindowDescriptor) =>
-    invoke("open_window_cmd", { descriptorJson: JSON.stringify(descriptor) }),
+    dispatchProtocolCommand("window.main", "window_open", { descriptor }).then(() => undefined),
 
   closeWindow: (id: ManagedWindowId) =>
-    invoke("close_window_cmd", { id }),
+    dispatchProtocolCommand("window.main", "window_close", { id }).then(() => undefined),
 
   getMyLabel: () =>
     invoke<string>("get_my_label"),

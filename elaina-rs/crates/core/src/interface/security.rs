@@ -96,6 +96,14 @@ impl Default for SecurityGuard {
             "system.window_manager".to_string(),
             "ui.frontend".to_string(),
         ]);
+        acl.insert(CommandKind::WindowOpen, vec![
+            "system.window_manager".to_string(),
+            "ui.frontend".to_string(),
+        ]);
+        acl.insert(CommandKind::WindowClose, vec![
+            "system.window_manager".to_string(),
+            "ui.frontend".to_string(),
+        ]);
 
         Self { acl }
     }

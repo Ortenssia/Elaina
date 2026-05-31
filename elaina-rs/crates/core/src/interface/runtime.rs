@@ -21,6 +21,7 @@ use crate::loader::paths::{
 use crate::renderer::resource::ensure_psd_cache;
 use crate::service::memory::profile::build_memory_profile;
 use crate::service::memory::rules::classify_intimacy_level;
+use crate::service::release_gate::{v3_transition_framework, v3_transition_framework_is_wired};
 use crate::service::scheduler::{
     reset_steps_for_run, SchedulerJobStatus, SchedulerStore, SchedulerTick,
 };
@@ -326,6 +327,8 @@ impl AppRuntime {
             "memory_profile" => serde_json::to_value(build_memory_profile(self.repo.as_ref())?)
                 .map_err(AppError::from),
             "readiness_gate" => self.v1_readiness_gate(),
+            "v3_transition_framework" => serde_json::to_value(v3_transition_framework())
+                .map_err(AppError::from),
             "scheduler_jobs" => serde_json::to_value(self.scheduler.list()).map_err(AppError::from),
             "scheduler_state" => Ok(serde_json::json!({
                 "version": "scheduler-state-v1",
@@ -1036,6 +1039,9 @@ impl AppRuntime {
             );
             read_result.is_ok()
         };
+        let v3_transition_framework_ok = v3_transition_framework_is_wired()
+            && matches!(command_kind_from_wire("window_open"), CommandKind::WindowOpen)
+            && matches!(command_kind_from_wire("window_close"), CommandKind::WindowClose);
 
         let checks = vec![
             readiness_check(
@@ -1117,6 +1123,15 @@ impl AppRuntime {
                 serde_json::json!({
                     "discovery": "plugin::runtime::scan_plugins",
                     "runtime_impl_field": "manifest.runtime_impl"
+                }),
+            ),
+            readiness_check(
+                "v3_transition_framework",
+                v3_transition_framework_ok,
+                serde_json::json!({
+                    "scope": "v3_transition_framework",
+                    "target": "elaina-object-architecture-v3.0",
+                    "protocol_commands": ["window_open", "window_close"]
                 }),
             ),
         ];
@@ -1756,6 +1771,8 @@ fn command_kind_from_wire(kind: &str) -> CommandKind {
         "desktop_capture" => CommandKind::DesktopCapture,
         "window_quit" => CommandKind::WindowQuit,
         "window_launch_mode_read" => CommandKind::WindowLaunchModeRead,
+        "window_open" => CommandKind::WindowOpen,
+        "window_close" => CommandKind::WindowClose,
         "window_drag_start" => CommandKind::WindowDragStart,
         "window_click_through_update" => CommandKind::WindowClickThroughUpdate,
         "pointer_position_read" => CommandKind::PointerPositionRead,

@@ -10,6 +10,7 @@ const tauri = (...parts) =>
 const files = {
   app: src("App.tsx"),
   controller: src("Service", "useManagedWindowController.ts"),
+  commandBus: src("Service", "commandBus.ts"),
   managedWindows: src("Service", "managedWindows.ts"),
   stageBinding: src("Service", "useCompanionStageBinding.ts"),
   presentation: src("Service", "useCompanionPresentation.ts"),
@@ -88,6 +89,22 @@ if (!/catch\s*\(error\)\s*\{[\s\S]*setIsOpen\(false\)[\s\S]*throw error/.test(fi
 
 if (!/commandBus\.closeWindow\(id\)/.test(files.controller)) {
   violations.push("managed window controller must close by managed window id");
+}
+
+if (/invoke\(\s*"open_window_cmd"/.test(files.commandBus)) {
+  violations.push("commandBus.openWindow must dispatch window_open through the object protocol");
+}
+
+if (/invoke\(\s*"close_window_cmd"/.test(files.commandBus)) {
+  violations.push("commandBus.closeWindow must dispatch window_close through the object protocol");
+}
+
+if (!/openWindow:\s*\(descriptor:[\s\S]*dispatchProtocolCommand\("window\.main",\s*"window_open",\s*\{\s*descriptor\s*\}/.test(files.commandBus)) {
+  violations.push("commandBus.openWindow must use window.main/window_open protocol dispatch");
+}
+
+if (!/closeWindow:\s*\(id:[\s\S]*dispatchProtocolCommand\("window\.main",\s*"window_close",\s*\{\s*id\s*\}/.test(files.commandBus)) {
+  violations.push("commandBus.closeWindow must use window.main/window_close protocol dispatch");
 }
 
 if (!/emit_to\(\s*"main",\s*"managed-window-closed"/s.test(files.windowManager)) {

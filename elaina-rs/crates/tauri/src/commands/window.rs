@@ -1,4 +1,4 @@
-use crate::ManagedAppState;
+use crate::{window_manager::WindowDescriptor, ManagedAppState};
 use elaina_core::interface::{
     new_protocol_id, AppCommand, CommandKind, CommandResult, EventKind, ObjectEvent,
     OperationStatus, ProtocolError, ProtocolErrorKind, RenderState,
@@ -29,6 +29,101 @@ pub async fn dispatch_window_command(
                 "prod"
             };
             CommandResult::finished(&command, serde_json::json!(mode))
+        }
+        CommandKind::WindowOpen => {
+            let descriptor = match parse_window_descriptor(&command) {
+                Ok(descriptor) => descriptor,
+                Err(error) => return Some(CommandResult::failed(&command, error)),
+            };
+            let window_id = descriptor.id.clone();
+            let wm = {
+                match app.state::<ManagedAppState>().lock() {
+                    Ok(state) => state.window_manager.clone(),
+                    Err(error) => {
+                        return Some(CommandResult::failed(
+                            &command,
+                            ProtocolError::new(
+                                ProtocolErrorKind::Internal,
+                                "window.lock_poisoned",
+                                format!("Lock poisoned: {error}"),
+                            ),
+                        ));
+                    }
+                }
+            };
+            let Some(wm) = wm else {
+                return Some(CommandResult::failed(
+                    &command,
+                    ProtocolError::new(
+                        ProtocolErrorKind::Internal,
+                        "window.manager_missing",
+                        "Window manager not initialized".to_string(),
+                    ),
+                ));
+            };
+            match wm.open_window(descriptor) {
+                Ok(()) => CommandResult::finished(
+                    &command,
+                    serde_json::json!({ "id": window_id, "opened": true }),
+                ),
+                Err(message) => CommandResult::failed(
+                    &command,
+                    ProtocolError::new(ProtocolErrorKind::Internal, "window.open_failed", message),
+                ),
+            }
+        }
+        CommandKind::WindowClose => {
+            let id = command
+                .payload
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if id.is_empty() {
+                return Some(CommandResult::failed(
+                    &command,
+                    ProtocolError::new(
+                        ProtocolErrorKind::BadRequest,
+                        "window.missing_id",
+                        "Missing id in payload".to_string(),
+                    ),
+                ));
+            }
+            let wm = {
+                match app.state::<ManagedAppState>().lock() {
+                    Ok(state) => state.window_manager.clone(),
+                    Err(error) => {
+                        return Some(CommandResult::failed(
+                            &command,
+                            ProtocolError::new(
+                                ProtocolErrorKind::Internal,
+                                "window.lock_poisoned",
+                                format!("Lock poisoned: {error}"),
+                            ),
+                        ));
+                    }
+                }
+            };
+            let Some(wm) = wm else {
+                return Some(CommandResult::failed(
+                    &command,
+                    ProtocolError::new(
+                        ProtocolErrorKind::Internal,
+                        "window.manager_missing",
+                        "Window manager not initialized".to_string(),
+                    ),
+                ));
+            };
+            match wm.close_window(&id) {
+                Ok(()) => CommandResult::finished(
+                    &command,
+                    serde_json::json!({ "id": id, "closed": true }),
+                ),
+                Err(message) => CommandResult::failed(
+                    &command,
+                    ProtocolError::new(ProtocolErrorKind::Internal, "window.close_failed", message),
+                ),
+            }
         }
         CommandKind::PointerPositionRead => match read_global_cursor_position() {
             Ok((x, y)) => CommandResult::finished(&command, serde_json::json!([x, y])),
@@ -178,6 +273,34 @@ pub async fn dispatch_window_command(
             ),
         ),
     })
+}
+
+fn parse_window_descriptor(command: &AppCommand) -> Result<WindowDescriptor, ProtocolError> {
+    if let Some(value) = command.payload.get("descriptor") {
+        return serde_json::from_value(value.clone()).map_err(|error| {
+            ProtocolError::new(
+                ProtocolErrorKind::BadRequest,
+                "window.invalid_descriptor",
+                error.to_string(),
+            )
+        });
+    }
+    if let Some(value) = command.payload.get("descriptor_json") {
+        if let Some(json) = value.as_str() {
+            return serde_json::from_str(json).map_err(|error| {
+                ProtocolError::new(
+                    ProtocolErrorKind::BadRequest,
+                    "window.invalid_descriptor",
+                    error.to_string(),
+                )
+            });
+        }
+    }
+    Err(ProtocolError::new(
+        ProtocolErrorKind::BadRequest,
+        "window.missing_descriptor",
+        "Missing descriptor in payload".to_string(),
+    ))
 }
 
 fn render_region_updated_event(command: &AppCommand, render_state: &RenderState) -> ObjectEvent {

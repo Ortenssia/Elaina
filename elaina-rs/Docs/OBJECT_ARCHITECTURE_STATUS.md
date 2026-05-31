@@ -6,6 +6,16 @@
 
 This version hardens the dialogue pipeline against crashes and data loss, closes the cancellation gap, and fixes cross-cutting correctness bugs discovered during the code review pass.
 
+## V3 Transition
+
+The active v3.0 route is pinned in [V3_TRANSITION_FRAMEWORK.md](./V3_TRANSITION_FRAMEWORK.md). The next four implementation turns are now treated as one transition program:
+- `turn_1`: framework and protocol closure.
+- `turn_2`: proactive OS and permission center.
+- `turn_3`: reliability recovery and diagnostics.
+- `turn_4`: installer profiles and v3 release gate.
+
+`runtime.elaina` exposes `settings_read { scope: "v3_transition_framework" }`, and the readiness gate includes a `v3_transition_framework` check so the v3 route is visible from runtime, frontend, and release-gate scripts.
+
 `object-architecture-v2.3.0` introduces the stability and correctness hardening pass:
 - **Mutex poisoning recovery**: `SQLiteMemoryRepository` now uses a `lock_conn()` helper that recovers from poisoned Mutex state instead of panicking on all 26 lock sites. SQLite WAL mode ensures the connection remains usable after recovery.
 - **Stream error propagation**: `OpenAiCompatClient::chat_agent_stream` no longer silently discards network errors mid-stream. Chunk-level errors now propagate as `Err(AppError)` to the stream consumer so callers can detect truncated replies.

@@ -1,0 +1,58 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const webRoot = fileURLToPath(new URL("..", import.meta.url));
+const repoRoot = join(webRoot, "..");
+const read = (...parts) => readFileSync(join(repoRoot, ...parts), "utf8");
+
+const files = {
+  packageJson: read("Web", "package.json"),
+  frameworkDoc: read("Docs", "V3_TRANSITION_FRAMEWORK.md"),
+  statusDoc: read("Docs", "OBJECT_ARCHITECTURE_STATUS.md"),
+  commandBus: read("Web", "src", "Service", "commandBus.ts"),
+  runtime: read("crates", "core", "src", "interface", "runtime.rs"),
+  releaseGate: read("crates", "core", "src", "service", "release_gate.rs"),
+};
+
+const violations = [];
+
+for (const stage of ["turn_1", "turn_2", "turn_3", "turn_4"]) {
+  if (!files.frameworkDoc.includes(stage) || !files.releaseGate.includes(stage)) {
+    violations.push(`v3 transition framework must define ${stage} in docs and runtime gate`);
+  }
+}
+
+for (const command of ["window_open", "window_close"]) {
+  if (!files.commandBus.includes(`"${command}"`) || !files.runtime.includes(`"${command}"`)) {
+    violations.push(`${command} must be present in frontend and runtime protocol surfaces`);
+  }
+}
+
+for (const scope of ["readiness_gate", "v3_transition_framework"]) {
+  if (!files.releaseGate.includes(scope) || !files.runtime.includes(scope)) {
+    violations.push(`${scope} must be exposed by the runtime and v3 release gate`);
+  }
+}
+
+if (!files.packageJson.includes('"check:release-gate"')) {
+  violations.push("package.json must expose npm run check:release-gate");
+}
+
+if (!files.packageJson.includes("npm run check:release-gate")) {
+  violations.push("npm run build must include the release gate check");
+}
+
+if (!files.statusDoc.includes("V3_TRANSITION_FRAMEWORK.md")) {
+  violations.push("architecture status must link to the v3 transition framework");
+}
+
+if (violations.length > 0) {
+  console.error("Release gate check failed:");
+  for (const violation of violations) {
+    console.error(`- ${violation}`);
+  }
+  process.exit(1);
+}
+
+console.log("Release gate check passed.");

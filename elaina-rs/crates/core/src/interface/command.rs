@@ -38,6 +38,8 @@ pub enum CommandKind {
     SettingsWrite,
     WindowQuit,
     WindowLaunchModeRead,
+    WindowOpen,
+    WindowClose,
     WindowDragStart,
     WindowClickThroughUpdate,
     PointerPositionRead,
