@@ -61,9 +61,52 @@ pub async fn web_search(query: &str) -> String {
 /// JavaScript; pages that require rendering should be opened through the
 /// dedicated Elaina browser window.
 pub async fn read_web_page(url: &str) -> String {
+    match fetch_web_page_result(url).await {
+        Ok(result) => match write_page_cache(&result) {
+            Ok(cache_path) => {
+                let mut result = result;
+                result.cache_path = cache_path.display().to_string();
+                format_page_read_result(&result)
+            }
+            Err(error) => {
+                let mut rendered = format_page_read_result(&result);
+                rendered.push_str(&format!("\n\nCache: not written ({})", error));
+                rendered
+            }
+        },
+        Err(message) => message,
+    }
+}
+
+pub async fn clip_web_page_to_world(url: &str, note: Option<&str>) -> String {
+    let result = match fetch_web_page_result(url).await {
+        Ok(result) => result,
+        Err(message) => return message,
+    };
+    let cache_status = match write_page_cache(&result) {
+        Ok(cache_path) => format!("Cached page text at {}", cache_path.display()),
+        Err(error) => format!("Page text cache was not written: {}", error),
+    };
+    let content = build_web_clip_content(&result, note, &cache_status);
+
+    match super::world_artifacts::write_world_artifact_record(
+        "web_clip",
+        &result.title,
+        &content,
+        Some(&result.url),
+    ) {
+        Ok(path) => format!(
+            "Saved web page as Elaina World web_clip: {}\nTitle: {}\nURL: {}\nTruncated: {}\n{}",
+            path, result.title, result.url, result.truncated, cache_status
+        ),
+        Err(error) => format!("Error saving web page as Elaina World web_clip: {}", error),
+    }
+}
+
+async fn fetch_web_page_result(url: &str) -> Result<WebPageReadResult, String> {
     let url = match normalize_http_url(url) {
         Ok(url) => url,
-        Err(message) => return message,
+        Err(message) => return Err(message),
     };
 
     let client = match reqwest::Client::builder()
@@ -72,17 +115,17 @@ pub async fn read_web_page(url: &str) -> String {
         .build()
     {
         Ok(c) => c,
-        Err(e) => return format!("Error building HTTP client: {}", e),
+        Err(e) => return Err(format!("Error building HTTP client: {}", e)),
     };
 
     let response = match client.get(url.clone()).send().await {
         Ok(response) => response,
-        Err(error) => return format!("Error reading web page: {}", error),
+        Err(error) => return Err(format!("Error reading web page: {}", error)),
     };
 
     let status = response.status();
     if !status.is_success() {
-        return format!("Error reading web page: HTTP {}", status);
+        return Err(format!("Error reading web page: HTTP {}", status));
     }
 
     let content_type = response
@@ -94,7 +137,7 @@ pub async fn read_web_page(url: &str) -> String {
 
     let bytes = match response.bytes().await {
         Ok(bytes) => bytes,
-        Err(error) => return format!("Error reading page body: {}", error),
+        Err(error) => return Err(format!("Error reading page body: {}", error)),
     };
 
     let byte_truncated = bytes.len() > PAGE_READ_MAX_BYTES;
@@ -106,7 +149,7 @@ pub async fn read_web_page(url: &str) -> String {
     };
 
     let (text, text_truncated) = truncate_chars(&text, PAGE_TEXT_MAX_CHARS);
-    let result = WebPageReadResult {
+    Ok(WebPageReadResult {
         version: CACHE_SCHEMA_VERSION.to_string(),
         url: url.to_string(),
         title,
@@ -114,20 +157,7 @@ pub async fn read_web_page(url: &str) -> String {
         cached_at_unix: unix_now(),
         cache_path: String::new(),
         truncated: byte_truncated || text_truncated,
-    };
-
-    match write_page_cache(&result) {
-        Ok(cache_path) => {
-            let mut result = result;
-            result.cache_path = cache_path.display().to_string();
-            format_page_read_result(&result)
-        }
-        Err(error) => {
-            let mut rendered = format_page_read_result(&result);
-            rendered.push_str(&format!("\n\nCache: not written ({})", error));
-            rendered
-        }
-    }
+    })
 }
 
 pub async fn extract_web_links(url: &str) -> String {
@@ -387,6 +417,26 @@ fn format_page_read_result(result: &WebPageReadResult) -> String {
     )
 }
 
+fn build_web_clip_content(
+    result: &WebPageReadResult,
+    note: Option<&str>,
+    cache_status: &str,
+) -> String {
+    let mut content = String::new();
+    if let Some(note) = note.map(str::trim).filter(|note| !note.is_empty()) {
+        content.push_str("## Elaina Note\n\n");
+        content.push_str(note);
+        content.push_str("\n\n");
+    }
+    content.push_str("## Capture Metadata\n\n");
+    content.push_str(&format!("- URL: {}\n", result.url));
+    content.push_str(&format!("- Truncated: {}\n", result.truncated));
+    content.push_str(&format!("- Cache: {}\n\n", cache_status));
+    content.push_str("## Captured Text\n\n");
+    content.push_str(&result.text);
+    content
+}
+
 fn write_page_cache(result: &WebPageReadResult) -> std::io::Result<PathBuf> {
     let cache_dir = browser_cache_dir();
     fs::create_dir_all(&cache_dir)?;
@@ -457,5 +507,25 @@ mod tests {
             fnv1a_64_hex("https://example.com/a"),
             fnv1a_64_hex("https://example.com/b")
         );
+    }
+
+    #[test]
+    fn web_clip_content_keeps_note_metadata_and_text() {
+        let result = WebPageReadResult {
+            version: CACHE_SCHEMA_VERSION.to_string(),
+            url: "https://example.com".to_string(),
+            title: "Example".to_string(),
+            text: "Readable body".to_string(),
+            cached_at_unix: 1,
+            cache_path: String::new(),
+            truncated: false,
+        };
+
+        let content = build_web_clip_content(&result, Some("Remember the layout."), "cached");
+
+        assert!(content.contains("## Elaina Note"));
+        assert!(content.contains("Remember the layout."));
+        assert!(content.contains("- URL: https://example.com"));
+        assert!(content.contains("Readable body"));
     }
 }

@@ -1,10 +1,10 @@
 # V4 Roadmap
 
-Target: `elaina-personal-role-os-v4.2`
+Target: `elaina-personal-role-os-v4.3`
 
 Baseline: `object-architecture-v3.3.0`
 
-Current release gate: `object-architecture-v4.2.0`
+Current release gate: `object-architecture-v4.3.0`
 
 ## Positioning
 
@@ -208,3 +208,16 @@ Deliverables:
 - Keep reads bounded to the World artifact root and cap file size for safe agent access.
 - Preserve the Memora boundary: long-term memory remains in Memora / the configured memory repository; World stores action-created files such as web clips, notes, drawing records, observations, and drafts.
 - Extend release-gate checks so World artifact tools, docs, and runtime version cannot drift.
+
+## v4.3.0 World Capture And Retrieval
+
+v4.3.0 connects Elaina's observation path to the World artifact library. This makes the personal role OS less ephemeral: a page she reads can become a durable `web_clip`, and notes, drafts, observations, drawings, and clips can be found again by keyword without touching Memora.
+
+Deliverables:
+
+- Bump readiness and v4 release gate reporting to `object-architecture-v4.3.0`.
+- Add `clip_web_page_to_world` for direct lightweight-page-reader to World `web_clip` capture.
+- Add `search_world_artifacts` for bounded keyword retrieval across World artifacts.
+- Keep all artifact retrieval restricted to `Characters/Elaina/World/Artifacts`.
+- Preserve the Memora boundary: artifact search is not memory search and does not read long-term memory databases.
+- Extend release-gate checks so World capture/retrieval tools, docs, and runtime version cannot drift.

@@ -67,6 +67,22 @@ pub fn get_agent_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "function": {
+                "name": "clip_web_page_to_world",
+                "description": "Reads a public http/https page and saves the extracted text as a web_clip under Characters/Elaina/World/Artifacts. This creates a World artifact, not Memora memory.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string", "description": "The http or https URL to capture."},
+                        "note": {"type": "string", "description": "Optional note explaining why Elaina captured this page."}
+                    },
+                    "required": ["url"],
+                    "additionalProperties": false,
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
                 "name": "close_elaina_browser",
                 "description": "Closes Elaina's dedicated browser window if it is open.",
                 "parameters": {
@@ -237,6 +253,32 @@ pub fn get_agent_tools() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "search_world_artifacts",
+                "description": "Searches Elaina-created World artifacts by keyword under Characters/Elaina/World/Artifacts without reading Memora memory.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "One or more search terms. All terms must be present in the artifact."
+                        },
+                        "kind": {
+                            "type": "string",
+                            "description": "Optional kind filter: note, web_clip, drawing, observation, or draft."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of matches to return, clamped from 1 to 100."
+                        }
+                    },
+                    "required": ["query"],
+                    "additionalProperties": false,
+                }
+            }
+        }),
     ]
 }
 
@@ -272,6 +314,11 @@ pub async fn execute_tool(
         "extract_web_links" => {
             let url = args.get("url").and_then(|u| u.as_str()).unwrap_or("");
             extract_web_links(url).await
+        }
+        "clip_web_page_to_world" => {
+            let url = args.get("url").and_then(|u| u.as_str()).unwrap_or("");
+            let note = args.get("note").and_then(|value| value.as_str());
+            clip_web_page_to_world(url, note).await
         }
         "close_elaina_browser" => close_elaina_browser(event_bus),
         "clear_browser_page_cache" => match clear_browser_page_cache() {
@@ -337,12 +384,25 @@ pub async fn execute_tool(
                 .unwrap_or("");
             super::world_artifacts::read_world_artifact(path)
         }
+        "search_world_artifacts" => {
+            let query = args
+                .get("query")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let kind = args.get("kind").and_then(|value| value.as_str());
+            let limit = args
+                .get("limit")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(20) as usize;
+            super::world_artifacts::search_world_artifacts(query, kind, limit)
+        }
         _ => format!("Unknown tool: {}", name),
     }
 }
 
 pub use super::web_search::{
-    clear_browser_page_cache, extract_web_links, read_web_page, validate_browser_url, web_search,
+    clear_browser_page_cache, clip_web_page_to_world, extract_web_links, read_web_page,
+    validate_browser_url, web_search,
 };
 
 fn open_elaina_browser(url: &str, title: &str, event_bus: &crate::eventbus::EventBus) -> String {

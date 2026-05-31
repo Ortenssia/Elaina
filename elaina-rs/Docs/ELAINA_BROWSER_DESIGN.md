@@ -27,6 +27,8 @@ Storage:
 - Elaina-owned browser/page-reader artifacts live under `Characters/Elaina/World`.
 - Memory remains owned by Memora / the existing memory repository; `World` is for external artifacts such as captured web notes, self-written notes, drawings, browser cache/profile data, and other files Elaina creates through her actions.
 - Durable action artifacts are stored under `Characters/Elaina/World/Artifacts`, with `note`, `web_clip`, `drawing`, `observation`, and `draft` as the initial artifact kinds.
+- `clip_web_page_to_world(url, note?)` turns a lightweight page read into a durable `web_clip` World artifact.
+- `search_world_artifacts(query, kind?, limit?)` retrieves saved World artifacts by keyword; it does not search Memora memory.
 
 Expected cost:
 
@@ -70,7 +72,7 @@ Safety model:
 - Elaina's self-managed TODO board is stored at `Characters/Elaina/World/TODO.md`, not at the workspace root.
 - Proactive scheduler state is stored at `Characters/Elaina/World/Runtime/scheduler_state.json`; old `Data/Runtime/scheduler_state.json` is migrated on first runtime start if the World copy is missing.
 - Long-term memory, dialogue memory, and memory-derived ledgers are not stored in `World`; they stay in Memora / the configured memory repository.
-- `write_world_artifact`, `list_world_artifacts`, and `read_world_artifact` are restricted to `Characters/Elaina/World/Artifacts`; they are not a general filesystem or memory API.
+- `write_world_artifact`, `list_world_artifacts`, `read_world_artifact`, and `search_world_artifacts` are restricted to `Characters/Elaina/World/Artifacts`; they are not a general filesystem or memory API.
 - Future actions that type, submit forms, download files, or reuse credentials should go through explicit user approval and security audit.
 
 ## Current Integration
@@ -82,7 +84,9 @@ Implemented:
 - `extract_web_links` tool.
 - `clear_browser_page_cache` tool and settings command.
 - `open_elaina_browser` / `close_elaina_browser` tools emitting UI events.
+- `clip_web_page_to_world` for durable `web_clip` capture from the lightweight reader.
 - `write_world_artifact`, `list_world_artifacts`, and `read_world_artifact` for Elaina-created World artifacts.
+- `search_world_artifacts` for keyword retrieval across saved World artifacts.
 - Frontend UI-event bridge that opens `browser.elaina`.
 - Settings -> Extensions -> Elaina 观测镜 manual URL opener and page-cache clear button.
 - Tauri window manager support for external `http/https` URLs only on `browser.elaina`.

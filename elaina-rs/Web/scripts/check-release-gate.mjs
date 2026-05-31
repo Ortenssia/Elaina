@@ -90,7 +90,7 @@ for (const marker of ["V3ReleaseGateSnapshot", "InstallerUpdateManifest", "Stabl
   }
 }
 
-for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v4.2.0"]) {
+for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v4.3.0"]) {
   if (!files.v4Release.includes(marker) && !files.runtime.includes(marker)) {
     violations.push(`v4 release gate must include ${marker}`);
   }
@@ -115,6 +115,12 @@ for (const marker of ["read_web_page", "extract_web_links", "open_elaina_browser
 for (const marker of ["write_world_artifact", "list_world_artifacts", "read_world_artifact"]) {
   if (!files.agentTools.includes(marker) || !files.worldArtifacts.includes(marker)) {
     violations.push(`v4.2 World artifact library must include ${marker}`);
+  }
+}
+
+for (const marker of ["clip_web_page_to_world", "search_world_artifacts"]) {
+  if (!files.agentTools.includes(marker) || (!files.worldArtifacts.includes(marker) && !files.webSearch.includes(marker))) {
+    violations.push(`v4.3 World capture/retrieval tools must include ${marker}`);
   }
 }
 
@@ -152,8 +158,8 @@ for (const semanticEvent of ["MessageRawReceived", "ReplyParsed", "WorldInfoInje
   }
 }
 
-if (!files.runtime.includes('"object-architecture-v4.2.0"')) {
-  violations.push("readiness gate must report object-architecture-v4.2.0");
+if (!files.runtime.includes('"object-architecture-v4.3.0"')) {
+  violations.push("readiness gate must report object-architecture-v4.3.0");
 }
 
 for (const [label, contents] of [
@@ -161,12 +167,12 @@ for (const [label, contents] of [
   ["architecture status", files.statusDoc],
   ["v4 roadmap", files.roadmapDoc],
 ]) {
-  if (!contents.includes("object-architecture-v4.2.0")) {
-    violations.push(`${label} must track object-architecture-v4.2.0`);
+  if (!contents.includes("object-architecture-v4.3.0")) {
+    violations.push(`${label} must track object-architecture-v4.3.0`);
   }
 }
 
-if (!files.readme.includes("102 passed, 6 ignored") || !files.statusDoc.includes("102 passed, 6 ignored")) {
+if (!files.readme.includes("105 passed, 6 ignored") || !files.statusDoc.includes("105 passed, 6 ignored")) {
   violations.push("release docs must record the current elaina-core test count");
 }
 

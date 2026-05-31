@@ -13,6 +13,12 @@ struct WorldArtifactEntry {
     modified: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug, Clone)]
+struct WorldArtifactSearchHit {
+    entry: WorldArtifactEntry,
+    snippet: String,
+}
+
 pub fn write_world_artifact(
     kind: &str,
     title: &str,
@@ -32,6 +38,21 @@ pub fn write_world_artifact(
         ),
         Err(error) => format!("Error saving Elaina World artifact: {}", error),
     }
+}
+
+pub fn write_world_artifact_record(
+    kind: &str,
+    title: &str,
+    content: &str,
+    source_url: Option<&str>,
+) -> Result<String, String> {
+    write_world_artifact_in_world(
+        &crate::loader::paths::get_elaina_world_dir(),
+        kind,
+        title,
+        content,
+        source_url,
+    )
 }
 
 pub fn list_world_artifacts(kind: Option<&str>, limit: usize) -> String {
@@ -57,6 +78,41 @@ pub fn list_world_artifacts(kind: Option<&str>, limit: usize) -> String {
             lines.join("\n")
         }
         Err(error) => format!("Error listing Elaina World artifacts: {}", error),
+    }
+}
+
+pub fn search_world_artifacts(query: &str, kind: Option<&str>, limit: usize) -> String {
+    match search_world_artifacts_in_world(
+        &crate::loader::paths::get_elaina_world_dir(),
+        query,
+        kind,
+        limit,
+    ) {
+        Ok(hits) => {
+            if hits.is_empty() {
+                return "No matching Elaina World artifacts found.".to_string();
+            }
+
+            let mut lines = vec!["Elaina World Artifact Search Results:".to_string()];
+            for (index, hit) in hits.iter().enumerate() {
+                let modified = hit
+                    .entry
+                    .modified
+                    .map(|time| time.to_rfc3339())
+                    .unwrap_or_else(|| "unknown".to_string());
+                lines.push(format!(
+                    "{}: [{}] {}\n   path: {}\n   modified: {}\n   match: {}",
+                    index,
+                    hit.entry.kind,
+                    hit.entry.title,
+                    hit.entry.relative_path,
+                    modified,
+                    hit.snippet
+                ));
+            }
+            lines.join("\n")
+        }
+        Err(error) => format!("Error searching Elaina World artifacts: {}", error),
     }
 }
 
@@ -167,6 +223,58 @@ fn list_world_artifacts_in_world(
     Ok(entries)
 }
 
+fn search_world_artifacts_in_world(
+    world_dir: &Path,
+    query: &str,
+    kind: Option<&str>,
+    limit: usize,
+) -> Result<Vec<WorldArtifactSearchHit>, String> {
+    let query_terms = normalize_search_terms(query);
+    if query_terms.is_empty() {
+        return Err("query cannot be empty".to_string());
+    }
+
+    let entries = list_world_artifacts_in_world(world_dir, kind, 100)?;
+    let artifacts_root = world_dir.join(ARTIFACTS_DIR);
+    let artifacts_root = if artifacts_root.exists() {
+        artifacts_root
+            .canonicalize()
+            .map_err(|error| format!("failed to resolve artifact root: {}", error))?
+    } else {
+        return Ok(Vec::new());
+    };
+
+    let mut hits = Vec::new();
+    for entry in entries {
+        let path = artifacts_root.join(strip_artifacts_prefix(&entry.relative_path));
+        let resolved = match path.canonicalize() {
+            Ok(path) if path.starts_with(&artifacts_root) => path,
+            _ => continue,
+        };
+        let metadata = match std::fs::metadata(&resolved) {
+            Ok(metadata) if metadata.len() <= MAX_ARTIFACT_BYTES => metadata,
+            _ => continue,
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let content = match std::fs::read_to_string(&resolved) {
+            Ok(content) => content,
+            Err(_) => continue,
+        };
+        let haystack = content.to_ascii_lowercase();
+        if query_terms.iter().all(|term| haystack.contains(term)) {
+            hits.push(WorldArtifactSearchHit {
+                entry,
+                snippet: build_search_snippet(&content, &query_terms),
+            });
+        }
+    }
+
+    hits.truncate(limit.clamp(1, 100));
+    Ok(hits)
+}
+
 fn read_world_artifact_in_world(world_dir: &Path, path: &str) -> Result<String, String> {
     let artifacts_root = world_dir.join(ARTIFACTS_DIR);
     let artifacts_root = artifacts_root
@@ -207,6 +315,45 @@ fn read_world_artifact_in_world(world_dir: &Path, path: &str) -> Result<String, 
 
     std::fs::read_to_string(&resolved)
         .map_err(|error| format!("failed to read artifact file: {}", error))
+}
+
+fn normalize_search_terms(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .map(|term| term.trim().to_ascii_lowercase())
+        .filter(|term| !term.is_empty())
+        .take(8)
+        .collect()
+}
+
+fn build_search_snippet(content: &str, terms: &[String]) -> String {
+    let lower = content.to_ascii_lowercase();
+    let first_index = terms
+        .iter()
+        .filter_map(|term| lower.find(term))
+        .min()
+        .unwrap_or(0);
+    let start = lower
+        .get(..first_index)
+        .map(|prefix| prefix.chars().count())
+        .unwrap_or(0)
+        .saturating_sub(40);
+    let snippet = content
+        .chars()
+        .skip(start)
+        .take(220)
+        .collect::<String>()
+        .replace(['\r', '\n'], " ");
+    snippet.trim().to_string()
+}
+
+fn strip_artifacts_prefix(relative_path: &str) -> PathBuf {
+    let path = PathBuf::from(relative_path);
+    if first_component_is(&path, ARTIFACTS_DIR) {
+        path.components().skip(1).collect()
+    } else {
+        path
+    }
 }
 
 fn normalize_kind(kind: &str) -> Result<String, String> {
@@ -401,5 +548,48 @@ mod tests {
         assert!(read_world_artifact_in_world(&world_dir, &second)
             .expect("read second")
             .contains("Second"));
+    }
+
+    #[test]
+    fn search_artifacts_matches_all_query_terms() {
+        let world_dir = test_world_dir("search");
+        write_world_artifact_in_world(
+            &world_dir,
+            "observation",
+            "Rendered Page",
+            "The browser captured a moonlit interface with a clear violet action panel.",
+            None,
+        )
+        .expect("write matching artifact");
+        write_world_artifact_in_world(
+            &world_dir,
+            "observation",
+            "Other Page",
+            "The browser captured a plain settings panel.",
+            None,
+        )
+        .expect("write nonmatching artifact");
+
+        let hits = search_world_artifacts_in_world(&world_dir, "moonlit violet", None, 10)
+            .expect("search artifacts");
+
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].entry.title, "Rendered Page");
+        assert!(hits[0].snippet.contains("moonlit interface"));
+    }
+
+    #[test]
+    fn search_artifacts_respects_kind_filter() {
+        let world_dir = test_world_dir("kind-search");
+        write_world_artifact_in_world(&world_dir, "note", "Note", "shared keyword", None)
+            .expect("write note");
+        write_world_artifact_in_world(&world_dir, "draft", "Draft", "shared keyword", None)
+            .expect("write draft");
+
+        let hits = search_world_artifacts_in_world(&world_dir, "shared", Some("draft"), 10)
+            .expect("search artifacts");
+
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].entry.kind, "draft");
     }
 }
