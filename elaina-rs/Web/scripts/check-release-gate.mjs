@@ -25,6 +25,7 @@ const files = {
   windowManager: read("crates", "tauri", "src", "window_manager.rs"),
   readme: read("README.md"),
   roadmapDoc: read("Docs", "V4_ROADMAP.md"),
+  v5RoadmapDoc: read("Docs", "V5_ROADMAP.md"),
   v3Release: read("crates", "core", "src", "service", "v3_release.rs"),
   v4Release: read("crates", "core", "src", "service", "v4_release.rs"),
   v4Smoke: read("crates", "core", "src", "bin", "v4_release_smoke.rs"),
@@ -176,11 +177,16 @@ if (!files.runtime.includes('"object-architecture-v5.0.0"')) {
 for (const [label, contents] of [
   ["README", files.readme],
   ["architecture status", files.statusDoc],
-  ["v4 roadmap", files.roadmapDoc],
+  ["V5 roadmap", files.v5RoadmapDoc],
 ]) {
   if (!contents.includes("object-architecture-v5.0.0")) {
-    violations.push(`${label} must track object-architecture-v4.4.0`);
+    violations.push(`${label} must track object-architecture-v5.0.0`);
   }
+}
+
+// V4 roadmap is a historical document — must still record its own version
+if (!files.roadmapDoc.includes("object-architecture-v4.4.0")) {
+  violations.push("v4 roadmap must track object-architecture-v4.4.0");
 }
 
 if (!files.readme.includes("147 passed, 6 ignored") || !files.statusDoc.includes("147 passed, 6 ignored")) {
