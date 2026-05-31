@@ -18,8 +18,13 @@ export const useCompanionInputMedia = ({
   const [mediaBusy, setMediaBusy] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const micChunksRef = useRef<Blob[]>([]);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const micStartedAtRef = useRef<number>(0);
+  const silenceFrameRef = useRef<number | null>(null);
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
+  // Ref 版本用于同步判断，避免 React state 异步导致的竞态
+  const micActiveRef = useRef(false);
 
   useEffect(() => {
     if (cameraOpen && cameraVideoRef.current && cameraStreamRef.current) {
@@ -31,9 +36,70 @@ export const useCompanionInputMedia = ({
   useEffect(() => {
     return () => {
       cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
-      mediaRecorderRef.current?.stop();
+      if (silenceFrameRef.current !== null) cancelAnimationFrame(silenceFrameRef.current);
+      micStreamRef.current?.getTracks().forEach((track) => track.stop());
+      if (mediaRecorderRef.current?.state === "recording") {
+        mediaRecorderRef.current.stop();
+      }
     };
   }, []);
+
+  const stopMicRecording = () => {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state !== "recording") return;
+    setStatusText("transcribing");
+    setMediaBusy(true);
+    recorder.stop();
+  };
+
+  const armSilenceAutoStop = (stream: MediaStream) => {
+    const AudioContextCtor = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioContextCtor) return;
+
+    const audioContext = new AudioContextCtor();
+    const source = audioContext.createMediaStreamSource(stream);
+    const analyser = audioContext.createAnalyser();
+    analyser.fftSize = 1024;
+    source.connect(analyser);
+    const data = new Uint8Array(analyser.fftSize);
+    let quietSince = 0;
+
+    const tick = () => {
+      const recorder = mediaRecorderRef.current;
+      if (!recorder || recorder.state !== "recording") {
+        source.disconnect();
+        void audioContext.close();
+        silenceFrameRef.current = null;
+        return;
+      }
+
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i += 1) {
+        const centered = (data[i] - 128) / 128;
+        sum += centered * centered;
+      }
+      const rms = Math.sqrt(sum / data.length);
+      const now = performance.now();
+      const elapsed = now - micStartedAtRef.current;
+      if (rms < 0.012 && elapsed > 1200) {
+        quietSince = quietSince || now;
+      } else {
+        quietSince = 0;
+      }
+      if (quietSince && now - quietSince > 1400) {
+        stopMicRecording();
+        return;
+      }
+      if (elapsed > 30_000) {
+        stopMicRecording();
+        return;
+      }
+      silenceFrameRef.current = requestAnimationFrame(tick);
+    };
+
+    silenceFrameRef.current = requestAnimationFrame(tick);
+  };
 
   const handleDesktopVision = async (includeMascot: boolean) => {
     try {
@@ -99,8 +165,14 @@ export const useCompanionInputMedia = ({
   };
 
   const toggleMicRecording = async () => {
-    if (mediaRecorderRef.current && micActive) {
-      mediaRecorderRef.current.stop();
+    // 使用 ref 同步判断，避免 React state 异步更新导致的竞态
+    if (mediaRecorderRef.current && micActiveRef.current) {
+      stopMicRecording();
+      return;
+    }
+
+    // 防止 ASR 处理期间重复启动录音
+    if (micActiveRef.current) {
       return;
     }
 
@@ -108,31 +180,68 @@ export const useCompanionInputMedia = ({
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
+      micStreamRef.current = stream;
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : undefined;
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       micChunksRef.current = [];
       recorder.ondataavailable = (event) => {
         if (event.data.size > 0) micChunksRef.current.push(event.data);
       };
       recorder.onstop = async () => {
+        if (silenceFrameRef.current !== null) {
+          cancelAnimationFrame(silenceFrameRef.current);
+          silenceFrameRef.current = null;
+        }
         stream.getTracks().forEach((track) => track.stop());
+        micStreamRef.current = null;
+        mediaRecorderRef.current = null;
+        // 同步更新 ref，state 异步更新
+        micActiveRef.current = false;
         setMicActive(false);
-        setStatusText("thinking");
+        setStatusText("transcribing");
+        setMediaBusy(true);
         try {
+          const elapsed = performance.now() - micStartedAtRef.current;
+          if (elapsed < 450 || micChunksRef.current.length === 0) {
+            setStatusText("ready");
+            setMediaBusy(false);
+            showSystemNotice("录音太短，没有发送。", 2500);
+            return;
+          }
           const blob = new Blob(micChunksRef.current, { type: recorder.mimeType });
           const pcm = await blobTo16kPcm(blob);
+          if (pcm.byteLength < 1600) {
+            setStatusText("ready");
+            setMediaBusy(false);
+            showSystemNotice("没有检测到有效语音。", 2500);
+            return;
+          }
+          setStatusText("thinking");
           await commandBus.sendDialogueAudio(Array.from(pcm));
         } catch (err) {
           setStatusText("ready");
           showSystemNotice("语音输入失败：" + err, 7000);
+        } finally {
+          setMediaBusy(false);
         }
       };
       mediaRecorderRef.current = recorder;
-      recorder.start();
+      micStartedAtRef.current = performance.now();
+      recorder.start(250);
+      // 同步更新 ref，避免 state 延迟
+      micActiveRef.current = true;
       setMicActive(true);
-      setStatusText("ready");
-      showSystemNotice("我在听。说完后再点一次麦克风。", 5000);
+      setStatusText("recording");
+      setMediaBusy(false);
+      armSilenceAutoStop(stream);
+      showSystemNotice("我在听。说完会自动发送，也可以再点一次立即发送。", 5000);
     } catch (err) {
+      micActiveRef.current = false;
       setMicActive(false);
+      setMediaBusy(false);
+      setStatusText("ready");
       showSystemNotice("麦克风打开失败：" + String(err), 8000);
     }
   };

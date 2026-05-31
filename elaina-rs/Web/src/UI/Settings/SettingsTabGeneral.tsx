@@ -370,6 +370,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
             onChange={(e) => onUpdateCompanion({ window_size: e.target.value })}
             className="px-3 py-2 rounded bg-[#101a36] border border-white/10 text-white focus:outline-none focus:ring-1 focus:ring-pink-400"
           >
+            <option value="desktop_overlay">桌面画布 (随整块桌面自由摆放)</option>
             <option value="850x650">默认尺寸 (850 x 650)</option>
             <option value="800x600">小尺寸 (800 x 600)</option>
             <option value="900x675">中尺寸 (900 x 675)</option>

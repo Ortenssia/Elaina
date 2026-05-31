@@ -40,8 +40,10 @@ export default function StatusTab(props: StatusTabProps) {
   return (
     <div className="flex flex-col gap-3.5 text-xs text-[var(--elaina-text-main)] bg-[var(--elaina-bg-deep)]/30 border border-[var(--elaina-border-glass)] rounded-2xl p-4 backdrop-blur-xl">
       <div className="flex justify-between items-center bg-[var(--elaina-bg-surface)]/40 border border-[var(--elaina-border-glass)] px-3.5 py-2.5 rounded-xl">
-        <span className="text-[var(--elaina-text-muted)] font-medium">性格类型:</span>
-        <span className="font-bold text-[var(--elaina-gold)] drop-shadow-[0_0_6px_var(--elaina-gold-glow)]">{levelDesc}</span>
+        <span className="text-[var(--elaina-text-muted)] font-medium">关系档位:</span>
+        <span className="font-bold text-[var(--elaina-gold)] drop-shadow-[0_0_6px_var(--elaina-gold-glow)]">
+          {levelDesc || "正常的毒舌吐槽、冷静旁观的旅行者"}
+        </span>
       </div>
       <div className="flex justify-between items-center bg-[var(--elaina-bg-surface)]/40 border border(--elaina-border-glass) px-3.5 py-2.5 rounded-xl">
         <span className="text-[var(--elaina-text-muted)] font-medium">当前情绪:</span>

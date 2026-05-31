@@ -8,7 +8,8 @@ export type SettingsTab =
   | "status"
   | "wardrobe"
   | "memory"
-  | "security";
+  | "security"
+  | "extensions";
 
 export type RouteKey =
   | "reason_primary"

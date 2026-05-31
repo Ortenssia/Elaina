@@ -92,7 +92,7 @@ export function MainWindow() {
     alwaysOnTop: runtimeConfig?.companion.always_on_top ?? true,
     audio: companionAudio,
     setStatusText,
-    windowSizePref: runtimeConfig?.companion.window_size ?? "850x650",
+    windowSizePref: runtimeConfig?.companion.window_size ?? "desktop_overlay",
   });
   const { showPlatform } = windowShell;
 
@@ -310,21 +310,23 @@ export function MainWindow() {
   const showWizard = !wizard.loading && !wizard.completed;
 
   return (
-    <div 
+    <div
       className="w-full h-full relative overflow-hidden select-none bg-transparent pointer-events-none"
     >
       {showWizard && (
-        <SetupWizard
-          currentStep={wizard.currentStep}
-          currentStepIndex={wizard.currentStepIndex}
-          totalSteps={wizard.totalSteps}
-          wizardData={wizard.wizardData}
-          onAdvance={wizard.advanceStep}
-          onRetreat={wizard.retreatStep}
-          onUpdateData={wizard.updateWizardData}
-          onComplete={wizard.completeWizard}
-          onSkip={wizard.skipWizard}
-        />
+        <div className="pointer-events-auto">
+          <SetupWizard
+            currentStep={wizard.currentStep}
+            currentStepIndex={wizard.currentStepIndex}
+            totalSteps={wizard.totalSteps}
+            wizardData={wizard.wizardData}
+            onAdvance={wizard.advanceStep}
+            onRetreat={wizard.retreatStep}
+            onUpdateData={wizard.updateWizardData}
+            onComplete={wizard.completeWizard}
+            onSkip={wizard.skipWizard}
+          />
+        </div>
       )}
       <LoadingScreen
         actions={shellPanels.loading.actions}

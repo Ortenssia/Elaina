@@ -137,6 +137,8 @@ async fn get_system_stats() -> std::result::Result<String, String> {
             
             $gpu = 0;
             $gpuTemp = 0;
+            $gpuAdapters = @();
+            $videoControllers = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue);
             if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
                 $gpuStats = nvidia-smi --query-gpu=utilization.gpu,temperature.gpu --format=csv,noheader,nounits 2>$null;
                 if ($gpuStats) {
@@ -147,7 +149,36 @@ async fn get_system_stats() -> std::result::Result<String, String> {
                     }
                 }
             }
-            Write-Output "$cpu|$memPercent|$appMemMB|$cpuTemp|$gpu|$gpuTemp"
+            foreach ($controller in $videoControllers) {
+                $name = [string]$controller.Name;
+                if ([string]::IsNullOrWhiteSpace($name)) { continue }
+                $kind = "unknown";
+                if ($name -match "Intel|Iris|UHD|Radeon\(TM\) Graphics|AMD Radeon Graphics") { $kind = "integrated" }
+                if ($name -match "NVIDIA|GeForce|RTX|GTX|Quadro|Radeon RX|Arc") { $kind = "dedicated" }
+                $util = 0;
+                $temp = 0;
+                if ($name -match "NVIDIA" -and $gpu -gt 0) {
+                    $util = $gpu;
+                    $temp = $gpuTemp;
+                }
+                $gpuAdapters += [PSCustomObject]@{
+                    name = $name;
+                    kind = $kind;
+                    utilization = $util;
+                    temperature = $temp;
+                };
+            }
+            if ($gpuAdapters.Count -eq 0 -and ($gpu -gt 0 -or $gpuTemp -gt 0)) {
+                $gpuAdapters += [PSCustomObject]@{
+                    name = "NVIDIA GPU";
+                    kind = "dedicated";
+                    utilization = $gpu;
+                    temperature = $gpuTemp;
+                };
+            }
+            $gpuJson = ($gpuAdapters | ConvertTo-Json -Compress);
+            if ([string]::IsNullOrWhiteSpace($gpuJson)) { $gpuJson = "[]" }
+            Write-Output "$cpu|$memPercent|$appMemMB|$cpuTemp|$gpu|$gpuTemp|$gpuJson"
         "#;
 
         let mut cmd = Command::new("powershell");

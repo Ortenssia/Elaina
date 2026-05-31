@@ -1,6 +1,6 @@
 import { useEffect, type MouseEvent } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { LogicalSize } from "@tauri-apps/api/window";
+import { LogicalSize, currentMonitor, primaryMonitor } from "@tauri-apps/api/window";
 import { commandBus } from "./commandBus";
 import { useManagedWindowController } from "./useManagedWindowController";
 
@@ -22,7 +22,7 @@ export const useWindowShell = ({
   alwaysOnTop = true,
   audio,
   setStatusText,
-  windowSizePref = "850x650",
+  windowSizePref = "desktop_overlay",
 }: UseWindowShellParams) => {
   const platformWindow = useManagedWindowController("platform");
 
@@ -39,25 +39,32 @@ export const useWindowShell = ({
     void appWindow.startDragging().catch((err) => console.debug("Window drag ignored:", err));
   };
 
-
-
   useEffect(() => {
     const adjustWindow = async () => {
       try {
-        let width = 850;
-        let height = 650;
-        if (windowSizePref === "800x600") {
-          width = 800;
-          height = 600;
-        } else if (windowSizePref === "900x675") {
-          width = 900;
-          height = 675;
-        } else if (windowSizePref === "1000x750") {
-          width = 1000;
-          height = 750;
+        if (windowSizePref === "desktop_overlay") {
+          const monitor = (await currentMonitor()) ?? (await primaryMonitor());
+          if (monitor) {
+            const size = monitor.workArea.size.toLogical(monitor.scaleFactor);
+            const position = monitor.workArea.position.toLogical(monitor.scaleFactor);
+            await appWindow.setPosition(position);
+            await appWindow.setSize(size);
+          }
+        } else {
+          let width = 850;
+          let height = 650;
+          if (windowSizePref === "800x600") {
+            width = 800;
+            height = 600;
+          } else if (windowSizePref === "900x675") {
+            width = 900;
+            height = 675;
+          } else if (windowSizePref === "1000x750") {
+            width = 1000;
+            height = 750;
+          }
+          await appWindow.setSize(new LogicalSize(width, height));
         }
-
-        await appWindow.setSize(new LogicalSize(width, height));
         await appWindow.setAlwaysOnTop(alwaysOnTop);
 
         if (audio.hasActiveAudio()) {

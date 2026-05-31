@@ -82,11 +82,11 @@ export const useCompanionEventBridge = ({
     }
     if (effect.zhText) {
       dialogueStream.appendZh(effect.zhText);
-      scheduleDialogueIdleFinish();
+      scheduleDialogueIdleFinish(8000);
     }
     if (effect.jaText) {
       dialogueStream.appendJa(effect.jaText);
-      scheduleDialogueIdleFinish();
+      scheduleDialogueIdleFinish(8000);
     }
     if (effect.action) {
       dialogueStream.setAction(effect.action);

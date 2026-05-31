@@ -37,7 +37,7 @@ export const intimacyLevelDescription = (intimacy: number) => {
 
 export const createRuntimeSnapshot = (): RuntimeSnapshot => ({
   intimacy: 20,
-  levelDesc: "加载中...",
+  levelDesc: intimacyLevelDescription(20),
   currentMood: "Normal",
   runtimeConfig: null,
   skins: [],

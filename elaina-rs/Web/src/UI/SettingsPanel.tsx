@@ -30,6 +30,7 @@ import { SettingsTabMemory } from "./Settings/SettingsTabMemory";
 import { SettingsTabAppearance } from "./Settings/SettingsTabAppearance";
 import { SettingsTabSecurity } from "./Settings/SettingsTabSecurity";
 import { SettingsTabOSConsole } from "./Settings/SettingsTabOSConsole";
+import { SettingsTabExtensions } from "./Settings/SettingsTabExtensions";
 
 export interface MemoryCounts {
   dialogue_history: number;
@@ -263,6 +264,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           ["wardrobe", "👘 衣柜"],
           ["memory", "🧹 记忆"],
           ["security", "🛡️ 安全"],
+          ["extensions", "🧩 扩展"],
         ].map(([tab, label]) => (
           <button
             key={tab}
@@ -382,6 +384,15 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           grants={securityGrants}
           capabilities={registeredCapabilities}
           onRefresh={onRefreshSecurityAuditLog}
+          onGrant={onGrantSecurityCapability}
+          onRevoke={onRevokeSecurityCapability}
+        />
+
+        <SettingsTabExtensions
+          settingsTab={settingsTab}
+          providers={registeredProviders}
+          capabilities={registeredCapabilities}
+          grants={securityGrants}
           onGrant={onGrantSecurityCapability}
           onRevoke={onRevokeSecurityCapability}
         />

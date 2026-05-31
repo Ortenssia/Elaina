@@ -20,6 +20,10 @@ const MoveIcon = () => (
 const getStatusColor = (statusText: string) => {
   const base = "bg-[var(--elaina-bg-glass)] backdrop-blur-md border";
   switch (statusText) {
+    case "recording":
+      return `${base} border-[#f472b6] text-[#f9a8d4] animate-pulse shadow-[0_0_10px_rgba(244,114,182,0.55)]`;
+    case "transcribing":
+      return `${base} border-[#67e8f9] text-[#a5f3fc] animate-pulse shadow-[0_0_10px_rgba(103,232,249,0.45)]`;
     case "ready":
       return `${base} border-[var(--elaina-gold)] text-[var(--elaina-gold)] shadow-[0_0_8px_var(--elaina-gold-glow)]`;
     case "thinking":
@@ -39,6 +43,10 @@ const getStatusColor = (statusText: string) => {
 
 const getStatusLabel = (statusText: string, micActive: boolean) => {
   switch (statusText) {
+    case "recording":
+      return "✦ 聆听中";
+    case "transcribing":
+      return "✦ 转写语音";
     case "ready":
       return micActive ? "✦ 聆听中" : "✦ 魔力充沛";
     case "thinking":
@@ -60,6 +68,13 @@ const TelemetryIcon = () => (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
 );
 
+interface GpuStat {
+  name: string;
+  kind: "integrated" | "dedicated" | "unknown";
+  utilization: number;
+  temperature?: number;
+}
+
 export default function HeaderBadges(props: HeaderBadgesProps) {
   const { panelRef, isVisible, intimacy, statusText, micActive, isLayoutEditable, onToggleLayoutEditable, onResetLayout } = props;
 
@@ -67,6 +82,7 @@ export default function HeaderBadges(props: HeaderBadgesProps) {
   const [cpu, setCpu] = useState<number>(0);
   const [ram, setRam] = useState<number>(0);
   const [gpu, setGpu] = useState<number>(0);
+  const [gpuStats, setGpuStats] = useState<GpuStat[]>([]);
   const [appMem, setAppMem] = useState<number>(0);
   const [cpuTemp, setCpuTemp] = useState<number>(0);
   const [gpuTemp, setGpuTemp] = useState<number>(0);
@@ -108,6 +124,21 @@ export default function HeaderBadges(props: HeaderBadgesProps) {
             setCpuTemp(Math.round(parseFloat(parts[3]) || 0));
             setGpu(Math.round(parseFloat(parts[4]) || 0));
             setGpuTemp(Math.round(parseFloat(parts[5]) || 0));
+          }
+          if (parts.length >= 7 && parts[6]) {
+            try {
+              const parsed = JSON.parse(parts.slice(6).join("|"));
+              if (Array.isArray(parsed)) {
+                setGpuStats(parsed.map((item) => ({
+                  name: String(item.name ?? "GPU"),
+                  kind: item.kind === "integrated" || item.kind === "dedicated" ? item.kind : "unknown",
+                  utilization: Math.round(Number(item.utilization ?? 0)),
+                  temperature: Number(item.temperature ?? 0) || undefined,
+                })));
+              }
+            } catch {
+              setGpuStats([]);
+            }
           }
         }
       } catch (e) {
@@ -178,7 +209,16 @@ export default function HeaderBadges(props: HeaderBadgesProps) {
               <span>RAM</span>
               <span className="text-white font-bold">{ram}%</span>
             </div>
-            {gpu > 0 && (
+            {gpuStats.length > 0 ? (
+              gpuStats.map((item) => (
+                <div key={item.name} className="flex justify-between w-full gap-2">
+                  <span>{item.kind === "integrated" ? "核显" : item.kind === "dedicated" ? "独显" : "GPU"}</span>
+                  <span className="text-white font-bold" title={item.name}>
+                    {item.utilization}%{item.temperature ? ` (${item.temperature}°C)` : ""}
+                  </span>
+                </div>
+              ))
+            ) : gpu > 0 && (
               <div className="flex justify-between w-full gap-2">
                 <span>GPU</span>
                 <span className="text-white font-bold">

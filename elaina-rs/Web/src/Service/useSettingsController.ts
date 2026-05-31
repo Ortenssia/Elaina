@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   commandBus,
   type ActionPlan,
@@ -147,6 +147,7 @@ export const useSettingsController = ({
   const [v3ReleaseGate, setV3ReleaseGate] = useState<V3ReleaseGateSnapshot | null>(null);
   const [memoryProfile, setMemoryProfile] = useState<MemoryProfile | null>(null);
   const [serviceLogTail, setServiceLogTail] = useState<ServiceLogTail | null>(null);
+  const loadedSettingsSlicesRef = useRef<Record<string, boolean>>({});
 
   const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
   const [fetchingState, setFetchingState] = useState<Record<string, boolean>>({});
@@ -158,70 +159,37 @@ export const useSettingsController = ({
 
     const fetchSettingsData = async () => {
       try {
-        const runtimeData = await commandBus.getRuntimeConfig();
+        const [
+          runtimeData,
+          skinsData,
+          memoryData,
+          ttsServiceData,
+          providersData,
+          capabilitiesData,
+          charactersData,
+        ] = await Promise.all([
+          commandBus.getRuntimeConfig(),
+          commandBus.getSkins(),
+          commandBus.getMemoryInfo(),
+          commandBus.getTtsServiceStatus(),
+          commandBus.getRegisteredProviders(),
+          commandBus.getRegisteredCapabilities(),
+          commandBus.listCharacters(),
+        ]);
         setRuntimeConfig(normalizeRuntimeConfig(runtimeData));
-
-        const skinsData = await commandBus.getSkins();
         setSkins(skinsData.skins);
         setCurrentSkinPath(skinsData.current_skin);
         setSelectedSkinPath(skinsData.current_skin);
-
-        const memoryData = await commandBus.getMemoryInfo();
         setMemoryCounts(memoryData.counts);
-
-        const memoryProfileData = await commandBus.getMemoryProfile();
-        setMemoryProfile(memoryProfileData);
-
-        const readinessData = await commandBus.getReadinessGate();
-        setReadinessGate(readinessData);
-
-        const taskData = await commandBus.listTasks();
-        setTasks(taskData);
-
-        const actionPlanData = await commandBus.listActionPlans();
-        setActionPlans(actionPlanData);
-
-        const schedulerData = await commandBus.getSchedulerState();
-        setSchedulerState(schedulerData);
-        setSchedulerJobs(schedulerData.jobs);
-
-        const proactiveData = await commandBus.getProactiveOs();
-        setProactiveOs(proactiveData);
-
-        const diagnosticsData = await commandBus.getDiagnosticsBundle();
-        setDiagnosticsBundle(diagnosticsData);
-
-        const v3ReleaseData = await commandBus.getV3ReleaseGate();
-        setV3ReleaseGate(v3ReleaseData);
-
-        const loreData = await commandBus.getLoreEntries();
-        setLoreEntries(loreData);
-
-        const ttsServiceData = await commandBus.getTtsServiceStatus();
         setTtsServices(ttsServiceData);
-
-        const provs = await commandBus.getRegisteredProviders();
-        setRegisteredProviders(provs);
-
-        const caps = await commandBus.getRegisteredCapabilities();
-        setRegisteredCapabilities(caps);
-
-        const securityAuditData = await commandBus.getSecurityAuditLog();
-        setSecurityAuditLog(securityAuditData);
-
-        const securityGrantData = await commandBus.getSecurityGrants();
-        setSecurityGrants(securityGrantData);
-
-        const charactersData = await commandBus.listCharacters();
+        setRegisteredProviders(providersData);
+        setRegisteredCapabilities(capabilitiesData);
         setCharacters(charactersData.characters);
         setActiveCharacterId(charactersData.active_character_id);
 
-        try {
-          const ttsModelsData = await commandBus.getTtsModels();
-          setFetchedModels((prev) => ({ ...prev, ...ttsModelsData }));
-        } catch (err) {
-          console.error("Failed to fetch local TTS models:", err);
-        }
+        void commandBus.getTtsModels()
+          .then((ttsModelsData) => setFetchedModels((prev) => ({ ...prev, ...ttsModelsData })))
+          .catch((err) => console.error("Failed to fetch local TTS models:", err));
       } catch (err) {
         console.error("Failed to fetch settings info:", err);
       }
@@ -229,6 +197,47 @@ export const useSettingsController = ({
 
     fetchSettingsData();
   }, [showSettings]);
+
+  useEffect(() => {
+    if (!showSettings && window.location.hash.replace(/^#/, "") !== "settings") return;
+
+    const loadOsSlice = async () => {
+      if (loadedSettingsSlicesRef.current.os) return;
+      loadedSettingsSlicesRef.current.os = true;
+      try {
+        await refreshOsConsole();
+      } catch (err) {
+        console.error("Failed to lazy-load OS console:", err);
+      }
+    };
+    const loadMemorySlice = async () => {
+      if (loadedSettingsSlicesRef.current.memory) return;
+      loadedSettingsSlicesRef.current.memory = true;
+      try {
+        const [memoryProfileData, loreData] = await Promise.all([
+          commandBus.getMemoryProfile(),
+          commandBus.getLoreEntries(),
+        ]);
+        setMemoryProfile(memoryProfileData);
+        setLoreEntries(loreData);
+      } catch (err) {
+        console.error("Failed to lazy-load memory settings:", err);
+      }
+    };
+    const loadSecuritySlice = async () => {
+      if (loadedSettingsSlicesRef.current.security) return;
+      loadedSettingsSlicesRef.current.security = true;
+      try {
+        await refreshSecurityAuditLog();
+      } catch (err) {
+        console.error("Failed to lazy-load security settings:", err);
+      }
+    };
+
+    if (settingsTab === "os") void loadOsSlice();
+    if (settingsTab === "memory") void loadMemorySlice();
+    if (settingsTab === "security" || settingsTab === "extensions") void loadSecuritySlice();
+  }, [showSettings, settingsTab]);
 
   const updateRoute = (key: RouteKey, patch: Partial<ModelRoute>) => {
     setRuntimeConfig((current) =>
