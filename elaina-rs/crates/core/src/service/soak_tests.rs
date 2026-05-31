@@ -177,10 +177,12 @@ mod soak_tests {
     }
 
     #[tokio::test]
-    #[ignore]
     async fn soak_scheduler_tick_cycle() {
         let (event_bus, _rx) = EventBus::new(128);
         let ctx = bootstrap(event_bus).await.unwrap();
+
+        let tasks_before = ctx.runtime.tasks.list().len();
+        let plans_before = ctx.runtime.action_plans.list().len();
 
         for i in 0..5 {
             let result = ctx
@@ -195,13 +197,26 @@ mod soak_tests {
             );
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
+
+        assert_eq!(
+            ctx.runtime.tasks.list().len(),
+            tasks_before,
+            "scheduler tick cycle leaked tasks"
+        );
+        assert_eq!(
+            ctx.runtime.action_plans.list().len(),
+            plans_before,
+            "scheduler tick cycle leaked action plans"
+        );
     }
 
     #[tokio::test]
-    #[ignore]
     async fn soak_readiness_gate_stability() {
         let (event_bus, _rx) = EventBus::new(128);
         let ctx = bootstrap(event_bus).await.unwrap();
+
+        let tasks_before = ctx.runtime.tasks.list().len();
+        let plans_before = ctx.runtime.action_plans.list().len();
 
         for i in 0..50 {
             let command = AppCommand::new(
@@ -220,8 +235,19 @@ mod soak_tests {
                 "Readiness gate failed at iteration {}",
                 i
             );
-            assert_eq!(payload["version"], "object-architecture-v3.0.0");
+            assert_eq!(payload["version"], "object-architecture-v3.3.0");
         }
+
+        assert_eq!(
+            ctx.runtime.tasks.list().len(),
+            tasks_before,
+            "readiness gate stability leaked tasks"
+        );
+        assert_eq!(
+            ctx.runtime.action_plans.list().len(),
+            plans_before,
+            "readiness gate stability leaked action plans"
+        );
     }
 
     #[tokio::test]

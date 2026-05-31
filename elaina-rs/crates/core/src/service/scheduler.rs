@@ -294,7 +294,7 @@ fn default_scheduler_jobs() -> Vec<SchedulerJob> {
             priority: 45,
             interval_minutes: None,
             idle_after_minutes: Some(30),
-            auto_execute: false,
+            auto_execute: true,
             required_capabilities: vec!["capability.dialogue".into()],
             memory_context: serde_json::json!({
                 "purpose": "proactive_presence",

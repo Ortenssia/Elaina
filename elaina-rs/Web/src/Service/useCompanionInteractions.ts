@@ -177,7 +177,7 @@ export const useCompanionInteractions = ({
 
   useEffect(() => {
     const intervalMinutes = runtimeConfig?.companion.roast.interval_minutes ?? 0;
-    if (!runtimeConfig?.companion.interactive_mode || intervalMinutes <= 0 || showPlatform) return;
+    if (!runtimeConfig?.companion.proactive_companion || intervalMinutes <= 0 || showPlatform) return;
     const timer = window.setInterval(() => {
       if (inputDisabled || statusText !== "ready") return;
       dialogueStream.beginStream("Teasing");

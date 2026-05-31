@@ -31,6 +31,7 @@ export interface CompanionConfig {
   interaction_language: string;
   voice_thoughts: boolean;
   interactive_mode: boolean;
+  proactive_companion?: boolean;
   skin: string;
   session_id: string;
   alarm_sound: string;

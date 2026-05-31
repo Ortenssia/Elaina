@@ -12,7 +12,8 @@ const files = {
   evidenceDoc: read("Docs", "V3_RELEASE_EVIDENCE.md"),
   statusDoc: read("Docs", "OBJECT_ARCHITECTURE_STATUS.md"),
   commandBus: read("Web", "src", "Service", "commandBus.ts"),
-  runtime: read("crates", "core", "src", "interface", "runtime.rs"),
+  runtimeSettings: read("crates", "core", "src", "interface", "runtime", "settings.rs"),
+  runtimeGate: read("crates", "core", "src", "interface", "runtime", "gate.rs"),
   releaseGate: read("crates", "core", "src", "service", "release_gate.rs"),
   proactiveOs: read("crates", "core", "src", "service", "proactive_os.rs"),
   diagnostics: read("crates", "core", "src", "service", "diagnostics.rs"),
@@ -20,6 +21,8 @@ const files = {
   scheduler: read("crates", "core", "src", "service", "scheduler.rs"),
   supervisor: read("crates", "core", "src", "supervisor", "mod.rs"),
 };
+// Combined runtime surface — was runtime.rs before v3.2 modularization
+files.runtime = files.runtimeSettings + files.runtimeGate;
 
 const violations = [];
 
@@ -71,11 +74,11 @@ for (const marker of ["V3ReleaseGateSnapshot", "InstallerUpdateManifest", "Stabl
   }
 }
 
-if (!files.runtime.includes('"object-architecture-v3.0.0"')) {
-  violations.push("readiness gate must report object-architecture-v3.0.0");
+if (!files.runtime.includes('"object-architecture-v3.3.0"')) {
+  violations.push("readiness gate must report object-architecture-v3.3.0");
 }
 
-if (!files.evidenceDoc.includes("object-architecture-v3.0.0") || !files.evidenceDoc.includes("v3_release_gate")) {
+if (!files.evidenceDoc.includes("object-architecture-v3.3.0") || !files.evidenceDoc.includes("v3_release_gate")) {
   violations.push("v3 release evidence doc must record the v3 runtime gate");
 }
 

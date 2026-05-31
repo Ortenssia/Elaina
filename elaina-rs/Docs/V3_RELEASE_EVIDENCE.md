@@ -1,8 +1,8 @@
 # V3 Release Evidence
 
-Target: `elaina-object-architecture-v3.2`
+Target: `elaina-object-architecture-v3.3`
 
-Runtime version: `object-architecture-v3.2.0`
+Runtime version: `object-architecture-v3.3.0`
 
 Branch: `codex/v3-framework`
 

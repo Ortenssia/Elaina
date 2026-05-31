@@ -73,6 +73,8 @@ pub struct CompanionConfig {
     #[serde(default)]
     pub interactive_mode: bool,
     #[serde(default)]
+    pub proactive_companion: bool,
+    #[serde(default)]
     pub skin: String,
     #[serde(default = "default_session")]
     pub session_id: String,

@@ -2,9 +2,9 @@
 
 ## Current Version
 
-`object-architecture-v3.2.0`
+`object-architecture-v3.3.0`
 
-v3.2 ships the structural re-organization pass: `interface/runtime.rs` (the largest file in the codebase at 2763 lines) has been modularized into 7 submodule files, each under 800 lines. The file-length guidelines were revised from a one-size-fits-all 500-line hard limit to a tiered 500/800 approach informed by Rust community practice. Quality foundation items (README, `cargo fmt`, `npm run build`, pre-release checklist) are in place. New unit tests cover `lock_conn()` mutex poisoning recovery, `escape_like_pattern()` SQL LIKE escaping, and `fnv1a_64()` TTS cache determinism, bringing the test suite from 77 to 84 tests. The `sqlite_memory.rs` split is deferred to v3.3 (865 lines, 65 over threshold).
+v3.3 unifies the system's two proactive behaviors — timed roast (frontend timer) and idle greeting (backend scheduler) — under a single "主动陪伴" (proactive companionship) toggle in settings. The idle greeting, which previously only created a task entry without executing, now auto-executes and generates real dialogue through the LLM pipeline. Two soak tests (`soak_scheduler_tick_cycle`, `soak_readiness_gate_stability`) were activated and now pass as part of the regular test suite. The release gate check script was repaired after the v3.2 runtime modularization broke its file paths. Test suite: 86 passed (up from 84).
 
 ## V3 Transition
 
@@ -489,9 +489,12 @@ Line count is **not** a primary criterion. It is a trailing indicator — a file
 
 The correct outcome of an 🔴 investigation might be: "this file is 900 lines of a single well-scoped abstraction; leave it alone." The wrong outcome is always: mechanical line-cutting that replaces one large coherent module with several small files that expose intricate cross-module contracts. A 600-line file with one responsibility is better than five 120-line files whose relationships you have to reconstruct.
 
-Current 🔴 investigate candidates:
-- `database/sqlite_memory.rs` (865 lines) — three repository concerns share one file: security audit/grants, task/action-plan persistence, and core memory operations. Splitting along these seams would reduce the chance of accidentally mixing security ledger queries with memory queries
-- `interface/runtime/settings.rs` (708 lines) — 🟡, not 🔴. Single responsibility (command handler surface). Investigated, kept as-is: splitting into read/write halves would create cross-file dependencies (`handle_settings_write` calls `handle_settings_read` for `first_run_state` detection) without reducing cognitive load
+Current 🔴 investigate candidates: none.
+
+Previously investigated and resolved:
+- `database/sqlite_memory` (was 865 lines, one file) — split by design: `MemoryRepo` trait decomposed into `MemoryRepo` + `SecurityLedger` + `TaskLedger`, implemented in `sqlite_memory/mod.rs` (594), `security.rs` (223), `task.rs` (107). The three domains shared no tables and no cross-calls.
+- `interface/runtime` (was 2763 lines) — split by responsibility into 7 submodules.
+- `interface/runtime/settings.rs` (708 lines) — 🟡, not 🔴. Single responsibility. Kept as-is.
 
 ## Maturity Roadmap
 

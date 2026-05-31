@@ -183,7 +183,24 @@ impl super::AppRuntime {
                     .ok_or_else(|| AppError::Parse("Missing 'config' in payload".into()))?;
                 let config: RuntimeConfig = serde_json::from_value(config_value)?;
                 save_runtime_config_vfs(&self.vfs_mount, &config).await?;
-                Ok(serde_json::Value::Null)
+                // Sync idle_proactive_greeting scheduler job with proactive_companion toggle
+                let greeting_job_id = "idle_proactive_greeting";
+                if self
+                    .scheduler
+                    .set_enabled(greeting_job_id, config.companion.proactive_companion)
+                    .is_none()
+                {
+                    tracing::warn!(
+                        "Scheduler job '{}' not found when syncing proactive_companion",
+                        greeting_job_id
+                    );
+                }
+                self.persist_scheduler_state()?;
+                Ok(serde_json::json!({
+                    "success": true,
+                    "proactive_companion": config.companion.proactive_companion,
+                    "idle_greeting_enabled": config.companion.proactive_companion,
+                }))
             }
             "set_skin" => {
                 let skin_path = payload_str(command, "skin_path")?;

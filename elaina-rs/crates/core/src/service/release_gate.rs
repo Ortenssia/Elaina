@@ -40,8 +40,8 @@ pub struct V3ReleaseGate {
 pub fn v3_transition_framework() -> V3TransitionFramework {
     V3TransitionFramework {
         version: "v3-transition-framework-v1",
-        target: "elaina-object-architecture-v3.2",
-        current_baseline: "object-architecture-v3.0.0",
+        target: "elaina-object-architecture-v3.3",
+        current_baseline: "object-architecture-v3.2.0",
         stages: vec![
             V3TransitionStage {
                 id: "turn_1",
@@ -215,7 +215,7 @@ mod tests {
         let framework = v3_transition_framework();
 
         assert_eq!(framework.stages.len(), 4);
-        assert_eq!(framework.target, "elaina-object-architecture-v3.2");
+        assert_eq!(framework.target, "elaina-object-architecture-v3.3");
         assert!(framework
             .release_gate
             .required_commands

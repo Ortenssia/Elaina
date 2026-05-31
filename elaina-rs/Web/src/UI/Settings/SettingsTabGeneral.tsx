@@ -337,14 +337,14 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
             placeholder="例如 default"
             title="记忆会话 ID，不同 ID 会分开保存对话上下文"
           />
-          <div className="text-zinc-300">交互模式</div>
+          <div className="text-zinc-300">主动陪伴</div>
           <label className="flex items-center gap-2 px-3 py-2 rounded bg-[#101a36] border border-white/10">
             <input
               type="checkbox"
-              checked={runtimeConfig.companion.interactive_mode}
-              onChange={(e) => onUpdateCompanion({ interactive_mode: e.target.checked })}
+              checked={runtimeConfig.companion.proactive_companion ?? false}
+              onChange={(e) => onUpdateCompanion({ proactive_companion: e.target.checked })}
             />
-            启用互动与定时吐槽
+            启用后 Elaina 会在空闲时主动发起对话（围观吐槽 + 空闲问候）
           </label>
           <div className="text-zinc-300">语音化内心</div>
           <label className="flex items-center gap-2 px-3 py-2 rounded bg-[#101a36] border border-white/10">
@@ -375,7 +375,9 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
             <option value="900x675">中尺寸 (900 x 675)</option>
             <option value="1000x750">大尺寸 (1000 x 750)</option>
           </select>
-          <div className="text-zinc-300">围观吐槽</div>
+          {(runtimeConfig.companion.proactive_companion ?? false) && (
+            <>
+          <div className="text-zinc-300 pt-2 border-t border-white/5">围观吐槽</div>
           <div className="flex flex-wrap gap-2">
             <input
               type="number"
@@ -403,6 +405,8 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
               <option value="long">long</option>
             </select>
           </div>
+            </>
+          )}
         </div>
       )}
     </>
