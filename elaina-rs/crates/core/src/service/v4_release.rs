@@ -209,7 +209,7 @@ pub fn build_v4_release_gate_snapshot(
     let ready = final_checks.iter().all(|check| check.ok);
 
     V4ReleaseGateSnapshot {
-        version: "object-architecture-v4.0.0",
+        version: "object-architecture-v4.0.1",
         target: "elaina-object-architecture-v4.0",
         baseline: "object-architecture-v3.3.0",
         ready,
@@ -356,7 +356,7 @@ mod tests {
             "elaina.backend.v1.0",
         );
 
-        assert_eq!(snapshot.version, "object-architecture-v4.0.0");
+        assert_eq!(snapshot.version, "object-architecture-v4.0.1");
         assert_eq!(snapshot.target, "elaina-object-architecture-v4.0");
         assert!(snapshot.ready);
         assert!(snapshot

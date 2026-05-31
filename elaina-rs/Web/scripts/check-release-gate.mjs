@@ -17,6 +17,8 @@ const files = {
   releaseGate: read("crates", "core", "src", "service", "release_gate.rs"),
   proactiveOs: read("crates", "core", "src", "service", "proactive_os.rs"),
   diagnostics: read("crates", "core", "src", "service", "diagnostics.rs"),
+  readme: read("README.md"),
+  roadmapDoc: read("Docs", "V4_ROADMAP.md"),
   v3Release: read("crates", "core", "src", "service", "v3_release.rs"),
   v4Release: read("crates", "core", "src", "service", "v4_release.rs"),
   v4Smoke: read("crates", "core", "src", "bin", "v4_release_smoke.rs"),
@@ -83,7 +85,7 @@ for (const marker of ["V3ReleaseGateSnapshot", "InstallerUpdateManifest", "Stabl
   }
 }
 
-for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v4.0.0"]) {
+for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v4.0.1"]) {
   if (!files.v4Release.includes(marker) && !files.runtime.includes(marker)) {
     violations.push(`v4 release gate must include ${marker}`);
   }
@@ -111,8 +113,22 @@ for (const semanticEvent of ["MessageRawReceived", "ReplyParsed", "WorldInfoInje
   }
 }
 
-if (!files.runtime.includes('"object-architecture-v4.0.0"')) {
-  violations.push("readiness gate must report object-architecture-v4.0.0");
+if (!files.runtime.includes('"object-architecture-v4.0.1"')) {
+  violations.push("readiness gate must report object-architecture-v4.0.1");
+}
+
+for (const [label, contents] of [
+  ["README", files.readme],
+  ["architecture status", files.statusDoc],
+  ["v4 roadmap", files.roadmapDoc],
+]) {
+  if (!contents.includes("object-architecture-v4.0.1")) {
+    violations.push(`${label} must track object-architecture-v4.0.1`);
+  }
+}
+
+if (!files.readme.includes("94 passed, 6 ignored") || !files.statusDoc.includes("94 passed, 6 ignored")) {
+  violations.push("release docs must record the current elaina-core test count");
 }
 
 if (!files.evidenceDoc.includes("object-architecture-v3.3.0") || !files.evidenceDoc.includes("v3_release_gate")) {

@@ -1,6 +1,6 @@
 # Elaina (Rust Rewrite)
 
-Elaina is a desktop AI companion — a Live2D mascot with voice interaction, memory, task scheduling, and proactive behavior. This is the Rust/Tauri rewrite of the original Python codebase, targeting `object-architecture-v4.0.0`.
+Elaina is a desktop AI companion — a Live2D mascot with voice interaction, memory, task scheduling, and proactive behavior. This is the Rust/Tauri rewrite of the original Python codebase, targeting `object-architecture-v4.0.1`.
 
 ## Quick Start
 
@@ -92,7 +92,7 @@ Frontend (commandBus.ts)
 
 ```bash
 cargo check --workspace          # Compile check
-cargo test -p elaina-core        # Core tests (77 tests)
+cargo test -p elaina-core        # Core tests (94 passed, 6 ignored)
 cargo test --workspace           # Full test suite
 npm run check:protocol           # Frontend protocol boundary check
 npm run check:window-shell       # Managed window protocol check

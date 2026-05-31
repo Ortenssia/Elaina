@@ -4,7 +4,7 @@ Target: `elaina-object-architecture-v4.0`
 
 Baseline: `object-architecture-v3.3.0`
 
-Current release gate: `object-architecture-v4.0.0`
+Current release gate: `object-architecture-v4.0.1`
 
 ## Positioning
 
@@ -179,3 +179,14 @@ Conversation 1: add the v4 runtime release gate and candidate evidence writer so
 Conversation 2: promote protocol and semantic-event evidence toward v4 by wiring schema/version checks and structured semantic event requirements into runtime/test gates. Status: semantic event schemas are registered through `semantic_event_schema_manifest()` and reflected in `v4_release_gate`.
 
 Conversation 3: close the remaining platform graduation checks, bump the runtime readiness version to `object-architecture-v4.0.0`, and produce final v4 release evidence. Status: complete.
+
+## v4.0.1 Release Hygiene
+
+v4.0.1 is the first patch release after the v4.0 platform gate. It does not expand the platform surface; it keeps the shipped runtime and release documentation synchronized.
+
+Deliverables:
+
+- Bump readiness and v4 release gate reporting to `object-architecture-v4.0.1`.
+- Synchronize README, roadmap, and architecture status with the current release gate.
+- Teach `npm run check:release-gate` to reject stale v4.0.0 documentation and stale core-test counts.
+- Preserve the v4.0 evidence loop: `cargo check --workspace`, `cargo test -p elaina-core`, `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.

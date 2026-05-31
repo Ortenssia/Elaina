@@ -1,5 +1,6 @@
 use super::helpers::*;
 
+use crate::interface::command::{AppCommand, CommandKind};
 use crate::loader::character::CharacterCatalog;
 use crate::loader::paths::get_characters_dir;
 use crate::service::diagnostics::build_diagnostics_bundle;
@@ -7,7 +8,6 @@ use crate::service::memory::profile::build_memory_profile;
 use crate::service::proactive_os::build_proactive_os_snapshot;
 use crate::service::release_gate::{v3_transition_framework, v3_transition_framework_is_wired};
 use crate::service::scheduler::SchedulerStore;
-use crate::interface::command::{AppCommand, CommandKind};
 use crate::service::v3_release::build_v3_release_gate_snapshot;
 use crate::service::v4_release::build_v4_release_gate_snapshot;
 use crate::{AppError, Result};
@@ -256,7 +256,7 @@ impl super::AppRuntime {
                 serde_json::json!({
                     "scope": "v4_release_gate",
                     "write_action": "write_v4_release_evidence",
-                    "version": "object-architecture-v4.0.0"
+                    "version": "object-architecture-v4.0.1"
                 }),
             ),
         ];
@@ -265,7 +265,7 @@ impl super::AppRuntime {
             .all(|check| check["ok"].as_bool().unwrap_or(false));
 
         Ok(serde_json::json!({
-            "version": "object-architecture-v4.0.0",
+            "version": "object-architecture-v4.0.1",
             "ready": ready,
             "checks": checks,
         }))
@@ -288,7 +288,7 @@ impl super::AppRuntime {
     ) -> Result<crate::service::diagnostics::DiagnosticsBundle> {
         Ok(build_diagnostics_bundle(
             serde_json::json!({
-                "version": "object-architecture-v4.0.0",
+                "version": "object-architecture-v4.0.1",
                 "ready": self.scheduler_state_path.exists(),
                 "source": "diagnostics_snapshot"
             }),
