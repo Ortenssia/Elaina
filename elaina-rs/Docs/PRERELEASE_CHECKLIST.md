@@ -22,6 +22,7 @@ This file codifies what must be verified and updated before every version bump. 
 
 - [ ] `Docs/OBJECT_ARCHITECTURE_STATUS.md` — version string updated to the new version
 - [ ] `Docs/V3_RELEASE_EVIDENCE.md` — evidence section updated with new version achievements
+- [ ] `Docs/V4_ROADMAP.md` — runway status updated if the release changes v3.4-v4.0 scope
 - [ ] `Docs/PRERELEASE_CHECKLIST.md` — this file; review for any needed updates
 - [ ] `elaina-rs/README.md` — review for accuracy (dependencies, structure, commands)
 - [ ] `elaina-rs/crates/core/src/service/release_gate.rs` — `v3_transition_framework()` target and baseline strings updated if applicable
@@ -51,6 +52,7 @@ Files that typically contain version strings:
 - [ ] `settings_read { scope: "v3_release_gate" }` reports the new version
 - [ ] `npm run check:release-gate` passes against the new version
 - [ ] Release evidence can be written: `settings_write { action: "write_v3_release_evidence" }`
+- [ ] If preparing v3.4 or later, `npm run smoke:readiness` writes readiness smoke evidence or is explicitly deferred with rationale
 
 ### 7. File-Length Audit
 

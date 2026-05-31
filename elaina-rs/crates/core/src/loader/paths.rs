@@ -11,11 +11,10 @@ pub fn get_project_root() -> PathBuf {
             return ancestor.to_path_buf();
         }
     }
-    // Fallback: use the environment variable or the hardcoded path
     if let Ok(dir) = std::env::var("ELAINA_ROOT") {
         return PathBuf::from(dir);
     }
-    PathBuf::from("F:/Elaina")
+    cwd
 }
 
 pub fn get_config_dir() -> PathBuf {

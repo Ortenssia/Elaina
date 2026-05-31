@@ -441,33 +441,31 @@ Future features should attach to this object layer instead of being added direct
 
 ## Next Version Target
 
-`object-architecture-v2.4.0` (Proactive Personal OS)
+`object-architecture-v3.4.0` (Clean v4 Runway)
 
-Recommended next steps after v2.3 hardening:
+The v3 transition program is closed and v3.3 is the active baseline. The next line of work is tracked in [V4_ROADMAP.md](./V4_ROADMAP.md): v3.4 through v3.9 are stabilization and platform-readiness milestones, and v4.0 is the first companion-platform release.
 
-### Remaining from roadmap
+### v3.4 priorities
 
-- **Protocol closure** (partial from v2.2): Convert managed-window commands to protocol commands; ensure `npm run check:protocol` also guards window paths.
-- **Interaction pipeline maturity**: Add malformed-output tests for missing JA blocks, punctuation-only output, mixed Chinese/Japanese voice text, and unsafe action IDs.
-- **Scheduler proactive behaviors**: Idle proactive greeting generates real dialogue via the dialogue engine, not just a task entry.
-- **Service supervisor resilience**: Add restart limits, log rotation, and automatic recovery policies.
-- **Plugin runtime loading**: Load `.wasm`/`.dll`/`.so` implementations as runtime objects.
+- **Clean baseline**: remove low-risk warnings and machine-specific fallbacks.
+- **Readiness evidence**: add `npm run smoke:readiness`, which records `settings_read { scope: "readiness_gate" }` under `Data/Runtime/release_evidence`, falling back to `target/readiness_evidence` in restricted environments.
+- **Release hygiene**: keep `cargo check --workspace`, `cargo test --workspace`, and `npm run build` green.
+- **Roadmap sync**: keep v3.4 to v4.0 deliverables visible in docs and release evidence.
 
-### From code review
+### v4 runway
 
-- **`sqlite_memory.rs` still oversized** (837 lines) — split into smaller modules per file-length guideline (🔴 must-split at 800+ lines).
-- **`runtime.rs` oversized** (2763 lines) — split interface/runtime.rs when next touched; the real fix is re-designing the handler registration so each scope registers itself instead of adding another match arm to a central dispatch.
-- **Long-term memory summarization** — periodic condensation of old dialogue turns.
-- **Add unit tests** for new `lock_conn()`, `escape_like_pattern()`, `fnv1a_64()`, and cancellation flow.
-- **Soak test coverage** — run existing ignored soak tests, add new ones for dialogue streaming with interruption.
+- **v3.5 Protocol hardening**: prepare the `elaina.backend.v1.0` candidate contract.
+- **v3.6 Semantic pipeline**: finish structured reply and semantic event channels.
+- **v3.7 Memory OS explainability**: add long-term summarization and lore injection diagnostics.
+- **v3.8 Plugin runtime preview**: load at least one executable plugin capability/provider path.
+- **v3.9 Distribution RC**: validate clean install, backup/restore, migration, and tiered soak evidence.
 
-### v2.4 acceptance gates
+### v3.4 acceptance gates
 
-- Overnight idle run: no leaked tasks, no stuck busy states, no unbounded log growth.
-- User interruption → `cancelled` event with preserved correlation ID, UI returns to ready state.
-- Failed TTS service visible, recoverable, and audited from OS Console.
-- `cargo test --workspace` passes (including new unit tests for hardening code).
-- `npm run check:protocol` guards window and managed-window paths.
+- `cargo check --workspace`
+- `cargo test --workspace`
+- `npm run build`
+- `npm run smoke:readiness` can report `ready == true` on a configured environment.
 
 ## File-Length Guidelines
 

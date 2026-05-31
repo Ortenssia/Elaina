@@ -5,10 +5,9 @@ use crate::interface::{
     Capability, CapabilityDescriptor, CapabilityKind, CapabilityOutput, ProtocolErrorKind,
 };
 use crate::interface::command::{AppCommand, CommandKind, CommandResult};
-use crate::interface::security::SecurityDecision;
 use crate::interface::OperationStatus;
 use crate::loader::config::RuntimeConfig;
-use crate::service::task::{ActionPlanStatus, TaskStatus};
+use crate::service::task::TaskStatus;
 use crate::service::memory::profile::build_memory_profile;
 use futures::future::BoxFuture;
 use serde_json::Value;

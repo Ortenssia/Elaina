@@ -40,6 +40,26 @@ Compatibility rule:
 - Removing or renaming envelope fields requires a new protocol version.
 - Feature-specific payload schema changes must update that payload schema version, not the envelope version.
 
+## 3.1. v1.0 Candidate Contract
+
+`elaina.backend.v1.0` is the v4.0 protocol target. v0.3 remains the current transport contract until the v1.0 candidate is implemented and release-gated.
+
+The v1.0 candidate keeps the current envelope shape and tightens the rules around payloads, lifecycle events, and compatibility:
+
+- `protocol_version`, `id`, `source`, `target`, `kind`, `correlation_id`, `causation_id`, `payload`, and `timestamp` remain stable envelope fields.
+- Command and event payloads should include `schema_id` and `schema_version` when they cross a feature boundary or plugin boundary.
+- `CommandResult::accepted` is only valid for async work that will later emit exactly one terminal `ObjectEvent` with the same `correlation_id` and the accepted command ID as `causation_id`.
+- Terminal status is one of `finished`, `failed`, or `cancelled`; UI busy state must not depend on legacy event channels.
+- Structured `ProtocolError` fields are stable: `kind`, `code`, `message`, `retryable`, and `details`.
+- Legacy `dialogue-event`, `multimodal-event`, and `ui-event` channels are compatibility adapters. New feature behavior must be represented as `ObjectEvent` first.
+- Plugin calls must preserve the plugin `source` through authorization, nested dispatch, terminal events, and security audit entries.
+
+v1.0 graduation requires:
+
+- Rust and TypeScript protocol types to be checked against the same schema source or an equivalent drift-detection gate.
+- Protocol boundary checks to cover command dispatch, managed windows, object-event consumers, and plugin invocation.
+- Release evidence to include at least one async command lifecycle, one plugin command path, and one readiness gate read.
+
 ## 4. Identity Rules
 
 All IDs are strings because objects and plugins need stable external names.

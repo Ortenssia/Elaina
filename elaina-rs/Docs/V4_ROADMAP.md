@@ -1,0 +1,159 @@
+# V4 Roadmap
+
+Target: `elaina-object-architecture-v4.0`
+
+Baseline: `object-architecture-v3.3.0`
+
+## Positioning
+
+v3.3 closes the daily companion OS baseline: object protocol routing, proactive companionship, diagnostics, release evidence, and the v3 release gate are all present.
+
+v4.0 should not be another broad refactor. It should promote Elaina from a mature local companion OS into a companion platform:
+
+- Stable protocol contracts that extensions can rely on.
+- Runtime-bound plugins that can add objects, capabilities, and providers.
+- Structured semantic events for dialogue, memory, expression, and voice consumers.
+- Explainable long-term memory and lore injection.
+- Controlled autonomous action with approval, audit, and recovery.
+- Install, update, backup, restore, and migration flows suitable for non-developer use.
+
+## Version Runway
+
+### v3.4: Clean Baseline
+
+Goal: make v3.3 reproducible, portable, and warning-clean enough to serve as the v4 runway.
+
+Deliverables:
+
+- Remove low-risk compiler/test warnings.
+- Remove machine-specific path fallbacks from runtime path resolution.
+- Add a readiness smoke path that records `settings_read { scope: "readiness_gate" }` evidence from a running app.
+- Expose `npm run smoke:readiness` as the standard local evidence command.
+- Document v3.4 to v4.0 as the active roadmap.
+- Keep release evidence synchronized with the current runtime version.
+
+Acceptance:
+
+- `cargo check --workspace`
+- `cargo test --workspace`
+- `npm run build`
+- `npm run smoke:readiness` writes readiness evidence and reports `ready == true` on a configured environment. It writes to `Data/Runtime/release_evidence` by default and falls back to `target/readiness_evidence` when the runtime data directory is not writable.
+
+### v3.5: Protocol Hardening
+
+Goal: prepare `elaina.backend.v1.0` without breaking existing v0.3 clients.
+
+Deliverables:
+
+- Define the v1.0 candidate envelope fields for `AppCommand`, `CommandResult`, `ObjectEvent`, and `ProtocolError`.
+- Add payload schema IDs and versions for feature-specific command/event payloads.
+- Extend protocol checks so new frontend feature code cannot bypass the protocol bus.
+- Treat legacy `dialogue-event`, `multimodal-event`, and `ui-event` channels as compatibility adapters only.
+- Add lifecycle tests proving accepted async commands terminate with exactly one `finished`, `failed`, or `cancelled` event.
+
+Acceptance:
+
+- `Docs/BACKEND_PROTOCOL.md` contains the v1.0 candidate contract.
+- Protocol checks cover command routing, managed windows, and object event consumption.
+- Existing v0.3 transport remains compatible while v1.0 schemas are introduced.
+
+### v3.6: Semantic Interaction Pipeline
+
+Goal: make dialogue output a typed pipeline instead of a loose text stream.
+
+Deliverables:
+
+- Add semantic events for `MessageRawReceived`, `ReplyParsed`, `WorldInfoInjected`, `ActionExtracted`, and `VoiceTextReady`.
+- Keep display text, voice text, mood, action, expression, and memory signals as separate fields end to end.
+- Add malformed-output tests for missing blocks, punctuation-only Japanese, mixed Chinese/Japanese voice text, narrator text, unsafe action IDs, and empty model output.
+- Surface recent reply-pipeline diagnostics in the OS Console.
+
+Acceptance:
+
+- TTS never receives action text, narrator text, inner voice, Chinese fallback, malformed Japanese, or punctuation-only content.
+- Renderer, TTS, memory, and expression systems consume structured fields rather than parsing display text.
+
+### v3.7: Memory OS Explainability
+
+Goal: make memory and world-book behavior inspectable, maintainable, and reversible.
+
+Deliverables:
+
+- Add long-term dialogue summarization and stale-context condensation.
+- Add fact deduplication and conflict marking for user/profile memory.
+- Add a lore injection inspector showing matched keys, scope, priority, budget, insertion position, and pruning reasons.
+- Route memory maintenance through scheduler policy with audit output.
+- Add user-visible memory audit and rollback affordances.
+
+Acceptance:
+
+- A dialogue turn can explain which memory and lore entries influenced the prompt.
+- Long sessions do not grow prompt context without bound.
+- Incorrect memories can be reviewed and repaired without editing SQLite manually.
+
+### v3.8: Plugin Runtime Preview
+
+Goal: move plugins from descriptors to executable runtime extensions.
+
+Deliverables:
+
+- Choose one runtime implementation path for the preview: sidecar process or WASM. Do not implement both in the same milestone.
+- Load runtime-bound plugin capabilities/providers from plugin directories.
+- Preserve plugin source identity through `plugin_invoke`, authorization, command dispatch, and audit.
+- Add plugin failure isolation so a broken plugin cannot crash core runtime.
+- Extend grant scopes for files, devices, network, model calls, and selected capabilities.
+- Ship one minimal plugin example.
+
+Acceptance:
+
+- A new plugin can be discovered, authorized, invoked, and audited without changing core engine code.
+- OS Console shows plugin status, permissions, and recent failures.
+
+### v3.9: Distribution Release Candidate
+
+Goal: make v4.0 releasable on a clean machine.
+
+Deliverables:
+
+- Define install/portable bundle layout and runtime data directories.
+- Verify first-run setup on a clean environment.
+- Turn backup/restore smoke metadata into an executable backup/restore flow.
+- Add database migration verification and rollback guidance.
+- Split soak evidence into required local, optional hardware, and optional live-provider tiers.
+
+Acceptance:
+
+- A clean install can reach `readiness_gate.ready == true` through guided setup.
+- Backup and restore preserve readiness, runtime config, scheduler state, memory ledgers, and plugin grants.
+- Release evidence includes compile, tests, frontend build, protocol checks, readiness, backup/restore, and plugin smoke.
+
+### v4.0: Companion Platform
+
+Goal: ship the first stable platform release.
+
+Deliverables:
+
+- Backend Protocol v1.0.
+- Plugin runtime MVP.
+- Structured semantic event bus.
+- Memory OS inspector and long-term maintenance.
+- Autonomous task approval center with plan, permission, execution, audit, and recovery views.
+- Install, update, migration, backup, and restore loop.
+- v4 release evidence.
+
+Acceptance:
+
+- Non-developers can install, configure, diagnose, backup, restore, and update Elaina.
+- Third-party capabilities can be added through plugins.
+- Proactive behavior is explainable, pausable, permissioned, and audited.
+- At least one plugin and one proactive task complete the full command/event/audit path in release evidence.
+
+## Four-Turn Push Plan
+
+Turn 1: land this roadmap, clean baseline warnings, remove machine-specific path fallback, and make v3.4 concrete.
+
+Turn 2: start v3.4 evidence automation and protocol v1.0 candidate documentation.
+
+Turn 3: implement the first semantic event additions and malformed-output tests.
+
+Turn 4: choose the v3.8 plugin runtime preview path and add the smallest executable plugin smoke target.
