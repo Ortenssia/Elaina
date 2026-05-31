@@ -397,4 +397,36 @@ mod tests {
             .iter()
             .any(|(t, v)| t == "action" && v == "raise_chin"));
     }
+
+    #[test]
+    fn missing_ja_block_keeps_chinese_display_out_of_voice_text() {
+        let raw = "【MOOD】\nNormal\n【ZH】\n你好，旅行者。";
+        let mut result = parse_bilingual(raw);
+        crate::service::dialogue::reply_pipeline::ReplyPipeline::new()
+            .process(&mut result)
+            .unwrap();
+
+        assert!(result.voice_text.is_empty());
+        assert!(result.display_zh.contains("你好"));
+    }
+
+    #[test]
+    fn chinese_inside_ja_block_is_not_sent_to_voice_text() {
+        let raw = "【MOOD】\nNormal\n【JA】\n你好，旅行者。\n【ZH】\n你好，旅行者。";
+        let mut result = parse_bilingual(raw);
+        crate::service::dialogue::reply_pipeline::ReplyPipeline::new()
+            .process(&mut result)
+            .unwrap();
+
+        assert!(result.voice_text.is_empty());
+    }
+
+    #[test]
+    fn unsafe_action_ids_are_sanitized() {
+        let raw =
+            "【ACTION】\nraise_chin; rm -rf /, smile/proud\n【JA】\nもちろんです。\n【ZH】\n当然。";
+        let result = parse_bilingual(raw);
+
+        assert_eq!(result.action_text, "raise_chinrm-rf,smileproud");
+    }
 }

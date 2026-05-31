@@ -31,5 +31,6 @@ pub enum SemanticEvent {
         expression: String,
         mood: String,
         action: String,
+        correlation_id: String,
     },
 }

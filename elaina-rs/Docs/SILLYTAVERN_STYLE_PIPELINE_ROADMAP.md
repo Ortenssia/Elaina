@@ -156,17 +156,18 @@ Remaining:
   - `ExpressionChanged`
 - Allow camera, timed roast, click interaction, world book, and expression systems to subscribe without directly depending on each other.
 
-Status: Partially implemented; extension contract still open.
+Status: Implemented for the first semantic-event slice; extension contracts still need hardening.
 
 Implemented:
 
 - Canonical `ObjectEvent` is the main backend event envelope.
 - Semantic expression events exist for expression/motion propagation.
+- Dialogue completion now emits semantic events for `MessageRawReceived`, `ReplyParsed`, `WorldInfoInjected`, `ActionExtracted`, `VoiceTextReady`, and `ExpressionChanged` with correlation IDs.
+- Malformed-output tests cover missing JA blocks, Chinese text in the JA channel, punctuation-only Japanese, and unsafe action IDs.
 - Legacy dialogue, multimodal, and UI events are mirrored into object events for compatibility.
 
 Remaining:
 
-- Add explicit semantic events for `MessageRawReceived`, `ReplyParsed`, `WorldInfoInjected`, `ActionExtracted`, and `VoiceTextReady`.
 - Define subscriber contracts so camera, timed prompts, world book, expression, and scheduler logic can react without direct module coupling.
 - Keep legacy channels as compatibility adapters only.
 

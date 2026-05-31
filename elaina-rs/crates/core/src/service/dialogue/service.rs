@@ -5,6 +5,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use futures::StreamExt;
 
+use crate::database::models::LoreEntry;
 use crate::engine::expression_resolver::ExpressionResolver;
 use crate::eventbus::{AppEvent, DialogueEvent as BusDialogueEvent, EventBus};
 use crate::interface::character::CharacterObject;
@@ -162,7 +163,7 @@ impl DialogueService {
                 };
                 let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
                 let _ = pipeline.process(&mut reply);
-                emit_semantic_events(&event_bus, &mut reply, None, 0.0);
+                emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0);
                 return Ok(());
             }
         }
@@ -328,7 +329,7 @@ impl DialogueService {
                 tokio::time::sleep(std::time::Duration::from_millis(60)).await;
             }
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
-            emit_semantic_events(&event_bus, &mut reply, None, 0.0);
+            emit_semantic_events(&event_bus, &mut reply, &mem_ctx.lore_entries, None, 0.0);
 
             self.memory_service.consolidate_async(
                 user_prompt.to_string(),
@@ -475,7 +476,13 @@ impl DialogueService {
 
         let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
         let _ = pipeline.process(&mut final_reply);
-        emit_semantic_events(&event_bus, &mut final_reply, None, 0.0);
+        emit_semantic_events(
+            &event_bus,
+            &mut final_reply,
+            &mem_ctx.lore_entries,
+            None,
+            0.0,
+        );
 
         self.memory_service
             .consolidate_async(user_prompt.to_string(), ja_accum, zh_accum);
@@ -531,6 +538,7 @@ impl AppObject for DialogueService {
 fn emit_semantic_events(
     event_bus: &EventBus,
     reply: &mut crate::service::dialogue::reply_pipeline::ParsedReply,
+    lore_entries: &[LoreEntry],
     character: Option<&dyn CharacterObject>,
     intimacy: f64,
 ) {
@@ -548,6 +556,7 @@ fn emit_semantic_events(
         raw: reply.raw.clone(),
         correlation_id: correlation_id.clone(),
     }));
+    emit_world_info_injected(event_bus, lore_entries);
     event_bus.emit(AppEvent::Semantic(SemanticEvent::ReplyParsed {
         reply: reply.clone(),
         correlation_id: correlation_id.clone(),
@@ -586,6 +595,7 @@ fn emit_semantic_events(
         expression: expression.to_string(),
         mood: reply.mood.clone(),
         action: motion_group.to_string(),
+        correlation_id,
     }));
     if let Some(resolved_val) = &resolved {
         if let Some(voice_group) = &resolved_val.voice_group {
@@ -604,6 +614,113 @@ fn emit_semantic_events(
         reply.metadata.insert(
             "bubble_tone".to_string(),
             serde_json::json!(resolved_val.bubble_tone),
+        );
+    }
+}
+
+fn emit_world_info_injected(event_bus: &EventBus, lore_entries: &[LoreEntry]) {
+    if lore_entries.is_empty() {
+        return;
+    }
+    event_bus.emit(AppEvent::Semantic(SemanticEvent::WorldInfoInjected {
+        entries: lore_entries.to_vec(),
+        correlation_id: event_bus.correlation_id().unwrap_or_default(),
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database::models::LoreEntry;
+
+    fn sample_lore_entry() -> LoreEntry {
+        LoreEntry {
+            key: "elaina_hat".into(),
+            value: "Elaina's hat is iconic.".into(),
+            is_active: true,
+            source: "test".into(),
+            secondary_keys: "hat,witch".into(),
+            priority: 10,
+            insertion_position: "before_user".into(),
+            scan_depth: 2,
+            scope: "global".into(),
+            match_mode: "substring".into(),
+            case_sensitive: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn semantic_events_include_world_info_voice_action_and_correlation() {
+        let (event_bus, mut rx) = EventBus::new(16);
+        let event_bus = event_bus.with_context(
+            "engine.dialogue",
+            Some("ui.frontend".into()),
+            Some("turn_semantic".into()),
+            Some("cmd_semantic".into()),
+        );
+        let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
+            display_zh: "当然。".into(),
+            display_ja: "もちろんです。".into(),
+            voice_text: "もちろんです。".into(),
+            mood: "Proud".into(),
+            action_labels: vec!["raise_chin".into()],
+            raw: "raw model output".into(),
+            metadata: std::collections::HashMap::new(),
+            ja_text: "もちろんです。".into(),
+            zh_text: "当然。".into(),
+            action_text: "raise_chin".into(),
+        };
+
+        emit_semantic_events(&event_bus, &mut reply, &[sample_lore_entry()], None, 0.0);
+
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            if let AppEvent::Semantic(event) = rx.recv().await.unwrap() {
+                match event {
+                    SemanticEvent::MessageRawReceived { correlation_id, .. } => {
+                        assert_eq!(correlation_id, "turn_semantic");
+                        seen.push("raw");
+                    }
+                    SemanticEvent::WorldInfoInjected {
+                        entries,
+                        correlation_id,
+                    } => {
+                        assert_eq!(correlation_id, "turn_semantic");
+                        assert_eq!(entries[0].key, "elaina_hat");
+                        seen.push("world");
+                    }
+                    SemanticEvent::ReplyParsed { correlation_id, .. } => {
+                        assert_eq!(correlation_id, "turn_semantic");
+                        seen.push("parsed");
+                    }
+                    SemanticEvent::VoiceTextReady {
+                        text,
+                        correlation_id,
+                        ..
+                    } => {
+                        assert_eq!(correlation_id, "turn_semantic");
+                        assert_eq!(text, "もちろんです。");
+                        seen.push("voice");
+                    }
+                    SemanticEvent::ActionExtracted {
+                        actions,
+                        correlation_id,
+                    } => {
+                        assert_eq!(correlation_id, "turn_semantic");
+                        assert_eq!(actions, vec!["raise_chin"]);
+                        seen.push("action");
+                    }
+                    SemanticEvent::ExpressionChanged { correlation_id, .. } => {
+                        assert_eq!(correlation_id, "turn_semantic");
+                        seen.push("expression");
+                    }
+                }
+            }
+        }
+
+        assert_eq!(
+            seen,
+            vec!["raw", "world", "parsed", "voice", "action", "expression"]
         );
     }
 }

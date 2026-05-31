@@ -9,6 +9,9 @@ impl ReplyProcessor for ValidateJapanese {
         if !is_speakable_text(&reply.voice_text) {
             reply.voice_text.clear();
         }
+        if contains_cjk(&reply.voice_text) && !has_japanese_kana(&reply.voice_text) {
+            reply.voice_text.clear();
+        }
         // Also check display_ja speakability
         if !is_speakable_text(&reply.display_ja) {
             reply.display_ja.clear();
@@ -24,4 +27,8 @@ pub fn is_speakable_text(text: &str) -> bool {
 pub fn has_japanese_kana(text: &str) -> bool {
     text.chars()
         .any(|ch| matches!(ch, '\u{3040}'..='\u{309f}' | '\u{30a0}'..='\u{30ff}'))
+}
+
+fn contains_cjk(text: &str) -> bool {
+    text.chars().any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}'))
 }
