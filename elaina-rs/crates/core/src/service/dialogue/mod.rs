@@ -1,5 +1,6 @@
 pub mod bilingual_parser;
 pub mod chat_runner;
+pub mod coding_intent;
 pub mod fast_reply;
 pub mod json_parser;
 pub mod prompt_builder;
