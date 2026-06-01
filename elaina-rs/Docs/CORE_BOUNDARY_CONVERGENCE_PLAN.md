@@ -193,7 +193,9 @@ Behavior acceptance:
 - Provider catalog still registers expected descriptors.
 - Existing TTS/ASR/vision/chat behavior remains compatible.
 
-## Phase 5: Verify Engine Boundary Purity
+## Phase 5: Verify Engine Boundary Purity ✅
+
+**Status: Done** (verified 2026-06-02 — engine production code clean, all infra usage is either delegation or test-only)
 
 Purpose: confirm that engine code obeys the boundary rules after the Life, Memory, and Provider moves of Phases 2–4.
 
