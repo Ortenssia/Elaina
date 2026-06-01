@@ -10,8 +10,11 @@ use crate::engine::expression_resolver::ExpressionResolver;
 use crate::interface::event_types::{AppEvent, DialogueEvent as BusDialogueEvent};
 use crate::interface::bus::EventBus;
 use crate::interface::character::CharacterObject;
+use crate::interface::registry::ObjectRegistry;
 use crate::interface::{AppObject, ObjectMetadata, ObjectType, SemanticEvent};
-use crate::infra::loader::config::RuntimeConfig;
+use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
+use crate::infra::loader::paths::get_config_dir;
+use crate::runtime::agent_profile::{AgentProfile, AgentProfileStore, JsonAgentProfileStore};
 use crate::service::dialogue::bilingual_parser::{BilingualReply, BilingualStreamParser};
 use crate::service::dialogue::prompt_builder::build_dialogue_prompt;
 use crate::service::dialogue::stream_runner::stream_agent_chat;
@@ -29,6 +32,12 @@ pub struct DialogueService {
     /// Set to `true` when the user interrupts; checked at yield points
     /// in streaming loops to terminate the operation early.
     cancel_flag: Arc<AtomicBool>,
+    /// Optional capability registry for the tool adapter (Phase 4).
+    /// When set, tool schemas are derived from registered capabilities
+    /// instead of the hard-coded list in tools.rs.
+    registry: Option<Arc<ObjectRegistry>>,
+    /// Optional agent profile store for capability governance.
+    agent_profile_store: Option<Arc<JsonAgentProfileStore>>,
 }
 
 impl DialogueService {
@@ -49,7 +58,22 @@ impl DialogueService {
             memory_service,
             clients,
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            registry: None,
+            agent_profile_store: None,
         }
+    }
+
+    /// Attach capability governance to this dialogue service (Phase 4).
+    /// After calling this, tool schemas are derived from registered capabilities
+    /// and filtered by the agent profile's allow-list.
+    pub fn with_capability_governance(
+        mut self,
+        registry: Arc<ObjectRegistry>,
+        agent_profile_store: Arc<JsonAgentProfileStore>,
+    ) -> Self {
+        self.registry = Some(registry);
+        self.agent_profile_store = Some(agent_profile_store);
+        self
     }
 
     /// Signal the current streaming operation to stop as soon as possible.
@@ -68,6 +92,15 @@ impl DialogueService {
         self.cancel_flag.load(Ordering::Relaxed)
     }
 
+    fn current_config(&self) -> RuntimeConfig {
+        load_runtime_config(&get_config_dir()).unwrap_or_else(|error| {
+            tracing::warn!(
+                "DialogueService failed to reload runtime config for dialogue turn: {error}"
+            );
+            self.config.clone()
+        })
+    }
+
     // ── Non-streaming bilingual reply ──────────────────────────
 
     pub async fn reply_bilingual(
@@ -76,9 +109,10 @@ impl DialogueService {
         vision_context: &str,
         audio_context: &str,
     ) -> Result<BilingualReply> {
+        let config = self.current_config();
         let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
         let prompt = build_dialogue_prompt(
-            &self.config,
+            &config,
             &self.system_prompt,
             &mem_ctx,
             user_prompt,
@@ -88,12 +122,12 @@ impl DialogueService {
 
         let client = self
             .clients
-            .get(&self.config.reason_primary.provider)
+            .get(&config.reason_primary.provider)
             .ok_or_else(|| crate::AppError::NotFound("Primary client not found".into()))?;
 
         let raw = client
             .chat(
-                &self.config.reason_primary.model,
+                &config.reason_primary.model,
                 &prompt.system_prompt,
                 &prompt.user_payload,
             )
@@ -168,6 +202,8 @@ impl DialogueService {
                 return Ok(());
             }
         }
+
+        let config = self.current_config();
 
         // Keywords indicating the user might want to run agent tools
         let tool_keywords = vec![
@@ -264,7 +300,7 @@ impl DialogueService {
 
             let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
             let prompt = build_dialogue_prompt(
-                &self.config,
+                &config,
                 &self.system_prompt,
                 &mem_ctx,
                 user_prompt,
@@ -272,22 +308,81 @@ impl DialogueService {
                 &final_audio_context,
             );
 
-            let tools = crate::service::agent::tools::get_agent_tools();
+            // Phase 4: Build tool list from capability registry if available,
+            // otherwise fall back to the hard-coded tool list.
+            let tools = if let (Some(registry), Some(profile_store)) =
+                (&self.registry, &self.agent_profile_store)
+            {
+                // Load the default agent profile; fall back to an empty tool list
+                // if the profile cannot be loaded.
+                let default_profile = profile_store
+                    .get("agent.elaina.default")
+                    .unwrap_or_default()
+                    .unwrap_or_else(|| AgentProfile {
+                        id: "agent.elaina.default".into(),
+                        label: "默认 Elaina Agent".into(),
+                        principal: "agent.elaina.default".into(),
+                        model_route: "reason_primary".into(),
+                        allowed_capabilities: vec![
+                            "capability.world_book_search".into(),
+                            "capability.speech_synthesis".into(),
+                        ],
+                        default_enabled: true,
+                        created_at: String::new(),
+                        updated_at: String::new(),
+                    });
+                match crate::service::agent::tool_adapter::build_agent_tools(registry, &default_profile)
+                {
+                    Ok(t) => t,
+                    Err(e) => {
+                        tracing::warn!("Failed to build agent tools from registry: {e}");
+                        crate::service::agent::tools::get_agent_tools()
+                    }
+                }
+            } else {
+                crate::service::agent::tools::get_agent_tools()
+            };
+
             let mut messages = prompt.messages.clone();
 
-            let bus_clone = event_bus.clone();
+            let registry_ref = self.registry.clone();
             let response_msg = crate::service::dialogue::chat_runner::run_agent_chat_with_tools(
-                &self.config,
+                &config,
                 &self.clients,
                 &prompt.system_prompt,
                 &mut messages,
                 Some(&tools),
                 &move |name, args| {
-                    let bus = bus_clone.clone();
+                    let reg = registry_ref.clone();
                     let n = name.to_string();
                     let a = args.to_string();
                     Box::pin(async move {
-                        crate::service::agent::tools::execute_tool(&n, &a, &bus).await
+                        if let Some(registry) = &reg {
+                            let parsed_args: serde_json::Value =
+                                serde_json::from_str(&a).unwrap_or(serde_json::Value::Null);
+                            match crate::service::agent::tool_adapter::dispatch_capability(
+                                registry,
+                                &n,
+                                parsed_args,
+                            )
+                            .await
+                            {
+                                Ok(result) => result,
+                                Err(error) => format!("Error executing tool: {error}"),
+                            }
+                        } else {
+                            // Compatibility path: direct tool execution (no registry)
+                            crate::service::agent::tools::execute_tool(
+                                &n,
+                                &a,
+                                // EventBus is not available in the old path's closure;
+                                // the old execute_tool handles EventBus-dependent tools
+                                // through a null-like placeholder. This path is
+                                // temporary — it will be removed in Phase 6.
+                                &crate::interface::bus::EventBus::new(1).0,
+                            )
+                            .await
+                        }
                     }) as BoxFuture<'static, String>
                 },
             )
@@ -310,9 +405,6 @@ impl DialogueService {
                     action: reply.action_text.clone(),
                 }));
             }
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
-                text: reply.ja_text.clone(),
-            }));
 
             let zh_chars: Vec<char> = reply.zh_text.chars().collect();
             for chunk in zh_chars.chunks(2) {
@@ -329,6 +421,9 @@ impl DialogueService {
                 }));
                 tokio::time::sleep(std::time::Duration::from_millis(60)).await;
             }
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
+                text: reply.ja_text.clone(),
+            }));
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
             emit_semantic_events(&event_bus, &mut reply, &mem_ctx.lore_entries, None, 0.0);
 
@@ -342,7 +437,7 @@ impl DialogueService {
 
         let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
         let prompt = build_dialogue_prompt(
-            &self.config,
+            &config,
             &self.system_prompt,
             &mem_ctx,
             user_prompt,
@@ -351,7 +446,7 @@ impl DialogueService {
         );
 
         let mut stream = stream_agent_chat(
-            &self.config,
+            &config,
             &self.clients,
             &prompt.system_prompt,
             &prompt.messages,

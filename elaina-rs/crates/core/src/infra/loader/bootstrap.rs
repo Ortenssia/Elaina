@@ -147,12 +147,18 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         config.clone(),
     ));
 
-    let dialogue_service = Arc::new(DialogueService::new(
-        config.clone(),
-        system_prompt.clone(),
-        memory_service.clone(),
-        clients.clone(),
-    ));
+    let dialogue_service = Arc::new(
+        DialogueService::new(
+            config.clone(),
+            system_prompt.clone(),
+            memory_service.clone(),
+            clients.clone(),
+        )
+        .with_capability_governance(
+            registry.clone(),
+            runtime.agent_profile_store.clone(),
+        ),
+    );
 
     let supervisor = Arc::new(crate::infra::supervisor::ExternalProcessSupervisor::new(
         event_bus.clone(),
