@@ -50,6 +50,9 @@ new_clothing_layers.json
 Data/Logs/
 Data/Runtime/
 Config/elaina_memory.db
+
+# ── Coding-agent sessions ─────────────────────────────────────────
+.elaina/
 /temp/
 *.log
 *.db-journal
