@@ -2,11 +2,16 @@
 
 ## Current Version
 
-`object-architecture-v4.4.0`
+`object-architecture-v5.0.0`
 
-v4.4.0 is the World artifact planning release for the personal role OS foundation. It keeps the v4.3 capture/retrieval surface, then makes World artifacts explicit action-plan inputs through `ActionPlan.world_artifacts`, a default `world_artifact_context` step, and `settings_read { scope: "world_artifacts" }`. Memora remains the memory home; World is only for files Elaina creates through actions. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (147 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+v5.0.0 is the Life Engine foundation release. It keeps the v4.4 World artifact planning surface, then adds persistent internal state through `service::life`, `LifeEngine`, `LifeState`, scheduler-loop ticks, dialogue interaction feedback, and `settings_read { scope: "life_state" }`. Memora remains the memory home; Life state lives in `Characters/Elaina/World/Life/life_state.json`. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (148 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
 
-v4.4.0 foundation highlights:
+v5.0.0 foundation highlights:
+- `LifeEngine` owns needs, emotion, energy, time context, tick count, and last interaction state.
+- The Tauri scheduler loop ticks LifeEngine every 60 seconds alongside scheduler ticks.
+- Successful text/audio dialogue commands record life interactions, satisfying connection/expression needs and perturbing emotion.
+- `settings_read { scope: "life_state" }` exposes the current internal state snapshot.
+- Life state persists under `Characters/Elaina/World/Life/life_state.json`.
 - `ActionPlan.world_artifacts` records which World artifacts a plan should use.
 - Default action plans insert `world_artifact_context` before capability/dialogue steps when artifact references are present.
 - `settings_read { scope: "world_artifacts" }` returns structured artifact context from explicit paths, search query, or list mode.
@@ -464,7 +469,7 @@ The v4 companion platform push is closed at `object-architecture-v4.4.0`. Elaina
 The next line of work is tracked in [V5_ROADMAP.md](./V5_ROADMAP.md): v5.x gives Elaina a **mind and life** — internal state that evolves independently of user input, emotions with inertia, private thoughts, time awareness, relationship evolution, autonomous intentions, life narrative, and environmental awareness.
 
 The active v4 push is closed:
-- `settings_read { scope: "readiness_gate" }` returns `object-architecture-v4.4.0`.
+- `settings_read { scope: "readiness_gate" }` now returns `object-architecture-v5.0.0` and includes the life engine check.
 - `settings_read { scope: "v4_release_gate" }` returns `object-architecture-v4.4.0` with `ready == true`.
 - `settings_write { action: "write_v4_release_evidence" }` writes a final v4 evidence report.
 - `npm run smoke:v4-release` writes v4 release evidence and fails if the gate is not ready.
@@ -475,7 +480,8 @@ The active v4 push is closed:
 The V5 line begins. The Life Engine adds a persistent internal state model that ticks alongside the scheduler:
 
 - **LifeState**: needs (curiosity, expression, connection, rest), emotion vector (valence/arousal), energy level, time context, relationship snapshot.
-- **LifeEngine tick**: runs every 60s, evolves internal state, persists to `Characters/Elaina/World/Life/life_state.json`.
+- **LifeEngine tick**: runs every 60s from the Tauri scheduler loop, evolves internal state, persists to `Characters/Elaina/World/Life/life_state.json`.
+- **Dialogue interaction feedback**: successful text/audio dialogue commands call `record_life_interaction()`.
 - **No new privilege**: the life engine produces intentions; the existing scheduler, task system, and security model execute them.
 - **Release hygiene**: all existing v4.4 gates must stay green. New gates cover life state persistence, emotion decay, need cycles, and energy model.
 

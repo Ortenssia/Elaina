@@ -4,7 +4,7 @@ Target: `elaina-personal-role-os-v5.0`
 
 Baseline: `object-architecture-v4.4.0`
 
-Current release gate: `object-architecture-v4.4.0`
+Current release gate: `object-architecture-v5.0.0`
 
 ## Positioning
 
@@ -78,13 +78,13 @@ Deliverables:
 
 - Add `service/life/` module with `LifeEngine` struct, tick loop, and state persistence.
 - Define the `LifeState` schema: `needs`, `emotion`, `energy`, `time_context`, `relationship_snapshot`.
-- Hook the life tick into the existing Tauri bootstrap scheduler loop (co-tick with scheduler, not replace it).
+- Hook the life tick into the existing Tauri bootstrap scheduler loop (co-tick with scheduler, not replace it). Status: done.
 - Persist `LifeState` to `Characters/Elaina/World/Life/life_state.json`.
 - Add `settings_read { scope: "life_state" }` so the OS Console can display the character's internal state.
 - Add `EmotionVector` — a 2D valence/arousal model with inertia, decay, and event-driven perturbation.
 - Add `NeedVector` — four core drives (curiosity, expression, connection, rest) with satisfaction/decay curves.
 - Add `EnergyLevel` — simple recharge/deplete model keyed to time of day and interaction density.
-- Bump readiness and release gate to `object-architecture-v5.0.0`.
+- Bump readiness and release gate to `object-architecture-v5.0.0`. Status: readiness gate done; v4 release gate remains the historical v4 evidence surface.
 - Extend release-gate checks: `cargo check --workspace`, `cargo test -p elaina-core`, `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`.
 
 Acceptance:
@@ -96,6 +96,8 @@ Acceptance:
 - Needs decay over time; interaction satisfies connection/expression needs.
 - Energy recharges during "rest" hours and depletes during "active" hours.
 - The existing scheduler, task system, security model, and World boundary are not broken by the life tick.
+
+Current v5.0 status: foundation reached. The LifeEngine module, state schema, persistence, `settings_read { scope: "life_state" }`, scheduler-loop tick, and dialogue interaction feedback path are implemented and covered by core tests. Later v5.x milestones still own internal monologue, relationship evolution, autonomous intentions, diary/reflection, and environmental awareness.
 
 ### v5.1: Emotion & Drive System Maturity
 

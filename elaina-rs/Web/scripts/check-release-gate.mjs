@@ -32,6 +32,8 @@ const files = {
   semanticEvents: read("crates", "core", "src", "interface", "semantic_events.rs"),
   scheduler: read("crates", "core", "src", "service", "scheduler.rs"),
   supervisor: read("crates", "core", "src", "supervisor", "mod.rs"),
+  tauriLib: read("crates", "tauri", "src", "lib.rs"),
+  tauriProtocol: read("crates", "tauri", "src", "commands", "protocol.rs"),
 };
 // Combined runtime surface — was runtime.rs before v3.2 modularization
 files.runtime = files.runtimeSettings + files.runtimeGate;
@@ -171,7 +173,7 @@ for (const semanticEvent of ["MessageRawReceived", "ReplyParsed", "WorldInfoInje
 }
 
 if (!files.runtime.includes('"object-architecture-v5.0.0"')) {
-  violations.push("readiness gate must report object-architecture-v4.4.0");
+  violations.push("readiness gate must report object-architecture-v5.0.0");
 }
 
 for (const [label, contents] of [
@@ -189,7 +191,7 @@ if (!files.roadmapDoc.includes("object-architecture-v4.4.0")) {
   violations.push("v4 roadmap must track object-architecture-v4.4.0");
 }
 
-if (!files.readme.includes("147 passed, 6 ignored") || !files.statusDoc.includes("147 passed, 6 ignored")) {
+if (!files.readme.includes("148 passed, 6 ignored") || !files.statusDoc.includes("148 passed, 6 ignored")) {
   violations.push("release docs must record the current elaina-core test count");
 }
 
@@ -212,6 +214,14 @@ if (!files.statusDoc.includes("V3_TRANSITION_FRAMEWORK.md")) {
 // V5 Life OS gate
 if (!files.runtime.includes('"life_state"') || !files.runtime.includes("life_engine")) {
   violations.push("v5.0 runtime must expose life_state scope and life_engine field");
+}
+
+if (!files.tauriLib.includes("tick_life_engine")) {
+  violations.push("v5.0 Tauri scheduler loop must tick LifeEngine");
+}
+
+if (!files.tauriProtocol.includes("record_life_interaction")) {
+  violations.push("v5.0 dialogue protocol path must record LifeEngine interactions");
 }
 
 const V5_ROADMAP = read("Docs", "V5_ROADMAP.md");

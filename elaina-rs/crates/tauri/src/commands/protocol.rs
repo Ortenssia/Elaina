@@ -50,6 +50,15 @@ pub async fn dispatch_app_command(
         sync_app_context_config(&state)?;
     }
 
+    if matches!(&result, Ok(result) if result.ok)
+        && matches!(
+            &command.kind,
+            CommandKind::DialogueSendText | CommandKind::DialogueSendAudio
+        )
+    {
+        runtime.record_life_interaction();
+    }
+
     if restore_main_window {
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.show();

@@ -140,6 +140,25 @@ fn test_runtime() -> (AppRuntime, tokio::sync::broadcast::Receiver<AppEvent>) {
     (runtime, rx)
 }
 
+#[test]
+fn runtime_life_engine_tick_and_interaction_update_state() {
+    let (runtime, _rx) = test_runtime();
+    let tick_count_before;
+    {
+        let mut engine = runtime.life_engine.write().unwrap();
+        engine.state.last_tick_at = chrono::Utc::now() - chrono::Duration::seconds(120);
+        tick_count_before = engine.state.tick_count;
+    }
+
+    runtime.tick_life_engine();
+    let after_tick = runtime.life_state_snapshot().unwrap();
+    assert_eq!(after_tick["tick_count"], tick_count_before + 1);
+
+    runtime.record_life_interaction();
+    let after_interaction = runtime.life_state_snapshot().unwrap();
+    assert!(after_interaction["last_interaction_at"].is_string());
+}
+
 #[tokio::test]
 async fn dispatch_authorized_capability_carries_security_context() {
     let (runtime, mut rx) = test_runtime();
