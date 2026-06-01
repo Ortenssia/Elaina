@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::database::models::{CharacterState, DialogueTurn, LoreEntry, UserFact};
+use crate::infra::database::models::{CharacterState, DialogueTurn, LoreEntry, UserFact};
 
 /// Assembled memory context for injection into the dialogue prompt.
 #[derive(Debug, Clone)]

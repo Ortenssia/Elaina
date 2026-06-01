@@ -4,7 +4,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use serde_json::Value;
 
-use crate::database::MemoryRepo;
+use crate::infra::database::MemoryRepo;
 use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
     ObjectMetadata, ObjectType,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::database::sqlite_memory::SQLiteMemoryRepository;
+use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
 use crate::interface::event_types::AppEvent;
 use crate::interface::command::{AppCommand, CommandKind, CommandResult};
 use crate::interface::OperationStatus;

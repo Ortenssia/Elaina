@@ -1,5 +1,5 @@
-use crate::database::models::LoreEntry;
-use crate::database::MemoryRepo;
+use crate::infra::database::models::LoreEntry;
+use crate::infra::database::MemoryRepo;
 use crate::service::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 use std::collections::HashMap;

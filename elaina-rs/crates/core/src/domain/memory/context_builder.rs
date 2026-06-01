@@ -1,5 +1,5 @@
-use crate::database::models::LoreEntry;
-use crate::database::MemoryRepo;
+use crate::infra::database::models::LoreEntry;
+use crate::infra::database::MemoryRepo;
 use crate::infra::loader::config::MemoryConfig;
 use crate::domain::memory::models::MemoryContext;
 use crate::domain::memory::scheduler::{WorkingMemoryBudget, WorkingMemoryScheduler};
@@ -384,7 +384,7 @@ fn select_lore_within_budget(entries: &[LoreEntry], budget: &LoreBudget) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::models::LoreEntry;
+    use crate::infra::database::models::LoreEntry;
 
     fn make_entry(key: &str, match_mode: &str, case_sensitive: bool) -> LoreEntry {
         LoreEntry {

@@ -163,7 +163,7 @@ fn build_user_payload(user_prompt: &str, audio: &str, vision: &str) -> String {
     payload
 }
 
-fn format_user_facts(config: &RuntimeConfig, facts: &[crate::database::models::UserFact]) -> String {
+fn format_user_facts(config: &RuntimeConfig, facts: &[crate::infra::database::models::UserFact]) -> String {
     let mut result = String::new();
     if !config.traveler.persona.is_empty() {
         result.push_str(&format!("  - 核心人设/档案: {}\n", config.traveler.persona));
@@ -184,7 +184,7 @@ fn format_user_facts(config: &RuntimeConfig, facts: &[crate::database::models::U
     result
 }
 
-fn format_relevant_history(config: &RuntimeConfig, turns: &[crate::database::models::DialogueTurn]) -> String {
+fn format_relevant_history(config: &RuntimeConfig, turns: &[crate::infra::database::models::DialogueTurn]) -> String {
     if turns.is_empty() {
         return String::new();
     }
@@ -202,7 +202,7 @@ fn format_relevant_history(config: &RuntimeConfig, turns: &[crate::database::mod
         .join("\n")
 }
 
-fn get_lore_by_position(entries: &[crate::database::models::LoreEntry], pos: &str) -> String {
+fn get_lore_by_position(entries: &[crate::infra::database::models::LoreEntry], pos: &str) -> String {
     let mut filtered: Vec<_> = entries
         .iter()
         .filter(|e| {

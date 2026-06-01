@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::database::models::SecurityGrant;
+use crate::infra::database::models::SecurityGrant;
 use crate::infra::scheduler::{ScheduleTrigger, SchedulerJob, SchedulerJobStatus};
 use crate::domain::task::{ActionPlan, TaskRecord};
 

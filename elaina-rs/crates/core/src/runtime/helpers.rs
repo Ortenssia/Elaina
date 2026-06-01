@@ -117,7 +117,7 @@ pub(super) fn payload_command_kind(command: &AppCommand, key: &str) -> Result<Op
 }
 
 pub(super) fn security_grant_matches_command(
-    grant: &crate::database::models::SecurityGrant,
+    grant: &crate::infra::database::models::SecurityGrant,
     command: &AppCommand,
 ) -> bool {
     let Some(scope) = grant.scope_json.as_object() else {

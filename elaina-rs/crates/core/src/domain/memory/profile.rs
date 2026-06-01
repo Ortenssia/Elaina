@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::database::MemoryRepo;
+use crate::infra::database::MemoryRepo;
 use crate::Result;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

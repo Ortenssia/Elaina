@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use elaina_core::database::sqlite_memory::SQLiteMemoryRepository;
+use elaina_core::infra::database::sqlite_memory::SQLiteMemoryRepository;
 use elaina_core::interface::bus::EventBus;
 use elaina_core::interface::command::{AppCommand, CommandKind, CommandResult};
 use elaina_core::runtime::AppRuntime;

@@ -106,7 +106,7 @@ pub fn scan_plugins<P: AsRef<Path>>(plugins_dir: P) -> Result<Vec<DiscoveredPlug
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::sqlite_memory::SQLiteMemoryRepository;
+    use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
     use crate::interface::command::{AppCommand, CommandKind, CommandResult};
     use crate::infra::loader::config::RuntimeConfig;
     use crate::runtime::AppRuntime;

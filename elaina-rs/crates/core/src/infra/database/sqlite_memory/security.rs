@@ -1,7 +1,7 @@
 use rusqlite::params;
 
-use crate::database::models::*;
-use crate::database::SecurityLedger;
+use crate::infra::database::models::*;
+use crate::infra::database::SecurityLedger;
 use crate::interface::command::CommandKind;
 use crate::Result;
 

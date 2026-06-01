@@ -14,7 +14,7 @@ mod tts_scan;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-use crate::database::MemoryRepo;
+use crate::infra::database::MemoryRepo;
 use crate::interface::bus::EventBus;
 use crate::interface::capability::CapabilityInput;
 use crate::interface::command::{AppCommand, CommandHandler, CommandKind, CommandResult};

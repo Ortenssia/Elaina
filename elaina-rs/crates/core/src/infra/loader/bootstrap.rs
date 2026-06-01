@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use crate::database::sqlite_memory::SQLiteMemoryRepository;
-use crate::database::MemoryRepo;
+use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
+use crate::infra::database::MemoryRepo;
 use crate::engine::dialogue_engine::DialogueEngine;
 use crate::engine::multimodal_engine::MultimodalEngine;
 use crate::interface::bus::EventBus;

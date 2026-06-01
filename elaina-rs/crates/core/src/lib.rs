@@ -1,4 +1,3 @@
-pub mod database;
 pub mod domain;
 pub mod engine;
 pub mod infra;

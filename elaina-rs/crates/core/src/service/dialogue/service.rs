@@ -5,7 +5,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use futures::StreamExt;
 
-use crate::database::models::LoreEntry;
+use crate::infra::database::models::LoreEntry;
 use crate::engine::expression_resolver::ExpressionResolver;
 use crate::interface::event_types::{AppEvent, DialogueEvent as BusDialogueEvent};
 use crate::interface::bus::EventBus;
@@ -632,7 +632,7 @@ fn emit_world_info_injected(event_bus: &EventBus, lore_entries: &[LoreEntry]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::models::LoreEntry;
+    use crate::infra::database::models::LoreEntry;
 
     fn sample_lore_entry() -> LoreEntry {
         LoreEntry {
