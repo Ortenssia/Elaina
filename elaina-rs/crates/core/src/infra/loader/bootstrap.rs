@@ -206,6 +206,18 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     registry.register_capability(desktop_capture)?;
     registry.register_capability(camera_capture)?;
 
+    // Phase 3A: Register world artifact + TODO capabilities (agent-usable)
+    let world_artifact_write = Arc::new(crate::service::agent::capabilities::WorldArtifactWriteCapability::new());
+    let world_artifact_list = Arc::new(crate::service::agent::capabilities::WorldArtifactListCapability::new());
+    let world_artifact_read = Arc::new(crate::service::agent::capabilities::WorldArtifactReadCapability::new());
+    let world_artifact_search = Arc::new(crate::service::agent::capabilities::WorldArtifactSearchCapability::new());
+    let todo_manage = Arc::new(crate::service::agent::capabilities::TodoManageCapability::new());
+    registry.register_capability(world_artifact_write)?;
+    registry.register_capability(world_artifact_list)?;
+    registry.register_capability(world_artifact_read)?;
+    registry.register_capability(world_artifact_search)?;
+    registry.register_capability(todo_manage)?;
+
     // Scan and load plugin manifests + discover runtime implementations
     let plugins_dir = get_project_root().join("Plugins");
     if plugins_dir.exists() {
@@ -297,6 +309,12 @@ mod tests {
             "capability.desktop_capture",
             "capability.camera_capture",
             "capability.world_book_search",
+            // Phase 3A: world artifact + TODO capabilities
+            "capability.write_world_artifact",
+            "capability.list_world_artifacts",
+            "capability.read_world_artifact",
+            "capability.search_world_artifacts",
+            "capability.manage_todos",
         ] {
             assert!(
                 capability_ids.iter().any(|id| id == expected),

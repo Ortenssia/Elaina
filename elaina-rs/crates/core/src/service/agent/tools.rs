@@ -633,6 +633,16 @@ fn change_avatar_skin(skin_name: &str, event_bus: &crate::interface::bus::EventB
 
 // ── Tool 5: Manage Todos ─────────────────────────────────────────────────────
 
+/// Public bridge for the TodoManageCapability wrapper.
+/// Delegates to the private implementation below.
+pub(crate) fn manage_todos_for_capability(
+    action: &str,
+    task_text: &str,
+    task_index: i32,
+) -> String {
+    manage_todos(action, task_text, task_index)
+}
+
 fn manage_todos(action: &str, task_text: &str, task_index: i32) -> String {
     let world_dir = crate::infra::loader::paths::get_elaina_world_dir();
     let todo_path = world_dir.join("TODO.md");
