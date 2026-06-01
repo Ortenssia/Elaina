@@ -2,8 +2,8 @@ use serde::Deserialize;
 use std::path::Path;
 
 use crate::interface::character::CharacterObject;
-use crate::loader::character::CharacterDescriptor;
-use crate::loader::paths::get_project_root;
+use crate::infra::loader::character::CharacterDescriptor;
+use crate::infra::loader::paths::get_project_root;
 use crate::Result;
 
 #[derive(Debug, Deserialize, Default)]
@@ -49,7 +49,7 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = r##"你是《魔女加旅々》的主角
 pub fn load_persona_system_prompt(skin_path: &str) -> Result<String> {
     let root = get_project_root();
     let characters_dir = root.join("Characters");
-    let catalog = crate::loader::character::CharacterCatalog::scan(&characters_dir);
+    let catalog = crate::infra::loader::character::CharacterCatalog::scan(&characters_dir);
     let active_id = resolve_character_id_for_skin(&catalog, skin_path)
         .or_else(|| catalog.first_id())
         .unwrap_or_else(|| "elaina".to_string());
@@ -211,7 +211,7 @@ pub fn load_persona_system_prompt(skin_path: &str) -> Result<String> {
 }
 
 fn resolve_character_id_for_skin(
-    catalog: &crate::loader::character::CharacterCatalog,
+    catalog: &crate::infra::loader::character::CharacterCatalog,
     skin_path: &str,
 ) -> Option<String> {
     let normalized_skin = skin_path.replace('\\', "/").to_lowercase();

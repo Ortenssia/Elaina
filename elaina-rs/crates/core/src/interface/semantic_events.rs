@@ -1,6 +1,6 @@
-use crate::database::models::LoreEntry;
+use crate::interface::LoreEntry;
 use crate::interface::PayloadSchemaRef;
-use crate::service::dialogue::reply_pipeline::ParsedReply;
+use crate::interface::ParsedReply;
 use serde::{Deserialize, Serialize};
 
 pub const SEMANTIC_EVENT_SCHEMA_VERSION: &str = "1.0";

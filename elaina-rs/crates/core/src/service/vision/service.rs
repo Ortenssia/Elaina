@@ -7,7 +7,7 @@ use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
     ObjectMetadata, ObjectType,
 };
-use crate::loader::config::RuntimeConfig;
+use crate::infra::loader::config::RuntimeConfig;
 use crate::service::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 

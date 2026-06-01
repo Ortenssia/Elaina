@@ -70,8 +70,8 @@ impl Capability for RendererResourceCapability {
             let payload = match resource {
                 "avatar_path" => serde_json::Value::String(get_avatar_path()?),
                 "mascot_layout" => {
-                    let configured_skin = crate::loader::config::load_runtime_config(
-                        &crate::loader::paths::get_config_dir(),
+                    let configured_skin = crate::infra::loader::config::load_runtime_config(
+                        &crate::infra::loader::paths::get_config_dir(),
                     )
                     .map(|config| config.companion.skin)
                     .unwrap_or_else(|_| self.default_skin.clone());
@@ -97,7 +97,7 @@ impl Capability for RendererResourceCapability {
 }
 
 pub fn get_avatar_path() -> Result<String> {
-    let path = crate::loader::paths::get_project_root()
+    let path = crate::infra::loader::paths::get_project_root()
         .join("Data")
         .join("Setup.png");
     if path.exists() {
@@ -120,7 +120,7 @@ pub fn load_mascot_layout(skin: &str) -> Result<MascotLayout> {
         .parent()
         .ok_or_else(|| crate::AppError::Parse("Invalid skin path parent".into()))?;
     let cache_dir_name = format!("{}_cache_v3", stem);
-    let cache_abs = crate::loader::paths::get_characters_dir()
+    let cache_abs = crate::infra::loader::paths::get_characters_dir()
         .join("Elaina")
         .join(parent)
         .join(cache_dir_name);
@@ -133,7 +133,7 @@ pub fn load_mascot_layout(skin: &str) -> Result<MascotLayout> {
 }
 
 pub fn ensure_psd_cache(skin_path_relative: &str) -> Result<()> {
-    let root = crate::loader::paths::get_project_root();
+    let root = crate::infra::loader::paths::get_project_root();
 
     #[cfg(target_os = "windows")]
     let python_exe = root

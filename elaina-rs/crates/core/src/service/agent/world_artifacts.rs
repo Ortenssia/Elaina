@@ -26,7 +26,7 @@ pub fn write_world_artifact(
     source_url: Option<&str>,
 ) -> String {
     match write_world_artifact_in_world(
-        &crate::loader::paths::get_elaina_world_dir(),
+        &crate::infra::loader::paths::get_elaina_world_dir(),
         kind,
         title,
         content,
@@ -47,7 +47,7 @@ pub fn write_world_artifact_record(
     source_url: Option<&str>,
 ) -> Result<String, String> {
     write_world_artifact_in_world(
-        &crate::loader::paths::get_elaina_world_dir(),
+        &crate::infra::loader::paths::get_elaina_world_dir(),
         kind,
         title,
         content,
@@ -56,7 +56,7 @@ pub fn write_world_artifact_record(
 }
 
 pub fn list_world_artifacts(kind: Option<&str>, limit: usize) -> String {
-    match list_world_artifacts_in_world(&crate::loader::paths::get_elaina_world_dir(), kind, limit)
+    match list_world_artifacts_in_world(&crate::infra::loader::paths::get_elaina_world_dir(), kind, limit)
     {
         Ok(entries) => {
             if entries.is_empty() {
@@ -83,7 +83,7 @@ pub fn list_world_artifacts(kind: Option<&str>, limit: usize) -> String {
 
 pub fn search_world_artifacts(query: &str, kind: Option<&str>, limit: usize) -> String {
     match search_world_artifacts_in_world(
-        &crate::loader::paths::get_elaina_world_dir(),
+        &crate::infra::loader::paths::get_elaina_world_dir(),
         query,
         kind,
         limit,
@@ -119,11 +119,11 @@ pub fn search_world_artifacts(query: &str, kind: Option<&str>, limit: usize) -> 
 pub fn build_world_artifact_context(
     payload: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    build_world_artifact_context_in_world(&crate::loader::paths::get_elaina_world_dir(), payload)
+    build_world_artifact_context_in_world(&crate::infra::loader::paths::get_elaina_world_dir(), payload)
 }
 
 pub fn read_world_artifact(path: &str) -> String {
-    match read_world_artifact_in_world(&crate::loader::paths::get_elaina_world_dir(), path) {
+    match read_world_artifact_in_world(&crate::infra::loader::paths::get_elaina_world_dir(), path) {
         Ok(content) => content,
         Err(error) => format!("Error reading Elaina World artifact: {}", error),
     }

@@ -154,8 +154,8 @@ fn get_python_executable(
 
 pub fn get_manifest(
     spec: &TtsServiceSpec,
-) -> std::result::Result<crate::supervisor::ExternalServiceManifest, String> {
-    let project_root = crate::loader::paths::get_project_root();
+) -> std::result::Result<crate::infra::supervisor::ExternalServiceManifest, String> {
+    let project_root = crate::infra::loader::paths::get_project_root();
     let engine_dir = project_root.join(spec.working_dir_rel);
     if !engine_dir.exists() {
         return Err(format!(
@@ -204,7 +204,7 @@ pub fn get_manifest(
         args.push(arg.to_string());
     }
 
-    Ok(crate::supervisor::ExternalServiceManifest {
+    Ok(crate::infra::supervisor::ExternalServiceManifest {
         id: spec.id.to_string(),
         kind: "tts".to_string(),
         label: spec.label.to_string(),
@@ -214,7 +214,7 @@ pub fn get_manifest(
         env,
         health_check_url: Some(format!("http://127.0.0.1:{}", spec.port)),
         expected_port: Some(spec.port),
-        restart: crate::supervisor::RestartPolicy::OnFailure,
+        restart: crate::infra::supervisor::RestartPolicy::OnFailure,
         log_path: Some(
             project_root
                 .join("Data")

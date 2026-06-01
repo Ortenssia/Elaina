@@ -63,7 +63,7 @@ impl ExpressionResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loader::character::{
+    use crate::infra::loader::character::{
         Character, CharacterDescriptor, ExpressionMap, OutfitDescriptor, OutfitRenderConfig,
     };
     use std::collections::HashMap;

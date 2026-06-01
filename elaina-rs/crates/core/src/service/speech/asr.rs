@@ -5,7 +5,7 @@ use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
     ObjectMetadata, ObjectType,
 };
-use crate::loader::config::RuntimeConfig;
+use crate::infra::loader::config::RuntimeConfig;
 use crate::Result;
 use base64::Engine;
 

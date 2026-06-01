@@ -2,8 +2,8 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::path::PathBuf;
 
-use crate::loader::character::{CharacterHealthStatus, CharacterSummary};
-use crate::loader::paths::get_project_root;
+use crate::infra::loader::character::{CharacterHealthStatus, CharacterSummary};
+use crate::infra::loader::paths::get_project_root;
 use crate::ops::diagnostics::DiagnosticsBundle;
 use crate::ops::release_gate::V3TransitionFramework;
 use crate::{AppError, Result};
@@ -250,7 +250,7 @@ fn release_evidence_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loader::character::{CharacterHealth, CharacterHealthStatus, CharacterSummary};
+    use crate::infra::loader::character::{CharacterHealth, CharacterHealthStatus, CharacterSummary};
     use crate::ops::diagnostics::build_diagnostics_bundle;
     use crate::ops::release_gate::v3_transition_framework;
 

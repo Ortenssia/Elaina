@@ -7,7 +7,15 @@ use crate::{AppError, Result};
 
 use super::helpers::*;
 
+mod character;
+mod config;
+mod diagnostics;
+mod life;
+mod memory;
 mod read;
+mod release;
+mod scheduler;
+mod tasks;
 mod write;
 
 impl super::AppRuntime {

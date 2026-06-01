@@ -1,7 +1,7 @@
 use super::tts_provider_trait::TtsProvider;
 use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
 use crate::interface::provider::{Provider, ProviderDescriptor, ProviderKind};
-use crate::loader::voice_descriptor::VoiceDescriptor;
+use crate::infra::loader::voice_descriptor::VoiceDescriptor;
 use crate::Result;
 use futures::future::BoxFuture;
 use serde_json::json;
@@ -9,11 +9,11 @@ use serde_json::json;
 pub struct TtsGptSovits {
     metadata: ObjectMetadata,
     descriptor: ProviderDescriptor,
-    config: crate::loader::config::RuntimeConfig,
+    config: crate::infra::loader::config::RuntimeConfig,
 }
 
 impl TtsGptSovits {
-    pub fn new(config: crate::loader::config::RuntimeConfig) -> Self {
+    pub fn new(config: crate::infra::loader::config::RuntimeConfig) -> Self {
         let descriptor = ProviderDescriptor {
             id: "provider.gpt_sovits".into(),
             kind: ProviderKind::Tts,
@@ -60,7 +60,7 @@ impl TtsProvider for TtsGptSovits {
         voice: &'a VoiceDescriptor,
     ) -> BoxFuture<'a, Result<Vec<u8>>> {
         Box::pin(async move {
-            let root = crate::loader::paths::get_project_root();
+            let root = crate::infra::loader::paths::get_project_root();
             let ref_audio = if let Some(path) = voice.ref_audio_map.get(mood) {
                 if path.is_relative() {
                     root.join(path)

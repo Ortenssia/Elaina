@@ -1,5 +1,5 @@
 use crate::interface::provider::Provider;
-use crate::loader::voice_descriptor::VoiceDescriptor;
+use crate::infra::loader::voice_descriptor::VoiceDescriptor;
 use crate::Result;
 use futures::future::BoxFuture;
 

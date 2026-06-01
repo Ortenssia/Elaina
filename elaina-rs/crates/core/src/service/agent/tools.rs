@@ -430,7 +430,7 @@ fn close_elaina_browser(event_bus: &crate::interface::bus::EventBus) -> String {
 
 fn read_file(filepath: &str) -> String {
     let raw_path = std::path::PathBuf::from(filepath);
-    let root = crate::loader::paths::get_project_root();
+    let root = crate::infra::loader::paths::get_project_root();
 
     let absolute_path = if raw_path.is_absolute() {
         raw_path
@@ -544,7 +544,7 @@ fn change_avatar_skin(skin_name: &str, event_bus: &crate::interface::bus::EventB
         return "Error: skin_name cannot be empty.".to_string();
     }
 
-    let root = crate::loader::paths::get_project_root();
+    let root = crate::infra::loader::paths::get_project_root();
     let clothing_dir = root.join("Characters").join("Elaina").join("Clothing");
     if !clothing_dir.exists() {
         return "Error: Clothing Models directory not found.".to_string();
@@ -614,7 +614,7 @@ fn change_avatar_skin(skin_name: &str, event_bus: &crate::interface::bus::EventB
         Err(_) => return "Error: Failed to resolve relative skin path.".to_string(),
     };
 
-    if let Err(e) = crate::loader::config::update_skin_in_settings(&rel_path) {
+    if let Err(e) = crate::infra::loader::config::update_skin_in_settings(&rel_path) {
         return format!("Error writing skin to config: {}", e);
     }
 
@@ -634,7 +634,7 @@ fn change_avatar_skin(skin_name: &str, event_bus: &crate::interface::bus::EventB
 // ── Tool 5: Manage Todos ─────────────────────────────────────────────────────
 
 fn manage_todos(action: &str, task_text: &str, task_index: i32) -> String {
-    let world_dir = crate::loader::paths::get_elaina_world_dir();
+    let world_dir = crate::infra::loader::paths::get_elaina_world_dir();
     let todo_path = world_dir.join("TODO.md");
 
     let mut todos = Vec::new();

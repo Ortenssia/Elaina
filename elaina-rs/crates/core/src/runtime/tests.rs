@@ -6,7 +6,7 @@ use crate::interface::OperationStatus;
 use crate::interface::{
     Capability, CapabilityDescriptor, CapabilityKind, CapabilityOutput, ProtocolErrorKind,
 };
-use crate::loader::config::RuntimeConfig;
+use crate::infra::loader::config::RuntimeConfig;
 use crate::domain::memory::profile::build_memory_profile;
 use crate::domain::task::TaskStatus;
 use futures::future::BoxFuture;
@@ -135,7 +135,7 @@ fn test_runtime() -> (AppRuntime, tokio::sync::broadcast::Receiver<AppEvent>) {
         RuntimeConfig::default(),
         repo,
         event_bus,
-        Arc::new(crate::vfs::VfsMount::new()),
+        Arc::new(crate::infra::vfs::VfsMount::new()),
     );
     (runtime, rx)
 }
@@ -1107,7 +1107,7 @@ async fn runtime_restores_tasks_and_action_plans_from_repo() {
         RuntimeConfig::default(),
         runtime.repo.clone(),
         runtime.event_bus.clone(),
-        Arc::new(crate::vfs::VfsMount::new()),
+        Arc::new(crate::infra::vfs::VfsMount::new()),
     );
 
     assert!(restored.tasks.get("task_persist").is_some());

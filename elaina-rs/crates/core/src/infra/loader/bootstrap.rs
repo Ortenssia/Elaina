@@ -7,11 +7,11 @@ use crate::engine::multimodal_engine::MultimodalEngine;
 use crate::interface::bus::EventBus;
 use crate::interface::{AppObject, DescriptorObject, ObjectMetadata, ObjectRegistry, ObjectType};
 use crate::runtime::AppRuntime;
-use crate::loader::config::load_runtime_config;
-use crate::loader::env::load_dotenv;
-use crate::loader::paths::get_config_dir;
-use crate::loader::paths::get_project_root;
-use crate::loader::persona::load_persona_system_prompt;
+use crate::infra::loader::config::load_runtime_config;
+use crate::infra::loader::env::load_dotenv;
+use crate::infra::loader::paths::get_config_dir;
+use crate::infra::loader::paths::get_project_root;
+use crate::infra::loader::persona::load_persona_system_prompt;
 use crate::renderer::resource::RendererResourceCapability;
 use crate::service::dialogue::service::DialogueService;
 use crate::service::media::{CameraCaptureCapability, DesktopCaptureCapability};
@@ -27,7 +27,7 @@ use crate::Result;
 /// The fully assembled application context, held by the Tauri shell.
 #[derive(Clone)]
 pub struct AppContext {
-    pub config: Arc<std::sync::RwLock<crate::loader::config::RuntimeConfig>>,
+    pub config: Arc<std::sync::RwLock<crate::infra::loader::config::RuntimeConfig>>,
     pub repo: Arc<dyn MemoryRepo>,
     pub event_bus: EventBus,
     pub dialogue_service: Arc<DialogueService>,
@@ -40,8 +40,8 @@ pub struct AppContext {
     pub dialogue_engine: Arc<DialogueEngine>,
     pub multimodal_engine: Arc<MultimodalEngine>,
     pub runtime: Arc<AppRuntime>,
-    pub vfs_mount: Arc<crate::vfs::VfsMount>,
-    pub process_supervisor: Arc<crate::supervisor::ExternalProcessSupervisor>,
+    pub vfs_mount: Arc<crate::infra::vfs::VfsMount>,
+    pub process_supervisor: Arc<crate::infra::supervisor::ExternalProcessSupervisor>,
 }
 
 /// Bootstrap the entire runtime: load config, create DB, build services.
@@ -57,7 +57,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
             // with env-var placeholders so the first-run wizard can guide
             // the user through provider setup.
             std::fs::create_dir_all(&config_dir)?;
-            let default_yaml = crate::loader::config::DEFAULT_SETTING_YAML;
+            let default_yaml = crate::infra::loader::config::DEFAULT_SETTING_YAML;
             let setting_path = config_dir.join("setting.yaml");
             std::fs::write(&setting_path, default_yaml)?;
             tracing::info!(
@@ -68,26 +68,26 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         }
     };
 
-    let vfs_mount = Arc::new(crate::vfs::VfsMount::new());
+    let vfs_mount = Arc::new(crate::infra::vfs::VfsMount::new());
     vfs_mount.mount(
         "/sys",
-        Arc::new(crate::vfs::LocalFsBackend::new(root.join("Config"))),
+        Arc::new(crate::infra::vfs::LocalFsBackend::new(root.join("Config"))),
     );
     vfs_mount.mount(
         "/characters",
-        Arc::new(crate::vfs::LocalFsBackend::new(root.join("Characters"))),
+        Arc::new(crate::infra::vfs::LocalFsBackend::new(root.join("Characters"))),
     );
     vfs_mount.mount(
         "/engines",
-        Arc::new(crate::vfs::LocalFsBackend::new(root.join("Voice/Engines"))),
+        Arc::new(crate::infra::vfs::LocalFsBackend::new(root.join("Voice/Engines"))),
     );
     vfs_mount.mount(
         "/plugins",
-        Arc::new(crate::vfs::LocalFsBackend::new(root.join("Plugins"))),
+        Arc::new(crate::infra::vfs::LocalFsBackend::new(root.join("Plugins"))),
     );
     vfs_mount.mount(
         "/shared",
-        Arc::new(crate::vfs::LocalFsBackend::new(root.join("Data"))),
+        Arc::new(crate::infra::vfs::LocalFsBackend::new(root.join("Data"))),
     );
 
     let db_paths_to_try = [
@@ -99,9 +99,9 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
 
     let mut db_path = None;
     for path in db_paths_to_try {
-        if let Ok(Some(local)) = crate::vfs::VfsNode::resolve_local_path(
+        if let Ok(Some(local)) = crate::infra::vfs::VfsNode::resolve_local_path(
             vfs_mount.as_ref(),
-            &crate::vfs::VfsPath::new(path),
+            &crate::infra::vfs::VfsPath::new(path),
         ) {
             if local.exists() {
                 db_path = Some(local);
@@ -111,9 +111,9 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     }
 
     let db_path = db_path.unwrap_or_else(|| {
-        crate::vfs::VfsNode::resolve_local_path(
+        crate::infra::vfs::VfsNode::resolve_local_path(
             vfs_mount.as_ref(),
-            &crate::vfs::VfsPath::new("/characters/Elaina/Background/Elaina_Memory.db"),
+            &crate::infra::vfs::VfsPath::new("/characters/Elaina/Background/Elaina_Memory.db"),
         )
         .unwrap()
         .unwrap()
@@ -150,7 +150,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         clients.clone(),
     ));
 
-    let supervisor = Arc::new(crate::supervisor::ExternalProcessSupervisor::new(
+    let supervisor = Arc::new(crate::infra::supervisor::ExternalProcessSupervisor::new(
         event_bus.clone(),
     ));
 
@@ -178,7 +178,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     ))))?;
 
     let characters_dir = get_project_root().join("Characters");
-    let catalog = crate::loader::character::CharacterCatalog::scan(&characters_dir);
+    let catalog = crate::infra::loader::character::CharacterCatalog::scan(&characters_dir);
     for character in catalog.characters {
         registry.register_object(Arc::new(character) as Arc<dyn AppObject>)?;
     }

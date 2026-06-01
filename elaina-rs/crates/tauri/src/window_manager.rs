@@ -96,7 +96,7 @@ impl WindowManager {
         #[cfg(target_os = "windows")]
         {
             if descriptor.is_elaina_browser_window() {
-                let profile_dir = elaina_core::loader::paths::get_elaina_world_dir()
+                let profile_dir = elaina_core::infra::loader::paths::get_elaina_world_dir()
                     .join("Browser")
                     .join("elaina_profile");
                 std::fs::create_dir_all(&profile_dir)

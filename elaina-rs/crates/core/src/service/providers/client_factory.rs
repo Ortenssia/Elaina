@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::openai_compat_client::OpenAiCompatClient;
-use crate::loader::config::RuntimeConfig;
+use crate::infra::loader::config::RuntimeConfig;
 
 /// Build a map of provider_name → OpenAiCompatClient from RuntimeConfig.
 pub fn build_clients(config: &RuntimeConfig) -> HashMap<String, OpenAiCompatClient> {

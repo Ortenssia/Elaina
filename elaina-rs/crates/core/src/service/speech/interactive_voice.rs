@@ -101,7 +101,7 @@ impl Capability for InteractiveVoiceCapability {
 }
 
 pub fn resolve_from_voice_groups(
-    voice_groups: &crate::loader::character::OutfitVoiceGroups,
+    voice_groups: &crate::infra::loader::character::OutfitVoiceGroups,
     request: &InteractiveVoiceRequest,
     provider: &str,
 ) -> Option<InteractiveVoiceResponse> {
@@ -219,7 +219,7 @@ pub fn resolve_interactive_voice(
 }
 
 fn interactive_voice_dir() -> PathBuf {
-    crate::loader::paths::get_project_root()
+    crate::infra::loader::paths::get_project_root()
         .join("Characters")
         .join("Elaina")
         .join("Voice")

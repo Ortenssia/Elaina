@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use crate::loader::config::RuntimeConfig;
+use crate::infra::loader::config::RuntimeConfig;
 use crate::domain::life::time_awareness::TimeContext;
 use crate::domain::memory::models::MemoryContext;
 

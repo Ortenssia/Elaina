@@ -22,9 +22,9 @@ use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
 use crate::interface::registry::ObjectRegistry;
 use crate::interface::security::SecurityDecision;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus, ProtocolError};
-use crate::loader::character::CharacterCatalog;
-use crate::loader::config::RuntimeConfig;
-use crate::loader::paths::{get_characters_dir, get_elaina_world_dir, get_project_root};
+use crate::infra::loader::character::CharacterCatalog;
+use crate::infra::loader::config::RuntimeConfig;
+use crate::infra::loader::paths::{get_characters_dir, get_elaina_world_dir, get_project_root};
 use crate::domain::life::{
     classify_dialogue_emotion_event, emotion::EmotionEventKind, intent::LifeIntentStatus,
     internal_monologue::MonologueKind, LifeConfig, LifeEngine,
@@ -44,7 +44,7 @@ pub struct AppRuntime {
     pub config: RuntimeConfig,
     pub repo: Arc<dyn MemoryRepo>,
     pub active_character_id: RwLock<String>,
-    pub vfs_mount: Arc<crate::vfs::VfsMount>,
+    pub vfs_mount: Arc<crate::infra::vfs::VfsMount>,
     pub security_guard: SecurityGuard,
     pub tasks: TaskStore,
     pub action_plans: ActionPlanStore,
@@ -59,7 +59,7 @@ impl AppRuntime {
         config: RuntimeConfig,
         repo: Arc<dyn MemoryRepo>,
         event_bus: EventBus,
-        vfs_mount: Arc<crate::vfs::VfsMount>,
+        vfs_mount: Arc<crate::infra::vfs::VfsMount>,
     ) -> Self {
         let catalog = CharacterCatalog::scan(get_characters_dir());
         let default_id = catalog.first_id().unwrap_or_else(|| "elaina".to_string());

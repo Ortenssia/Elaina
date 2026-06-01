@@ -1,6 +1,6 @@
 use elaina_core::interface::{CapabilityDescriptor, ObjectMetadata, ProviderDescriptor};
-use elaina_core::loader::character::CharacterCatalog;
-use elaina_core::loader::paths::get_characters_dir;
+use elaina_core::infra::loader::character::CharacterCatalog;
+use elaina_core::infra::loader::paths::get_characters_dir;
 use tauri::State;
 
 use crate::ManagedAppState;

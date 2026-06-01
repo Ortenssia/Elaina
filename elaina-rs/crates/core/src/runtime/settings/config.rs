@@ -1,0 +1,80 @@
+use crate::interface::command::AppCommand;
+use crate::infra::loader::config::{load_runtime_config, save_runtime_config_vfs, update_skin_in_settings_vfs, RuntimeConfig};
+use crate::infra::loader::paths::{get_config_dir, get_project_root, list_available_skins};
+use crate::renderer::resource::ensure_psd_cache;
+use crate::service::agent::web_search::clear_browser_page_cache;
+use crate::{AppError, Result};
+
+use super::super::helpers::*;
+
+impl super::super::AppRuntime {
+    pub(super) fn dispatch_config_read(&self, scope: &str, _command: &AppCommand) -> Option<Result<serde_json::Value>> {
+        match scope {
+            "tts_models" => {
+                let models = self.scan_local_tts_models();
+                Some(Ok(serde_json::to_value(models).ok()?))
+            }
+            "runtime_config" => Some(
+                serde_json::to_value(load_runtime_config(&get_config_dir()).ok()?).map_err(AppError::from),
+            ),
+            "skins" => {
+                let config = load_runtime_config(&get_config_dir()).unwrap_or_else(|_| self.config.clone());
+                let skins: Vec<_> = list_available_skins()
+                    .into_iter()
+                    .map(|(name, path)| serde_json::json!({ "name": name, "path": path }))
+                    .collect();
+                Some(Ok(serde_json::json!({
+                    "success": true,
+                    "skins": skins,
+                    "current_skin": config.companion.skin,
+                })))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) async fn dispatch_config_write(&self, action: &str, command: &AppCommand) -> Option<Result<serde_json::Value>> {
+        match action {
+            "save_runtime_config" => {
+                let config_value = command.payload.get("config").cloned()?;
+                let config: RuntimeConfig = serde_json::from_value(config_value).ok()?;
+                save_runtime_config_vfs(&self.vfs_mount, &config).await.ok()?;
+                let greeting_job_id = "idle_proactive_greeting";
+                if self.scheduler.set_enabled(greeting_job_id, config.companion.proactive_companion).is_none() {
+                    tracing::warn!("Scheduler job '{}' not found when syncing proactive_companion", greeting_job_id);
+                }
+                self.persist_scheduler_state().ok()?;
+                Some(Ok(serde_json::json!({
+                    "success": true,
+                    "proactive_companion": config.companion.proactive_companion,
+                    "idle_greeting_enabled": config.companion.proactive_companion,
+                })))
+            }
+            "set_skin" => {
+                let skin_path = payload_str(command, "skin_path").ok()?;
+                ensure_psd_cache(skin_path).ok()?;
+                update_skin_in_settings_vfs(&self.vfs_mount, skin_path).await.ok()?;
+                Some(Ok(serde_json::Value::Null))
+            }
+            "clear_browser_page_cache" => {
+                let (path, removed_files) = clear_browser_page_cache().ok()?;
+                Some(Ok(serde_json::json!({
+                    "success": true,
+                    "cache_path": path.display().to_string(),
+                    "removed_files": removed_files,
+                })))
+            }
+            "complete_first_run" => {
+                let state_path = get_project_root().join("Data").join("Runtime").join("first_run_state.json");
+                if let Some(parent) = state_path.parent() {
+                    std::fs::create_dir_all(parent).ok();
+                }
+                let wizard_data = command.payload.get("wizard_data").cloned().unwrap_or_else(|| serde_json::json!({}));
+                let state = serde_json::json!({ "completed": true, "completed_at": chrono::Utc::now().to_rfc3339(), "wizard_data": wizard_data });
+                std::fs::write(&state_path, serde_json::to_string_pretty(&state).unwrap_or_default()).ok()?;
+                Some(Ok(serde_json::json!({ "success": true, "state_path": state_path })))
+            }
+            _ => None,
+        }
+    }
+}

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::loader::env::env_expand;
+use crate::infra::loader::env::env_expand;
 use crate::Result;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -321,7 +321,7 @@ pub fn save_runtime_config(config: &RuntimeConfig) -> crate::Result<()> {
         "traveler": config.traveler,
     });
     let yaml = serde_yaml::to_string(&doc).map_err(|e| crate::AppError::Config(e.to_string()))?;
-    let setting_path = crate::loader::paths::get_config_dir().join("setting.yaml");
+    let setting_path = crate::infra::loader::paths::get_config_dir().join("setting.yaml");
     if let Some(parent) = setting_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -421,7 +421,7 @@ runtime:
 
 /// Update companion skin in settings yaml directly
 pub fn update_skin_in_settings(skin_path: &str) -> crate::Result<()> {
-    let setting_path = crate::loader::paths::get_config_dir().join("setting.yaml");
+    let setting_path = crate::infra::loader::paths::get_config_dir().join("setting.yaml");
     if setting_path.exists() {
         let content = std::fs::read_to_string(&setting_path)?;
         let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
@@ -439,10 +439,10 @@ pub fn update_skin_in_settings(skin_path: &str) -> crate::Result<()> {
 
 /// Save RuntimeConfig through VFS
 pub async fn save_runtime_config_vfs(
-    vfs: &crate::vfs::VfsMount,
+    vfs: &crate::infra::vfs::VfsMount,
     config: &RuntimeConfig,
 ) -> crate::Result<()> {
-    use crate::vfs::VfsNode;
+    use crate::infra::vfs::VfsNode;
     let doc = serde_json::json!({
         "runtime": {
             "providers": config.providers,
@@ -460,7 +460,7 @@ pub async fn save_runtime_config_vfs(
     });
     let yaml = serde_yaml::to_string(&doc).map_err(|e| crate::AppError::Config(e.to_string()))?;
     vfs.write(
-        &crate::vfs::VfsPath::new("/sys/setting.yaml"),
+        &crate::infra::vfs::VfsPath::new("/sys/setting.yaml"),
         yaml.as_bytes(),
     )
     .await?;
@@ -469,11 +469,11 @@ pub async fn save_runtime_config_vfs(
 
 /// Update companion skin in settings yaml directly via VFS
 pub async fn update_skin_in_settings_vfs(
-    vfs: &crate::vfs::VfsMount,
+    vfs: &crate::infra::vfs::VfsMount,
     skin_path: &str,
 ) -> crate::Result<()> {
-    use crate::vfs::VfsNode;
-    let vfs_path = crate::vfs::VfsPath::new("/sys/setting.yaml");
+    use crate::infra::vfs::VfsNode;
+    let vfs_path = crate::infra::vfs::VfsPath::new("/sys/setting.yaml");
     if vfs.exists(&vfs_path).await.unwrap_or(false) {
         let content = vfs.read_to_string(&vfs_path).await?;
         let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();

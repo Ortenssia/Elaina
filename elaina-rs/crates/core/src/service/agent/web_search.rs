@@ -450,7 +450,7 @@ fn write_page_cache(result: &WebPageReadResult) -> std::io::Result<PathBuf> {
 }
 
 fn browser_cache_dir() -> PathBuf {
-    crate::loader::paths::get_elaina_world_dir()
+    crate::infra::loader::paths::get_elaina_world_dir()
         .join("Browser")
         .join("page_cache")
 }

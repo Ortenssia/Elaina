@@ -5,9 +5,9 @@ use elaina_core::database::sqlite_memory::SQLiteMemoryRepository;
 use elaina_core::interface::bus::EventBus;
 use elaina_core::interface::command::{AppCommand, CommandKind, CommandResult};
 use elaina_core::runtime::AppRuntime;
-use elaina_core::loader::config::RuntimeConfig;
+use elaina_core::infra::loader::config::RuntimeConfig;
 use elaina_core::plugin::runtime::scan_plugins;
-use elaina_core::vfs::VfsMount;
+use elaina_core::infra::vfs::VfsMount;
 use elaina_core::Result;
 
 #[tokio::main]

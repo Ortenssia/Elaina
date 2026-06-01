@@ -70,8 +70,8 @@ pub async fn dispatch_app_command(
 }
 
 fn sync_app_context_config(state: &State<'_, ManagedAppState>) -> Result<(), String> {
-    let new_config = elaina_core::loader::config::load_runtime_config(
-        &elaina_core::loader::paths::get_config_dir(),
+    let new_config = elaina_core::infra::loader::config::load_runtime_config(
+        &elaina_core::infra::loader::paths::get_config_dir(),
     )
     .map_err(|e| e.to_string())?;
 

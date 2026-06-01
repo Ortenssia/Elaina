@@ -1,6 +1,6 @@
 use crate::database::models::LoreEntry;
 use crate::database::MemoryRepo;
-use crate::loader::config::MemoryConfig;
+use crate::infra::loader::config::MemoryConfig;
 use crate::domain::memory::models::MemoryContext;
 use crate::domain::memory::scheduler::{WorkingMemoryBudget, WorkingMemoryScheduler};
 use crate::domain::memory::semantic::SemanticMemoryRetriever;

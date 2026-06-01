@@ -1,5 +1,5 @@
 use crate::database::models::{DialogueTurn, LoreEntry, UserFact};
-use crate::loader::config::MemoryConfig;
+use crate::infra::loader::config::MemoryConfig;
 use crate::domain::memory::models::MemoryContext;
 
 pub struct TokenEstimator;

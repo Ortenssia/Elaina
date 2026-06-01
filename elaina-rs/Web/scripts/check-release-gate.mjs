@@ -31,7 +31,7 @@ const files = {
   v4Smoke: read("crates", "core", "src", "bin", "v4_release_smoke.rs"),
   semanticEvents: read("crates", "core", "src", "interface", "semantic_events.rs"),
   scheduler: read("crates", "core", "src", "infra", "scheduler.rs"),
-  supervisor: read("crates", "core", "src", "supervisor", "mod.rs"),
+  supervisor: read("crates", "core", "src", "infra", "supervisor", "mod.rs"),
   tauriLib: read("crates", "tauri", "src", "lib.rs"),
   tauriProtocol: read("crates", "tauri", "src", "commands", "protocol.rs"),
   lifeEngine: read("crates", "core", "src", "domain", "life", "mod.rs"),

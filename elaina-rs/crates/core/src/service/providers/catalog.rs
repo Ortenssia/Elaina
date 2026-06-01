@@ -3,7 +3,7 @@ use serde_json::json;
 use crate::interface::{
     AppObject, ObjectMetadata, ObjectType, Provider, ProviderDescriptor, ProviderKind,
 };
-use crate::loader::config::RuntimeConfig;
+use crate::infra::loader::config::RuntimeConfig;
 
 #[derive(Clone)]
 pub struct ConfiguredProvider {

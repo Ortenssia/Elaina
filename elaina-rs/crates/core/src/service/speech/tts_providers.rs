@@ -1,5 +1,5 @@
 use super::tts_wav::{combine_wav_chunks, looks_like_audio};
-use crate::loader::config::RuntimeConfig;
+use crate::infra::loader::config::RuntimeConfig;
 use crate::Result;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -36,7 +36,7 @@ pub fn is_style_bert_provider(provider: &str) -> bool {
 pub async fn synthesize_style_bert(
     text: &str,
     mood: &str,
-    voice_desc: Option<&crate::loader::voice_descriptor::VoiceDescriptor>,
+    voice_desc: Option<&crate::infra::loader::voice_descriptor::VoiceDescriptor>,
     config: &RuntimeConfig,
 ) -> Result<Vec<u8>> {
     let mut style = style_from_mood(mood).to_string();
@@ -337,7 +337,7 @@ fn split_text_for_tts(text: &str, max_chars: usize) -> Vec<String> {
 }
 
 pub fn resolve_ref_audio(mood: &str) -> PathBuf {
-    let base = crate::loader::paths::get_project_root().join("Characters/Elaina/Voice/ref");
+    let base = crate::infra::loader::paths::get_project_root().join("Characters/Elaina/Voice/ref");
     let mood_lower = mood.to_lowercase();
     let folder = if mood_lower.contains("happy") || mood_lower.contains("teasing") {
         "Happy"

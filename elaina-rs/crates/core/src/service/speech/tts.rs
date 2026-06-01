@@ -15,7 +15,7 @@ use crate::interface::{
     AppCommand, AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind,
     CapabilityOutput, CommandHandler, CommandKind, CommandResult, ObjectMetadata, ObjectType,
 };
-use crate::loader::config::RuntimeConfig;
+use crate::infra::loader::config::RuntimeConfig;
 use crate::Result;
 
 use crate::interface::ObjectRegistry;
@@ -26,26 +26,26 @@ pub struct TtsService {
     capability: CapabilityDescriptor,
     config: Arc<std::sync::RwLock<RuntimeConfig>>,
     cache_dir: PathBuf,
-    voice_desc: Option<crate::loader::voice_descriptor::VoiceDescriptor>,
+    voice_desc: Option<crate::infra::loader::voice_descriptor::VoiceDescriptor>,
     registry: Arc<ObjectRegistry>,
-    supervisor: Arc<crate::supervisor::ExternalProcessSupervisor>,
+    supervisor: Arc<crate::infra::supervisor::ExternalProcessSupervisor>,
 }
 
 impl TtsService {
     pub fn new(
         config: Arc<std::sync::RwLock<RuntimeConfig>>,
         registry: Arc<ObjectRegistry>,
-        supervisor: Arc<crate::supervisor::ExternalProcessSupervisor>,
+        supervisor: Arc<crate::infra::supervisor::ExternalProcessSupervisor>,
     ) -> Self {
         let cache_dir =
-            crate::loader::paths::get_project_root().join("Voice/Data/Process/tts_cache");
+            crate::infra::loader::paths::get_project_root().join("Voice/Data/Process/tts_cache");
         std::fs::create_dir_all(&cache_dir).ok();
 
-        let root = crate::loader::paths::get_project_root();
+        let root = crate::infra::loader::paths::get_project_root();
         let voice_path = root.join("Characters").join("Elaina").join("voice.yaml");
         let voice_desc = if voice_path.exists() {
             if let Ok(content) = std::fs::read_to_string(&voice_path) {
-                serde_yaml::from_str::<crate::loader::voice_descriptor::VoiceDescriptor>(&content)
+                serde_yaml::from_str::<crate::infra::loader::voice_descriptor::VoiceDescriptor>(&content)
                     .ok()
             } else {
                 None
@@ -131,7 +131,7 @@ impl TtsService {
             )));
         }
 
-        let root = crate::loader::paths::get_project_root();
+        let root = crate::infra::loader::paths::get_project_root();
         let ref_audio = if let Some(ref desc) = self.voice_desc {
             if let Some(path) = desc.ref_audio_map.get(mood) {
                 let abs_path = if path.is_relative() {

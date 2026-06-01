@@ -108,9 +108,9 @@ mod tests {
     use super::*;
     use crate::database::sqlite_memory::SQLiteMemoryRepository;
     use crate::interface::command::{AppCommand, CommandKind, CommandResult};
-    use crate::loader::config::RuntimeConfig;
+    use crate::infra::loader::config::RuntimeConfig;
     use crate::runtime::AppRuntime;
-    use crate::vfs::VfsMount;
+    use crate::infra::vfs::VfsMount;
     use std::io::Write;
     use std::sync::Arc;
 

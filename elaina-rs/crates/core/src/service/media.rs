@@ -207,7 +207,7 @@ $bmp.Dispose();"#
 }
 
 fn capture_dir() -> Result<PathBuf> {
-    let dir = crate::loader::paths::get_project_root()
+    let dir = crate::infra::loader::paths::get_project_root()
         .join(".cache")
         .join("elaina-rs")
         .join("captures");

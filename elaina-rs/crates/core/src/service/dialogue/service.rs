@@ -11,7 +11,7 @@ use crate::interface::event_types::{AppEvent, DialogueEvent as BusDialogueEvent}
 use crate::interface::bus::EventBus;
 use crate::interface::character::CharacterObject;
 use crate::interface::{AppObject, ObjectMetadata, ObjectType, SemanticEvent};
-use crate::loader::config::RuntimeConfig;
+use crate::infra::loader::config::RuntimeConfig;
 use crate::service::dialogue::bilingual_parser::{BilingualReply, BilingualStreamParser};
 use crate::service::dialogue::prompt_builder::build_dialogue_prompt;
 use crate::service::dialogue::stream_runner::stream_agent_chat;
@@ -131,7 +131,7 @@ impl DialogueService {
         self.reset_cancel_flag();
 
         // Check for fast reply
-        let fast_path = crate::loader::paths::get_project_root().join("Config/fast_replies.yaml");
+        let fast_path = crate::infra::loader::paths::get_project_root().join("Config/fast_replies.yaml");
         if fast_path.exists() {
             let fast_mgr = crate::service::dialogue::fast_reply::FastReplyManager::load(&fast_path);
             if let Some((zh, ja, _audio)) = fast_mgr.get_fast_reply(user_prompt) {

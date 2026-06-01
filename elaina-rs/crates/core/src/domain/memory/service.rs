@@ -9,7 +9,7 @@ use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
     ObjectMetadata, ObjectType,
 };
-use crate::loader::config::RuntimeConfig;
+use crate::infra::loader::config::RuntimeConfig;
 use crate::domain::memory::consolidator::consolidate_memory_exchange;
 use crate::domain::memory::context_builder::{build_memory_context, LoreBudget};
 use crate::domain::memory::models::MemoryContext;

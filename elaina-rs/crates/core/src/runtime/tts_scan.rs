@@ -1,4 +1,4 @@
-use crate::loader::paths::get_project_root;
+use crate::infra::loader::paths::get_project_root;
 
 impl super::AppRuntime {
     pub(super) fn scan_local_tts_models(&self) -> std::collections::HashMap<String, Vec<String>> {

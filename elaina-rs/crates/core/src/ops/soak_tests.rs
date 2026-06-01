@@ -3,7 +3,7 @@ mod soak_tests {
     use crate::interface::bus::EventBus;
     use crate::interface::command::{AppCommand, CommandHandler, CommandKind};
     use crate::interface::new_protocol_id;
-    use crate::loader::bootstrap::bootstrap;
+    use crate::infra::loader::bootstrap::bootstrap;
 
     #[tokio::test]
     #[ignore]
