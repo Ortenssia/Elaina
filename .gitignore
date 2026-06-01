@@ -25,6 +25,7 @@ htmlcov/
 .env
 .env.local
 Config/setting.yaml
+Config/agent_profiles.json
 Startup/
 
 # ── Build artifacts ──────────────────────────────────────────────
