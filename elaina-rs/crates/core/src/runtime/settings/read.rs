@@ -18,6 +18,7 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_scheduler_read(scope, command) { return result; }
         if let Some(result) = self.dispatch_tasks_read(scope, command) { return result; }
         if let Some(result) = self.dispatch_diagnostics_read(scope, command) { return result; }
+        if let Some(result) = self.dispatch_agent_profiles_read(scope, command) { return result; }
         if let Some(result) = self.dispatch_life_read(scope, command) { return result; }
         if let Some(result) = self.dispatch_release_read(scope, command) { return result; }
 

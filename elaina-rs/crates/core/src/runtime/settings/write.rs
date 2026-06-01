@@ -20,6 +20,7 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_scheduler_write(action, command).await { return result; }
         if let Some(result) = self.dispatch_tasks_write(action, command).await { return result; }
         if let Some(result) = self.dispatch_diagnostics_write(action, command).await { return result; }
+        if let Some(result) = self.dispatch_agent_profiles_write(action, command).await { return result; }
         if let Some(result) = self.dispatch_life_write(action, command).await { return result; }
         if let Some(result) = self.dispatch_release_write(action, command).await { return result; }
 

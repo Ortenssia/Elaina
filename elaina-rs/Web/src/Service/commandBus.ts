@@ -862,6 +862,41 @@ export const commandBus = {
       }))
     ),
 
+  // ── Agent Profiles (protocol surface — Fix 6) ─────────────────
+
+  getAgentProfilesViaProtocol: () =>
+    dispatchProtocolPayload<{ profiles: AgentProfile[]; active_id: string | null }>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "agent_profiles" },
+    ),
+
+  upsertAgentProfileViaProtocol: (profile: AgentProfile) =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", {
+      action: "upsert_agent_profile",
+      profile,
+    }).then(() => undefined),
+
+  deleteAgentProfileViaProtocol: (id: string) =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", {
+      action: "delete_agent_profile",
+      id,
+    }).then(() => undefined),
+
+  setActiveAgentProfileViaProtocol: (id: string) =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", {
+      action: "set_active_agent_profile",
+      id,
+    }).then(() => undefined),
+
+  migrateAgentProfilesViaProtocol: (profiles: string) =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", {
+      action: "migrate_agent_profiles",
+      profiles,
+    }).then(() => undefined),
+
+  // ── Agent Profiles (direct Tauri — compatibility shims) ────────
+
   getAgentProfiles: () =>
     invoke<AgentProfile[]>("get_agent_profiles"),
 
