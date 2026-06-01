@@ -38,6 +38,80 @@ const pluginSourceFor = (capability: CapabilityDescriptor) => {
   return String(source).startsWith("plugin.") ? String(source) : `plugin.${source}`;
 };
 
+// ── Capability metadata helpers ──────────────────────────────────────────
+
+const UI_CATEGORIES: Record<string, { label: string; icon: string }> = {
+  knowledge: { label: "知识与记忆", icon: "📚" },
+  web: { label: "网络观测", icon: "🌐" },
+  world: { label: "世界物语", icon: "📦" },
+  voice: { label: "语音与听觉", icon: "🎤" },
+  vision: { label: "视觉与媒体", icon: "👁️" },
+  renderer: { label: "渲染效果", icon: "✨" },
+  system: { label: "本地系统", icon: "⚙️" },
+  plugin: { label: "插件能力", icon: "🔌" },
+};
+
+const sensitivityBadge = (sensitivity: string | undefined) => {
+  if (!sensitivity) return null;
+  const map: Record<string, string> = {
+    safe: "bg-emerald-950/40 border-emerald-500/25 text-emerald-300",
+    sensitive: "bg-amber-950/40 border-amber-500/25 text-amber-300",
+    dangerous: "bg-red-950/40 border-red-500/25 text-red-300",
+  };
+  return (
+    <span className={`px-1.5 py-0.5 rounded-full border text-[9px] font-bold ${map[sensitivity] ?? ""}`}>
+      {sensitivity === "safe" ? "安全" : sensitivity === "sensitive" ? "敏感" : "危险"}
+    </span>
+  );
+};
+
+const agentUsableBadge = (usable: boolean) =>
+  usable ? (
+    <span className="px-1.5 py-0.5 rounded-full border border-purple-500/25 bg-purple-950/40 text-purple-300 text-[9px] font-bold">
+      Agent 可用
+    </span>
+  ) : (
+    <span className="px-1.5 py-0.5 rounded-full border border-zinc-500/20 bg-zinc-800/40 text-zinc-500 text-[9px]">
+      内部
+    </span>
+  );
+
+const grantBadge = (requiresGrant: boolean) =>
+  requiresGrant ? (
+    <span className="px-1.5 py-0.5 rounded-full border border-orange-500/25 bg-orange-950/40 text-orange-300 text-[9px] font-bold">
+      需授权
+    </span>
+  ) : null;
+
+const execModelBadge = (model: string | undefined) => {
+  if (!model || model === "sync") return null;
+  return (
+    <span className="px-1.5 py-0.5 rounded-full border border-sky-500/20 bg-sky-950/30 text-sky-300 text-[9px]">
+      fire & forget
+    </span>
+  );
+};
+
+// ── Group capabilities by ui_category ────────────────────────────────────
+
+function groupCapabilitiesByCategory(
+  caps: CapabilityDescriptor[],
+): Map<string, CapabilityDescriptor[]> {
+  const groups = new Map<string, CapabilityDescriptor[]>();
+  for (const cap of caps) {
+    const cat = cap.extra?.ui_category || "unknown";
+    if (!groups.has(cat)) groups.set(cat, []);
+    groups.get(cat)!.push(cap);
+  }
+  // Sort groups by predefined category order
+  const order = ["knowledge", "web", "world", "voice", "vision", "renderer", "system", "plugin", "unknown"];
+  const sorted = new Map<string, CapabilityDescriptor[]>();
+  for (const key of order) {
+    if (groups.has(key)) sorted.set(key, groups.get(key)!);
+  }
+  return sorted;
+}
+
 /// One-time migration: push any localStorage agent profiles into the backend store,
 /// then clear the localStorage key so migration only runs once.
 async function migrateAgentProfilesToBackend(): Promise<boolean> {
@@ -45,10 +119,8 @@ async function migrateAgentProfilesToBackend(): Promise<boolean> {
   if (legacy.length === 0) return false;
 
   try {
-    // Check if backend already has profiles; if so, skip migration
     const backend = await commandBus.getAgentProfiles();
     if (backend.length > 0) {
-      // Backend already populated — clear legacy data
       localStorage.removeItem("elaina_agent_profiles");
       return false;
     }
@@ -74,6 +146,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
     loadJson("elaina_agent_profiles", []),
   );
   const [agentsLoaded, setAgentsLoaded] = React.useState(false);
+  const [selectedProfileId, setSelectedProfileId] = React.useState<string>("agent.elaina.default");
   const [mcpEndpoints, setMcpEndpoints] = React.useState<McpEndpoint[]>(() =>
     loadJson("elaina_mcp_endpoints", []),
   );
@@ -96,7 +169,6 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
         }
       } catch (error) {
         console.warn("Failed to load agent profiles from backend:", error);
-        // Fall back to localStorage if backend is unavailable
         if (!cancelled) {
           setAgents(loadJson("elaina_agent_profiles", [
             {
@@ -121,10 +193,10 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
 
   const pluginCapabilities = capabilities.filter((capability) => pluginSourceFor(capability));
   const providerCount = providers.length;
+  const selectedProfile = agents.find((a) => a.id === selectedProfileId);
 
   const updateAgents = (next: AgentProfile[]) => {
     setAgents(next);
-    // Persist through backend, with localStorage as emergency fallback
     saveJson("elaina_agent_profiles", next);
   };
 
@@ -147,13 +219,110 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
     }
   };
 
+  const toggleCapabilityForSelectedProfile = (capabilityId: string) => {
+    if (!selectedProfile) return;
+    const allowed = selectedProfile.allowed_capabilities;
+    const nextAllowed = allowed.includes(capabilityId)
+      ? allowed.filter((id) => id !== capabilityId)
+      : [...allowed, capabilityId];
+    const next = { ...selectedProfile, allowed_capabilities: nextAllowed };
+    const nextAgents = agents.map((a) => (a.id === selectedProfile.id ? next : a));
+    updateAgents(nextAgents);
+    saveAgentToBackend(next);
+  };
+
   const updateMcpEndpoints = (next: McpEndpoint[]) => {
     setMcpEndpoints(next);
     saveJson("elaina_mcp_endpoints", next);
   };
 
+  const categorized = groupCapabilitiesByCategory(capabilities);
+  const nonPluginCaps = capabilities.filter((c) => !pluginSourceFor(c));
+
   return (
     <div className="flex flex-col gap-4 text-sm">
+      {/* ── Capability Console ──────────────────────────────────────── */}
+      <section className="rounded-xl border border-white/10 bg-white/5 p-3">
+        <div className="flex items-center justify-between mb-3">
+          <div>
+            <div className="text-zinc-100 font-bold">能力目录</div>
+            <div className="text-[11px] text-zinc-400">
+              已注册 {nonPluginCaps.length} 个核心能力，{pluginCapabilities.length} 个插件能力。
+              选择 Agent Profile 后可以切换每个能力的开关。
+            </div>
+          </div>
+          {agents.length > 0 && (
+            <select
+              value={selectedProfileId}
+              onChange={(e) => setSelectedProfileId(e.target.value)}
+              className="px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white text-xs"
+            >
+              {agents.map((a) => (
+                <option key={a.id} value={a.id}>{a.label}</option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        <div className="grid gap-3">
+          {Array.from(categorized.entries()).map(([catKey, caps]) => {
+            const catInfo = UI_CATEGORIES[catKey] ?? { label: catKey, icon: "📋" };
+            return (
+              <div key={catKey} className="rounded-lg border border-white/5 bg-[#101a36]/40 overflow-hidden">
+                <div className="px-3 py-2 border-b border-white/5 flex items-center gap-2">
+                  <span>{catInfo.icon}</span>
+                  <span className="font-bold text-xs text-zinc-200">{catInfo.label}</span>
+                  <span className="text-[10px] text-zinc-500">({caps.length})</span>
+                </div>
+                <div className="divide-y divide-white/5">
+                  {caps.map((cap) => {
+                    const checked = selectedProfile
+                      ? selectedProfile.allowed_capabilities.includes(cap.id)
+                      : false;
+                    const isPlugin = !!pluginSourceFor(cap);
+                    return (
+                      <div key={cap.id} className="grid grid-cols-[auto_1fr_auto] gap-3 items-center px-3 py-2 hover:bg-white/[0.02]">
+                        {/* Toggle checkbox (only for non-plugin capabilities on selected profile) */}
+                        {selectedProfile && !isPlugin ? (
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleCapabilityForSelectedProfile(cap.id)}
+                            className="w-3.5 h-3.5 accent-purple-500"
+                            title={checked ? "禁用此能力" : "启用此能力"}
+                          />
+                        ) : (
+                          <span className="w-3.5" />
+                        )}
+
+                        <div className="min-w-0 flex flex-col gap-0.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono text-[11px] text-zinc-200 truncate">{cap.id}</span>
+                            {sensitivityBadge(cap.extra?.sensitivity)}
+                            {agentUsableBadge(!!cap.extra?.agent_usable)}
+                            {grantBadge(!!cap.extra?.requires_grant)}
+                            {execModelBadge(cap.extra?.execution_model)}
+                          </div>
+                          <div className="text-[10px] text-zinc-500 truncate">{cap.description || cap.name}</div>
+                        </div>
+
+                        {/* Plugin source indicator */}
+                        {isPlugin && (
+                          <span className="px-1.5 py-0.5 rounded bg-purple-500/15 border border-purple-500/20 text-purple-200 text-[9px] font-mono">
+                            {pluginSourceFor(cap)}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* ── Elaina 观测镜 ────────────────────────────────────────────── */}
       <section className="rounded-xl border border-amber-300/20 bg-amber-400/10 p-3">
         <div className="flex items-center justify-between gap-3 mb-3">
           <div>
@@ -200,6 +369,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
         )}
       </section>
 
+      {/* ── Agent 编排 ───────────────────────────────────────────────── */}
       <section className="rounded-xl border border-white/10 bg-white/5 p-3">
         <div className="flex items-center justify-between gap-3 mb-3">
           <div>
@@ -286,20 +456,24 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
         </div>
       </section>
 
-      <section className="rounded-xl border border-white/10 bg-white/5 p-3">
+      {/* ── MCP 能力入口 ─────────────────────────────────────────────── */}
+      <section className="rounded-xl border border-white/10 bg-white/5 p-3 opacity-60">
         <div className="flex items-center justify-between gap-3 mb-3">
           <div>
             <div className="text-zinc-100 font-bold">MCP 能力入口</div>
-            <div className="text-[11px] text-zinc-400">先登记本地 MCP 连接配置，后续由 runtime adapter 接管启动与授权。</div>
+            <div className="text-[11px] text-zinc-400">
+              先登记本地 MCP 连接配置，后续由 runtime adapter 接管启动与授权。（后端适配器尚未就绪，暂不可用）
+            </div>
           </div>
           <button
+            disabled
             onClick={() => updateMcpEndpoints([...mcpEndpoints, {
               id: `mcp.custom.${mcpEndpoints.length + 1}`,
               label: "自定义 MCP",
               command: "",
               enabled: false,
             }])}
-            className="px-3 py-1.5 rounded-lg bg-cyan-600/90 hover:bg-cyan-500 text-white text-xs font-bold"
+            className="px-3 py-1.5 rounded-lg bg-cyan-600/90 hover:bg-cyan-500 text-white text-xs font-bold opacity-50 cursor-not-allowed"
           >
             添加 MCP
           </button>
@@ -310,50 +484,26 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
               还没有登记 MCP 入口。
             </div>
           )}
-          {mcpEndpoints.map((endpoint, index) => (
+          {mcpEndpoints.map((endpoint, _index) => (
             <div key={endpoint.id} className="grid grid-cols-[120px_1fr_76px_64px] gap-2 items-center rounded-lg bg-[#101a36]/80 border border-white/10 p-2">
               <input
                 value={endpoint.label}
-                onChange={(event) => {
-                  const next = mcpEndpoints.slice();
-                  next[index] = { ...endpoint, label: event.target.value };
-                  updateMcpEndpoints(next);
-                }}
-                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white"
+                disabled
+                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white opacity-50"
               />
               <input
                 value={endpoint.command}
-                onChange={(event) => {
-                  const next = mcpEndpoints.slice();
-                  next[index] = { ...endpoint, command: event.target.value };
-                  updateMcpEndpoints(next);
-                }}
-                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white font-mono text-xs"
-                placeholder="例如 npx -y @modelcontextprotocol/server-filesystem ..."
+                disabled
+                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white font-mono text-xs opacity-50"
               />
-              <label className="flex items-center gap-1.5 text-xs text-zinc-200">
-                <input
-                  type="checkbox"
-                  checked={endpoint.enabled}
-                  onChange={(event) => {
-                    const next = mcpEndpoints.slice();
-                    next[index] = { ...endpoint, enabled: event.target.checked };
-                    updateMcpEndpoints(next);
-                  }}
-                />
-                启用
-              </label>
-              <button
-                onClick={() => updateMcpEndpoints(mcpEndpoints.filter((_, itemIndex) => itemIndex !== index))}
-                className="px-2 py-1.5 rounded bg-red-600/80 hover:bg-red-500 text-white text-xs font-bold"
-              >
-                删除
-              </button>
+              <span className="text-xs text-zinc-500">暂不可用</span>
+              <span />
             </div>
           ))}
         </div>
       </section>
 
+      {/* ── 第三方插件与能力 ─────────────────────────────────────────── */}
       <section className="rounded-xl border border-white/10 bg-white/5 p-3">
         <div className="flex items-center justify-between mb-3">
           <div>
