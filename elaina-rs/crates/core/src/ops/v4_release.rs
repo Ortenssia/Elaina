@@ -7,7 +7,7 @@ use crate::interface::{
     v4_required_semantic_event_types,
 };
 use crate::loader::paths::get_project_root;
-use crate::service::v3_release::V3ReleaseGateSnapshot;
+use crate::ops::v3_release::V3ReleaseGateSnapshot;
 use crate::{AppError, Result};
 
 #[derive(Debug, Clone, Serialize)]
@@ -338,9 +338,9 @@ fn resolve_release_evidence_dir(primary: &PathBuf) -> Result<(PathBuf, Option<St
 mod tests {
     use super::*;
     use crate::loader::character::{CharacterHealth, CharacterHealthStatus, CharacterSummary};
-    use crate::service::diagnostics::build_diagnostics_bundle;
-    use crate::service::release_gate::v3_transition_framework;
-    use crate::service::v3_release::build_v3_release_gate_snapshot;
+    use crate::ops::diagnostics::build_diagnostics_bundle;
+    use crate::ops::release_gate::v3_transition_framework;
+    use crate::ops::v3_release::build_v3_release_gate_snapshot;
 
     #[test]
     fn v4_release_gate_reports_final_ready_when_protocol_is_v1() {

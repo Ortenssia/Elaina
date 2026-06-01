@@ -6,7 +6,7 @@ use crate::loader::character::CharacterCatalog;
 use crate::loader::config::load_runtime_config;
 use crate::loader::paths::{get_characters_dir, get_config_dir, get_project_root, list_available_skins};
 use crate::service::agent::world_artifacts::build_world_artifact_context;
-use crate::service::release_gate::v3_transition_framework;
+use crate::ops::release_gate::v3_transition_framework;
 use crate::{AppError, Result};
 
 use super::super::helpers::payload_str;

@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use crate::loader::character::{CharacterHealthStatus, CharacterSummary};
 use crate::loader::paths::get_project_root;
-use crate::service::diagnostics::DiagnosticsBundle;
-use crate::service::release_gate::V3TransitionFramework;
+use crate::ops::diagnostics::DiagnosticsBundle;
+use crate::ops::release_gate::V3TransitionFramework;
 use crate::{AppError, Result};
 
 #[derive(Debug, Clone, Serialize)]
@@ -251,8 +251,8 @@ fn release_evidence_dir() -> PathBuf {
 mod tests {
     use super::*;
     use crate::loader::character::{CharacterHealth, CharacterHealthStatus, CharacterSummary};
-    use crate::service::diagnostics::build_diagnostics_bundle;
-    use crate::service::release_gate::v3_transition_framework;
+    use crate::ops::diagnostics::build_diagnostics_bundle;
+    use crate::ops::release_gate::v3_transition_framework;
 
     #[test]
     fn v3_release_gate_requires_profile_diagnostics_and_release_scope() {

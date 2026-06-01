@@ -3,13 +3,13 @@ use super::helpers::*;
 use crate::interface::command::{AppCommand, CommandKind};
 use crate::loader::character::CharacterCatalog;
 use crate::loader::paths::get_characters_dir;
-use crate::service::diagnostics::build_diagnostics_bundle;
+use crate::ops::diagnostics::build_diagnostics_bundle;
 use crate::domain::memory::profile::build_memory_profile;
 use crate::service::proactive_os::build_proactive_os_snapshot;
-use crate::service::release_gate::{v3_transition_framework, v3_transition_framework_is_wired};
-use crate::service::scheduler::SchedulerStore;
-use crate::service::v3_release::build_v3_release_gate_snapshot;
-use crate::service::v4_release::build_v4_release_gate_snapshot;
+use crate::ops::release_gate::{v3_transition_framework, v3_transition_framework_is_wired};
+use crate::infra::scheduler::SchedulerStore;
+use crate::ops::v3_release::build_v3_release_gate_snapshot;
+use crate::ops::v4_release::build_v4_release_gate_snapshot;
 use crate::{AppError, Result};
 
 impl super::AppRuntime {
@@ -346,7 +346,7 @@ impl super::AppRuntime {
 
     pub(super) fn build_diagnostics_bundle_value(
         &self,
-    ) -> Result<crate::service::diagnostics::DiagnosticsBundle> {
+    ) -> Result<crate::ops::diagnostics::DiagnosticsBundle> {
         Ok(build_diagnostics_bundle(
             serde_json::json!({
                 "version": "object-architecture-v5.5.0",
@@ -367,7 +367,7 @@ impl super::AppRuntime {
 
     pub(super) fn build_v3_release_gate_snapshot(
         &self,
-    ) -> Result<crate::service::v3_release::V3ReleaseGateSnapshot> {
+    ) -> Result<crate::ops::v3_release::V3ReleaseGateSnapshot> {
         let catalog = CharacterCatalog::scan(get_characters_dir());
         Ok(build_v3_release_gate_snapshot(
             self.get_active_character_id(),
@@ -383,7 +383,7 @@ impl super::AppRuntime {
 
     pub(super) fn build_v4_release_gate_snapshot(
         &self,
-    ) -> Result<crate::service::v4_release::V4ReleaseGateSnapshot> {
+    ) -> Result<crate::ops::v4_release::V4ReleaseGateSnapshot> {
         Ok(build_v4_release_gate_snapshot(
             self.v1_readiness_gate()?,
             self.build_v3_release_gate_snapshot()?,

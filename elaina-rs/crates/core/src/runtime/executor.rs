@@ -253,7 +253,7 @@ impl super::AppRuntime {
     pub(super) fn emit_scheduler_event(
         &self,
         command: &AppCommand,
-        job: &crate::service::scheduler::SchedulerJob,
+        job: &crate::infra::scheduler::SchedulerJob,
         status: OperationStatus,
     ) {
         let mut event = ObjectEvent::new(

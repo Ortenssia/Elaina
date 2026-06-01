@@ -1,6 +1,6 @@
 use crate::interface::command::{AppCommand, CommandKind};
 use crate::interface::OperationStatus;
-use crate::service::scheduler::SchedulerTick;
+use crate::infra::scheduler::SchedulerTick;
 use crate::domain::task::{ActionPlan, TaskStatus};
 use crate::{AppError, Result};
 

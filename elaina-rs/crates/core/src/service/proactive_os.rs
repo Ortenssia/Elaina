@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::database::models::SecurityGrant;
-use crate::service::scheduler::{ScheduleTrigger, SchedulerJob, SchedulerJobStatus};
+use crate::infra::scheduler::{ScheduleTrigger, SchedulerJob, SchedulerJobStatus};
 use crate::domain::task::{ActionPlan, TaskRecord};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,7 +299,7 @@ fn grant_is_expired(grant: &SecurityGrant, now: DateTime<Utc>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::scheduler::SchedulerJob;
+    use crate::infra::scheduler::SchedulerJob;
     use crate::domain::task::ActionStepStatus;
 
     fn job(id: &str, auto_execute: bool, required_capabilities: Vec<String>) -> SchedulerJob {

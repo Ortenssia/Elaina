@@ -1,16 +1,15 @@
 pub mod database;
 pub mod domain;
 pub mod engine;
+pub mod infra;
 pub mod interface;
 pub mod loader;
-pub mod mainlayer;
+pub mod ops;
 pub mod plugin;
 pub mod renderer;
 pub mod runtime;
 pub mod service;
-pub mod shared;
 pub mod supervisor;
-pub mod ui;
 pub mod vfs;
 
 use thiserror::Error;

@@ -12,10 +12,10 @@ use crate::loader::config::{save_runtime_config_vfs, update_skin_in_settings_vfs
 use crate::loader::paths::{get_characters_dir, get_project_root};
 use crate::renderer::resource::ensure_psd_cache;
 use crate::service::agent::web_search::clear_browser_page_cache;
-use crate::service::diagnostics::write_diagnostics_bundle;
+use crate::ops::diagnostics::write_diagnostics_bundle;
 use crate::service::proactive_os::ProactiveModeId;
-use crate::service::v3_release::write_v3_release_evidence;
-use crate::service::v4_release::write_v4_release_evidence;
+use crate::ops::v3_release::write_v3_release_evidence;
+use crate::ops::v4_release::write_v4_release_evidence;
 use crate::{AppError, Result};
 
 use super::super::helpers::*;

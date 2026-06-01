@@ -30,7 +30,7 @@ use crate::domain::life::{
     internal_monologue::MonologueKind, LifeConfig, LifeEngine,
 };
 use crate::service::proactive_os::ProactiveModeId;
-use crate::service::scheduler::SchedulerStore;
+use crate::infra::scheduler::SchedulerStore;
 use crate::domain::task::{ActionPlanStore, TaskStore};
 use crate::{AppError, Result};
 

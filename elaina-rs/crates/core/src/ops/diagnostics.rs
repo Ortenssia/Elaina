@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 use crate::loader::paths::get_project_root;
-use crate::service::scheduler::SchedulerJob;
+use crate::infra::scheduler::SchedulerJob;
 use crate::domain::task::{ActionPlan, TaskRecord};
 use crate::{AppError, Result};
 
