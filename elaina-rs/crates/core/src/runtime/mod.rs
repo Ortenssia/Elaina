@@ -2,6 +2,7 @@
 // Handler methods live in submodules by responsibility.
 // See Docs/OBJECT_ARCHITECTURE_STATUS.md#file-length-guidelines for the split policy.
 
+pub mod agent_profile;
 mod executor;
 pub mod helpers;
 mod readiness_gate;
@@ -24,7 +25,7 @@ use crate::interface::security::SecurityDecision;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus, ProtocolError};
 use crate::infra::loader::character::CharacterCatalog;
 use crate::infra::loader::config::RuntimeConfig;
-use crate::infra::loader::paths::{get_characters_dir, get_elaina_world_dir, get_project_root};
+use crate::infra::loader::paths::{get_characters_dir, get_config_dir, get_elaina_world_dir, get_project_root};
 use crate::domain::life::{
     classify_dialogue_emotion_event, emotion::EmotionEventKind, intent::LifeIntentStatus,
     internal_monologue::MonologueKind, LifeConfig,
@@ -36,6 +37,7 @@ use crate::domain::task::{ActionPlanStore, TaskStore};
 use crate::{AppError, Result};
 
 use crate::interface::security::SecurityGuard;
+use agent_profile::JsonAgentProfileStore;
 use helpers::*;
 
 pub struct AppRuntime {
@@ -47,6 +49,7 @@ pub struct AppRuntime {
     pub active_character_id: RwLock<String>,
     pub vfs_mount: Arc<crate::infra::vfs::VfsMount>,
     pub security_guard: SecurityGuard,
+    pub agent_profile_store: Arc<JsonAgentProfileStore>,
     pub tasks: TaskStore,
     pub action_plans: ActionPlanStore,
     pub scheduler: SchedulerStore,
@@ -101,6 +104,12 @@ impl AppRuntime {
             tracing::warn!("Failed to initialize scheduler state file: {error}");
         }
         let life_engine = LifeEngine::new(&get_elaina_world_dir(), LifeConfig::default());
+        let agent_profile_store = Arc::new(JsonAgentProfileStore::new(
+            &get_config_dir(),
+        ));
+        if let Err(error) = agent_profile_store.load() {
+            tracing::warn!("Failed to load agent profiles, starting fresh: {error}");
+        }
         Self {
             metadata: ObjectMetadata::new("runtime.elaina", ObjectType::Runtime, "Elaina Runtime"),
             registry: Arc::new(ObjectRegistry::new()),
@@ -110,6 +119,7 @@ impl AppRuntime {
             active_character_id: RwLock::new(default_id),
             vfs_mount,
             security_guard: SecurityGuard::new(),
+            agent_profile_store,
             tasks: TaskStore::from_records(task_records),
             action_plans: ActionPlanStore::from_plans(action_plans),
             scheduler,

@@ -1,0 +1,258 @@
+// Agent Profile — backend source of truth for agent capability governance.
+//
+// This module moves agent profile policy out of frontend localStorage and
+// into a runtime-owned JSON store. The frontend reads/writes through Tauri
+// commands; localStorage becomes a one-time migration fallback.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+
+use crate::Result;
+
+/// An agent profile defines what a named agent principal may do.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentProfile {
+    pub id: String,
+    pub label: String,
+    /// Security principal — maps to SecurityGuard ACL source id convention.
+    pub principal: String,
+    /// Which model route this profile uses (e.g. "reason_primary").
+    pub model_route: String,
+    /// Allow-list of capability IDs. Sensitive capabilities still require
+    /// SecurityGrant or static ACL approval; this list gates *visibility*
+    /// to the LLM, not authorization.
+    pub allowed_capabilities: Vec<String>,
+    pub default_enabled: bool,
+    pub created_at: String, // ISO 8601
+    pub updated_at: String, // ISO 8601
+}
+
+/// Persistence contract for agent profiles.
+pub trait AgentProfileStore: Send + Sync {
+    fn list(&self) -> Result<Vec<AgentProfile>>;
+    fn get(&self, id: &str) -> Result<Option<AgentProfile>>;
+    fn upsert(&self, profile: AgentProfile) -> Result<()>;
+    fn delete(&self, id: &str) -> Result<()>;
+}
+
+/// JSON-file-backed profile store under Config/agent_profiles.json.
+pub struct JsonAgentProfileStore {
+    file_path: PathBuf,
+    cache: RwLock<Vec<AgentProfile>>,
+}
+
+impl JsonAgentProfileStore {
+    pub fn new(config_dir: &Path) -> Self {
+        let file_path = config_dir.join("agent_profiles.json");
+        // Ensure Config directory exists
+        let _ = std::fs::create_dir_all(config_dir);
+        Self {
+            file_path,
+            cache: RwLock::new(Vec::new()),
+        }
+    }
+
+    /// Load profiles from disk into the in-memory cache.
+    pub fn load(&self) -> Result<()> {
+        if self.file_path.exists() {
+            let raw = std::fs::read_to_string(&self.file_path).map_err(|error| {
+                crate::AppError::Config(format!(
+                    "Failed to read agent profiles from {}: {error}",
+                    self.file_path.display()
+                ))
+            })?;
+            let profiles: Vec<AgentProfile> = serde_json::from_str(&raw).map_err(|error| {
+                crate::AppError::Config(format!(
+                    "Failed to parse agent profiles from {}: {error}",
+                    self.file_path.display()
+                ))
+            })?;
+            let mut cache = self
+                .cache
+                .write()
+                .map_err(|_| crate::AppError::Other("Agent profile cache lock poisoned".into()))?;
+            *cache = profiles;
+        }
+        Ok(())
+    }
+
+    /// Persist the in-memory cache to disk.
+    fn flush(&self) -> Result<()> {
+        let cache = self
+            .cache
+            .read()
+            .map_err(|_| crate::AppError::Other("Agent profile cache lock poisoned".into()))?;
+        let raw = serde_json::to_string_pretty(&*cache).map_err(|error| {
+            crate::AppError::Config(format!("Failed to serialize agent profiles: {error}"))
+        })?;
+        std::fs::write(&self.file_path, raw).map_err(|error| {
+            crate::AppError::Config(format!(
+                "Failed to write agent profiles to {}: {error}",
+                self.file_path.display()
+            ))
+        })?;
+        Ok(())
+    }
+
+    /// Create the default Elaina profile if the store is empty.
+    pub fn ensure_default_profile(&self) -> Result<()> {
+        let cache = self
+            .cache
+            .read()
+            .map_err(|_| crate::AppError::Other("Agent profile cache lock poisoned".into()))?;
+        if !cache.is_empty() {
+            return Ok(());
+        }
+        drop(cache);
+
+        let now = chrono::Utc::now().to_rfc3339();
+        self.upsert(AgentProfile {
+            id: "agent.elaina.default".into(),
+            label: "默认 Elaina Agent".into(),
+            principal: "agent.elaina.default".into(),
+            model_route: "reason_primary".into(),
+            allowed_capabilities: vec![
+                "capability.world_book_search".into(),
+                "capability.speech_synthesis".into(),
+            ],
+            default_enabled: true,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+}
+
+impl AgentProfileStore for JsonAgentProfileStore {
+    fn list(&self) -> Result<Vec<AgentProfile>> {
+        let cache = self
+            .cache
+            .read()
+            .map_err(|_| crate::AppError::Other("Agent profile cache lock poisoned".into()))?;
+        Ok(cache.clone())
+    }
+
+    fn get(&self, id: &str) -> Result<Option<AgentProfile>> {
+        let cache = self
+            .cache
+            .read()
+            .map_err(|_| crate::AppError::Other("Agent profile cache lock poisoned".into()))?;
+        Ok(cache.iter().find(|p| p.id == id).cloned())
+    }
+
+    fn upsert(&self, profile: AgentProfile) -> Result<()> {
+        let mut cache = self
+            .cache
+            .write()
+            .map_err(|_| crate::AppError::Other("Agent profile cache lock poisoned".into()))?;
+        if let Some(existing) = cache.iter_mut().find(|p| p.id == profile.id) {
+            *existing = profile;
+        } else {
+            cache.push(profile);
+        }
+        drop(cache);
+        self.flush()
+    }
+
+    fn delete(&self, id: &str) -> Result<()> {
+        let mut cache = self
+            .cache
+            .write()
+            .map_err(|_| crate::AppError::Other("Agent profile cache lock poisoned".into()))?;
+        cache.retain(|p| p.id != id);
+        drop(cache);
+        self.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_store() -> JsonAgentProfileStore {
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_agent_profile_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).ok();
+        JsonAgentProfileStore::new(&tmp)
+    }
+
+    fn test_profile(id: &str) -> AgentProfile {
+        AgentProfile {
+            id: id.into(),
+            label: format!("Test {id}"),
+            principal: id.into(),
+            model_route: "reason_primary".into(),
+            allowed_capabilities: vec!["capability.world_book_search".into()],
+            default_enabled: true,
+            created_at: "2026-06-02T00:00:00Z".into(),
+            updated_at: "2026-06-02T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn upsert_and_list_profiles() {
+        let store = test_store();
+        let profile = test_profile("agent.test.one");
+        store.upsert(profile.clone()).expect("upsert");
+        let list = store.list().expect("list");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "agent.test.one");
+    }
+
+    #[test]
+    fn get_profile_by_id() {
+        let store = test_store();
+        store.upsert(test_profile("agent.test.two")).expect("upsert");
+        let found = store.get("agent.test.two").expect("get");
+        assert!(found.is_some());
+        assert_eq!(found.unwrap().label, "Test agent.test.two");
+    }
+
+    #[test]
+    fn delete_profile() {
+        let store = test_store();
+        store.upsert(test_profile("agent.test.del")).expect("upsert");
+        store.delete("agent.test.del").expect("delete");
+        let list = store.list().expect("list");
+        assert!(list.is_empty());
+    }
+
+    #[test]
+    fn ensure_default_profile_when_empty() {
+        let store = test_store();
+        store.ensure_default_profile().expect("ensure");
+        let list = store.list().expect("list");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "agent.elaina.default");
+    }
+
+    #[test]
+    fn ensure_default_profile_when_not_empty_does_nothing() {
+        let store = test_store();
+        store.upsert(test_profile("agent.custom.one")).expect("upsert");
+        store.ensure_default_profile().expect("ensure");
+        let list = store.list().expect("list");
+        assert_eq!(list.len(), 1); // still 1, not 2
+        assert_eq!(list[0].id, "agent.custom.one");
+    }
+
+    #[test]
+    fn profiles_survive_restart() {
+        let store = test_store();
+        store.upsert(test_profile("agent.test.persist")).expect("upsert");
+
+        // Simulate restart: create a new store pointing to the SAME file
+        let store2 = JsonAgentProfileStore::new(
+            store.file_path.parent().unwrap(),
+        );
+        store2.load().expect("load");
+        let list = store2.list().expect("list");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "agent.test.persist");
+    }
+}

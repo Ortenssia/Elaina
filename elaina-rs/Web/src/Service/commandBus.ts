@@ -34,6 +34,17 @@ export interface CapabilityDescriptor {
   extra?: any;
 }
 
+export interface AgentProfile {
+  id: string;
+  label: string;
+  principal: string;
+  model_route: string;
+  allowed_capabilities: string[];
+  default_enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface SkinCatalog {
   success: boolean;
   skins: SkinInfo[];
@@ -850,6 +861,18 @@ export const commandBus = {
         kind: typeof c.kind === "string" ? c.kind : (c.kind && (c.kind as any).custom) || Object.keys(c.kind as any)[0] || "",
       }))
     ),
+
+  getAgentProfiles: () =>
+    invoke<AgentProfile[]>("get_agent_profiles"),
+
+  upsertAgentProfile: (profile: AgentProfile) =>
+    invoke<void>("upsert_agent_profile", { profile }).then(() => undefined),
+
+  deleteAgentProfile: (id: string) =>
+    invoke<void>("delete_agent_profile", { id }).then(() => undefined),
+
+  migrateAgentProfilesFromLocalstorage: (profilesJson: string) =>
+    invoke<void>("migrate_agent_profiles_from_localstorage", { profilesJson }).then(() => undefined),
 
   getStatus: () =>
     dispatchProtocolPayload<RuntimeStatus>(

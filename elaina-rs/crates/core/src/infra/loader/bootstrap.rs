@@ -135,6 +135,10 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         event_bus.clone(),
         vfs_mount.clone(),
     ));
+    // Ensure the default agent profile exists on first boot.
+    if let Err(error) = runtime.agent_profile_store.ensure_default_profile() {
+        tracing::warn!("Failed to create default agent profile: {error}");
+    }
     let registry = runtime.registry.clone();
 
     let memory_service = Arc::new(MemoryService::new(

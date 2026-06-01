@@ -1,14 +1,7 @@
 import React from "react";
-import type { CapabilityDescriptor, ProviderDescriptor, SecurityGrant } from "../../Service/commandBus";
+import type { AgentProfile, CapabilityDescriptor, ProviderDescriptor, SecurityGrant } from "../../Service/commandBus";
 import { commandBus } from "../../Service/commandBus";
 import type { SettingsTab } from "../../Service/settingsTypes";
-
-interface AgentProfile {
-  id: string;
-  label: string;
-  modelRoute: string;
-  allowedCapabilities: string[];
-}
 
 interface McpEndpoint {
   id: string;
@@ -45,6 +38,30 @@ const pluginSourceFor = (capability: CapabilityDescriptor) => {
   return String(source).startsWith("plugin.") ? String(source) : `plugin.${source}`;
 };
 
+/// One-time migration: push any localStorage agent profiles into the backend store,
+/// then clear the localStorage key so migration only runs once.
+async function migrateAgentProfilesToBackend(): Promise<boolean> {
+  const legacy = loadJson<AgentProfile[]>("elaina_agent_profiles", []);
+  if (legacy.length === 0) return false;
+
+  try {
+    // Check if backend already has profiles; if so, skip migration
+    const backend = await commandBus.getAgentProfiles();
+    if (backend.length > 0) {
+      // Backend already populated — clear legacy data
+      localStorage.removeItem("elaina_agent_profiles");
+      return false;
+    }
+
+    await commandBus.migrateAgentProfilesFromLocalstorage(JSON.stringify(legacy));
+    localStorage.removeItem("elaina_agent_profiles");
+    return true;
+  } catch (error) {
+    console.warn("Agent profile migration from localStorage failed:", error);
+    return false;
+  }
+}
+
 export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
   settingsTab,
   providers,
@@ -54,20 +71,51 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
   onRevoke,
 }) => {
   const [agents, setAgents] = React.useState<AgentProfile[]>(() =>
-    loadJson("elaina_agent_profiles", [
-      {
-        id: "agent.elaina.default",
-        label: "默认 Elaina Agent",
-        modelRoute: "reason_primary",
-        allowedCapabilities: ["capability.world_book_search", "capability.speech_synthesis"],
-      },
-    ]),
+    loadJson("elaina_agent_profiles", []),
   );
+  const [agentsLoaded, setAgentsLoaded] = React.useState(false);
   const [mcpEndpoints, setMcpEndpoints] = React.useState<McpEndpoint[]>(() =>
     loadJson("elaina_mcp_endpoints", []),
   );
   const [browserUrl, setBrowserUrl] = React.useState("https://search.brave.com/");
   const [browserCacheStatus, setBrowserCacheStatus] = React.useState("");
+
+  // Load agent profiles from backend on mount; migrate from localStorage if needed.
+  React.useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const migrated = await migrateAgentProfilesToBackend();
+        const backendProfiles = await commandBus.getAgentProfiles();
+        if (!cancelled) {
+          setAgents(backendProfiles);
+          setAgentsLoaded(true);
+          if (migrated) {
+            console.info("Agent profiles migrated from localStorage to backend.");
+          }
+        }
+      } catch (error) {
+        console.warn("Failed to load agent profiles from backend:", error);
+        // Fall back to localStorage if backend is unavailable
+        if (!cancelled) {
+          setAgents(loadJson("elaina_agent_profiles", [
+            {
+              id: "agent.elaina.default",
+              label: "默认 Elaina Agent",
+              principal: "agent.elaina.default",
+              model_route: "reason_primary",
+              allowed_capabilities: ["capability.world_book_search", "capability.speech_synthesis"],
+              default_enabled: true,
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            },
+          ]));
+          setAgentsLoaded(true);
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   if (settingsTab !== "extensions") return null;
 
@@ -76,8 +124,29 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
 
   const updateAgents = (next: AgentProfile[]) => {
     setAgents(next);
+    // Persist through backend, with localStorage as emergency fallback
     saveJson("elaina_agent_profiles", next);
   };
+
+  const saveAgentToBackend = async (profile: AgentProfile) => {
+    try {
+      await commandBus.upsertAgentProfile({
+        ...profile,
+        updated_at: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.warn("Failed to save agent profile to backend:", error);
+    }
+  };
+
+  const deleteAgentFromBackend = async (id: string) => {
+    try {
+      await commandBus.deleteAgentProfile(id);
+    } catch (error) {
+      console.warn("Failed to delete agent profile from backend:", error);
+    }
+  };
+
   const updateMcpEndpoints = (next: McpEndpoint[]) => {
     setMcpEndpoints(next);
     saveJson("elaina_mcp_endpoints", next);
@@ -135,15 +204,27 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
         <div className="flex items-center justify-between gap-3 mb-3">
           <div>
             <div className="text-zinc-100 font-bold">Agent 编排</div>
-            <div className="text-[11px] text-zinc-400">统一管理 Agent 名称、模型路由和允许调用的能力。</div>
+            <div className="text-[11px] text-zinc-400">
+              统一管理 Agent 名称、模型路由和允许调用的能力。{agentsLoaded ? "✓ 已同步后端" : "⏳ 加载中…"}
+            </div>
           </div>
           <button
-            onClick={() => updateAgents([...agents, {
-              id: `agent.custom.${agents.length + 1}`,
-              label: "自定义 Agent",
-              modelRoute: "reason_primary",
-              allowedCapabilities: [],
-            }])}
+            onClick={() => {
+              const now = new Date().toISOString();
+              const profile: AgentProfile = {
+                id: `agent.custom.${Date.now()}`,
+                label: "自定义 Agent",
+                principal: `agent.custom.${Date.now()}`,
+                model_route: "reason_primary",
+                allowed_capabilities: [],
+                default_enabled: true,
+                created_at: now,
+                updated_at: now,
+              };
+              const next = [...agents, profile];
+              updateAgents(next);
+              saveAgentToBackend(profile);
+            }}
             className="px-3 py-1.5 rounded-lg bg-purple-600/90 hover:bg-purple-500 text-white text-xs font-bold"
           >
             添加 Agent
@@ -159,14 +240,16 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                   next[index] = { ...agent, label: event.target.value };
                   updateAgents(next);
                 }}
+                onBlur={() => saveAgentToBackend(agents[index])}
                 className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white"
               />
               <select
-                value={agent.modelRoute}
+                value={agent.model_route}
                 onChange={(event) => {
                   const next = agents.slice();
-                  next[index] = { ...agent, modelRoute: event.target.value };
+                  next[index] = { ...agent, model_route: event.target.value };
                   updateAgents(next);
+                  saveAgentToBackend({ ...agent, model_route: event.target.value, updated_at: new Date().toISOString() });
                 }}
                 className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white"
               >
@@ -175,20 +258,25 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                 <option value="vision_primary">视觉</option>
               </select>
               <input
-                value={agent.allowedCapabilities.join(", ")}
+                value={agent.allowed_capabilities.join(", ")}
                 onChange={(event) => {
                   const next = agents.slice();
                   next[index] = {
                     ...agent,
-                    allowedCapabilities: event.target.value.split(",").map((item) => item.trim()).filter(Boolean),
+                    allowed_capabilities: event.target.value.split(",").map((item) => item.trim()).filter(Boolean),
                   };
                   updateAgents(next);
                 }}
+                onBlur={() => saveAgentToBackend(agents[index])}
                 className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white font-mono text-xs"
                 placeholder="capability.world_book_search, capability..."
               />
               <button
-                onClick={() => updateAgents(agents.filter((_, itemIndex) => itemIndex !== index))}
+                onClick={() => {
+                  const removed = agents.filter((_, itemIndex) => itemIndex !== index);
+                  updateAgents(removed);
+                  deleteAgentFromBackend(agent.id);
+                }}
                 className="px-2 py-1.5 rounded bg-red-600/80 hover:bg-red-500 text-white text-xs font-bold"
               >
                 删除
