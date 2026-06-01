@@ -18,7 +18,7 @@ use crate::runtime::agent_profile::{AgentProfile, AgentProfileStore, JsonAgentPr
 use crate::runtime::AppRuntime;
 use crate::service::dialogue::bilingual_parser::{BilingualReply, BilingualStreamParser};
 use crate::service::dialogue::prompt_builder::build_dialogue_prompt;
-use crate::service::dialogue::stream_runner::stream_agent_chat;
+use crate::service::dialogue::stream_runner::stream_agent_chat_with_route;
 use crate::service::memory::MemoryService;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
@@ -262,6 +262,14 @@ impl DialogueService {
             "天气",
         ];
 
+        // Resolve active profile's model_route for both tool-call and normal
+        // streaming paths (Step 7 follow-up: stream_runner model_route support).
+        let active_model_route: Option<String> = self
+            .agent_profile_store
+            .as_ref()
+            .and_then(|store| store.active().ok().flatten())
+            .map(|p| p.model_route);
+
         let prompt_lower = user_prompt.to_lowercase();
         let has_tool_intent = tool_keywords.iter().any(|kw| prompt_lower.contains(kw));
 
@@ -364,9 +372,6 @@ impl DialogueService {
 
             let mut messages = prompt.messages.clone();
 
-            // Step 7: Resolve model route from active profile (extract before
-            // the closure captures tool_profile)
-            let model_route = tool_profile.as_ref().map(|p| p.model_route.clone());
             let registry_ref = self.registry.clone();
             let runtime_ref = self.runtime.clone();
             // Capture the active profile for execution-time validation (may be None
@@ -437,7 +442,7 @@ impl DialogueService {
                         }
                     }) as BoxFuture<'static, String>
                 },
-                model_route.as_deref(),
+                active_model_route.as_deref(),
             )
             .await?;
 
@@ -498,11 +503,12 @@ impl DialogueService {
             audio_context,
         );
 
-        let mut stream = stream_agent_chat(
+        let mut stream = stream_agent_chat_with_route(
             &config,
             &self.clients,
             &prompt.system_prompt,
             &prompt.messages,
+            active_model_route.as_deref(),
         )
         .await?;
 

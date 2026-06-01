@@ -8,14 +8,44 @@ use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 
-/// Stream tokens from the LLM, falling back to backup provider on error.
+/// Stream tokens from the LLM.
+///
+/// The active profile's `model_route` determines the primary provider/model:
+/// - `reason_primary` → primary = config.reason_primary, fallback = config.reason_backup
+/// - `reason_backup`  → primary = config.reason_backup,  fallback = config.reason_primary
+/// - unknown / None  → same as reason_primary
 pub async fn stream_agent_chat(
     config: &RuntimeConfig,
     clients: &HashMap<String, OpenAiCompatClient>,
     system_prompt: &str,
     messages: &[Value],
 ) -> Result<Pin<Box<dyn Stream<Item = Result<String>> + Send>>> {
-    let primary = &config.reason_primary;
+    stream_agent_chat_with_route(config, clients, system_prompt, messages, None).await
+}
+
+/// Same as stream_agent_chat, but accepts an optional model_route override
+/// from the active AgentProfile.
+pub async fn stream_agent_chat_with_route(
+    config: &RuntimeConfig,
+    clients: &HashMap<String, OpenAiCompatClient>,
+    system_prompt: &str,
+    messages: &[Value],
+    model_route: Option<&str>,
+) -> Result<Pin<Box<dyn Stream<Item = Result<String>> + Send>>> {
+    // Resolve primary and fallback from the model_route
+    let (primary, fallback) = match model_route.unwrap_or("reason_primary") {
+        "reason_primary" => (&config.reason_primary, &config.reason_backup),
+        "reason_backup" => (&config.reason_backup, &config.reason_primary),
+        "vision_primary" => {
+            tracing::warn!("vision_primary route not supported for text dialogue; falling back to reason_primary");
+            (&config.reason_primary, &config.reason_backup)
+        }
+        unknown => {
+            tracing::warn!("Unknown model_route '{unknown}'; falling back to reason_primary");
+            (&config.reason_primary, &config.reason_backup)
+        }
+    };
+
     let client = clients.get(&primary.provider).ok_or_else(|| {
         crate::AppError::NotFound(format!(
             "Primary streaming provider '{}' not found",
@@ -30,17 +60,16 @@ pub async fn stream_agent_chat(
         Ok(stream) => return Ok(stream),
         Err(e) => {
             tracing::warn!(
-                "Primary provider {} failed: {}. Trying backup...",
+                "Primary provider {} failed: {}. Trying fallback...",
                 primary.provider,
                 e
             );
         }
     }
 
-    let backup = &config.reason_backup;
-    if let Some(client) = clients.get(&backup.provider) {
+    if let Some(client) = clients.get(&fallback.provider) {
         return client
-            .chat_agent_stream(&backup.model, system_prompt, messages)
+            .chat_agent_stream(&fallback.model, system_prompt, messages)
             .await;
     }
 
