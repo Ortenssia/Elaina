@@ -317,10 +317,11 @@ impl DialogueService {
                 &final_audio_context,
             );
 
-            // Phase 4: Build tool list from capability registry if available.
-            // Extract the active profile for both tool exposure and execution-time
-            // validation (Fix 1: profile-gated dispatch).
-            let mut tools = crate::service::agent::tools::get_agent_tools();
+            // Build tool list from capability registry if governance is active.
+            // Fix 3: When governance is active, failures produce an empty tool list
+            // (fail-closed), not the hard-coded full list (fail-open).
+            // The hard-coded fallback only applies when governance is NOT active.
+            let mut tools: Vec<serde_json::Value> = Vec::new();
             let mut tool_profile: Option<AgentProfile> = None;
 
             if let (Some(registry), Some(profile_store)) =
@@ -349,10 +350,15 @@ impl DialogueService {
                         tool_profile = Some(profile);
                     }
                     Err(e) => {
-                        tracing::warn!("Failed to build agent tools from registry: {e}");
-                        // tools stays as hard-coded fallback; profile stays None
+                        tracing::warn!(
+                            "Failed to build agent tools from registry (governance fail-closed): {e}"
+                        );
+                        // tools stays empty — fail closed
                     }
                 }
+            } else {
+                // Governance not active — fall back to hard-coded tools
+                tools = crate::service::agent::tools::get_agent_tools();
             }
 
             let mut messages = prompt.messages.clone();
