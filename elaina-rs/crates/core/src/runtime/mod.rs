@@ -27,8 +27,9 @@ use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::loader::paths::{get_characters_dir, get_elaina_world_dir, get_project_root};
 use crate::domain::life::{
     classify_dialogue_emotion_event, emotion::EmotionEventKind, intent::LifeIntentStatus,
-    internal_monologue::MonologueKind, LifeConfig, LifeEngine,
+    internal_monologue::MonologueKind, LifeConfig,
 };
+use crate::engine::life::LifeEngine;
 use crate::service::proactive_os::ProactiveModeId;
 use crate::infra::scheduler::SchedulerStore;
 use crate::domain::task::{ActionPlanStore, TaskStore};
