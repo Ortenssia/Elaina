@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use futures::future::BoxFuture;
 use futures::StreamExt;
@@ -15,6 +15,7 @@ use crate::interface::{AppObject, ObjectMetadata, ObjectType, SemanticEvent};
 use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
 use crate::infra::loader::paths::get_config_dir;
 use crate::runtime::agent_profile::{AgentProfile, AgentProfileStore, JsonAgentProfileStore};
+use crate::runtime::AppRuntime;
 use crate::service::dialogue::bilingual_parser::{BilingualReply, BilingualStreamParser};
 use crate::service::dialogue::prompt_builder::build_dialogue_prompt;
 use crate::service::dialogue::stream_runner::stream_agent_chat;
@@ -38,6 +39,10 @@ pub struct DialogueService {
     registry: Option<Arc<ObjectRegistry>>,
     /// Optional agent profile store for capability governance.
     agent_profile_store: Option<Arc<JsonAgentProfileStore>>,
+    /// Weak reference to AppRuntime for tool-call dispatch (Fix 1).
+    /// Uses Weak to avoid a reference cycle: AppRuntime.registry stores
+    /// capabilities, not DialogueService, but we avoid being defensive.
+    runtime: Option<Weak<AppRuntime>>,
 }
 
 impl DialogueService {
@@ -60,19 +65,23 @@ impl DialogueService {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             registry: None,
             agent_profile_store: None,
+            runtime: None,
         }
     }
 
-    /// Attach capability governance to this dialogue service (Phase 4).
-    /// After calling this, tool schemas are derived from registered capabilities
-    /// and filtered by the agent profile's allow-list.
+    /// Attach capability governance to this dialogue service.
+    /// After calling this, tool schemas are derived from registered capabilities,
+    /// filtered by the agent profile's allow-list, and dispatched through
+    /// `AppRuntime::dispatch()` for security audit.
     pub fn with_capability_governance(
         mut self,
         registry: Arc<ObjectRegistry>,
         agent_profile_store: Arc<JsonAgentProfileStore>,
+        runtime: Arc<AppRuntime>,
     ) -> Self {
         self.registry = Some(registry);
         self.agent_profile_store = Some(agent_profile_store);
+        self.runtime = Some(Arc::downgrade(&runtime));
         self
     }
 
@@ -308,14 +317,16 @@ impl DialogueService {
                 &final_audio_context,
             );
 
-            // Phase 4: Build tool list from capability registry if available,
-            // otherwise fall back to the hard-coded tool list.
-            let tools = if let (Some(registry), Some(profile_store)) =
+            // Phase 4: Build tool list from capability registry if available.
+            // Extract the active profile for both tool exposure and execution-time
+            // validation (Fix 1: profile-gated dispatch).
+            let mut tools = crate::service::agent::tools::get_agent_tools();
+            let mut tool_profile: Option<AgentProfile> = None;
+
+            if let (Some(registry), Some(profile_store)) =
                 (&self.registry, &self.agent_profile_store)
             {
-                // Load the default agent profile; fall back to an empty tool list
-                // if the profile cannot be loaded.
-                let default_profile = profile_store
+                let profile = profile_store
                     .get("agent.elaina.default")
                     .unwrap_or_default()
                     .unwrap_or_else(|| AgentProfile {
@@ -331,21 +342,27 @@ impl DialogueService {
                         created_at: String::new(),
                         updated_at: String::new(),
                     });
-                match crate::service::agent::tool_adapter::build_agent_tools(registry, &default_profile)
+                match crate::service::agent::tool_adapter::build_agent_tools(registry, &profile)
                 {
-                    Ok(t) => t,
+                    Ok(t) => {
+                        tools = t;
+                        tool_profile = Some(profile);
+                    }
                     Err(e) => {
                         tracing::warn!("Failed to build agent tools from registry: {e}");
-                        crate::service::agent::tools::get_agent_tools()
+                        // tools stays as hard-coded fallback; profile stays None
                     }
                 }
-            } else {
-                crate::service::agent::tools::get_agent_tools()
-            };
+            }
 
             let mut messages = prompt.messages.clone();
 
             let registry_ref = self.registry.clone();
+            let runtime_ref = self.runtime.clone();
+            // Capture the active profile for execution-time validation (may be None
+            // if we fell back to hard-coded tools)
+            let captured_profile = tool_profile.clone();
+
             let response_msg = crate::service::dialogue::chat_runner::run_agent_chat_with_tools(
                 &config,
                 &self.clients,
@@ -354,12 +371,41 @@ impl DialogueService {
                 Some(&tools),
                 &move |name, args| {
                     let reg = registry_ref.clone();
+                    let rt = runtime_ref.clone();
+                    let profile = captured_profile.clone();
                     let n = name.to_string();
                     let a = args.to_string();
                     Box::pin(async move {
+                        let parsed_args: serde_json::Value =
+                            serde_json::from_str(&a).unwrap_or(serde_json::Value::Null);
+
+                        // Canonical path: dispatch through AppRuntime for audit.
+                        // Requires both a runtime reference and an active profile.
+                        if let (Some(registry), Some(weak_runtime), Some(ref profile)) =
+                            (&reg, &rt, &profile)
+                        {
+                            if let Some(runtime) = weak_runtime.upgrade() {
+                                let context = crate::service::agent::tool_adapter::AgentToolExecutionContext {
+                                    profile: profile.clone(),
+                                    correlation_id: None, // dialogue turn correlation
+                                };
+                                match crate::service::agent::tool_adapter::dispatch_capability_via_runtime(
+                                    &runtime,
+                                    registry,
+                                    &context,
+                                    &n,
+                                    parsed_args,
+                                )
+                                .await
+                                {
+                                    Ok(result) => return result,
+                                    Err(error) => return format!("Error executing tool: {error}"),
+                                }
+                            }
+                        }
+
+                        // Compatibility fallback: direct registry dispatch (no audit)
                         if let Some(registry) = &reg {
-                            let parsed_args: serde_json::Value =
-                                serde_json::from_str(&a).unwrap_or(serde_json::Value::Null);
                             match crate::service::agent::tool_adapter::dispatch_capability(
                                 registry,
                                 &n,
@@ -371,14 +417,10 @@ impl DialogueService {
                                 Err(error) => format!("Error executing tool: {error}"),
                             }
                         } else {
-                            // Compatibility path: direct tool execution (no registry)
+                            // Last-resort fallback: hard-coded tool execution
                             crate::service::agent::tools::execute_tool(
                                 &n,
                                 &a,
-                                // EventBus is not available in the old path's closure;
-                                // the old execute_tool handles EventBus-dependent tools
-                                // through a null-like placeholder. This path is
-                                // temporary — it will be removed in Phase 6.
                                 &crate::interface::bus::EventBus::new(1).0,
                             )
                             .await

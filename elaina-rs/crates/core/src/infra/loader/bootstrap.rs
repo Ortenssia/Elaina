@@ -157,6 +157,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         .with_capability_governance(
             registry.clone(),
             runtime.agent_profile_store.clone(),
+            runtime.clone(),
         ),
     );
 
