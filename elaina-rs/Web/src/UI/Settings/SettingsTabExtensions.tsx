@@ -137,12 +137,12 @@ async function migrateAgentProfilesToBackend(): Promise<boolean> {
   const legacyIds = new Set(legacy.map((p) => p.id));
 
   try {
-    // Send all legacy profiles regardless of backend state.
-    // The backend merge logic preserves newer backend versions.
-    await commandBus.migrateAgentProfilesFromLocalstorage(JSON.stringify(legacy));
+    // Send all legacy profiles via protocol. The backend merge logic
+    // preserves newer backend versions.
+    await commandBus.migrateAgentProfilesViaProtocol(JSON.stringify(legacy));
 
     // Verify: every legacy ID must now exist in backend
-    const backend = await commandBus.getAgentProfiles();
+    const { profiles: backend } = await commandBus.getAgentProfilesViaProtocol();
     const backendIds = new Set(backend.map((p) => p.id));
     const missing = [...legacyIds].filter((id) => !backendIds.has(id));
 
@@ -181,6 +181,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
     loadJson("elaina_agent_profiles", []),
   );
   const [agentsLoaded, setAgentsLoaded] = React.useState(false);
+  const [activeId, setActiveId] = React.useState<string | null>(null);
   const [selectedProfileId, setSelectedProfileId] = React.useState<string>("agent.elaina.default");
   const [mcpEndpoints, setMcpEndpoints] = React.useState<McpEndpoint[]>(() =>
     loadJson("elaina_mcp_endpoints", []),
@@ -188,15 +189,16 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
   const [browserUrl, setBrowserUrl] = React.useState("https://search.brave.com/");
   const [browserCacheStatus, setBrowserCacheStatus] = React.useState("");
 
-  // Load agent profiles from backend on mount; migrate from localStorage if needed.
+  // Load agent profiles from backend via protocol on mount; migrate if needed.
   React.useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
         const migrated = await migrateAgentProfilesToBackend();
-        const backendProfiles = await commandBus.getAgentProfiles();
+        const result = await commandBus.getAgentProfilesViaProtocol();
         if (!cancelled) {
-          setAgents(backendProfiles);
+          setAgents(result.profiles);
+          setActiveId(result.active_id ?? null);
           setAgentsLoaded(true);
           if (migrated) {
             console.info("Agent profiles migrated from localStorage to backend.");
@@ -204,8 +206,6 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
         }
       } catch (error) {
         console.warn("Failed to load agent profiles from backend:", error);
-        // Backend is the sole source of truth. If unreachable, show empty state
-        // rather than falling back to stale localStorage data.
         if (!cancelled) {
           setAgentsLoaded(true);
         }
@@ -228,7 +228,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
 
   const saveAgentToBackend = async (profile: AgentProfile) => {
     try {
-      await commandBus.upsertAgentProfile({
+      await commandBus.upsertAgentProfileViaProtocol({
         ...profile,
         updated_at: new Date().toISOString(),
       });
@@ -239,9 +239,22 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
 
   const deleteAgentFromBackend = async (id: string) => {
     try {
-      await commandBus.deleteAgentProfile(id);
+      await commandBus.deleteAgentProfileViaProtocol(id);
     } catch (error) {
       console.warn("Failed to delete agent profile from backend:", error);
+    }
+  };
+
+  const setActiveProfile = async (id: string) => {
+    try {
+      await commandBus.setActiveAgentProfileViaProtocol(id);
+      setActiveId(id);
+      // Re-read to get updated default_enabled flags
+      const result = await commandBus.getAgentProfilesViaProtocol();
+      setAgents(result.profiles);
+      setActiveId(result.active_id ?? null);
+    } catch (error) {
+      console.warn("Failed to set active agent profile:", error);
     }
   };
 
@@ -413,7 +426,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                 principal: `agent.custom.${Date.now()}`,
                 model_route: "reason_primary",
                 allowed_capabilities: [],
-                default_enabled: true,
+                default_enabled: false, // Step 4: new profiles are NOT active by default
                 created_at: now,
                 updated_at: now,
               };
@@ -427,18 +440,25 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
           </button>
         </div>
         <div className="grid gap-2">
-          {agents.map((agent, index) => (
-            <div key={agent.id} className="grid grid-cols-[1fr_130px_1.5fr_64px] gap-2 items-center rounded-lg bg-[#101a36]/80 border border-white/10 p-2">
-              <input
-                value={agent.label}
-                onChange={(event) => {
-                  const next = agents.slice();
-                  next[index] = { ...agent, label: event.target.value };
-                  updateAgents(next);
-                }}
-                onBlur={() => saveAgentToBackend(agents[index])}
-                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white"
-              />
+          {agents.map((agent, index) => {
+            const isActive = agent.id === activeId;
+            return (
+            <div key={agent.id} className={`grid grid-cols-[1fr_130px_1.5fr_auto] gap-2 items-center rounded-lg p-2 ${isActive ? "bg-purple-900/30 border border-purple-400/30" : "bg-[#101a36]/80 border border-white/10"}`}>
+              <div className="flex items-center gap-1.5 min-w-0">
+                {isActive && (
+                  <span className="shrink-0 text-xs" title="当前活跃 Agent">⭐</span>
+                )}
+                <input
+                  value={agent.label}
+                  onChange={(event) => {
+                    const next = agents.slice();
+                    next[index] = { ...agent, label: event.target.value };
+                    updateAgents(next);
+                  }}
+                  onBlur={() => saveAgentToBackend(agents[index])}
+                  className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white flex-1"
+                />
+              </div>
               <select
                 value={agent.model_route}
                 onChange={(event) => {
@@ -467,18 +487,29 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                 className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white font-mono text-xs"
                 placeholder="capability.world_book_search, capability..."
               />
-              <button
-                onClick={() => {
-                  const removed = agents.filter((_, itemIndex) => itemIndex !== index);
-                  updateAgents(removed);
-                  deleteAgentFromBackend(agent.id);
-                }}
-                className="px-2 py-1.5 rounded bg-red-600/80 hover:bg-red-500 text-white text-xs font-bold"
-              >
-                删除
-              </button>
+              <div className="flex items-center gap-1">
+                {!isActive && (
+                  <button
+                    onClick={() => setActiveProfile(agent.id)}
+                    className="px-2 py-1.5 rounded bg-purple-600/80 hover:bg-purple-500 text-white text-[10px] font-bold whitespace-nowrap"
+                    title="设为活跃 — 对话将使用此 Profile"
+                  >
+                    激活
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    const removed = agents.filter((_, itemIndex) => itemIndex !== index);
+                    updateAgents(removed);
+                    deleteAgentFromBackend(agent.id);
+                  }}
+                  className="px-2 py-1.5 rounded bg-red-600/80 hover:bg-red-500 text-white text-xs font-bold"
+                >
+                  删除
+                </button>
+              </div>
             </div>
-          ))}
+          )})}
         </div>
       </section>
 
