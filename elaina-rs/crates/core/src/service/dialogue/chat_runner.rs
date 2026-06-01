@@ -11,6 +11,10 @@ use futures::future::BoxFuture;
 const MAX_ITERATIONS: usize = 3;
 
 /// Run an agent chat loop with tool calling, up to MAX_ITERATIONS.
+///
+/// If `model_route` is Some, it overrides the default `reason_primary` route.
+/// Valid routes: "reason_primary", "reason_backup". Unknown routes fall back
+/// to `reason_primary` with a warning.
 pub async fn run_agent_chat_with_tools(
     config: &RuntimeConfig,
     clients: &HashMap<String, OpenAiCompatClient>,
@@ -19,14 +23,41 @@ pub async fn run_agent_chat_with_tools(
     tools: Option<&[Value]>,
     execute_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
 ) -> Result<Value> {
-    let primary = &config.reason_primary;
-    let client = clients.get(&primary.provider).ok_or_else(|| {
-        crate::AppError::NotFound(format!("Provider {} not found", primary.provider))
+    run_agent_chat_with_tools_and_route(config, clients, system_prompt, messages, tools, execute_tool, None).await
+}
+
+/// Same as run_agent_chat_with_tools, but accepts an optional model_route override
+/// from the active AgentProfile.
+pub async fn run_agent_chat_with_tools_and_route(
+    config: &RuntimeConfig,
+    clients: &HashMap<String, OpenAiCompatClient>,
+    system_prompt: &str,
+    messages: &mut Vec<Value>,
+    tools: Option<&[Value]>,
+    execute_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
+    model_route: Option<&str>,
+) -> Result<Value> {
+    // Resolve model route from profile, fall back to reason_primary
+    let route = match model_route.unwrap_or("reason_primary") {
+        "reason_primary" => &config.reason_primary,
+        "reason_backup" => &config.reason_backup,
+        "vision_primary" => {
+            tracing::warn!("vision_primary route not supported for text dialogue; falling back to reason_primary");
+            &config.reason_primary
+        }
+        unknown => {
+            tracing::warn!("Unknown model_route '{unknown}'; falling back to reason_primary");
+            &config.reason_primary
+        }
+    };
+
+    let client = clients.get(&route.provider).ok_or_else(|| {
+        crate::AppError::NotFound(format!("Provider {} not found", route.provider))
     })?;
 
     for _iteration in 0..MAX_ITERATIONS {
         let response = client
-            .chat_agent(&primary.model, system_prompt, messages, tools, None)
+            .chat_agent(&route.model, system_prompt, messages, tools, None)
             .await?;
 
         let message = response["choices"][0]["message"].clone();

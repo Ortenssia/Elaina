@@ -364,13 +364,16 @@ impl DialogueService {
 
             let mut messages = prompt.messages.clone();
 
+            // Step 7: Resolve model route from active profile (extract before
+            // the closure captures tool_profile)
+            let model_route = tool_profile.as_ref().map(|p| p.model_route.clone());
             let registry_ref = self.registry.clone();
             let runtime_ref = self.runtime.clone();
             // Capture the active profile for execution-time validation (may be None
             // if we fell back to hard-coded tools)
             let captured_profile = tool_profile.clone();
 
-            let response_msg = crate::service::dialogue::chat_runner::run_agent_chat_with_tools(
+            let response_msg = crate::service::dialogue::chat_runner::run_agent_chat_with_tools_and_route(
                 &config,
                 &self.clients,
                 &prompt.system_prompt,
@@ -434,6 +437,7 @@ impl DialogueService {
                         }
                     }) as BoxFuture<'static, String>
                 },
+                model_route.as_deref(),
             )
             .await?;
 
