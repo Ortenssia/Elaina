@@ -29,6 +29,7 @@ Storage:
 - Durable action artifacts are stored under `Characters/Elaina/World/Artifacts`, with `note`, `web_clip`, `drawing`, `observation`, and `draft` as the initial artifact kinds.
 - `clip_web_page_to_world(url, note?)` turns a lightweight page read into a durable `web_clip` World artifact.
 - `search_world_artifacts(query, kind?, limit?)` retrieves saved World artifacts by keyword; it does not search Memora memory.
+- `settings_read { scope: "world_artifacts" }` gives action plans structured context from explicit artifact paths, a query, or list mode.
 
 Expected cost:
 
@@ -73,6 +74,7 @@ Safety model:
 - Proactive scheduler state is stored at `Characters/Elaina/World/Runtime/scheduler_state.json`; old `Data/Runtime/scheduler_state.json` is migrated on first runtime start if the World copy is missing.
 - Long-term memory, dialogue memory, and memory-derived ledgers are not stored in `World`; they stay in Memora / the configured memory repository.
 - `write_world_artifact`, `list_world_artifacts`, `read_world_artifact`, and `search_world_artifacts` are restricted to `Characters/Elaina/World/Artifacts`; they are not a general filesystem or memory API.
+- Action plans may reference World artifacts through `ActionPlan.world_artifacts`; the runtime injects them through a `world_artifact_context` step before downstream action steps.
 - Future actions that type, submit forms, download files, or reuse credentials should go through explicit user approval and security audit.
 
 ## Current Integration
@@ -87,6 +89,7 @@ Implemented:
 - `clip_web_page_to_world` for durable `web_clip` capture from the lightweight reader.
 - `write_world_artifact`, `list_world_artifacts`, and `read_world_artifact` for Elaina-created World artifacts.
 - `search_world_artifacts` for keyword retrieval across saved World artifacts.
+- `ActionPlan.world_artifacts` and `world_artifact_context` for using saved artifacts inside task/action-plan loops.
 - Frontend UI-event bridge that opens `browser.elaina`.
 - Settings -> Extensions -> Elaina 观测镜 manual URL opener and page-cache clear button.
 - Tauri window manager support for external `http/https` URLs only on `browser.elaina`.

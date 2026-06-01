@@ -72,6 +72,7 @@ impl super::AppRuntime {
             plan_id.clone(),
             &task,
             Some(reset_steps_for_run(&job.steps)),
+            None,
         );
         self.persist_action_plan(&plan)?;
         self.emit_action_plan_event(command, &plan, OperationStatus::Accepted);

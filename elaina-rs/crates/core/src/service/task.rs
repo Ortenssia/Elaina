@@ -191,6 +191,15 @@ pub struct ActionStep {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorldArtifactReference {
+    pub path: String,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionPlan {
     pub id: String,
@@ -198,6 +207,8 @@ pub struct ActionPlan {
     pub status: ActionPlanStatus,
     pub cursor: usize,
     pub steps: Vec<ActionStep>,
+    #[serde(default)]
+    pub world_artifacts: Vec<WorldArtifactReference>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -249,15 +260,20 @@ impl ActionPlanStore {
         id: String,
         task: &TaskRecord,
         requested_steps: Option<Vec<ActionStep>>,
+        requested_world_artifacts: Option<Vec<WorldArtifactReference>>,
     ) -> ActionPlan {
         let now = Utc::now();
-        let steps = requested_steps.unwrap_or_else(|| default_action_steps(task));
+        let world_artifacts = requested_world_artifacts
+            .filter(|artifacts| !artifacts.is_empty())
+            .unwrap_or_else(|| parse_world_artifact_refs(&task.memory_context));
+        let steps = requested_steps.unwrap_or_else(|| default_action_steps(task, &world_artifacts));
         let plan = ActionPlan {
             id,
             task_id: task.id.clone(),
             status: ActionPlanStatus::Planned,
             cursor: 0,
             steps,
+            world_artifacts,
             created_at: now,
             updated_at: now,
         };
@@ -331,12 +347,72 @@ pub fn parse_requested_steps(payload: &serde_json::Value) -> Option<Vec<ActionSt
         .and_then(|steps| serde_json::from_value(steps).ok())
 }
 
-fn default_action_steps(task: &TaskRecord) -> Vec<ActionStep> {
+pub fn parse_world_artifact_refs(payload: &serde_json::Value) -> Vec<WorldArtifactReference> {
+    let mut refs = Vec::new();
+    if let Some(items) = payload
+        .get("world_artifacts")
+        .and_then(serde_json::Value::as_array)
+    {
+        for item in items {
+            match item {
+                serde_json::Value::String(path) => {
+                    push_world_artifact_ref(&mut refs, path, None, None)
+                }
+                serde_json::Value::Object(map) => {
+                    if let Some(path) = map.get("path").and_then(serde_json::Value::as_str) {
+                        let kind = map
+                            .get("kind")
+                            .and_then(serde_json::Value::as_str)
+                            .map(ToString::to_string);
+                        let title = map
+                            .get("title")
+                            .and_then(serde_json::Value::as_str)
+                            .map(ToString::to_string);
+                        push_world_artifact_ref(&mut refs, path, kind, title);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(paths) = payload
+        .get("world_artifact_paths")
+        .and_then(serde_json::Value::as_array)
+    {
+        for path in paths.iter().filter_map(serde_json::Value::as_str) {
+            push_world_artifact_ref(&mut refs, path, None, None);
+        }
+    }
+    refs
+}
+
+fn push_world_artifact_ref(
+    refs: &mut Vec<WorldArtifactReference>,
+    path: &str,
+    kind: Option<String>,
+    title: Option<String>,
+) {
+    let path = path.trim();
+    if path.is_empty() || refs.iter().any(|existing| existing.path == path) {
+        return;
+    }
+    refs.push(WorldArtifactReference {
+        path: path.to_string(),
+        kind,
+        title,
+    });
+}
+
+fn default_action_steps(
+    task: &TaskRecord,
+    world_artifacts: &[WorldArtifactReference],
+) -> Vec<ActionStep> {
     let mut steps = Vec::new();
     let task_context = serde_json::json!({
         "task_id": task.id,
         "task_title": task.title,
         "memory_context": task.memory_context,
+        "world_artifacts": world_artifacts,
     });
 
     steps.push(ActionStep {
@@ -352,6 +428,23 @@ fn default_action_steps(task: &TaskRecord) -> Vec<ActionStep> {
         result: None,
         error: None,
     });
+
+    if !world_artifacts.is_empty() {
+        steps.push(ActionStep {
+            id: "world_artifact_context".into(),
+            modality: "world".into(),
+            target: "runtime.elaina".into(),
+            command_kind: "settings_read".into(),
+            payload: serde_json::json!({
+                "scope": "world_artifacts",
+                "artifacts": world_artifacts,
+                "task": task_context
+            }),
+            status: ActionStepStatus::Pending,
+            result: None,
+            error: None,
+        });
+    }
 
     for capability in &task.required_capabilities {
         match capability.as_str() {
@@ -508,7 +601,7 @@ mod tests {
             serde_json::json!({"source": "test"}),
         );
         let plans = ActionPlanStore::new();
-        let plan = plans.create_for_task("plan_1".into(), &task, None);
+        let plan = plans.create_for_task("plan_1".into(), &task, None, None);
 
         let modalities: Vec<_> = plan
             .steps
@@ -520,5 +613,67 @@ mod tests {
         assert!(modalities.contains(&"speech"));
         assert!(modalities.contains(&"dialogue"));
         assert_eq!(plan.steps.last().unwrap().id, "memory_writeback");
+    }
+
+    #[test]
+    fn action_plan_defaults_include_world_artifact_context() {
+        let store = TaskStore::new();
+        let task = store.create(
+            "task_world".into(),
+            "Use saved clip".into(),
+            "ui.frontend".into(),
+            70,
+            None,
+            Vec::new(),
+            serde_json::json!({
+                "world_artifacts": [
+                    {
+                        "path": "Artifacts/web_clip/example.md",
+                        "kind": "web_clip",
+                        "title": "Example"
+                    }
+                ]
+            }),
+        );
+        let plans = ActionPlanStore::new();
+        let plan = plans.create_for_task("plan_world".into(), &task, None, None);
+
+        assert_eq!(plan.world_artifacts.len(), 1);
+        assert!(plan
+            .steps
+            .iter()
+            .any(|step| step.id == "world_artifact_context"
+                && step.payload["artifacts"][0]["path"] == "Artifacts/web_clip/example.md"));
+    }
+
+    #[test]
+    fn action_plan_payload_world_artifacts_override_task_context() {
+        let store = TaskStore::new();
+        let task = store.create(
+            "task_override".into(),
+            "Use explicit clip".into(),
+            "ui.frontend".into(),
+            70,
+            None,
+            Vec::new(),
+            serde_json::json!({
+                "world_artifacts": ["Artifacts/note/old.md"]
+            }),
+        );
+        let plans = ActionPlanStore::new();
+        let explicit_refs = parse_world_artifact_refs(&serde_json::json!({
+            "world_artifacts": [
+                {
+                    "path": "Artifacts/draft/new.md",
+                    "kind": "draft",
+                    "title": "New Draft"
+                }
+            ]
+        }));
+        let plan = plans.create_for_task("plan_override".into(), &task, None, Some(explicit_refs));
+
+        assert_eq!(plan.world_artifacts.len(), 1);
+        assert_eq!(plan.world_artifacts[0].path, "Artifacts/draft/new.md");
+        assert_eq!(plan.world_artifacts[0].kind.as_deref(), Some("draft"));
     }
 }

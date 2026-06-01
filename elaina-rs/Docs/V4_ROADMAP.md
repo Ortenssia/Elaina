@@ -1,10 +1,10 @@
 # V4 Roadmap
 
-Target: `elaina-personal-role-os-v4.3`
+Target: `elaina-personal-role-os-v4.4`
 
 Baseline: `object-architecture-v3.3.0`
 
-Current release gate: `object-architecture-v4.3.0`
+Current release gate: `object-architecture-v4.4.0`
 
 ## Positioning
 
@@ -221,3 +221,16 @@ Deliverables:
 - Keep all artifact retrieval restricted to `Characters/Elaina/World/Artifacts`.
 - Preserve the Memora boundary: artifact search is not memory search and does not read long-term memory databases.
 - Extend release-gate checks so World capture/retrieval tools, docs, and runtime version cannot drift.
+
+## v4.4.0 World Artifact Planning Context
+
+v4.4.0 connects saved World artifacts to the action-plan loop. This is the missing bridge between "Elaina captured something" and "Elaina can use that captured thing as an explicit input for a later task."
+
+Deliverables:
+
+- Bump readiness and v4 release gate reporting to `object-architecture-v4.4.0`.
+- Add `ActionPlan.world_artifacts` and `WorldArtifactReference` so plans persist artifact inputs.
+- Insert a default `world_artifact_context` action step when a task or plan references World artifacts.
+- Add `settings_read { scope: "world_artifacts" }` for structured context by explicit paths, query, kind, or list mode.
+- Keep the scope restricted to `Characters/Elaina/World/Artifacts` and keep artifact context separate from Memora memory.
+- Extend release-gate checks so World planning context, docs, and runtime version cannot drift.

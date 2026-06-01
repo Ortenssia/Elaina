@@ -116,11 +116,81 @@ pub fn search_world_artifacts(query: &str, kind: Option<&str>, limit: usize) -> 
     }
 }
 
+pub fn build_world_artifact_context(
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    build_world_artifact_context_in_world(&crate::loader::paths::get_elaina_world_dir(), payload)
+}
+
 pub fn read_world_artifact(path: &str) -> String {
     match read_world_artifact_in_world(&crate::loader::paths::get_elaina_world_dir(), path) {
         Ok(content) => content,
         Err(error) => format!("Error reading Elaina World artifact: {}", error),
     }
+}
+
+fn build_world_artifact_context_in_world(
+    world_dir: &Path,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let limit = payload
+        .get("limit")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(10) as usize;
+    let kind = payload.get("kind").and_then(serde_json::Value::as_str);
+    let query = payload.get("query").and_then(serde_json::Value::as_str);
+    let paths = artifact_paths_from_payload(payload);
+
+    let artifacts = if !paths.is_empty() {
+        paths
+            .iter()
+            .take(limit.clamp(1, 100))
+            .map(|path| {
+                let content = read_world_artifact_in_world(world_dir, path)?;
+                Ok(serde_json::json!({
+                    "path": path,
+                    "kind": kind_from_artifact_path(path),
+                    "title": title_from_markdown(&content),
+                    "content": content,
+                }))
+            })
+            .collect::<Result<Vec<_>, String>>()?
+    } else if let Some(query) = query.filter(|query| !query.trim().is_empty()) {
+        search_world_artifacts_in_world(world_dir, query, kind, limit)?
+            .into_iter()
+            .map(|hit| {
+                serde_json::json!({
+                    "path": hit.entry.relative_path,
+                    "kind": hit.entry.kind,
+                    "title": hit.entry.title,
+                    "snippet": hit.snippet,
+                    "modified": hit.entry.modified.map(|time| time.to_rfc3339()),
+                })
+            })
+            .collect()
+    } else {
+        list_world_artifacts_in_world(world_dir, kind, limit)?
+            .into_iter()
+            .map(|entry| {
+                serde_json::json!({
+                    "path": entry.relative_path,
+                    "kind": entry.kind,
+                    "title": entry.title,
+                    "modified": entry.modified.map(|time| time.to_rfc3339()),
+                })
+            })
+            .collect()
+    };
+
+    Ok(serde_json::json!({
+        "version": "elaina.world.artifact-context.v1",
+        "storage_root": "Characters/Elaina/World/Artifacts",
+        "query": query,
+        "kind": kind,
+        "limit": limit.clamp(1, 100),
+        "artifacts": artifacts,
+        "memory_boundary": "Memora remains the memory home; World artifact context reads only action-created files.",
+    }))
 }
 
 fn write_world_artifact_in_world(
@@ -354,6 +424,69 @@ fn strip_artifacts_prefix(relative_path: &str) -> PathBuf {
     } else {
         path
     }
+}
+
+fn artifact_paths_from_payload(payload: &serde_json::Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    for key in ["paths", "world_artifact_paths"] {
+        if let Some(items) = payload.get(key).and_then(serde_json::Value::as_array) {
+            for path in items.iter().filter_map(serde_json::Value::as_str) {
+                push_artifact_path(&mut paths, path);
+            }
+        }
+    }
+    if let Some(items) = payload
+        .get("artifacts")
+        .or_else(|| payload.get("world_artifacts"))
+        .and_then(serde_json::Value::as_array)
+    {
+        for item in items {
+            match item {
+                serde_json::Value::String(path) => push_artifact_path(&mut paths, path),
+                serde_json::Value::Object(map) => {
+                    if let Some(path) = map.get("path").and_then(serde_json::Value::as_str) {
+                        push_artifact_path(&mut paths, path);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    paths
+}
+
+fn push_artifact_path(paths: &mut Vec<String>, path: &str) {
+    let path = path.trim();
+    if !path.is_empty() && !paths.iter().any(|existing| existing == path) {
+        paths.push(path.to_string());
+    }
+}
+
+fn kind_from_artifact_path(path: &str) -> Option<String> {
+    let path = PathBuf::from(path);
+    let mut components = path.components();
+    match components.next() {
+        Some(Component::Normal(first))
+            if first
+                .to_str()
+                .is_some_and(|value| value.eq_ignore_ascii_case(ARTIFACTS_DIR)) =>
+        {
+            components.next().and_then(|component| match component {
+                Component::Normal(value) => value.to_str().map(ToString::to_string),
+                _ => None,
+            })
+        }
+        Some(Component::Normal(first)) => first.to_str().map(ToString::to_string),
+        _ => None,
+    }
+}
+
+fn title_from_markdown(content: &str) -> Option<String> {
+    content
+        .lines()
+        .find_map(|line| line.strip_prefix("# ").map(str::trim))
+        .filter(|title| !title.is_empty())
+        .map(ToString::to_string)
 }
 
 fn normalize_kind(kind: &str) -> Result<String, String> {
@@ -591,5 +724,56 @@ mod tests {
 
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].entry.kind, "draft");
+    }
+
+    #[test]
+    fn artifact_context_reads_explicit_paths() {
+        let world_dir = test_world_dir("context-paths");
+        let path = write_world_artifact_in_world(
+            &world_dir,
+            "web_clip",
+            "Context Page",
+            "Saved page body",
+            Some("https://example.com"),
+        )
+        .expect("write artifact");
+
+        let context = build_world_artifact_context_in_world(
+            &world_dir,
+            &serde_json::json!({ "artifacts": [{ "path": path }] }),
+        )
+        .expect("build context");
+
+        assert_eq!(context["version"], "elaina.world.artifact-context.v1");
+        assert_eq!(context["artifacts"][0]["title"], "Context Page");
+        assert!(context["artifacts"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Saved page body"));
+    }
+
+    #[test]
+    fn artifact_context_searches_query_without_reading_memora() {
+        let world_dir = test_world_dir("context-search");
+        write_world_artifact_in_world(
+            &world_dir,
+            "note",
+            "Searchable Note",
+            "An action-created World note about citrine weather.",
+            None,
+        )
+        .expect("write artifact");
+
+        let context = build_world_artifact_context_in_world(
+            &world_dir,
+            &serde_json::json!({ "query": "citrine", "kind": "note" }),
+        )
+        .expect("build context");
+
+        assert_eq!(context["artifacts"][0]["kind"], "note");
+        assert!(context["memory_boundary"]
+            .as_str()
+            .unwrap()
+            .contains("Memora"));
     }
 }

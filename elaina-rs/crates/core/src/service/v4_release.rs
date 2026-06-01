@@ -190,7 +190,7 @@ pub fn build_v4_release_gate_snapshot(
         ),
         requirement(
             "world_artifact_library",
-            "World action artifact capture and retrieval",
+            "World action artifact capture, retrieval, and plan context",
             true,
             serde_json::json!({
                 "storage_root": "Characters/Elaina/World/Artifacts",
@@ -204,6 +204,8 @@ pub fn build_v4_release_gate_snapshot(
                 "artifact_kinds": ["note", "web_clip", "drawing", "observation", "draft"],
                 "capture_pipeline": "clip_web_page_to_world reads public http/https pages through the lightweight page reader and persists them as web_clip artifacts",
                 "retrieval_pipeline": "search_world_artifacts scans bounded markdown artifacts by keyword and kind",
+                "plan_context_pipeline": "ActionPlan.world_artifacts and the world_artifact_context step make World artifacts explicit task inputs",
+                "runtime_scope": "settings_read { scope: \"world_artifacts\" }",
                 "memory_boundary": "Memora remains the memory home; World stores action-created external artifacts."
             }),
         ),
@@ -228,9 +230,9 @@ pub fn build_v4_release_gate_snapshot(
     let ready = final_checks.iter().all(|check| check.ok);
 
     V4ReleaseGateSnapshot {
-        version: "object-architecture-v4.3.0",
-        target: "elaina-personal-role-os-v4.3",
-        baseline: "object-architecture-v4.2.0",
+        version: "object-architecture-v4.4.0",
+        target: "elaina-personal-role-os-v4.4",
+        baseline: "object-architecture-v4.3.0",
         ready,
         generated_at: Utc::now(),
         backend_protocol,
@@ -375,9 +377,9 @@ mod tests {
             "elaina.backend.v1.0",
         );
 
-        assert_eq!(snapshot.version, "object-architecture-v4.3.0");
-        assert_eq!(snapshot.target, "elaina-personal-role-os-v4.3");
-        assert_eq!(snapshot.baseline, "object-architecture-v4.2.0");
+        assert_eq!(snapshot.version, "object-architecture-v4.4.0");
+        assert_eq!(snapshot.target, "elaina-personal-role-os-v4.4");
+        assert_eq!(snapshot.baseline, "object-architecture-v4.3.0");
         assert!(snapshot.ready);
         assert!(snapshot
             .platform_requirements
