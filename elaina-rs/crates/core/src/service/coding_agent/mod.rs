@@ -1,0 +1,11 @@
+//! Coding-agent session service (Phase 1: read-only).
+//!
+//! This module owns the session data model, file-backed session store, and
+//! read-only capability descriptors. No process execution, git mutation, or
+//! write paths are available yet.
+//!
+//! See `Docs/CODING_AGENT_ORCHESTRATION_PLAN.md` for the full roadmap.
+
+pub mod session;
+pub mod store;
+pub mod capabilities;
