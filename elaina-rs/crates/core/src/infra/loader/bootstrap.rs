@@ -249,6 +249,17 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     registry.register_capability(set_system_volume)?;
     registry.register_capability(change_avatar_skin)?;
 
+    // Phase 1 (coding_agent): Register service.coding_agent + read-only capabilities
+    registry.register_object(Arc::new(DescriptorObject::new(ObjectMetadata::new(
+        "service.coding_agent",
+        ObjectType::Service,
+        "Coding Agent Service",
+    ))))?;
+    let coding_read_status = Arc::new(crate::service::coding_agent::capabilities::ReadStatusCapability::new());
+    let coding_read_log_tail = Arc::new(crate::service::coding_agent::capabilities::ReadLogTailCapability::new());
+    registry.register_capability(coding_read_status)?;
+    registry.register_capability(coding_read_log_tail)?;
+
     // Scan and load plugin manifests + discover runtime implementations
     let plugins_dir = get_project_root().join("Plugins");
     if plugins_dir.exists() {
