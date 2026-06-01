@@ -5,5 +5,8 @@
 //! collection. It depends on `interface::coding_adapter` for the trait
 //! contract and `domain` for structured state where needed.
 
+pub mod claude_code;
+pub mod codex;
 pub mod fake;
 pub mod mcp_contract;
+pub mod process;

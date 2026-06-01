@@ -5,6 +5,7 @@ use crate::infra::database::MemoryRepo;
 use crate::engine::dialogue_engine::DialogueEngine;
 use crate::engine::multimodal_engine::MultimodalEngine;
 use crate::interface::bus::EventBus;
+use crate::interface::coding_adapter::CodingToolAdapter;
 use crate::interface::{AppObject, DescriptorObject, ObjectMetadata, ObjectRegistry, ObjectType};
 use crate::runtime::AppRuntime;
 use crate::infra::loader::config::load_runtime_config;
@@ -264,9 +265,24 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     let sessions_dir = get_project_root()
         .join(".elaina")
         .join("coding_sessions");
-    let fake_adapter = Arc::new(crate::infra::coding_agent::fake::FakeAdapter::new(sessions_dir));
+    let fake_adapter = Arc::new(crate::infra::coding_agent::fake::FakeAdapter::new(sessions_dir.clone()));
     runtime.adapter_registry.register(fake_adapter.clone() as Arc<dyn crate::interface::coding_adapter::CodingToolAdapter>)?;
     registry.register_object(fake_adapter as Arc<dyn AppObject>)?;
+
+    // Phase 3 (coding_agent): Register Codex and Claude Code backend adapters
+    let codex_adapter = Arc::new(crate::infra::coding_agent::codex::CodexAdapter::new(sessions_dir.clone()));
+    let claude_code_adapter = Arc::new(crate::infra::coding_agent::claude_code::ClaudeCodeAdapter::new(sessions_dir));
+    let codex_installed = codex_adapter.is_installed();
+    let claude_installed = claude_code_adapter.is_installed();
+    runtime.adapter_registry.register(codex_adapter.clone() as Arc<dyn crate::interface::coding_adapter::CodingToolAdapter>)?;
+    runtime.adapter_registry.register(claude_code_adapter.clone() as Arc<dyn crate::interface::coding_adapter::CodingToolAdapter>)?;
+    registry.register_object(codex_adapter as Arc<dyn AppObject>)?;
+    registry.register_object(claude_code_adapter as Arc<dyn AppObject>)?;
+    tracing::info!(
+        "Coding-tool adapters: codex={} claude_code={}",
+        if codex_installed { "installed" } else { "not_installed" },
+        if claude_installed { "installed" } else { "not_installed" },
+    );
 
     // Scan and load plugin manifests + discover runtime implementations
     let plugins_dir = get_project_root().join("Plugins");
