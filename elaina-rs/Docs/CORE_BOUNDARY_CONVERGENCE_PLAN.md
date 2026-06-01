@@ -22,7 +22,9 @@ ops       = diagnostics and release evidence
 
 The main rule is local-first change: start in the owner folder, expand only when a boundary is crossed.
 
-## Phase 1: Freeze The Documentation Entry Points
+## Phase 1: Freeze The Documentation Entry Points ✅
+
+**Status: Done** (verified 2026-06-02 — docs already organized, retired layers absent, `cargo check --workspace` passes)
 
 Purpose: prevent new architecture drift.
 
@@ -63,12 +65,47 @@ Work:
 - Keep `runtime` as the tick entrypoint and execution-policy boundary.
 - Preserve existing settings payloads.
 
-Acceptance:
+Concrete split map for `domain/life/mod.rs` (~1280 lines, the main file to split):
+
+```text
+domain/life/mod.rs → domain/life/state.rs  [LifeState, LifeConfig, LifeEventRecord structs + Default impls — lines 34-103]
+domain/life/mod.rs → domain/life/rules.rs  [classify_dialogue_emotion_event, expression_id_for_mood,
+                                             voice_tone_for_mood, dialogue_style_for_state, need_value,
+                                             rhythm_weighted_dominant_need, effect_label_for_emotion_event,
+                                             monologue_for_emotion_event — lines 740-901]
+domain/life/mod.rs → domain/life/mod.rs     [keep: pub mod declarations + re-exports for state, rules, submodules]
+domain/life/mod.rs → engine/life/mod.rs     [LifeEngine struct + new(), tick(), record_interaction(),
+                                             record_emotion_event(), snapshot methods, intent marking methods,
+                                             apply_time_phase_emotion(), apply_emotion_event(),
+                                             expression_advice(), relationship/rhythm snapshots,
+                                             generate_tick_monologue(), push_monologue(),
+                                             push_relationship_milestones(), monologue_state_ref()
+                                             — lines 106-719]
+domain/life/mod.rs → infra/life_persistence.rs [save_state(), load_state() — lines 721-737]
+domain/life/mod.rs → domain/life/tests.rs   [cfg(test) module — lines 903-1280; some tests are integration-shaped
+                                             and may stay alongside LifeEngine in engine/life/]
+```
+
+Key dependency rule enforced by this split:
+- `domain/life/state.rs` and `domain/life/rules.rs` import only `crate::interface` + submodules (emotion, energy, intent, etc.) — no `std::path`, `std::fs`, `infra`, `service`, or `runtime`
+- `engine/life/mod.rs` imports `domain/life` (state + rules), never calls `std::fs` directly — it calls `infra/life_persistence` for I/O
+- `infra/life_persistence.rs` imports `domain/life::state::LifeState`, uses `std::fs`, re-exposes `load()`/`save()` to engine
+- `runtime/mod.rs` changes from `use crate::domain::life::LifeEngine` to `use crate::engine::life::LifeEngine`
+
+Persistence store target:
+- `infra/life_persistence.rs` owns `life_state.json` path resolution, serialization, and filesystem I/O
+- `LifeEngine::new()` accepts `LifeState` directly (loaded by runtime or bootstrap via infra), breaking the hidden filesystem dependency in the constructor
+
+Code acceptance:
 
 ```powershell
+rg "std::(path|fs)" crates/core/src/domain/life
+rg "use crate::(runtime|service|infra|engine|renderer|plugin|ops)" crates/core/src/domain/life
 cargo test -p elaina-core -- --test-threads=1
 npm run check:protocol
 ```
+
+The first two searches should have no matches in production code after Phase 2 (test modules may use broader imports).
 
 Behavior acceptance:
 
@@ -95,6 +132,13 @@ Work:
 - Move provider-backed embeddings, consolidation, lore generation, and maintenance prompts out of `domain/memory`.
 - Move `MemoryService` object/capability wrapper into a service-owned memory facade.
 - Remove direct dependency on concrete database models from pure memory logic where possible.
+
+DTO strategy for `domain/memory/models.rs`:
+- `MemoryContext` currently imports concrete database structs `{CharacterState, DialogueTurn, LoreEntry, UserFact}` from `crate::infra::database::models`.
+- These types (`LoreEntry`, etc.) are already lifted into `crate::interface` per the import policy cleanup (see CORE_ORGANIZATION_REFACTOR_PLAN.md §Import Policy Enforcement).
+- **Decision**: redefine `MemoryContext` to use `crate::interface` DTOs (`crate::interface::LoreEntry`, etc.) instead of `crate::infra::database::models::*`. If an interface-level DTO is missing for a type, lift it now. Do NOT define duplicate neutral domain DTOs — interface is the shared contract base and is the correct home for cross-layer value types.
+- Pure matching/scoring code (`semantic.rs`, `scheduler.rs`, `rules.rs`) should import from `crate::interface`, never from `crate::infra::database::models`.
+- Repository adapters in `infra/database` continue owning the SQLite-backed versions of those types and map from database rows into interface DTOs.
 
 Acceptance:
 
@@ -143,30 +187,33 @@ Behavior acceptance:
 - Provider catalog still registers expected descriptors.
 - Existing TTS/ASR/vision/chat behavior remains compatible.
 
-## Phase 5: Fill Out Engine As Agent Behavior Layer
+## Phase 5: Verify Engine Boundary Purity
 
-Purpose: make `engine` own behavior loops rather than provider or lifecycle work.
+Purpose: confirm that engine code obeys the boundary rules after the Life, Memory, and Provider moves of Phases 2–4.
 
-Target ownership:
+This phase does NOT create new engine submodules — `engine/life` was created in Phase 2, `engine/dialogue` fills out naturally through dialogue service work, and the engine directory structure evolves with each phase. This phase is a verification gate, not a structural move.
+
+Target ownership (should already be true after Phases 2–4):
 
 ```text
-engine/life       = Life loop
-engine/dialogue   = dialogue behavior loop
+engine/life       = Life loop orchestration (LifeEngine tick + intent lifecycle)
+engine/dialogue   = dialogue behavior loop, state-machine progression
 engine/behavior   = proactive behavior and scheduling decisions if needed
 engine/expression = behavior/style resolution if it is not purely render state
 ```
 
 Work:
 
-- Keep engines focused on decision loops, state-machine progression, and orchestration.
-- Make engines use domain rules and service abilities.
-- Keep provider clients, database, filesystem, process, and network adapters out of engine code.
+- Verify engine code focuses on decision loops, state-machine progression, and orchestration.
+- Verify engines use domain rules and service abilities, not infra adapters directly.
+- Verify provider clients, database, filesystem, process, and network adapters are absent from engine code.
 - Decide whether `expression_resolver.rs` is behavior/style logic, render state, or pure domain expression rules when next touched.
 
 Acceptance:
 
 ```powershell
-rg "infra::|reqwest|rusqlite|std::fs" crates/core/src/engine
+rg "infra::|reqwest|rusqlite|std::fs|std::path" crates/core/src/engine
+rg "use crate::service::providers" crates/core/src/engine
 cargo test -p elaina-core -- --test-threads=1
 ```
 
@@ -231,11 +278,11 @@ Do not slim runtime first. Runtime is currently large because Life, Memory, Prov
 
 Preferred order:
 
-1. Life OS split.
-2. Memory split.
-3. Provider clients toward infra.
-4. Engine behavior layer fill-out.
-5. Runtime slimming.
+1. Life OS split (creates `engine/life`, extracts `infra/life_persistence`).
+2. Memory split (creates `service/memory` facade, purges `infra::database` imports from domain).
+3. Provider clients toward infra (creates `infra/providers`, updates `service/memory` imports).
+4. Engine boundary verification (confirm no infra/provider leakage in engine after all moves).
+5. Runtime slimming (now safe because engine owns behavior, service owns abilities, infra owns persistence).
 6. Automated boundary checks.
 
-Each phase should preserve behavior unless the phase explicitly says otherwise.
+Each phase should be a single commit. Preserve behavior unless the phase explicitly says otherwise. If behavior tests fail after a move, revert the commit before debugging — do not patch forward across a broken boundary.
