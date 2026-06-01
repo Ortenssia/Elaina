@@ -34,7 +34,7 @@ const files = {
   supervisor: read("crates", "core", "src", "infra", "supervisor", "mod.rs"),
   tauriLib: read("crates", "tauri", "src", "lib.rs"),
   tauriProtocol: read("crates", "tauri", "src", "commands", "protocol.rs"),
-  lifeEngine: read("crates", "core", "src", "domain", "life", "mod.rs"),
+  lifeEngine: read("crates", "core", "src", "engine", "life", "mod.rs"),
   lifeIntent: read("crates", "core", "src", "domain", "life", "intent.rs"),
   relationship: read("crates", "core", "src", "domain", "life", "relationship.rs"),
   timeAwareness: read("crates", "core", "src", "domain", "life", "time_awareness.rs"),
