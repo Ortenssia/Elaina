@@ -232,18 +232,18 @@ impl AppRuntime {
         }
     }
 
-    /// Enforce capability descriptor metadata policy.
+    /// Enforce capability descriptor metadata policy (Fix 2 + Step 5).
     ///
     /// If the command targets a registered capability, reads its descriptor
-    /// metadata and adjusts the decision accordingly:
-    /// - `requires_grant: true` → mark as protected (triggers SecurityGrant lookup)
-    /// - `sensitivity: dangerous` + agent source → mark as protected
+    /// metadata and adjusts the decision:
+    /// - `requires_grant: true` → deny-by-default unless source is statically
+    ///   allowed or a SecurityGrant matches
+    /// - `sensitivity: dangerous` + agent.* source → always deny unless grant
     fn apply_capability_metadata_policy(
         &self,
         decision: &mut SecurityDecision,
         command: &AppCommand,
     ) {
-        // Only apply to capability targets
         let target = &command.target;
         if !target.starts_with("capability.") {
             return;
@@ -265,34 +265,40 @@ impl AppRuntime {
                     .map(|s| s.to_string());
                 (requires_grant, sensitivity)
             }
-            _ => return, // capability not found — skip
+            _ => return,
         };
 
-        // Enforce requires_grant
+        // Sources that may invoke requires_grant capabilities without
+        // a user SecurityGrant. These are internal system services.
+        let is_system_source = command.source.starts_with("system.")
+            || command.source == "runtime.elaina"
+            || command.source == "ui.frontend";
+
+        // ── requires_grant: deny-by-default ──────────────────────
         if requires_grant {
             decision.protected = true;
-            if !decision.allowed {
-                let original_reason = decision.reason.clone();
+            if !is_system_source {
+                // Deny now; the SecurityGrant lookup in
+                // authorize_command_with_audit may override this.
+                decision.allowed = false;
                 decision.reason = format!(
-                    "Capability '{}' requires an explicit security grant. {}",
-                    target, original_reason
+                    "Capability '{}' requires an explicit security grant for source '{}'",
+                    target, command.source
                 );
             }
         }
 
-        // Enforce sensitivity policy for agent-sourced commands
+        // ── Sensitivity: dangerous + agent.* → always require grant ──
         if sensitivity.as_deref() == Some("dangerous")
-            && command.source.starts_with("agent.")
-            && decision.allowed
-        {
+            && command.source.starts_with("agent.") {
             decision.protected = true;
-            // For dangerous agent-sourced calls, require an explicit grant
-            // even if the static ACL allows it
-            decision.allowed = false;
-            decision.reason = format!(
-                "Sensitive capability '{}' requires an explicit security grant for agent principal '{}'",
-                target, command.source
-            );
+            if !is_system_source {
+                decision.allowed = false;
+                decision.reason = format!(
+                    "Dangerous capability '{}' requires an explicit security grant for agent principal '{}'",
+                    target, command.source
+                );
+            }
         }
     }
 
