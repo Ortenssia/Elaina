@@ -5,7 +5,7 @@ use futures::Stream;
 use serde_json::Value;
 
 use crate::infra::loader::config::RuntimeConfig;
-use crate::service::providers::openai_compat_client::OpenAiCompatClient;
+use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 
 /// Stream tokens from the LLM, falling back to backup provider on error.

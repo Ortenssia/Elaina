@@ -159,7 +159,9 @@ Behavior acceptance:
 - World-book search behavior remains compatible.
 - Memory profile and audit settings payloads remain compatible.
 
-## Phase 4: Move Provider Clients Toward Infra
+## Phase 4: Move Provider Clients Toward Infra ✅
+
+**Status: Done** (verified 2026-06-02 — 177 tests pass, zero warnings)
 
 Purpose: separate external API mechanics from application service facades.
 

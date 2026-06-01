@@ -4,7 +4,7 @@ use crate::infra::loader::config::MemoryConfig;
 use crate::domain::memory::models::MemoryContext;
 use crate::domain::memory::scheduler::{WorkingMemoryBudget, WorkingMemoryScheduler};
 use crate::service::memory::semantic_retriever::SemanticMemoryRetriever;
-use crate::service::providers::openai_compat_client::OpenAiCompatClient;
+use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 
 pub struct LoreBudget {

@@ -4,7 +4,7 @@ use std::sync::RwLock;
 use crate::domain::memory::semantic::{cosine_similarity, stable_text_hash};
 use crate::infra::database::MemoryRepo;
 use crate::interface::LoreEntry;
-use crate::service::providers::openai_compat_client::OpenAiCompatClient;
+use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 
 const DEFAULT_SEMANTIC_THRESHOLD: f32 = 0.70;

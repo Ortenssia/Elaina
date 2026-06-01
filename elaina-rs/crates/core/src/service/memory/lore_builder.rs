@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use crate::service::providers::openai_compat_client::OpenAiCompatClient;
+use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 
 pub async fn generate_lore_from_seed(

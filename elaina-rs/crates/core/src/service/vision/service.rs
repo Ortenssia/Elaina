@@ -8,7 +8,7 @@ use crate::interface::{
     ObjectMetadata, ObjectType,
 };
 use crate::infra::loader::config::RuntimeConfig;
-use crate::service::providers::openai_compat_client::OpenAiCompatClient;
+use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 
 pub struct VisionService {

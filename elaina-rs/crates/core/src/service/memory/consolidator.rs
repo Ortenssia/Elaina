@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use crate::infra::database::MemoryRepo;
 use crate::domain::memory::rules::{clamp_intimacy, normalize_mood, sanitize_memory_key};
-use crate::service::providers::openai_compat_client::OpenAiCompatClient;
+use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 
 const CONSOLIDATION_SYSTEM_PROMPT: &str = r##"You are a memory consolidation assistant for the character Elaina (イレイナ), the Ashen Witch.

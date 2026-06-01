@@ -16,7 +16,7 @@ use crate::service::dialogue::bilingual_parser::{BilingualReply, BilingualStream
 use crate::service::dialogue::prompt_builder::build_dialogue_prompt;
 use crate::service::dialogue::stream_runner::stream_agent_chat;
 use crate::service::memory::MemoryService;
-use crate::service::providers::openai_compat_client::OpenAiCompatClient;
+use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 
 pub struct DialogueService {
