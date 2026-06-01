@@ -112,23 +112,58 @@ function groupCapabilitiesByCategory(
   return sorted;
 }
 
-/// One-time migration: push any localStorage agent profiles into the backend store,
-/// then clear the localStorage key so migration only runs once.
+/// Migration marker written to localStorage after a successful merge.
+/// When this key exists, migration is complete and should not run again.
+const MIGRATION_MARKER = "elaina_agent_profiles_migrated_v2";
+
+/// One-time migration: merge localStorage agent profiles into the backend,
+/// verify every legacy ID was preserved, then clear localStorage.
+///
+/// Merge rule (enforced server-side):
+/// - Same ID exists + backend is newer → keep backend
+/// - Same ID exists + legacy is newer → update from legacy
+/// - Missing ID → insert from legacy
 async function migrateAgentProfilesToBackend(): Promise<boolean> {
+  // Migration already completed
+  if (localStorage.getItem(MIGRATION_MARKER)) return false;
+
   const legacy = loadJson<AgentProfile[]>("elaina_agent_profiles", []);
-  if (legacy.length === 0) return false;
+  if (legacy.length === 0) {
+    // Nothing to migrate — mark done so we don't check again
+    localStorage.setItem(MIGRATION_MARKER, "1");
+    return false;
+  }
+
+  const legacyIds = new Set(legacy.map((p) => p.id));
 
   try {
+    // Send all legacy profiles regardless of backend state.
+    // The backend merge logic preserves newer backend versions.
+    await commandBus.migrateAgentProfilesFromLocalstorage(JSON.stringify(legacy));
+
+    // Verify: every legacy ID must now exist in backend
     const backend = await commandBus.getAgentProfiles();
-    if (backend.length > 0) {
-      localStorage.removeItem("elaina_agent_profiles");
+    const backendIds = new Set(backend.map((p) => p.id));
+    const missing = [...legacyIds].filter((id) => !backendIds.has(id));
+
+    if (missing.length > 0) {
+      console.warn(
+        "Agent profile migration incomplete — missing IDs:",
+        missing,
+        "— legacy data preserved in localStorage"
+      );
       return false;
     }
 
-    await commandBus.migrateAgentProfilesFromLocalstorage(JSON.stringify(legacy));
+    // All legacy IDs verified. Clear localStorage and set migration marker.
     localStorage.removeItem("elaina_agent_profiles");
+    localStorage.setItem(MIGRATION_MARKER, "1");
+    console.info(
+      `Agent profiles migrated: ${legacy.length} legacy profile(s) merged into backend.`
+    );
     return true;
   } catch (error) {
+    // On failure, preserve localStorage so migration can retry next load
     console.warn("Agent profile migration from localStorage failed:", error);
     return false;
   }

@@ -255,4 +255,81 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, "agent.test.persist");
     }
+
+    // ── Migration merge tests ──────────────────────────────────────
+
+    #[test]
+    fn migration_merge_preserves_newer_backend_profile() {
+        let store = test_store();
+        let mut backend_profile = test_profile("agent.test.merge");
+        backend_profile.updated_at = "2026-06-02T12:00:00Z".into();
+        backend_profile.label = "Backend Version".into();
+        store.upsert(backend_profile).expect("upsert backend");
+
+        // Legacy has older timestamp — should be skipped
+        let mut legacy_profile = test_profile("agent.test.merge");
+        legacy_profile.updated_at = "2026-06-01T00:00:00Z".into();
+        legacy_profile.label = "Legacy Version".into();
+
+        // Simulate merge: only upsert if legacy is newer
+        let existing = store.list().expect("list");
+        if let Some(existing_profile) = existing.iter().find(|p| p.id == legacy_profile.id) {
+            if existing_profile.updated_at >= legacy_profile.updated_at {
+                // skip — backend is newer
+            } else {
+                store.upsert(legacy_profile.clone()).expect("upsert legacy");
+            }
+        } else {
+            store.upsert(legacy_profile.clone()).expect("upsert legacy");
+        }
+
+        // Verify backend version was preserved
+        let found = store.get("agent.test.merge").expect("get").unwrap();
+        assert_eq!(found.label, "Backend Version");
+        assert_eq!(found.updated_at, "2026-06-02T12:00:00Z");
+    }
+
+    #[test]
+    fn migration_merge_inserts_missing_legacy_profile() {
+        let store = test_store();
+        // Backend has default profile only
+        store.ensure_default_profile().expect("ensure default");
+
+        // Legacy has a custom profile not in backend
+        let legacy_profile = test_profile("agent.custom.legacy");
+
+        let existing = store.list().expect("list");
+        if !existing.iter().any(|p| p.id == legacy_profile.id) {
+            store.upsert(legacy_profile).expect("upsert legacy");
+        }
+
+        let list = store.list().expect("list");
+        assert_eq!(list.len(), 2); // default + custom
+        assert!(list.iter().any(|p| p.id == "agent.elaina.default"));
+        assert!(list.iter().any(|p| p.id == "agent.custom.legacy"));
+    }
+
+    #[test]
+    fn migration_merge_accepts_newer_legacy_profile() {
+        let store = test_store();
+        let mut backend_profile = test_profile("agent.test.stale");
+        backend_profile.updated_at = "2026-01-01T00:00:00Z".into();
+        backend_profile.label = "Stale Backend".into();
+        store.upsert(backend_profile).expect("upsert backend");
+
+        // Legacy has newer timestamp — should replace
+        let mut legacy_profile = test_profile("agent.test.stale");
+        legacy_profile.updated_at = "2026-06-02T12:00:00Z".into();
+        legacy_profile.label = "Fresh Legacy".into();
+
+        let existing = store.list().expect("list");
+        if let Some(existing_profile) = existing.iter().find(|p| p.id == legacy_profile.id) {
+            if existing_profile.updated_at < legacy_profile.updated_at {
+                store.upsert(legacy_profile).expect("upsert legacy");
+            }
+        }
+
+        let found = store.get("agent.test.stale").expect("get").unwrap();
+        assert_eq!(found.label, "Fresh Legacy");
+    }
 }

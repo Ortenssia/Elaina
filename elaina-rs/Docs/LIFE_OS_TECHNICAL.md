@@ -191,4 +191,4 @@ npm run smoke:readiness
 npm run smoke:v4-release
 ```
 
-As of v5.5, `cargo test -p elaina-core` is expected to pass with `187 passed, 6 ignored`.
+As of v5.5, `cargo test -p elaina-core` is expected to pass with `190 passed, 6 ignored`.

@@ -52,14 +52,20 @@ pub fn delete_agent_profile(
     ctx.runtime.agent_profile_store.delete(&id).map_err(|e| e.to_string())
 }
 
-/// One-time migration: import agent profiles from frontend localStorage.
-/// Called once by the frontend on first load after upgrade.
+/// One-time migration: merge agent profiles from frontend localStorage.
+///
+/// Merge rule:
+/// - Same ID exists in backend AND backend updated_at >= legacy updated_at → keep backend
+/// - Same ID exists in backend AND backend updated_at <  legacy updated_at → update from legacy
+/// - Missing ID → insert legacy
+///
+/// Never deletes existing backend profiles.
 #[tauri::command]
 pub fn migrate_agent_profiles_from_localstorage(
     state: State<'_, ManagedAppState>,
     profiles_json: String,
 ) -> Result<(), String> {
-    let profiles: Vec<AgentProfile> =
+    let legacy: Vec<AgentProfile> =
         serde_json::from_str(&profiles_json).map_err(|e| format!("Invalid JSON: {e}"))?;
     let state = state
         .lock()
@@ -68,8 +74,20 @@ pub fn migrate_agent_profiles_from_localstorage(
         .app_context
         .as_ref()
         .ok_or_else(|| "App context not initialized".to_string())?;
-    for profile in profiles {
-        ctx.runtime.agent_profile_store.upsert(profile).map_err(|e| e.to_string())?;
+    let store = &ctx.runtime.agent_profile_store;
+
+    let existing = store.list().map_err(|e| e.to_string())?;
+
+    for legacy_profile in legacy {
+        if let Some(existing_profile) = existing.iter().find(|p| p.id == legacy_profile.id) {
+            // Keep the newer version
+            if existing_profile.updated_at >= legacy_profile.updated_at {
+                continue; // backend is newer or same — skip
+            }
+        }
+        // Insert or update from legacy
+        store.upsert(legacy_profile).map_err(|e| e.to_string())?;
     }
+
     Ok(())
 }
