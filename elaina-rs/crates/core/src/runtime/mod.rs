@@ -232,12 +232,83 @@ impl AppRuntime {
         }
     }
 
+    /// Enforce capability descriptor metadata policy.
+    ///
+    /// If the command targets a registered capability, reads its descriptor
+    /// metadata and adjusts the decision accordingly:
+    /// - `requires_grant: true` → mark as protected (triggers SecurityGrant lookup)
+    /// - `sensitivity: dangerous` + agent source → mark as protected
+    fn apply_capability_metadata_policy(
+        &self,
+        decision: &mut SecurityDecision,
+        command: &AppCommand,
+    ) {
+        // Only apply to capability targets
+        let target = &command.target;
+        if !target.starts_with("capability.") {
+            return;
+        }
+
+        // Read descriptor metadata
+        let (requires_grant, sensitivity) = match self.registry.get_capability(target) {
+            Ok(Some(cap)) => {
+                let desc = cap.descriptor();
+                let requires_grant = desc
+                    .extra
+                    .get("requires_grant")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let sensitivity = desc
+                    .extra
+                    .get("sensitivity")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| s.to_string());
+                (requires_grant, sensitivity)
+            }
+            _ => return, // capability not found — skip
+        };
+
+        // Enforce requires_grant
+        if requires_grant {
+            decision.protected = true;
+            if !decision.allowed {
+                let original_reason = decision.reason.clone();
+                decision.reason = format!(
+                    "Capability '{}' requires an explicit security grant. {}",
+                    target, original_reason
+                );
+            }
+        }
+
+        // Enforce sensitivity policy for agent-sourced commands
+        if sensitivity.as_deref() == Some("dangerous")
+            && command.source.starts_with("agent.")
+            && decision.allowed
+        {
+            decision.protected = true;
+            // For dangerous agent-sourced calls, require an explicit grant
+            // even if the static ACL allows it
+            decision.allowed = false;
+            decision.reason = format!(
+                "Sensitive capability '{}' requires an explicit security grant for agent principal '{}'",
+                target, command.source
+            );
+        }
+    }
+
     pub fn authorize_command(&self, command: &AppCommand) -> Result<()> {
         self.security_guard.check_permission(command)
     }
 
     pub fn authorize_command_with_audit(&self, command: &AppCommand) -> SecurityDecision {
         let mut decision = self.security_guard.authorize(command);
+
+        // ── Capability metadata policy (Fix 2) ─────────────────────
+        // If the command targets a registered capability whose descriptor
+        // requires a grant, mark the decision as protected so the
+        // SecurityGrant lookup path activates.
+        self.apply_capability_metadata_policy(&mut decision, command);
+
         if decision.protected && !decision.allowed {
             match self.repo.get_security_grant_candidates(
                 &decision.source,
