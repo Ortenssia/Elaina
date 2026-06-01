@@ -1,0 +1,645 @@
+# Core Internal Boundary Standard
+
+This document is the next-stage standard after the top-level `crates/core` cleanup.
+
+The root module layout is now stable. New work should focus on keeping each internal folder honest: domain code describes the model, engine code advances agent behavior, service code exposes application abilities, runtime code hosts the process, and infra code connects external resources.
+
+Related plan: [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md)
+
+## Current Goal
+
+Keep `crates/core/src` organized around ownership, not history.
+
+```text
+interface = stable contracts and cross-layer value types
+domain    = durable state, entities, messages, events, tools, emotion, memory, task rules
+engine    = agent core: decision loops, state machines, dialogue loop, scheduling logic
+service   = application services: chat, memory, voice, plugin, character facades
+runtime   = lifecycle host: startup, shutdown, async tasks, event loop, object hosting
+infra     = external infrastructure: LLM/TTS/ASR clients, database, files, network, process
+renderer  = render state, layout resources, hit testing
+plugin    = plugin manifests, discovery, sidecar runtime
+ops       = diagnostics, release gates, evidence, smoke helpers
+```
+
+Compatibility re-exports are no longer part of the standard. Do not reintroduce `interface::runtime` or `service::{life, task, memory}`.
+
+## Working Metaphor
+
+This metaphor is only a memory aid. The formal ownership rules in this document win when the metaphor is ambiguous.
+
+```text
+domain    = body structure and inner rules
+engine    = brain: thinking, decisions, state progression, behavior loops
+service   = ability pathways: speech, memory, vision, tool use, character-facing abilities
+infra     = external organs/devices: LLM, TTS, ASR, database, files, network, process
+plugin    = pluggable prosthetics or external modules
+renderer  = face and body: expressions, motion, visible state
+interface = neural signal protocol: commands, events, DTOs, traits
+runtime   = life support and scheduler: startup, event loop, permissions, rhythm
+bin       = power button / boot entrypoint
+```
+
+## Runtime Naming Note
+
+`runtime` is a professional term for an OS-shaped application, as long as it means the process execution environment and control surface, not a kernel.
+
+In this project, `runtime` means:
+
+- the host that owns `AppRuntime`
+- object registry and command dispatch entrypoints
+- settings read/write facade
+- startup, shutdown, async task hosting, and event loop ownership
+- security and proactive-mode policy boundary
+- scheduler/task/action execution bridge into engines/services
+- readiness and release gate views
+
+It does not mean:
+
+- a hardware kernel
+- a device driver layer
+- a provider/model inference engine
+- a storage adapter
+
+If a future document needs a more explicit phrase, use "OS runtime host" or "runtime control plane." Keep the public object ID `runtime.elaina` stable unless a versioned protocol migration is planned.
+
+## Architecture Views
+
+Do not mix code dependency rules with runtime flow. They answer different questions.
+
+Code dependency rules answer: "Which layer may import which other layer?"
+
+- `interface` is the shared contract base; every layer may import it.
+- `domain` may import `interface`.
+- `engine` may import `interface`, `domain`, and `service`.
+- `service` may import `interface`, `domain`, and `infra`.
+- `infra` may import `interface` and, when implementing repositories/adapters, `domain`.
+- `runtime` may import `interface`, `domain`, `engine`, `service`, `infra`, `renderer`, `plugin`, and `ops`.
+- `renderer` may import `interface` and `domain`.
+- `plugin` may import `interface` and `infra`.
+- `ops` may import `interface`, `runtime`, `domain`, and `infra`.
+
+Runtime flow rules answer: "How does a command or behavior run?"
+
+- UI/Tauri sends commands, settings requests, or events into `runtime`.
+- `runtime` hosts lifecycle, dispatch, policy gates, and event loop work.
+- `runtime` dispatches behavior progression to `engine`.
+- `engine` applies `domain` rules and asks `service` for application abilities.
+- `service` uses `infra` for provider calls, database access, files, network, and processes.
+- `engine` returns intents, events, or results to `runtime`.
+- `runtime` updates renderer-facing state and emits responses/events outward.
+
+Life OS target split:
+
+```text
+domain/life  = needs, emotion, energy, relationship, time, intents, pure rules
+engine/life  = Life loop, state machine progression, intent generation orchestration
+runtime      = whether intents are allowed to become executable work
+infra        = LifeState persistence and external resources
+```
+
+## Engine, Runtime, Service Boundary
+
+These three layers must stay separate. They are the most likely to blur.
+
+Short rule:
+
+```text
+engine  = what to think or decide
+runtime = whether, when, and under whose lifecycle it may run
+service = how to perform a concrete application ability
+```
+
+Engine owns behavior intelligence:
+
+- decision loops
+- state machines
+- behavior progression
+- dialogue loop orchestration
+- Life loop orchestration
+- intent generation
+- deciding which application abilities are needed
+
+Engine must not own:
+
+- startup/shutdown lifecycle
+- global permission gates
+- settings facade
+- raw provider clients
+- database/file/process/network adapters
+
+Runtime owns the OS host and control boundary:
+
+- startup and shutdown
+- object registration and command entrypoints
+- event loop and async task hosting
+- security/proactive policy boundary
+- task/action execution admission
+- settings facade
+- readiness/release gate exposure
+
+Runtime must not own:
+
+- complex behavior rules that belong in `engine`
+- pure state models that belong in `domain`
+- application ability implementations that belong in `service`
+- raw provider/database/file adapters that belong in `infra`
+
+Service owns application abilities:
+
+- chat facade
+- memory facade
+- voice facade
+- vision/media facade
+- character-facing abilities
+- plugin-facing abilities
+- agent tool abilities
+
+Service must not own:
+
+- global lifecycle
+- security/proactive policy
+- Life state transitions
+- task/action scheduling policy
+- raw external resource mechanics when they are reusable infra adapters
+
+Ownership test:
+
+```text
+Is this deciding what should happen?              -> engine
+Is this deciding whether/when/how it is hosted?   -> runtime
+Is this performing a named capability?            -> service
+Is this calling an external system or storage?    -> infra
+Is this changing state rules or data shape?       -> domain
+```
+
+Example flow:
+
+```text
+runtime receives a UI command
+engine/dialogue chooses the dialogue behavior path
+service/chat performs the chat ability
+infra/provider calls the external LLM API
+service/chat returns an application-level reply
+engine/dialogue emits behavior result/events
+runtime applies policy, updates visible state, and responds outward
+```
+
+## Locality Contract
+
+The goal is not "never look at the whole system." The goal is local-first work:
+
+- Most changes should have one obvious primary owner folder.
+- A change should expand outward only when it crosses a boundary.
+- The boundary crossing should be explicit in imports, DTOs, tests, or docs.
+- If a local change requires touching many unrelated folders, the ownership model is probably leaking.
+
+Local-first means:
+
+```text
+change pure rules        -> start in domain
+change agent behavior    -> start in engine
+change app ability       -> start in service
+change provider adapter  -> start in infra
+change storage/path I/O  -> start in infra
+change lifecycle host    -> start in runtime
+change command actor     -> start in engine when it is an agent loop, runtime when it is host lifecycle
+change render state      -> start in renderer
+change plugin runtime    -> start in plugin
+change release evidence  -> start in ops
+change public contract   -> start in interface and expect wider review
+```
+
+Whole-system review is required when a change:
+
+- modifies `interface` contracts, event payloads, command IDs, capability descriptors, provider descriptors, security contracts, or shared DTOs
+- changes `runtime` dispatch, settings scopes, security policy, scheduler policy, task/action execution, or readiness/release gate meaning
+- changes persistence schema, migration behavior, or paths used outside one adapter
+- adds a new dependency direction not listed in this document
+- introduces compatibility exports or legacy aliases
+- changes frontend/backend protocol payloads
+- touches bootstrap object registration
+- changes public object IDs such as `runtime.elaina`, `service.memory`, or capability IDs
+
+Local-only review is acceptable when:
+
+- the change stays inside one owner folder
+- public protocol payloads do not change
+- imports still follow the dependency rules
+- tests for that folder cover the behavior
+- docs do not advertise a different owner path
+
+If in doubt, prefer a narrow local change plus one explicit boundary adapter over a broad cross-layer edit.
+
+## Change Routing Table
+
+Use this table before editing code:
+
+| Change kind | Primary owner | Usually allowed secondary owners | Must inspect wider system when |
+|---|---|---|---|
+| Life needs, emotion, relationship, intent rules | `domain/life` | `engine/life`, `runtime/settings/life.rs` for exposure | settings payloads, task creation, or security behavior change |
+| Life loop, state machine progression, intent generation orchestration | `engine/life` target | `domain/life`, `infra` for persistence, `service` for optional context | intent semantics, persistence, or runtime policy changes |
+| Task/action state model | `domain/task.rs` | `engine/task` target, `runtime/settings/tasks.rs` | persisted task/action schema or command behavior changes |
+| Memory scoring/rules/budgets | `domain/memory` | `runtime/settings/memory.rs` | repository models or provider calls are involved |
+| Memory embeddings/consolidation/lore generation | `service/memory` target | `infra/providers`, `infra/database` | public `service.memory` behavior or capability schema changes |
+| Dialogue loop/state machine | `engine/dialogue` target | `service/chat`, `service/dialogue`, `domain/life` event feedback | protocol events or frontend rendering contracts change |
+| Chat prompt/reply application service | `service/chat` or `service/dialogue` | `engine/dialogue`, `infra/providers` | command payloads, provider descriptors, or memory contracts change |
+| TTS/ASR/provider implementation | `infra/providers`, `service/voice` facade | `infra/loader/config.rs` | provider descriptors, config schema, or capability IDs change |
+| Vision/media capture ability | `service/vision`, `service/media.rs` | `interface/security.rs`, runtime dispatch | permissions or security audit behavior changes |
+| Scheduler persistence | `infra/scheduler.rs` | `runtime/scheduler_bridge.rs` | job execution policy changes |
+| Config/path loading | `infra/loader` | bootstrap only for wiring | config schema or runtime defaults change |
+| Object registration/bootstrap | `infra/loader/bootstrap.rs` | affected owner modules | object IDs, capability IDs, or startup behavior change |
+| Settings read/write scope | `runtime/settings` | domain/service/infra owner for data source | frontend DTOs or protocol docs change |
+| Security/proactive policy | `runtime`, possibly `service/proactive_os.rs` | `interface/security.rs` for contracts | allow/deny semantics or audit payloads change |
+| Renderable backend state | `renderer` | Web binding code | hit-test protocol or render object schema changes |
+| Plugin manifest/runtime | `plugin` | `infra`, `runtime` tests | grant/security/source attribution semantics change |
+| Release/readiness evidence | `ops` | `runtime/readiness_gate.rs` | version strings or release gate contract changes |
+
+## Folder Work Assignments
+
+Each folder has one cleanup assignment. Do not start broad reshuffles until these assignments are satisfied.
+
+| Folder | Current assignment | Done when |
+|---|---|---|
+| `interface` | Stay pure and stable. | Import scan shows no concrete-layer imports. |
+| `domain` | Pure state and rules; split mixed memory adapters out. | `domain/life` and `domain/task` stay pure; `domain/memory` no longer imports provider clients or concrete database models. |
+| `engine` | Agent core behavior: decision loops, state machines, dialogue loop, scheduling logic. | Engine code advances behavior through domain rules and service abilities without owning provider clients or storage adapters. |
+| `service` | Keep application abilities here, not OS lifecycle or raw provider clients. | Service facades can be changed without touching runtime lifecycle except registration/settings exposure. |
+| `runtime` | Own lifecycle and host policy without becoming a catch-all. | Runtime hosts and dispatches but delegates agent behavior, app abilities, provider calls, and persistence adapters to their owners. |
+| `infra` | Own external resources and keep bootstrap thin. | Bootstrap remains assembly-only; persistence/path/provider changes do not alter business policy. |
+| `renderer` | Own backend render state only. | Renderer has no runtime/service/database imports. |
+| `plugin` | Keep plugins isolated and auditable. | Plugin invocation preserves source/security context without changing core engine code. |
+| `ops` | Observe and validate, do not participate in normal behavior. | No reusable runtime/domain/service module depends on `ops`. |
+
+## Dependency Rules
+
+Allowed dependency direction:
+
+```text
+interface <- every layer
+domain    -> interface
+service   -> interface, domain
+infra     -> interface, domain
+runtime   -> interface, domain, service, infra, engine, renderer, plugin, ops
+engine    -> interface, domain, service
+renderer  -> interface
+plugin    -> interface, infra
+ops       -> interface, runtime, domain, infra
+bin       -> runtime, infra, ops
+```
+
+Temporary exceptions:
+
+- `domain/memory` may still use `infra::database`, `infra::loader::config`, and `service::providers::OpenAiCompatClient` until the memory boundary split is complete.
+- `infra/loader/bootstrap.rs` may wire runtime, engines, services, providers, renderers, and repositories because it is the composition root.
+- Tests may use broader imports when the test is explicitly integration-shaped.
+
+Forbidden in new production code:
+
+- `interface` importing any concrete layer.
+- `domain/life` or `domain/task` importing `runtime`, `service`, `infra`, `engine`, `renderer`, `plugin`, or `ops`.
+- New compatibility re-exports that hide the real owner path.
+- Runtime policy added to `infra/loader/bootstrap.rs`.
+- SQL, filesystem mutation, process spawning, or HTTP provider calls inside pure domain modules.
+- New `shared`, `mainlayer`, or Rust backend `ui` modules without an explicit ownership review.
+- Engine code importing provider clients, database adapters, filesystem paths, or process/network APIs directly instead of going through service/infra boundaries.
+
+## Folder Standards
+
+### interface
+
+Owns:
+
+- Protocol traits and descriptors.
+- Shared value types used across multiple layers.
+- Event types and EventBus transport.
+- Security and registry contracts.
+
+Must not own:
+
+- Runtime settings implementations.
+- Business policy.
+- Provider clients.
+- Persistence adapters.
+
+Acceptance check:
+
+```powershell
+rg -n "use crate::(runtime|service|domain|infra|engine|renderer|plugin|ops)::" crates/core/src/interface
+```
+
+Expected result: no matches.
+
+### domain
+
+Owns:
+
+- State schemas.
+- Deterministic state transitions.
+- Pure rule functions.
+- Stores that are in-memory policy models.
+
+May depend on:
+
+- `interface`
+
+Should not depend on:
+
+- `runtime`
+- `service`
+- `infra`
+- provider clients
+- concrete database models
+
+Current exception:
+
+- `domain/memory` is mixed and needs a split.
+
+Target `domain/memory` shape:
+
+```text
+domain/memory/
+  models.rs           # MemoryContext, budgets, scored entries, audit DTOs
+  rules.rs            # key sanitation, intimacy rules, matching helpers
+  context.rs          # pure assembly from already-loaded inputs
+  semantic.rs         # scoring math and stable hashes without provider clients
+  profile.rs          # profile DTO projection from neutral source structs
+  scheduler.rs        # budgeting and selection rules
+```
+
+Adapter targets outside `domain/memory`:
+
+```text
+service/memory/       # MemoryService, provider-backed embeddings/consolidation/lore generation
+infra/database/       # repository traits and SQLite models
+runtime/settings/     # settings_read memory scopes
+```
+
+### service
+
+Owns:
+
+- Reusable capabilities.
+- Application facades such as chat, memory, voice, plugin-facing abilities, character-facing abilities, and agent tools.
+- Capability-level orchestration around domain rules and infra adapters.
+
+May depend on:
+
+- `interface`
+- `domain`
+- `infra`
+
+Should not own:
+
+- Persistent OS policy.
+- Release gates.
+- Scheduler storage.
+- Domain state transitions that should be deterministic without provider calls.
+- Raw external provider clients when those clients are reusable infrastructure adapters.
+
+Watch item:
+
+- `service/proactive_os.rs` currently evaluates proactive-mode behavior with scheduler/security types. Keep it small. If it becomes runtime policy, move it under `runtime`.
+
+### infra
+
+Owns:
+
+- External LLM/TTS/ASR/vision provider clients.
+- SQLite repositories and migrations.
+- Loader/config/path helpers.
+- Scheduler persistence.
+- Supervisor/process support.
+- VFS support.
+
+May depend on:
+
+- `interface`
+- `domain`
+
+Composition-root exception:
+
+- `infra/loader/bootstrap.rs` may depend on runtime, engines, services, renderer, and providers to assemble the process.
+
+Bootstrap rule:
+
+- Bootstrap wires objects together. It must not decide runtime policy, LifeIntent queue behavior, scheduler execution semantics, security grant behavior, or task/action transitions.
+
+### runtime
+
+Owns:
+
+- `AppRuntime`.
+- Command dispatch.
+- Settings read/write scopes.
+- Scheduler and LifeIntent bridges.
+- Task/action execution policy.
+- Security/proactive-mode enforcement.
+- Readiness and release gate views.
+
+Runtime is allowed to be the broadest dependency node. Keep that breadth visible rather than hiding it behind compatibility exports.
+
+### engine
+
+Owns:
+
+- Agent decision loops.
+- State machine progression.
+- Dialogue loop orchestration.
+- Life loop orchestration.
+- Scheduling logic and intent generation.
+- Behavior-level coordination across domain rules and service abilities.
+
+May depend on:
+
+- `interface`
+- `domain`
+- `service`
+
+Should not own:
+
+- Raw LLM/TTS/ASR/vision provider clients.
+- Database, filesystem, process, or network adapters.
+- Persistent OS state.
+- Tauri transport.
+- Startup/shutdown lifecycle.
+- Settings facade.
+- Security gate ownership.
+
+Current file placement note:
+
+- `dialogue_engine.rs` and `multimodal_engine.rs` can stay under `engine` if they are treated as behavior loops, not provider clients.
+- `expression_resolver.rs` can stay under `engine` if it is treated as behavior/style resolution. If it becomes render-only, move it to `renderer`; if it becomes pure character state rules, move it to `domain`.
+
+### renderer
+
+Owns:
+
+- Renderable objects.
+- Layout resources.
+- Hit rectangles/zones.
+- Render state DTOs.
+
+May depend on:
+
+- `interface`
+
+Should not depend on:
+
+- runtime policy
+- services
+- database
+
+### plugin
+
+Owns:
+
+- Plugin manifests.
+- Discovery.
+- Sidecar runtime invocation.
+
+May depend on:
+
+- `interface`
+- `infra`
+
+Tests may use runtime to verify end-to-end invocation.
+
+### ops
+
+Owns:
+
+- Diagnostics bundles.
+- Release gates.
+- Evidence/smoke helpers.
+- Soak tests.
+
+May depend on:
+
+- `interface`
+- `runtime`
+- `domain`
+- `infra`
+
+Should not be imported by reusable domain or service modules.
+
+## Memory Boundary Split Plan
+
+The next structural cleanup should target `domain/memory` because it is the main remaining mixed boundary.
+
+### Phase M1: Separate Pure Models
+
+Move or confirm these types are independent from repository/provider clients:
+
+- Memory context DTOs.
+- Budget structs.
+- Scored lore entries.
+- Audit/profile DTOs.
+- Sanitization and matching helpers.
+
+Acceptance:
+
+- Pure model/rule files import only `std`, third-party pure crates, and `crate::interface`.
+- Existing memory tests still pass.
+
+### Phase M2: Move Provider-Backed Work Out
+
+Move provider-dependent functions into a service adapter:
+
+- Embedding-backed semantic retrieval that calls `OpenAiCompatClient`.
+- Memory consolidation prompts.
+- Lore generation prompts.
+- Maintenance/audit prompt calls.
+- `MemoryService` object/capability wrapper.
+
+Target owner:
+
+```text
+crates/core/src/service/memory/
+```
+
+Acceptance:
+
+- `domain/memory` no longer imports `crate::service::providers`.
+- `MemoryService` remains registered as `service.memory`.
+- World-book search behavior stays compatible.
+
+### Phase M3: Introduce Repository Input DTOs
+
+Stop pure domain logic from depending on concrete `infra::database::models`.
+
+Options:
+
+- Move cross-layer memory DTOs into `interface`.
+- Or define neutral domain DTOs and map database models to them in service/infra adapters.
+
+Acceptance:
+
+- `domain/memory` no longer imports `crate::infra::database::models`.
+- Repository adapters remain behind `infra/database`.
+
+### Phase M4: Tighten Settings Ownership
+
+Keep settings transport in runtime:
+
+- `runtime/settings/memory.rs` reads memory state.
+- It may call service/domain/infra APIs, but should not contain memory scoring or provider prompt logic.
+
+Acceptance:
+
+- `runtime/settings/memory.rs` is dispatch/formatting glue.
+- Core tests and protocol checks pass.
+
+## Documentation Rules
+
+When moving or renaming core modules, update:
+
+- `Docs/CORE_ORGANIZATION_REFACTOR_PLAN.md`
+- this document
+- the affected `Docs/architecture_layers/*/README.md`
+- `Docs/PRERELEASE_CHECKLIST.md` if release-gate or readiness paths change
+- `Docs/LIFE_OS_TECHNICAL.md` or roadmap docs if Life OS paths change
+
+Avoid documenting temporary compatibility paths as if they are permanent. If a compatibility path is introduced, write:
+
+- why it exists
+- what imports still use it
+- what removes it
+- which validation gate proves it is safe to delete
+
+## Review Checklist For Core Changes
+
+Before a core organization change is called complete:
+
+- [ ] The change has a primary owner folder from the Change Routing Table.
+- [ ] Any secondary owner touched is explained by an explicit boundary crossing.
+- [ ] Whole-system review triggers were checked; if any trigger applies, affected docs/protocol/tests were reviewed.
+- [ ] No new compatibility re-export was added without a removal plan.
+- [ ] `interface` has no concrete-layer imports.
+- [ ] `domain/life` and `domain/task` remain free of runtime/service/infra imports.
+- [ ] Any new `domain/memory` dependency is either pure or listed as part of the memory split exception.
+- [ ] Bootstrap remains assembly-only.
+- [ ] Docs point to current paths, not historical paths.
+- [ ] CodeGraph or `rg` confirms old owner paths are gone from source.
+- [ ] Validation gates pass.
+
+Minimum validation:
+
+```powershell
+cargo check --workspace
+cargo test -p elaina-core -- --test-threads=1
+npm run check:protocol
+npm run check:release-gate
+```
+
+Full validation:
+
+```powershell
+npm run build
+npm run smoke:readiness
+npm run smoke:v4-release
+```
+
+Known note:
+
+- Parallel `cargo test -p elaina-core` may still be affected by shared runtime state. Prefer `-- --test-threads=1` for organization cleanup validation unless test isolation is part of the change.

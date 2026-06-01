@@ -11,9 +11,11 @@
 
 This document is the migration plan for turning the Rust core layout into a structure that matches how the system actually works today.
 
-## Current Snapshot
+Next-stage internal boundary rules live in [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md). The phased code-movement plan lives in [CORE_BOUNDARY_CONVERGENCE_PLAN.md](./CORE_BOUNDARY_CONVERGENCE_PLAN.md). These standards define the local-first rule for future changes: start in the owner folder, expand only when a boundary is crossed, and require wider review for interface, runtime policy, persistence, protocol, or bootstrap changes.
 
-Current root modules:
+## Historical Starting Snapshot
+
+Root modules before the cleanup:
 
 ```text
 crates/core/src/
@@ -34,16 +36,16 @@ crates/core/src/
   vfs/
 ```
 
-Largest responsibility clusters observed:
+Largest responsibility clusters observed before the cleanup:
 
-| Area | Current path | Issue |
+| Area | Historical path | Issue |
 |---|---|---|
-| Runtime OS | `runtime/` | Phase 1 moved concrete command dispatch, scheduler bridge, executor, readiness gate, and settings handlers out of `interface`. A short-term `interface::runtime` compatibility re-export remains. |
+| Runtime OS | `runtime/` | Phase 1 moved concrete command dispatch, scheduler bridge, executor, readiness gate, and settings handlers out of `interface`. The `interface::runtime` compatibility re-export has now been removed. |
 | Life OS | `domain/life/` | Phase 2 moved persistent state, emotion, needs, rhythm, relationship, monologue, and intents out of `service`. |
 | Task/action kernel | `domain/task.rs` | Phase 2 moved task records, action plans, stores, default steps, and artifact references out of `service`. |
 | Scheduler kernel | `service/scheduler.rs` | Owns scheduler jobs and persistence logic. This is infrastructure/runtime support, not a reusable service. |
 | Agent tools | `service/agent/` | Mixes capability tool schema, filesystem/world artifacts, web reader/browser cache, and direct helper implementations. |
-| Release/diagnostics | `service/release_gate.rs`, `v3_release.rs`, `v4_release.rs`, `diagnostics.rs` | Operational gates and diagnostic snapshots are runtime/ops surfaces, not business services. |
+| Release/diagnostics | historical `service/release_gate.rs`, `v3_release.rs`, `v4_release.rs`, `diagnostics.rs` | Operational gates and diagnostic snapshots now live in `ops/`, not business services. |
 | Event bus | `eventbus/` | Phase 2.5 merges it into `interface/` — it is the shared pub-sub transport, not a standalone architectural layer. |
 | UI state | `ui/` | Mostly tiny backend DTO/state helpers; not a real UI layer. |
 | Main/shared placeholders | `mainlayer/`, `shared/` | Too small to justify their own architectural layers in current form. |
@@ -90,7 +92,7 @@ crates/core/src/
     scheduler/
     supervisor/
     vfs/
-  engine/             # Active actors/orchestrators registered as AppObject command handlers.
+  engine/             # Agent behavior loops: decisions, state machines, dialogue/Life loop, scheduling logic.
   renderer/           # Render-state objects, layout resources, hit-test renderables.
   plugin/             # Plugin manifests and runtime discovery.
   ops/                # Diagnostics, release gates, smoke/evidence helpers.
@@ -100,28 +102,72 @@ The goal is not to create more folders for their own sake. Eight top-level modul
 
 ```text
 interface = shared foundation — protocol traits, event types, EventBus transport (importable by ALL layers)
-runtime   = how the Elaina OS routes commands and policy
+runtime   = OS runtime host — command routing, policy, settings, execution, gates
 domain    = durable state and rules
 service   = reusable abilities
 infra     = external resources, filesystem, database, process, scheduler storage
-engine    = active command-processing actors
+engine    = agent behavior loops — decisions, state machines, dialogue/Life loop, scheduling logic
 renderer  = render-state objects, layout resources, hit-test regions
 plugin    = plugin manifests and runtime discovery
 ops       = validation, diagnostics, release evidence
 ```
 
+## Current Snapshot After Cleanup
+
+Current Rust root modules:
+
+```text
+crates/core/src/
+  interface/
+  runtime/
+  domain/
+  service/
+  infra/
+  engine/
+  renderer/
+  plugin/
+  ops/
+  bin/
+```
+
+Compatibility exports removed in this pass:
+
+- `service::life`, `service::task`, and `service::memory`; use `crate::domain::{life, task, memory}` directly.
+- `interface::runtime`; use `crate::runtime` directly.
+
+The top-level structure is no longer the confusing part. The remaining cleanup is inside a few subfolders where responsibilities still cross boundaries.
+
 ## Module Move Map
 
 Execution status:
 
-- Phase 1 is implemented in the current worktree: `crates/core/src/runtime` exists, `lib.rs` exposes `pub mod runtime`, and `interface/mod.rs` only keeps a compatibility `interface::runtime` re-export.
-- Phase 2 is implemented in the current worktree: `crates/core/src/domain` exists, `domain/life`, `domain/task.rs`, and `domain/memory` are the primary module paths, and `service/mod.rs` only keeps compatibility re-exports.
+- Phase 1 is implemented in the current worktree: `crates/core/src/runtime` exists, `lib.rs` exposes `pub mod runtime`, and the temporary `interface::runtime` compatibility re-export has been removed.
+- Phase 2 is implemented in the current worktree: `crates/core/src/domain` exists, `domain/life`, `domain/task.rs`, and `domain/memory` are the primary module paths, and the temporary `service::{life, task, memory}` compatibility re-exports have been removed.
 - Phase 2.5 (eventbus merge) is implemented: `eventbus/` no longer exists as a top-level module; its content is split into `interface/event_types.rs`, `interface/bus.rs`, and `interface/bus_mirror.rs`. All `crate::eventbus::*` imports updated to `crate::interface::*` across the workspace.
 - Phase 3 (settings split) is implemented: `runtime/settings/` contains 11 files — `mod.rs` (dispatch), `read.rs`/`write.rs` (thin delegation), plus 8 scope modules (`config.rs`, `character.rs`, `memory.rs`, `scheduler.rs`, `tasks.rs`, `diagnostics.rs`, `life.rs`, `release.rs`).
 - Phase 4 (infra consolidation) is implemented: `loader/`, `supervisor/`, `vfs/`, and `scheduler` all moved into `infra/`. Bulk path updates via sed across workspace.
 - Phase 5 (ops extraction) is implemented: diagnostics, release_gate, v3_release, v4_release, soak_tests moved from `service/` to `ops/`.
 - Phase 6 (placeholder cleanup) is implemented: `mainlayer/`, `shared/`, `ui/` removed as dead code (zero importers).
 - Import policy enforcement: cross-cutting value types (`LoreEntry`, `ParsedReply`, `HitZone`, `HitRect`, `OutfitVoiceGroups`, `ExpressionMap`, `OutfitDescriptor`, `CharacterDescriptor`, `VoiceDescriptor` etc.) lifted into `interface/`. `interface/` layer now has zero imports from `service`, `database`, `infra`, `runtime`, or `domain`.
+
+## Internal Folder Audit
+
+The root-module cleanup is complete, but the subfolder boundaries are not equally clean.
+
+Clean or acceptable:
+
+- `interface/`: clean after removing `interface::runtime`; it no longer imports concrete runtime, service, domain, infra, or ops modules.
+- `runtime/settings/`: split by scope and still owned by runtime dispatch.
+- `ops/`: diagnostics, release gates, and soak tests are no longer under `service/`.
+- `infra/`: persistence, loader, scheduler storage, supervisor, and VFS are consolidated under one root.
+- `domain/life` and `domain/task`: domain-shaped modules with deterministic state and policy types.
+
+Still mixed:
+
+- `domain/memory` directly imports `infra::database`, `infra::loader::config`, and `service::providers::OpenAiCompatClient`. This is useful operational code, but it is not a pure domain boundary yet. Target cleanup: split pure memory scoring/rules/models from repository-backed adapters and provider-backed embedding/consolidation services.
+- `infra/loader/bootstrap.rs` wires runtime, engines, renderers, services, provider catalog, and memory service. That is normal composition work, but it is a broad assembly file and should stay thin.
+- `service/proactive_os.rs` depends on scheduler and security persistence types. It may belong closer to runtime policy if it grows beyond reusable mode evaluation.
+- `engine/` is the agent behavior layer, not the OS lifecycle host and not the external provider layer. It should orchestrate domain rules and service abilities. `LifeEngine` should eventually split into `domain/life` state/rules, `engine/life` loop orchestration, `infra` persistence, and `runtime` execution policy.
 
 ### Phase 1: Restore Interface Purity
 
@@ -156,15 +202,11 @@ semantic_events.rs
 character.rs
 ```
 
-Compatibility strategy:
+Migration result:
 
 - Add `pub mod runtime;` at the crate root.
 - Update imports from `crate::interface::runtime::AppRuntime` to `crate::runtime::AppRuntime`.
-- Temporarily re-export runtime from `interface` only if needed for a small transition window:
-
-```rust
-pub use crate::runtime::*;
-```
+- The temporary `interface::runtime` re-export has been removed.
 
 Acceptance:
 
@@ -187,18 +229,13 @@ Notes:
 - `domain/life` should continue to own `LifeEngine`, `LifeState`, emotion, needs, energy, relationship, time awareness, monologue, and intents.
 - `domain/task` should own `TaskRecord`, `ActionPlan`, stores, default action steps, and artifact references.
 - `domain/memory` should own memory profile/context/rules/semantic scheduling logic.
-- Database repository traits should still live in `database/mod.rs` until a separate repository-domain cleanup is planned.
+- Database repository traits now live in `infra/database/mod.rs`. `domain/memory` still consumes those repository traits directly, which is tracked in the internal folder audit.
 
-Compatibility strategy:
+Migration result:
 
 - Update internal imports from `crate::service::life` to `crate::domain::life`.
 - Update internal imports from `crate::service::task` to `crate::domain::task`.
-- Consider short-lived re-exports under `service` only for low-risk migration:
-
-```rust
-pub use crate::domain::life;
-pub use crate::domain::task;
-```
+- The temporary `service::{life, task, memory}` re-exports have been removed.
 
 Acceptance:
 
@@ -410,11 +447,6 @@ Known current formatting risk:
 
 ## Immediate Next Actions
 
-1. Move `interface/runtime` to `runtime`. ✅ (done)
-2. Move stateful kernels out of `service/` into `domain/`. ✅ (done)
-3. Merge `eventbus/` into `interface/` — reduce top-level module count and consolidate shared-foundation code under one roof.
-4. Split `runtime/settings.rs` by settings scope.
-5. Move operational gates from `service` to `ops`.
-6. Move infrastructure (scheduler, database, loader, supervisor, vfs) into `infra/`.
-7. Revisit `mainlayer`, `shared`, and `ui` and remove placeholder layers that no longer earn their place.
-
+1. Follow [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md) for all new core movement.
+2. Execute [CORE_BOUNDARY_CONVERGENCE_PLAN.md](./CORE_BOUNDARY_CONVERGENCE_PLAN.md) in phases, starting with Life OS and Memory boundary splits.
+3. Keep `infra/loader/bootstrap.rs` as a thin composition root; move any new policy logic into runtime, domain, engine, or services instead of expanding bootstrap.

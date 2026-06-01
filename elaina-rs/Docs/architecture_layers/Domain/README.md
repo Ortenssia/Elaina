@@ -17,9 +17,9 @@ Responsibilities:
 
 Current domains:
 
-- `domain/life`: `LifeEngine`, `LifeState`, needs, emotion, energy, time awareness, relationship evolution, internal monologue, and autonomous intentions.
+- `domain/life`: currently contains `LifeEngine`, `LifeState`, needs, emotion, energy, time awareness, relationship evolution, internal monologue, and autonomous intentions.
 - `domain/task`: `TaskRecord`, `ActionPlan`, step state, task/action stores, default action steps, and world-artifact references.
-- `domain/memory`: memory context assembly, profile snapshots, rules, semantic retrieval, consolidation, maintenance, and MemoryService compatibility surface.
+- `domain/memory`: memory context assembly, profile snapshots, rules, semantic retrieval, consolidation, maintenance, and `MemoryService`.
 
 Boundary rules:
 
@@ -32,5 +32,5 @@ Boundary rules:
 Cleanup status:
 
 - Phase 2 of [CORE_ORGANIZATION_REFACTOR_PLAN.md](../../CORE_ORGANIZATION_REFACTOR_PLAN.md) moved Life OS, task/action kernels, and memory domain logic out of `service`.
-- `service::life`, `service::task`, and `service::memory` remain as temporary compatibility re-exports.
-
+- The temporary `service::life`, `service::task`, and `service::memory` compatibility re-exports have been removed.
+- `domain/task` is domain-shaped. `domain/life` should split `LifeEngine` orchestration into `engine/life` when Life OS is next structurally touched. `domain/memory` is still a mixed boundary because it directly uses repository/config infrastructure and OpenAI-compatible provider clients; that should be split into pure memory rules plus service/infra adapters in a later pass.

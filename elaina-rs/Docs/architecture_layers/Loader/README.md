@@ -4,11 +4,11 @@ The Loader layer loads configuration, descriptors, character resources, plugins,
 
 Current implementation:
 
-- `crates/core/src/loader/config.rs`
-- `crates/core/src/loader/env.rs`
-- `crates/core/src/loader/paths.rs`
-- `crates/core/src/loader/persona.rs`
-- `crates/core/src/loader/bootstrap.rs`
+- `crates/core/src/infra/loader/config.rs`
+- `crates/core/src/infra/loader/env.rs`
+- `crates/core/src/infra/loader/paths.rs`
+- `crates/core/src/infra/loader/persona.rs`
+- `crates/core/src/infra/loader/bootstrap.rs`
 - `crates/core/src/renderer/load_layout.rs`
 
 Current rules:
@@ -20,3 +20,4 @@ Current rules:
 Planned migration:
 
 - Add descriptor loading for characters, outfits, voices, expressions, backgrounds, and behavior profiles.
+- Keep bootstrap as assembly code only; do not add runtime policy there.

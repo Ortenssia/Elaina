@@ -2,15 +2,22 @@
 
 ## Scope
 
-Life OS is the v5 runtime layer that gives Elaina persistent internal state, private thoughts, time and relationship awareness, and autonomous intentions. It is implemented in `crates/core/src/service/life/` and is owned by `AppRuntime` through `LifeEngine`.
+Life OS is the v5 internal-state system that gives Elaina persistent needs, emotion, time and relationship awareness, private thoughts, and autonomous intentions. It is currently implemented in `crates/core/src/domain/life/` and owned by `AppRuntime` through `LifeEngine`.
+
+Target ownership under [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md):
+
+- `domain/life`: state models and pure rules.
+- `engine/life`: Life loop, state-machine progression, and intent-generation orchestration.
+- `infra`: LifeState persistence and external resource adapters.
+- `runtime`: permission/proactive policy and conversion of allowed intents into executable work.
 
 Current release gate: `object-architecture-v5.5.0`.
 
 ## Module Map
 
 ```text
-crates/core/src/service/life/
-├── mod.rs                  # LifeEngine, LifeState, persistence, public snapshot APIs
+crates/core/src/domain/life/
+├── mod.rs                  # current LifeEngine, LifeState, persistence, public snapshot APIs
 ├── needs.rs                # curiosity, expression, connection, rest
 ├── emotion.rs              # valence/arousal, decay, event perturbation
 ├── energy.rs               # energy level, recharge/drain, labels
@@ -23,11 +30,11 @@ crates/core/src/service/life/
 Runtime bridge files:
 
 ```text
-crates/core/src/interface/runtime/mod.rs         # owns LifeEngine and tick entrypoint
-crates/core/src/interface/runtime/settings.rs    # settings_read/settings_write surfaces
-crates/core/src/interface/runtime/scheduler.rs   # LifeIntent -> TaskRecord/ActionPlan bridge
-crates/core/src/interface/runtime/executor.rs    # action outcome -> LifeIntent history
-crates/core/src/interface/runtime/gate.rs        # readiness checks
+crates/core/src/runtime/mod.rs                   # owns LifeEngine and tick entrypoint
+crates/core/src/runtime/settings/                # settings_read/settings_write surfaces
+crates/core/src/runtime/scheduler_bridge.rs      # LifeIntent -> TaskRecord/ActionPlan bridge
+crates/core/src/runtime/executor.rs              # action outcome -> LifeIntent history
+crates/core/src/runtime/readiness_gate.rs        # readiness checks
 ```
 
 Frontend bridge files:

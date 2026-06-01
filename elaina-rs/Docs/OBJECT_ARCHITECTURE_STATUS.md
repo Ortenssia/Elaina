@@ -8,7 +8,7 @@ v5.5.0 is the Autonomous Intention Engine release. It keeps the v5.4 relationshi
 
 Technical implementation notes for the current Life OS are maintained in [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md).
 
-The next structural cleanup is tracked in [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md). Phase 1 is implemented: concrete runtime code now lives under `crates/core/src/runtime`, while `interface` keeps only a temporary compatibility re-export. Phase 2 is implemented: Life OS, task/action kernels, and memory domain logic now live under `crates/core/src/domain`, while `service` keeps temporary compatibility re-exports. Remaining work is to keep reusable abilities under `service` and move diagnostics/release gates to an operations layer.
+Current documentation entry point: [README.md](./README.md). Current core boundary standard: [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md). The root-module cleanup tracked in [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md) is complete: runtime, domain, infra, ops, and interface ownership are explicit, compatibility re-exports have been removed, and retired Main/Shared/UI layer notes are consolidated under [architecture_layers/README.md](./architecture_layers/README.md). Remaining structural work is internal boundary cleanup, especially `domain/memory` and the future `engine/life` split.
 
 v5.5.0 foundation highlights:
 - `LifeEngine` owns needs, emotion, energy, time context, tick count, and last interaction state.

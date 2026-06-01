@@ -41,7 +41,7 @@ v5.x:  Frontend → Protocol → AppRuntime → LifeEngine → Tools/Memory/Worl
                                          Task/ActionPlan loop
 ```
 
-The Life Engine is a new `service/life/` module that:
+The Life Engine is implemented in `domain/life/`:
 - Runs a **tick** on a configurable interval (default: every 60s)
 - Maintains internal state: needs, emotions, energy, attention, relationship model, time awareness
 - Produces **LifeIntent** records — things the character *wants* to do
@@ -56,7 +56,7 @@ The Life Engine **does not bypass the security model**. Every action the charact
 ### New crate structure
 
 ```
-crates/core/src/service/life/
+crates/core/src/domain/life/
 ├── mod.rs                  # LifeEngine struct, tick loop, state persistence
 ├── needs.rs                # Need/Drive model (curiosity, expression, connection, rest)
 ├── emotion.rs              # Emotion model (valence, arousal, inertia, decay, mixing)
@@ -78,7 +78,7 @@ Goal: add the core Life Engine loop that gives Elaina persistent internal state 
 
 Deliverables:
 
-- Add `service/life/` module with `LifeEngine` struct, tick loop, and state persistence.
+- Add `domain/life/` module with `LifeEngine` struct, tick loop, and state persistence.
 - Define the `LifeState` schema: `needs`, `emotion`, `energy`, `time_context`, `relationship_snapshot`.
 - Hook the life tick into the existing Tauri bootstrap scheduler loop (co-tick with scheduler, not replace it). Status: done.
 - Persist `LifeState` to `Characters/Elaina/World/Life/life_state.json`.
@@ -293,7 +293,7 @@ Acceptance:
 
 ### Phase 1: Core Life Loop (v5.0 – v5.2)
 
-Turn 1: Land this roadmap. Add `service/life/mod.rs` with `LifeEngine` struct, tick loop, `LifeState` schema, and persistence. Hook into bootstrap. **Goal: she has internal state that evolves.**
+Turn 1: Land this roadmap. Add `domain/life/mod.rs` with `LifeEngine` struct, tick loop, `LifeState` schema, and persistence. Hook into bootstrap. **Goal: she has internal state that evolves.**
 
 Turn 2: Add `EmotionVector`, `NeedVector`, `EnergyLevel` models. Add event-driven perturbation from dialogue/interaction events. **Goal: she feels things.**
 

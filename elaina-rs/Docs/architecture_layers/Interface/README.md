@@ -18,7 +18,7 @@ Current implementation:
 Current cleanup note:
 
 - Concrete runtime implementation now lives in `crates/core/src/runtime`.
-- `crates/core/src/interface/mod.rs` keeps a short-term `interface::runtime` compatibility re-export. Remove that re-export after downstream imports have migrated to `crate::runtime`.
+- The temporary `interface::runtime` compatibility re-export has been removed. Runtime imports should use `crate::runtime` directly.
 
 ## Runtime Protocol Surface
 
@@ -28,7 +28,7 @@ Current cleanup note:
 - `settings_read { scope: "internal_monologue", limit, kind }`
 - `settings_read { scope: "life_intents", limit }`
 
-The runtime owns the bridge from service state to executable work:
+The runtime owns the bridge from domain state to executable work:
 
 ```text
 LifeEngine pending intents

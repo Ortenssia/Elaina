@@ -362,8 +362,8 @@ Done in v2.3.0 hardening pass:
 
 Remaining priorities:
 
-- Continue the Rust core organization cleanup tracked in [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md): Phase 1 moved concrete runtime code out of `interface`; Phase 2 moved Life OS, task/action kernels, and memory domain logic into `domain`; next phases keep `service` limited to reusable capabilities.
-- Split oversized files when touched: `crates/core/src/interface/runtime.rs`, `Web/src/Service/commandBus.ts`, `Web/src/Service/useSettingsController.ts`, and `crates/core/src/database/sqlite_memory.rs`.
+- Continue the Rust core organization cleanup tracked in [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md): the root-module cleanup and compatibility re-export removal are done; next work is the internal `domain/memory` boundary.
+- Split oversized files when touched: `crates/core/src/runtime/mod.rs`, `Web/src/Service/commandBus.ts`, `Web/src/Service/useSettingsController.ts`, and `crates/core/src/infra/database/sqlite_memory/mod.rs`.
 - Convert managed-window commands into protocol commands.
 - Add a diagnostics export path to the OS Console.
 - Sync the SillyTavern-style interaction pipeline roadmap with the current Rust `reply_pipeline` implementation.

@@ -2,10 +2,12 @@
 
 The Runtime layer owns the concrete Elaina OS process model.
 
+`runtime` is used here in the professional "OS runtime host" sense: the process-level execution environment, object host, command router, settings facade, and policy control surface. It is not a hardware kernel, model inference engine, provider client, or storage adapter.
+
 Current implementation:
 
 - `crates/core/src/runtime/mod.rs`
-- `crates/core/src/runtime/settings.rs`
+- `crates/core/src/runtime/settings/`
 - `crates/core/src/runtime/scheduler_bridge.rs`
 - `crates/core/src/runtime/executor.rs`
 - `crates/core/src/runtime/readiness_gate.rs`
@@ -31,5 +33,4 @@ Boundary rules:
 Cleanup status:
 
 - Phase 1 of [CORE_ORGANIZATION_REFACTOR_PLAN.md](../../CORE_ORGANIZATION_REFACTOR_PLAN.md) moved Runtime out of `interface/runtime`.
-- A temporary `interface::runtime` re-export remains for compatibility and should be removed after all downstream imports use `crate::runtime`.
-
+- The temporary `interface::runtime` compatibility re-export has been removed. Use `crate::runtime` directly.

@@ -5,5 +5,3 @@ pub mod proactive_os;
 pub mod providers;
 pub mod speech;
 pub mod vision;
-
-pub use crate::domain::{life, memory, task};

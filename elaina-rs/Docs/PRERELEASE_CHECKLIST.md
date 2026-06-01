@@ -23,9 +23,10 @@ This file codifies what must be verified and updated before every version bump. 
 - [ ] `Docs/OBJECT_ARCHITECTURE_STATUS.md` — version string updated to the new version
 - [ ] `Docs/V3_RELEASE_EVIDENCE.md` — evidence section updated with new version achievements
 - [ ] `Docs/V4_ROADMAP.md` — runway status updated if the release changes v3.4-v4.0 scope
+- [ ] `Docs/CORE_INTERNAL_BOUNDARY_STANDARD.md` — review if core module ownership or dependency rules changed
 - [ ] `Docs/PRERELEASE_CHECKLIST.md` — this file; review for any needed updates
 - [ ] `elaina-rs/README.md` — review for accuracy (dependencies, structure, commands)
-- [ ] `elaina-rs/crates/core/src/service/release_gate.rs` — `v3_transition_framework()` target and baseline strings updated if applicable
+- [ ] `elaina-rs/crates/core/src/ops/release_gate.rs` — `v3_transition_framework()` target and baseline strings updated if applicable
 
 ### 4. Version Strings to Update
 
@@ -38,8 +39,8 @@ Files that typically contain version strings:
 - `Docs/OBJECT_ARCHITECTURE_STATUS.md`
 - `Docs/V3_RELEASE_EVIDENCE.md`
 - `Docs/V3_TRANSITION_FRAMEWORK.md`
-- `crates/core/src/service/release_gate.rs`
-- `crates/core/src/interface/runtime.rs` (readiness gate `version` field)
+- `crates/core/src/ops/release_gate.rs`
+- `crates/core/src/runtime/readiness_gate.rs` (readiness gate `version` field)
 
 ### 5. Readiness Gate
 
