@@ -9,6 +9,7 @@ use super::helpers::*;
 
 mod agent_profiles;
 mod character;
+mod coding_agent;
 mod config;
 mod diagnostics;
 mod life;
