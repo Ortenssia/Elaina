@@ -289,6 +289,37 @@ export interface ReadinessGate {
   checks: ReadinessCheck[];
 }
 
+export interface RelationshipBehaviorProfile {
+  warmth: number;
+  proactive_weight_multiplier: number;
+  self_disclosure: string;
+  teasing_allowed: boolean;
+  physical_distance: string;
+  expression_bias: string;
+  dialogue_modifier: string;
+}
+
+export interface RelationshipThreshold {
+  phase: string;
+  min_score: number;
+  description: string;
+}
+
+export interface RelationshipMemory {
+  key: string;
+  summary: string;
+  created_at: string;
+}
+
+export interface RelationshipMilestone {
+  id: string;
+  kind: string;
+  title: string;
+  description: string;
+  occurred_at: string;
+  phase_at_time: string;
+}
+
 export interface LifeStateSnapshot {
   version: string;
   tick_count: number;
@@ -355,6 +386,21 @@ export interface LifeStateSnapshot {
       };
     };
   };
+  relationship?: {
+    version: string;
+    phase: string;
+    intimacy: number;
+    trust: number;
+    shared_experience_count: number;
+    interaction_density_today: number;
+    interaction_streak_days: number;
+    longest_interaction_streak_days: number;
+    last_interaction_date?: string | null;
+    behavior: RelationshipBehaviorProfile;
+    thresholds: RelationshipThreshold[];
+    key_shared_memories: RelationshipMemory[];
+    milestones: RelationshipMilestone[];
+  };
   expression: {
     mood: string;
     expression_id: string;
@@ -367,6 +413,7 @@ export interface LifeStateSnapshot {
       dominant_need: string;
       energy: string;
       time_phase: string;
+      relationship_phase?: string;
     };
   };
 }

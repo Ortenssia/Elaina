@@ -292,13 +292,27 @@ impl super::AppRuntime {
                     "dialogue_prompt": "public_time_context_only",
                 }),
             ),
+            readiness_check(
+                "relationship_model",
+                self.life_state_snapshot()
+                    .ok()
+                    .and_then(|snapshot| snapshot.get("relationship").cloned())
+                    .and_then(|relationship| relationship.get("thresholds").cloned())
+                    .is_some(),
+                serde_json::json!({
+                    "scope": "life_state.relationship",
+                    "phases": ["stranger", "acquaintance", "companion", "close_friend", "intimate"],
+                    "milestones": ["first_compliment", "first_shared_task", "first_long_conversation", "seven_day_streak", "thirty_day_streak"],
+                    "behavior": "phase changes warmth, proactive weight, self-disclosure, teasing, and expression bias",
+                }),
+            ),
         ];
         let ready = checks
             .iter()
             .all(|check| check["ok"].as_bool().unwrap_or(false));
 
         Ok(serde_json::json!({
-            "version": "object-architecture-v5.3.0",
+            "version": "object-architecture-v5.4.0",
             "ready": ready,
             "checks": checks,
         }))
@@ -321,7 +335,7 @@ impl super::AppRuntime {
     ) -> Result<crate::service::diagnostics::DiagnosticsBundle> {
         Ok(build_diagnostics_bundle(
             serde_json::json!({
-                "version": "object-architecture-v5.3.0",
+                "version": "object-architecture-v5.4.0",
                 "ready": self.scheduler_state_path.exists(),
                 "source": "diagnostics_snapshot"
             }),

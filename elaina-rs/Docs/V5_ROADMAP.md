@@ -4,7 +4,7 @@ Target: `elaina-personal-role-os-v5.5`
 
 Baseline: `object-architecture-v4.4.0`
 
-Current release gate: `object-architecture-v5.3.0`
+Current release gate: `object-architecture-v5.4.0`
 
 ## Positioning
 
@@ -175,13 +175,13 @@ Goal: relationship state is not a static data point — it evolves, deepens, and
 Deliverables:
 
 - Add `RelationshipModel` to life state: intimacy level, trust level, shared experience count, interaction streaks, key shared memories.
-- Intimacy evolves through interaction density, conversation depth, shared activities (tasks completed together), and time.
-- Trust evolves through consistency (no abrupt abandonments), honesty (character admits when she doesn't know), and reliability (tasks completed).
-- Define relationship phases: `stranger` → `acquaintance` → `companion` → `close_friend` → `intimate`.
-- Each phase shifts: dialogue warmth, proactive behavior frequency, self-disclosure level, teasing/roasting permission, physical expression (Live2D distance/pose).
-- Add `relationship_milestone` events: first compliment, first shared task, first long conversation, 7-day streak, 30-day streak.
-- Milestones trigger special monologue entries and optional dialogue acknowledgments.
-- Surface relationship state in OS Console with phase, metrics, and milestone timeline.
+- Intimacy evolves through interaction density, conversation depth, shared activities (tasks completed together), and time. Status: done.
+- Trust evolves through consistency, compliments, and reliability (tasks completed); task failure lowers trust. Status: done.
+- Define relationship phases: `stranger` → `acquaintance` → `companion` → `close_friend` → `intimate`. Status: done.
+- Each phase shifts: dialogue warmth, proactive behavior frequency, self-disclosure level, teasing/roasting permission, physical expression (Live2D distance/pose). Status: done.
+- Add `relationship_milestone` events: first compliment, first shared task, first long conversation, 7-day streak, 30-day streak. Status: done.
+- Milestones trigger special monologue entries and optional dialogue acknowledgments. Status: monologue entries done; dialogue acknowledgment remains intent work.
+- Surface relationship state in OS Console with phase, metrics, and milestone timeline. Status: done.
 
 Acceptance:
 
@@ -190,6 +190,8 @@ Acceptance:
 - The character is warmer and more proactive at `close_friend` than at `acquaintance`.
 - Relationship metrics are inspectable and the phase transition thresholds are documented.
 - Relationship state persists and survives restarts.
+
+Current v5.4 status: reached. `LifeState.relationship` persists a thresholded relationship model with phase behavior profiles, interaction streaks, dense-conversation detection, first compliment/task milestones, 7/30-day streak milestones, key shared memories, private milestone monologues, readiness checks, and OS Console visibility.
 
 ### v5.5: Autonomous Intention Engine
 

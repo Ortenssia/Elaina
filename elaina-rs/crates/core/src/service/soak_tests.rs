@@ -235,7 +235,7 @@ mod soak_tests {
                 "Readiness gate failed at iteration {}",
                 i
             );
-            assert_eq!(payload["version"], "object-architecture-v5.3.0");
+            assert_eq!(payload["version"], "object-architecture-v5.4.0");
         }
 
         assert_eq!(

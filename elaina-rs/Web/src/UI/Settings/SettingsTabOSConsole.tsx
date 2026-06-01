@@ -122,7 +122,11 @@ export const SettingsTabOSConsole = ({
   const autoSchedulerJobs = schedulerJobs.filter((job) => job.auto_execute).length;
   const activeCharacter = characters.find((character) => character.id === activeCharacterId);
   const lifePct = (value?: number | null) => `${Math.round((value ?? 0) * 100)}%`;
+  const scorePct = (value?: number | null) => `${Math.round(value ?? 0)}%`;
   const monologueEntries = internalMonologue?.entries ?? [];
+  const relationship = lifeState?.relationship;
+  const relationshipMilestones = relationship?.milestones ?? [];
+  const relationshipMemories = relationship?.key_shared_memories ?? [];
 
   return (
     <div className="flex flex-col gap-4 text-xs text-[var(--elaina-text-main)]">
@@ -309,6 +313,82 @@ export const SettingsTabOSConsole = ({
               </div>
               <div className="mt-2 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
                 last event: {lifeState?.emotion.last_event?.kind ?? "none"} · {lifeState?.emotion.last_event?.effect ?? "no trigger yet"}
+              </div>
+            </div>
+          </div>
+        </div>
+      </Panel>
+
+      <Panel title="Relationship OS">
+        <div className="grid gap-4 xl:grid-cols-[0.85fr_1.15fr]">
+          <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+                  Phase & Trust
+                </div>
+                <div className="mt-1 text-lg font-black text-[var(--elaina-gold)]">
+                  {relationship?.phase ?? "unknown"}
+                </div>
+              </div>
+              <span className={`rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(Boolean(relationship))}`}>
+                {relationship ? "PERSISTED" : "UNLOADED"}
+              </span>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <MiniStat label="Intimacy" value={scorePct(relationship?.intimacy)} />
+              <MiniStat label="Trust" value={scorePct(relationship?.trust)} />
+              <MiniStat label="Shared" value={`${relationship?.shared_experience_count ?? 0}`} />
+              <MiniStat label="Today" value={`${relationship?.interaction_density_today ?? 0}`} />
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <MiniStat label="Streak" value={`${relationship?.interaction_streak_days ?? 0}d`} />
+              <MiniStat label="Longest" value={`${relationship?.longest_interaction_streak_days ?? 0}d`} />
+              <MiniStat label="Warmth" value={lifePct(relationship?.behavior.warmth)} />
+              <MiniStat label="Proactive" value={`${relationship?.behavior.proactive_weight_multiplier ?? 0}x`} />
+            </div>
+            <div className="mt-3 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+              disclosure: {relationship?.behavior.self_disclosure ?? "unknown"} · teasing: {relationship?.behavior.teasing_allowed ? "allowed" : "locked"} · distance: {relationship?.behavior.physical_distance ?? "unknown"} · expression: {relationship?.behavior.expression_bias ?? "unknown"}
+            </div>
+            <div className="mt-2 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3 text-[10px] leading-relaxed text-sky-300">
+              {relationship?.behavior.dialogue_modifier ?? "relationship behavior not loaded"}
+            </div>
+          </div>
+
+          <div className="grid gap-3">
+            <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+              <div className="mb-2 text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+                Milestones
+              </div>
+              <div className="grid max-h-44 gap-2 overflow-auto">
+                {relationshipMilestones.slice(-5).reverse().map((milestone) => (
+                  <div key={milestone.id} className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-black text-[var(--elaina-gold)]">{milestone.title}</span>
+                      <span className="font-mono text-[10px] text-[var(--elaina-text-muted)]">{milestone.kind}</span>
+                    </div>
+                    <div className="mt-1 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+                      {milestone.description}
+                    </div>
+                  </div>
+                ))}
+                {relationshipMilestones.length === 0 && <EmptyLine text="暂无 relationship_milestone。" />}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+              <div className="mb-2 text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+                Key Shared Memories
+              </div>
+              <div className="grid gap-2">
+                {relationshipMemories.slice(-4).reverse().map((memory) => (
+                  <div key={memory.key} className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3">
+                    <div className="font-mono text-[10px] text-sky-300">{memory.key}</div>
+                    <div className="mt-1 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+                      {memory.summary}
+                    </div>
+                  </div>
+                ))}
+                {relationshipMemories.length === 0 && <EmptyLine text="暂无共享记忆锚点。" />}
               </div>
             </div>
           </div>

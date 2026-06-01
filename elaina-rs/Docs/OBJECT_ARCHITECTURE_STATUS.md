@@ -2,11 +2,11 @@
 
 ## Current Version
 
-`object-architecture-v5.3.0`
+`object-architecture-v5.4.0`
 
-v5.3.0 is the Time Awareness & Daily Rhythm release. It keeps the v5.2 private monologue layer, then makes LifeEngine derive local time phase, daily rhythm profile, seasonal hint, and absence level. Rhythm now influences emotion baseline, energy parameters, need priority, dialogue style, prompt context, idle greeting behavior, and OS Console visibility. Memora remains the memory home; Life state and private monologue live in `Characters/Elaina/World/Life/life_state.json`. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (164 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+v5.4.0 is the Relationship Evolution Engine release. It keeps the v5.3 rhythm-aware Life OS, then adds a persisted `RelationshipModel` with intimacy, trust, shared experience count, interaction density, daily streaks, key shared memories, milestones, phase thresholds, and phase-based behavior profiles. Relationship phase now influences dialogue warmth, proactive weight, self-disclosure, teasing permission, physical distance, and expression bias. Memora remains the memory home; Life state, private monologue, time context, and relationship state live in `Characters/Elaina/World/Life/life_state.json`. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (172 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
 
-v5.3.0 foundation highlights:
+v5.4.0 foundation highlights:
 - `LifeEngine` owns needs, emotion, energy, time context, tick count, and last interaction state.
 - The Tauri scheduler loop ticks LifeEngine every 60 seconds alongside scheduler ticks.
 - Successful text/audio dialogue commands record life interactions, satisfying connection/expression needs and perturbing emotion.
@@ -24,6 +24,11 @@ v5.3.0 foundation highlights:
 - Dialogue prompt building injects public time context without adding private monologue to the dialogue path.
 - Idle proactive greetings adapt to time phase, season, and whether the user has been away for minutes, hours, or multiple days.
 - OS Console exposes rhythm, local hour, absence, days away, proactive weight, and seasonal guidance.
+- `RelationshipModel` starts fresh characters at `acquaintance`, then evolves intimacy/trust through interactions, compliments, shared tasks, and dense conversations.
+- Relationship phases are thresholded as `stranger` (0), `acquaintance` (5), `companion` (32), `close_friend` (58), and `intimate` (84).
+- `relationship_milestone` triggers cover first compliment, first shared task, first long conversation, 7-day streak, and 30-day streak.
+- Relationship milestones create private `memory_trigger` monologue entries.
+- OS Console now displays Relationship OS phase, metrics, behavior profile, milestones, and key shared memories.
 - `settings_read { scope: "life_state" }` exposes the current internal state snapshot.
 - Life state persists under `Characters/Elaina/World/Life/life_state.json`.
 - `ActionPlan.world_artifacts` records which World artifacts a plan should use.
@@ -476,14 +481,14 @@ Future features should attach to this object layer instead of being added direct
 
 ## Next Version Target
 
-`object-architecture-v5.3.0` (Life OS)
+`object-architecture-v5.4.0` (Life OS)
 
 The v4 companion platform push is closed at `object-architecture-v4.4.0`. Elaina has a body and tools: object protocol, task/action loop, scheduler, proactive modes, World artifacts, browser, memory explainability, and semantic event pipeline.
 
 The next line of work is tracked in [V5_ROADMAP.md](./V5_ROADMAP.md): v5.x gives Elaina a **mind and life** — internal state that evolves independently of user input, emotions with inertia, private thoughts, time awareness, relationship evolution, autonomous intentions, life narrative, and environmental awareness.
 
 The active v4 push is closed:
-- `settings_read { scope: "readiness_gate" }` now returns `object-architecture-v5.3.0` and includes life engine, internal monologue, and daily rhythm checks.
+- `settings_read { scope: "readiness_gate" }` now returns `object-architecture-v5.4.0` and includes life engine, internal monologue, daily rhythm, and relationship model checks.
 - `settings_read { scope: "v4_release_gate" }` returns `object-architecture-v4.4.0` with `ready == true`.
 - `settings_write { action: "write_v4_release_evidence" }` writes a final v4 evidence report.
 - `npm run smoke:v4-release` writes v4 release evidence and fails if the gate is not ready.
@@ -524,6 +529,15 @@ The V5 line begins. The Life Engine adds a persistent internal state model that 
 - **Prompt contract**: dialogue prompt builder injects only public time context and keeps private thoughts out of dialogue/TTS.
 - **Scheduler adaptation**: `idle_proactive_greeting` adds rhythm, season, and absence guidance before creating the dialogue action step.
 - **OS Console dashboard**: Life OS now shows local hour, absence, days away, rhythm profile, greeting style, and seasonal hint.
+
+### v5.4 Relationship Evolution Engine
+
+- **Relationship state**: `LifeState.relationship` persists intimacy, trust, shared experience count, daily interaction density, streaks, key shared memories, and milestones.
+- **Phase thresholds**: relationship score maps to `stranger` (0), `acquaintance` (5), `companion` (32), `close_friend` (58), and `intimate` (84).
+- **Behavior profile**: phase changes dialogue warmth, proactive multiplier, self-disclosure level, teasing permission, physical distance, and expression bias.
+- **Milestones**: first compliment, first shared task, first long conversation, 7-day streak, and 30-day streak are tracked as `relationship_milestone` events.
+- **Private continuity**: milestones push `memory_trigger` monologue entries without being injected into dialogue by default.
+- **OS Console dashboard**: Relationship OS shows phase, metrics, behavior profile, key shared memories, and milestone timeline.
 
 ### v5 runway
 

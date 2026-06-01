@@ -10,6 +10,7 @@ pub mod emotion;
 pub mod energy;
 pub mod internal_monologue;
 pub mod needs;
+pub mod relationship;
 pub mod time_awareness;
 
 use chrono::{DateTime, Utc};
@@ -25,6 +26,7 @@ use needs::{
     standard_need_satisfactions, DominantNeed, NeedConfig, NeedSatisfaction, NeedSatisfactionKind,
     NeedVector,
 };
+use relationship::{RelationshipBehaviorProfile, RelationshipMilestone, RelationshipModel};
 use time_awareness::{DailyRhythmProfile, TimeContext, TimePhase};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +51,8 @@ pub struct LifeState {
     pub last_emotion_event: Option<LifeEventRecord>,
     #[serde(default)]
     pub internal_monologue: InternalMonologue,
+    #[serde(default)]
+    pub relationship: RelationshipModel,
 }
 
 impl Default for LifeState {
@@ -64,6 +68,7 @@ impl Default for LifeState {
             last_interaction_at: None,
             last_emotion_event: None,
             internal_monologue: InternalMonologue::default(),
+            relationship: RelationshipModel::default(),
         }
     }
 }
@@ -108,6 +113,7 @@ impl LifeEngine {
         let state_path = life_dir.join("life_state.json");
         let mut state = Self::load_state(&state_path).unwrap_or_default();
         state.internal_monologue.enforce_capacity();
+        state.relationship.normalize_after_load();
         let emotion_events = standard_emotion_events();
         let need_satisfactions = standard_need_satisfactions();
 
@@ -225,6 +231,8 @@ impl LifeEngine {
     /// Record a user interaction event — resets interaction timer and satisfies needs.
     pub fn record_interaction(&mut self, now: DateTime<Utc>) {
         self.state.last_interaction_at = Some(now);
+        let relationship_milestones = self.state.relationship.record_interaction(now);
+        self.push_relationship_milestones(relationship_milestones, now);
 
         // Dialogue exchange satisfies connection, expression, and curiosity needs
         if let Some(dialogue_event) = self
@@ -296,6 +304,17 @@ impl LifeEngine {
             );
         }
 
+        let relationship_milestones = match kind {
+            EmotionEventKind::UserCompliment => self.state.relationship.record_compliment(now),
+            EmotionEventKind::TaskCompleted => self.state.relationship.record_shared_task(now),
+            EmotionEventKind::TaskFailed => {
+                self.state.relationship.record_task_failure();
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        self.push_relationship_milestones(relationship_milestones, now);
+
         if let Err(error) = self.save_state() {
             tracing::warn!("Failed to persist life state after emotion event: {error}");
         }
@@ -346,6 +365,7 @@ impl LifeEngine {
                 "rhythm": self.rhythm_snapshot(),
             },
             "expression": self.expression_advice(),
+            "relationship": self.relationship_snapshot(),
         })
     }
 
@@ -419,7 +439,7 @@ impl LifeEngine {
             "expression_id": expression_id,
             "motion_group": format!("mood_{}", mood.to_ascii_lowercase()),
             "voice_tone": voice_tone,
-            "dialogue_style": dialogue_style_for_state(mood, need, self.state.energy.label(), rhythm, self.state.time_context.absence.guidance()),
+            "dialogue_style": dialogue_style_for_state(mood, need, self.state.energy.label(), rhythm, self.state.time_context.absence.guidance(), self.state.relationship.behavior_profile()),
             "need_hint": self.state.needs.behavioral_hint(),
             "trace": {
                 "emotion_event": self.state.last_emotion_event,
@@ -428,7 +448,35 @@ impl LifeEngine {
                 "energy": self.state.energy.label(),
                 "time_phase": format!("{:?}", self.state.time_context.phase),
                 "rhythm_profile": rhythm.id,
+                "relationship_phase": self.state.relationship.phase.as_str(),
             }
+        })
+    }
+
+    fn relationship_snapshot(&self) -> serde_json::Value {
+        let profile = self.state.relationship.behavior_profile();
+        serde_json::json!({
+            "phase": self.state.relationship.phase.as_str(),
+            "intimacy": self.state.relationship.intimacy,
+            "trust": self.state.relationship.trust,
+            "shared_experience_count": self.state.relationship.shared_experience_count,
+            "interaction_density_today": self.state.relationship.interaction_density_today,
+            "interaction_streak_days": self.state.relationship.interaction_streak_days,
+            "longest_interaction_streak_days": self.state.relationship.longest_interaction_streak_days,
+            "last_interaction_date": self.state.relationship.last_interaction_date.map(|d| d.to_string()),
+            "behavior": {
+                "warmth": profile.warmth,
+                "proactive_weight_multiplier": profile.proactive_weight_multiplier,
+                "self_disclosure": profile.self_disclosure,
+                "teasing_allowed": profile.teasing_allowed,
+                "physical_distance": profile.physical_distance,
+                "expression_bias": profile.expression_bias,
+                "dialogue_modifier": profile.dialogue_modifier,
+            },
+            "version": "relationship-model-v1",
+            "thresholds": relationship::RelationshipModel::thresholds(),
+            "key_shared_memories": self.state.relationship.key_shared_memories.clone(),
+            "milestones": self.state.relationship.milestones.clone(),
         })
     }
 
@@ -561,6 +609,24 @@ impl LifeEngine {
         self.state.internal_monologue.push(entry);
     }
 
+    fn push_relationship_milestones(
+        &mut self,
+        milestones: Vec<RelationshipMilestone>,
+        now: DateTime<Utc>,
+    ) {
+        for milestone in milestones {
+            self.push_monologue(
+                MonologueKind::MemoryTrigger,
+                format!(
+                    "Relationship milestone: {}. {}",
+                    milestone.title, milestone.description
+                ),
+                now,
+                "relationship_milestone",
+            );
+        }
+    }
+
     fn monologue_state_ref(&self) -> MonologueStateRef {
         MonologueStateRef {
             mood: self.state.emotion.mood_label().to_string(),
@@ -657,6 +723,7 @@ fn dialogue_style_for_state(
     energy: &str,
     rhythm: DailyRhythmProfile,
     absence_guidance: &str,
+    relationship: RelationshipBehaviorProfile,
 ) -> String {
     let need_hint = match need {
         DominantNeed::Curiosity => "ask one grounded question",
@@ -665,8 +732,15 @@ fn dialogue_style_for_state(
         DominantNeed::Rest => "keep responses quiet and low-effort",
     };
     format!(
-        "{} mood; {}; {}; {}; {}; {}",
-        mood, need_hint, energy, rhythm.label, rhythm.dialogue_tone, absence_guidance
+        "{} mood; {}; {}; {}; {}; {}; relationship warmth {:.0}% and {}",
+        mood,
+        need_hint,
+        energy,
+        rhythm.label,
+        rhythm.dialogue_tone,
+        absence_guidance,
+        relationship.warmth * 100.0,
+        relationship.dialogue_modifier
     )
 }
 
@@ -891,7 +965,71 @@ mod tests {
         assert!(snapshot["energy"]["level"].is_number());
         assert!(snapshot["energy"]["label"].is_string());
         assert!(snapshot["time"]["phase"].is_string());
+        assert_eq!(snapshot["relationship"]["phase"], "acquaintance");
+        assert!(snapshot["relationship"]["thresholds"].is_array());
         assert!(snapshot["version"].is_string());
+    }
+
+    #[test]
+    fn seven_day_relationship_streak_persists() {
+        let world_dir = test_world_dir("relationship_streak");
+        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let start = Utc::now();
+
+        for day in 0..7 {
+            engine.record_interaction(start + Duration::days(day));
+        }
+
+        let intimacy_after = engine.state.relationship.intimacy;
+        let restored = LifeEngine::new(&world_dir, LifeConfig::default());
+
+        assert!(intimacy_after > 25.0);
+        assert_eq!(restored.state.relationship.interaction_streak_days, 7);
+        assert!(restored
+            .state
+            .relationship
+            .milestones
+            .iter()
+            .any(|milestone| {
+                milestone.kind == relationship::RelationshipMilestoneKind::SevenDayStreak
+            }));
+    }
+
+    #[test]
+    fn relationship_milestones_create_private_memory_triggers() {
+        let world_dir = test_world_dir("relationship_milestone_monologue");
+        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+
+        engine.record_emotion_event(EmotionEventKind::UserCompliment);
+        engine.record_emotion_event(EmotionEventKind::TaskCompleted);
+        let snapshot = engine.internal_monologue_snapshot(10, Some(MonologueKind::MemoryTrigger));
+
+        assert!(snapshot["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["trigger"] == "relationship_milestone"));
+        assert!(engine.state.relationship.key_shared_memories.len() >= 2);
+    }
+
+    #[test]
+    fn close_friend_relationship_changes_dialogue_style() {
+        let world_dir = test_world_dir("relationship_style");
+        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        engine.state.relationship.force_metrics_for_test(75.0, 75.0);
+        let snapshot = engine.snapshot();
+
+        assert_eq!(snapshot["relationship"]["phase"], "close_friend");
+        assert!(
+            snapshot["relationship"]["behavior"]["warmth"]
+                .as_f64()
+                .unwrap()
+                > 0.8
+        );
+        assert!(snapshot["expression"]["dialogue_style"]
+            .as_str()
+            .unwrap()
+            .contains("more proactive"));
     }
 
     #[test]
