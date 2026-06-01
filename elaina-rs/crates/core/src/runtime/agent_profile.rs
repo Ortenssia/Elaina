@@ -34,6 +34,37 @@ pub trait AgentProfileStore: Send + Sync {
     fn get(&self, id: &str) -> Result<Option<AgentProfile>>;
     fn upsert(&self, profile: AgentProfile) -> Result<()>;
     fn delete(&self, id: &str) -> Result<()>;
+
+    /// Return the currently active profile (the one with `default_enabled: true`).
+    /// Falls back to the first profile if none is explicitly active.
+    fn active(&self) -> Result<Option<AgentProfile>> {
+        let all = self.list()?;
+        Ok(all.into_iter().find(|p| p.default_enabled))
+    }
+
+    /// Set exactly one profile as active by its ID.
+    /// All other profiles will have `default_enabled` set to `false`.
+    fn set_active(&self, id: &str) -> Result<()> {
+        let mut all = self.list()?;
+        let mut found = false;
+        for profile in &mut all {
+            if profile.id == id {
+                profile.default_enabled = true;
+                found = true;
+            } else {
+                profile.default_enabled = false;
+            }
+        }
+        if !found {
+            return Err(crate::AppError::NotFound(format!(
+                "Agent profile '{id}' not found"
+            )));
+        }
+        for profile in all {
+            self.upsert(profile)?;
+        }
+        Ok(())
+    }
 }
 
 /// JSON-file-backed profile store under Config/agent_profiles.json.
@@ -307,6 +338,49 @@ mod tests {
         assert_eq!(list.len(), 2); // default + custom
         assert!(list.iter().any(|p| p.id == "agent.elaina.default"));
         assert!(list.iter().any(|p| p.id == "agent.custom.legacy"));
+    }
+
+    #[test]
+    fn active_returns_default_enabled_profile() {
+        let store = test_store();
+        let mut p1 = test_profile("agent.one");
+        p1.default_enabled = false;
+        let mut p2 = test_profile("agent.two");
+        p2.default_enabled = true;
+        store.upsert(p1).expect("upsert");
+        store.upsert(p2.clone()).expect("upsert");
+
+        let active = store.active().expect("active").expect("should find active");
+        assert_eq!(active.id, "agent.two");
+    }
+
+    #[test]
+    fn active_returns_none_when_empty() {
+        let store = test_store();
+        let active = store.active().expect("active");
+        assert!(active.is_none());
+    }
+
+    #[test]
+    fn set_active_switches_active_profile() {
+        let store = test_store();
+        store.upsert(test_profile("agent.one")).expect("upsert");
+        store.upsert(test_profile("agent.two")).expect("upsert");
+
+        store.set_active("agent.one").expect("set_active");
+
+        let p1 = store.get("agent.one").expect("get").unwrap();
+        assert!(p1.default_enabled);
+
+        let p2 = store.get("agent.two").expect("get").unwrap();
+        assert!(!p2.default_enabled);
+    }
+
+    #[test]
+    fn set_active_errors_on_unknown_id() {
+        let store = test_store();
+        let result = store.set_active("agent.nonexistent");
+        assert!(result.is_err());
     }
 
     #[test]

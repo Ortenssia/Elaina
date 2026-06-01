@@ -451,6 +451,7 @@ pub fn run() {
             commands::status::switch_character,
             commands::agent::get_agent_profiles,
             commands::agent::upsert_agent_profile,
+            commands::agent::set_active_agent_profile,
             commands::agent::delete_agent_profile,
             commands::agent::migrate_agent_profiles_from_localstorage,
             open_window_cmd,

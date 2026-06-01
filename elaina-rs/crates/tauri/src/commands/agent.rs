@@ -52,6 +52,21 @@ pub fn delete_agent_profile(
     ctx.runtime.agent_profile_store.delete(&id).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub fn set_active_agent_profile(
+    state: State<'_, ManagedAppState>,
+    id: String,
+) -> Result<(), String> {
+    let state = state
+        .lock()
+        .map_err(|e| format!("App state lock poisoned: {e}"))?;
+    let ctx = state
+        .app_context
+        .as_ref()
+        .ok_or_else(|| "App context not initialized".to_string())?;
+    ctx.runtime.agent_profile_store.set_active(&id).map_err(|e| e.to_string())
+}
+
 /// One-time migration: merge agent profiles from frontend localStorage.
 ///
 /// Merge rule:

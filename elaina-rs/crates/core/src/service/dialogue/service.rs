@@ -327,8 +327,9 @@ impl DialogueService {
             if let (Some(registry), Some(profile_store)) =
                 (&self.registry, &self.agent_profile_store)
             {
+                // Fix 4: Use the active profile instead of hard-coded ID.
                 let profile = profile_store
-                    .get("agent.elaina.default")
+                    .active()
                     .unwrap_or_default()
                     .unwrap_or_else(|| AgentProfile {
                         id: "agent.elaina.default".into(),
