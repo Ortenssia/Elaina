@@ -169,19 +169,9 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
         }
       } catch (error) {
         console.warn("Failed to load agent profiles from backend:", error);
+        // Backend is the sole source of truth. If unreachable, show empty state
+        // rather than falling back to stale localStorage data.
         if (!cancelled) {
-          setAgents(loadJson("elaina_agent_profiles", [
-            {
-              id: "agent.elaina.default",
-              label: "默认 Elaina Agent",
-              principal: "agent.elaina.default",
-              model_route: "reason_primary",
-              allowed_capabilities: ["capability.world_book_search", "capability.speech_synthesis"],
-              default_enabled: true,
-              created_at: new Date().toISOString(),
-              updated_at: new Date().toISOString(),
-            },
-          ]));
           setAgentsLoaded(true);
         }
       }
@@ -195,9 +185,10 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
   const providerCount = providers.length;
   const selectedProfile = agents.find((a) => a.id === selectedProfileId);
 
+  // Backend (Config/agent_profiles.json) is now the sole source of truth
+  // for agent profiles. Each change also persists via saveAgentToBackend().
   const updateAgents = (next: AgentProfile[]) => {
     setAgents(next);
-    saveJson("elaina_agent_profiles", next);
   };
 
   const saveAgentToBackend = async (profile: AgentProfile) => {

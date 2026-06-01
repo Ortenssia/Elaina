@@ -1,6 +1,37 @@
 use serde_json::{json, Value};
 
-/// Return the tool schema definitions available to the agent.
+// ═══════════════════════════════════════════════════════════════════════════
+// COMPATIBILITY SHIMS — Scheduled for removal in Phase 6 cleanup.
+//
+// These functions are the pre-governance agent tool surface. They have been
+// superseded by:
+//   - capabilities.rs      → Capability trait implementations for all 15 tools
+//   - tool_adapter.rs      → descriptor_to_openai_tool() + dispatch_capability()
+//   - DialogueService       → with_capability_governance() integration
+//
+// Removal conditions:
+//   1. tool_adapter.rs end-to-end path verified in production for ≥1 release
+//   2. All 15 capability wrappers confirmed registered and dispatchable
+//   3. Agent profile gating validated through UI toggle → tool list path
+//
+// After removal, the canonical path is:
+//   AgentProfile.allowed_capabilities
+//     → build_agent_tools(registry, profile)
+//       → descriptor_to_openai_tool()
+//         → LLM receives tools
+//           → tool_call → dispatch_capability(registry, id, args)
+//             → registry.get_capability(id)?.execute(input)
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// [COMPATIBILITY SHIM] Return the hard-coded tool schema definitions.
+///
+/// **Deprecated.** New code should use
+/// `crate::service::agent::tool_adapter::build_agent_tools()` which derives
+/// tool schemas from registered capabilities filtered by agent profile.
+///
+/// This function remains as a fallback for:
+/// - DialogueService without capability governance (no registry attached)
+/// - External callers that haven't migrated to the adapter
 pub fn get_agent_tools() -> Vec<Value> {
     vec![
         json!({
@@ -282,7 +313,13 @@ pub fn get_agent_tools() -> Vec<Value> {
     ]
 }
 
-/// Execute a tool by name with the given JSON arguments string.
+/// [COMPATIBILITY SHIM] Execute a tool by name with hard-coded dispatch.
+///
+/// **Deprecated.** New code should use
+/// `crate::service::agent::tool_adapter::dispatch_capability()` which routes
+/// through the ObjectRegistry and preserves audit metadata.
+///
+/// This function remains as a fallback for callers without a registry reference.
 pub async fn execute_tool(
     name: &str,
     args_json: &str,

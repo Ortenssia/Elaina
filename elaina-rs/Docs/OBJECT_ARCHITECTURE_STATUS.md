@@ -4,7 +4,7 @@
 
 `object-architecture-v5.5.0`
 
-v5.5.0 is the Autonomous Intention Engine release. It keeps the v5.4 relationship-aware Life OS, then adds persisted `LifeIntent` state with active intent queue, TTL expiry, history, deterministic generation rules, proactive-mode suppression, and a bridge into the existing task/action queue as `runtime.life_intent` work. Memora remains the memory home; Life state, private monologue, time context, relationship state, and intent history live in `Characters/Elaina/World/Life/life_state.json`. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (177 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+v5.5.0 is the Autonomous Intention Engine release. It keeps the v5.4 relationship-aware Life OS, then adds persisted `LifeIntent` state with active intent queue, TTL expiry, history, deterministic generation rules, proactive-mode suppression, and a bridge into the existing task/action queue as `runtime.life_intent` work. Memora remains the memory home; Life state, private monologue, time context, relationship state, and intent history live in `Characters/Elaina/World/Life/life_state.json`. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (187 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
 
 Technical implementation notes for the current Life OS are maintained in [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md).
 
