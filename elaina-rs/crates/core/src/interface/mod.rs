@@ -3,6 +3,7 @@ pub(crate) mod bus_mirror;
 pub mod capability;
 pub mod character;
 pub mod character_types;
+pub mod coding_adapter;
 pub mod command;
 pub mod event;
 pub mod event_types;

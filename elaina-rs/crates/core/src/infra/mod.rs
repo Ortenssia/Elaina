@@ -1,3 +1,4 @@
+pub mod coding_agent;
 pub mod database;
 pub mod life_persistence;
 pub mod loader;
