@@ -7,6 +7,7 @@
 //! See `Docs/CODING_AGENT_ORCHESTRATION_PLAN.md` for the full roadmap.
 
 pub mod adapter_registry;
+pub mod approval;
 pub mod session;
 pub mod store;
 pub mod capabilities;
