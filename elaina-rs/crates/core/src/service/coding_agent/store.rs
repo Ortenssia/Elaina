@@ -24,7 +24,11 @@ pub fn sessions_dir() -> PathBuf {
 
 /// Read all sessions from `.elaina/coding_sessions/*/session.json`.
 pub fn list_sessions(include_archived: bool) -> CodingAgentSessionList {
-    let dir = sessions_dir();
+    list_sessions_from(&sessions_dir(), include_archived)
+}
+
+/// Same as `list_sessions` but reads from an arbitrary directory root (testable).
+pub fn list_sessions_from(dir: &std::path::Path, include_archived: bool) -> CodingAgentSessionList {
     let mut sessions: Vec<CodingAgentSession> = Vec::new();
     let mut diagnostics: Vec<String> = Vec::new();
 
@@ -102,8 +106,11 @@ pub fn list_sessions(include_archived: bool) -> CodingAgentSessionList {
 
 /// Read a single session by ID.
 pub fn get_session(id: &str) -> CodingAgentSessionDetail {
-    let dir = sessions_dir();
+    get_session_from(&sessions_dir(), id)
+}
 
+/// Same as `get_session` but reads from an arbitrary directory root (testable).
+pub fn get_session_from(dir: &std::path::Path, id: &str) -> CodingAgentSessionDetail {
     if !dir.exists() {
         return CodingAgentSessionDetail {
             version: "coding-agent-session-v1".into(),
@@ -200,8 +207,8 @@ mod tests {
     use super::*;
     use std::fs;
 
-    /// Helper: create a minimal session.json in a temp directory.
-    fn write_test_session(sessions_root: &PathBuf, id: &str, status: &str) {
+    /// Helper: create a minimal session.json in a temp sessions directory.
+    fn write_test_session(sessions_root: &std::path::Path, id: &str, status: &str) {
         let session_dir = sessions_root.join(id);
         fs::create_dir_all(session_dir.join("logs")).unwrap();
         let session = serde_json::json!({
@@ -221,33 +228,87 @@ mod tests {
 
     #[test]
     fn empty_missing_session_dir_returns_empty_list() {
-        let dir = sessions_dir();
-        // If the real sessions dir happens to exist, this test still passes
-        // on structure — we just can't assert enabled==false. Accept both.
-        let list = list_sessions(false);
+        let tmp = std::env::temp_dir().join(format!("elaina_ca_test_empty_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        // Dir does not exist → enabled=false, empty list.
+        let list = list_sessions_from(&tmp, false);
         assert_eq!(list.version, "coding-agent-sessions-v1");
-        if !dir.exists() {
-            assert!(!list.enabled);
-            assert_eq!(list.total, 0);
-        }
-        // If the dir exists, just assert the structure is healthy
-        assert_eq!(list.sessions.len(), list.total);
+        assert!(!list.enabled);
+        assert_eq!(list.total, 0);
+        assert!(list.sessions.is_empty());
+    }
+
+    #[test]
+    fn valid_session_file_round_trips() {
+        let tmp = std::env::temp_dir().join(format!("elaina_ca_test_roundtrip_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        write_test_session(&tmp, "cs_20260602_100000", "running");
+
+        let list = list_sessions_from(&tmp, false);
+        assert_eq!(list.version, "coding-agent-sessions-v1");
+        assert!(list.enabled);
+        assert_eq!(list.total, 1);
+        assert_eq!(list.sessions[0].session_id, "cs_20260602_100000");
+        assert_eq!(list.sessions[0].adapter, "fake");
+
+        let detail = get_session_from(&tmp, "cs_20260602_100000");
+        assert_eq!(detail.version, "coding-agent-session-v1");
+        assert!(detail.session.is_some());
+        assert_eq!(detail.session.unwrap().session_id, "cs_20260602_100000");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn malformed_session_file_reports_diagnostic() {
-        // Since we can't change the real sessions dir, this test validates
-        // that missing/invalid data surface diagnostics rather than panicking.
-        let list = list_sessions(false);
-        assert_eq!(list.sessions.len(), list.total);
-        // diagnostics vector is always present (may be empty)
+        let tmp = std::env::temp_dir().join(format!("elaina_ca_test_malformed_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        // Write a session dir with invalid JSON in session.json.
+        let bad_dir = tmp.join("cs_bad");
+        fs::create_dir_all(&bad_dir).unwrap();
+        fs::write(bad_dir.join("session.json"), b"not valid json {{{").unwrap();
+
+        let list = list_sessions_from(&tmp, false);
+        assert!(!list.diagnostics.is_empty());
+        assert!(list.diagnostics.iter().any(|d| d.contains("Malformed")));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn archived_sessions_filtered_when_excluded() {
+        let tmp = std::env::temp_dir().join(format!("elaina_ca_test_archived_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        write_test_session(&tmp, "cs_running", "running");
+        write_test_session(&tmp, "cs_archived", "archived");
+
+        let list = list_sessions_from(&tmp, false);
+        assert_eq!(list.total, 1);
+        assert_eq!(list.sessions[0].session_id, "cs_running");
+
+        let list_all = list_sessions_from(&tmp, true);
+        assert_eq!(list_all.total, 2);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn get_session_with_unknown_id_returns_diagnostic() {
-        let detail = get_session("cs_00000000_nonexistent");
+        let tmp = std::env::temp_dir().join(format!("elaina_ca_test_unknown_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let detail = get_session_from(&tmp, "cs_00000000_nonexistent");
         assert_eq!(detail.version, "coding-agent-session-v1");
         assert!(detail.session.is_none());
         assert!(!detail.diagnostics.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
