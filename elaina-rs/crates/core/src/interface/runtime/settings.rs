@@ -19,6 +19,7 @@ use crate::service::memory::profile::build_memory_profile;
 use crate::service::memory::rules::classify_intimacy_level;
 use crate::service::proactive_os::ProactiveModeId;
 use crate::service::release_gate::v3_transition_framework;
+use crate::service::life::emotion::EmotionEventKind;
 use crate::service::task::{
     default_required_capabilities, parse_requested_steps, parse_world_artifact_refs,
     ActionStepPatch, ActionStepStatus, TaskPatch, TaskStatus,
@@ -425,6 +426,15 @@ impl super::AppRuntime {
                     .ok_or_else(|| AppError::NotFound(format!("Task '{id}' not found")))?;
                 self.persist_task(&task)?;
                 self.emit_task_event(command, &task, task_status_to_operation(&task.status));
+                match task.status {
+                    TaskStatus::Completed => {
+                        self.record_life_emotion_event(EmotionEventKind::TaskCompleted)
+                    }
+                    TaskStatus::Failed => {
+                        self.record_life_emotion_event(EmotionEventKind::TaskFailed)
+                    }
+                    _ => {}
+                }
                 serde_json::to_value(task).map_err(AppError::from)
             }
             "cancel_task" => {
@@ -551,6 +561,7 @@ impl super::AppRuntime {
                 ) {
                     self.persist_task(&task)?;
                     self.emit_task_event(command, &task, OperationStatus::Failed);
+                    self.record_life_emotion_event(EmotionEventKind::TaskFailed);
                 }
                 self.persist_action_plan(&plan)?;
                 self.emit_action_plan_event(command, &plan, OperationStatus::Failed);

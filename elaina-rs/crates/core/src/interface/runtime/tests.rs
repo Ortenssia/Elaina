@@ -160,6 +160,51 @@ fn runtime_life_engine_tick_and_interaction_update_state() {
 }
 
 #[tokio::test]
+async fn runtime_task_completion_updates_life_emotion_trace() {
+    let (runtime, _rx) = test_runtime();
+    runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_life_task",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "create_task",
+                "id": "life_task",
+                "title": "Finish something meaningful"
+            })),
+        )
+        .await
+        .unwrap();
+
+    runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_life_task_done",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "update_task",
+                "id": "life_task",
+                "status": "completed"
+            })),
+        )
+        .await
+        .unwrap();
+
+    let snapshot = runtime.life_state_snapshot().unwrap();
+    assert_eq!(snapshot["emotion"]["last_event"]["kind"], "task_completed");
+    assert_eq!(
+        snapshot["emotion"]["last_event"]["effect"],
+        "task completion raised confidence"
+    );
+}
+
+#[tokio::test]
 async fn dispatch_authorized_capability_carries_security_context() {
     let (runtime, mut rx) = test_runtime();
     let probe = Arc::new(SecurityContextProbe::new());

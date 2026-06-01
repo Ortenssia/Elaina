@@ -6,6 +6,7 @@ use crate::interface::command::{AppCommand, CommandResult};
 use crate::interface::{
     new_protocol_id, EventKind, ObjectEvent, OperationStatus,
 };
+use crate::service::life::emotion::EmotionEventKind;
 use crate::service::task::{
     ActionPlan, ActionStepPatch, ActionStepStatus, TaskPatch, TaskStatus,
 };
@@ -295,6 +296,7 @@ impl super::AppRuntime {
             self.persist_task(&task)?;
             self.emit_task_event(command, &task, action_plan_operation_status(plan));
             if action_plan_operation_status(plan) == OperationStatus::Finished {
+                self.record_life_emotion_event(EmotionEventKind::TaskCompleted);
                 let summary = format!(
                     "Action loop completed for task '{}': {} steps",
                     task.title,
@@ -302,6 +304,8 @@ impl super::AppRuntime {
                 );
                 self.repo.add_episodic_milestone("action_loop", &summary)?;
                 self.emit_memory_audit_event(command, "action_loop", &summary);
+            } else if action_plan_operation_status(plan) == OperationStatus::Failed {
+                self.record_life_emotion_event(EmotionEventKind::TaskFailed);
             }
         }
         Ok(())

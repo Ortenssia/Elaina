@@ -17,8 +17,15 @@ use std::path::{Path, PathBuf};
 
 use emotion::{EmotionConfig, EmotionEvent, EmotionEventKind, EmotionVector, standard_emotion_events};
 use energy::{EnergyConfig, EnergyLevel};
-use needs::{NeedConfig, NeedSatisfaction, NeedSatisfactionKind, NeedVector, standard_need_satisfactions};
+use needs::{DominantNeed, NeedConfig, NeedSatisfaction, NeedSatisfactionKind, NeedVector, standard_need_satisfactions};
 use time_awareness::{TimeContext, TimePhase};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LifeEventRecord {
+    pub kind: EmotionEventKind,
+    pub happened_at: DateTime<Utc>,
+    pub effect: String,
+}
 
 /// The complete internal state of the character at a point in time.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,6 +38,8 @@ pub struct LifeState {
     pub last_tick_at: DateTime<Utc>,
     pub tick_count: u64,
     pub last_interaction_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub last_emotion_event: Option<LifeEventRecord>,
 }
 
 impl Default for LifeState {
@@ -44,6 +53,7 @@ impl Default for LifeState {
             last_tick_at: Utc::now(),
             tick_count: 0,
             last_interaction_at: None,
+            last_emotion_event: None,
         }
     }
 }
@@ -148,10 +158,14 @@ impl LifeEngine {
                 .emotion_events
                 .iter()
                 .find(|e| e.kind == EmotionEventKind::LongIdle)
+                .cloned()
             {
-                // Only perturb once per long-idle window, not every tick
                 if self.state.tick_count % 30 == 0 {
-                    self.state.emotion.perturb(idle_event);
+                    self.apply_emotion_event(
+                        &idle_event,
+                        now,
+                        "idle timeout shifted emotion toward quieter presence",
+                    );
                 }
             }
         }
@@ -196,8 +210,13 @@ impl LifeEngine {
             .emotion_events
             .iter()
             .find(|e| e.kind == EmotionEventKind::InteractionBurst)
+            .cloned()
         {
-            self.state.emotion.perturb(burst_event);
+            self.apply_emotion_event(
+                &burst_event,
+                now,
+                "dialogue interaction raised connection and arousal",
+            );
         }
 
         // Drain energy per interaction
@@ -210,8 +229,12 @@ impl LifeEngine {
 
     /// Record a specific emotion event (compliment, criticism, task completion, etc.).
     pub fn record_emotion_event(&mut self, kind: EmotionEventKind) {
-        if let Some(event) = self.emotion_events.iter().find(|e| e.kind == kind) {
-            self.state.emotion.perturb(event);
+        if let Some(event) = self.emotion_events.iter().find(|e| e.kind == kind).cloned() {
+            self.apply_emotion_event(
+                &event,
+                Utc::now(),
+                effect_label_for_emotion_event(kind),
+            );
         }
 
         // Map certain emotion events to need satisfactions
@@ -261,6 +284,7 @@ impl LifeEngine {
                 "valence": self.state.emotion.valence,
                 "arousal": self.state.emotion.arousal,
                 "mood": self.state.emotion.mood_label(),
+                "last_event": self.state.last_emotion_event,
             },
             "energy": {
                 "level": self.state.energy.level,
@@ -276,6 +300,7 @@ impl LifeEngine {
                 "minutes_since_last_interaction": self.state.time_context.minutes_since_last_interaction,
                 "description": self.state.time_context.description(),
             },
+            "expression": self.expression_advice(),
         })
     }
 
@@ -291,8 +316,13 @@ impl LifeEngine {
                 .emotion_events
                 .iter()
                 .find(|e| e.kind == EmotionEventKind::EveningWindDown)
+                .cloned()
             {
-                self.state.emotion.perturb(event);
+                self.apply_emotion_event(
+                    &event,
+                    Utc::now(),
+                    "night rhythm reduced arousal",
+                );
             }
         }
 
@@ -305,10 +335,45 @@ impl LifeEngine {
                 .emotion_events
                 .iter()
                 .find(|e| e.kind == EmotionEventKind::MorningWakeUp)
+                .cloned()
             {
-                self.state.emotion.perturb(event);
+                self.apply_emotion_event(
+                    &event,
+                    Utc::now(),
+                    "morning rhythm raised alertness",
+                );
             }
         }
+    }
+
+    fn apply_emotion_event(&mut self, event: &EmotionEvent, now: DateTime<Utc>, effect: &str) {
+        self.state.emotion.perturb(event);
+        self.state.last_emotion_event = Some(LifeEventRecord {
+            kind: event.kind,
+            happened_at: now,
+            effect: effect.to_string(),
+        });
+    }
+
+    fn expression_advice(&self) -> serde_json::Value {
+        let mood = self.state.emotion.mood_label();
+        let expression_id = expression_id_for_mood(mood);
+        let voice_tone = voice_tone_for_mood(mood);
+        let need = self.state.needs.dominant();
+        serde_json::json!({
+            "mood": mood,
+            "expression_id": expression_id,
+            "motion_group": format!("mood_{}", mood.to_ascii_lowercase()),
+            "voice_tone": voice_tone,
+            "dialogue_style": dialogue_style_for_state(mood, need, self.state.energy.label(), self.state.time_context.phase),
+            "need_hint": self.state.needs.behavioral_hint(),
+            "trace": {
+                "emotion_event": self.state.last_emotion_event,
+                "dominant_need": format!("{:?}", need),
+                "energy": self.state.energy.label(),
+                "time_phase": format!("{:?}", self.state.time_context.phase),
+            }
+        })
     }
 
     fn save_state(&self) -> Result<(), String> {
@@ -329,6 +394,83 @@ impl LifeEngine {
         }
         let bytes = std::fs::read(path).ok()?;
         serde_json::from_slice(&bytes).ok()
+    }
+}
+
+pub fn classify_dialogue_emotion_event(text: &str) -> Option<EmotionEventKind> {
+    let lower = text.to_ascii_lowercase();
+    let positive_markers = [
+        "谢谢", "辛苦", "真棒", "厉害", "可爱", "喜欢你", "爱你", "做得好", "thank", "great",
+        "good job", "well done", "cute", "love you",
+    ];
+    if positive_markers.iter().any(|marker| lower.contains(marker)) {
+        return Some(EmotionEventKind::UserCompliment);
+    }
+
+    let critical_markers = [
+        "笨", "讨厌", "失望", "不行", "太差", "没用", "烦", "stupid", "bad job", "terrible",
+        "annoying", "useless",
+    ];
+    if critical_markers.iter().any(|marker| lower.contains(marker)) {
+        return Some(EmotionEventKind::UserCriticism);
+    }
+
+    None
+}
+
+fn expression_id_for_mood(mood: &str) -> &'static str {
+    match mood {
+        "Excited" | "Happy" | "Content" => "smile",
+        "Upset" => "angry",
+        "Sad" | "Withdrawn" => "sad",
+        _ => "idle",
+    }
+}
+
+fn voice_tone_for_mood(mood: &str) -> &'static str {
+    match mood {
+        "Excited" => "bright and quick",
+        "Happy" | "Content" => "warm and light",
+        "Alert" => "clear and attentive",
+        "Tired" | "Withdrawn" => "soft and sparse",
+        "Upset" | "Sad" => "low and careful",
+        _ => "balanced",
+    }
+}
+
+fn dialogue_style_for_state(
+    mood: &str,
+    need: DominantNeed,
+    energy: &str,
+    phase: TimePhase,
+) -> String {
+    let need_hint = match need {
+        DominantNeed::Curiosity => "ask one grounded question",
+        DominantNeed::Expression => "share a brief thought",
+        DominantNeed::Connection => "show gentle interest in the user",
+        DominantNeed::Rest => "keep responses quiet and low-effort",
+    };
+    format!(
+        "{} mood; {}; {}; {}",
+        mood,
+        need_hint,
+        energy,
+        phase.dialogue_tone()
+    )
+}
+
+fn effect_label_for_emotion_event(kind: EmotionEventKind) -> &'static str {
+    match kind {
+        EmotionEventKind::UserCompliment => "user compliment raised valence and connection",
+        EmotionEventKind::UserCriticism => "user criticism lowered valence",
+        EmotionEventKind::UserReturnAfterAbsence => "user returned after absence",
+        EmotionEventKind::TaskCompleted => "task completion raised confidence",
+        EmotionEventKind::TaskFailed => "task failure lowered confidence",
+        EmotionEventKind::InterestingObservation => "interesting observation raised curiosity",
+        EmotionEventKind::LongIdle => "long idle shifted toward quiet presence",
+        EmotionEventKind::InteractionBurst => "interaction burst raised arousal",
+        EmotionEventKind::EveningWindDown => "evening wind-down reduced arousal",
+        EmotionEventKind::MorningWakeUp => "morning wake-up raised alertness",
     }
 }
 
@@ -482,6 +624,51 @@ mod tests {
         engine.record_emotion_event(EmotionEventKind::UserCompliment);
 
         assert!(engine.state.emotion.valence > valence_before);
+    }
+
+    #[test]
+    fn compliment_classifier_detects_positive_dialogue() {
+        assert_eq!(
+            classify_dialogue_emotion_event("谢谢你，今天做得好，真可爱"),
+            Some(EmotionEventKind::UserCompliment)
+        );
+    }
+
+    #[test]
+    fn criticism_classifier_detects_negative_dialogue() {
+        assert_eq!(
+            classify_dialogue_emotion_event("这个结果太差了，bad job"),
+            Some(EmotionEventKind::UserCriticism)
+        );
+    }
+
+    #[test]
+    fn emotion_event_records_trace_for_expression_advice() {
+        let world_dir = test_world_dir("trace");
+        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+
+        engine.record_emotion_event(EmotionEventKind::TaskCompleted);
+        let snapshot = engine.snapshot();
+
+        assert_eq!(snapshot["emotion"]["last_event"]["kind"], "task_completed");
+        assert!(snapshot["expression"]["dialogue_style"]
+            .as_str()
+            .unwrap()
+            .contains("mood"));
+    }
+
+    #[test]
+    fn expression_advice_maps_negative_mood_to_safe_expression() {
+        let world_dir = test_world_dir("expression");
+        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        engine.state.emotion.valence = -0.7;
+        engine.state.emotion.arousal = 0.7;
+
+        let snapshot = engine.snapshot();
+
+        assert_eq!(snapshot["emotion"]["mood"], "Upset");
+        assert_eq!(snapshot["expression"]["expression_id"], "angry");
+        assert_eq!(snapshot["expression"]["voice_tone"], "low and careful");
     }
 
     #[test]

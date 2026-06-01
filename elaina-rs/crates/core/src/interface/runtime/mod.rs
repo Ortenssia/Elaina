@@ -25,7 +25,7 @@ use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus,
 use crate::loader::character::CharacterCatalog;
 use crate::loader::config::RuntimeConfig;
 use crate::loader::paths::{get_characters_dir, get_elaina_world_dir, get_project_root};
-use crate::service::life::{LifeConfig, LifeEngine};
+use crate::service::life::{classify_dialogue_emotion_event, emotion::EmotionEventKind, LifeConfig, LifeEngine};
 use crate::service::proactive_os::ProactiveModeId;
 use crate::service::scheduler::SchedulerStore;
 use crate::service::task::{ActionPlanStore, TaskStore};
@@ -165,6 +165,22 @@ impl AppRuntime {
     pub fn record_life_interaction(&self) {
         if let Ok(mut engine) = self.life_engine.write() {
             engine.record_interaction(chrono::Utc::now());
+        }
+    }
+
+    /// Record a dialogue interaction and map explicit compliments/criticism into emotion events.
+    pub fn record_life_dialogue_interaction(&self, text: Option<&str>) {
+        if let Ok(mut engine) = self.life_engine.write() {
+            engine.record_interaction(chrono::Utc::now());
+            if let Some(kind) = text.and_then(classify_dialogue_emotion_event) {
+                engine.record_emotion_event(kind);
+            }
+        }
+    }
+
+    pub fn record_life_emotion_event(&self, kind: EmotionEventKind) {
+        if let Ok(mut engine) = self.life_engine.write() {
+            engine.record_emotion_event(kind);
         }
     }
 

@@ -13,6 +13,7 @@ import type {
   CapabilityDescriptor,
   CharacterSummary,
   DiagnosticsBundle,
+  LifeStateSnapshot,
   MemoryProfile,
   ProactiveModeId,
   ProactiveOsSnapshot,
@@ -90,6 +91,7 @@ export interface SettingsPanelModel {
   schedulerState: SchedulerState | null;
   proactiveOs: ProactiveOsSnapshot | null;
   diagnosticsBundle: DiagnosticsBundle | null;
+  lifeState: LifeStateSnapshot | null;
   v3ReleaseGate: V3ReleaseGateSnapshot | null;
   tasks: TaskRecord[];
   actionPlans: ActionPlan[];
@@ -226,6 +228,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     schedulerState,
     proactiveOs,
     diagnosticsBundle,
+    lifeState,
     v3ReleaseGate,
     tasks,
     actionPlans,
@@ -375,6 +378,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
               schedulerState={schedulerState}
               proactiveOs={proactiveOs}
               diagnosticsBundle={diagnosticsBundle}
+              lifeState={lifeState}
               v3ReleaseGate={v3ReleaseGate}
               tasks={tasks}
               actionPlans={actionPlans}

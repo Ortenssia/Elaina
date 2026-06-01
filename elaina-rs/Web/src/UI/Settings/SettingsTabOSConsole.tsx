@@ -2,6 +2,7 @@ import type {
   ActionPlan,
   CharacterSummary,
   DiagnosticsBundle,
+  LifeStateSnapshot,
   MemoryCounts,
   MemoryProfile,
   ProactiveModeId,
@@ -24,6 +25,7 @@ interface SettingsTabOSConsoleProps {
   readinessGate: ReadinessGate | null;
   proactiveOs: ProactiveOsSnapshot | null;
   diagnosticsBundle: DiagnosticsBundle | null;
+  lifeState: LifeStateSnapshot | null;
   v3ReleaseGate: V3ReleaseGateSnapshot | null;
   schedulerJobs: SchedulerJob[];
   schedulerState: SchedulerState | null;
@@ -75,6 +77,7 @@ export const SettingsTabOSConsole = ({
   readinessGate,
   proactiveOs,
   diagnosticsBundle,
+  lifeState,
   v3ReleaseGate,
   schedulerJobs,
   schedulerState,
@@ -115,6 +118,7 @@ export const SettingsTabOSConsole = ({
   const enabledSchedulerJobs = schedulerJobs.filter((job) => job.status === "enabled").length;
   const autoSchedulerJobs = schedulerJobs.filter((job) => job.auto_execute).length;
   const activeCharacter = characters.find((character) => character.id === activeCharacterId);
+  const lifePct = (value?: number | null) => `${Math.round((value ?? 0) * 100)}%`;
 
   return (
     <div className="flex flex-col gap-4 text-xs text-[var(--elaina-text-main)]">
@@ -218,6 +222,71 @@ export const SettingsTabOSConsole = ({
                   </div>
                 ))}
                 {(!proactiveOs || proactiveOs.timeline.length === 0) && <EmptyLine text="暂无任务时间线。" />}
+              </div>
+            </div>
+          </div>
+        </div>
+      </Panel>
+
+      <Panel title="Life OS">
+        <div className="grid gap-4 xl:grid-cols-[0.9fr_1.1fr]">
+          <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+                  Emotion & Drive
+                </div>
+                <div className="mt-1 text-lg font-black text-[var(--elaina-gold)]">
+                  {lifeState?.emotion.mood ?? "unknown"} / {lifeState?.needs.dominant ?? "unknown"}
+                </div>
+              </div>
+              <span className={`rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(Boolean(lifeState?.energy.can_be_proactive))}`}>
+                {lifeState?.energy.can_be_proactive ? "PROACTIVE OK" : "LOW ENERGY"}
+              </span>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4">
+              <MiniStat label="Curiosity" value={lifePct(lifeState?.needs.curiosity)} />
+              <MiniStat label="Expression" value={lifePct(lifeState?.needs.expression)} />
+              <MiniStat label="Connection" value={lifePct(lifeState?.needs.connection)} />
+              <MiniStat label="Rest" value={lifePct(lifeState?.needs.rest)} />
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <MiniStat label="Valence" value={lifePct((lifeState?.emotion.valence ?? 0) / 2 + 0.5)} />
+              <MiniStat label="Arousal" value={lifePct(lifeState?.emotion.arousal)} />
+              <MiniStat label="Energy" value={`${lifePct(lifeState?.energy.level)} ${lifeState?.energy.label ?? ""}`} />
+              <MiniStat label="Ticks" value={`${lifeState?.tick_count ?? 0}`} />
+            </div>
+            <div className="mt-3 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+              {lifeState?.needs.hint ?? "life_state 尚未读取。"}
+            </div>
+          </div>
+
+          <div className="grid gap-3">
+            <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-black text-[var(--elaina-gold)]">Expression Advice</span>
+                <span className="font-mono text-[10px] text-sky-300">
+                  {lifeState?.expression.expression_id ?? "idle"} · {lifeState?.expression.motion_group ?? "mood_normal"}
+                </span>
+              </div>
+              <div className="mt-2 text-[11px] leading-relaxed text-[var(--elaina-text-muted)]">
+                voice: {lifeState?.expression.voice_tone ?? "balanced"}
+              </div>
+              <div className="mt-2 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+                {lifeState?.expression.dialogue_style ?? "no dialogue style advice loaded"}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+              <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">Trace</div>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <MiniStat label="Time" value={lifeState?.time.phase ?? "unknown"} />
+                <MiniStat label="Season" value={lifeState?.time.season ?? "unknown"} />
+              </div>
+              <div className="mt-2 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+                {lifeState?.time.description ?? "time context not loaded"}
+              </div>
+              <div className="mt-2 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
+                last event: {lifeState?.emotion.last_event?.kind ?? "none"} · {lifeState?.emotion.last_event?.effect ?? "no trigger yet"}
               </div>
             </div>
           </div>

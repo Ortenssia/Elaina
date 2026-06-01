@@ -56,7 +56,8 @@ pub async fn dispatch_app_command(
             CommandKind::DialogueSendText | CommandKind::DialogueSendAudio
         )
     {
-        runtime.record_life_interaction();
+        let text = command.payload.get("text").and_then(serde_json::Value::as_str);
+        runtime.record_life_dialogue_interaction(text);
     }
 
     if restore_main_window {

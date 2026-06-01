@@ -289,6 +289,59 @@ export interface ReadinessGate {
   checks: ReadinessCheck[];
 }
 
+export interface LifeStateSnapshot {
+  version: string;
+  tick_count: number;
+  last_tick_at: string;
+  last_interaction_at?: string | null;
+  needs: {
+    curiosity: number;
+    expression: number;
+    connection: number;
+    rest: number;
+    dominant: string;
+    hint: string;
+  };
+  emotion: {
+    valence: number;
+    arousal: number;
+    mood: string;
+    last_event?: {
+      kind: string;
+      happened_at: string;
+      effect: string;
+    } | null;
+  };
+  energy: {
+    level: number;
+    label: string;
+    can_be_proactive: boolean;
+  };
+  time: {
+    phase: string;
+    phase_description: string;
+    day_of_week: number;
+    is_weekend: boolean;
+    season: string;
+    minutes_since_last_interaction?: number | null;
+    description: string;
+  };
+  expression: {
+    mood: string;
+    expression_id: string;
+    motion_group: string;
+    voice_tone: string;
+    dialogue_style: string;
+    need_hint: string;
+    trace: {
+      emotion_event?: unknown;
+      dominant_need: string;
+      energy: string;
+      time_phase: string;
+    };
+  };
+}
+
 export interface V3TransitionStage {
   id: string;
   title: string;
@@ -827,6 +880,11 @@ export const commandBus = {
   getDiagnosticsBundle: () =>
     dispatchProtocolPayload<DiagnosticsBundle>("runtime.elaina", "settings_read", {
       scope: "diagnostics_bundle",
+    }),
+
+  getLifeState: () =>
+    dispatchProtocolPayload<LifeStateSnapshot>("runtime.elaina", "settings_read", {
+      scope: "life_state",
     }),
 
   writeDiagnosticsBundle: () =>

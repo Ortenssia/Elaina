@@ -1,10 +1,10 @@
 # V5 Roadmap
 
-Target: `elaina-personal-role-os-v5.0`
+Target: `elaina-personal-role-os-v5.5`
 
 Baseline: `object-architecture-v4.4.0`
 
-Current release gate: `object-architecture-v5.0.0`
+Current release gate: `object-architecture-v5.1.0`
 
 ## Positioning
 
@@ -106,12 +106,12 @@ Goal: make the emotion and drive models rich enough to produce visibly different
 Deliverables:
 
 - Expand `EmotionVector` to support emotion blending (multiple simultaneous influences compose into one state).
-- Add emotion trigger rules: specific events (user compliment, user criticism, idle timeout, task completion/failure) map to emotion perturbations.
-- Add emotion-to-expression mapping: the character's Live2D expression, voice tone, and dialogue style shift based on emotional state.
+- Add emotion trigger rules: specific events (user compliment, user criticism, idle timeout, task completion/failure) map to emotion perturbations. Status: done for dialogue keyword triggers, idle timeout, and task completion/failure.
+- Add emotion-to-expression mapping: the character's Live2D expression, voice tone, and dialogue style shift based on emotional state. Status: done as `life_state.expression` advice.
 - Expand `NeedVector` with need priority resolution: when multiple needs compete, the life engine picks the dominant one.
 - Add need-based behavior hints: high curiosity → more questions, high connection → more check-ins, high expression → more unprompted sharing, high rest → quieter responses.
-- Surface emotion/need state in the OS Console as a live dashboard.
-- Add 10+ unit tests covering emotion blending, need priority, decay curves, and event perturbation.
+- Surface emotion/need state in the OS Console as a live dashboard. Status: done.
+- Add 10+ unit tests covering emotion blending, need priority, decay curves, and event perturbation. Status: done.
 
 Acceptance:
 
@@ -119,6 +119,8 @@ Acceptance:
 - Idle for 2 hours produces measurably different emotion than active conversation.
 - The character's expression changes are traceable to specific emotion events.
 - Need satisfaction/decay produces realistic cycles over a simulated 24-hour period.
+
+Current v5.1 status: reached. `life_state` now includes emotion event trace and expression advice, dialogue text can trigger compliment/criticism emotion events, task completion/failure updates LifeEngine, and the OS Console displays emotion, needs, energy, time, and expression advice.
 
 ### v5.2: Internal Monologue
 
