@@ -167,8 +167,6 @@ export function MainWindow() {
 
     if (speak && speech && voiceEnabled) {
       speechBubbles.clearBubbleTimer();
-      speechBubbles.setBubbleText(speech);
-      speechBubbles.setBubbleVisible(true);
       void companionVoice.speakText(speech, voiceOverride?.mood ?? result.mood);
     }
   };

@@ -41,29 +41,53 @@ pub fn parse_bilingual(raw: &str) -> ParsedReply {
     let mut ja = String::new();
     let mut zh = String::new();
 
-    // Layer 1: structural tag matching
-    for (ja_tag, zh_tag) in &[
-        ("【JA】", "【ZH】"),
-        ("[JA]", "[ZH]"),
-        ("JA:", "ZH:"),
-        ("JP:", "CN:"),
-        ("日文:", "中文:"),
-        ("日语:", "国语:"),
-    ] {
-        if let Some(ja_start) = stripped.find(ja_tag) {
-            let ja_begin = ja_start + ja_tag.len();
-            let ja_rest = &stripped[ja_begin..];
-            if let Some(zh_pos) = ja_rest.find(zh_tag) {
-                ja = ja_rest[..zh_pos].trim().to_string();
-                zh = ja_rest[zh_pos + zh_tag.len()..].trim().to_string();
-            } else {
-                ja = ja_rest.trim().to_string();
-            }
-        }
-        if !ja.is_empty() || !zh.is_empty() {
-            break;
+    // Layer 1: structural tag matching. Accept both legacy JA→ZH and
+    // display-first ZH→JA order; streaming now prefers ZH first for Chinese UI.
+    let language_tags = [
+        ("【JA】", "ja"),
+        ("[JA]", "ja"),
+        ("JA:", "ja"),
+        ("JP:", "ja"),
+        ("日文:", "ja"),
+        ("日语:", "ja"),
+        ("【ZH】", "zh"),
+        ("[ZH]", "zh"),
+        ("ZH:", "zh"),
+        ("CN:", "zh"),
+        ("中文:", "zh"),
+        ("国语:", "zh"),
+    ];
+    let mut positions: Vec<(usize, &str, &str)> = Vec::new();
+    for (tag, region) in &language_tags {
+        let mut start = 0;
+        while let Some(pos) = stripped[start..].find(tag) {
+            let abs = start + pos;
+            positions.push((abs, *tag, *region));
+            start = abs + tag.len();
         }
     }
+    positions.sort_by_key(|(pos, _, _)| *pos);
+
+    let mut current_region = "";
+    let mut last_end = 0;
+    for (pos, tag, region) in &positions {
+        let text = &stripped[last_end..*pos];
+        match current_region {
+            "ja" => ja.push_str(text),
+            "zh" => zh.push_str(text),
+            _ => {}
+        }
+        current_region = region;
+        last_end = pos + tag.len();
+    }
+    let remaining = &stripped[last_end..];
+    match current_region {
+        "ja" => ja.push_str(remaining),
+        "zh" => zh.push_str(remaining),
+        _ => {}
+    }
+    ja = ja.trim().to_string();
+    zh = zh.trim().to_string();
 
     // Layer 2: two-paragraph heuristic
     if ja.is_empty() && zh.is_empty() {
@@ -357,9 +381,20 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_display_first_format() {
+        let raw = "【MOOD】\nHappy\n【ACTION】\nsmile\n【ZH】\n你好，旅行者。\n【JA】\nこんにちは、旅人さん。";
+        let result = parse_bilingual(raw);
+
+        assert_eq!(result.mood, "Happy");
+        assert_eq!(result.action_text, "smile");
+        assert!(result.zh_text.contains("你好"));
+        assert!(result.ja_text.contains("こんにちは"));
+    }
+
+    #[test]
     fn test_stream_parser() {
         let mut parser = BilingualStreamParser::new();
-        let events = parser.add_chunk("【MOOD】\nHappy\n【JA】\nこんにちは。\n【ZH】\n你好。");
+        let events = parser.add_chunk("【MOOD】\nHappy\n【ZH】\n你好。\n【JA】\nこんにちは。");
         assert!(events.iter().any(|(t, _)| t == "mood"));
         assert!(events.iter().any(|(t, _)| t == "zh_token"));
     }

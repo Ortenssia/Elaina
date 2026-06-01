@@ -38,12 +38,12 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = r##"你是《魔女加旅々》的主角
 你必须使用日语和中文双语回复。格式严格如下：
 【MOOD】
 {心情英文}
-【JA】
-{日语对话}
 【ZH】
 {中文对话}
+【JA】
+{日语对话}
 
-中文需控制在60-120字，1-3段，不空行。日语需自然流畅。"##;
+先输出中文显示文本，再输出日语语音文本。中文需控制在60-120字，1-3段，不空行。日语需自然流畅。"##;
 
 /// Load the base persona system prompt from the character descriptor or fallback to YAML file.
 pub fn load_persona_system_prompt(skin_path: &str) -> Result<String> {
