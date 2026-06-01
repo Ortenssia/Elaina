@@ -1,0 +1,65 @@
+use serde::Serialize;
+
+use super::event::ObjectEvent;
+use super::SemanticEvent;
+
+#[derive(Clone, Debug, Serialize)]
+pub enum AppEvent {
+    Dialogue(DialogueEvent),
+    Multimodal(MultimodalEvent),
+    Ui(UiEvent),
+    Object(ObjectEvent),
+    Semantic(SemanticEvent),
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub enum DialogueEvent {
+    MoodChanged {
+        mood: String,
+        intimacy: f64,
+    },
+    ActionChanged {
+        action: String,
+    },
+    ZhToken {
+        text: String,
+    },
+    JaSentence {
+        text: String,
+    },
+    StreamFinished,
+    Consolidated {
+        mood: String,
+        intimacy: f64,
+        new_lore: Option<serde_json::Value>,
+    },
+    Error {
+        text: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub enum MultimodalEvent {
+    TtsSynthesized { wav_path: String },
+    TtsError { text: String },
+    AsrResult { text: String },
+    VisionResult { summary: String },
+    LipSync { mouth_open: f64 },
+    AudioPlaybackStarted,
+    AudioPlaybackFinished,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub enum UiEvent {
+    BubbleShow { text: String, duration_ms: u64 },
+    BubbleHide,
+    StatusChanged { status: String },
+    IntimacyUpdated { score: f64, level: String },
+    MoodUpdated { mood: String },
+    SkinChanged { path: String },
+    BrowserOpen { url: String, title: String },
+    BrowserClose,
+    ExternalProcessCrashed { id: String },
+    SettingsUpdated { settings: String },
+    CharacterChanged { id: String },
+}

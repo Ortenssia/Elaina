@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
-use elaina_core::eventbus::AppEvent;
-use elaina_core::eventbus::EventBus;
-use elaina_core::interface::runtime::AppRuntime;
+use elaina_core::interface::event_types::AppEvent;
+use elaina_core::interface::bus::EventBus;
+use elaina_core::runtime::AppRuntime;
 use elaina_core::loader::bootstrap::bootstrap;
 use elaina_core::loader::bootstrap::AppContext;
 use tauri::menu::{Menu, MenuItem};
@@ -121,8 +121,14 @@ async fn get_system_stats() -> std::result::Result<String, String> {
         use std::process::Command;
 
         let script = r#"
-            $cpu = (Get-CimInstance Win32_Processor).LoadPercentage;
-            if ($cpu -eq $null) { $cpu = 0 }
+            $cpuCounter = Get-Counter '\Processor Information(_Total)\% Processor Utility' -ErrorAction SilentlyContinue;
+            if ($cpuCounter) {
+                $cpu = [Math]::Round($cpuCounter.CounterSamples[0].CookedValue);
+                if ($cpu -gt 100) { $cpu = 100 }
+            } else {
+                $cpu = (Get-CimInstance Win32_Processor).LoadPercentage;
+                if ($cpu -eq $null) { $cpu = 0 }
+            }
             $os = Get-CimInstance Win32_OperatingSystem;
             $memTotal = $os.TotalVisibleMemorySize;
             $memFree = $os.FreePhysicalMemory;

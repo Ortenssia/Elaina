@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use crate::database::MemoryRepo;
-use crate::service::memory::rules::{clamp_intimacy, normalize_mood, sanitize_memory_key};
+use crate::domain::memory::rules::{clamp_intimacy, normalize_mood, sanitize_memory_key};
 use crate::service::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 
@@ -64,7 +64,7 @@ pub async fn consolidate_memory_exchange(
     // 5. Apply results
     let delta = data["intimacy_delta"].as_f64().unwrap_or(0.0) as f64;
     let new_intimacy = clamp_intimacy(current_intimacy + delta);
-    let new_level = crate::service::memory::rules::classify_intimacy_level(new_intimacy);
+    let new_level = crate::domain::memory::rules::classify_intimacy_level(new_intimacy);
 
     repo.set_character_state("intimacy", new_level, new_intimacy)?;
 

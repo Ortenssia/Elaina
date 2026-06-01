@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use crate::eventbus::EventBus;
+use crate::interface::bus::EventBus;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BubbleState {
@@ -25,14 +25,14 @@ impl BubbleController {
             while let Ok(event) = rx.recv().await {
                 if let Ok(mut s) = state_clone.lock() {
                     match event {
-                        crate::eventbus::AppEvent::Ui(crate::eventbus::UiEvent::BubbleShow {
+                        crate::interface::event_types::AppEvent::Ui(crate::interface::event_types::UiEvent::BubbleShow {
                             text,
                             ..
                         }) => {
                             s.text = text;
                             s.visible = true;
                         }
-                        crate::eventbus::AppEvent::Ui(crate::eventbus::UiEvent::BubbleHide) => {
+                        crate::interface::event_types::AppEvent::Ui(crate::interface::event_types::UiEvent::BubbleHide) => {
                             s.visible = false;
                         }
                         _ => {}

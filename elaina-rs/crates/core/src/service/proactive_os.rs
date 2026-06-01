@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::database::models::SecurityGrant;
 use crate::service::scheduler::{ScheduleTrigger, SchedulerJob, SchedulerJobStatus};
-use crate::service::task::{ActionPlan, TaskRecord};
+use crate::domain::task::{ActionPlan, TaskRecord};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -300,7 +300,7 @@ fn grant_is_expired(grant: &SecurityGrant, now: DateTime<Utc>) -> bool {
 mod tests {
     use super::*;
     use crate::service::scheduler::SchedulerJob;
-    use crate::service::task::ActionStepStatus;
+    use crate::domain::task::ActionStepStatus;
 
     fn job(id: &str, auto_execute: bool, required_capabilities: Vec<String>) -> SchedulerJob {
         let now = Utc::now();
@@ -315,7 +315,7 @@ mod tests {
             auto_execute,
             required_capabilities,
             memory_context: serde_json::Value::Null,
-            steps: vec![crate::service::task::ActionStep {
+            steps: vec![crate::domain::task::ActionStep {
                 id: "step".to_string(),
                 modality: "memory".to_string(),
                 target: "runtime.elaina".to_string(),

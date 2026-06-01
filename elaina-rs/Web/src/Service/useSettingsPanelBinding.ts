@@ -30,6 +30,7 @@ import type {
   CompanionConfig,
   ModelRoute,
   ProviderConfig,
+  TravelerConfig,
 } from "./tts";
 import { MODEL_PRESETS } from "./useSettingsController";
 import type {
@@ -84,6 +85,7 @@ interface SettingsControllerForPanel {
   startTtsService: (service: string) => void;
   switchCharacter: (characterId: string) => void;
   updateCompanion: (patch: Partial<CompanionConfig>) => void;
+  updateTraveler: (patch: Partial<TravelerConfig>) => void;
   updateProvider: (name: string, patch: Partial<ProviderConfig>) => void;
   updateRoast: (patch: Partial<CompanionConfig["roast"]>) => void;
   updateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
@@ -175,6 +177,7 @@ export const useSettingsPanelBinding = ({
     onRenameProvider: settings.renameProvider,
     onFetchModels: settings.handleFetchModels,
     onUpdateCompanion: settings.updateCompanion,
+    onUpdateTraveler: settings.updateTraveler,
     onUpdateRoast: settings.updateRoast,
     onSaveRuntimeConfig: settings.saveRuntimeConfig,
     onSelectTtsProvider: settings.selectTtsProvider,

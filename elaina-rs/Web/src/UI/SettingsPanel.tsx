@@ -1,10 +1,10 @@
-import StatusTab from "./StatusTab";
 import type {
   CompanionConfig,
   ModelRoute,
   ProviderConfig,
   RuntimeConfig,
   TtsServiceStatus,
+  TravelerConfig,
 } from "../Service/tts";
 import type { ClearScopes, NewLoreDraft, RouteKey, SettingsTab } from "../Service/settingsTypes";
 import type {
@@ -31,6 +31,9 @@ import type {
 import { SettingsTabGeneral } from "./Settings/SettingsTabGeneral";
 import { SettingsTabMemory } from "./Settings/SettingsTabMemory";
 import { SettingsTabAppearance } from "./Settings/SettingsTabAppearance";
+import StatusTab from "./StatusTab";
+import { SettingsTabTraveler } from "./Settings/SettingsTabTraveler";
+import { SettingsTabCompanion } from "./Settings/SettingsTabCompanion";
 import { SettingsTabSecurity } from "./Settings/SettingsTabSecurity";
 import { SettingsTabOSConsole } from "./Settings/SettingsTabOSConsole";
 import { SettingsTabExtensions } from "./Settings/SettingsTabExtensions";
@@ -118,6 +121,7 @@ export interface SettingsPanelActions {
   onRenameProvider: (oldName: string, newName: string) => void;
   onFetchModels: (name: string, baseUrl: string, apiKey: string) => void;
   onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
+  onUpdateTraveler: (patch: Partial<TravelerConfig>) => void;
   onUpdateRoast: (patch: Partial<CompanionConfig["roast"]>) => void;
   onSaveRuntimeConfig: () => void;
   onSelectTtsProvider: (provider: string) => void;
@@ -180,6 +184,7 @@ const settingsChapters: {
     hint: "角色、记忆与状态",
     items: [
       ["wardrobe", "衣装间", "角色与外观"],
+      ["traveler", "用户身份", "定制您在魔女眼中的身份称呼"],
       ["memory", "记忆书库", "世界书与记忆"],
       ["status", "观测镜", "状态与语音服务"],
     ],
@@ -193,6 +198,8 @@ const tabMeta: Record<SettingsTab, { title: string; subtitle: string; sigil: str
   preferences: { title: "旅伴偏好", subtitle: "调整交互语言、窗口行为、主动陪伴和日常语气。", sigil: "☽" },
   status: { title: "观测镜", subtitle: "查看亲密度、心情、语音服务和当前运行状态。", sigil: "◈" },
   wardrobe: { title: "衣装间", subtitle: "切换角色、服装与当前外观。", sigil: "✿" },
+  traveler: { title: "用户身份", subtitle: "定制您在魔女眼中的身份称呼与背景设定。", sigil: "♙" },
+  companion: { title: "羁绊回响", subtitle: "配置 Elaina 的主动陪伴、围观吐槽与灵魂共鸣交互。", sigil: "★" },
   memory: { title: "记忆书库", subtitle: "整理世界书、记忆计数和清理范围。", sigil: "▣" },
   security: { title: "权限结界", subtitle: "审计能力调用，授予或撤销插件权限。", sigil: "⬖" },
   extensions: { title: "使魔扩展", subtitle: "查看插件能力、运行时绑定和扩展授权。", sigil: "⬗" },
@@ -256,6 +263,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     onRenameProvider,
     onFetchModels,
     onUpdateCompanion,
+    onUpdateTraveler,
     onUpdateRoast,
     onSaveRuntimeConfig,
     onSelectTtsProvider,
@@ -426,13 +434,26 @@ export default function SettingsPanel(props: SettingsPanelProps) {
               onRouteModelOptions={onRouteModelOptions}
               onUpdateProvider={onUpdateProvider}
               onUpdateCompanion={onUpdateCompanion}
-              onUpdateRoast={onUpdateRoast}
               fetchingState={fetchingState}
               onAddProvider={onAddProvider}
               onDeleteProvider={onDeleteProvider}
               onRenameProvider={onRenameProvider}
               onFetchModels={onFetchModels}
             />
+
+            <SettingsTabCompanion
+              settingsTab={settingsTab}
+              runtimeConfig={runtimeConfig}
+              onUpdateCompanion={onUpdateCompanion}
+              onUpdateRoast={onUpdateRoast}
+            />
+
+            {settingsTab === "traveler" && runtimeConfig && (
+              <SettingsTabTraveler
+                config={runtimeConfig}
+                onUpdateTraveler={onUpdateTraveler}
+              />
+            )}
 
             {settingsTab === "status" && (
               <StatusTab

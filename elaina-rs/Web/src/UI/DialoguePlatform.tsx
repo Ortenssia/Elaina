@@ -348,51 +348,52 @@ export default function DialoguePlatform({ actions, model }: Props) {
 
   return (
     <div
-      className="w-full h-full bg-slate-950/70 backdrop-blur-2xl border border-white/10 rounded-2xl shadow-[0_16px_64px_rgba(0,0,0,0.65)] flex flex-col z-30 pointer-events-auto text-zinc-100 font-sans overflow-hidden"
+      className="w-full h-full bg-[var(--elaina-bg-glass)] backdrop-blur-3xl border border-[var(--elaina-border-glass)] rounded-[32px] shadow-[0_16px_64px_rgba(0,0,0,0.7),inset_0_0_20px_rgba(196,168,245,0.05)] flex flex-col z-30 pointer-events-auto text-[var(--elaina-text-main)] font-sans overflow-hidden transition-all duration-500"
     >
       {/* HEADER NAVBAR */}
       <div 
-        className="flex justify-between items-center border-b border-white/10 px-6 py-4 cursor-move select-none"
+        className="flex justify-between items-center border-b border-[var(--elaina-border-glass)] px-6 py-5 cursor-move select-none bg-[var(--elaina-bg-deep)]/60 backdrop-blur-xl shadow-[0_4px_32px_rgba(0,0,0,0.4)] relative overflow-hidden"
         data-tauri-drag-region
       >
-        <div className="flex items-center gap-3" data-tauri-drag-region>
+        <div className="absolute inset-0 bg-gradient-to-r from-transparent via-[var(--elaina-purple-glow)]/10 to-transparent opacity-50 pointer-events-none" />
+        <div className="flex items-center gap-3 relative z-10" data-tauri-drag-region>
           <span className="text-2xl animate-starShimmer" data-tauri-drag-region>✨</span>
           <div data-tauri-drag-region>
-            <h3 className="text-lg font-bold bg-gradient-to-r from-amber-200 to-purple-400 bg-clip-text text-transparent" data-tauri-drag-region>
+            <h3 className="text-lg font-bold bg-gradient-to-r from-[var(--elaina-gold)] to-[var(--elaina-primary-light)] bg-clip-text text-transparent drop-shadow-md" data-tauri-drag-region>
               {view === "lobby" ? "星辰之屑 (小游戏大厅)" : view === "history" ? "星屑之忆 (往昔记忆)" : `星辰之屑对话大厅 - ${activeCartridge.name}`}
             </h3>
-            <p className="text-xs text-zinc-400" data-tauri-drag-region>
+            <p className="text-xs text-[var(--elaina-text-muted)] mt-0.5" data-tauri-drag-region>
               {view === "lobby" ? "与魔女们一起跑团、玩狼人杀、开启群聊派对" : view === "history" ? "翻阅以前和你产生的直接回忆" : "这是一个类似于 Silly Tavern 的沉浸式多代理对话 environments"}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2" data-no-drag>
+        <div className="flex items-center gap-3 relative z-10" data-no-drag>
           {view !== "lobby" && (
             <button
               onClick={() => setView("lobby")}
-              className="px-3 py-1.5 text-xs bg-white/5 border border-white/10 rounded-lg hover:bg-white/15 transition-all text-zinc-300 font-medium"
+              className="px-3 py-1.5 text-xs bg-[var(--elaina-bg-deep)] border border-[var(--elaina-border-glass)] rounded-xl hover:bg-[var(--elaina-bg-surface)] hover:text-white transition-all text-[var(--elaina-text-muted)] font-medium shadow-sm hover:shadow-[0_0_8px_var(--elaina-purple-glow)]"
             >
               ↩️ 返回大厅
             </button>
           )}
           <button
             onClick={() => setShowWorldBookModal(true)}
-            className="px-3 py-1.5 text-xs bg-amber-950/20 border border-amber-500/30 text-amber-200 rounded-lg hover:bg-amber-950/40 transition-all font-medium flex items-center gap-1"
+            className="px-3 py-1.5 text-xs bg-amber-950/40 border border-[var(--elaina-gold)]/40 text-[var(--elaina-gold)] rounded-xl hover:bg-amber-950/60 hover:shadow-[0_0_12px_var(--elaina-gold-glow)] transition-all font-medium flex items-center gap-1"
           >
             📖 世界书召唤
           </button>
           {view !== "history" && (
             <button
               onClick={() => setView("history")}
-              className="px-3 py-1.5 text-xs bg-purple-950/20 border border-purple-500/30 text-purple-200 rounded-lg hover:bg-purple-950/40 transition-all font-medium"
+              className="px-3 py-1.5 text-xs bg-[var(--elaina-primary)]/20 border border-[var(--elaina-primary)]/40 text-[var(--elaina-primary-light)] rounded-xl hover:bg-[var(--elaina-primary)]/40 hover:shadow-[0_0_12px_var(--elaina-purple-glow)] transition-all font-medium"
             >
               📖 往昔记录
             </button>
           )}
           <button
             onClick={onClose}
-            className="text-zinc-400 hover:text-white transition-colors text-2xl px-2 leading-none"
+            className="text-[var(--elaina-text-muted)] hover:text-[var(--elaina-rose-glow)] transition-colors text-2xl px-2 leading-none hover:scale-110"
           >
             ×
           </button>
@@ -473,10 +474,10 @@ export default function DialoguePlatform({ actions, model }: Props) {
             
             {/* 3D Dice Spinner Overlay */}
             {diceRolling && (
-              <div className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm z-40 flex flex-col items-center justify-center gap-4">
+              <div className="absolute inset-0 bg-[var(--elaina-bg-deep)]/70 backdrop-blur-md z-40 flex flex-col items-center justify-center gap-4 animate-scaleUp">
                 <svg
-                  width="100"
-                  height="100"
+                  width="110"
+                  height="110"
                   viewBox="0 0 24 24"
                   fill="none"
                   className="animate-diceD20Spin text-purple-400 drop-shadow-[0_0_15px_rgba(168,85,247,0.6)]"

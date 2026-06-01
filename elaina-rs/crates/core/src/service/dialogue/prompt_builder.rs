@@ -1,8 +1,8 @@
 use serde_json::Value;
 
 use crate::loader::config::RuntimeConfig;
-use crate::service::life::time_awareness::TimeContext;
-use crate::service::memory::models::MemoryContext;
+use crate::domain::life::time_awareness::TimeContext;
+use crate::domain::memory::models::MemoryContext;
 
 #[derive(Debug, Clone)]
 pub struct DialoguePrompt {
@@ -59,8 +59,8 @@ pub fn build_dialogue_prompt_with_time_context(
         .unwrap_or_else(|| "Normal".to_string());
 
     // Format auxiliary sections
-    let user_facts = format_user_facts(&memory_context.user_facts);
-    let relevant_history = format_relevant_history(&memory_context.relevant_history);
+    let user_facts = format_user_facts(&config, &memory_context.user_facts);
+    let relevant_history = format_relevant_history(&config, &memory_context.relevant_history);
     let behavior = behavior_guideline(intimacy);
     let rhythm = time_context.rhythm_profile();
 
@@ -83,16 +83,17 @@ pub fn build_dialogue_prompt_with_time_context(
          - 当前时间感知: {}\n\
          - 日节律策略: {}；{}；主动权重 {:.2}\n\
          - 回访/缺席提示: {}\n\
-         - 关于旅行者（用户）的已知事实:\n{}\n\n\
+         - 关于 {}(用户) 的已知事实:\n{}\n\n\
          {}\n\n",
         intimacy,
-        intimacy_level_zh(intimacy),
+        intimacy_level_zh(intimacy, &config.traveler.name),
         mood,
         time_context.dialogue_context_summary(),
         rhythm.label,
         rhythm.dialogue_tone,
         rhythm.proactive_weight,
         time_context.absence.guidance(),
+        config.traveler.name,
         user_facts,
         behavior,
     ));
@@ -128,9 +129,10 @@ pub fn build_dialogue_prompt_with_time_context(
         1. 格式严格：【MOOD】→【ACTION】→【JA】→【ZH】\n\
         2. 【ACTION】只能输出英文动作ID，多个用逗号分隔，例如 raise_chin, smile_proud；不能写中文动作描写\n\
         3. 【JA】必须是一句或多句完整日语，至少包含2个日文假名或日文汉字，不允许只输出标点、拟声省略号或空白\n\
-        4. 【ZH】必须使用简体中文，字数60-120，1-3段，无空行；动作、心理、旁白不能混入【ZH】\n\
-        5. 表情符号基于好感度\n\
-        6. 如果你无法组织日语，也必须在【JA】中输出可朗读的日语短句，不能用“。。。！”、“……”之类占位");
+        4. 【JA】和【ZH】必须表达同一份回复内容：同样的事实、情绪、称呼、承诺、提问和关键信息都要保留，不能把【JA】写成【ZH】的短摘要\n\
+        5. 【ZH】必须使用简体中文，字数60-120，1-3段，无空行；动作、心理、旁白不能混入【ZH】\n\
+        6. 表情符号基于好感度\n\
+        7. 如果你无法组织日语，也必须在【JA】中输出可朗读、且与【ZH】语义一致的日语，不能用“。。。！”、“……”之类占位");
 
     let messages = build_messages(memory_context, &user_payload);
 
@@ -161,18 +163,28 @@ fn build_user_payload(user_prompt: &str, audio: &str, vision: &str) -> String {
     payload
 }
 
-fn format_user_facts(facts: &[crate::database::models::UserFact]) -> String {
-    if facts.is_empty() {
-        return "  (暂无)".to_string();
+fn format_user_facts(config: &RuntimeConfig, facts: &[crate::database::models::UserFact]) -> String {
+    let mut result = String::new();
+    if !config.traveler.persona.is_empty() {
+        result.push_str(&format!("  - 核心人设/档案: {}\n", config.traveler.persona));
     }
-    facts
-        .iter()
-        .map(|f| format!("  - {}: {} (置信度: {:.2})", f.key, f.value, f.confidence))
-        .collect::<Vec<_>>()
-        .join("\n")
+    if facts.is_empty() {
+        if result.is_empty() {
+            return "  (暂无)".to_string();
+        }
+        return result;
+    }
+    result.push_str(
+        &facts
+            .iter()
+            .map(|f| format!("  - {}: {} (置信度: {:.2})", f.key, f.value, f.confidence))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    result
 }
 
-fn format_relevant_history(turns: &[crate::database::models::DialogueTurn]) -> String {
+fn format_relevant_history(config: &RuntimeConfig, turns: &[crate::database::models::DialogueTurn]) -> String {
     if turns.is_empty() {
         return String::new();
     }
@@ -180,7 +192,7 @@ fn format_relevant_history(turns: &[crate::database::models::DialogueTurn]) -> S
         .iter()
         .map(|t| {
             let role = if t.sender == "user" {
-                "旅行者"
+                &config.traveler.name
             } else {
                 "イレイナ"
             };
@@ -225,15 +237,15 @@ fn behavior_guideline(intimacy: f64) -> String {
     }
 }
 
-fn intimacy_level_zh(score: f64) -> &'static str {
+fn intimacy_level_zh(score: f64, traveler_name: &str) -> String {
     if score <= 15.0 {
-        "冷淡、带刺的戒备关系"
+        "冷淡、带刺的戒备关系".to_string()
     } else if score <= 50.0 {
-        "正常的毒舌吐槽、冷静旁观的旅行者"
+        format!("正常的毒舌吐槽、冷静旁观的{}", traveler_name)
     } else if score <= 85.0 {
-        "亲切的朋友、偶尔毒舌的傲娇学姐"
+        "亲切的朋友、偶尔毒舌的傲娇学姐".to_string()
     } else {
-        "极其温柔甜美、托付一生的旅伴"
+        "极其温柔甜美、托付一生的旅伴".to_string()
     }
 }
 
@@ -269,7 +281,7 @@ fn build_messages(memory_context: &MemoryContext, user_payload: &str) -> Vec<Val
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::life::time_awareness::{AbsenceLevel, TimePhase};
+    use crate::domain::life::time_awareness::{AbsenceLevel, TimePhase};
     use chrono::{TimeZone, Utc};
     use std::collections::HashMap;
 

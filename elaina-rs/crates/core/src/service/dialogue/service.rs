@@ -7,14 +7,15 @@ use futures::StreamExt;
 
 use crate::database::models::LoreEntry;
 use crate::engine::expression_resolver::ExpressionResolver;
-use crate::eventbus::{AppEvent, DialogueEvent as BusDialogueEvent, EventBus};
+use crate::interface::event_types::{AppEvent, DialogueEvent as BusDialogueEvent};
+use crate::interface::bus::EventBus;
 use crate::interface::character::CharacterObject;
 use crate::interface::{AppObject, ObjectMetadata, ObjectType, SemanticEvent};
 use crate::loader::config::RuntimeConfig;
 use crate::service::dialogue::bilingual_parser::{BilingualReply, BilingualStreamParser};
 use crate::service::dialogue::prompt_builder::build_dialogue_prompt;
 use crate::service::dialogue::stream_runner::stream_agent_chat;
-use crate::service::memory::service::MemoryService;
+use crate::domain::memory::MemoryService;
 use crate::service::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 

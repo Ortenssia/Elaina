@@ -108,8 +108,8 @@ mod tests {
     use super::*;
     use crate::database::sqlite_memory::SQLiteMemoryRepository;
     use crate::interface::command::{AppCommand, CommandKind, CommandResult};
-    use crate::interface::runtime::AppRuntime;
     use crate::loader::config::RuntimeConfig;
+    use crate::runtime::AppRuntime;
     use crate::vfs::VfsMount;
     use std::io::Write;
     use std::sync::Arc;
@@ -236,7 +236,7 @@ capabilities:
         )
         .unwrap();
 
-        let (event_bus, _rx) = crate::eventbus::EventBus::new(16);
+        let (event_bus, _rx) = crate::interface::bus::EventBus::new(16);
         let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
         let runtime = AppRuntime::new(
             RuntimeConfig::default(),

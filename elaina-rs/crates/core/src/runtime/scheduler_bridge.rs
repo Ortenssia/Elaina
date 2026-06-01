@@ -3,17 +3,17 @@ use chrono::Utc;
 
 use crate::interface::command::AppCommand;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus};
-use crate::service::life::intent::{LifeIntent, LifeIntentKind};
+use crate::domain::life::intent::{LifeIntent, LifeIntentKind};
 use crate::service::proactive_os::{proactive_policy_allows_auto_execute, ProactiveModeId};
 use crate::service::scheduler::{reset_steps_for_run, SchedulerJobStatus};
-use crate::service::task::{ActionPlan, ActionStep, ActionStepStatus};
+use crate::domain::task::{ActionPlan, ActionStep, ActionStepStatus};
 use crate::{AppError, Result};
 
 impl super::AppRuntime {
     pub(super) fn emit_task_event(
         &self,
         command: &AppCommand,
-        task: &crate::service::task::TaskRecord,
+        task: &crate::domain::task::TaskRecord,
         status: OperationStatus,
     ) {
         let mut event = ObjectEvent::new(
@@ -218,7 +218,7 @@ impl super::AppRuntime {
         }
     }
 
-    pub(super) fn persist_task(&self, task: &crate::service::task::TaskRecord) -> Result<()> {
+    pub(super) fn persist_task(&self, task: &crate::domain::task::TaskRecord) -> Result<()> {
         self.repo.upsert_task_record(task)
     }
 
@@ -272,7 +272,7 @@ impl super::AppRuntime {
             .and_then(serde_json::Value::as_i64);
         let engine = self.life_engine.read().ok()?;
         let time_context = if idle_minutes.is_some() {
-            crate::service::life::time_awareness::TimeContext::from_utc_local(
+            crate::domain::life::time_awareness::TimeContext::from_utc_local(
                 Utc::now(),
                 idle_minutes,
             )

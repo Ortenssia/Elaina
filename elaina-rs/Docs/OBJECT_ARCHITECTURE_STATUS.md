@@ -6,6 +6,10 @@
 
 v5.5.0 is the Autonomous Intention Engine release. It keeps the v5.4 relationship-aware Life OS, then adds persisted `LifeIntent` state with active intent queue, TTL expiry, history, deterministic generation rules, proactive-mode suppression, and a bridge into the existing task/action queue as `runtime.life_intent` work. Memora remains the memory home; Life state, private monologue, time context, relationship state, and intent history live in `Characters/Elaina/World/Life/life_state.json`. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (180 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
 
+Technical implementation notes for the current Life OS are maintained in [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md).
+
+The next structural cleanup is tracked in [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md). Phase 1 is implemented: concrete runtime code now lives under `crates/core/src/runtime`, while `interface` keeps only a temporary compatibility re-export. Phase 2 is implemented: Life OS, task/action kernels, and memory domain logic now live under `crates/core/src/domain`, while `service` keeps temporary compatibility re-exports. Remaining work is to keep reusable abilities under `service` and move diagnostics/release gates to an operations layer.
+
 v5.5.0 foundation highlights:
 - `LifeEngine` owns needs, emotion, energy, time context, tick count, and last interaction state.
 - The Tauri scheduler loop ticks LifeEngine every 60 seconds alongside scheduler ticks.

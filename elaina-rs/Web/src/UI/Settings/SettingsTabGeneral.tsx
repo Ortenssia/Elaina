@@ -19,7 +19,6 @@ interface SettingsTabGeneralProps {
   onRenameProvider: (oldName: string, newName: string) => void;
   onFetchModels: (name: string, baseUrl: string, apiKey: string) => void;
   onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
-  onUpdateRoast: (patch: Partial<CompanionConfig["roast"]>) => void;
 }
 
 interface ProviderNameInputProps {
@@ -195,7 +194,6 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   onRenameProvider,
   onFetchModels,
   onUpdateCompanion,
-  onUpdateRoast,
 }) => {
   if (settingsTab !== "models" && settingsTab !== "providers" && settingsTab !== "preferences") {
     return null;
@@ -493,15 +491,6 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
             placeholder="例如 default"
             title="记忆会话 ID，不同 ID 会分开保存对话上下文"
           />
-          <div className="text-zinc-300">主动陪伴</div>
-          <label className="flex items-center gap-2 px-3 py-2 rounded bg-[#101a36] border border-white/10">
-            <input
-              type="checkbox"
-              checked={runtimeConfig.companion.proactive_companion ?? false}
-              onChange={(e) => onUpdateCompanion({ proactive_companion: e.target.checked })}
-            />
-            启用后 Elaina 会在空闲时主动发起对话（围观吐槽 + 空闲问候）
-          </label>
           <div className="text-zinc-300">语音化内心</div>
           <label className="flex items-center gap-2 px-3 py-2 rounded bg-[#101a36] border border-white/10">
             <input
@@ -532,38 +521,6 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
             <option value="900x675">中尺寸 (900 x 675)</option>
             <option value="1000x750">大尺寸 (1000 x 750)</option>
           </select>
-          {(runtimeConfig.companion.proactive_companion ?? false) && (
-            <>
-          <div className="text-zinc-300 pt-2 border-t border-white/5">围观吐槽</div>
-          <div className="flex flex-wrap gap-2">
-            <input
-              type="number"
-              min={0}
-              value={runtimeConfig.companion.roast.interval_minutes}
-              onChange={(e) => onUpdateRoast({ interval_minutes: Number(e.target.value) })}
-              className="w-16 px-2 py-1.5 rounded bg-[#101a36] border border-white/10 text-white focus:outline-none focus:ring-1 focus:ring-pink-400"
-              title="分钟间隔"
-            />
-            <input
-              value={runtimeConfig.companion.roast.style}
-              onChange={(e) => onUpdateRoast({ style: e.target.value })}
-              className="flex-1 min-w-[80px] px-2 py-1.5 rounded bg-[#101a36] border border-white/10 text-white focus:outline-none focus:ring-1 focus:ring-pink-400"
-              placeholder="如 sarcastic"
-              title="吐槽风格"
-            />
-            <select
-              value={runtimeConfig.companion.roast.length}
-              onChange={(e) => onUpdateRoast({ length: e.target.value })}
-              className="w-24 px-2 py-1.5 rounded bg-[#101a36] border border-white/10 text-white focus:outline-none focus:ring-1 focus:ring-pink-400"
-              title="长度"
-            >
-              <option value="short">short</option>
-              <option value="medium">medium</option>
-              <option value="long">long</option>
-            </select>
-          </div>
-            </>
-          )}
         </div>
       )}
     </>

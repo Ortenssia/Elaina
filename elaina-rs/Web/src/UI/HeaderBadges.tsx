@@ -172,6 +172,22 @@ export default function HeaderBadges(props: HeaderBadgesProps) {
         {getStatusLabel(statusText, micActive)}
       </div>
 
+      <button
+        onClick={onToggleLayoutEditable}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onResetLayout();
+        }}
+        className={`flex items-center justify-center w-7 h-7 bg-[var(--elaina-bg-glass)] hover:bg-[var(--elaina-primary)]/20 border border-[var(--elaina-border-glass)] rounded-full shadow-[0_4px_12px_rgba(0,0,0,0.3)] transition-all cursor-pointer pointer-events-auto ${
+          isLayoutEditable
+            ? "border-purple-400 text-purple-300 shadow-[0_0_8px_rgba(168,85,247,0.6)] animate-pulse"
+            : "text-[var(--elaina-text-muted)] hover:text-white"
+        }`}
+        title={isLayoutEditable ? "锁定UI布局 (右键重置位置)" : "微调UI布局 (右键重置位置)"}
+      >
+        <MoveIcon />
+      </button>
+
       <div 
         className="relative pointer-events-auto"
         onMouseEnter={() => setHoverTelemetry(true)}
@@ -233,22 +249,6 @@ export default function HeaderBadges(props: HeaderBadgesProps) {
           </div>
         )}
       </div>
-
-      <button
-        onClick={onToggleLayoutEditable}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          onResetLayout();
-        }}
-        className={`flex items-center justify-center w-7 h-7 bg-[var(--elaina-bg-glass)] hover:bg-[var(--elaina-primary)]/20 border border-[var(--elaina-border-glass)] rounded-full shadow-[0_4px_12px_rgba(0,0,0,0.3)] transition-all cursor-pointer pointer-events-auto ${
-          isLayoutEditable
-            ? "border-purple-400 text-purple-300 shadow-[0_0_8px_rgba(168,85,247,0.6)] animate-pulse"
-            : "text-[var(--elaina-text-muted)] hover:text-white"
-        }`}
-        title={isLayoutEditable ? "锁定UI布局 (右键重置位置)" : "微调UI布局 (右键重置位置)"}
-      >
-        <MoveIcon />
-      </button>
     </div>
   );
 }

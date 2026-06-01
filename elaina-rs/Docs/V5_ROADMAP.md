@@ -6,6 +6,8 @@ Baseline: `object-architecture-v4.4.0`
 
 Current release gate: `object-architecture-v5.5.0`
 
+Current technical notes: [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md)
+
 ## Positioning
 
 v4.4 closes the personal role OS foundation: object protocol, task/action loop, scheduler, proactive modes, World artifacts, browser, and memory explainability are all present. Elaina has a **body and tools** — she can see, speak, remember, act, browse the web, and leave durable traces in her World.

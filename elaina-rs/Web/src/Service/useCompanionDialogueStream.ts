@@ -103,6 +103,15 @@ export const useCompanionDialogueStream = ({
     [renderCurrentBubble],
   );
 
+  const replaceText = useCallback(
+    (zh: string, ja: string) => {
+      zhRef.current = zh;
+      jaRef.current = ja;
+      renderCurrentBubble();
+    },
+    [renderCurrentBubble],
+  );
+
   const setAction = useCallback(
     (action: string) => {
       actionRef.current = action;
@@ -181,6 +190,7 @@ export const useCompanionDialogueStream = ({
     currentText,
     finish,
     markFinalized,
+    replaceText,
     scheduleIdleFinish,
     setAction,
     setMood,

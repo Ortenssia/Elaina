@@ -1,69 +1,10 @@
-use serde::Serialize;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
-use crate::interface::{new_protocol_id, ObjectEvent};
-
-#[derive(Clone, Debug, Serialize)]
-pub enum AppEvent {
-    Dialogue(DialogueEvent),
-    Multimodal(MultimodalEvent),
-    Ui(UiEvent),
-    Object(crate::interface::event::ObjectEvent),
-    Semantic(crate::interface::SemanticEvent),
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub enum DialogueEvent {
-    MoodChanged {
-        mood: String,
-        intimacy: f64,
-    },
-    ActionChanged {
-        action: String,
-    },
-    ZhToken {
-        text: String,
-    },
-    JaSentence {
-        text: String,
-    },
-    StreamFinished,
-    Consolidated {
-        mood: String,
-        intimacy: f64,
-        new_lore: Option<serde_json::Value>,
-    },
-    Error {
-        text: String,
-    },
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub enum MultimodalEvent {
-    TtsSynthesized { wav_path: String },
-    TtsError { text: String },
-    AsrResult { text: String },
-    VisionResult { summary: String },
-    LipSync { mouth_open: f64 },
-    AudioPlaybackStarted,
-    AudioPlaybackFinished,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub enum UiEvent {
-    BubbleShow { text: String, duration_ms: u64 },
-    BubbleHide,
-    StatusChanged { status: String },
-    IntimacyUpdated { score: f64, level: String },
-    MoodUpdated { mood: String },
-    SkinChanged { path: String },
-    BrowserOpen { url: String, title: String },
-    BrowserClose,
-    ExternalProcessCrashed { id: String },
-    SettingsUpdated { settings: String },
-    CharacterChanged { id: String },
-}
+use super::bus_mirror::*;
+use super::event_types::AppEvent;
+use super::event::ObjectEvent;
+use super::new_protocol_id;
 
 #[derive(Clone)]
 pub struct EventBus {
@@ -168,12 +109,10 @@ impl EventBus {
     }
 }
 
-pub mod mirror;
-use mirror::*;
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interface::event_types::{DialogueEvent, UiEvent};
 
     #[tokio::test]
     async fn test_emit_and_receive() {
@@ -204,7 +143,7 @@ mod tests {
     #[tokio::test]
     async fn test_emit_object_event() {
         let (bus, mut rx) = EventBus::new(16);
-        let event = crate::interface::ObjectEvent::new(
+        let event = ObjectEvent::new(
             "evt_test",
             "engine.dialogue",
             crate::interface::EventKind::OutputStarted,

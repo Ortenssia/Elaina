@@ -1,9 +1,9 @@
 use crate::database::models::LoreEntry;
 use crate::database::MemoryRepo;
 use crate::loader::config::MemoryConfig;
-use crate::service::memory::models::MemoryContext;
-use crate::service::memory::scheduler::{WorkingMemoryBudget, WorkingMemoryScheduler};
-use crate::service::memory::semantic::SemanticMemoryRetriever;
+use crate::domain::memory::models::MemoryContext;
+use crate::domain::memory::scheduler::{WorkingMemoryBudget, WorkingMemoryScheduler};
+use crate::domain::memory::semantic::SemanticMemoryRetriever;
 use crate::service::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 

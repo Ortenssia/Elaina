@@ -7,7 +7,7 @@ use std::sync::{Arc, RwLock};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
-use crate::eventbus::EventBus;
+use crate::interface::bus::EventBus;
 use crate::{AppError, Result};
 
 #[derive(Debug, Clone)]
@@ -378,8 +378,8 @@ impl ExternalProcessSupervisor {
                     *proc.status.write().unwrap() = ProcessStatus::Failed;
                     *proc.last_error.write().unwrap() =
                         Some(format!("Exited with status {status:?}"));
-                    event_bus.emit(crate::eventbus::AppEvent::Ui(
-                        crate::eventbus::UiEvent::ExternalProcessCrashed { id: id.clone() },
+                    event_bus.emit(crate::interface::event_types::AppEvent::Ui(
+                        crate::interface::event_types::UiEvent::ExternalProcessCrashed { id: id.clone() },
                     ));
                     *proc.pid.write().unwrap() = None;
                     *guard = None;

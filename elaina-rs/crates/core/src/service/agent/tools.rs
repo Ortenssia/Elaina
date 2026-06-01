@@ -286,7 +286,7 @@ pub fn get_agent_tools() -> Vec<Value> {
 pub async fn execute_tool(
     name: &str,
     args_json: &str,
-    event_bus: &crate::eventbus::EventBus,
+    event_bus: &crate::interface::bus::EventBus,
 ) -> String {
     let args: Value = match serde_json::from_str(args_json) {
         Ok(v) => v,
@@ -405,13 +405,13 @@ pub use super::web_search::{
     validate_browser_url, web_search,
 };
 
-fn open_elaina_browser(url: &str, title: &str, event_bus: &crate::eventbus::EventBus) -> String {
+fn open_elaina_browser(url: &str, title: &str, event_bus: &crate::interface::bus::EventBus) -> String {
     let url = match validate_browser_url(url) {
         Ok(url) => url,
         Err(message) => return message,
     };
-    event_bus.emit(crate::eventbus::AppEvent::Ui(
-        crate::eventbus::UiEvent::BrowserOpen {
+    event_bus.emit(crate::interface::event_types::AppEvent::Ui(
+        crate::interface::event_types::UiEvent::BrowserOpen {
             url: url.clone(),
             title: title.to_string(),
         },
@@ -419,9 +419,9 @@ fn open_elaina_browser(url: &str, title: &str, event_bus: &crate::eventbus::Even
     format!("Requested Elaina browser open: {}", url)
 }
 
-fn close_elaina_browser(event_bus: &crate::eventbus::EventBus) -> String {
-    event_bus.emit(crate::eventbus::AppEvent::Ui(
-        crate::eventbus::UiEvent::BrowserClose,
+fn close_elaina_browser(event_bus: &crate::interface::bus::EventBus) -> String {
+    event_bus.emit(crate::interface::event_types::AppEvent::Ui(
+        crate::interface::event_types::UiEvent::BrowserClose,
     ));
     "Requested Elaina browser close.".to_string()
 }
@@ -538,7 +538,7 @@ fn set_system_volume(volume_percent: i32) -> String {
 
 // ── Tool 4: Change Avatar Skin ───────────────────────────────────────────────
 
-fn change_avatar_skin(skin_name: &str, event_bus: &crate::eventbus::EventBus) -> String {
+fn change_avatar_skin(skin_name: &str, event_bus: &crate::interface::bus::EventBus) -> String {
     let name_trimmed = skin_name.trim();
     if name_trimmed.is_empty() {
         return "Error: skin_name cannot be empty.".to_string();
@@ -618,8 +618,8 @@ fn change_avatar_skin(skin_name: &str, event_bus: &crate::eventbus::EventBus) ->
         return format!("Error writing skin to config: {}", e);
     }
 
-    event_bus.emit(crate::eventbus::AppEvent::Ui(
-        crate::eventbus::UiEvent::SkinChanged { path: rel_path },
+    event_bus.emit(crate::interface::event_types::AppEvent::Ui(
+        crate::interface::event_types::UiEvent::SkinChanged { path: rel_path },
     ));
 
     format!(

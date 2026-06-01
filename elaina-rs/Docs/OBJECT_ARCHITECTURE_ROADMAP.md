@@ -80,15 +80,15 @@ Timed roast          -> EngineObject
 
 The first version must introduce the abstract skeleton without breaking current behavior:
 
-- `Src/Core/interface/object.rs`
-- `Src/Core/interface/lifecycle.rs`
-- `Src/Core/interface/capability.rs`
-- `Src/Core/interface/provider.rs`
-- `Src/Core/interface/renderer.rs`
-- `Src/Core/interface/repository.rs`
-- `Src/Core/interface/command.rs`
-- `Src/Core/interface/event.rs`
-- `Src/Core/interface/registry.rs`
+- `crates/core/src/interface/object.rs`
+- `crates/core/src/interface/lifecycle.rs`
+- `crates/core/src/interface/capability.rs`
+- `crates/core/src/interface/provider.rs`
+- `crates/core/src/interface/renderer.rs`
+- `crates/core/src/interface/repository.rs`
+- `crates/core/src/interface/command.rs`
+- `crates/core/src/interface/event.rs`
+- `crates/core/src/interface/registry.rs`
 
 This phase does not rewrite existing features yet. Existing services will later be adapted into these interfaces.
 
@@ -362,6 +362,7 @@ Done in v2.3.0 hardening pass:
 
 Remaining priorities:
 
+- Continue the Rust core organization cleanup tracked in [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md): Phase 1 moved concrete runtime code out of `interface`; Phase 2 moved Life OS, task/action kernels, and memory domain logic into `domain`; next phases keep `service` limited to reusable capabilities.
 - Split oversized files when touched: `crates/core/src/interface/runtime.rs`, `Web/src/Service/commandBus.ts`, `Web/src/Service/useSettingsController.ts`, and `crates/core/src/database/sqlite_memory.rs`.
 - Convert managed-window commands into protocol commands.
 - Add a diagnostics export path to the OS Console.

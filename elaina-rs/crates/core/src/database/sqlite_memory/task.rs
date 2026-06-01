@@ -1,7 +1,7 @@
 use rusqlite::params;
 
 use crate::database::TaskLedger;
-use crate::service::task::{ActionPlan, TaskRecord};
+use crate::domain::task::{ActionPlan, TaskRecord};
 use crate::Result;
 
 impl TaskLedger for super::SQLiteMemoryRepository {

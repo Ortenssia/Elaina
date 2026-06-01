@@ -15,14 +15,14 @@ use crate::renderer::resource::ensure_psd_cache;
 use crate::service::agent::web_search::clear_browser_page_cache;
 use crate::service::agent::world_artifacts::build_world_artifact_context;
 use crate::service::diagnostics::write_diagnostics_bundle;
-use crate::service::life::{
+use crate::domain::life::{
     emotion::EmotionEventKind, intent::LifeIntentStatus, internal_monologue::MonologueKind,
 };
-use crate::service::memory::profile::build_memory_profile;
-use crate::service::memory::rules::classify_intimacy_level;
+use crate::domain::memory::profile::build_memory_profile;
+use crate::domain::memory::rules::classify_intimacy_level;
 use crate::service::proactive_os::ProactiveModeId;
 use crate::service::release_gate::v3_transition_framework;
-use crate::service::task::{
+use crate::domain::task::{
     default_required_capabilities, parse_requested_steps, parse_world_artifact_refs,
     ActionStepPatch, ActionStepStatus, TaskPatch, TaskStatus,
 };
@@ -256,8 +256,8 @@ impl super::AppRuntime {
                     )));
                 }
                 self.set_active_character_id(character_id);
-                self.event_bus.emit(crate::eventbus::AppEvent::Ui(
-                    crate::eventbus::UiEvent::CharacterChanged {
+                self.event_bus.emit(crate::interface::event_types::AppEvent::Ui(
+                    crate::interface::event_types::UiEvent::CharacterChanged {
                         id: character_id.to_string(),
                     },
                 ));

@@ -1,5 +1,5 @@
-use super::{DialogueEvent, MultimodalEvent, UiEvent};
-use crate::interface::{EventKind, OperationStatus, ProtocolError, ProtocolErrorKind};
+use super::event_types::{DialogueEvent, MultimodalEvent, UiEvent};
+use super::{EventKind, OperationStatus, ProtocolError, ProtocolErrorKind};
 
 pub(crate) fn mirror_dialogue_event(
     event: &DialogueEvent,

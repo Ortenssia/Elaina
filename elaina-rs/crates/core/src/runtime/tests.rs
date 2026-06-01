@@ -1,14 +1,14 @@
 use super::*;
 use crate::database::sqlite_memory::SQLiteMemoryRepository;
-use crate::eventbus::AppEvent;
+use crate::interface::event_types::AppEvent;
 use crate::interface::command::{AppCommand, CommandKind, CommandResult};
 use crate::interface::OperationStatus;
 use crate::interface::{
     Capability, CapabilityDescriptor, CapabilityKind, CapabilityOutput, ProtocolErrorKind,
 };
 use crate::loader::config::RuntimeConfig;
-use crate::service::memory::profile::build_memory_profile;
-use crate::service::task::TaskStatus;
+use crate::domain::memory::profile::build_memory_profile;
+use crate::domain::task::TaskStatus;
 use futures::future::BoxFuture;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -238,7 +238,7 @@ async fn settings_read_life_intents_exposes_queue_and_history() {
     {
         let now = chrono::Utc::now();
         let mut engine = runtime.life_engine.write().unwrap();
-        engine.state = crate::service::life::LifeState::default();
+        engine.state = crate::domain::life::LifeState::default();
         engine.state.last_tick_at = now - chrono::Duration::minutes(130);
         engine.state.last_interaction_at = Some(now - chrono::Duration::minutes(130));
     }
@@ -284,7 +284,7 @@ fn focus_mode_suppresses_non_critical_life_intents() {
     {
         let now = chrono::Utc::now();
         let mut engine = runtime.life_engine.write().unwrap();
-        engine.state = crate::service::life::LifeState::default();
+        engine.state = crate::domain::life::LifeState::default();
         engine.state.last_tick_at = now - chrono::Duration::minutes(130);
         engine.state.last_interaction_at = Some(now - chrono::Duration::minutes(130));
     }
@@ -306,16 +306,16 @@ fn focus_mode_suppresses_non_critical_life_intents() {
 fn life_intents_queue_only_highest_priority_allowed_winner() {
     let (runtime, _rx) = test_runtime();
     let now = chrono::Utc::now();
-    let mut state = crate::service::life::LifeState::default();
+    let mut state = crate::domain::life::LifeState::default();
     state.time_context =
-        crate::service::life::time_awareness::TimeContext::from_utc_with_offset(now, Some(130), 0);
-    state.time_context.phase = crate::service::life::time_awareness::TimePhase::Afternoon;
+        crate::domain::life::time_awareness::TimeContext::from_utc_with_offset(now, Some(130), 0);
+    state.time_context.phase = crate::domain::life::time_awareness::TimePhase::Afternoon;
     state.last_interaction_at = Some(now - chrono::Duration::minutes(130));
     state.needs.curiosity = 0.9;
     state.needs.expression = 0.9;
     state.energy.level = 0.75;
 
-    let intents = crate::service::life::intent::evaluate_life_intents(&state, now);
+    let intents = crate::domain::life::intent::evaluate_life_intents(&state, now);
     assert!(intents.len() > 1);
     {
         let mut engine = runtime.life_engine.write().unwrap();
@@ -774,7 +774,7 @@ async fn runtime_closes_multimodal_action_loop_into_memory() {
         "task_id": "task_loop"
     }));
     let plan_result = runtime.handle_command(create_plan).await.unwrap();
-    let steps: Vec<crate::service::task::ActionStep> =
+    let steps: Vec<crate::domain::task::ActionStep> =
         serde_json::from_value(plan_result.payload["steps"].clone()).unwrap();
     assert!(steps.iter().any(|step| step.modality == "vision"));
     assert!(steps.iter().any(|step| step.modality == "speech"));
@@ -975,7 +975,7 @@ async fn runtime_execute_action_plan_dispatches_steps_and_persists() {
             .unwrap()
             .unwrap()
             .status,
-        crate::service::task::ActionPlanStatus::Completed
+        crate::domain::task::ActionPlanStatus::Completed
     );
     assert!(build_memory_profile(runtime.repo.as_ref())
         .unwrap()

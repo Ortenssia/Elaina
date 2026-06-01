@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::loader::paths::get_project_root;
 use crate::service::scheduler::SchedulerJob;
-use crate::service::task::{ActionPlan, TaskRecord};
+use crate::domain::task::{ActionPlan, TaskRecord};
 use crate::{AppError, Result};
 
 #[derive(Debug, Clone, Serialize)]

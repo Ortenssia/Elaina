@@ -8,3 +8,4 @@ pub mod rules;
 pub mod scheduler;
 pub mod semantic;
 pub mod service;
+pub use service::MemoryService;

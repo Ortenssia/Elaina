@@ -10,11 +10,11 @@ use crate::interface::{
     ObjectMetadata, ObjectType,
 };
 use crate::loader::config::RuntimeConfig;
-use crate::service::memory::consolidator::consolidate_memory_exchange;
-use crate::service::memory::context_builder::{build_memory_context, LoreBudget};
-use crate::service::memory::models::MemoryContext;
-use crate::service::memory::scheduler::WorkingMemoryBudget;
-use crate::service::memory::semantic::SemanticMemoryRetriever;
+use crate::domain::memory::consolidator::consolidate_memory_exchange;
+use crate::domain::memory::context_builder::{build_memory_context, LoreBudget};
+use crate::domain::memory::models::MemoryContext;
+use crate::domain::memory::scheduler::WorkingMemoryBudget;
+use crate::domain::memory::semantic::SemanticMemoryRetriever;
 use crate::service::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 
@@ -118,7 +118,7 @@ impl MemoryService {
 
     pub async fn generate_lore_from_seed(&self, seed_word: &str) -> Result<Value> {
         if let Some(client) = self.clients.get(&self.config.reason_primary.provider) {
-            crate::service::memory::lore_builder::generate_lore_from_seed(
+            crate::domain::memory::lore_builder::generate_lore_from_seed(
                 client,
                 &self.config.reason_primary.model,
                 seed_word,
@@ -133,7 +133,7 @@ impl MemoryService {
 
     pub async fn extract_lore_from_text(&self, raw_text: &str) -> Result<Value> {
         if let Some(client) = self.clients.get(&self.config.reason_primary.provider) {
-            crate::service::memory::lore_builder::extract_lore_from_text(
+            crate::domain::memory::lore_builder::extract_lore_from_text(
                 client,
                 &self.config.reason_primary.model,
                 raw_text,
@@ -148,7 +148,7 @@ impl MemoryService {
 
     pub async fn run_maintenance(&self, apply_safe_updates: bool) -> Result<Value> {
         if let Some(client) = self.clients.get(&self.config.reason_primary.provider) {
-            crate::service::memory::maintenance::run_memory_maintenance(
+            crate::domain::memory::maintenance::run_memory_maintenance(
                 self.repo.as_ref(),
                 client,
                 &self.config.reason_primary.model,

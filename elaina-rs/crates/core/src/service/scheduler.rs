@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::RwLock;
 
-use crate::service::task::{ActionStep, ActionStepStatus};
+use crate::domain::task::{ActionStep, ActionStepStatus};
 use crate::Result;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -57,6 +57,11 @@ export interface MemoryConfig {
   embeddingModel: string;
 }
 
+export interface TravelerConfig {
+  name: string;
+  persona: string;
+}
+
 export interface RuntimeConfig {
   reason_primary: ModelRoute;
   reason_backup: ModelRoute;
@@ -65,6 +70,7 @@ export interface RuntimeConfig {
   tts_primary: ModelRoute;
   providers: Record<string, ProviderConfig>;
   companion: CompanionConfig;
+  traveler: TravelerConfig;
   memory?: MemoryConfig;
 }
 

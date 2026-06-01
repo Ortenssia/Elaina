@@ -107,6 +107,28 @@ fn default_window_size() -> String {
     "850x650".into()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TravelerConfig {
+    #[serde(default = "default_traveler_name")]
+    pub name: String,
+    #[serde(default)]
+    pub persona: String,
+}
+
+fn default_traveler_name() -> String {
+    "旅行者".into()
+}
+
+impl Default for TravelerConfig {
+    fn default() -> Self {
+        TravelerConfig {
+            name: "旅行者".into(),
+            persona: "".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RuntimeConfig {
     pub reason_primary: ModelRoute,
@@ -118,6 +140,8 @@ pub struct RuntimeConfig {
     pub providers: HashMap<String, ProviderConfig>,
     #[serde(default)]
     pub companion: CompanionConfig,
+    #[serde(default)]
+    pub traveler: TravelerConfig,
     #[serde(default)]
     pub memory: MemoryConfig,
 }
@@ -140,6 +164,8 @@ struct ConfigFile {
     tts_primary: Option<ModelRoute>,
     #[serde(default)]
     providers: HashMap<String, ProviderConfig>,
+    #[serde(default)]
+    traveler: TravelerConfig,
     #[serde(default)]
     memory: Option<MemoryConfig>,
 }
@@ -244,6 +270,7 @@ impl ConfigFile {
             tts_primary: route_or_err(models.tts_primary.or(self.tts_primary), "tts_primary")?,
             providers,
             companion: self.companion,
+            traveler: self.traveler,
             memory,
         })
     }
@@ -291,6 +318,7 @@ pub fn save_runtime_config(config: &RuntimeConfig) -> crate::Result<()> {
             "memory": config.memory,
         },
         "companion": config.companion,
+        "traveler": config.traveler,
     });
     let yaml = serde_yaml::to_string(&doc).map_err(|e| crate::AppError::Config(e.to_string()))?;
     let setting_path = crate::loader::paths::get_config_dir().join("setting.yaml");
@@ -333,6 +361,10 @@ companion:
   tts_speech_mode: ja_only
   voice_thoughts: false
   window_size: 850x650
+
+traveler:
+  name: 旅行者
+  persona: ""
 
 runtime:
   memory:
@@ -424,6 +456,7 @@ pub async fn save_runtime_config_vfs(
             "memory": config.memory,
         },
         "companion": config.companion,
+        "traveler": config.traveler,
     });
     let yaml = serde_yaml::to_string(&doc).map_err(|e| crate::AppError::Config(e.to_string()))?;
     vfs.write(

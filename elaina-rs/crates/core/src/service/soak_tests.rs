@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod soak_tests {
-    use crate::eventbus::EventBus;
+    use crate::interface::bus::EventBus;
     use crate::interface::command::{AppCommand, CommandHandler, CommandKind};
     use crate::interface::new_protocol_id;
     use crate::loader::bootstrap::bootstrap;

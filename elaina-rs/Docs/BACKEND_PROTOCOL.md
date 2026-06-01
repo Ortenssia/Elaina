@@ -318,7 +318,64 @@ Rules:
 - Reusable actions register as capabilities.
 - Dialogue flow should select capabilities/providers through descriptors, not hard-coded backend branches.
 
-## 12. Plugin Descriptors
+## 12. Runtime Settings Surface
+
+`runtime.elaina` owns OS-level reads and short synchronous settings mutations through `settings_read` and `settings_write`. These commands still use the stable command/result envelope; `scope` and `action` live inside the payload.
+
+Current important `settings_read` scopes:
+
+| Scope | Purpose |
+|---|---|
+| `readiness_gate` | Current object architecture version and readiness checks. |
+| `v4_release_gate` | Historical v4 release evidence surface. |
+| `tasks` | Runtime task ledger. |
+| `action_plans` | Runtime action-plan ledger. |
+| `scheduler_jobs` | Scheduler job descriptors and last-run state. |
+| `scheduler_state` | Persisted scheduler runtime state. |
+| `proactive_os` | Current proactive mode, safe-auto policy summary, and permission guidance. |
+| `diagnostics_bundle` | Recovery, supervisor, scheduler, release, and readiness diagnostics. |
+| `life_state` | Life OS internal state snapshot: needs, emotion, energy, time, relationship, expression advice. |
+| `internal_monologue` | Private monologue snapshot with optional `limit` and `kind` filters. |
+| `life_intents` | Active LifeIntent queue and recent history with optional `limit`. |
+| `memory_profile` | Memora-backed memory layer profile. |
+| `security_audit_log` | Protected command/capability decisions. |
+| `security_grants` | User-approved persistent capability grants. |
+
+Life OS settings scopes are read-only today. State changes come from runtime events and existing command paths:
+
+- dialogue interactions call LifeEngine feedback helpers.
+- task/action outcomes update emotion, relationship, and LifeIntent history.
+- scheduler ticks call `tick_life_engine()`.
+- LifeIntent winners become normal `TaskRecord` and `ActionPlan` records with `source = "runtime.life_intent"`.
+
+Example `life_intents` read:
+
+```json
+{
+  "target": "runtime.elaina",
+  "kind": "settings_read",
+  "payload": {
+    "scope": "life_intents",
+    "limit": 12
+  }
+}
+```
+
+Expected payload shape:
+
+```json
+{
+  "version": "life-intents-v1",
+  "active": [],
+  "history": [],
+  "max_history": 80,
+  "total_history": 0
+}
+```
+
+The frontend must treat this payload as a snapshot. It must not resolve intent competition, TTL expiry, proactive-mode suppression, or task outcome mapping in React.
+
+## 13. Plugin Descriptors
 
 Plugin manifests may register:
 
@@ -355,7 +412,7 @@ User-approved plugin access is stored in `security_grants`:
 
 `SecurityGuard` evaluates the static ACL first. If a protected command is denied, `AppRuntime` may allow it when an active grant matches the command source, target, kind, expiry, and scope. Grant changes are routed through `settings_write` actions `grant_security_capability` and `revoke_security_capability`; the Security settings tab reads `security_grants` alongside `security_audit_log`.
 
-## 13. Migration Plan
+## 14. Migration Plan
 
 Phase A: Envelope adoption
 
@@ -413,7 +470,7 @@ Phase D: Strict lifecycle
 - Interrupt maps to `cancelled`, not silent stop.
 - Provider failures map to structured `ProtocolError`.
 
-## 14. Acceptance Gates
+## 15. Acceptance Gates
 
 Before a backend feature is considered protocol-compliant:
 

@@ -36,6 +36,7 @@ import {
   type ModelRoute,
   type ProviderConfig,
   type RuntimeConfig,
+  type TravelerConfig,
   type TtsServiceStatus,
 } from "./tts";
 
@@ -435,6 +436,17 @@ export const useSettingsController = ({
               ...current.companion,
               roast: { ...current.companion.roast, ...patch },
             },
+          }
+        : current,
+    );
+  };
+
+  const updateTraveler = (patch: Partial<TravelerConfig>) => {
+    setRuntimeConfig((current) =>
+      current
+        ? {
+            ...current,
+            traveler: { ...current.traveler, ...patch },
           }
         : current,
     );
@@ -897,6 +909,7 @@ export const useSettingsController = ({
     renameProvider,
     handleFetchModels,
     updateCompanion,
+    updateTraveler,
     updateRoast,
     saveRuntimeConfig,
     selectTtsProvider,

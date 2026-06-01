@@ -1,5 +1,5 @@
 use chrono::Utc;
-use elaina_core::eventbus::EventBus;
+use elaina_core::interface::bus::EventBus;
 use elaina_core::interface::command::{AppCommand, CommandKind};
 use elaina_core::interface::{CommandHandler, BACKEND_PROTOCOL_VERSION};
 use elaina_core::loader::bootstrap::bootstrap;

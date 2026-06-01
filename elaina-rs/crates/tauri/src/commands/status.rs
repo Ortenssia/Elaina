@@ -93,8 +93,8 @@ pub fn switch_character(
     }
 
     ctx.runtime.set_active_character_id(&character_id);
-    ctx.event_bus.emit(elaina_core::eventbus::AppEvent::Ui(
-        elaina_core::eventbus::UiEvent::CharacterChanged {
+    ctx.event_bus.emit(elaina_core::interface::event_types::AppEvent::Ui(
+        elaina_core::interface::event_types::UiEvent::CharacterChanged {
             id: character_id.clone(),
         },
     ));

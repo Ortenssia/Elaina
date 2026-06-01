@@ -80,48 +80,51 @@ export default function GameSetupLobby({
           <div className="grid grid-cols-3 gap-6 align-middle">
             <div
               onClick={() => setLobbySubView("setup_free_chat")}
-              className="group relative bg-gradient-to-b from-purple-950/20 to-purple-900/10 border border-purple-500/20 rounded-2xl p-6 flex flex-col justify-between hover:border-purple-500/50 hover:shadow-[0_0_24px_rgba(168,85,247,0.2)] cursor-pointer transition-all duration-300"
+              className="group relative bg-gradient-to-br from-purple-900/40 via-[var(--elaina-bg-deep)] to-[var(--elaina-bg-surface)] border border-purple-400/30 rounded-3xl p-6 flex flex-col justify-between hover:border-[var(--elaina-primary-light)] hover:shadow-[0_0_32px_var(--elaina-purple-glow)] cursor-pointer transition-all duration-500 overflow-hidden transform hover:-translate-y-2"
             >
-              <div className="text-4xl mb-4 group-hover:scale-110 transition-transform">💬</div>
-              <div>
-                <h4 className="text-lg font-bold text-purple-200 mb-2">自由多人群聊</h4>
-                <p className="text-xs text-zinc-400 leading-relaxed">
+              <div className="absolute inset-0 bg-gradient-to-t from-[var(--elaina-purple-glow)]/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
+              <div className="text-5xl mb-4 group-hover:scale-110 transition-transform relative z-10 drop-shadow-[0_0_12px_rgba(168,85,247,0.8)] text-center">💬</div>
+              <div className="relative z-10">
+                <h4 className="text-lg font-bold text-purple-200 mb-2 font-serif text-center">自由多人群聊</h4>
+                <p className="text-xs text-[var(--elaina-text-muted)] leading-relaxed text-center">
                   自选群聊人数与成员，拉入世界书中新召唤或预设的魔女，展开极高沉浸的多人实时会话。
                 </p>
               </div>
-              <div className="mt-4 text-xs font-semibold text-purple-400 group-hover:translate-x-1 transition-transform">
+              <div className="mt-6 text-xs font-semibold text-[var(--elaina-primary-light)] group-hover:translate-x-1 transition-transform relative z-10 text-center">
                 配置并开启群聊 →
               </div>
             </div>
 
             <div
               onClick={() => setLobbySubView("setup_trpg")}
-              className="group relative bg-gradient-to-b from-amber-950/20 to-amber-900/10 border border-amber-500/20 rounded-2xl p-6 flex flex-col justify-between hover:border-amber-500/50 hover:shadow-[0_0_24px_rgba(245,158,11,0.2)] cursor-pointer transition-all duration-300"
+              className="group relative bg-gradient-to-br from-amber-900/40 via-[var(--elaina-bg-deep)] to-[var(--elaina-bg-surface)] border border-amber-400/30 rounded-3xl p-6 flex flex-col justify-between hover:border-[var(--elaina-gold)] hover:shadow-[0_0_32px_var(--elaina-gold-glow)] cursor-pointer transition-all duration-500 overflow-hidden transform hover:-translate-y-2"
             >
-              <div className="text-4xl mb-4 group-hover:scale-110 transition-transform">🐉</div>
-              <div>
-                <h4 className="text-lg font-bold text-amber-200 mb-2">冒险跑团 (TRPG)</h4>
-                <p className="text-xs text-zinc-400 leading-relaxed">
+              <div className="absolute inset-0 bg-gradient-to-t from-[var(--elaina-gold-glow)]/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
+              <div className="text-5xl mb-4 group-hover:scale-110 transition-transform relative z-10 drop-shadow-[0_0_12px_rgba(245,158,11,0.8)] text-center">🐉</div>
+              <div className="relative z-10">
+                <h4 className="text-lg font-bold text-amber-200 mb-2 font-serif text-center">冒险跑团 (TRPG)</h4>
+                <p className="text-xs text-[var(--elaina-text-muted)] leading-relaxed text-center">
                   选择 1 - 4 名同伴前往魔女遗迹探险。内置跑团骰子，KP会根据判定点数公正叙事并改变属性。
                 </p>
               </div>
-              <div className="mt-4 text-xs font-semibold text-amber-400 group-hover:translate-x-1 transition-transform">
+              <div className="mt-6 text-xs font-semibold text-[var(--elaina-gold)] group-hover:translate-x-1 transition-transform relative z-10 text-center">
                 配置并开启冒险 →
               </div>
             </div>
 
             <div
               onClick={() => setLobbySubView("setup_werewolf")}
-              className="group relative bg-gradient-to-b from-rose-950/20 to-rose-900/10 border border-rose-500/20 rounded-2xl p-6 flex flex-col justify-between hover:border-rose-500/50 hover:shadow-[0_0_24px_rgba(244,63,94,0.2)] cursor-pointer transition-all duration-300"
+              className="group relative bg-gradient-to-br from-rose-900/40 via-[var(--elaina-bg-deep)] to-[var(--elaina-bg-surface)] border border-rose-400/30 rounded-3xl p-6 flex flex-col justify-between hover:border-rose-400 hover:shadow-[0_0_32px_var(--elaina-rose-glow)] cursor-pointer transition-all duration-500 overflow-hidden transform hover:-translate-y-2"
             >
-              <div className="text-4xl mb-4 group-hover:scale-110 transition-transform">🐺</div>
-              <div>
-                <h4 className="text-lg font-bold text-rose-200 mb-2">狼人杀对决</h4>
-                <p className="text-xs text-zinc-400 leading-relaxed">
+              <div className="absolute inset-0 bg-gradient-to-t from-[var(--elaina-rose-glow)]/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
+              <div className="text-5xl mb-4 group-hover:scale-110 transition-transform relative z-10 drop-shadow-[0_0_12px_rgba(244,63,94,0.8)] text-center">🐺</div>
+              <div className="relative z-10">
+                <h4 className="text-lg font-bold text-rose-200 mb-2 font-serif text-center">狼人杀对决</h4>
+                <p className="text-xs text-[var(--elaina-text-muted)] leading-relaxed text-center">
                   自定义 4 - 8人局，自由分配AI角色或一键随机 Roll 选填满席位。夜间密谋查验，白天推理公决。
                 </p>
               </div>
-              <div className="mt-4 text-xs font-semibold text-rose-400 group-hover:translate-x-1 transition-transform">
+              <div className="mt-6 text-xs font-semibold text-rose-300 group-hover:translate-x-1 transition-transform relative z-10 text-center">
                 配置并开启对决 →
               </div>
             </div>

@@ -1,4 +1,4 @@
-import React, { useState, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import MascotCanvas from "../components/MascotCanvas";
 import CameraPreview from "./CameraPreview";
 import ChatPanel from "./ChatPanel";
@@ -70,6 +70,7 @@ interface CompanionStageProps {
 interface LayoutOffset {
   x: number;
   y: number;
+  scale?: number;
 }
 type LayoutOffsets = Record<string, LayoutOffset>;
 
@@ -89,10 +90,30 @@ const DEFAULT_LAYOUT_RECTS: Record<string, (viewportWidth: number, viewportHeigh
   controlBar: (vw, vh) => ({ left: vw - 15 - 340, top: vh - 5 - 64, width: 340, height: 64 }),
 };
 
+const MIN_LAYOUT_SCALE = 0.55;
+const MAX_LAYOUT_SCALE = 1.8;
+
+const clampLayoutScale = (scale: number) =>
+  Math.min(MAX_LAYOUT_SCALE, Math.max(MIN_LAYOUT_SCALE, scale));
+
+const normalizeLayoutScale = (scale: number | undefined) =>
+  scale === undefined ? 1 : clampLayoutScale(scale);
+
+const normalizeLayoutOffset = (offset: LayoutOffset): LayoutOffset => {
+  const scale = normalizeLayoutScale(offset.scale);
+  return scale === 1
+    ? { x: offset.x, y: offset.y }
+    : { x: offset.x, y: offset.y, scale };
+};
+
 const isOffsetFinite = (offset: unknown): offset is LayoutOffset => {
   if (!offset || typeof offset !== "object") return false;
   const value = offset as LayoutOffset;
-  return Number.isFinite(value.x) && Number.isFinite(value.y);
+  return (
+    Number.isFinite(value.x) &&
+    Number.isFinite(value.y) &&
+    (value.scale === undefined || Number.isFinite(value.scale))
+  );
 };
 
 const isRectOffscreen = (rect: LayoutRect, viewportWidth: number, viewportHeight: number) => {
@@ -124,14 +145,17 @@ const sanitizeLayoutOffsets = (offsets: LayoutOffsets): LayoutOffsets => {
     }
 
     const defaultRect = getDefaultRect(viewportWidth, viewportHeight);
+    const scale = normalizeLayoutScale(offset.scale);
     const rect = {
       ...defaultRect,
+      width: defaultRect.width * scale,
+      height: defaultRect.height * scale,
       left: defaultRect.left + offset.x,
       top: defaultRect.top + offset.y,
     };
 
     if (!isRectOffscreen(rect, viewportWidth, viewportHeight)) {
-      sanitized[id] = offset;
+      sanitized[id] = normalizeLayoutOffset(offset);
     }
   }
 
@@ -148,9 +172,12 @@ const saveLayoutOffsets = (offsets: LayoutOffsets) => {
 
 interface DraggableWrapperProps {
   id: string;
+  baseRect: LayoutRect;
   isEditable: boolean;
   offset: LayoutOffset;
   onOffsetChange: (id: string, offset: LayoutOffset) => void;
+  onScaleChange?: (id: string, scale: number) => void;
+  isScalable?: boolean;
   children: React.ReactNode;
   className?: string;
   label: string;
@@ -158,9 +185,12 @@ interface DraggableWrapperProps {
 
 function DraggableWrapper({
   id,
+  baseRect,
   isEditable,
   offset,
   onOffsetChange,
+  onScaleChange,
+  isScalable = false,
   children,
   className = "",
   label,
@@ -210,15 +240,37 @@ function DraggableWrapper({
     dragRef.current = null;
   };
 
+  const currentScale = normalizeLayoutScale(offset.scale);
+  const updateScale = (nextScale: number) => {
+    if (!isEditable || !isScalable || !onScaleChange) return;
+    onScaleChange(id, clampLayoutScale(nextScale));
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!isEditable || !isScalable) return;
+    e.preventDefault();
+    e.stopPropagation();
+    updateScale(currentScale + (e.deltaY < 0 ? 0.05 : -0.05));
+  };
+
+  const handleScalePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
   return (
     <div
       style={{
-        transform: `translate(${offset.x}px, ${offset.y}px)`,
+        left: `${baseRect.left + offset.x}px`,
+        top: `${baseRect.top + offset.y}px`,
+        width: `${baseRect.width * currentScale}px`,
+        height: `${baseRect.height * currentScale}px`,
       }}
-      className={className}
+      className={`absolute ${isEditable ? "transition-none" : "transition-all duration-500"} ${className}`}
     >
       {isEditable && (
         <div 
+          onWheel={handleWheel}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -228,8 +280,41 @@ function DraggableWrapper({
             {label}
           </span>
           <span className="text-[8px] text-purple-200 mt-1 select-none font-sans font-semibold">
-            拖动以移动位置
+            {isScalable ? "拖动移动，滚轮缩放" : "拖动以移动位置"}
           </span>
+          {isScalable && (
+            <div className="absolute bottom-2 left-2 flex items-center gap-1 rounded-lg bg-slate-950/75 p-1 text-cyan-50 shadow-lg">
+              <button
+                type="button"
+                onPointerDown={handleScalePointerDown}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  updateScale(currentScale - 0.05);
+                }}
+                className="h-6 w-6 rounded-md bg-white/15 text-sm font-bold hover:bg-white/25"
+                aria-label="缩小人物"
+              >
+                -
+              </button>
+              <span className="min-w-[42px] text-center text-[10px] font-semibold">
+                {Math.round(currentScale * 100)}%
+              </span>
+              <button
+                type="button"
+                onPointerDown={handleScalePointerDown}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  updateScale(currentScale + 0.05);
+                }}
+                className="h-6 w-6 rounded-md bg-white/15 text-sm font-bold hover:bg-white/25"
+                aria-label="放大人物"
+              >
+                +
+              </button>
+            </div>
+          )}
         </div>
       )}
       {children}
@@ -309,10 +394,44 @@ export default function CompanionStage(props: CompanionStageProps) {
     }
   });
   const [isLayoutEditable, setIsLayoutEditable] = useState(false);
+  const [viewportSize, setViewportSize] = useState(() => ({
+    width: Math.max(window.innerWidth || 0, 1),
+    height: Math.max(window.innerHeight || 0, 1),
+  }));
+
+  useEffect(() => {
+    const handleResize = () => {
+      setViewportSize({
+        width: Math.max(window.innerWidth || 0, 1),
+        height: Math.max(window.innerHeight || 0, 1),
+      });
+    };
+
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
+  const baseRects = useMemo(() => {
+    const rects: Record<string, LayoutRect> = {};
+    Object.entries(DEFAULT_LAYOUT_RECTS).forEach(([id, getRect]) => {
+      rects[id] = getRect(viewportSize.width, viewportSize.height);
+    });
+    return rects;
+  }, [viewportSize.height, viewportSize.width]);
 
   const handleOffsetChange = (id: string, offset: LayoutOffset) => {
     setLayoutOffsets((prev) => {
-      const updated = { ...prev, [id]: offset };
+      const previousOffset = prev[id] ?? { x: 0, y: 0 };
+      const updated = { ...prev, [id]: normalizeLayoutOffset({ ...previousOffset, ...offset }) };
+      saveLayoutOffsets(updated);
+      return updated;
+    });
+  };
+
+  const handleScaleChange = (id: string, scale: number) => {
+    setLayoutOffsets((prev) => {
+      const previousOffset = prev[id] ?? { x: 0, y: 0 };
+      const updated = { ...prev, [id]: normalizeLayoutOffset({ ...previousOffset, scale }) };
       saveLayoutOffsets(updated);
       return updated;
     });
@@ -344,10 +463,11 @@ export default function CompanionStage(props: CompanionStageProps) {
 
       <DraggableWrapper
         id="badges"
+        baseRect={baseRects.badges}
         isEditable={isLayoutEditable}
         offset={layoutOffsets.badges || { x: 0, y: 0 }}
         onOffsetChange={handleOffsetChange}
-        className="absolute right-[40px] w-[330px] top-[15px] z-50 transition-all duration-500"
+        className="z-50"
         label="顶部徽章"
       >
         <HeaderBadges
@@ -365,10 +485,11 @@ export default function CompanionStage(props: CompanionStageProps) {
 
       <DraggableWrapper
         id="bubble"
+        baseRect={baseRects.bubble}
         isEditable={isLayoutEditable}
         offset={layoutOffsets.bubble || { x: 0, y: 0 }}
         onOffsetChange={handleOffsetChange}
-        className="absolute right-[370px] bottom-[285px] w-[330px] z-50 transition-all duration-500"
+        className="z-50"
         label="魔女气泡"
       >
         <SpeechBubble
@@ -380,10 +501,11 @@ export default function CompanionStage(props: CompanionStageProps) {
 
       <DraggableWrapper
         id="userBubble"
+        baseRect={baseRects.userBubble}
         isEditable={isLayoutEditable}
         offset={layoutOffsets.userBubble || { x: 0, y: 0 }}
         onOffsetChange={handleOffsetChange}
-        className="absolute right-[370px] bottom-[125px] w-[330px] z-50 transition-all duration-500"
+        className="z-50"
         label="用户气泡"
       >
         <UserSpeechBubble 
@@ -400,10 +522,13 @@ export default function CompanionStage(props: CompanionStageProps) {
 
       <DraggableWrapper
         id="mascot"
+        baseRect={baseRects.mascot}
         isEditable={isLayoutEditable}
         offset={layoutOffsets.mascot || { x: 0, y: 0 }}
         onOffsetChange={handleOffsetChange}
-        className="absolute right-[20px] bottom-[65px] w-[330px] h-[500px] z-10 transition-all duration-500"
+        onScaleChange={handleScaleChange}
+        isScalable
+        className="z-10"
         label="看板娘"
       >
         <MascotCanvas
@@ -417,10 +542,11 @@ export default function CompanionStage(props: CompanionStageProps) {
 
       <DraggableWrapper
         id="chatPanel"
+        baseRect={baseRects.chatPanel}
         isEditable={isLayoutEditable}
         offset={layoutOffsets.chatPanel || { x: 0, y: 0 }}
         onOffsetChange={handleOffsetChange}
-        className="absolute right-[370px] bottom-[5px] w-[340px] z-50 transition-all duration-500"
+        className="z-50"
         label="输入框"
       >
         <ChatPanel
@@ -447,10 +573,11 @@ export default function CompanionStage(props: CompanionStageProps) {
 
       <DraggableWrapper
         id="controlBar"
+        baseRect={baseRects.controlBar}
         isEditable={isLayoutEditable}
         offset={layoutOffsets.controlBar || { x: 0, y: 0 }}
         onOffsetChange={handleOffsetChange}
-        className="absolute right-[15px] bottom-[5px] w-[340px] z-50 transition-all duration-500"
+        className="z-50"
         label="控制栏"
       >
         <ControlBar

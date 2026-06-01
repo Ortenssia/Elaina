@@ -4,15 +4,19 @@ export const renderInteractionText = (mode: string, zh: string, ja: string) => {
     if (zh && ja) return `${zh}\n\n${ja}`;
     return zh || ja;
   }
-  return zh || ja;
+  return zh;
 };
 
 export const currentSpeechText = (mode: string, zh: string, ja: string, provider?: string) => {
   const zhCandidate = normalizeSpeakableText(zh);
   const jaCandidate = normalizeSpeakableText(ja);
   if (isJpOnlyProvider(provider)) return jaCandidate;
+  if (mode === "ja_only") return jaCandidate || zhCandidate;
   if (mode === "zh_only") return zhCandidate;
-  if (mode === "bilingual") return jaCandidate || zhCandidate;
+  if (mode === "bilingual") {
+    if (zhCandidate && jaCandidate) return `${zhCandidate}\n\n${jaCandidate}`;
+    return zhCandidate || jaCandidate;
+  }
   return jaCandidate || zhCandidate;
 };
 

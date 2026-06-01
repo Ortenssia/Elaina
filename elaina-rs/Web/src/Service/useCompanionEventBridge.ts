@@ -11,6 +11,7 @@ interface CompanionDialogueStreamController {
   clearIdleTimer: () => void;
   finish: (speak?: boolean) => { hasVoice: boolean; mood: string; speech: string };
   markFinalized: () => void;
+  replaceText: (zh: string, ja: string) => void;
   scheduleIdleFinish: (finish: () => void, durationMs?: number) => void;
   setAction: (action: string) => void;
   setMood: (mood: string) => void;
@@ -26,11 +27,16 @@ interface CompanionBubbleController {
   showUserBubble: (text: string, durationMs?: number) => void;
 }
 
+interface VoiceTextOverride {
+  text: string;
+  mood?: string;
+}
+
 interface CompanionEventBridgeOptions {
   audio: CompanionAudioController;
   bubbles: CompanionBubbleController;
   dialogueStream: CompanionDialogueStreamController;
-  finishDialogueTurn: (speak?: boolean) => void;
+  finishDialogueTurn: (speak?: boolean, voiceOverride?: VoiceTextOverride) => void;
   scheduleDialogueIdleFinish: (durationMs?: number) => void;
   setCharacterState: (intimacy?: number | null, mood?: string | null) => void;
   setCurrentMood: (mood: string) => void;
@@ -63,6 +69,7 @@ export const useCompanionEventBridge = ({
 }: CompanionEventBridgeOptions) => {
   const objectRuntimeStateRef = useRef(createObjectRuntimeState());
   const statusTextRef = useRef(statusText);
+  const pendingVoiceFinishTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     statusTextRef.current = statusText;
@@ -97,7 +104,13 @@ export const useCompanionEventBridge = ({
       setCurrentMood(effect.mood);
     }
     if (effect.streamFinished) {
-      finishDialogueTurn(true);
+      if (pendingVoiceFinishTimerRef.current) {
+        clearTimeout(pendingVoiceFinishTimerRef.current);
+      }
+      pendingVoiceFinishTimerRef.current = window.setTimeout(() => {
+        pendingVoiceFinishTimerRef.current = null;
+        finishDialogueTurn(true);
+      }, 500);
     }
     if (effect.role === "memory" && (effect.mood || typeof effect.intimacy === "number")) {
       setCharacterState(effect.intimacy ?? null, effect.mood ?? null);
@@ -147,6 +160,33 @@ export const useCompanionEventBridge = ({
     void wireCompanionEventBus({
       onObjectEvent: trackObjectEvent,
       onSemanticEvent: (event) => {
+        if (event.event_type === "reply_parsed") {
+          const reply = event.payload?.reply;
+          const zh = typeof reply?.display_zh === "string" ? reply.display_zh : (typeof reply?.zh_text === "string" ? reply.zh_text : "");
+          const ja = typeof reply?.display_ja === "string" ? reply.display_ja : (typeof reply?.ja_text === "string" ? reply.ja_text : "");
+          if (zh || ja) dialogueStream.replaceText(zh, ja);
+          if (typeof reply?.mood === "string" && reply.mood) {
+            dialogueStream.setMood(reply.mood);
+            setMascotMood(reply.mood);
+            setCurrentMood(reply.mood);
+          }
+          const action = Array.isArray(reply?.action_labels) && reply.action_labels.length > 0
+            ? String(reply.action_labels[0])
+            : (typeof reply?.action_text === "string" ? reply.action_text : "");
+          if (action && action !== "none") dialogueStream.setAction(action);
+        }
+        if (event.event_type === "voice_text_ready") {
+          const p = event.payload;
+          const text = typeof p?.text === "string" ? p.text.trim() : "";
+          if (text && pendingVoiceFinishTimerRef.current) {
+            clearTimeout(pendingVoiceFinishTimerRef.current);
+            pendingVoiceFinishTimerRef.current = null;
+            finishDialogueTurn(true, {
+              text,
+              mood: typeof p?.mood === "string" ? p.mood : undefined,
+            });
+          }
+        }
         if (event.event_type === "expression_changed") {
           const p = event.payload;
           if (p?.mood) setMascotMood(p.mood);
@@ -175,6 +215,10 @@ export const useCompanionEventBridge = ({
 
     return () => {
       disposed = true;
+      if (pendingVoiceFinishTimerRef.current) {
+        clearTimeout(pendingVoiceFinishTimerRef.current);
+        pendingVoiceFinishTimerRef.current = null;
+      }
       dialogueStream.clearIdleTimer();
       if (unlisten) unlisten();
     };

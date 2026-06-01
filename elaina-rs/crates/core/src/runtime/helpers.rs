@@ -1,7 +1,7 @@
 use crate::interface::command::{AppCommand, CommandKind};
 use crate::interface::OperationStatus;
 use crate::service::scheduler::SchedulerTick;
-use crate::service::task::{ActionPlan, TaskStatus};
+use crate::domain::task::{ActionPlan, TaskStatus};
 use crate::{AppError, Result};
 
 pub(super) fn payload_str<'a>(command: &'a AppCommand, key: &str) -> Result<&'a str> {
@@ -32,11 +32,11 @@ pub(super) fn task_status_to_operation(status: &TaskStatus) -> OperationStatus {
 
 pub(super) fn action_plan_operation_status(plan: &ActionPlan) -> OperationStatus {
     match plan.status {
-        crate::service::task::ActionPlanStatus::Planned => OperationStatus::Accepted,
-        crate::service::task::ActionPlanStatus::Running => OperationStatus::Started,
-        crate::service::task::ActionPlanStatus::Completed => OperationStatus::Finished,
-        crate::service::task::ActionPlanStatus::Failed => OperationStatus::Failed,
-        crate::service::task::ActionPlanStatus::Cancelled => OperationStatus::Cancelled,
+        crate::domain::task::ActionPlanStatus::Planned => OperationStatus::Accepted,
+        crate::domain::task::ActionPlanStatus::Running => OperationStatus::Started,
+        crate::domain::task::ActionPlanStatus::Completed => OperationStatus::Finished,
+        crate::domain::task::ActionPlanStatus::Failed => OperationStatus::Failed,
+        crate::domain::task::ActionPlanStatus::Cancelled => OperationStatus::Cancelled,
     }
 }
 

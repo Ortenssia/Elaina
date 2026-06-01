@@ -1,7 +1,8 @@
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-use crate::eventbus::{AppEvent, EventBus, MultimodalEvent};
+use crate::interface::event_types::{AppEvent, MultimodalEvent};
+use crate::interface::bus::EventBus;
 use crate::interface::{
     new_protocol_id, AppCommand, AppObject, CommandHandler, CommandResult, CorrelationId,
     EventKind, ObjectEvent, ObjectMetadata, ObjectType, OperationStatus, ProtocolError,

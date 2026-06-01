@@ -6,7 +6,7 @@ pub mod sqlite_memory;
 
 use crate::interface::command::CommandKind;
 use crate::interface::security::SecurityDecision;
-use crate::service::task::{ActionPlan, TaskRecord};
+use crate::domain::task::{ActionPlan, TaskRecord};
 use crate::Result;
 use models::*;
 use std::collections::HashMap;

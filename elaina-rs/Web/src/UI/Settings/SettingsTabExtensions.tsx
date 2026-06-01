@@ -159,7 +159,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                   next[index] = { ...agent, label: event.target.value };
                   updateAgents(next);
                 }}
-                className="px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white"
+                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white"
               />
               <select
                 value={agent.modelRoute}
@@ -168,7 +168,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                   next[index] = { ...agent, modelRoute: event.target.value };
                   updateAgents(next);
                 }}
-                className="px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white"
+                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white"
               >
                 <option value="reason_primary">主思考</option>
                 <option value="reason_backup">备份思考</option>
@@ -184,7 +184,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                   };
                   updateAgents(next);
                 }}
-                className="px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white font-mono text-xs"
+                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white font-mono text-xs"
                 placeholder="capability.world_book_search, capability..."
               />
               <button
@@ -231,7 +231,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                   next[index] = { ...endpoint, label: event.target.value };
                   updateMcpEndpoints(next);
                 }}
-                className="px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white"
+                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white"
               />
               <input
                 value={endpoint.command}
@@ -240,7 +240,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                   next[index] = { ...endpoint, command: event.target.value };
                   updateMcpEndpoints(next);
                 }}
-                className="px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white font-mono text-xs"
+                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white font-mono text-xs"
                 placeholder="例如 npx -y @modelcontextprotocol/server-filesystem ..."
               />
               <label className="flex items-center gap-1.5 text-xs text-zinc-200">

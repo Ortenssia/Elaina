@@ -3,9 +3,29 @@ import { playAudioWithLipSync, type AudioPlaybackHandle } from "./audio";
 
 export const useCompanionAudio = () => {
   const activeAudioRef = useRef<AudioPlaybackHandle | null>(null);
+  const queueRef = useRef<{ wavPath: string; onDone?: () => void }[]>([]);
   const [mouthOpen, setMouthOpen] = useState(0.0);
 
+  const processQueue = useCallback(() => {
+    if (activeAudioRef.current !== null || queueRef.current.length === 0) return;
+
+    const next = queueRef.current.shift();
+    if (!next) return;
+
+    activeAudioRef.current = playAudioWithLipSync(
+      next.wavPath,
+      (volume) => setMouthOpen(volume),
+      () => {
+        activeAudioRef.current = null;
+        setMouthOpen(0);
+        next.onDone?.();
+        processQueue();
+      },
+    );
+  }, []);
+
   const stopAudio = useCallback(() => {
+    queueRef.current = [];
     if (activeAudioRef.current) {
       activeAudioRef.current.stop();
       activeAudioRef.current = null;
@@ -15,18 +35,10 @@ export const useCompanionAudio = () => {
 
   const playWav = useCallback(
     (wavPath: string, onDone?: () => void) => {
-      stopAudio();
-      activeAudioRef.current = playAudioWithLipSync(
-        wavPath,
-        (volume) => setMouthOpen(volume),
-        () => {
-          activeAudioRef.current = null;
-          setMouthOpen(0);
-          onDone?.();
-        },
-      );
+      queueRef.current.push({ wavPath, onDone });
+      processQueue();
     },
-    [stopAudio],
+    [processQueue],
   );
 
   const hasActiveAudio = useCallback(() => activeAudioRef.current !== null, []);

@@ -57,11 +57,11 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
   return (
     <div
       ref={bubbleRef}
-      className={`w-full bg-[var(--elaina-bg-glass)] backdrop-blur-2xl border border-[var(--elaina-border-glass)] p-5 rounded-3xl shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_0_12px_rgba(196,168,245,0.05)] transition-all duration-500 transform ${
-        bubbleVisible ? "opacity-100 scale-100 translate-y-0 pointer-events-auto" : "opacity-0 scale-95 -translate-y-4 pointer-events-none"
+      className={`w-full bg-[var(--elaina-bg-glass)] backdrop-blur-3xl border border-[var(--elaina-border-glass)] p-5 rounded-3xl shadow-[0_8px_32px_rgba(0,0,0,0.6),inset_0_0_16px_rgba(196,168,245,0.1)] transition-all duration-500 transform ${
+        bubbleVisible ? "opacity-100 scale-100 translate-y-0 pointer-events-auto animate-cosmicAura" : "opacity-0 scale-95 -translate-y-4 pointer-events-none"
       }`}
     >
-      <p className="text-[var(--elaina-text-main)] text-[13px] font-semibold leading-loose font-serif tracking-wide drop-shadow-sm">{bubbleText}</p>
+      <p className="text-[var(--elaina-text-main)] text-[13px] font-semibold leading-loose font-serif tracking-wide drop-shadow-[0_2px_4px_rgba(0,0,0,0.5)]">{bubbleText}</p>
       {actionLabel && (
         <div className="mt-3 inline-flex max-w-full rounded-full border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/80 px-3 py-1 text-[11px] font-semibold text-[var(--elaina-gold)] shadow-[0_0_8px_var(--elaina-gold-glow)]">
           {actionLabel}

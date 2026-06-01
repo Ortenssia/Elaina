@@ -3,9 +3,9 @@
 // See Docs/OBJECT_ARCHITECTURE_STATUS.md#file-length-guidelines for the split policy.
 
 mod executor;
-mod gate;
 pub mod helpers;
-mod scheduler;
+mod readiness_gate;
+mod scheduler_bridge;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use crate::database::MemoryRepo;
-use crate::eventbus::EventBus;
+use crate::interface::bus::EventBus;
 use crate::interface::capability::CapabilityInput;
 use crate::interface::command::{AppCommand, CommandHandler, CommandKind, CommandResult};
 use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
@@ -25,13 +25,13 @@ use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus,
 use crate::loader::character::CharacterCatalog;
 use crate::loader::config::RuntimeConfig;
 use crate::loader::paths::{get_characters_dir, get_elaina_world_dir, get_project_root};
-use crate::service::life::{
+use crate::domain::life::{
     classify_dialogue_emotion_event, emotion::EmotionEventKind, intent::LifeIntentStatus,
     internal_monologue::MonologueKind, LifeConfig, LifeEngine,
 };
 use crate::service::proactive_os::ProactiveModeId;
 use crate::service::scheduler::SchedulerStore;
-use crate::service::task::{ActionPlanStore, TaskStore};
+use crate::domain::task::{ActionPlanStore, TaskStore};
 use crate::{AppError, Result};
 
 use crate::interface::security::SecurityGuard;
