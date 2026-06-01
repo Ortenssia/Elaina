@@ -15,7 +15,9 @@ use crate::renderer::resource::ensure_psd_cache;
 use crate::service::agent::web_search::clear_browser_page_cache;
 use crate::service::agent::world_artifacts::build_world_artifact_context;
 use crate::service::diagnostics::write_diagnostics_bundle;
-use crate::service::life::{emotion::EmotionEventKind, internal_monologue::MonologueKind};
+use crate::service::life::{
+    emotion::EmotionEventKind, intent::LifeIntentStatus, internal_monologue::MonologueKind,
+};
 use crate::service::memory::profile::build_memory_profile;
 use crate::service::memory::rules::classify_intimacy_level;
 use crate::service::proactive_os::ProactiveModeId;
@@ -147,6 +149,14 @@ impl super::AppRuntime {
                 Ok(serde_json::to_value(hit_zones).unwrap_or_default())
             }
             "life_state" => self.life_state_snapshot(),
+            "life_intents" => {
+                let limit = command
+                    .payload
+                    .get("limit")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(20) as usize;
+                self.life_intents_snapshot(limit)
+            }
             "internal_monologue" => {
                 let limit = command
                     .payload
@@ -441,10 +451,15 @@ impl super::AppRuntime {
                 self.emit_task_event(command, &task, task_status_to_operation(&task.status));
                 match task.status {
                     TaskStatus::Completed => {
-                        self.record_life_emotion_event(EmotionEventKind::TaskCompleted)
+                        self.record_life_emotion_event(EmotionEventKind::TaskCompleted);
+                        self.record_life_intent_task_outcome(&task.id, LifeIntentStatus::Executed);
                     }
                     TaskStatus::Failed => {
-                        self.record_life_emotion_event(EmotionEventKind::TaskFailed)
+                        self.record_life_emotion_event(EmotionEventKind::TaskFailed);
+                        self.record_life_intent_task_outcome(&task.id, LifeIntentStatus::Failed);
+                    }
+                    TaskStatus::Cancelled => {
+                        self.record_life_intent_task_outcome(&task.id, LifeIntentStatus::Suppressed)
                     }
                     _ => {}
                 }

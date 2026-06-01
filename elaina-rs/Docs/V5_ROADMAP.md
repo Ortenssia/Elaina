@@ -4,7 +4,7 @@ Target: `elaina-personal-role-os-v5.5`
 
 Baseline: `object-architecture-v4.4.0`
 
-Current release gate: `object-architecture-v5.4.0`
+Current release gate: `object-architecture-v5.5.0`
 
 ## Positioning
 
@@ -200,13 +200,13 @@ Goal: the character decides what to do based on her internal state, not just a f
 Deliverables:
 
 - Add `LifeIntent` — a structured intention record with: `id`, `kind`, `priority`, `source_state` (which need/emotion/time context produced it), `suggested_action`, `ttl`.
-- Intent kinds: `greet`, `ask_question`, `share_thought`, `suggest_activity`, `check_on_user`, `explore_interest`, `rest`.
-- Each life tick evaluates current state against intent generation rules — not a fixed schedule.
-- Generated intents are fed into the existing scheduler as ad-hoc jobs with TTL (if not executed within TTL, the intent expires).
-- Intents compete by priority; the highest-priority intent that passes `auto_execute` policy wins.
-- The existing `ProactiveMode` system gates which intents can auto-execute vs. queue for approval.
-- Add intent history — what the character wanted to do, what was executed, what expired.
-- Add `settings_read { scope: "life_intents" }` for the current intent queue and recent history.
+- Intent kinds: `greet`, `ask_question`, `share_thought`, `suggest_activity`, `check_on_user`, `explore_interest`, `rest`. Status: done.
+- Each life tick evaluates current state against intent generation rules — not a fixed schedule. Status: done.
+- Generated intents are fed into the existing scheduler as ad-hoc jobs with TTL (if not executed within TTL, the intent expires). Status: done through `runtime.life_intent` tasks/action plans.
+- Intents compete by priority; the highest-priority intent that passes `auto_execute` policy wins. Status: done for deterministic ranking and proactive-mode gating; execution remains queued through the existing action loop.
+- The existing `ProactiveMode` system gates which intents can auto-execute vs. queue for approval. Status: done; Focus/Quiet suppress non-critical intents.
+- Add intent history — what the character wanted to do, what was executed, what expired. Status: done.
+- Add `settings_read { scope: "life_intents" }` for the current intent queue and recent history. Status: done.
 
 Acceptance:
 
@@ -216,6 +216,8 @@ Acceptance:
 - Intents that are not executed within TTL are logged and expire — the character "let it go."
 - Focus/Quiet modes suppress all but the most critical intents.
 - The intent generation is deterministic given the same life state (testable).
+
+Current v5.5 status: reached. `LifeState.intents` persists active LifeIntent records and bounded history; LifeEngine generates deterministic intents from idle time, curiosity, connection, expression, energy, time phase, and relationship state; rest suppresses competing impulses; TTL expiry records forgotten impulses; runtime ticks bridge allowed intents into `runtime.life_intent` task/action plans; Focus/Quiet suppress non-critical intents; OS Console exposes the active queue and history.
 
 ### v5.6: Life Narrative & Self-Reflection
 

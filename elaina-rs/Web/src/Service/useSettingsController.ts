@@ -3,6 +3,7 @@ import {
   commandBus,
   type ActionPlan,
   type InternalMonologueSnapshot,
+  type LifeIntentSnapshot,
   type LoreEntry,
   type LifeStateSnapshot,
   type MemoryCounts,
@@ -147,6 +148,7 @@ export const useSettingsController = ({
   const [proactiveOs, setProactiveOs] = useState<ProactiveOsSnapshot | null>(null);
   const [diagnosticsBundle, setDiagnosticsBundle] = useState<DiagnosticsBundle | null>(null);
   const [lifeState, setLifeState] = useState<LifeStateSnapshot | null>(null);
+  const [lifeIntents, setLifeIntents] = useState<LifeIntentSnapshot | null>(null);
   const [internalMonologue, setInternalMonologue] = useState<InternalMonologueSnapshot | null>(null);
   const [v3ReleaseGate, setV3ReleaseGate] = useState<V3ReleaseGateSnapshot | null>(null);
   const [memoryProfile, setMemoryProfile] = useState<MemoryProfile | null>(null);
@@ -495,6 +497,7 @@ export const useSettingsController = ({
         proactiveData,
         diagnosticsData,
         lifeData,
+        intentData,
         monologueData,
         v3ReleaseData,
         services,
@@ -510,6 +513,7 @@ export const useSettingsController = ({
         commandBus.getProactiveOs(),
         commandBus.getDiagnosticsBundle(),
         commandBus.getLifeState(),
+        commandBus.getLifeIntents(12),
         commandBus.getInternalMonologue(12),
         commandBus.getV3ReleaseGate(),
         commandBus.getTtsServiceStatus(),
@@ -526,6 +530,7 @@ export const useSettingsController = ({
       setProactiveOs(proactiveData);
       setDiagnosticsBundle(diagnosticsData);
       setLifeState(lifeData);
+      setLifeIntents(intentData);
       setInternalMonologue(monologueData);
       setV3ReleaseGate(v3ReleaseData);
       setTtsServices(services);
@@ -539,11 +544,12 @@ export const useSettingsController = ({
   };
 
   const refreshSchedulerQueues = async () => {
-    const [schedulerData, proactiveData, diagnosticsData, lifeData, monologueData, v3ReleaseData, taskData, actionPlanData] = await Promise.all([
+    const [schedulerData, proactiveData, diagnosticsData, lifeData, intentData, monologueData, v3ReleaseData, taskData, actionPlanData] = await Promise.all([
       commandBus.getSchedulerState(),
       commandBus.getProactiveOs(),
       commandBus.getDiagnosticsBundle(),
       commandBus.getLifeState(),
+      commandBus.getLifeIntents(12),
       commandBus.getInternalMonologue(12),
       commandBus.getV3ReleaseGate(),
       commandBus.listTasks(),
@@ -554,6 +560,7 @@ export const useSettingsController = ({
     setProactiveOs(proactiveData);
     setDiagnosticsBundle(diagnosticsData);
     setLifeState(lifeData);
+    setLifeIntents(intentData);
     setInternalMonologue(monologueData);
     setV3ReleaseGate(v3ReleaseData);
     setTasks(taskData);
@@ -855,6 +862,7 @@ export const useSettingsController = ({
     proactiveOs,
     diagnosticsBundle,
     lifeState,
+    lifeIntents,
     internalMonologue,
     v3ReleaseGate,
     memoryProfile,

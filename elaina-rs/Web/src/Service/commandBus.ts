@@ -458,6 +458,66 @@ export interface InternalMonologueSnapshot {
   entries: InternalMonologueEntry[];
 }
 
+export type LifeIntentKind =
+  | "greet"
+  | "ask_question"
+  | "share_thought"
+  | "suggest_activity"
+  | "check_on_user"
+  | "explore_interest"
+  | "rest";
+
+export type LifeIntentStatus =
+  | "pending"
+  | "queued"
+  | "executed"
+  | "expired"
+  | "suppressed"
+  | "failed";
+
+export interface LifeIntent {
+  id: string;
+  kind: LifeIntentKind;
+  priority: number;
+  source_state: {
+    mood: string;
+    dominant_need: string;
+    energy_label: string;
+    energy_level: number;
+    time_phase: string;
+    rhythm_id: string;
+    relationship_phase: string;
+    reason: string;
+  };
+  suggested_action: {
+    title: string;
+    dialogue_seed: string;
+    auto_execute_hint: boolean;
+    requires_user_attention: boolean;
+  };
+  created_at: string;
+  expires_at: string;
+  ttl_seconds: number;
+  status: LifeIntentStatus;
+  scheduler_task_id?: string | null;
+  action_plan_id?: string | null;
+  queue_policy?: string | null;
+}
+
+export interface LifeIntentHistoryEntry {
+  intent: LifeIntent;
+  resolved_at: string;
+  reason: string;
+}
+
+export interface LifeIntentSnapshot {
+  version: string;
+  active: LifeIntent[];
+  history: LifeIntentHistoryEntry[];
+  max_history: number;
+  total_history: number;
+}
+
 export interface V3TransitionStage {
   id: string;
   title: string;
@@ -1008,6 +1068,12 @@ export const commandBus = {
       scope: "internal_monologue",
       limit,
       ...(kind ? { kind } : {}),
+    }),
+
+  getLifeIntents: (limit = 12) =>
+    dispatchProtocolPayload<LifeIntentSnapshot>("runtime.elaina", "settings_read", {
+      scope: "life_intents",
+      limit,
     }),
 
   writeDiagnosticsBundle: () =>

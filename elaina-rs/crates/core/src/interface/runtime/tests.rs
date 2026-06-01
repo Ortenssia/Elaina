@@ -233,6 +233,125 @@ async fn settings_read_internal_monologue_filters_private_entries() {
 }
 
 #[tokio::test]
+async fn settings_read_life_intents_exposes_queue_and_history() {
+    let (runtime, _rx) = test_runtime();
+    {
+        let now = chrono::Utc::now();
+        let mut engine = runtime.life_engine.write().unwrap();
+        engine.state = crate::service::life::LifeState::default();
+        engine.state.last_tick_at = now - chrono::Duration::minutes(130);
+        engine.state.last_interaction_at = Some(now - chrono::Duration::minutes(130));
+    }
+
+    runtime.tick_life_engine();
+
+    let result = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_life_intents",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsRead,
+            )
+            .with_payload(serde_json::json!({
+                "scope": "life_intents",
+                "limit": 5
+            })),
+        )
+        .await
+        .unwrap();
+
+    assert!(result.ok);
+    assert_eq!(result.payload["version"], "life-intents-v1");
+    assert!(result.payload["active"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|intent| intent["kind"] == "greet" && intent["status"] == "queued"));
+    assert!(runtime
+        .tasks
+        .list()
+        .iter()
+        .any(|task| task.source == "runtime.life_intent"));
+}
+
+#[test]
+fn focus_mode_suppresses_non_critical_life_intents() {
+    let (runtime, _rx) = test_runtime();
+    if let Ok(mut mode) = runtime.proactive_mode.write() {
+        *mode = crate::service::proactive_os::ProactiveModeId::Focus;
+    }
+    {
+        let now = chrono::Utc::now();
+        let mut engine = runtime.life_engine.write().unwrap();
+        engine.state = crate::service::life::LifeState::default();
+        engine.state.last_tick_at = now - chrono::Duration::minutes(130);
+        engine.state.last_interaction_at = Some(now - chrono::Duration::minutes(130));
+    }
+
+    runtime.tick_life_engine();
+    let snapshot = runtime.life_intents_snapshot(5).unwrap();
+
+    assert!(runtime
+        .tasks
+        .list()
+        .iter()
+        .all(|task| task.source != "runtime.life_intent"));
+    assert!(snapshot["history"].as_array().unwrap().iter().any(|entry| {
+        entry["intent"]["kind"] == "greet" && entry["intent"]["status"] == "suppressed"
+    }));
+}
+
+#[test]
+fn life_intents_queue_only_highest_priority_allowed_winner() {
+    let (runtime, _rx) = test_runtime();
+    let now = chrono::Utc::now();
+    let mut state = crate::service::life::LifeState::default();
+    state.time_context =
+        crate::service::life::time_awareness::TimeContext::from_utc_with_offset(now, Some(130), 0);
+    state.time_context.phase = crate::service::life::time_awareness::TimePhase::Afternoon;
+    state.last_interaction_at = Some(now - chrono::Duration::minutes(130));
+    state.needs.curiosity = 0.9;
+    state.needs.expression = 0.9;
+    state.energy.level = 0.75;
+
+    let intents = crate::service::life::intent::evaluate_life_intents(&state, now);
+    assert!(intents.len() > 1);
+    {
+        let mut engine = runtime.life_engine.write().unwrap();
+        engine.state = state;
+        engine.state.intents.active = intents.clone();
+    }
+
+    runtime.enqueue_life_intents(intents);
+
+    let life_intent_tasks: Vec<_> = runtime
+        .tasks
+        .list()
+        .into_iter()
+        .filter(|task| task.source == "runtime.life_intent")
+        .collect();
+    assert_eq!(life_intent_tasks.len(), 1);
+    assert_eq!(
+        life_intent_tasks[0].memory_context["life_intent"]["kind"],
+        "ask_question"
+    );
+
+    let snapshot = runtime.life_intents_snapshot(10).unwrap();
+    assert!(snapshot["active"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|intent| intent["kind"] == "ask_question" && intent["status"] == "queued"));
+    assert!(snapshot["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["reason"] == "suppressed_by_mode"
+            && entry["intent"]["queue_policy"] == "suppressed_by_competition"));
+}
+
+#[tokio::test]
 async fn idle_greeting_adapts_to_rhythm_and_absence() {
     let (runtime, _rx) = test_runtime();
 

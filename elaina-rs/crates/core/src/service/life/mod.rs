@@ -8,6 +8,7 @@
 
 pub mod emotion;
 pub mod energy;
+pub mod intent;
 pub mod internal_monologue;
 pub mod needs;
 pub mod relationship;
@@ -21,6 +22,7 @@ use emotion::{
     standard_emotion_events, EmotionConfig, EmotionEvent, EmotionEventKind, EmotionVector,
 };
 use energy::{EnergyConfig, EnergyLevel};
+use intent::{LifeIntent, LifeIntentState, LifeIntentStatus};
 use internal_monologue::{InternalMonologue, MonologueEntry, MonologueKind, MonologueStateRef};
 use needs::{
     standard_need_satisfactions, DominantNeed, NeedConfig, NeedSatisfaction, NeedSatisfactionKind,
@@ -53,6 +55,8 @@ pub struct LifeState {
     pub internal_monologue: InternalMonologue,
     #[serde(default)]
     pub relationship: RelationshipModel,
+    #[serde(default)]
+    pub intents: LifeIntentState,
 }
 
 impl Default for LifeState {
@@ -69,6 +73,7 @@ impl Default for LifeState {
             last_emotion_event: None,
             internal_monologue: InternalMonologue::default(),
             relationship: RelationshipModel::default(),
+            intents: LifeIntentState::default(),
         }
     }
 }
@@ -114,6 +119,7 @@ impl LifeEngine {
         let mut state = Self::load_state(&state_path).unwrap_or_default();
         state.internal_monologue.enforce_capacity();
         state.relationship.normalize_after_load();
+        state.intents.enforce_capacity();
         let emotion_events = standard_emotion_events();
         let need_satisfactions = standard_need_satisfactions();
 
@@ -220,7 +226,11 @@ impl LifeEngine {
             minutes_since_interaction,
         );
 
-        // 10. Persist
+        // 10. Autonomous intention generation
+        let intent_source = self.state.clone();
+        self.state.intents.tick(&intent_source, now);
+
+        // 11. Persist
         if let Err(error) = self.save_state() {
             tracing::warn!("Failed to persist life state: {error}");
         }
@@ -383,6 +393,69 @@ impl LifeEngine {
             "total_entries": self.state.internal_monologue.entries.len(),
             "entries": entries,
         })
+    }
+
+    pub fn life_intents_snapshot(&self, limit: usize) -> serde_json::Value {
+        self.state.intents.snapshot(limit)
+    }
+
+    pub fn pending_life_intents(&self) -> Vec<LifeIntent> {
+        self.state
+            .intents
+            .active
+            .iter()
+            .filter(|intent| intent.status == LifeIntentStatus::Pending)
+            .cloned()
+            .collect()
+    }
+
+    pub fn mark_life_intent_queued(
+        &mut self,
+        intent_id: &str,
+        task_id: String,
+        action_plan_id: String,
+        policy: String,
+    ) -> bool {
+        let changed = self
+            .state
+            .intents
+            .mark_queued(intent_id, task_id, action_plan_id, policy);
+        if changed {
+            if let Err(error) = self.save_state() {
+                tracing::warn!("Failed to persist queued life intent: {error}");
+            }
+        }
+        changed
+    }
+
+    pub fn mark_life_intent_suppressed(&mut self, intent_id: &str, mode: &str) -> bool {
+        let changed = self
+            .state
+            .intents
+            .mark_suppressed(intent_id, mode, Utc::now());
+        if changed {
+            if let Err(error) = self.save_state() {
+                tracing::warn!("Failed to persist suppressed life intent: {error}");
+            }
+        }
+        changed
+    }
+
+    pub fn mark_life_intent_task_outcome(
+        &mut self,
+        task_id: &str,
+        status: LifeIntentStatus,
+    ) -> bool {
+        let changed = self
+            .state
+            .intents
+            .mark_task_outcome(task_id, status, Utc::now());
+        if changed {
+            if let Err(error) = self.save_state() {
+                tracing::warn!("Failed to persist life intent outcome: {error}");
+            }
+        }
+        changed
     }
 
     // ── private helpers ──

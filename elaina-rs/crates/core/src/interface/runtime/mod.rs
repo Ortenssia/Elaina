@@ -26,8 +26,8 @@ use crate::loader::character::CharacterCatalog;
 use crate::loader::config::RuntimeConfig;
 use crate::loader::paths::{get_characters_dir, get_elaina_world_dir, get_project_root};
 use crate::service::life::{
-    classify_dialogue_emotion_event, emotion::EmotionEventKind, internal_monologue::MonologueKind,
-    LifeConfig, LifeEngine,
+    classify_dialogue_emotion_event, emotion::EmotionEventKind, intent::LifeIntentStatus,
+    internal_monologue::MonologueKind, LifeConfig, LifeEngine,
 };
 use crate::service::proactive_os::ProactiveModeId;
 use crate::service::scheduler::SchedulerStore;
@@ -156,9 +156,13 @@ impl AppRuntime {
 
     /// Tick the life engine. Called from the system scheduler loop alongside scheduler ticks.
     pub fn tick_life_engine(&self) {
-        if let Ok(mut engine) = self.life_engine.write() {
+        let pending = if let Ok(mut engine) = self.life_engine.write() {
             engine.tick(chrono::Utc::now());
-        }
+            engine.pending_life_intents()
+        } else {
+            Vec::new()
+        };
+        self.enqueue_life_intents(pending);
     }
 
     /// Record a user interaction in the life engine (dialogue exchange, input, etc.).
@@ -202,6 +206,19 @@ impl AppRuntime {
             .read()
             .map(|engine| engine.internal_monologue_snapshot(limit, kind))
             .map_err(|_| AppError::Other("Failed to read internal monologue".into()))
+    }
+
+    pub fn life_intents_snapshot(&self, limit: usize) -> Result<serde_json::Value> {
+        self.life_engine
+            .read()
+            .map(|engine| engine.life_intents_snapshot(limit))
+            .map_err(|_| AppError::Other("Failed to read life intents".into()))
+    }
+
+    pub fn record_life_intent_task_outcome(&self, task_id: &str, status: LifeIntentStatus) {
+        if let Ok(mut engine) = self.life_engine.write() {
+            engine.mark_life_intent_task_outcome(task_id, status);
+        }
     }
 
     pub fn authorize_command(&self, command: &AppCommand) -> Result<()> {

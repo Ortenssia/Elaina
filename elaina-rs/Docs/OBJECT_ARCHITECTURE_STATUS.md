@@ -2,11 +2,11 @@
 
 ## Current Version
 
-`object-architecture-v5.4.0`
+`object-architecture-v5.5.0`
 
-v5.4.0 is the Relationship Evolution Engine release. It keeps the v5.3 rhythm-aware Life OS, then adds a persisted `RelationshipModel` with intimacy, trust, shared experience count, interaction density, daily streaks, key shared memories, milestones, phase thresholds, and phase-based behavior profiles. Relationship phase now influences dialogue warmth, proactive weight, self-disclosure, teasing permission, physical distance, and expression bias. Memora remains the memory home; Life state, private monologue, time context, and relationship state live in `Characters/Elaina/World/Life/life_state.json`. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (172 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+v5.5.0 is the Autonomous Intention Engine release. It keeps the v5.4 relationship-aware Life OS, then adds persisted `LifeIntent` state with active intent queue, TTL expiry, history, deterministic generation rules, proactive-mode suppression, and a bridge into the existing task/action queue as `runtime.life_intent` work. Memora remains the memory home; Life state, private monologue, time context, relationship state, and intent history live in `Characters/Elaina/World/Life/life_state.json`. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (180 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
 
-v5.4.0 foundation highlights:
+v5.5.0 foundation highlights:
 - `LifeEngine` owns needs, emotion, energy, time context, tick count, and last interaction state.
 - The Tauri scheduler loop ticks LifeEngine every 60 seconds alongside scheduler ticks.
 - Successful text/audio dialogue commands record life interactions, satisfying connection/expression needs and perturbing emotion.
@@ -29,6 +29,13 @@ v5.4.0 foundation highlights:
 - `relationship_milestone` triggers cover first compliment, first shared task, first long conversation, 7-day streak, and 30-day streak.
 - Relationship milestones create private `memory_trigger` monologue entries.
 - OS Console now displays Relationship OS phase, metrics, behavior profile, milestones, and key shared memories.
+- `LifeIntentState` persists active intents and bounded history.
+- Intent kinds cover `greet`, `ask_question`, `share_thought`, `suggest_activity`, `check_on_user`, `explore_interest`, and `rest`.
+- LifeEngine generates intents from idle time, curiosity, expression, connection, low energy, time phase, and relationship state.
+- Intent TTL expiry moves unexecuted intents into history so Elaina can let impulses go.
+- Runtime bridges allowed pending intents into `runtime.life_intent` tasks/action plans; completed or failed tasks update intent history.
+- Focus/Quiet modes suppress non-critical intents, while multi-day check-ins remain critical.
+- `settings_read { scope: "life_intents" }` and OS Console expose active intents, queue state, expiry, suppression, and history.
 - `settings_read { scope: "life_state" }` exposes the current internal state snapshot.
 - Life state persists under `Characters/Elaina/World/Life/life_state.json`.
 - `ActionPlan.world_artifacts` records which World artifacts a plan should use.
@@ -481,14 +488,14 @@ Future features should attach to this object layer instead of being added direct
 
 ## Next Version Target
 
-`object-architecture-v5.4.0` (Life OS)
+`object-architecture-v5.5.0` (Life OS)
 
 The v4 companion platform push is closed at `object-architecture-v4.4.0`. Elaina has a body and tools: object protocol, task/action loop, scheduler, proactive modes, World artifacts, browser, memory explainability, and semantic event pipeline.
 
 The next line of work is tracked in [V5_ROADMAP.md](./V5_ROADMAP.md): v5.x gives Elaina a **mind and life** — internal state that evolves independently of user input, emotions with inertia, private thoughts, time awareness, relationship evolution, autonomous intentions, life narrative, and environmental awareness.
 
 The active v4 push is closed:
-- `settings_read { scope: "readiness_gate" }` now returns `object-architecture-v5.4.0` and includes life engine, internal monologue, daily rhythm, and relationship model checks.
+- `settings_read { scope: "readiness_gate" }` now returns `object-architecture-v5.5.0` and includes life engine, internal monologue, daily rhythm, relationship model, and LifeIntent checks.
 - `settings_read { scope: "v4_release_gate" }` returns `object-architecture-v4.4.0` with `ready == true`.
 - `settings_write { action: "write_v4_release_evidence" }` writes a final v4 evidence report.
 - `npm run smoke:v4-release` writes v4 release evidence and fails if the gate is not ready.
@@ -538,6 +545,16 @@ The V5 line begins. The Life Engine adds a persistent internal state model that 
 - **Milestones**: first compliment, first shared task, first long conversation, 7-day streak, and 30-day streak are tracked as `relationship_milestone` events.
 - **Private continuity**: milestones push `memory_trigger` monologue entries without being injected into dialogue by default.
 - **OS Console dashboard**: Relationship OS shows phase, metrics, behavior profile, key shared memories, and milestone timeline.
+
+### v5.5 Autonomous Intention Engine
+
+- **Intent state**: `LifeState.intents` persists active `LifeIntent` records and bounded history.
+- **Intent kinds**: `greet`, `ask_question`, `share_thought`, `suggest_activity`, `check_on_user`, `explore_interest`, and `rest`.
+- **Deterministic generation**: given the same LifeState and timestamp, idle time, curiosity, expression, connection, energy, time phase, and relationship state produce the same ranked intent set.
+- **TTL lifecycle**: pending and queued intents expire into history if not executed in time.
+- **Scheduler bridge**: runtime ticks convert allowed pending intents into `runtime.life_intent` tasks and action plans without bypassing the existing queue.
+- **Mode policy**: Focus/Quiet suppress non-critical intents; critical check-ins can still be queued, and rest suppresses competing impulses.
+- **OS Console dashboard**: Life Intents shows active queue, priority, task/plan ids, expiry, suppression, and recent history.
 
 ### v5 runway
 

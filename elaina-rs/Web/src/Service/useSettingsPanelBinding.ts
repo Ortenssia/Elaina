@@ -4,6 +4,7 @@ import type {
   CharacterSummary,
   DiagnosticsBundle,
   InternalMonologueSnapshot,
+  LifeIntentSnapshot,
   LifeStateSnapshot,
   MemoryProfile,
   ProactiveModeId,
@@ -55,6 +56,7 @@ interface SettingsControllerForPanel {
   proactiveOs: ProactiveOsSnapshot | null;
   diagnosticsBundle: DiagnosticsBundle | null;
   lifeState: LifeStateSnapshot | null;
+  lifeIntents: LifeIntentSnapshot | null;
   internalMonologue: InternalMonologueSnapshot | null;
   v3ReleaseGate: V3ReleaseGateSnapshot | null;
   refreshOsConsole: () => void;
@@ -149,6 +151,7 @@ export const useSettingsPanelBinding = ({
     proactiveOs: settings.proactiveOs,
     diagnosticsBundle: settings.diagnosticsBundle,
     lifeState: settings.lifeState,
+    lifeIntents: settings.lifeIntents,
     internalMonologue: settings.internalMonologue,
     v3ReleaseGate: settings.v3ReleaseGate,
     tasks: settings.tasks,

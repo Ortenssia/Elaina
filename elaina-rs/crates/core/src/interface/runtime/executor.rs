@@ -3,17 +3,17 @@ use chrono::Utc;
 
 use crate::eventbus::AppEvent;
 use crate::interface::command::{AppCommand, CommandResult};
-use crate::interface::{
-    new_protocol_id, EventKind, ObjectEvent, OperationStatus,
-};
-use crate::service::life::emotion::EmotionEventKind;
-use crate::service::task::{
-    ActionPlan, ActionStepPatch, ActionStepStatus, TaskPatch, TaskStatus,
-};
+use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus};
+use crate::service::life::{emotion::EmotionEventKind, intent::LifeIntentStatus};
+use crate::service::task::{ActionPlan, ActionStepPatch, ActionStepStatus, TaskPatch, TaskStatus};
 use crate::{AppError, Result};
 
 impl super::AppRuntime {
-    pub(super) async fn execute_action_plan(&self, command: &AppCommand, plan_id: &str) -> Result<ActionPlan> {
+    pub(super) async fn execute_action_plan(
+        &self,
+        command: &AppCommand,
+        plan_id: &str,
+    ) -> Result<ActionPlan> {
         let mut plan = self
             .action_plans
             .start(plan_id)
@@ -197,7 +197,12 @@ impl super::AppRuntime {
         }
     }
 
-    pub(super) fn emit_memory_audit_event(&self, command: &AppCommand, event_type: &str, summary: &str) {
+    pub(super) fn emit_memory_audit_event(
+        &self,
+        command: &AppCommand,
+        event_type: &str,
+        summary: &str,
+    ) {
         let mut event = ObjectEvent::new(
             new_protocol_id("evt"),
             "service.memory",
@@ -271,7 +276,11 @@ impl super::AppRuntime {
         self.event_bus.emit_object(event);
     }
 
-    pub(super) fn maybe_close_action_loop(&self, command: &AppCommand, plan: &ActionPlan) -> Result<()> {
+    pub(super) fn maybe_close_action_loop(
+        &self,
+        command: &AppCommand,
+        plan: &ActionPlan,
+    ) -> Result<()> {
         if !matches!(
             action_plan_operation_status(plan),
             OperationStatus::Finished | OperationStatus::Failed | OperationStatus::Cancelled
@@ -297,6 +306,7 @@ impl super::AppRuntime {
             self.emit_task_event(command, &task, action_plan_operation_status(plan));
             if action_plan_operation_status(plan) == OperationStatus::Finished {
                 self.record_life_emotion_event(EmotionEventKind::TaskCompleted);
+                self.record_life_intent_task_outcome(&task.id, LifeIntentStatus::Executed);
                 let summary = format!(
                     "Action loop completed for task '{}': {} steps",
                     task.title,
@@ -306,6 +316,7 @@ impl super::AppRuntime {
                 self.emit_memory_audit_event(command, "action_loop", &summary);
             } else if action_plan_operation_status(plan) == OperationStatus::Failed {
                 self.record_life_emotion_event(EmotionEventKind::TaskFailed);
+                self.record_life_intent_task_outcome(&task.id, LifeIntentStatus::Failed);
             }
         }
         Ok(())

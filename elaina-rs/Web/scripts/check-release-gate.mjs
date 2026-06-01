@@ -35,6 +35,7 @@ const files = {
   tauriLib: read("crates", "tauri", "src", "lib.rs"),
   tauriProtocol: read("crates", "tauri", "src", "commands", "protocol.rs"),
   lifeEngine: read("crates", "core", "src", "service", "life", "mod.rs"),
+  lifeIntent: read("crates", "core", "src", "service", "life", "intent.rs"),
   relationship: read("crates", "core", "src", "service", "life", "relationship.rs"),
   timeAwareness: read("crates", "core", "src", "service", "life", "time_awareness.rs"),
   internalMonologue: read("crates", "core", "src", "service", "life", "internal_monologue.rs"),
@@ -101,7 +102,7 @@ for (const marker of ["V3ReleaseGateSnapshot", "InstallerUpdateManifest", "Stabl
   }
 }
 
-for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v5.4.0"]) {
+for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v5.5.0"]) {
   if (!files.v4Release.includes(marker) && !files.runtime.includes(marker)) {
     violations.push(`v4 release gate must include ${marker}`);
   }
@@ -179,8 +180,8 @@ for (const semanticEvent of ["MessageRawReceived", "ReplyParsed", "WorldInfoInje
   }
 }
 
-if (!files.runtime.includes('"object-architecture-v5.4.0"')) {
-  violations.push("readiness gate must report object-architecture-v5.4.0");
+if (!files.runtime.includes('"object-architecture-v5.5.0"')) {
+  violations.push("readiness gate must report object-architecture-v5.5.0");
 }
 
 for (const [label, contents] of [
@@ -188,8 +189,8 @@ for (const [label, contents] of [
   ["architecture status", files.statusDoc],
   ["V5 roadmap", files.v5RoadmapDoc],
 ]) {
-  if (!contents.includes("object-architecture-v5.4.0")) {
-    violations.push(`${label} must track object-architecture-v5.4.0`);
+  if (!contents.includes("object-architecture-v5.5.0")) {
+    violations.push(`${label} must track object-architecture-v5.5.0`);
   }
 }
 
@@ -198,7 +199,7 @@ if (!files.roadmapDoc.includes("object-architecture-v4.4.0")) {
   violations.push("v4 roadmap must track object-architecture-v4.4.0");
 }
 
-if (!files.readme.includes("172 passed, 6 ignored") || !files.statusDoc.includes("172 passed, 6 ignored")) {
+if (!files.readme.includes("180 passed, 6 ignored") || !files.statusDoc.includes("180 passed, 6 ignored")) {
   violations.push("release docs must record the current elaina-core test count");
 }
 
@@ -301,9 +302,37 @@ if (!files.statusDoc.includes("v5.4 Relationship Evolution Engine") || !files.st
   violations.push("architecture status must document v5.4 relationship phases and thresholds");
 }
 
+for (const marker of ["LifeIntent", "LifeIntentKind", "LifeIntentState", "evaluate_life_intents", "LifeIntentStatus"]) {
+  if (!files.lifeIntent.includes(marker)) {
+    violations.push(`v5.5 LifeIntent engine must include ${marker}`);
+  }
+}
+
+for (const marker of ["Greet", "AskQuestion", "ShareThought", "SuggestActivity", "CheckOnUser", "ExploreInterest", "Rest"]) {
+  if (!files.lifeIntent.includes(marker)) {
+    violations.push(`v5.5 intent kinds must include ${marker}`);
+  }
+}
+
+if (!files.runtime.includes('"life_intents"') || !files.runtime.includes("life_intents")) {
+  violations.push("v5.5 runtime must expose settings_read life_intents and readiness gate check");
+}
+
+if (!files.runtimeScheduler.includes("enqueue_life_intents") || !files.runtimeScheduler.includes("runtime.life_intent")) {
+  violations.push("v5.5 runtime must bridge LifeIntent into task/action queues");
+}
+
+if (!files.commandBus.includes("LifeIntentSnapshot") || !files.settingsOsConsole.includes("Life Intents")) {
+  violations.push("v5.5 frontend must surface Life Intents in OS Console");
+}
+
+if (!files.statusDoc.includes("v5.5 Autonomous Intention Engine") || !files.statusDoc.includes("Focus/Quiet")) {
+  violations.push("architecture status must document v5.5 autonomous intent policy");
+}
+
 const V5_ROADMAP = read("Docs", "V5_ROADMAP.md");
-if (!V5_ROADMAP.includes("Life Engine") || !V5_ROADMAP.includes("object-architecture-v5.4.0")) {
-  violations.push("V5 roadmap must define the Life Engine and v5.4.0 target");
+if (!V5_ROADMAP.includes("Life Engine") || !V5_ROADMAP.includes("object-architecture-v5.5.0")) {
+  violations.push("V5 roadmap must define the Life Engine and v5.5.0 target");
 }
 
 if (!files.readme.includes("V5_ROADMAP.md")) {

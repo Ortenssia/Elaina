@@ -3,6 +3,7 @@ import type {
   CharacterSummary,
   DiagnosticsBundle,
   InternalMonologueSnapshot,
+  LifeIntentSnapshot,
   LifeStateSnapshot,
   MemoryCounts,
   MemoryProfile,
@@ -27,6 +28,7 @@ interface SettingsTabOSConsoleProps {
   proactiveOs: ProactiveOsSnapshot | null;
   diagnosticsBundle: DiagnosticsBundle | null;
   lifeState: LifeStateSnapshot | null;
+  lifeIntents: LifeIntentSnapshot | null;
   internalMonologue: InternalMonologueSnapshot | null;
   v3ReleaseGate: V3ReleaseGateSnapshot | null;
   schedulerJobs: SchedulerJob[];
@@ -80,6 +82,7 @@ export const SettingsTabOSConsole = ({
   proactiveOs,
   diagnosticsBundle,
   lifeState,
+  lifeIntents,
   internalMonologue,
   v3ReleaseGate,
   schedulerJobs,
@@ -127,6 +130,8 @@ export const SettingsTabOSConsole = ({
   const relationship = lifeState?.relationship;
   const relationshipMilestones = relationship?.milestones ?? [];
   const relationshipMemories = relationship?.key_shared_memories ?? [];
+  const activeIntents = lifeIntents?.active ?? [];
+  const intentHistory = lifeIntents?.history ?? [];
 
   return (
     <div className="flex flex-col gap-4 text-xs text-[var(--elaina-text-main)]">
@@ -390,6 +395,70 @@ export const SettingsTabOSConsole = ({
                 ))}
                 {relationshipMemories.length === 0 && <EmptyLine text="暂无共享记忆锚点。" />}
               </div>
+            </div>
+          </div>
+        </div>
+      </Panel>
+
+      <Panel title="Life Intents">
+        <div className="grid gap-4 xl:grid-cols-[0.85fr_1.15fr]">
+          <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+                  Autonomous Queue
+                </div>
+                <div className="mt-1 text-lg font-black text-[var(--elaina-gold)]">
+                  {activeIntents.length} active / {lifeIntents?.total_history ?? 0} history
+                </div>
+              </div>
+              <span className={`rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(Boolean(lifeIntents))}`}>
+                {lifeIntents ? "LIFEINTENT" : "UNLOADED"}
+              </span>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <MiniStat label="Pending" value={`${activeIntents.filter((intent) => intent.status === "pending").length}`} />
+              <MiniStat label="Queued" value={`${activeIntents.filter((intent) => intent.status === "queued").length}`} />
+              <MiniStat label="Expired" value={`${intentHistory.filter((entry) => entry.intent.status === "expired").length}`} />
+              <MiniStat label="Suppressed" value={`${intentHistory.filter((entry) => entry.intent.status === "suppressed").length}`} />
+            </div>
+            <div className="mt-3 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3 font-mono text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+              scope: settings_read/life_intents · source: LifeEngine tick · bridge: runtime.life_intent tasks · TTL expiry writes history
+            </div>
+          </div>
+
+          <div className="grid gap-3">
+            <div className="grid max-h-56 gap-2 overflow-auto rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+              {activeIntents.map((intent) => (
+                <div key={intent.id} className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-black text-[var(--elaina-gold)]">{intent.kind}</span>
+                    <span className="font-mono text-[10px] text-sky-300">
+                      {intent.status} · p{intent.priority}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+                    {intent.source_state.reason}
+                  </div>
+                  <div className="mt-1 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
+                    task: {intent.scheduler_task_id ?? "none"} · expires {intent.expires_at}
+                  </div>
+                </div>
+              ))}
+              {activeIntents.length === 0 && <EmptyLine text="暂无 active life_intent。" />}
+            </div>
+            <div className="grid max-h-44 gap-2 overflow-auto rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+              {intentHistory.slice(0, 5).map((entry) => (
+                <div key={`${entry.intent.id}:${entry.resolved_at}`} className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-black">{entry.intent.kind}</span>
+                    <span className="font-mono text-[10px] text-[var(--elaina-text-muted)]">
+                      {entry.intent.status} · {entry.reason}
+                    </span>
+                  </div>
+                </div>
+              ))}
+              {intentHistory.length === 0 && <EmptyLine text="暂无 life_intent history。" />}
             </div>
           </div>
         </div>

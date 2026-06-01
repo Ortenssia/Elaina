@@ -3,9 +3,10 @@ use chrono::Utc;
 
 use crate::interface::command::AppCommand;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus};
+use crate::service::life::intent::{LifeIntent, LifeIntentKind};
 use crate::service::proactive_os::{proactive_policy_allows_auto_execute, ProactiveModeId};
 use crate::service::scheduler::{reset_steps_for_run, SchedulerJobStatus};
-use crate::service::task::{ActionPlan, ActionStep};
+use crate::service::task::{ActionPlan, ActionStep, ActionStepStatus};
 use crate::{AppError, Result};
 
 impl super::AppRuntime {
@@ -149,6 +150,74 @@ impl super::AppRuntime {
         }))
     }
 
+    pub(super) fn enqueue_life_intents(&self, mut intents: Vec<LifeIntent>) {
+        if intents.is_empty() {
+            return;
+        }
+
+        let mode = self.current_proactive_mode();
+        intents.sort_by(|left, right| right.priority.cmp(&left.priority));
+
+        let winner_id = intents
+            .iter()
+            .find(|intent| life_intent_allowed_by_mode(mode, intent))
+            .map(|intent| intent.id.clone());
+
+        for intent in intents {
+            if Some(intent.id.as_str()) != winner_id.as_deref() {
+                let suppression_reason = if life_intent_allowed_by_mode(mode, &intent) {
+                    "competition"
+                } else {
+                    mode.as_wire()
+                };
+                if let Ok(mut engine) = self.life_engine.write() {
+                    engine.mark_life_intent_suppressed(&intent.id, suppression_reason);
+                }
+                continue;
+            }
+
+            let task_id = new_protocol_id("task_life_intent");
+            let plan_id = new_protocol_id("plan_life_intent");
+            let task = self.tasks.create(
+                task_id.clone(),
+                intent.suggested_action.title.clone(),
+                "runtime.life_intent".into(),
+                intent.priority,
+                Some("life_intent".into()),
+                Vec::new(),
+                serde_json::json!({
+                    "life_intent": intent.clone(),
+                    "ttl_seconds": intent.ttl_seconds,
+                    "expires_at": intent.expires_at,
+                }),
+            );
+            if let Err(error) = self.persist_task(&task) {
+                tracing::warn!("Failed to persist life intent task: {error}");
+                continue;
+            }
+
+            let plan = self.action_plans.create_for_task(
+                plan_id.clone(),
+                &task,
+                Some(life_intent_action_steps(&intent)),
+                None,
+            );
+            if let Err(error) = self.persist_action_plan(&plan) {
+                tracing::warn!("Failed to persist life intent action plan: {error}");
+                continue;
+            }
+
+            if let Ok(mut engine) = self.life_engine.write() {
+                engine.mark_life_intent_queued(
+                    &intent.id,
+                    task_id,
+                    plan_id,
+                    format!("queued_by_{}", mode.as_wire()),
+                );
+            }
+        }
+    }
+
     pub(super) fn persist_task(&self, task: &crate::service::task::TaskRecord) -> Result<()> {
         self.repo.upsert_task_record(task)
     }
@@ -227,4 +296,59 @@ impl super::AppRuntime {
             "proactive_weight": rhythm.proactive_weight,
         }))
     }
+}
+
+fn life_intent_allowed_by_mode(mode: ProactiveModeId, intent: &LifeIntent) -> bool {
+    match mode {
+        ProactiveModeId::Focus | ProactiveModeId::Quiet => intent.priority >= 90,
+        ProactiveModeId::Companion => true,
+        ProactiveModeId::Maintenance => matches!(intent.kind, LifeIntentKind::Rest),
+    }
+}
+
+fn life_intent_action_steps(intent: &LifeIntent) -> Vec<ActionStep> {
+    let task_context = serde_json::json!({
+        "life_intent_id": intent.id,
+        "life_intent_kind": intent.kind,
+        "source_state": intent.source_state,
+        "suggested_action": intent.suggested_action,
+    });
+    let mut steps = Vec::new();
+
+    if intent.suggested_action.requires_user_attention {
+        steps.push(ActionStep {
+            id: "life_intent_dialogue".into(),
+            modality: "dialogue".into(),
+            target: "engine.dialogue".into(),
+            command_kind: "dialogue_send_text".into(),
+            payload: serde_json::json!({
+                "text": intent.suggested_action.dialogue_seed,
+                "task": task_context,
+            }),
+            status: ActionStepStatus::Pending,
+            result: None,
+            error: None,
+        });
+    }
+
+    steps.push(ActionStep {
+        id: "life_intent_memory_writeback".into(),
+        modality: "memory".into(),
+        target: "runtime.elaina".into(),
+        command_kind: "settings_write".into(),
+        payload: serde_json::json!({
+            "action": "record_memory_audit",
+            "event_type": "life_intent",
+            "summary": format!(
+                "Life intent '{}' resolved through action queue",
+                intent.kind.as_str()
+            ),
+            "task": task_context,
+        }),
+        status: ActionStepStatus::Pending,
+        result: None,
+        error: None,
+    });
+
+    steps
 }

@@ -306,13 +306,27 @@ impl super::AppRuntime {
                     "behavior": "phase changes warmth, proactive weight, self-disclosure, teasing, and expression bias",
                 }),
             ),
+            readiness_check(
+                "life_intents",
+                self.life_intents_snapshot(5)
+                    .ok()
+                    .and_then(|snapshot| snapshot.get("active").cloned())
+                    .is_some(),
+                serde_json::json!({
+                    "scope": "life_intents",
+                    "intent_kinds": ["greet", "ask_question", "share_thought", "suggest_activity", "check_on_user", "explore_interest", "rest"],
+                    "ttl": "pending and queued intents expire into history",
+                    "policy": "focus and quiet suppress non-critical intents",
+                    "scheduler_bridge": "pending intents become runtime.life_intent tasks/action plans",
+                }),
+            ),
         ];
         let ready = checks
             .iter()
             .all(|check| check["ok"].as_bool().unwrap_or(false));
 
         Ok(serde_json::json!({
-            "version": "object-architecture-v5.4.0",
+            "version": "object-architecture-v5.5.0",
             "ready": ready,
             "checks": checks,
         }))
@@ -335,7 +349,7 @@ impl super::AppRuntime {
     ) -> Result<crate::service::diagnostics::DiagnosticsBundle> {
         Ok(build_diagnostics_bundle(
             serde_json::json!({
-                "version": "object-architecture-v5.4.0",
+                "version": "object-architecture-v5.5.0",
                 "ready": self.scheduler_state_path.exists(),
                 "source": "diagnostics_snapshot"
             }),
