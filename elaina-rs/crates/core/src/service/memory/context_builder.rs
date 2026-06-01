@@ -1,9 +1,9 @@
-use crate::infra::database::models::LoreEntry;
+use crate::interface::LoreEntry;
 use crate::infra::database::MemoryRepo;
 use crate::infra::loader::config::MemoryConfig;
 use crate::domain::memory::models::MemoryContext;
 use crate::domain::memory::scheduler::{WorkingMemoryBudget, WorkingMemoryScheduler};
-use crate::domain::memory::semantic::SemanticMemoryRetriever;
+use crate::service::memory::semantic_retriever::SemanticMemoryRetriever;
 use crate::service::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 
@@ -384,7 +384,7 @@ fn select_lore_within_budget(entries: &[LoreEntry], budget: &LoreBudget) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::database::models::LoreEntry;
+    use crate::interface::LoreEntry;
 
     fn make_entry(key: &str, match_mode: &str, case_sensitive: bool) -> LoreEntry {
         LoreEntry {

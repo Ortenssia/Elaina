@@ -115,7 +115,9 @@ Behavior acceptance:
 - LifeIntent queue behavior remains compatible.
 - Task/action bridge still records `runtime.life_intent` work.
 
-## Phase 3: Split Memory By Boundary
+## Phase 3: Split Memory By Boundary ✅
+
+**Status: Done** (verified 2026-06-02 — both boundary grep checks CLEAN, 177 tests pass, zero warnings)
 
 Purpose: remove the largest remaining mixed boundary.
 

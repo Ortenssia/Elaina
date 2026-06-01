@@ -7,7 +7,7 @@ use crate::interface::{
     Capability, CapabilityDescriptor, CapabilityKind, CapabilityOutput, ProtocolErrorKind,
 };
 use crate::infra::loader::config::RuntimeConfig;
-use crate::domain::memory::profile::build_memory_profile;
+use crate::service::memory::profile_builder::build_memory_profile;
 use crate::domain::task::TaskStatus;
 use futures::future::BoxFuture;
 use serde_json::Value;

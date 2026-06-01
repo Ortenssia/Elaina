@@ -1,22 +1,35 @@
+// service/memory — MemoryService facade, consolidation, lore generation, semantic retrieval.
+//
+// This module owns provider-backed memory work: embeddings, consolidation prompts,
+// lore generation, maintenance prompts, and the MemoryService capability wrapper.
+// Pure memory scoring, budgeting, and rules stay in domain/memory.
+
+pub mod consolidator;
+pub mod context_builder;
+pub mod lore_builder;
+pub mod maintenance;
+pub mod profile_builder;
+pub mod semantic_retriever;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use serde_json::Value;
 
+use crate::domain::memory::scheduler::WorkingMemoryBudget;
 use crate::infra::database::MemoryRepo;
+use crate::infra::loader::config::RuntimeConfig;
 use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
     ObjectMetadata, ObjectType,
 };
-use crate::infra::loader::config::RuntimeConfig;
-use crate::domain::memory::consolidator::consolidate_memory_exchange;
-use crate::domain::memory::context_builder::{build_memory_context, LoreBudget};
-use crate::domain::memory::models::MemoryContext;
-use crate::domain::memory::scheduler::WorkingMemoryBudget;
-use crate::domain::memory::semantic::SemanticMemoryRetriever;
 use crate::service::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
+
+pub use context_builder::LoreBudget;
+
+use semantic_retriever::SemanticMemoryRetriever;
 
 pub struct MemoryService {
     metadata: ObjectMetadata,
@@ -62,7 +75,10 @@ impl MemoryService {
         }
     }
 
-    pub async fn get_memory_context(&self, user_query: &str) -> Result<MemoryContext> {
+    pub async fn get_memory_context(
+        &self,
+        user_query: &str,
+    ) -> Result<crate::domain::memory::models::MemoryContext> {
         self.get_memory_context_with_scope(user_query, &[]).await
     }
 
@@ -70,11 +86,11 @@ impl MemoryService {
         &self,
         user_query: &str,
         outfit_scope: &[String],
-    ) -> Result<MemoryContext> {
+    ) -> Result<crate::domain::memory::models::MemoryContext> {
         let client = self.clients.get(&self.config.reason_primary.provider);
         let embedding_model = std::env::var("ELAINA_EMBEDDING_MODEL")
             .unwrap_or_else(|_| self.config.memory.embedding_model.clone());
-        build_memory_context(
+        context_builder::build_memory_context(
             self.repo.as_ref(),
             Some(&self.retriever),
             client,
@@ -102,7 +118,7 @@ impl MemoryService {
                 .clients
                 .get(&self_ref.config.reason_primary.provider)
             {
-                let _ = consolidate_memory_exchange(
+                let _ = consolidator::consolidate_memory_exchange(
                     self_ref.repo.as_ref(),
                     client,
                     &self_ref.config.reason_primary.model,
@@ -118,12 +134,8 @@ impl MemoryService {
 
     pub async fn generate_lore_from_seed(&self, seed_word: &str) -> Result<Value> {
         if let Some(client) = self.clients.get(&self.config.reason_primary.provider) {
-            crate::domain::memory::lore_builder::generate_lore_from_seed(
-                client,
-                &self.config.reason_primary.model,
-                seed_word,
-            )
-            .await
+            lore_builder::generate_lore_from_seed(client, &self.config.reason_primary.model, seed_word)
+                .await
         } else {
             Err(crate::AppError::NotFound(
                 "No primary reasoning client configured".into(),
@@ -133,12 +145,8 @@ impl MemoryService {
 
     pub async fn extract_lore_from_text(&self, raw_text: &str) -> Result<Value> {
         if let Some(client) = self.clients.get(&self.config.reason_primary.provider) {
-            crate::domain::memory::lore_builder::extract_lore_from_text(
-                client,
-                &self.config.reason_primary.model,
-                raw_text,
-            )
-            .await
+            lore_builder::extract_lore_from_text(client, &self.config.reason_primary.model, raw_text)
+                .await
         } else {
             Err(crate::AppError::NotFound(
                 "No primary reasoning client configured".into(),
@@ -148,7 +156,7 @@ impl MemoryService {
 
     pub async fn run_maintenance(&self, apply_safe_updates: bool) -> Result<Value> {
         if let Some(client) = self.clients.get(&self.config.reason_primary.provider) {
-            crate::domain::memory::maintenance::run_memory_maintenance(
+            maintenance::run_memory_maintenance(
                 self.repo.as_ref(),
                 client,
                 &self.config.reason_primary.model,

@@ -1,4 +1,4 @@
-use crate::domain::memory::profile::build_memory_profile;
+use crate::service::memory::profile_builder::build_memory_profile;
 use crate::interface::command::AppCommand;
 use crate::{AppError, Result};
 

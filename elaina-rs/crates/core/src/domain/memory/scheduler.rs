@@ -1,4 +1,4 @@
-use crate::infra::database::models::{DialogueTurn, LoreEntry, UserFact};
+use crate::interface::{DialogueTurn, LoreEntry, UserFact};
 use crate::infra::loader::config::MemoryConfig;
 use crate::domain::memory::models::MemoryContext;
 

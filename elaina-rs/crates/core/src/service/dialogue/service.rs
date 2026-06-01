@@ -15,7 +15,7 @@ use crate::infra::loader::config::RuntimeConfig;
 use crate::service::dialogue::bilingual_parser::{BilingualReply, BilingualStreamParser};
 use crate::service::dialogue::prompt_builder::build_dialogue_prompt;
 use crate::service::dialogue::stream_runner::stream_agent_chat;
-use crate::domain::memory::MemoryService;
+use crate::service::memory::MemoryService;
 use crate::service::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 

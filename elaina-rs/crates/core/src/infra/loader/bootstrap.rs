@@ -15,7 +15,7 @@ use crate::infra::loader::persona::load_persona_system_prompt;
 use crate::renderer::resource::RendererResourceCapability;
 use crate::service::dialogue::service::DialogueService;
 use crate::service::media::{CameraCaptureCapability, DesktopCaptureCapability};
-use crate::domain::memory::MemoryService;
+use crate::service::memory::MemoryService;
 use crate::service::providers::catalog::build_provider_catalog;
 use crate::service::providers::client_factory::build_clients;
 use crate::service::speech::asr::AsrService;
