@@ -66,7 +66,16 @@ impl MemoryService {
                     }
                 }),
                 description: "Search active world-book lore entries relevant to text.".into(),
-                extra: serde_json::json!({ "source": "system.memory" }),
+                extra: serde_json::json!({
+                    "source": "system.memory",
+                    "sensitivity": "safe",
+                    "owner_layer": "service",
+                    "owner_path": "service/memory",
+                    "ui_category": "knowledge",
+                    "agent_usable": true,
+                    "requires_grant": false,
+                    "execution_model": "sync",
+                }),
             },
             repo,
             clients,

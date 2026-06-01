@@ -42,7 +42,16 @@ impl AsrService {
                     }
                 }),
                 description: "Transcribe speech audio into text.".into(),
-                extra: json!({ "sensitive": true, "source": "system.speech" }),
+                extra: json!({
+                    "source": "system.speech",
+                    "sensitivity": "sensitive",
+                    "owner_layer": "service",
+                    "owner_path": "service/speech/asr",
+                    "ui_category": "voice",
+                    "agent_usable": false,
+                    "requires_grant": false,
+                    "execution_model": "sync",
+                }),
             },
             config,
         }

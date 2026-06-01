@@ -85,7 +85,16 @@ impl TtsService {
                     }
                 }),
                 description: "Synthesize speech audio from text.".into(),
-                extra: json!({ "source": "system.speech" }),
+                extra: json!({
+                    "source": "system.speech",
+                    "sensitivity": "safe",
+                    "owner_layer": "service",
+                    "owner_path": "service/speech/tts",
+                    "ui_category": "voice",
+                    "agent_usable": false,
+                    "requires_grant": false,
+                    "execution_model": "sync",
+                }),
             },
             config,
             cache_dir,

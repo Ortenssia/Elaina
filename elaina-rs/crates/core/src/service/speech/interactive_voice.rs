@@ -66,7 +66,16 @@ impl InteractiveVoiceCapability {
                 }),
                 description:
                     "Resolve a pre-recorded interactive voice asset for mascot interactions.".into(),
-                extra: json!({ "source": "system.speech" }),
+                extra: json!({
+                    "source": "system.speech",
+                    "sensitivity": "safe",
+                    "owner_layer": "service",
+                    "owner_path": "service/speech/interactive_voice",
+                    "ui_category": "voice",
+                    "agent_usable": false,
+                    "requires_grant": false,
+                    "execution_model": "sync",
+                }),
             },
             provider: provider.into(),
         }

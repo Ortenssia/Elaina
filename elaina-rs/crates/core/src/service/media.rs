@@ -37,7 +37,16 @@ impl DesktopCaptureCapability {
                     }
                 }),
                 description: "Capture the current desktop to an image file.".into(),
-                extra: json!({ "sensitive": true, "source": "system.vision" }),
+                extra: json!({
+                    "source": "system.vision",
+                    "sensitivity": "dangerous",
+                    "owner_layer": "service",
+                    "owner_path": "service/media",
+                    "ui_category": "vision",
+                    "agent_usable": false,
+                    "requires_grant": true,
+                    "execution_model": "sync",
+                }),
             },
         }
     }
@@ -106,7 +115,16 @@ impl CameraCaptureCapability {
                     }
                 }),
                 description: "Persist a camera frame data URL to an image file.".into(),
-                extra: json!({ "sensitive": true, "source": "system.vision" }),
+                extra: json!({
+                    "source": "system.vision",
+                    "sensitivity": "dangerous",
+                    "owner_layer": "service",
+                    "owner_path": "service/media",
+                    "ui_category": "vision",
+                    "agent_usable": false,
+                    "requires_grant": true,
+                    "execution_model": "sync",
+                }),
             },
         }
     }

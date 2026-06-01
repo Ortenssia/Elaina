@@ -42,7 +42,16 @@ impl VisionService {
                     }
                 }),
                 description: "Analyze images with a configured vision model.".into(),
-                extra: json!({ "sensitive": true, "source": "system.vision" }),
+                extra: json!({
+                    "source": "system.vision",
+                    "sensitivity": "sensitive",
+                    "owner_layer": "service",
+                    "owner_path": "service/vision",
+                    "ui_category": "vision",
+                    "agent_usable": false,
+                    "requires_grant": false,
+                    "execution_model": "sync",
+                }),
             },
             clients,
             config,

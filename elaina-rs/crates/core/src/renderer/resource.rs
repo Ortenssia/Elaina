@@ -42,7 +42,16 @@ impl RendererResourceCapability {
                 output_schema: json!({ "type": ["object", "string"] }),
                 description: "Resolve renderer assets such as avatar and mascot layout resources."
                     .into(),
-                extra: json!({ "source": "system.renderer" }),
+                extra: json!({
+                    "source": "system.renderer",
+                    "sensitivity": "safe",
+                    "owner_layer": "service",
+                    "owner_path": "renderer/resource",
+                    "ui_category": "renderer",
+                    "agent_usable": false,
+                    "requires_grant": false,
+                    "execution_model": "sync",
+                }),
             },
             default_skin: default_skin.into(),
         }
