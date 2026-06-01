@@ -31,6 +31,7 @@ use crate::domain::life::{
     internal_monologue::MonologueKind, LifeConfig,
 };
 use crate::engine::life::LifeEngine;
+use crate::service::coding_agent::adapter_registry::AdapterRegistry;
 use crate::service::proactive_os::ProactiveModeId;
 use crate::infra::scheduler::SchedulerStore;
 use crate::domain::task::{ActionPlanStore, TaskStore};
@@ -56,6 +57,7 @@ pub struct AppRuntime {
     pub scheduler_state_path: PathBuf,
     pub proactive_mode: RwLock<ProactiveModeId>,
     pub life_engine: RwLock<LifeEngine>,
+    pub adapter_registry: Arc<AdapterRegistry>,
 }
 
 impl AppRuntime {
@@ -126,6 +128,7 @@ impl AppRuntime {
             scheduler_state_path,
             proactive_mode: RwLock::new(ProactiveModeId::default()),
             life_engine: RwLock::new(life_engine),
+            adapter_registry: Arc::new(AdapterRegistry::new()),
         }
     }
 

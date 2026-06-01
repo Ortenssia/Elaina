@@ -260,6 +260,14 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     registry.register_capability(coding_read_status)?;
     registry.register_capability(coding_read_log_tail)?;
 
+    // Phase 2 (coding_agent): Register fake adapter for contract validation
+    let sessions_dir = get_project_root()
+        .join(".elaina")
+        .join("coding_sessions");
+    let fake_adapter = Arc::new(crate::infra::coding_agent::fake::FakeAdapter::new(sessions_dir));
+    runtime.adapter_registry.register(fake_adapter.clone() as Arc<dyn crate::interface::coding_adapter::CodingToolAdapter>)?;
+    registry.register_object(fake_adapter as Arc<dyn AppObject>)?;
+
     // Scan and load plugin manifests + discover runtime implementations
     let plugins_dir = get_project_root().join("Plugins");
     if plugins_dir.exists() {
