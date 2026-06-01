@@ -1,10 +1,12 @@
 // Capability wrappers for agent tools.
 //
-// Each struct wraps an existing agent helper (from world_artifacts.rs or tools.rs)
-// and implements the Capability trait so it can be registered in the ObjectRegistry
-// and governed through the standard runtime dispatch → audit path.
+// Each struct wraps an existing agent helper (from world_artifacts.rs, web_search.rs,
+// or tools.rs) and implements the Capability trait so it can be registered in the
+// ObjectRegistry and governed through the standard runtime dispatch → audit path.
 //
 // Phase 3A: World artifacts + TODO management (low-risk, filesystem-bounded).
+// Phase 3B: Web observation tools (network-bound, async).
+// Phase 3C: Local system + renderer effects (sensitive, platform-specific).
 
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
@@ -499,6 +501,716 @@ impl Capability for TodoManageCapability {
                 .unwrap_or(-1) as i32;
 
             let result = super::tools::manage_todos_for_capability(action, task_text, task_index);
+            Ok(CapabilityOutput {
+                payload: json!({ "result": result }),
+                artifacts: vec![],
+            })
+        })
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Phase 3B: Web Observation Capabilities
+// ═══════════════════════════════════════════════════════════════════════════
+
+// ── Web Search ───────────────────────────────────────────────────────────
+
+pub struct WebSearchCapability {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+}
+
+impl WebSearchCapability {
+    pub fn new() -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.web_search",
+                ObjectType::Capability,
+                "Web Search Capability",
+            ),
+            descriptor: CapabilityDescriptor {
+                id: "capability.web_search".into(),
+                kind: CapabilityKind::Custom("web".into()),
+                name: "Web Search".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {
+                        "query": { "type": "string", "description": "The search query string." }
+                    },
+                    "additionalProperties": false
+                }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": { "result": { "type": "string" } }
+                }),
+                description: "Searches the web using the configured search backend to get current information.".into(),
+                extra: json!({
+                    "source": "system.agent",
+                    "sensitivity": "sensitive",
+                    "owner_layer": "service",
+                    "owner_path": "service/agent/web_search",
+                    "ui_category": "web",
+                    "agent_usable": true,
+                    "requires_grant": false,
+                    "execution_model": "sync",
+                }),
+            },
+        }
+    }
+}
+
+impl Default for WebSearchCapability {
+    fn default() -> Self { Self::new() }
+}
+
+impl AppObject for WebSearchCapability {
+    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+}
+
+impl Capability for WebSearchCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            let query = input.payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let result = super::web_search::web_search(query).await;
+            Ok(CapabilityOutput {
+                payload: json!({ "result": result }),
+                artifacts: vec![],
+            })
+        })
+    }
+}
+
+// ── Read Web Page ────────────────────────────────────────────────────────
+
+pub struct WebPageReadCapability {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+}
+
+impl WebPageReadCapability {
+    pub fn new() -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.read_web_page",
+                ObjectType::Capability,
+                "Read Web Page Capability",
+            ),
+            descriptor: CapabilityDescriptor {
+                id: "capability.read_web_page".into(),
+                kind: CapabilityKind::Custom("web".into()),
+                name: "Read Web Page".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["url"],
+                    "properties": {
+                        "url": { "type": "string", "description": "The http or https URL to read." }
+                    },
+                    "additionalProperties": false
+                }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": { "result": { "type": "string" } }
+                }),
+                description: "Reads a public http/https web page through Elaina's lightweight page reader. It does not execute JavaScript; use open_elaina_browser when a page needs visual inspection.".into(),
+                extra: json!({
+                    "source": "system.agent",
+                    "sensitivity": "sensitive",
+                    "owner_layer": "service",
+                    "owner_path": "service/agent/web_search",
+                    "ui_category": "web",
+                    "agent_usable": true,
+                    "requires_grant": false,
+                    "execution_model": "sync",
+                }),
+            },
+        }
+    }
+}
+
+impl Default for WebPageReadCapability {
+    fn default() -> Self { Self::new() }
+}
+
+impl AppObject for WebPageReadCapability {
+    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+}
+
+impl Capability for WebPageReadCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            let url = input.payload.get("url").and_then(Value::as_str).unwrap_or("");
+            let result = super::web_search::read_web_page(url).await;
+            Ok(CapabilityOutput {
+                payload: json!({ "result": result }),
+                artifacts: vec![],
+            })
+        })
+    }
+}
+
+// ── Extract Web Links ────────────────────────────────────────────────────
+
+pub struct WebLinkExtractCapability {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+}
+
+impl WebLinkExtractCapability {
+    pub fn new() -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.extract_web_links",
+                ObjectType::Capability,
+                "Extract Web Links Capability",
+            ),
+            descriptor: CapabilityDescriptor {
+                id: "capability.extract_web_links".into(),
+                kind: CapabilityKind::Custom("web".into()),
+                name: "Extract Web Links".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["url"],
+                    "properties": {
+                        "url": { "type": "string", "description": "The http or https URL to inspect." }
+                    },
+                    "additionalProperties": false
+                }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": { "result": { "type": "string" } }
+                }),
+                description: "Extracts public http/https links from a page without executing JavaScript.".into(),
+                extra: json!({
+                    "source": "system.agent",
+                    "sensitivity": "sensitive",
+                    "owner_layer": "service",
+                    "owner_path": "service/agent/web_search",
+                    "ui_category": "web",
+                    "agent_usable": true,
+                    "requires_grant": false,
+                    "execution_model": "sync",
+                }),
+            },
+        }
+    }
+}
+
+impl Default for WebLinkExtractCapability {
+    fn default() -> Self { Self::new() }
+}
+
+impl AppObject for WebLinkExtractCapability {
+    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+}
+
+impl Capability for WebLinkExtractCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            let url = input.payload.get("url").and_then(Value::as_str).unwrap_or("");
+            let result = super::web_search::extract_web_links(url).await;
+            Ok(CapabilityOutput {
+                payload: json!({ "result": result }),
+                artifacts: vec![],
+            })
+        })
+    }
+}
+
+// ── Clip Web Page to World ───────────────────────────────────────────────
+
+pub struct WebClipToWorldCapability {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+}
+
+impl WebClipToWorldCapability {
+    pub fn new() -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.clip_web_page_to_world",
+                ObjectType::Capability,
+                "Clip Web Page to World Capability",
+            ),
+            descriptor: CapabilityDescriptor {
+                id: "capability.clip_web_page_to_world".into(),
+                kind: CapabilityKind::Custom("web".into()),
+                name: "Clip Web Page to World".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["url"],
+                    "properties": {
+                        "url": { "type": "string", "description": "The http or https URL to capture." },
+                        "note": { "type": "string", "description": "Optional note explaining why Elaina captured this page." }
+                    },
+                    "additionalProperties": false
+                }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": { "result": { "type": "string" } }
+                }),
+                description: "Reads a public http/https page and saves the extracted text as a web_clip under Characters/Elaina/World/Artifacts. This creates a World artifact, not Memora memory.".into(),
+                extra: json!({
+                    "source": "system.agent",
+                    "sensitivity": "sensitive",
+                    "owner_layer": "service",
+                    "owner_path": "service/agent/web_search",
+                    "ui_category": "web",
+                    "agent_usable": true,
+                    "requires_grant": false,
+                    "execution_model": "sync",
+                }),
+            },
+        }
+    }
+}
+
+impl Default for WebClipToWorldCapability {
+    fn default() -> Self { Self::new() }
+}
+
+impl AppObject for WebClipToWorldCapability {
+    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+}
+
+impl Capability for WebClipToWorldCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            let url = input.payload.get("url").and_then(Value::as_str).unwrap_or("");
+            let note = input.payload.get("note").and_then(Value::as_str);
+            let result = super::web_search::clip_web_page_to_world(url, note).await;
+            Ok(CapabilityOutput {
+                payload: json!({ "result": result }),
+                artifacts: vec![],
+            })
+        })
+    }
+}
+
+// ── Browser Open (EventBus fire-and-forget) ──────────────────────────────
+
+pub struct BrowserOpenCapability {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+    event_bus: crate::interface::bus::EventBus,
+}
+
+impl BrowserOpenCapability {
+    pub fn new(event_bus: crate::interface::bus::EventBus) -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.open_elaina_browser",
+                ObjectType::Capability,
+                "Open Elaina Browser Capability",
+            ),
+            descriptor: CapabilityDescriptor {
+                id: "capability.open_elaina_browser".into(),
+                kind: CapabilityKind::Custom("web".into()),
+                name: "Open Elaina Browser".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["url"],
+                    "properties": {
+                        "url": { "type": "string", "description": "The http or https URL to open." },
+                        "title": { "type": "string", "description": "Optional browser window title." }
+                    },
+                    "additionalProperties": false
+                }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": { "result": { "type": "string" } }
+                }),
+                description: "Opens a public http/https URL in Elaina's dedicated browser window using an isolated browser profile.".into(),
+                extra: json!({
+                    "source": "system.agent",
+                    "sensitivity": "sensitive",
+                    "owner_layer": "service",
+                    "owner_path": "service/agent/tools",
+                    "ui_category": "web",
+                    "agent_usable": true,
+                    "requires_grant": false,
+                    "execution_model": "fire_and_forget",
+                }),
+            },
+            event_bus,
+        }
+    }
+}
+
+impl AppObject for BrowserOpenCapability {
+    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+}
+
+impl Capability for BrowserOpenCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        let url = input.payload.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+        let title = input.payload.get("title").and_then(Value::as_str).unwrap_or("Elaina 观测镜").to_string();
+        let bus = self.event_bus.clone();
+        Box::pin(async move {
+            let result = super::tools::open_elaina_browser_for_capability(&url, &title, &bus);
+            Ok(CapabilityOutput {
+                payload: json!({ "result": result }),
+                artifacts: vec![],
+            })
+        })
+    }
+}
+
+// ── Browser Close (EventBus fire-and-forget) ─────────────────────────────
+
+pub struct BrowserCloseCapability {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+    event_bus: crate::interface::bus::EventBus,
+}
+
+impl BrowserCloseCapability {
+    pub fn new(event_bus: crate::interface::bus::EventBus) -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.close_elaina_browser",
+                ObjectType::Capability,
+                "Close Elaina Browser Capability",
+            ),
+            descriptor: CapabilityDescriptor {
+                id: "capability.close_elaina_browser".into(),
+                kind: CapabilityKind::Custom("web".into()),
+                name: "Close Elaina Browser".into(),
+                input_schema: json!({ "type": "object", "additionalProperties": false }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": { "result": { "type": "string" } }
+                }),
+                description: "Closes Elaina's dedicated browser window if it is open.".into(),
+                extra: json!({
+                    "source": "system.agent",
+                    "sensitivity": "safe",
+                    "owner_layer": "service",
+                    "owner_path": "service/agent/tools",
+                    "ui_category": "web",
+                    "agent_usable": true,
+                    "requires_grant": false,
+                    "execution_model": "fire_and_forget",
+                }),
+            },
+            event_bus,
+        }
+    }
+}
+
+impl AppObject for BrowserCloseCapability {
+    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+}
+
+impl Capability for BrowserCloseCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        let bus = self.event_bus.clone();
+        Box::pin(async move {
+            let _ = input; // no args needed
+            let result = super::tools::close_elaina_browser_for_capability(&bus);
+            Ok(CapabilityOutput {
+                payload: json!({ "result": result }),
+                artifacts: vec![],
+            })
+        })
+    }
+}
+
+// ── Clear Browser Page Cache ─────────────────────────────────────────────
+
+pub struct BrowserClearCacheCapability {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+}
+
+impl BrowserClearCacheCapability {
+    pub fn new() -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.clear_browser_page_cache",
+                ObjectType::Capability,
+                "Clear Browser Page Cache Capability",
+            ),
+            descriptor: CapabilityDescriptor {
+                id: "capability.clear_browser_page_cache".into(),
+                kind: CapabilityKind::Custom("web".into()),
+                name: "Clear Browser Page Cache".into(),
+                input_schema: json!({ "type": "object", "additionalProperties": false }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": { "result": { "type": "string" } }
+                }),
+                description: "Clears Elaina's lightweight web page text cache under Characters/Elaina/World/Browser/page_cache.".into(),
+                extra: json!({
+                    "source": "system.agent",
+                    "sensitivity": "safe",
+                    "owner_layer": "service",
+                    "owner_path": "service/agent/web_search",
+                    "ui_category": "web",
+                    "agent_usable": true,
+                    "requires_grant": false,
+                    "execution_model": "sync",
+                }),
+            },
+        }
+    }
+}
+
+impl Default for BrowserClearCacheCapability {
+    fn default() -> Self { Self::new() }
+}
+
+impl AppObject for BrowserClearCacheCapability {
+    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+}
+
+impl Capability for BrowserClearCacheCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+
+    fn execute<'a>(&'a self, _input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            let result = match super::web_search::clear_browser_page_cache() {
+                Ok((path, removed)) => format!(
+                    "Cleared Elaina browser page cache: removed {} files from {}",
+                    removed,
+                    path.display()
+                ),
+                Err(error) => format!("Error clearing browser page cache: {}", error),
+            };
+            Ok(CapabilityOutput {
+                payload: json!({ "result": result }),
+                artifacts: vec![],
+            })
+        })
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Phase 3C: Local System + Renderer Effect Capabilities
+// ═══════════════════════════════════════════════════════════════════════════
+
+// ── Read File (HIGH sensitivity — path traversal risk) ───────────────────
+
+pub struct FileReadCapability {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+}
+
+impl FileReadCapability {
+    pub fn new() -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.read_file",
+                ObjectType::Capability,
+                "Read File Capability",
+            ),
+            descriptor: CapabilityDescriptor {
+                id: "capability.read_file".into(),
+                kind: CapabilityKind::Custom("system".into()),
+                name: "Read File".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["filepath"],
+                    "properties": {
+                        "filepath": {
+                            "type": "string",
+                            "description": "Path under an approved project source/config/docs/test area."
+                        }
+                    },
+                    "additionalProperties": false
+                }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": { "result": { "type": "string" } }
+                }),
+                description: "Reads an approved project text file.".into(),
+                extra: json!({
+                    "source": "system.agent",
+                    "sensitivity": "dangerous",
+                    "owner_layer": "service",
+                    "owner_path": "service/agent/tools",
+                    "ui_category": "system",
+                    "agent_usable": true,
+                    "requires_grant": true,
+                    "execution_model": "sync",
+                }),
+            },
+        }
+    }
+}
+
+impl Default for FileReadCapability {
+    fn default() -> Self { Self::new() }
+}
+
+impl AppObject for FileReadCapability {
+    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+}
+
+impl Capability for FileReadCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            let filepath = input.payload.get("filepath").and_then(Value::as_str).unwrap_or("");
+            let result = super::tools::read_file_for_capability(filepath);
+            Ok(CapabilityOutput {
+                payload: json!({ "result": result }),
+                artifacts: vec![],
+            })
+        })
+    }
+}
+
+// ── Set System Volume (platform-specific, Windows PowerShell) ────────────
+
+pub struct SystemVolumeCapability {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+}
+
+impl SystemVolumeCapability {
+    pub fn new() -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.set_system_volume",
+                ObjectType::Capability,
+                "Set System Volume Capability",
+            ),
+            descriptor: CapabilityDescriptor {
+                id: "capability.set_system_volume".into(),
+                kind: CapabilityKind::Custom("system".into()),
+                name: "Set System Volume".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["volume_percent"],
+                    "properties": {
+                        "volume_percent": {
+                            "type": "integer",
+                            "description": "Volume percentage from 0 (mute) to 100 (maximum)."
+                        }
+                    },
+                    "additionalProperties": false
+                }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": { "result": { "type": "string" } }
+                }),
+                description: "Sets the Windows system speaker volume percentage (0 to 100).".into(),
+                extra: json!({
+                    "source": "system.agent",
+                    "sensitivity": "sensitive",
+                    "owner_layer": "service",
+                    "owner_path": "service/agent/tools",
+                    "ui_category": "system",
+                    "agent_usable": true,
+                    "requires_grant": false,
+                    "execution_model": "sync",
+                }),
+            },
+        }
+    }
+}
+
+impl Default for SystemVolumeCapability {
+    fn default() -> Self { Self::new() }
+}
+
+impl AppObject for SystemVolumeCapability {
+    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+}
+
+impl Capability for SystemVolumeCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            let volume_percent = input.payload.get("volume_percent").and_then(Value::as_i64).unwrap_or(50) as i32;
+            let result = super::tools::set_system_volume_for_capability(volume_percent);
+            Ok(CapabilityOutput {
+                payload: json!({ "result": result }),
+                artifacts: vec![],
+            })
+        })
+    }
+}
+
+// ── Change Avatar Skin (EventBus fire-and-forget) ────────────────────────
+
+pub struct AvatarSkinCapability {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+    event_bus: crate::interface::bus::EventBus,
+}
+
+impl AvatarSkinCapability {
+    pub fn new(event_bus: crate::interface::bus::EventBus) -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.change_avatar_skin",
+                ObjectType::Capability,
+                "Change Avatar Skin Capability",
+            ),
+            descriptor: CapabilityDescriptor {
+                id: "capability.change_avatar_skin".into(),
+                kind: CapabilityKind::Custom("renderer".into()),
+                name: "Change Avatar Skin".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["skin_name"],
+                    "properties": {
+                        "skin_name": {
+                            "type": "string",
+                            "description": "Name or keyword of the target clothing/skin (e.g. '学院', '私服')."
+                        }
+                    },
+                    "additionalProperties": false
+                }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": { "result": { "type": "string" } }
+                }),
+                description: "Changes Elaina's desktop avatar clothing or visual skin dynamically based on user requests.".into(),
+                extra: json!({
+                    "source": "system.agent",
+                    "sensitivity": "sensitive",
+                    "owner_layer": "service",
+                    "owner_path": "service/agent/tools",
+                    "ui_category": "renderer",
+                    "agent_usable": true,
+                    "requires_grant": false,
+                    "execution_model": "fire_and_forget",
+                }),
+            },
+            event_bus,
+        }
+    }
+}
+
+impl AppObject for AvatarSkinCapability {
+    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+}
+
+impl Capability for AvatarSkinCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        let skin_name = input.payload.get("skin_name").and_then(Value::as_str).unwrap_or("").to_string();
+        let bus = self.event_bus.clone();
+        Box::pin(async move {
+            let result = super::tools::change_avatar_skin_for_capability(&skin_name, &bus);
             Ok(CapabilityOutput {
                 payload: json!({ "result": result }),
                 artifacts: vec![],

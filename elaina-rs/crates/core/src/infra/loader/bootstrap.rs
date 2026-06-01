@@ -218,6 +218,30 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     registry.register_capability(world_artifact_search)?;
     registry.register_capability(todo_manage)?;
 
+    // Phase 3B: Register web observation capabilities (agent-usable)
+    let web_search = Arc::new(crate::service::agent::capabilities::WebSearchCapability::new());
+    let read_web_page = Arc::new(crate::service::agent::capabilities::WebPageReadCapability::new());
+    let extract_web_links = Arc::new(crate::service::agent::capabilities::WebLinkExtractCapability::new());
+    let clip_web_page_to_world = Arc::new(crate::service::agent::capabilities::WebClipToWorldCapability::new());
+    let open_elaina_browser = Arc::new(crate::service::agent::capabilities::BrowserOpenCapability::new(event_bus.clone()));
+    let close_elaina_browser = Arc::new(crate::service::agent::capabilities::BrowserCloseCapability::new(event_bus.clone()));
+    let clear_browser_page_cache = Arc::new(crate::service::agent::capabilities::BrowserClearCacheCapability::new());
+    registry.register_capability(web_search)?;
+    registry.register_capability(read_web_page)?;
+    registry.register_capability(extract_web_links)?;
+    registry.register_capability(clip_web_page_to_world)?;
+    registry.register_capability(open_elaina_browser)?;
+    registry.register_capability(close_elaina_browser)?;
+    registry.register_capability(clear_browser_page_cache)?;
+
+    // Phase 3C: Register local system + renderer effect capabilities (sensitive)
+    let read_file = Arc::new(crate::service::agent::capabilities::FileReadCapability::new());
+    let set_system_volume = Arc::new(crate::service::agent::capabilities::SystemVolumeCapability::new());
+    let change_avatar_skin = Arc::new(crate::service::agent::capabilities::AvatarSkinCapability::new(event_bus.clone()));
+    registry.register_capability(read_file)?;
+    registry.register_capability(set_system_volume)?;
+    registry.register_capability(change_avatar_skin)?;
+
     // Scan and load plugin manifests + discover runtime implementations
     let plugins_dir = get_project_root().join("Plugins");
     if plugins_dir.exists() {
@@ -315,6 +339,18 @@ mod tests {
             "capability.read_world_artifact",
             "capability.search_world_artifacts",
             "capability.manage_todos",
+            // Phase 3B: web observation capabilities
+            "capability.web_search",
+            "capability.read_web_page",
+            "capability.extract_web_links",
+            "capability.clip_web_page_to_world",
+            "capability.open_elaina_browser",
+            "capability.close_elaina_browser",
+            "capability.clear_browser_page_cache",
+            // Phase 3C: local system + renderer effect capabilities
+            "capability.read_file",
+            "capability.set_system_volume",
+            "capability.change_avatar_skin",
         ] {
             assert!(
                 capability_ids.iter().any(|id| id == expected),

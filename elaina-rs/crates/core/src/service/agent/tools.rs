@@ -634,13 +634,43 @@ fn change_avatar_skin(skin_name: &str, event_bus: &crate::interface::bus::EventB
 // ── Tool 5: Manage Todos ─────────────────────────────────────────────────────
 
 /// Public bridge for the TodoManageCapability wrapper.
-/// Delegates to the private implementation below.
 pub(crate) fn manage_todos_for_capability(
     action: &str,
     task_text: &str,
     task_index: i32,
 ) -> String {
     manage_todos(action, task_text, task_index)
+}
+
+// ── Bridges for Phase 3B/3C capability wrappers ──────────────────────
+
+pub(crate) fn read_file_for_capability(filepath: &str) -> String {
+    read_file(filepath)
+}
+
+pub(crate) fn set_system_volume_for_capability(volume_percent: i32) -> String {
+    set_system_volume(volume_percent)
+}
+
+pub(crate) fn change_avatar_skin_for_capability(
+    skin_name: &str,
+    event_bus: &crate::interface::bus::EventBus,
+) -> String {
+    change_avatar_skin(skin_name, event_bus)
+}
+
+pub(crate) fn open_elaina_browser_for_capability(
+    url: &str,
+    title: &str,
+    event_bus: &crate::interface::bus::EventBus,
+) -> String {
+    open_elaina_browser(url, title, event_bus)
+}
+
+pub(crate) fn close_elaina_browser_for_capability(
+    event_bus: &crate::interface::bus::EventBus,
+) -> String {
+    close_elaina_browser(event_bus)
 }
 
 fn manage_todos(action: &str, task_text: &str, task_index: i32) -> String {
