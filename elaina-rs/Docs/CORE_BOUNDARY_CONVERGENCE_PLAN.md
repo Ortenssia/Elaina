@@ -227,7 +227,9 @@ cargo test -p elaina-core -- --test-threads=1
 
 Expected result: no production matches for direct infra/provider/database/filesystem usage in `engine`.
 
-## Phase 6: Slim Runtime Back To Host And Policy Boundary
+## Phase 6: Slim Runtime Back To Host And Policy Boundary ✅
+
+**Status: Done** (verified 2026-06-02 — runtime already well-bounded after Phases 2-5; 177 tests pass)
 
 Purpose: keep runtime broad enough to host the OS, but not broad enough to become a catch-all.
 
