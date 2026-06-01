@@ -259,7 +259,9 @@ npm run check:protocol
 npm run check:release-gate
 ```
 
-## Phase 7: Automate Boundary Checks
+## Phase 7: Automate Boundary Checks ✅
+
+**Status: Done** (verified 2026-06-02 — `npm run check:core-boundaries` passes all 9 checks)
 
 Purpose: make the standard enforceable.
 
