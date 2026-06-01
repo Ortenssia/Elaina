@@ -320,6 +320,27 @@ Goal: generate LLM-facing tools from allowed runtime capabilities.
 └─────────────────────────────────────────────────────┘
 ```
 
+### Discovery vs. Execution
+
+**Critical architectural distinction** (amended 2026-06-02 after Fix 1-7 audit):
+
+```text
+ObjectRegistry is discovery.  → "what capabilities exist?"
+AppRuntime is admission.     → "may this actor run this now?"
+```
+
+The adapter uses `ObjectRegistry` only to **look up** capability descriptors. Execution **must** go through `AppRuntime::dispatch()`, which applies:
+
+```text
+SecurityGuard static ACL
+  → capability metadata policy (requires_grant, sensitivity)
+    → SecurityGrant persistent lookup
+      → security audit persistence
+        → Capability::execute()
+```
+
+A capability that exists in `ObjectRegistry` is not automatically executable. Registry presence answers "what exists"; runtime dispatch answers "may this actor run this now?"
+
 ### Key components
 
 **Schema converter** (`descriptor_to_openai_tool`):

@@ -93,7 +93,7 @@ Frontend (commandBus.ts)
 
 ```bash
 cargo check --workspace          # Compile check
-cargo test -p elaina-core        # Core tests (195 passed, 6 ignored)
+cargo test -p elaina-core        # Core tests (198 passed, 6 ignored)
 cargo test --workspace           # Full test suite
 npm run check:protocol           # Frontend protocol boundary check
 npm run check:window-shell       # Managed window protocol check

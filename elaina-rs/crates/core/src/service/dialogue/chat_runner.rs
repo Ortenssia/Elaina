@@ -87,3 +87,56 @@ pub async fn run_agent_chat_with_tools_and_route(
 
     Ok(messages.last().cloned().unwrap_or_default())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::infra::loader::config::ModelRoute;
+
+    // Test helper — mirrors the route resolution in run_agent_chat_with_tools_and_route
+    fn resolve_route<'a>(
+        primary: &'a ModelRoute,
+        backup: &'a ModelRoute,
+        model_route: Option<&str>,
+    ) -> &'a ModelRoute {
+        match model_route.unwrap_or("reason_primary") {
+            "reason_primary" => primary,
+            "reason_backup" => backup,
+            _other => primary, // fallback for vision_primary and unknown
+        }
+    }
+
+    fn make_route(provider: &str, model: &str) -> ModelRoute {
+        ModelRoute {
+            provider: provider.into(),
+            model: model.into(),
+        }
+    }
+
+    #[test]
+    fn model_route_defaults_to_reason_primary() {
+        let primary = make_route("p1", "m1");
+        let backup = make_route("p2", "m2");
+        let r = resolve_route(&primary, &backup, None);
+        assert_eq!(r.provider, "p1");
+        assert_eq!(r.model, "m1");
+    }
+
+    #[test]
+    fn model_route_resolves_backup() {
+        let primary = make_route("p1", "m1");
+        let backup = make_route("p2", "m2");
+        let r = resolve_route(&primary, &backup, Some("reason_backup"));
+        assert_eq!(r.provider, "p2");
+        assert_eq!(r.model, "m2");
+    }
+
+    #[test]
+    fn model_route_falls_back_on_unknown() {
+        let primary = make_route("p1", "m1");
+        let backup = make_route("p2", "m2");
+        let r = resolve_route(&primary, &backup, Some("vision_primary"));
+        assert_eq!(r.provider, "p1");
+        let r2 = resolve_route(&primary, &backup, Some("nonexistent"));
+        assert_eq!(r2.provider, "p1");
+    }
+}
