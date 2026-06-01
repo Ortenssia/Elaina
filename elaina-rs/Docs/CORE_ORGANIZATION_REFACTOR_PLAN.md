@@ -117,10 +117,11 @@ Execution status:
 - Phase 1 is implemented in the current worktree: `crates/core/src/runtime` exists, `lib.rs` exposes `pub mod runtime`, and `interface/mod.rs` only keeps a compatibility `interface::runtime` re-export.
 - Phase 2 is implemented in the current worktree: `crates/core/src/domain` exists, `domain/life`, `domain/task.rs`, and `domain/memory` are the primary module paths, and `service/mod.rs` only keeps compatibility re-exports.
 - Phase 2.5 (eventbus merge) is implemented: `eventbus/` no longer exists as a top-level module; its content is split into `interface/event_types.rs`, `interface/bus.rs`, and `interface/bus_mirror.rs`. All `crate::eventbus::*` imports updated to `crate::interface::*` across the workspace.
-- Phase 3 (settings split) is implemented: `runtime/settings.rs` (795 lines) is split into `runtime/settings/mod.rs` (dispatch), `read.rs`, and `write.rs`.
-- Phase 4 (scheduler to infra) is implemented: `service/scheduler.rs` moved to `infra/scheduler.rs`.
+- Phase 3 (settings split) is implemented: `runtime/settings/` contains 11 files — `mod.rs` (dispatch), `read.rs`/`write.rs` (thin delegation), plus 8 scope modules (`config.rs`, `character.rs`, `memory.rs`, `scheduler.rs`, `tasks.rs`, `diagnostics.rs`, `life.rs`, `release.rs`).
+- Phase 4 (infra consolidation) is implemented: `loader/`, `supervisor/`, `vfs/`, and `scheduler` all moved into `infra/`. Bulk path updates via sed across workspace.
 - Phase 5 (ops extraction) is implemented: diagnostics, release_gate, v3_release, v4_release, soak_tests moved from `service/` to `ops/`.
-- Phase 6 (placeholder cleanup) is implemented: `mainlayer/`, `shared/`, `ui/` removed as dead code.
+- Phase 6 (placeholder cleanup) is implemented: `mainlayer/`, `shared/`, `ui/` removed as dead code (zero importers).
+- Import policy enforcement: cross-cutting value types (`LoreEntry`, `ParsedReply`, `HitZone`, `HitRect`, `OutfitVoiceGroups`, `ExpressionMap`, `OutfitDescriptor`, `CharacterDescriptor`, `VoiceDescriptor` etc.) lifted into `interface/`. `interface/` layer now has zero imports from `service`, `database`, `infra`, `runtime`, or `domain`.
 
 ### Phase 1: Restore Interface Purity
 

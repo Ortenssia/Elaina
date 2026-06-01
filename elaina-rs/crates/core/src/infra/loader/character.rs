@@ -1,69 +1,11 @@
-use super::voice_descriptor::VoiceDescriptor;
 use crate::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
-pub struct ExpressionMap {
-    #[serde(flatten)]
-    pub map: HashMap<String, String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
-pub struct OutfitRenderConfig {
-    pub model_path: String,
-}
-
-pub use crate::interface::character_types::{HitRect, HitZone, OutfitVoiceGroups};
-
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
-pub struct OutfitDescriptor {
-    pub id: String,
-    pub name: String,
-    pub display_name: String,
-    pub skin_lore: String,
-    pub render_config: OutfitRenderConfig,
-    #[serde(default)]
-    pub hit_zones: Vec<HitZone>,
-    #[serde(default)]
-    pub voice_groups: OutfitVoiceGroups,
-    #[serde(default)]
-    pub lore_scope: Vec<String>,
-    #[serde(default)]
-    pub expression_overrides: ExpressionMap,
-    #[serde(default)]
-    pub keywords: Vec<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
-pub struct BehaviorDescriptor {
-    #[serde(default)]
-    pub roast_config: serde_json::Value,
-    #[serde(default)]
-    pub interaction_patterns: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
-pub struct CharacterDescriptor {
-    pub id: String,
-    pub name: String,
-    pub display_name: String,
-    pub system_prompt: String,
-    pub languages: Vec<String>,
-    #[serde(default)]
-    pub voice: VoiceDescriptor,
-    #[serde(default)]
-    pub expressions: ExpressionMap,
-    #[serde(default)]
-    pub wardrobe: Vec<OutfitDescriptor>,
-    #[serde(default)]
-    pub behavior: BehaviorDescriptor,
-    #[serde(default)]
-    pub lore_paths: Vec<PathBuf>,
-    #[serde(default, skip_serializing)]
-    pub persona_files: Vec<String>,
-}
+pub use crate::interface::character_types::{
+    BehaviorDescriptor, CharacterDescriptor, ExpressionMap, HitRect, HitZone,
+    OutfitDescriptor, OutfitRenderConfig, OutfitVoiceGroups, VoiceDescriptor,
+};
 
 impl CharacterDescriptor {
     pub fn load_from_dir<P: AsRef<Path>>(dir: P) -> Result<Self> {

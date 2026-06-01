@@ -1,6 +1,5 @@
-use crate::interface::character_types::{HitZone, OutfitVoiceGroups};
+use crate::interface::character_types::{CharacterDescriptor, HitZone, OutfitDescriptor, OutfitVoiceGroups};
 use crate::interface::object::AppObject;
-use crate::infra::loader::character::{CharacterDescriptor, OutfitDescriptor};
 
 pub trait CharacterObject: AppObject {
     fn descriptor(&self) -> &CharacterDescriptor;
