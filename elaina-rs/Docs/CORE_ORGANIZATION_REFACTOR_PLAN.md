@@ -117,7 +117,8 @@ Execution status:
 - Phase 1 is implemented in the current worktree: `crates/core/src/runtime` exists, `lib.rs` exposes `pub mod runtime`, and `interface/mod.rs` only keeps a compatibility `interface::runtime` re-export.
 - Phase 2 is implemented in the current worktree: `crates/core/src/domain` exists, `domain/life`, `domain/task.rs`, and `domain/memory` are the primary module paths, and `service/mod.rs` only keeps compatibility re-exports.
 - Phase 2.5 (eventbus merge) is implemented: `eventbus/` no longer exists as a top-level module; its content is split into `interface/event_types.rs`, `interface/bus.rs`, and `interface/bus_mirror.rs`. All `crate::eventbus::*` imports updated to `crate::interface::*` across the workspace.
-- Remaining phases (3–6) are not implemented yet.
+- Phase 3 (settings split) is implemented: `runtime/settings.rs` (795 lines) is split into `runtime/settings/mod.rs` (dispatch), `read.rs` (handle_settings_read body), and `write.rs` (handle_settings_write body). No behavior changes.
+- Remaining phases (4–6) are not implemented yet.
 
 ### Phase 1: Restore Interface Purity
 

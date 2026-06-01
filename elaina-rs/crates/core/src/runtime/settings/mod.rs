@@ -1,0 +1,204 @@
+use chrono::Utc;
+
+use crate::domain::memory::rules::classify_intimacy_level;
+use crate::interface::command::AppCommand;
+use crate::interface::new_protocol_id;
+use crate::{AppError, Result};
+
+use super::helpers::*;
+
+mod read;
+mod write;
+
+impl super::AppRuntime {
+    pub(super) fn handle_settings_read(&self, command: &AppCommand) -> Result<serde_json::Value> {
+        self.handle_settings_read_body(command)
+    }
+
+    pub(super) async fn handle_plugin_invoke(
+        &self,
+        command: &AppCommand,
+    ) -> Result<serde_json::Value> {
+        let source = payload_str(command, "source")?;
+        if !source.starts_with("plugin.") {
+            return Err(AppError::PermissionDenied(format!(
+                "Plugin invoke source '{source}' must use the plugin.* namespace"
+            )));
+        }
+        let target = payload_str(command, "target")?;
+        let kind = payload_str(command, "kind")?;
+        let payload = command
+            .payload
+            .get("payload")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let nested = AppCommand {
+            protocol_version: crate::interface::BACKEND_PROTOCOL_VERSION.into(),
+            id: new_protocol_id("cmd"),
+            source: source.to_string(),
+            target: target.to_string(),
+            kind: command_kind_from_wire(kind),
+            correlation_id: command.correlation_id.clone(),
+            causation_id: Some(command.id.clone()),
+            payload,
+            timestamp: Utc::now(),
+        };
+        let result = Box::pin(self.dispatch(nested)).await?;
+        serde_json::to_value(result).map_err(AppError::from)
+    }
+
+    pub(super) async fn handle_settings_write(
+        &self,
+        command: &AppCommand,
+    ) -> Result<serde_json::Value> {
+        self.handle_settings_write_body(command).await
+    }
+
+    pub(super) fn handle_state_update(&self, command: &AppCommand) -> Result<serde_json::Value> {
+        match payload_str(command, "action")? {
+            "force_state" => {
+                if let Some(intimacy) = command
+                    .payload
+                    .get("intimacy")
+                    .and_then(serde_json::Value::as_f64)
+                {
+                    let level = classify_intimacy_level(intimacy);
+                    self.repo.set_character_state("intimacy", level, intimacy)?;
+                }
+                if let Some(mood) = command
+                    .payload
+                    .get("mood")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    self.repo.set_character_state("mood", mood, 0.0)?;
+                }
+                Ok(serde_json::Value::Null)
+            }
+            "update_intimacy" => {
+                let delta = command
+                    .payload
+                    .get("delta")
+                    .and_then(serde_json::Value::as_f64)
+                    .ok_or_else(|| AppError::Parse("Missing 'delta' in payload".into()))?;
+                let current = self
+                    .repo
+                    .get_character_state("intimacy")?
+                    .map(|state| state.val_num)
+                    .unwrap_or(20.0);
+                let next = (current + delta).clamp(0.0, 100.0);
+                let level = classify_intimacy_level(next);
+                self.repo.set_character_state("intimacy", level, next)?;
+                Ok(serde_json::json!(next))
+            }
+            "clear_memory" => {
+                let counts = self.repo.clear_memory(
+                    payload_bool(command, "dialogue_history"),
+                    payload_bool(command, "user_facts"),
+                    payload_bool(command, "episodic_milestones"),
+                    payload_bool(command, "reset_character_state"),
+                    payload_bool(command, "custom_lore"),
+                )?;
+                Ok(serde_json::json!({
+                    "success": true,
+                    "counts": counts,
+                }))
+            }
+            action => Err(AppError::Unsupported(format!(
+                "State update action '{action}' is not supported"
+            ))),
+        }
+    }
+
+    pub(super) fn handle_knowledge_command(
+        &self,
+        command: &AppCommand,
+    ) -> Result<serde_json::Value> {
+        match payload_str(command, "action")? {
+            "lore_entries" => {
+                serde_json::to_value(self.repo.get_all_lore_entries()?).map_err(AppError::from)
+            }
+            "upsert_lore_entry" => {
+                let key = payload_str(command, "key")?;
+                let value = payload_str(command, "value")?;
+                if key.trim().is_empty() || value.trim().is_empty() {
+                    return Err(AppError::Parse("世界书条目的关键词和内容不能为空".into()));
+                }
+                self.repo.add_lore_entry(
+                    key,
+                    value,
+                    command
+                        .payload
+                        .get("is_active")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(true),
+                    command
+                        .payload
+                        .get("source")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("manual"),
+                    command
+                        .payload
+                        .get("secondary_keys")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(""),
+                    command
+                        .payload
+                        .get("priority")
+                        .and_then(serde_json::Value::as_i64)
+                        .unwrap_or(100) as i32,
+                    command
+                        .payload
+                        .get("insertion_position")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("in_context"),
+                    command
+                        .payload
+                        .get("scan_depth")
+                        .and_then(serde_json::Value::as_i64)
+                        .unwrap_or(5) as i32,
+                    command
+                        .payload
+                        .get("scope")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("global"),
+                    command
+                        .payload
+                        .get("match_mode")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("substring"),
+                    command
+                        .payload
+                        .get("case_sensitive")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                )?;
+                Ok(serde_json::Value::Null)
+            }
+            "delete_lore_entry" => {
+                self.repo.delete_lore_entry(payload_str(command, "key")?)?;
+                Ok(serde_json::Value::Null)
+            }
+            action => Err(AppError::Unsupported(format!(
+                "Knowledge action '{action}' is not supported"
+            ))),
+        }
+    }
+
+    pub(super) fn runtime_status(&self) -> Result<serde_json::Value> {
+        let intimacy = self
+            .repo
+            .get_character_state("intimacy")?
+            .map(|state| state.val_num)
+            .unwrap_or(20.0);
+        let mood = self
+            .repo
+            .get_character_state("mood")?
+            .map(|state| state.val_text)
+            .unwrap_or_else(|| "Normal".into());
+        Ok(serde_json::json!({
+            "intimacy": intimacy,
+            "mood": mood,
+            "level_description": classify_intimacy_level(intimacy),
+        }))
+    }
+}
