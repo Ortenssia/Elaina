@@ -5,7 +5,7 @@ use crate::interface::command::AppCommand;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus};
 use crate::service::proactive_os::{proactive_policy_allows_auto_execute, ProactiveModeId};
 use crate::service::scheduler::{reset_steps_for_run, SchedulerJobStatus};
-use crate::service::task::ActionPlan;
+use crate::service::task::{ActionPlan, ActionStep};
 use crate::{AppError, Result};
 
 impl super::AppRuntime {
@@ -52,6 +52,13 @@ impl super::AppRuntime {
 
         let task_id = new_protocol_id("task_sched");
         let plan_id = new_protocol_id("plan_sched");
+        let adapted_steps = self.scheduler_steps_for_run(&job, command);
+        let scheduler_context = if job.id == "idle_proactive_greeting" {
+            self.idle_greeting_context(command)
+                .unwrap_or_else(|| job.memory_context.clone())
+        } else {
+            job.memory_context.clone()
+        };
         let task = self.tasks.create(
             task_id.clone(),
             job.title.clone(),
@@ -62,18 +69,15 @@ impl super::AppRuntime {
             serde_json::json!({
                 "scheduler_job_id": job.id.clone(),
                 "scheduler_trigger": job.trigger.clone(),
-                "scheduler_context": job.memory_context.clone(),
+                "scheduler_context": scheduler_context,
             }),
         );
         self.persist_task(&task)?;
         self.emit_task_event(command, &task, OperationStatus::Accepted);
 
-        let plan = self.action_plans.create_for_task(
-            plan_id.clone(),
-            &task,
-            Some(reset_steps_for_run(&job.steps)),
-            None,
-        );
+        let plan =
+            self.action_plans
+                .create_for_task(plan_id.clone(), &task, Some(adapted_steps), None);
         self.persist_action_plan(&plan)?;
         self.emit_action_plan_event(command, &plan, OperationStatus::Accepted);
 
@@ -162,5 +166,65 @@ impl super::AppRuntime {
             .read()
             .map(|mode| *mode)
             .unwrap_or_default()
+    }
+
+    fn scheduler_steps_for_run(
+        &self,
+        job: &crate::service::scheduler::SchedulerJob,
+        command: &AppCommand,
+    ) -> Vec<ActionStep> {
+        let mut steps = reset_steps_for_run(&job.steps);
+        if job.id != "idle_proactive_greeting" {
+            return steps;
+        }
+
+        let Some(context) = self.idle_greeting_context(command) else {
+            return steps;
+        };
+        let text = format!(
+            "系统检测到一段空闲时间。请以当前角色身份发起一句轻量、不过度打扰的问候。时间节律：{}；缺席提示：{}；季节提示：{}。若是夜间请更短更轻；若已离开多日，请更温暖地承接回归。",
+            context["rhythm_label"].as_str().unwrap_or("unknown rhythm"),
+            context["absence_guidance"].as_str().unwrap_or("no absence guidance"),
+            context["season_hint"].as_str().unwrap_or("no season hint"),
+        );
+        for step in &mut steps {
+            if step.id == "proactive_greeting" {
+                step.payload["text"] = serde_json::Value::String(text.clone());
+                step.payload["time_context"] = context.clone();
+            }
+        }
+        steps
+    }
+
+    fn idle_greeting_context(&self, command: &AppCommand) -> Option<serde_json::Value> {
+        let idle_minutes = command
+            .payload
+            .get("idle_minutes")
+            .and_then(serde_json::Value::as_i64);
+        let engine = self.life_engine.read().ok()?;
+        let time_context = if idle_minutes.is_some() {
+            crate::service::life::time_awareness::TimeContext::from_utc_local(
+                Utc::now(),
+                idle_minutes,
+            )
+        } else {
+            engine.state.time_context.clone()
+        };
+        let rhythm = time_context.rhythm_profile();
+        Some(serde_json::json!({
+            "phase": format!("{:?}", time_context.phase),
+            "local_hour": time_context.local_hour,
+            "season": format!("{:?}", time_context.season),
+            "season_hint": time_context.season.cultural_hint(),
+            "minutes_since_last_interaction": time_context.minutes_since_last_interaction,
+            "days_since_last_interaction": time_context.days_since_last_interaction,
+            "absence": format!("{:?}", time_context.absence),
+            "absence_guidance": time_context.absence.guidance(),
+            "rhythm_id": rhythm.id,
+            "rhythm_label": rhythm.label,
+            "dialogue_tone": rhythm.dialogue_tone,
+            "greeting_style": rhythm.greeting_style,
+            "proactive_weight": rhythm.proactive_weight,
+        }))
     }
 }

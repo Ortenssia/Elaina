@@ -2,11 +2,11 @@
 
 ## Current Version
 
-`object-architecture-v5.2.0`
+`object-architecture-v5.3.0`
 
-v5.2.0 is the Internal Monologue release. It keeps the v5.1 emotion/drive maturity layer, then adds a persisted private thought stream with typed entries, trigger state references, explicit `settings_read { scope: "internal_monologue" }` access, and a read-only OS Console viewer. Memora remains the memory home; Life state and private monologue live in `Characters/Elaina/World/Life/life_state.json`. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (157 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+v5.3.0 is the Time Awareness & Daily Rhythm release. It keeps the v5.2 private monologue layer, then makes LifeEngine derive local time phase, daily rhythm profile, seasonal hint, and absence level. Rhythm now influences emotion baseline, energy parameters, need priority, dialogue style, prompt context, idle greeting behavior, and OS Console visibility. Memora remains the memory home; Life state and private monologue live in `Characters/Elaina/World/Life/life_state.json`. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (164 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
 
-v5.2.0 foundation highlights:
+v5.3.0 foundation highlights:
 - `LifeEngine` owns needs, emotion, energy, time context, tick count, and last interaction state.
 - The Tauri scheduler loop ticks LifeEngine every 60 seconds alongside scheduler ticks.
 - Successful text/audio dialogue commands record life interactions, satisfying connection/expression needs and perturbing emotion.
@@ -18,6 +18,12 @@ v5.2.0 foundation highlights:
 - Tick thresholds and emotion events generate private `reflection`, `observation`, `desire`, `worry`, `curiosity`, and `memory_trigger` entries.
 - `settings_read { scope: "internal_monologue" }` supports `limit` and `kind` filters and does not inject thoughts into dialogue.
 - OS Console displays a read-only Internal Monologue viewer with recent thoughts and trigger context.
+- `TimeContext` derives phase from local offset, tracks local hour, day/week, season, days since interaction, and absence level.
+- `DailyRhythmProfile` defines morning/afternoon/evening/night mood baselines, energy multipliers, need weights, proactive weight, and greeting style.
+- LifeEngine uses rhythm baselines for emotion decay, rhythm multipliers for energy, and rhythm-weighted need priority for expression advice.
+- Dialogue prompt building injects public time context without adding private monologue to the dialogue path.
+- Idle proactive greetings adapt to time phase, season, and whether the user has been away for minutes, hours, or multiple days.
+- OS Console exposes rhythm, local hour, absence, days away, proactive weight, and seasonal guidance.
 - `settings_read { scope: "life_state" }` exposes the current internal state snapshot.
 - Life state persists under `Characters/Elaina/World/Life/life_state.json`.
 - `ActionPlan.world_artifacts` records which World artifacts a plan should use.
@@ -470,14 +476,14 @@ Future features should attach to this object layer instead of being added direct
 
 ## Next Version Target
 
-`object-architecture-v5.2.0` (Life OS)
+`object-architecture-v5.3.0` (Life OS)
 
 The v4 companion platform push is closed at `object-architecture-v4.4.0`. Elaina has a body and tools: object protocol, task/action loop, scheduler, proactive modes, World artifacts, browser, memory explainability, and semantic event pipeline.
 
 The next line of work is tracked in [V5_ROADMAP.md](./V5_ROADMAP.md): v5.x gives Elaina a **mind and life** — internal state that evolves independently of user input, emotions with inertia, private thoughts, time awareness, relationship evolution, autonomous intentions, life narrative, and environmental awareness.
 
 The active v4 push is closed:
-- `settings_read { scope: "readiness_gate" }` now returns `object-architecture-v5.2.0` and includes the life engine plus internal monologue checks.
+- `settings_read { scope: "readiness_gate" }` now returns `object-architecture-v5.3.0` and includes life engine, internal monologue, and daily rhythm checks.
 - `settings_read { scope: "v4_release_gate" }` returns `object-architecture-v4.4.0` with `ready == true`.
 - `settings_write { action: "write_v4_release_evidence" }` writes a final v4 evidence report.
 - `npm run smoke:v4-release` writes v4 release evidence and fails if the gate is not ready.
@@ -508,6 +514,16 @@ The V5 line begins. The Life Engine adds a persistent internal state model that 
 - **Event generation**: compliments create positive reflection entries; criticism/task failure creates worry; long idle and threshold shifts create observations/desires.
 - **Explicit read scope**: `settings_read { scope: "internal_monologue" }` supports `limit` and `kind` filters and reports `promoted_to_dialogue: false`.
 - **OS Console viewer**: recent private thoughts are visible as a read-only diagnostic surface.
+
+### v5.3 Time Awareness & Daily Rhythm
+
+- **Local phase detection**: `TimeContext` derives morning/afternoon/evening/night from local offset instead of raw UTC.
+- **Daily rhythm profiles**: morning is gentle/curious, afternoon focused/quiet, evening warm/reflective, and night soft/minimal.
+- **Behavioral influence**: rhythm profile adjusts emotion decay baselines, energy recharge/drain multipliers, weighted dominant needs, dialogue style, and proactive weight.
+- **Absence awareness**: `AbsenceLevel` distinguishes just-seen, short idle, long idle, day absence, and multi-day absence; a 3-day absence produces a different greeting context than 30 minutes.
+- **Prompt contract**: dialogue prompt builder injects only public time context and keeps private thoughts out of dialogue/TTS.
+- **Scheduler adaptation**: `idle_proactive_greeting` adds rhythm, season, and absence guidance before creating the dialogue action step.
+- **OS Console dashboard**: Life OS now shows local hour, absence, days away, rhythm profile, greeting style, and seasonal hint.
 
 ### v5 runway
 

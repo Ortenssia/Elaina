@@ -1,6 +1,7 @@
 use serde_json::Value;
 
 use crate::loader::config::RuntimeConfig;
+use crate::service::life::time_awareness::TimeContext;
 use crate::service::memory::models::MemoryContext;
 
 #[derive(Debug, Clone)]
@@ -19,6 +20,28 @@ pub fn build_dialogue_prompt(
     user_prompt: &str,
     vision_context: &str,
     audio_context: &str,
+) -> DialoguePrompt {
+    let time_context = TimeContext::default();
+    build_dialogue_prompt_with_time_context(
+        config,
+        base_system_prompt,
+        memory_context,
+        user_prompt,
+        vision_context,
+        audio_context,
+        &time_context,
+    )
+}
+
+/// Build the full dialogue prompt with an explicit public time context.
+pub fn build_dialogue_prompt_with_time_context(
+    config: &RuntimeConfig,
+    base_system_prompt: &str,
+    memory_context: &MemoryContext,
+    user_prompt: &str,
+    vision_context: &str,
+    audio_context: &str,
+    time_context: &TimeContext,
 ) -> DialoguePrompt {
     // Build user payload
     let user_payload = build_user_payload(user_prompt, audio_context, vision_context);
@@ -39,6 +62,7 @@ pub fn build_dialogue_prompt(
     let user_facts = format_user_facts(&memory_context.user_facts);
     let relevant_history = format_relevant_history(&memory_context.relevant_history);
     let behavior = behavior_guideline(intimacy);
+    let rhythm = time_context.rhythm_profile();
 
     let lore_before = get_lore_by_position(&memory_context.lore_entries, "before_system");
     let lore_after = get_lore_by_position(&memory_context.lore_entries, "after_system");
@@ -56,11 +80,19 @@ pub fn build_dialogue_prompt(
         "# 你当前的状态 (Dynamic State)\n\
          - 亲密度评分: {:.1}/100 (关系定位: {})\n\
          - 当前心情: {}\n\
+         - 当前时间感知: {}\n\
+         - 日节律策略: {}；{}；主动权重 {:.2}\n\
+         - 回访/缺席提示: {}\n\
          - 关于旅行者（用户）的已知事实:\n{}\n\n\
          {}\n\n",
         intimacy,
         intimacy_level_zh(intimacy),
         mood,
+        time_context.dialogue_context_summary(),
+        rhythm.label,
+        rhythm.dialogue_tone,
+        rhythm.proactive_weight,
+        time_context.absence.guidance(),
         user_facts,
         behavior,
     ));
@@ -232,4 +264,49 @@ fn build_messages(memory_context: &MemoryContext, user_payload: &str) -> Vec<Val
     }));
 
     messages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::life::time_awareness::{AbsenceLevel, TimePhase};
+    use chrono::{TimeZone, Utc};
+    use std::collections::HashMap;
+
+    fn empty_memory_context() -> MemoryContext {
+        MemoryContext {
+            short_term_history: Vec::new(),
+            user_facts: Vec::new(),
+            character_states: HashMap::new(),
+            relevant_history: Vec::new(),
+            lore_entries: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn prompt_injects_time_context_without_user_payload_or_tts_leak() {
+        let time_context = TimeContext::from_utc_with_offset(
+            Utc.with_ymd_and_hms(2026, 6, 1, 23, 30, 0).unwrap(),
+            Some(3 * 1440),
+            8 * 60,
+        );
+        let prompt = build_dialogue_prompt_with_time_context(
+            &RuntimeConfig::default(),
+            "Base persona",
+            &empty_memory_context(),
+            "你好",
+            "",
+            "",
+            &time_context,
+        );
+
+        assert!(prompt.system_prompt.contains("当前时间感知"));
+        assert!(prompt.system_prompt.contains("Morning"));
+        assert!(prompt.system_prompt.contains("meaningful"));
+        assert_eq!(time_context.phase, TimePhase::Morning);
+        assert_eq!(time_context.absence, AbsenceLevel::MultiDayAbsence);
+        assert_eq!(prompt.user_payload, "你好");
+        assert!(prompt.system_prompt.contains("【JA】"));
+        assert!(prompt.system_prompt.contains("【ZH】"));
+    }
 }

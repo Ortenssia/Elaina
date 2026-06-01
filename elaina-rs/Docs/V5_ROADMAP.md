@@ -4,7 +4,7 @@ Target: `elaina-personal-role-os-v5.5`
 
 Baseline: `object-architecture-v4.4.0`
 
-Current release gate: `object-architecture-v5.2.0`
+Current release gate: `object-architecture-v5.3.0`
 
 ## Positioning
 
@@ -151,13 +151,13 @@ Goal: the character *feels* time — she knows what part of the day it is, and h
 
 Deliverables:
 
-- Add `TimeContext` to `LifeState`: time of day phase (morning/afternoon/evening/night), day of week, season, days since last user interaction.
-- Define daily rhythm profiles: morning (gentle, curious), afternoon (focused, quieter), evening (warm, reflective), night (minimal, soft).
-- Rhythm profiles influence emotion baseline, energy model parameters, and need priorities.
-- Add "time since last interaction" awareness — the character notices and can comment on long absences or frequent returns.
-- Add seasonal awareness (month-based, simple: spring/summer/autumn/winter with cultural touchpoints).
-- Dialogue prompt builder injects time context so the character can naturally reference time.
-- Scheduler idle greeting behavior adapts to time of day (morning greeting ≠ evening greeting).
+- Add `TimeContext` to `LifeState`: time of day phase (morning/afternoon/evening/night), day of week, season, days since last user interaction. Status: done.
+- Define daily rhythm profiles: morning (gentle, curious), afternoon (focused, quieter), evening (warm, reflective), night (minimal, soft). Status: done.
+- Rhythm profiles influence emotion baseline, energy model parameters, and need priorities. Status: done.
+- Add "time since last interaction" awareness — the character notices and can comment on long absences or frequent returns. Status: done via `AbsenceLevel`.
+- Add seasonal awareness (month-based, simple: spring/summer/autumn/winter with cultural touchpoints). Status: done.
+- Dialogue prompt builder injects time context so the character can naturally reference time. Status: done; only public time context is injected.
+- Scheduler idle greeting behavior adapts to time of day (morning greeting ≠ evening greeting). Status: done.
 
 Acceptance:
 
@@ -165,6 +165,8 @@ Acceptance:
 - Dialogue style shifts detectably across time phases (controlled by rhythm profile, not hardcoded).
 - A 3-day absence produces different greeting behavior than a 30-minute absence.
 - Time context survives the existing prompt builder contract without leaking into TTS.
+
+Current v5.3 status: reached. `TimeContext` now uses local time phase and tracks local hour, season, absence level, and days since interaction; `DailyRhythmProfile` affects emotion baseline, energy, weighted need priority, dialogue style, prompt context, and idle greeting payload; OS Console exposes rhythm and absence context.
 
 ### v5.4: Relationship Evolution Engine
 

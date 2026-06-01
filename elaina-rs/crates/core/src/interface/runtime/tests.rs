@@ -233,6 +233,48 @@ async fn settings_read_internal_monologue_filters_private_entries() {
 }
 
 #[tokio::test]
+async fn idle_greeting_adapts_to_rhythm_and_absence() {
+    let (runtime, _rx) = test_runtime();
+
+    let result = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_idle_greeting",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "run_scheduler_job",
+                "id": "idle_proactive_greeting",
+                "execute": false,
+                "idle_minutes": 3 * 1440
+            })),
+        )
+        .await
+        .unwrap();
+
+    assert!(result.ok);
+    let steps = result.payload["plan"]["steps"].as_array().unwrap();
+    let greeting = steps
+        .iter()
+        .find(|step| step["id"] == "proactive_greeting")
+        .expect("missing proactive greeting step");
+    assert_eq!(
+        greeting["payload"]["time_context"]["absence"],
+        "MultiDayAbsence"
+    );
+    assert!(greeting["payload"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("时间节律"));
+    assert!(greeting["payload"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("更温暖"));
+}
+
+#[tokio::test]
 async fn dispatch_authorized_capability_carries_security_context() {
     let (runtime, mut rx) = test_runtime();
     let probe = Arc::new(SecurityContextProbe::new());

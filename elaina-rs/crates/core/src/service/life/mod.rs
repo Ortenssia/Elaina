@@ -12,7 +12,7 @@ pub mod internal_monologue;
 pub mod needs;
 pub mod time_awareness;
 
-use chrono::{DateTime, Timelike, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -25,7 +25,7 @@ use needs::{
     standard_need_satisfactions, DominantNeed, NeedConfig, NeedSatisfaction, NeedSatisfactionKind,
     NeedVector,
 };
-use time_awareness::{TimeContext, TimePhase};
+use time_awareness::{DailyRhythmProfile, TimeContext, TimePhase};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LifeEventRecord {
@@ -143,13 +143,17 @@ impl LifeEngine {
         let previous_energy = self.state.energy.label().to_string();
         let previous_phase = self.state.time_context.phase;
 
-        // 1. Update time context
-        self.state.time_context = TimeContext::from_utc(now, minutes_since_interaction);
+        // 1. Update local time context and rhythm profile
+        self.state.time_context = TimeContext::from_utc_local(now, minutes_since_interaction);
+        let rhythm = self.state.time_context.rhythm_profile();
 
-        // 2. Decay emotion toward baseline
+        // 2. Decay emotion toward the current rhythm baseline
+        let mut rhythm_emotion_config = self.config.emotion.clone();
+        rhythm_emotion_config.baseline_valence = rhythm.emotion_baseline_valence;
+        rhythm_emotion_config.baseline_arousal = rhythm.emotion_baseline_arousal;
         self.state
             .emotion
-            .decay(&self.config.emotion, elapsed_seconds);
+            .decay(&rhythm_emotion_config, elapsed_seconds);
 
         // 3. Grow needs (deprivation over time)
         self.state.needs.grow(&self.config.need, elapsed_seconds);
@@ -183,10 +187,15 @@ impl LifeEngine {
             }
         }
 
-        // 6. Update energy based on time of day
-        self.state
-            .energy
-            .update(&self.config.energy, elapsed_seconds, now.hour() as u8);
+        // 6. Update energy based on local rhythm
+        let mut rhythm_energy_config = self.config.energy.clone();
+        rhythm_energy_config.recharge_per_second *= rhythm.energy_recharge_multiplier;
+        rhythm_energy_config.drain_per_second *= rhythm.energy_drain_multiplier;
+        self.state.energy.update(
+            &rhythm_energy_config,
+            elapsed_seconds,
+            self.state.time_context.local_hour,
+        );
 
         // 7. Apply time-of-day emotion modulation
         self.apply_time_phase_emotion();
@@ -304,7 +313,8 @@ impl LifeEngine {
                 "expression": self.state.needs.expression,
                 "connection": self.state.needs.connection,
                 "rest": self.state.needs.rest,
-                "dominant": format!("{:?}", self.state.needs.dominant()),
+                "dominant": format!("{:?}", self.rhythm_weighted_dominant_need()),
+                "dominant_raw": format!("{:?}", self.state.needs.dominant()),
                 "hint": self.state.needs.behavioral_hint(),
             },
             "emotion": {
@@ -324,8 +334,16 @@ impl LifeEngine {
                 "day_of_week": self.state.time_context.day_of_week,
                 "is_weekend": self.state.time_context.is_weekend(),
                 "season": format!("{:?}", self.state.time_context.season),
+                "local_hour": self.state.time_context.local_hour,
+                "utc_offset_minutes": self.state.time_context.utc_offset_minutes,
                 "minutes_since_last_interaction": self.state.time_context.minutes_since_last_interaction,
+                "days_since_last_interaction": self.state.time_context.days_since_last_interaction,
+                "absence": format!("{:?}", self.state.time_context.absence),
+                "absence_guidance": self.state.time_context.absence.guidance(),
                 "description": self.state.time_context.description(),
+                "dialogue_context": self.state.time_context.dialogue_context_summary(),
+                "season_hint": self.state.time_context.season.cultural_hint(),
+                "rhythm": self.rhythm_snapshot(),
             },
             "expression": self.expression_advice(),
         })
@@ -394,21 +412,53 @@ impl LifeEngine {
         let mood = self.state.emotion.mood_label();
         let expression_id = expression_id_for_mood(mood);
         let voice_tone = voice_tone_for_mood(mood);
-        let need = self.state.needs.dominant();
+        let need = self.rhythm_weighted_dominant_need();
+        let rhythm = self.state.time_context.rhythm_profile();
         serde_json::json!({
             "mood": mood,
             "expression_id": expression_id,
             "motion_group": format!("mood_{}", mood.to_ascii_lowercase()),
             "voice_tone": voice_tone,
-            "dialogue_style": dialogue_style_for_state(mood, need, self.state.energy.label(), self.state.time_context.phase),
+            "dialogue_style": dialogue_style_for_state(mood, need, self.state.energy.label(), rhythm, self.state.time_context.absence.guidance()),
             "need_hint": self.state.needs.behavioral_hint(),
             "trace": {
                 "emotion_event": self.state.last_emotion_event,
                 "dominant_need": format!("{:?}", need),
+                "dominant_need_raw": format!("{:?}", self.state.needs.dominant()),
                 "energy": self.state.energy.label(),
                 "time_phase": format!("{:?}", self.state.time_context.phase),
+                "rhythm_profile": rhythm.id,
             }
         })
+    }
+
+    fn rhythm_snapshot(&self) -> serde_json::Value {
+        let rhythm = self.state.time_context.rhythm_profile();
+        serde_json::json!({
+            "id": rhythm.id,
+            "label": rhythm.label,
+            "dialogue_tone": rhythm.dialogue_tone,
+            "greeting_style": rhythm.greeting_style,
+            "proactive_weight": rhythm.proactive_weight,
+            "emotion_baseline": {
+                "valence": rhythm.emotion_baseline_valence,
+                "arousal": rhythm.emotion_baseline_arousal,
+            },
+            "need_weights": {
+                "curiosity": rhythm.curiosity_weight,
+                "expression": rhythm.expression_weight,
+                "connection": rhythm.connection_weight,
+                "rest": rhythm.rest_weight,
+            },
+            "energy_multipliers": {
+                "recharge": rhythm.energy_recharge_multiplier,
+                "drain": rhythm.energy_drain_multiplier,
+            },
+        })
+    }
+
+    fn rhythm_weighted_dominant_need(&self) -> DominantNeed {
+        rhythm_weighted_dominant_need(self.state.needs, self.state.time_context.rhythm_profile())
     }
 
     fn generate_tick_monologue(
@@ -420,6 +470,18 @@ impl LifeEngine {
         previous_phase: TimePhase,
         minutes_since_interaction: Option<i64>,
     ) {
+        if let Some(minutes) = minutes_since_interaction {
+            if minutes >= 120 && self.state.tick_count % 30 == 0 {
+                self.push_monologue(
+                    MonologueKind::Observation,
+                    format!("It has been quiet for about {minutes} minutes. I can stay present without demanding attention."),
+                    now,
+                    "long_idle",
+                );
+                return;
+            }
+        }
+
         let mood = self.state.emotion.mood_label();
         if mood != previous_mood {
             self.push_monologue(
@@ -440,18 +502,6 @@ impl LifeEngine {
                 "dominant_need_shift",
             );
             return;
-        }
-
-        if let Some(minutes) = minutes_since_interaction {
-            if minutes >= 120 && self.state.tick_count % 30 == 0 {
-                self.push_monologue(
-                    MonologueKind::Observation,
-                    format!("It has been quiet for about {minutes} minutes. I can stay present without demanding attention."),
-                    now,
-                    "long_idle",
-                );
-                return;
-            }
         }
 
         let energy = self.state.energy.label();
@@ -605,7 +655,8 @@ fn dialogue_style_for_state(
     mood: &str,
     need: DominantNeed,
     energy: &str,
-    phase: TimePhase,
+    rhythm: DailyRhythmProfile,
+    absence_guidance: &str,
 ) -> String {
     let need_hint = match need {
         DominantNeed::Curiosity => "ask one grounded question",
@@ -614,11 +665,8 @@ fn dialogue_style_for_state(
         DominantNeed::Rest => "keep responses quiet and low-effort",
     };
     format!(
-        "{} mood; {}; {}; {}",
-        mood,
-        need_hint,
-        energy,
-        phase.dialogue_tone()
+        "{} mood; {}; {}; {}; {}; {}",
+        mood, need_hint, energy, rhythm.label, rhythm.dialogue_tone, absence_guidance
     )
 }
 
@@ -629,6 +677,29 @@ fn need_value(needs: NeedVector, need: DominantNeed) -> f64 {
         DominantNeed::Connection => needs.connection,
         DominantNeed::Rest => needs.rest,
     }
+}
+
+fn rhythm_weighted_dominant_need(needs: NeedVector, rhythm: DailyRhythmProfile) -> DominantNeed {
+    let weighted = [
+        (
+            DominantNeed::Curiosity,
+            needs.curiosity * rhythm.curiosity_weight,
+        ),
+        (
+            DominantNeed::Expression,
+            needs.expression * rhythm.expression_weight,
+        ),
+        (
+            DominantNeed::Connection,
+            needs.connection * rhythm.connection_weight,
+        ),
+        (DominantNeed::Rest, needs.rest * rhythm.rest_weight),
+    ];
+    weighted
+        .into_iter()
+        .max_by(|(_, left), (_, right)| left.total_cmp(right))
+        .map(|(need, _)| need)
+        .unwrap_or(DominantNeed::Curiosity)
 }
 
 fn effect_label_for_emotion_event(kind: EmotionEventKind) -> &'static str {
@@ -935,6 +1006,49 @@ mod tests {
         assert_eq!(snapshot["emotion"]["mood"], "Upset");
         assert_eq!(snapshot["expression"]["expression_id"], "angry");
         assert_eq!(snapshot["expression"]["voice_tone"], "low and careful");
+    }
+
+    #[test]
+    fn rhythm_profile_shifts_dialogue_style_and_need_priority() {
+        let world_dir = test_world_dir("rhythm_style");
+        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        engine.state.needs.connection = 0.61;
+        engine.state.needs.rest = 0.55;
+        engine.state.time_context = TimeContext::from_utc_with_offset(Utc::now(), Some(30), 0);
+        engine.state.time_context.phase = TimePhase::Evening;
+        let evening = engine.snapshot();
+
+        engine.state.time_context.phase = TimePhase::Night;
+        let night = engine.snapshot();
+
+        assert!(evening["expression"]["dialogue_style"]
+            .as_str()
+            .unwrap()
+            .contains("Evening"));
+        assert!(night["expression"]["dialogue_style"]
+            .as_str()
+            .unwrap()
+            .contains("Night"));
+        assert_ne!(evening["needs"]["dominant"], night["needs"]["dominant"]);
+    }
+
+    #[test]
+    fn snapshot_exposes_absence_and_rhythm_context() {
+        let world_dir = test_world_dir("time_snapshot");
+        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        engine.state.last_interaction_at = Some(engine.state.last_tick_at - Duration::days(3));
+        let now = engine.state.last_tick_at + Duration::minutes(2);
+
+        engine.tick(now);
+        let snapshot = engine.snapshot();
+
+        assert_eq!(snapshot["time"]["days_since_last_interaction"], 3);
+        assert_eq!(snapshot["time"]["absence"], "MultiDayAbsence");
+        assert!(snapshot["time"]["rhythm"]["dialogue_tone"].is_string());
+        assert!(snapshot["time"]["dialogue_context"]
+            .as_str()
+            .unwrap()
+            .contains("meaningful"));
     }
 
     #[test]

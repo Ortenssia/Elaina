@@ -300,6 +300,7 @@ export interface LifeStateSnapshot {
     connection: number;
     rest: number;
     dominant: string;
+    dominant_raw?: string;
     hint: string;
   };
   emotion: {
@@ -323,8 +324,36 @@ export interface LifeStateSnapshot {
     day_of_week: number;
     is_weekend: boolean;
     season: string;
+    local_hour?: number;
+    utc_offset_minutes?: number;
     minutes_since_last_interaction?: number | null;
+    days_since_last_interaction?: number | null;
+    absence?: string;
+    absence_guidance?: string;
     description: string;
+    dialogue_context?: string;
+    season_hint?: string;
+    rhythm?: {
+      id: string;
+      label: string;
+      dialogue_tone: string;
+      greeting_style: string;
+      proactive_weight: number;
+      emotion_baseline: {
+        valence: number;
+        arousal: number;
+      };
+      need_weights: {
+        curiosity: number;
+        expression: number;
+        connection: number;
+        rest: number;
+      };
+      energy_multipliers: {
+        recharge: number;
+        drain: number;
+      };
+    };
   };
   expression: {
     mood: string;

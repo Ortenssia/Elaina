@@ -278,13 +278,27 @@ impl super::AppRuntime {
                     "dialogue_default": "not_injected",
                 }),
             ),
+            readiness_check(
+                "daily_rhythm",
+                self.life_state_snapshot()
+                    .ok()
+                    .and_then(|snapshot| snapshot.get("time").cloned())
+                    .and_then(|time| time.get("rhythm").cloned())
+                    .is_some(),
+                serde_json::json!({
+                    "scope": "life_state.time.rhythm",
+                    "local_time_phase": true,
+                    "absence_guidance": true,
+                    "dialogue_prompt": "public_time_context_only",
+                }),
+            ),
         ];
         let ready = checks
             .iter()
             .all(|check| check["ok"].as_bool().unwrap_or(false));
 
         Ok(serde_json::json!({
-            "version": "object-architecture-v5.2.0",
+            "version": "object-architecture-v5.3.0",
             "ready": ready,
             "checks": checks,
         }))
@@ -307,7 +321,7 @@ impl super::AppRuntime {
     ) -> Result<crate::service::diagnostics::DiagnosticsBundle> {
         Ok(build_diagnostics_bundle(
             serde_json::json!({
-                "version": "object-architecture-v5.2.0",
+                "version": "object-architecture-v5.3.0",
                 "ready": self.scheduler_state_path.exists(),
                 "source": "diagnostics_snapshot"
             }),

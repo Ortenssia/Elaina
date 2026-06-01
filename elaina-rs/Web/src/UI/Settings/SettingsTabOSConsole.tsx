@@ -240,8 +240,11 @@ export const SettingsTabOSConsole = ({
                 <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
                   Emotion & Drive
                 </div>
-                <div className="mt-1 text-lg font-black text-[var(--elaina-gold)]">
+              <div className="mt-1 text-lg font-black text-[var(--elaina-gold)]">
                   {lifeState?.emotion.mood ?? "unknown"} / {lifeState?.needs.dominant ?? "unknown"}
+                </div>
+                <div className="mt-0.5 font-mono text-[10px] text-[var(--elaina-text-muted)]">
+                  rhythm: {lifeState?.time.rhythm?.id ?? "unknown"} · raw need {lifeState?.needs.dominant_raw ?? "unknown"}
                 </div>
               </div>
               <span className={`rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(Boolean(lifeState?.energy.can_be_proactive))}`}>
@@ -260,6 +263,12 @@ export const SettingsTabOSConsole = ({
               <MiniStat label="Energy" value={`${lifePct(lifeState?.energy.level)} ${lifeState?.energy.label ?? ""}`} />
               <MiniStat label="Ticks" value={`${lifeState?.tick_count ?? 0}`} />
             </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <MiniStat label="Local Hour" value={`${lifeState?.time.local_hour ?? "--"}`} />
+              <MiniStat label="Absence" value={lifeState?.time.absence ?? "unknown"} />
+              <MiniStat label="Days Away" value={`${lifeState?.time.days_since_last_interaction ?? 0}`} />
+              <MiniStat label="Proactive" value={lifePct(lifeState?.time.rhythm?.proactive_weight)} />
+            </div>
             <div className="mt-3 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
               {lifeState?.needs.hint ?? "life_state 尚未读取。"}
             </div>
@@ -276,6 +285,9 @@ export const SettingsTabOSConsole = ({
               <div className="mt-2 text-[11px] leading-relaxed text-[var(--elaina-text-muted)]">
                 voice: {lifeState?.expression.voice_tone ?? "balanced"}
               </div>
+              <div className="mt-1 text-[10px] leading-relaxed text-sky-300">
+                rhythm: {lifeState?.time.rhythm?.label ?? "not loaded"} · greeting: {lifeState?.time.rhythm?.greeting_style ?? "unknown"}
+              </div>
               <div className="mt-2 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
                 {lifeState?.expression.dialogue_style ?? "no dialogue style advice loaded"}
               </div>
@@ -288,6 +300,12 @@ export const SettingsTabOSConsole = ({
               </div>
               <div className="mt-2 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
                 {lifeState?.time.description ?? "time context not loaded"}
+              </div>
+              <div className="mt-2 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+                {lifeState?.time.absence_guidance ?? "absence guidance not loaded"}
+              </div>
+              <div className="mt-2 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+                {lifeState?.time.season_hint ?? "season hint not loaded"}
               </div>
               <div className="mt-2 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
                 last event: {lifeState?.emotion.last_event?.kind ?? "none"} · {lifeState?.emotion.last_event?.effect ?? "no trigger yet"}
