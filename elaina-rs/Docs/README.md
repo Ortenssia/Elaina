@@ -7,7 +7,7 @@ This directory is organized by how a document should be used.
 Read these first when changing `crates/core`.
 
 - [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md) — current ownership, dependency, locality, and layer-boundary rules.
-- [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md) — historical cleanup plan plus current remaining structural work.
+- [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md) — completed root organization cleanup plan and residual audit notes.
 - [CORE_BOUNDARY_CONVERGENCE_PLAN.md](./CORE_BOUNDARY_CONVERGENCE_PLAN.md) — phased plan to make code conform to the current boundary standard.
 - [architecture_layers/README.md](./architecture_layers/README.md) — layer documentation index.
 

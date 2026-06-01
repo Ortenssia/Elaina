@@ -13,6 +13,49 @@ This document is the migration plan for turning the Rust core layout into a stru
 
 Next-stage internal boundary rules live in [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md). The phased code-movement plan lives in [CORE_BOUNDARY_CONVERGENCE_PLAN.md](./CORE_BOUNDARY_CONVERGENCE_PLAN.md). These standards define the local-first rule for future changes: start in the owner folder, expand only when a boundary is crossed, and require wider review for interface, runtime policy, persistence, protocol, or bootstrap changes.
 
+## Current Completion Status
+
+Status on 2026-06-02: this plan is complete as a root organization refactor. The current `crates/core/src` root matches the intended ownership model:
+
+```text
+bin/
+domain/
+engine/
+infra/
+interface/
+ops/
+plugin/
+renderer/
+runtime/
+service/
+```
+
+The follow-up boundary convergence is also implemented for the high-risk areas that this plan called out:
+
+- Life OS is split by boundary: `domain/life` owns state and rules, `engine/life` owns `LifeEngine`, and `infra/life_persistence.rs` owns JSON persistence.
+- Memory is split by boundary: `domain/memory` owns pure models/rules/profile/semantic scheduling, while repository-backed and provider-backed workflows live in `service/memory`.
+- Provider clients moved out of `service/providers` and now live under `infra/providers`.
+- Root compatibility re-exports were removed: use `crate::runtime`, `crate::domain::{life, task, memory}`, and current owner modules directly.
+- Core boundary checks are automated by `npm run check:core-boundaries`.
+
+Current inspection verified:
+
+```text
+cargo check --workspace
+cargo test -p elaina-core -- --test-threads=1
+npm run check:protocol
+npm run check:release-gate
+npm run check:core-boundaries
+npm run build
+```
+
+Residual audit items are no longer blockers for this plan:
+
+- `domain/memory/scheduler.rs` still reads `infra::loader::config::MemoryConfig`; this is a small configuration coupling to remove if memory config becomes a pure interface/domain DTO.
+- `engine/life` still calls `infra::life_persistence`; this is an explicit allowed exception in the current boundary check, but can be inverted later if engine purity becomes stricter.
+- `infra/loader/bootstrap.rs` remains a broad composition root; keep it thin and move policy into runtime, domain, engine, or services.
+- `service/proactive_os.rs` remains in service as reusable mode/policy evaluation; move it closer to runtime only if it starts owning runtime lifecycle or persistence policy.
+
 ## Historical Starting Snapshot
 
 Root modules before the cleanup:
@@ -84,21 +127,25 @@ crates/core/src/
     speech/
     media/
     vision/
-    providers/
+    memory/
     agent/
   infra/              # Persistence, loading, scheduler storage, supervisor, filesystem/VFS support.
     database/
     loader/
+    providers/
+    life_persistence.rs
     scheduler/
     supervisor/
     vfs/
   engine/             # Agent behavior loops: decisions, state machines, dialogue/Life loop, scheduling logic.
+    life/
   renderer/           # Render-state objects, layout resources, hit-test renderables.
   plugin/             # Plugin manifests and runtime discovery.
   ops/                # Diagnostics, release gates, smoke/evidence helpers.
+  bin/                # Smoke binaries and executable entry points.
 ```
 
-The goal is not to create more folders for their own sake. Eight top-level modules, each explainable in one sentence without "and also." The rule is:
+The goal is not to create more folders for their own sake. Each top-level module should be explainable in one sentence without "and also." The rule is:
 
 ```text
 interface = shared foundation — protocol traits, event types, EventBus transport (importable by ALL layers)
@@ -110,6 +157,7 @@ engine    = agent behavior loops — decisions, state machines, dialogue/Life lo
 renderer  = render-state objects, layout resources, hit-test regions
 plugin    = plugin manifests and runtime discovery
 ops       = validation, diagnostics, release evidence
+bin       = smoke binaries and executable entry points
 ```
 
 ## Current Snapshot After Cleanup
@@ -142,12 +190,13 @@ The top-level structure is no longer the confusing part. The remaining cleanup i
 Execution status:
 
 - Phase 1 is implemented in the current worktree: `crates/core/src/runtime` exists, `lib.rs` exposes `pub mod runtime`, and the temporary `interface::runtime` compatibility re-export has been removed.
-- Phase 2 is implemented in the current worktree: `crates/core/src/domain` exists, `domain/life`, `domain/task.rs`, and `domain/memory` are the primary module paths, and the temporary `service::{life, task, memory}` compatibility re-exports have been removed.
+- Phase 2 is implemented in the current worktree: `crates/core/src/domain` exists, `domain/life`, `domain/task.rs`, and `domain/memory` own pure domain state/rules/models. Provider-backed memory workflows now live in `service/memory`, and the temporary `service::{life, task, memory}` compatibility re-exports have been removed.
 - Phase 2.5 (eventbus merge) is implemented: `eventbus/` no longer exists as a top-level module; its content is split into `interface/event_types.rs`, `interface/bus.rs`, and `interface/bus_mirror.rs`. All `crate::eventbus::*` imports updated to `crate::interface::*` across the workspace.
 - Phase 3 (settings split) is implemented: `runtime/settings/` contains 11 files — `mod.rs` (dispatch), `read.rs`/`write.rs` (thin delegation), plus 8 scope modules (`config.rs`, `character.rs`, `memory.rs`, `scheduler.rs`, `tasks.rs`, `diagnostics.rs`, `life.rs`, `release.rs`).
-- Phase 4 (infra consolidation) is implemented: `loader/`, `supervisor/`, `vfs/`, and `scheduler` all moved into `infra/`. Bulk path updates via sed across workspace.
+- Phase 4 (infra consolidation) is implemented: `loader/`, `supervisor/`, `vfs/`, `scheduler`, provider clients, and Life persistence all moved into `infra/`. Bulk path updates via sed across workspace.
 - Phase 5 (ops extraction) is implemented: diagnostics, release_gate, v3_release, v4_release, soak_tests moved from `service/` to `ops/`.
 - Phase 6 (placeholder cleanup) is implemented: `mainlayer/`, `shared/`, `ui/` removed as dead code (zero importers).
+- Follow-up convergence is implemented: `LifeEngine` moved to `engine/life`, memory service operations moved to `service/memory`, concrete provider clients moved to `infra/providers`, and `npm run check:core-boundaries` guards the new dependency rules.
 - Import policy enforcement: cross-cutting value types (`LoreEntry`, `ParsedReply`, `HitZone`, `HitRect`, `OutfitVoiceGroups`, `ExpressionMap`, `OutfitDescriptor`, `CharacterDescriptor`, `VoiceDescriptor` etc.) lifted into `interface/`. `interface/` layer now has zero imports from `service`, `database`, `infra`, `runtime`, or `domain`.
 
 ## Internal Folder Audit
@@ -160,14 +209,20 @@ Clean or acceptable:
 - `runtime/settings/`: split by scope and still owned by runtime dispatch.
 - `ops/`: diagnostics, release gates, and soak tests are no longer under `service/`.
 - `infra/`: persistence, loader, scheduler storage, supervisor, and VFS are consolidated under one root.
-- `domain/life` and `domain/task`: domain-shaped modules with deterministic state and policy types.
+- `infra/providers`: concrete LLM/TTS/ASR/provider clients are consolidated outside service.
+- `domain/life`: owns pure Life state, config, emotion, needs, energy, relationship, time awareness, monologue, intents, and deterministic rules.
+- `engine/life`: owns `LifeEngine` behavior-loop orchestration.
+- `domain/task`: owns task/action state and deterministic defaults.
+- `domain/memory`: owns pure memory profile, models, rules, semantic scoring, and scheduler rules.
+- `service/memory`: owns repository-backed and provider-backed memory abilities.
 
-Still mixed:
+Residual boundary debt:
 
-- `domain/memory` directly imports `infra::database`, `infra::loader::config`, and `service::providers::OpenAiCompatClient`. This is useful operational code, but it is not a pure domain boundary yet. Target cleanup: split pure memory scoring/rules/models from repository-backed adapters and provider-backed embedding/consolidation services.
+- `domain/memory/scheduler.rs` still imports `infra::loader::config::MemoryConfig`. This is small and explicit; remove it later by moving memory config into an interface/domain-owned DTO if the config boundary tightens.
+- `engine/life` imports `infra::life_persistence`. This is currently allowed by the boundary checker as the one engine persistence exception; invert that dependency later only if `engine` must become strictly persistence-free.
 - `infra/loader/bootstrap.rs` wires runtime, engines, renderers, services, provider catalog, and memory service. That is normal composition work, but it is a broad assembly file and should stay thin.
 - `service/proactive_os.rs` depends on scheduler and security persistence types. It may belong closer to runtime policy if it grows beyond reusable mode evaluation.
-- `engine/` is the agent behavior layer, not the OS lifecycle host and not the external provider layer. It should orchestrate domain rules and service abilities. `LifeEngine` should eventually split into `domain/life` state/rules, `engine/life` loop orchestration, `infra` persistence, and `runtime` execution policy.
+- `engine/` is the agent behavior layer, not the OS lifecycle host and not the external provider layer. It should orchestrate domain rules and service abilities.
 
 ### Phase 1: Restore Interface Purity
 
@@ -221,15 +276,19 @@ Move stateful kernels out of `service/`.
 ```text
 service/life/         -> domain/life/   [done]
 service/task.rs       -> domain/task.rs [done]
-service/memory/       -> domain/memory/ [done]
+service/memory/ pure models/rules/profile/scheduler/semantic -> domain/memory/ [done]
+repository/provider-backed memory operations                  -> service/memory/ [done]
 ```
 
 Notes:
 
-- `domain/life` should continue to own `LifeEngine`, `LifeState`, emotion, needs, energy, relationship, time awareness, monologue, and intents.
+- `domain/life` owns `LifeState`, config, emotion, needs, energy, relationship, time awareness, monologue, intents, and deterministic rules.
+- `engine/life` owns `LifeEngine` behavior-loop orchestration.
+- `infra/life_persistence.rs` owns Life state JSON load/save.
 - `domain/task` should own `TaskRecord`, `ActionPlan`, stores, default action steps, and artifact references.
-- `domain/memory` should own memory profile/context/rules/semantic scheduling logic.
-- Database repository traits now live in `infra/database/mod.rs`. `domain/memory` still consumes those repository traits directly, which is tracked in the internal folder audit.
+- `domain/memory` should own memory profile/rules/models/semantic scheduling logic.
+- `service/memory` should own context building, semantic retrieval, consolidation, lore building, maintenance, and any provider/repository-backed memory workflow.
+- Database repository traits now live in `infra/database/mod.rs`; concrete memory workflows consume them through `service/memory`.
 
 Migration result:
 
@@ -447,6 +506,8 @@ Known current formatting risk:
 
 ## Immediate Next Actions
 
-1. Follow [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md) for all new core movement.
-2. Execute [CORE_BOUNDARY_CONVERGENCE_PLAN.md](./CORE_BOUNDARY_CONVERGENCE_PLAN.md) in phases, starting with Life OS and Memory boundary splits.
-3. Keep `infra/loader/bootstrap.rs` as a thin composition root; move any new policy logic into runtime, domain, engine, or services instead of expanding bootstrap.
+1. Treat this document as the completed historical root organization plan.
+2. Use [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md) as the active rulebook for new core movement.
+3. Use [CORE_BOUNDARY_CONVERGENCE_PLAN.md](./CORE_BOUNDARY_CONVERGENCE_PLAN.md) as the completed phase log and maintenance checklist for boundary drift.
+4. Keep `infra/loader/bootstrap.rs` as a thin composition root; move any new policy logic into runtime, domain, engine, or services instead of expanding bootstrap.
+5. If tightening further, address only the residual audit edges above: memory config ownership, Life persistence inversion, proactive OS placement, and bootstrap thinness.
