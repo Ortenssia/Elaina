@@ -35,6 +35,8 @@ const files = {
   tauriLib: read("crates", "tauri", "src", "lib.rs"),
   tauriProtocol: read("crates", "tauri", "src", "commands", "protocol.rs"),
   lifeEngine: read("crates", "core", "src", "service", "life", "mod.rs"),
+  internalMonologue: read("crates", "core", "src", "service", "life", "internal_monologue.rs"),
+  settingsOsConsole: read("Web", "src", "UI", "Settings", "SettingsTabOSConsole.tsx"),
 };
 // Combined runtime surface — was runtime.rs before v3.2 modularization
 files.runtime = files.runtimeSettings + files.runtimeGate;
@@ -95,7 +97,7 @@ for (const marker of ["V3ReleaseGateSnapshot", "InstallerUpdateManifest", "Stabl
   }
 }
 
-for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v5.1.0"]) {
+for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v5.2.0"]) {
   if (!files.v4Release.includes(marker) && !files.runtime.includes(marker)) {
     violations.push(`v4 release gate must include ${marker}`);
   }
@@ -173,8 +175,8 @@ for (const semanticEvent of ["MessageRawReceived", "ReplyParsed", "WorldInfoInje
   }
 }
 
-if (!files.runtime.includes('"object-architecture-v5.1.0"')) {
-  violations.push("readiness gate must report object-architecture-v5.1.0");
+if (!files.runtime.includes('"object-architecture-v5.2.0"')) {
+  violations.push("readiness gate must report object-architecture-v5.2.0");
 }
 
 for (const [label, contents] of [
@@ -182,8 +184,8 @@ for (const [label, contents] of [
   ["architecture status", files.statusDoc],
   ["V5 roadmap", files.v5RoadmapDoc],
 ]) {
-  if (!contents.includes("object-architecture-v5.1.0")) {
-    violations.push(`${label} must track object-architecture-v5.1.0`);
+  if (!contents.includes("object-architecture-v5.2.0")) {
+    violations.push(`${label} must track object-architecture-v5.2.0`);
   }
 }
 
@@ -192,7 +194,7 @@ if (!files.roadmapDoc.includes("object-architecture-v4.4.0")) {
   violations.push("v4 roadmap must track object-architecture-v4.4.0");
 }
 
-if (!files.readme.includes("153 passed, 6 ignored") || !files.statusDoc.includes("153 passed, 6 ignored")) {
+if (!files.readme.includes("157 passed, 6 ignored") || !files.statusDoc.includes("157 passed, 6 ignored")) {
   violations.push("release docs must record the current elaina-core test count");
 }
 
@@ -233,9 +235,27 @@ if (!files.statusDoc.includes("v5.1.0") || !files.statusDoc.includes("Expression
   violations.push("architecture status must document v5.1 expression and drive maturity");
 }
 
+for (const marker of ["InternalMonologue", "MonologueKind", "DEFAULT_MONOLOGUE_CAPACITY", "recent"]) {
+  if (!files.internalMonologue.includes(marker)) {
+    violations.push(`v5.2 internal monologue module must include ${marker}`);
+  }
+}
+
+if (!files.runtime.includes('"internal_monologue"') || !files.commandBus.includes("getInternalMonologue")) {
+  violations.push("v5.2 must expose settings_read internal_monologue through backend and frontend");
+}
+
+if (!files.lifeEngine.includes("internal_monologue_snapshot") || !files.lifeEngine.includes("monologue_for_emotion_event")) {
+  violations.push("v5.2 LifeEngine must generate and snapshot private monologue entries");
+}
+
+if (!files.settingsOsConsole.includes("Internal Monologue") || !files.settingsOsConsole.includes("Private Thought Stream")) {
+  violations.push("v5.2 OS Console must display the read-only Internal Monologue viewer");
+}
+
 const V5_ROADMAP = read("Docs", "V5_ROADMAP.md");
-if (!V5_ROADMAP.includes("Life Engine") || !V5_ROADMAP.includes("object-architecture-v5.1.0")) {
-  violations.push("V5 roadmap must define the Life Engine and v5.1.0 target");
+if (!V5_ROADMAP.includes("Life Engine") || !V5_ROADMAP.includes("object-architecture-v5.2.0")) {
+  violations.push("V5 roadmap must define the Life Engine and v5.2.0 target");
 }
 
 if (!files.readme.includes("V5_ROADMAP.md")) {

@@ -2,11 +2,11 @@
 
 ## Current Version
 
-`object-architecture-v5.1.0`
+`object-architecture-v5.2.0`
 
-v5.1.0 is the Emotion & Drive maturity release. It keeps the v5.0 Life Engine foundation, then makes emotion events traceable, maps emotion/need/energy/time into expression advice, connects dialogue/task events to LifeEngine, and surfaces Life OS state in the OS Console. Memora remains the memory home; Life state lives in `Characters/Elaina/World/Life/life_state.json`. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (153 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+v5.2.0 is the Internal Monologue release. It keeps the v5.1 emotion/drive maturity layer, then adds a persisted private thought stream with typed entries, trigger state references, explicit `settings_read { scope: "internal_monologue" }` access, and a read-only OS Console viewer. Memora remains the memory home; Life state and private monologue live in `Characters/Elaina/World/Life/life_state.json`. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (157 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
 
-v5.1.0 foundation highlights:
+v5.2.0 foundation highlights:
 - `LifeEngine` owns needs, emotion, energy, time context, tick count, and last interaction state.
 - The Tauri scheduler loop ticks LifeEngine every 60 seconds alongside scheduler ticks.
 - Successful text/audio dialogue commands record life interactions, satisfying connection/expression needs and perturbing emotion.
@@ -14,6 +14,10 @@ v5.1.0 foundation highlights:
 - Task completion/failure maps into `TaskCompleted` and `TaskFailed` LifeEngine events.
 - `life_state.expression` provides Expression Advice: mood, expression id, motion group, voice tone, dialogue style, and trace.
 - OS Console displays Life OS emotion, needs, energy, time, and expression advice.
+- `InternalMonologue` stores up to 200 private typed thoughts with emotion/need/energy/time references.
+- Tick thresholds and emotion events generate private `reflection`, `observation`, `desire`, `worry`, `curiosity`, and `memory_trigger` entries.
+- `settings_read { scope: "internal_monologue" }` supports `limit` and `kind` filters and does not inject thoughts into dialogue.
+- OS Console displays a read-only Internal Monologue viewer with recent thoughts and trigger context.
 - `settings_read { scope: "life_state" }` exposes the current internal state snapshot.
 - Life state persists under `Characters/Elaina/World/Life/life_state.json`.
 - `ActionPlan.world_artifacts` records which World artifacts a plan should use.
@@ -466,14 +470,14 @@ Future features should attach to this object layer instead of being added direct
 
 ## Next Version Target
 
-`object-architecture-v5.1.0` (Life OS)
+`object-architecture-v5.2.0` (Life OS)
 
 The v4 companion platform push is closed at `object-architecture-v4.4.0`. Elaina has a body and tools: object protocol, task/action loop, scheduler, proactive modes, World artifacts, browser, memory explainability, and semantic event pipeline.
 
 The next line of work is tracked in [V5_ROADMAP.md](./V5_ROADMAP.md): v5.x gives Elaina a **mind and life** — internal state that evolves independently of user input, emotions with inertia, private thoughts, time awareness, relationship evolution, autonomous intentions, life narrative, and environmental awareness.
 
 The active v4 push is closed:
-- `settings_read { scope: "readiness_gate" }` now returns `object-architecture-v5.1.0` and includes the life engine check.
+- `settings_read { scope: "readiness_gate" }` now returns `object-architecture-v5.2.0` and includes the life engine plus internal monologue checks.
 - `settings_read { scope: "v4_release_gate" }` returns `object-architecture-v4.4.0` with `ready == true`.
 - `settings_write { action: "write_v4_release_evidence" }` writes a final v4 evidence report.
 - `npm run smoke:v4-release` writes v4 release evidence and fails if the gate is not ready.
@@ -487,7 +491,7 @@ The V5 line begins. The Life Engine adds a persistent internal state model that 
 - **LifeEngine tick**: runs every 60s from the Tauri scheduler loop, evolves internal state, persists to `Characters/Elaina/World/Life/life_state.json`.
 - **Dialogue interaction feedback**: successful text/audio dialogue commands call `record_life_interaction()`.
 
-### v5.1 Emotion & Drive Maturity
+### v5.1.0 Emotion & Drive Maturity
 
 - **Emotion event trace**: LifeState records the latest event that perturbed emotion.
 - **Expression Advice**: `life_state.expression` exposes mood, expression id, motion group, voice tone, dialogue style, and trace metadata.
@@ -495,6 +499,15 @@ The V5 line begins. The Life Engine adds a persistent internal state model that 
 - **OS Console dashboard**: needs, emotion, energy, time, and expression advice are visible in the Life OS panel.
 - **No new privilege**: the life engine produces intentions; the existing scheduler, task system, and security model execute them.
 - **Release hygiene**: all existing v4.4 gates must stay green. New gates cover life state persistence, emotion decay, need cycles, and energy model.
+
+### v5.2 Internal Monologue
+
+- **Private ring buffer**: `InternalMonologue` persists up to 200 local entries inside LifeState.
+- **Typed thoughts**: entries are `reflection`, `observation`, `desire`, `worry`, `curiosity`, or `memory_trigger`.
+- **Trigger references**: every entry records mood, valence/arousal, dominant need, need values, energy, time phase, idle minutes, and tick count.
+- **Event generation**: compliments create positive reflection entries; criticism/task failure creates worry; long idle and threshold shifts create observations/desires.
+- **Explicit read scope**: `settings_read { scope: "internal_monologue" }` supports `limit` and `kind` filters and reports `promoted_to_dialogue: false`.
+- **OS Console viewer**: recent private thoughts are visible as a read-only diagnostic surface.
 
 ### v5 runway
 

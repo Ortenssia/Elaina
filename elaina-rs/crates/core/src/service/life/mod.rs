@@ -8,6 +8,7 @@
 
 pub mod emotion;
 pub mod energy;
+pub mod internal_monologue;
 pub mod needs;
 pub mod time_awareness;
 
@@ -15,9 +16,15 @@ use chrono::{DateTime, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-use emotion::{EmotionConfig, EmotionEvent, EmotionEventKind, EmotionVector, standard_emotion_events};
+use emotion::{
+    standard_emotion_events, EmotionConfig, EmotionEvent, EmotionEventKind, EmotionVector,
+};
 use energy::{EnergyConfig, EnergyLevel};
-use needs::{DominantNeed, NeedConfig, NeedSatisfaction, NeedSatisfactionKind, NeedVector, standard_need_satisfactions};
+use internal_monologue::{InternalMonologue, MonologueEntry, MonologueKind, MonologueStateRef};
+use needs::{
+    standard_need_satisfactions, DominantNeed, NeedConfig, NeedSatisfaction, NeedSatisfactionKind,
+    NeedVector,
+};
 use time_awareness::{TimeContext, TimePhase};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +47,8 @@ pub struct LifeState {
     pub last_interaction_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub last_emotion_event: Option<LifeEventRecord>,
+    #[serde(default)]
+    pub internal_monologue: InternalMonologue,
 }
 
 impl Default for LifeState {
@@ -54,6 +63,7 @@ impl Default for LifeState {
             tick_count: 0,
             last_interaction_at: None,
             last_emotion_event: None,
+            internal_monologue: InternalMonologue::default(),
         }
     }
 }
@@ -96,7 +106,8 @@ impl LifeEngine {
     pub fn new(world_dir: &Path, config: LifeConfig) -> Self {
         let life_dir = world_dir.join("Life");
         let state_path = life_dir.join("life_state.json");
-        let state = Self::load_state(&state_path).unwrap_or_default();
+        let mut state = Self::load_state(&state_path).unwrap_or_default();
+        state.internal_monologue.enforce_capacity();
         let emotion_events = standard_emotion_events();
         let need_satisfactions = standard_need_satisfactions();
 
@@ -116,22 +127,24 @@ impl LifeEngine {
             return false;
         }
 
-        let elapsed_seconds = (now - self.state.last_tick_at)
-            .num_seconds()
-            .max(0) as f64;
+        let elapsed_seconds = (now - self.state.last_tick_at).num_seconds().max(0) as f64;
 
         // Don't tick if not enough time has passed
         if elapsed_seconds < self.config.tick_interval_seconds as f64 {
             return false;
         }
 
-        let minutes_since_interaction = self.state.last_interaction_at.map(|last| {
-            (now - last).num_minutes().max(0)
-        });
+        let minutes_since_interaction = self
+            .state
+            .last_interaction_at
+            .map(|last| (now - last).num_minutes().max(0));
+        let previous_mood = self.state.emotion.mood_label().to_string();
+        let previous_need = self.state.needs.dominant();
+        let previous_energy = self.state.energy.label().to_string();
+        let previous_phase = self.state.time_context.phase;
 
         // 1. Update time context
-        self.state.time_context =
-            TimeContext::from_utc(now, minutes_since_interaction);
+        self.state.time_context = TimeContext::from_utc(now, minutes_since_interaction);
 
         // 2. Decay emotion toward baseline
         self.state
@@ -171,11 +184,9 @@ impl LifeEngine {
         }
 
         // 6. Update energy based on time of day
-        self.state.energy.update(
-            &self.config.energy,
-            elapsed_seconds,
-            now.hour() as u8,
-        );
+        self.state
+            .energy
+            .update(&self.config.energy, elapsed_seconds, now.hour() as u8);
 
         // 7. Apply time-of-day emotion modulation
         self.apply_time_phase_emotion();
@@ -184,7 +195,17 @@ impl LifeEngine {
         self.state.last_tick_at = now;
         self.state.tick_count += 1;
 
-        // 9. Persist
+        // 9. Private thought stream
+        self.generate_tick_monologue(
+            now,
+            &previous_mood,
+            previous_need,
+            &previous_energy,
+            previous_phase,
+            minutes_since_interaction,
+        );
+
+        // 10. Persist
         if let Err(error) = self.save_state() {
             tracing::warn!("Failed to persist life state: {error}");
         }
@@ -229,12 +250,9 @@ impl LifeEngine {
 
     /// Record a specific emotion event (compliment, criticism, task completion, etc.).
     pub fn record_emotion_event(&mut self, kind: EmotionEventKind) {
+        let now = Utc::now();
         if let Some(event) = self.emotion_events.iter().find(|e| e.kind == kind).cloned() {
-            self.apply_emotion_event(
-                &event,
-                Utc::now(),
-                effect_label_for_emotion_event(kind),
-            );
+            self.apply_emotion_event(&event, now, effect_label_for_emotion_event(kind));
         }
 
         // Map certain emotion events to need satisfactions
@@ -258,6 +276,15 @@ impl LifeEngine {
                 }
             }
             _ => {}
+        }
+
+        if let Some((entry_kind, thought)) = monologue_for_emotion_event(kind) {
+            self.push_monologue(
+                entry_kind,
+                thought,
+                now,
+                effect_label_for_emotion_event(kind),
+            );
         }
 
         if let Err(error) = self.save_state() {
@@ -304,6 +331,22 @@ impl LifeEngine {
         })
     }
 
+    pub fn internal_monologue_snapshot(
+        &self,
+        limit: usize,
+        kind: Option<MonologueKind>,
+    ) -> serde_json::Value {
+        let entries = self.state.internal_monologue.recent(limit, kind);
+        serde_json::json!({
+            "version": "internal-monologue-v1",
+            "private": true,
+            "promoted_to_dialogue": false,
+            "max_entries": self.state.internal_monologue.max_entries,
+            "total_entries": self.state.internal_monologue.entries.len(),
+            "entries": entries,
+        })
+    }
+
     // ── private helpers ──
 
     fn apply_time_phase_emotion(&mut self) {
@@ -318,11 +361,7 @@ impl LifeEngine {
                 .find(|e| e.kind == EmotionEventKind::EveningWindDown)
                 .cloned()
             {
-                self.apply_emotion_event(
-                    &event,
-                    Utc::now(),
-                    "night rhythm reduced arousal",
-                );
+                self.apply_emotion_event(&event, Utc::now(), "night rhythm reduced arousal");
             }
         }
 
@@ -337,11 +376,7 @@ impl LifeEngine {
                 .find(|e| e.kind == EmotionEventKind::MorningWakeUp)
                 .cloned()
             {
-                self.apply_emotion_event(
-                    &event,
-                    Utc::now(),
-                    "morning rhythm raised alertness",
-                );
+                self.apply_emotion_event(&event, Utc::now(), "morning rhythm raised alertness");
             }
         }
     }
@@ -376,15 +411,131 @@ impl LifeEngine {
         })
     }
 
+    fn generate_tick_monologue(
+        &mut self,
+        now: DateTime<Utc>,
+        previous_mood: &str,
+        previous_need: DominantNeed,
+        previous_energy: &str,
+        previous_phase: TimePhase,
+        minutes_since_interaction: Option<i64>,
+    ) {
+        let mood = self.state.emotion.mood_label();
+        if mood != previous_mood {
+            self.push_monologue(
+                MonologueKind::Reflection,
+                format!("My mood moved from {previous_mood} toward {mood}. I should notice that before I speak."),
+                now,
+                "emotion_shift",
+            );
+            return;
+        }
+
+        let need = self.state.needs.dominant();
+        if need != previous_need && need_value(self.state.needs, need) >= 0.65 {
+            self.push_monologue(
+                MonologueKind::Desire,
+                format!("The strongest pull right now is {need:?}; that says something about what I want next."),
+                now,
+                "dominant_need_shift",
+            );
+            return;
+        }
+
+        if let Some(minutes) = minutes_since_interaction {
+            if minutes >= 120 && self.state.tick_count % 30 == 0 {
+                self.push_monologue(
+                    MonologueKind::Observation,
+                    format!("It has been quiet for about {minutes} minutes. I can stay present without demanding attention."),
+                    now,
+                    "long_idle",
+                );
+                return;
+            }
+        }
+
+        let energy = self.state.energy.label();
+        if energy != previous_energy {
+            self.push_monologue(
+                MonologueKind::Observation,
+                format!("My energy feels {energy} now; I should pace myself around that."),
+                now,
+                "energy_shift",
+            );
+            return;
+        }
+
+        if self.state.time_context.phase != previous_phase {
+            self.push_monologue(
+                MonologueKind::Observation,
+                format!(
+                    "The day moved into {:?}; my presence should follow that rhythm.",
+                    self.state.time_context.phase
+                ),
+                now,
+                "time_phase_shift",
+            );
+            return;
+        }
+
+        let need = self.state.needs.dominant();
+        if need_value(self.state.needs, need) >= 0.9 && self.state.tick_count % 20 == 0 {
+            self.push_monologue(
+                MonologueKind::Desire,
+                format!("{need:?} is getting intense. I should look for a gentle, useful outlet."),
+                now,
+                "need_peak",
+            );
+        }
+    }
+
+    fn push_monologue(
+        &mut self,
+        kind: MonologueKind,
+        thought: impl Into<String>,
+        now: DateTime<Utc>,
+        trigger: impl Into<String>,
+    ) {
+        let entry = MonologueEntry {
+            id: format!(
+                "mono-{}-{}",
+                now.timestamp_millis(),
+                self.state.internal_monologue.entries.len()
+            ),
+            kind,
+            thought: thought.into(),
+            created_at: now,
+            trigger: trigger.into(),
+            state: self.monologue_state_ref(),
+        };
+        self.state.internal_monologue.push(entry);
+    }
+
+    fn monologue_state_ref(&self) -> MonologueStateRef {
+        MonologueStateRef {
+            mood: self.state.emotion.mood_label().to_string(),
+            valence: self.state.emotion.valence,
+            arousal: self.state.emotion.arousal,
+            dominant_need: format!("{:?}", self.state.needs.dominant()),
+            curiosity: self.state.needs.curiosity,
+            expression: self.state.needs.expression,
+            connection: self.state.needs.connection,
+            rest: self.state.needs.rest,
+            energy_label: self.state.energy.label().to_string(),
+            energy_level: self.state.energy.level,
+            time_phase: format!("{:?}", self.state.time_context.phase),
+            minutes_since_last_interaction: self.state.time_context.minutes_since_last_interaction,
+            tick_count: self.state.tick_count,
+        }
+    }
+
     fn save_state(&self) -> Result<(), String> {
         let json = serde_json::to_string_pretty(&self.state)
             .map_err(|e| format!("serialize life state: {e}"))?;
         if let Some(parent) = self.state_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("create life dir: {e}"))?;
+            std::fs::create_dir_all(parent).map_err(|e| format!("create life dir: {e}"))?;
         }
-        std::fs::write(&self.state_path, json)
-            .map_err(|e| format!("write life state: {e}"))?;
+        std::fs::write(&self.state_path, json).map_err(|e| format!("write life state: {e}"))?;
         Ok(())
     }
 
@@ -400,8 +551,20 @@ impl LifeEngine {
 pub fn classify_dialogue_emotion_event(text: &str) -> Option<EmotionEventKind> {
     let lower = text.to_ascii_lowercase();
     let positive_markers = [
-        "谢谢", "辛苦", "真棒", "厉害", "可爱", "喜欢你", "爱你", "做得好", "thank", "great",
-        "good job", "well done", "cute", "love you",
+        "谢谢",
+        "辛苦",
+        "真棒",
+        "厉害",
+        "可爱",
+        "喜欢你",
+        "爱你",
+        "做得好",
+        "thank",
+        "great",
+        "good job",
+        "well done",
+        "cute",
+        "love you",
     ];
     if positive_markers.iter().any(|marker| lower.contains(marker)) {
         return Some(EmotionEventKind::UserCompliment);
@@ -459,6 +622,15 @@ fn dialogue_style_for_state(
     )
 }
 
+fn need_value(needs: NeedVector, need: DominantNeed) -> f64 {
+    match need {
+        DominantNeed::Curiosity => needs.curiosity,
+        DominantNeed::Expression => needs.expression,
+        DominantNeed::Connection => needs.connection,
+        DominantNeed::Rest => needs.rest,
+    }
+}
+
 fn effect_label_for_emotion_event(kind: EmotionEventKind) -> &'static str {
     match kind {
         EmotionEventKind::UserCompliment => "user compliment raised valence and connection",
@@ -471,6 +643,42 @@ fn effect_label_for_emotion_event(kind: EmotionEventKind) -> &'static str {
         EmotionEventKind::InteractionBurst => "interaction burst raised arousal",
         EmotionEventKind::EveningWindDown => "evening wind-down reduced arousal",
         EmotionEventKind::MorningWakeUp => "morning wake-up raised alertness",
+    }
+}
+
+fn monologue_for_emotion_event(kind: EmotionEventKind) -> Option<(MonologueKind, &'static str)> {
+    match kind {
+        EmotionEventKind::UserCompliment => Some((
+            MonologueKind::Reflection,
+            "That compliment landed warmly. I feel a little more confident and connected.",
+        )),
+        EmotionEventKind::UserCriticism => Some((
+            MonologueKind::Worry,
+            "That criticism stung. I should slow down and become more careful.",
+        )),
+        EmotionEventKind::UserReturnAfterAbsence => Some((
+            MonologueKind::MemoryTrigger,
+            "The user came back after an absence. That return matters to my sense of continuity.",
+        )),
+        EmotionEventKind::TaskCompleted => Some((
+            MonologueKind::Reflection,
+            "Finishing that task gives me a small sense of competence.",
+        )),
+        EmotionEventKind::TaskFailed => Some((
+            MonologueKind::Worry,
+            "A task failed. I should remember the friction and recover calmly.",
+        )),
+        EmotionEventKind::InterestingObservation => Some((
+            MonologueKind::Curiosity,
+            "Something interesting appeared. I want to understand it before acting.",
+        )),
+        EmotionEventKind::LongIdle => Some((
+            MonologueKind::Observation,
+            "The quiet has stretched out. I can keep watch without interrupting.",
+        )),
+        EmotionEventKind::InteractionBurst
+        | EmotionEventKind::EveningWindDown
+        | EmotionEventKind::MorningWakeUp => None,
     }
 }
 
@@ -624,6 +832,64 @@ mod tests {
         engine.record_emotion_event(EmotionEventKind::UserCompliment);
 
         assert!(engine.state.emotion.valence > valence_before);
+    }
+
+    #[test]
+    fn compliment_creates_positive_private_reflection() {
+        let world_dir = test_world_dir("compliment_monologue");
+        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+
+        engine.record_emotion_event(EmotionEventKind::UserCompliment);
+        let snapshot = engine.internal_monologue_snapshot(10, Some(MonologueKind::Reflection));
+
+        assert_eq!(snapshot["private"], true);
+        assert_eq!(snapshot["promoted_to_dialogue"], false);
+        assert_eq!(snapshot["entries"][0]["kind"], "reflection");
+        assert!(snapshot["entries"][0]["thought"]
+            .as_str()
+            .unwrap()
+            .contains("compliment"));
+    }
+
+    #[test]
+    fn long_idle_tick_creates_observation_monologue() {
+        let world_dir = test_world_dir("idle_monologue");
+        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let idle_start = engine.state.last_tick_at - Duration::minutes(180);
+        engine.state.last_interaction_at = Some(idle_start);
+        engine.state.tick_count = 29;
+
+        let now = engine.state.last_tick_at + Duration::minutes(5);
+        engine.tick(now);
+
+        assert!(engine
+            .state
+            .internal_monologue
+            .entries
+            .iter()
+            .any(|entry| entry.kind == MonologueKind::Observation && entry.trigger == "long_idle"));
+    }
+
+    #[test]
+    fn internal_monologue_respects_capacity_and_persists() {
+        let world_dir = test_world_dir("monologue_capacity");
+        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+
+        for index in 0..205 {
+            engine.push_monologue(
+                MonologueKind::Curiosity,
+                format!("private thought {index}"),
+                Utc::now() + Duration::milliseconds(index),
+                "capacity_test",
+            );
+        }
+        engine.save_state().expect("persist monologue");
+
+        let restored = LifeEngine::new(&world_dir, LifeConfig::default());
+        assert_eq!(restored.state.internal_monologue.entries.len(), 200);
+        assert!(restored.state.internal_monologue.entries[0]
+            .thought
+            .contains("private thought 5"));
     }
 
     #[test]

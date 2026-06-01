@@ -15,11 +15,11 @@ use crate::renderer::resource::ensure_psd_cache;
 use crate::service::agent::web_search::clear_browser_page_cache;
 use crate::service::agent::world_artifacts::build_world_artifact_context;
 use crate::service::diagnostics::write_diagnostics_bundle;
+use crate::service::life::{emotion::EmotionEventKind, internal_monologue::MonologueKind};
 use crate::service::memory::profile::build_memory_profile;
 use crate::service::memory::rules::classify_intimacy_level;
 use crate::service::proactive_os::ProactiveModeId;
 use crate::service::release_gate::v3_transition_framework;
-use crate::service::life::emotion::EmotionEventKind;
 use crate::service::task::{
     default_required_capabilities, parse_requested_steps, parse_world_artifact_refs,
     ActionStepPatch, ActionStepStatus, TaskPatch, TaskStatus,
@@ -147,6 +147,19 @@ impl super::AppRuntime {
                 Ok(serde_json::to_value(hit_zones).unwrap_or_default())
             }
             "life_state" => self.life_state_snapshot(),
+            "internal_monologue" => {
+                let limit = command
+                    .payload
+                    .get("limit")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(20) as usize;
+                let kind = command
+                    .payload
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(MonologueKind::from_filter);
+                self.internal_monologue_snapshot(limit, kind)
+            }
             scope => Err(AppError::Unsupported(format!(
                 "Settings read scope '{scope}' is not supported"
             ))),

@@ -25,7 +25,10 @@ use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus,
 use crate::loader::character::CharacterCatalog;
 use crate::loader::config::RuntimeConfig;
 use crate::loader::paths::{get_characters_dir, get_elaina_world_dir, get_project_root};
-use crate::service::life::{classify_dialogue_emotion_event, emotion::EmotionEventKind, LifeConfig, LifeEngine};
+use crate::service::life::{
+    classify_dialogue_emotion_event, emotion::EmotionEventKind, internal_monologue::MonologueKind,
+    LifeConfig, LifeEngine,
+};
 use crate::service::proactive_os::ProactiveModeId;
 use crate::service::scheduler::SchedulerStore;
 use crate::service::task::{ActionPlanStore, TaskStore};
@@ -96,10 +99,7 @@ impl AppRuntime {
         if let Err(error) = scheduler.persist_to_file(&scheduler_state_path) {
             tracing::warn!("Failed to initialize scheduler state file: {error}");
         }
-        let life_engine = LifeEngine::new(
-            &get_elaina_world_dir(),
-            LifeConfig::default(),
-        );
+        let life_engine = LifeEngine::new(&get_elaina_world_dir(), LifeConfig::default());
         Self {
             metadata: ObjectMetadata::new("runtime.elaina", ObjectType::Runtime, "Elaina Runtime"),
             registry: Arc::new(ObjectRegistry::new()),
@@ -190,6 +190,18 @@ impl AppRuntime {
             .read()
             .map(|engine| engine.snapshot())
             .map_err(|_| AppError::Other("Failed to read life engine state".into()))
+    }
+
+    /// Read the private internal monologue stream. It is intentionally separate from dialogue.
+    pub fn internal_monologue_snapshot(
+        &self,
+        limit: usize,
+        kind: Option<MonologueKind>,
+    ) -> Result<serde_json::Value> {
+        self.life_engine
+            .read()
+            .map(|engine| engine.internal_monologue_snapshot(limit, kind))
+            .map_err(|_| AppError::Other("Failed to read internal monologue".into()))
     }
 
     pub fn authorize_command(&self, command: &AppCommand) -> Result<()> {

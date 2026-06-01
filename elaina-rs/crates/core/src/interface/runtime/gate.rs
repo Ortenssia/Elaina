@@ -268,13 +268,23 @@ impl super::AppRuntime {
                     "persistence": "Characters/Elaina/World/Life/life_state.json",
                 }),
             ),
+            readiness_check(
+                "internal_monologue",
+                self.internal_monologue_snapshot(5, None).is_ok(),
+                serde_json::json!({
+                    "scope": "internal_monologue",
+                    "privacy": "explicit_read_only",
+                    "max_entries": 200,
+                    "dialogue_default": "not_injected",
+                }),
+            ),
         ];
         let ready = checks
             .iter()
             .all(|check| check["ok"].as_bool().unwrap_or(false));
 
         Ok(serde_json::json!({
-            "version": "object-architecture-v5.1.0",
+            "version": "object-architecture-v5.2.0",
             "ready": ready,
             "checks": checks,
         }))
@@ -297,7 +307,7 @@ impl super::AppRuntime {
     ) -> Result<crate::service::diagnostics::DiagnosticsBundle> {
         Ok(build_diagnostics_bundle(
             serde_json::json!({
-                "version": "object-architecture-v5.1.0",
+                "version": "object-architecture-v5.2.0",
                 "ready": self.scheduler_state_path.exists(),
                 "source": "diagnostics_snapshot"
             }),

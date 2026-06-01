@@ -342,6 +342,46 @@ export interface LifeStateSnapshot {
   };
 }
 
+export type MonologueKind =
+  | "reflection"
+  | "observation"
+  | "desire"
+  | "worry"
+  | "curiosity"
+  | "memory_trigger";
+
+export interface InternalMonologueEntry {
+  id: string;
+  kind: MonologueKind;
+  thought: string;
+  created_at: string;
+  trigger: string;
+  state: {
+    mood: string;
+    valence: number;
+    arousal: number;
+    dominant_need: string;
+    curiosity: number;
+    expression: number;
+    connection: number;
+    rest: number;
+    energy_label: string;
+    energy_level: number;
+    time_phase: string;
+    minutes_since_last_interaction?: number | null;
+    tick_count: number;
+  };
+}
+
+export interface InternalMonologueSnapshot {
+  version: string;
+  private: boolean;
+  promoted_to_dialogue: boolean;
+  max_entries: number;
+  total_entries: number;
+  entries: InternalMonologueEntry[];
+}
+
 export interface V3TransitionStage {
   id: string;
   title: string;
@@ -885,6 +925,13 @@ export const commandBus = {
   getLifeState: () =>
     dispatchProtocolPayload<LifeStateSnapshot>("runtime.elaina", "settings_read", {
       scope: "life_state",
+    }),
+
+  getInternalMonologue: (limit = 12, kind?: MonologueKind) =>
+    dispatchProtocolPayload<InternalMonologueSnapshot>("runtime.elaina", "settings_read", {
+      scope: "internal_monologue",
+      limit,
+      ...(kind ? { kind } : {}),
     }),
 
   writeDiagnosticsBundle: () =>

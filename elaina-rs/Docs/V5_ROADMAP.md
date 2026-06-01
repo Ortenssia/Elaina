@@ -4,7 +4,7 @@ Target: `elaina-personal-role-os-v5.5`
 
 Baseline: `object-architecture-v4.4.0`
 
-Current release gate: `object-architecture-v5.1.0`
+Current release gate: `object-architecture-v5.2.0`
 
 ## Positioning
 
@@ -128,13 +128,13 @@ Goal: give Elaina a private thought stream that is separate from her spoken dial
 
 Deliverables:
 
-- Add `InternalMonologue` — a bounded ring buffer of private thoughts (max 200 entries, persisted).
-- Each life tick may generate a monologue entry when internal state crosses a threshold (emotion shift, need peak, energy change, time milestone).
-- Monologue entries are typed: `reflection`, `observation`, `desire`, `worry`, `curiosity`, `memory_trigger`.
-- Monologue entries reference the internal state that produced them (emotion, needs, energy at time of thought).
-- Monologue is NOT exposed to the dialogue engine by default — it's private unless the life engine explicitly promotes a thought to a dialogue intention.
-- Add `settings_read { scope: "internal_monologue" }` with optional `limit` and `kind` filters.
-- OS Console gets an "Internal Monologue" viewer (read-only, recent thoughts with emotion context).
+- Add `InternalMonologue` — a bounded ring buffer of private thoughts (max 200 entries, persisted). Status: done.
+- Each life tick may generate a monologue entry when internal state crosses a threshold (emotion shift, need peak, energy change, time milestone). Status: done.
+- Monologue entries are typed: `reflection`, `observation`, `desire`, `worry`, `curiosity`, `memory_trigger`. Status: done.
+- Monologue entries reference the internal state that produced them (emotion, needs, energy at time of thought). Status: done.
+- Monologue is NOT exposed to the dialogue engine by default — it's private unless the life engine explicitly promotes a thought to a dialogue intention. Status: done; snapshot reports `promoted_to_dialogue: false`.
+- Add `settings_read { scope: "internal_monologue" }` with optional `limit` and `kind` filters. Status: done.
+- OS Console gets an "Internal Monologue" viewer (read-only, recent thoughts with emotion context). Status: done.
 
 Acceptance:
 
@@ -142,6 +142,8 @@ Acceptance:
 - A compliment produces a positive `reflection` entry.
 - Monologue is not injected into dialogue unless explicitly promoted.
 - Monologue buffer respects the 200-entry cap and persists across restarts.
+
+Current v5.2 status: reached. `LifeState` now owns a persisted `InternalMonologue` ring buffer; Life ticks and emotion events generate typed private thoughts; `settings_read { scope: "internal_monologue" }` exposes explicit read-only access with filters; and the OS Console displays recent thoughts without injecting them into dialogue.
 
 ### v5.3: Time Awareness & Daily Rhythm
 

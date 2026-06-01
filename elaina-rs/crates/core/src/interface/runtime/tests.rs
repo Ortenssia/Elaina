@@ -205,6 +205,34 @@ async fn runtime_task_completion_updates_life_emotion_trace() {
 }
 
 #[tokio::test]
+async fn settings_read_internal_monologue_filters_private_entries() {
+    let (runtime, _rx) = test_runtime();
+    runtime.record_life_emotion_event(EmotionEventKind::UserCompliment);
+
+    let result = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_internal_monologue",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsRead,
+            )
+            .with_payload(serde_json::json!({
+                "scope": "internal_monologue",
+                "kind": "reflection",
+                "limit": 5
+            })),
+        )
+        .await
+        .unwrap();
+
+    assert!(result.ok);
+    assert_eq!(result.payload["private"], true);
+    assert_eq!(result.payload["promoted_to_dialogue"], false);
+    assert_eq!(result.payload["entries"][0]["kind"], "reflection");
+}
+
+#[tokio::test]
 async fn dispatch_authorized_capability_carries_security_context() {
     let (runtime, mut rx) = test_runtime();
     let probe = Arc::new(SecurityContextProbe::new());

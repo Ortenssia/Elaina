@@ -3,6 +3,7 @@ import type {
   CapabilityDescriptor,
   CharacterSummary,
   DiagnosticsBundle,
+  InternalMonologueSnapshot,
   LifeStateSnapshot,
   MemoryProfile,
   ProactiveModeId,
@@ -54,6 +55,7 @@ interface SettingsControllerForPanel {
   proactiveOs: ProactiveOsSnapshot | null;
   diagnosticsBundle: DiagnosticsBundle | null;
   lifeState: LifeStateSnapshot | null;
+  internalMonologue: InternalMonologueSnapshot | null;
   v3ReleaseGate: V3ReleaseGateSnapshot | null;
   refreshOsConsole: () => void;
   runSchedulerJob: (id: string) => void;
@@ -147,6 +149,7 @@ export const useSettingsPanelBinding = ({
     proactiveOs: settings.proactiveOs,
     diagnosticsBundle: settings.diagnosticsBundle,
     lifeState: settings.lifeState,
+    internalMonologue: settings.internalMonologue,
     v3ReleaseGate: settings.v3ReleaseGate,
     tasks: settings.tasks,
     actionPlans: settings.actionPlans,

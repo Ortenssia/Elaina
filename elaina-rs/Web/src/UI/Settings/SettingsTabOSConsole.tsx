@@ -2,6 +2,7 @@ import type {
   ActionPlan,
   CharacterSummary,
   DiagnosticsBundle,
+  InternalMonologueSnapshot,
   LifeStateSnapshot,
   MemoryCounts,
   MemoryProfile,
@@ -26,6 +27,7 @@ interface SettingsTabOSConsoleProps {
   proactiveOs: ProactiveOsSnapshot | null;
   diagnosticsBundle: DiagnosticsBundle | null;
   lifeState: LifeStateSnapshot | null;
+  internalMonologue: InternalMonologueSnapshot | null;
   v3ReleaseGate: V3ReleaseGateSnapshot | null;
   schedulerJobs: SchedulerJob[];
   schedulerState: SchedulerState | null;
@@ -78,6 +80,7 @@ export const SettingsTabOSConsole = ({
   proactiveOs,
   diagnosticsBundle,
   lifeState,
+  internalMonologue,
   v3ReleaseGate,
   schedulerJobs,
   schedulerState,
@@ -119,6 +122,7 @@ export const SettingsTabOSConsole = ({
   const autoSchedulerJobs = schedulerJobs.filter((job) => job.auto_execute).length;
   const activeCharacter = characters.find((character) => character.id === activeCharacterId);
   const lifePct = (value?: number | null) => `${Math.round((value ?? 0) * 100)}%`;
+  const monologueEntries = internalMonologue?.entries ?? [];
 
   return (
     <div className="flex flex-col gap-4 text-xs text-[var(--elaina-text-main)]">
@@ -289,6 +293,53 @@ export const SettingsTabOSConsole = ({
                 last event: {lifeState?.emotion.last_event?.kind ?? "none"} · {lifeState?.emotion.last_event?.effect ?? "no trigger yet"}
               </div>
             </div>
+          </div>
+        </div>
+      </Panel>
+
+      <Panel title="Internal Monologue">
+        <div className="grid gap-4 xl:grid-cols-[0.75fr_1.25fr]">
+          <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+                  Private Thought Stream
+                </div>
+                <div className="mt-1 text-lg font-black text-[var(--elaina-gold)]">
+                  {internalMonologue?.total_entries ?? 0}/{internalMonologue?.max_entries ?? 200}
+                </div>
+              </div>
+              <span className={`rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(Boolean(internalMonologue?.private))}`}>
+                {internalMonologue?.private ? "PRIVATE" : "UNLOADED"}
+              </span>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <MiniStat label="Recent" value={`${monologueEntries.length}`} />
+              <MiniStat label="Dialogue" value={internalMonologue?.promoted_to_dialogue ? "promoted" : "not injected"} />
+            </div>
+            <div className="mt-3 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3 font-mono text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+              scope: settings_read/internal_monologue · privacy: local · dialogue: not injected
+            </div>
+          </div>
+
+          <div className="grid max-h-80 gap-2 overflow-auto rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+            {monologueEntries.map((entry) => (
+              <div key={entry.id} className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-black text-[var(--elaina-gold)]">{entry.kind}</span>
+                  <span className="font-mono text-[10px] text-[var(--elaina-text-muted)]">
+                    {entry.state.mood} · {entry.state.dominant_need} · {entry.state.energy_label}
+                  </span>
+                </div>
+                <div className="mt-2 text-[11px] leading-relaxed text-[var(--elaina-text-main)]">
+                  {entry.thought}
+                </div>
+                <div className="mt-2 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
+                  {entry.trigger} · {entry.state.time_phase} · tick {entry.state.tick_count} · {entry.created_at}
+                </div>
+              </div>
+            ))}
+            {monologueEntries.length === 0 && <EmptyLine text="暂无 internal_monologue。" />}
           </div>
         </div>
       </Panel>
