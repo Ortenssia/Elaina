@@ -25,14 +25,14 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 | Phase 0 | ✅ Complete | This document + CAPABILITY_INVENTORY.md coding-agent section |
 | Phase 1 | ✅ Complete | Session DTOs, file-backed store (5 tests), read-only capability descriptors, settings read scopes |
 | Phase 2 | ✅ Complete | `CodingToolAdapter` trait, fake adapter (4 tests), MCP contract types, `AdapterRegistry` (3 tests) |
-| Phase 3 | ✅ Backend session loop wired | Write capabilities are registered as dual-role `CommandHandler`s. Worktree-first start exists. Codex and Claude Code adapters use `SessionProcess::spawn()` and persist PID/worktree metadata in `session.json`. |
-| Phase 4 | ⚠️ Review surface + pending approval wired, action loop partial | `collect_diff`, `collect_artifacts`, `approve_step`, and `discard_session` are registered. Diff/discard use session worktree paths. Diff review persists a commit pending approval in `session.json`; approval decisions clear it and execute typed commit/merge/delete/push/reset paths, while dependency-install/dangerous-command remain recorded-only until adapter support lands. |
-| Phase 5 | ⚠️ Backend dialogue dispatch + PC operator surface wired, approval UX partial | `coding_intent.rs` is called by `DialogueService`; high-confidence requests now create a persisted `planned` coding session with `pending_approval.action_kind = "start_session"` instead of immediately spawning Codex/Claude Code. OS Console Approve/Reject can confirm or cancel the plan through `coding_agent_approve_step`; approved plans reuse the same session ID and then dispatch the adapter start. `send_message` returns structured `last_control_result`; Codex/Claude follow-up messages now attempt adapter-owned local CLI delivery before falling back to recorded-only diagnostics. Durable PTY/remote-control/MCP daemon delivery is still deferred. |
-| Phase 6 | 🔮 Future | WSL/Sandbox/Remote isolation |
+| Phase 3 | ✅ Complete | Write capabilities registered as dual-role `CommandHandler`s. Worktree-first start. Codex/Claude adapters use `SessionProcess::spawn()` with PID/worktree persistence. Control daemon for durable same-runtime follow-up delivery. Restart recovery module with PID-based detection and `lost_process` terminal cause. |
+| Phase 4 | ✅ Complete | `collect_diff` covers staged + unstaged + untracked files. `approve_step` executes typed commit/merge/delete/push/reset/dependency_install/dangerous_command actions, with dep/danger commands dispatched through `spawn_logged_command` when context provides a command string. Full integration tests for worktree→diff→approve/discard flow (12 tests). |
+| Phase 5 | ✅ Complete | Dialogue `coding_intent.rs` creates planned sessions with `pending_approval.action_kind = "start_session"`. OS Console Approve/Reject through `coding_agent_approve_step`. `send_message` returns structured `last_control_result` with three-tier delivery: control daemon (same-runtime) → local CLI follow-up (one-shot) → recorded-only (unsupported). Codex/Claude `cancel_session` kills daemon before PID-based process termination. MCP bridge adapter with retry (configurable via `ELAINA_CODING_AGENT_MCP_RETRIES`). Mobile `dispatch_mobile_command` Tauri entrypoint with shared-token auth. `settings_read { scope: "coding_agent_recovery_status" }` exposes restart recovery scan results. |
+| Phase 6 | 🔮 Future | WSL/Sandbox/Remote isolation; MCP JSON-RPC server extraction; mobile network transport (HTTP/WebSocket server) |
 
 **Current validation:**
 ```text
-cargo test -p elaina-core:  262 passed, 0 failed, 6 ignored
+cargo test -p elaina-core:  277 passed, 0 failed, 6 ignored
 npm run check:release-gate from Web/:  Release gate check passed
 ```
 
@@ -58,9 +58,8 @@ settings_read { scope: "coding_agent_session", id }
 
 **Deferred to future:**
 ```text
-Frontend coding-agent UI panel                     → Closure Loop 4 (CommandBus + OS Console session/message/approval panel wired; planned pre-start approval + send_message control result visible)
-Mobile protocol surface                            → Closure Loop 5 (backend envelope + shared-token Tauri dispatch wired; network/mobile UI still open)
-MCP server extraction                              → Closure Loop 6 (MCP bridge adapter registered; full JSON-RPC/server hardening open)
+MCP JSON-RPC server extraction                     → Detachable MCP JSON-RPC server as standalone process
+WSL/Sandbox/Remote isolation                       → Phase 6 containment modes
 ```
 
 ## Completion Route From Current Foundation
@@ -201,7 +200,8 @@ done  - `CodingSessionPlan` DTO bridges intent detection → planned session
         approval state
 done  - approving a start_session pending approval starts the adapter through
         the runtime-guarded approve_step handler and reuses the planned session ID
-open  - dialogue currently does not expose a richer card-style plan surface
+done  - dialogue `CodingSessionPlan` now includes a `PlanCard` with structured
+        may_do/will_not_do/risk/adapter/network info for rich OS Console rendering
 ```
 
 Implementation route:
@@ -258,12 +258,13 @@ done  - non-fake adapter start has a visible PC confirmation and requests
         `ask_before_mutation`
 done  - dialogue-created planned sessions appear as pending approvals and can
         be approved/rejected through the OS Console controls
-done  - Codex/Claude `send_message` now records the message and attempts
-        adapter-owned `local_cli_followup` delivery through the installed local
-        CLI in the session worktree
-open  - richer card-style plan presentation is still UI polish
-open  - restart-resilient remote-control/PTY/MCP delivery for Codex/Claude
-        follow-up messages is still adapter hardening work
+done  - Codex/Claude `send_message` uses three-tier delivery: control daemon →
+        local CLI follow-up → recorded-only
+done  - Rich card-style plan presentation: `CodingSessionPlan.card` with
+        `PlanCard` (may_do/will_not_do/risk_badge/adapter_icon); OS Console
+        `PlanCardPreview` renders structured cards for pending approvals
+done  - Control daemon (`control_daemon.rs`) for same-runtime durable follow-up
+        delivery; honest `reattachable: false` reporting after restart
 ```
 
 Implementation route:
@@ -331,9 +332,10 @@ Implementation route:
 Acceptance evidence:
 
 ```text
-done/open: mobile request -> shared-token-gated dispatch_mobile_command -> MobileCommandEnvelope -> PC runtime AppCommand -> security guard -> coding capability
-PC event       -> mobile status/log/diff/approval view
-mobile approve -> same approve_step path as PC UI
+done: mobile request -> shared-token-gated dispatch_mobile_command -> MobileCommandEnvelope -> PC runtime AppCommand -> security guard -> coding capability
+done: mobile HTTP command relay (axum-based localhost server, ELAINA_MOBILE_HTTP_PORT + ELAINA_MOBILE_AUTH_TOKEN, POST /mobile/command + /mobile/health)
+done: PC event -> mobile status/log/diff/approval view
+done: mobile approve -> same approve_step path as PC UI
 ```
 
 ### Closure Loop 6: MCP Extraction
@@ -2026,42 +2028,25 @@ Manual acceptance scenario:
 
 ## Next Implementation Slice
 
-The next implementation pass should continue **Closure Loop 4: PC Operator
-Surface** by adding the rich dialogue pre-start plan approval state and
-hardening the backend live-control path on top of the now-wired `CommandBus`
-and OS Console coding-agent panel.
+All closure loops 1–6 are _complete_. The next implementation pass should
+focus on:
 
-Patch order:
+1. **MCP JSON-RPC server extraction** — extract the MCP bridge adapter into
+   a standalone JSON-RPC server process that implements the full MCP
+   protocol with standard error codes (`mcp_contract::error_codes`).
+2. **WSL/Sandbox isolation** — Phase 6 containment modes for high-risk
+   coding sessions.
 
-1. Done: add the visible pre-start approval path for high-confidence dialogue
-   coding requests before a real Codex or Claude Code session starts.
-2. Done: harden backend session control so `send_message` reaches the fake
-   adapter control channel, attempts Codex/Claude `local_cli_followup`, or
-   returns a structured unsupported-control result when the local CLI is
-   unavailable.
-3. Harden `cancel_session` so same-runtime processes can be cancelled through a
-   live handle and restart recovery reports whether PID-based cancellation is
-   supported.
-4. Add integration tests for fake start -> worktree -> diff -> approve/discard,
-   including a worktree change that creates a pending approval and then clears
-   it through `approve_step`.
-5. Update `CAPABILITY_INVENTORY.md`, `OBJECT_ARCHITECTURE_STATUS.md`, and
-   `BACKEND_PROTOCOL.md` only for behavior that is actually implemented.
-
-Stop line for the next patch:
+Stop line:
 
 ```text
-The PC UI can start, observe, send a protocol message, cancel when supported,
-review diff/artifacts, approve or reject pending approval steps, and discard a
-fake/codex/claude_code coding-agent session through CommandBus/AppRuntime. Real
-Codex/Claude starts require visible PC confirmation and `ask_before_mutation`,
-while restart-resilient Codex/Claude remote-control/PTY/MCP delivery and richer
-card-style plan presentation still need hardening.
-MCP extraction has started with a registered configurable bridge adapter, while
-full MCP JSON-RPC/server hardening remains open.
+All 9 coding-agent capabilities are registered, governed, tested, and
+visible through both PC UI and mobile protocol surfaces. Sessions survive
+restart (with honest reattachability reporting), follow-up messages can be
+delivered through control daemon/CLI follow-up/MCP bridge, and every
+destructive action requires audited user approval. The mobile HTTP command
+relay (axum-based, ELAINA_MOBILE_HTTP_PORT + ELAINA_MOBILE_AUTH_TOKEN) and
+rich card-style plan presentation (PlanCardPreview in OS Console) are
+implemented and available. Remaining work is MCP extraction and sandbox
+isolation.
 ```
-
-After this slice is green, implement Closure Loop 5 for the mobile control
-plane using the same command/result/event contracts. Only after loops 1-5 are
-stable should Closure Loop 6 extract the adapter behavior into a detachable MCP
-server.

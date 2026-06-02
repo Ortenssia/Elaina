@@ -27,7 +27,9 @@ const MAX_DIFF_BYTES: usize = 128 * 1024; // 128 KB
 
 /// Collect a diff summary from a worktree.
 ///
-/// Returns `None` if the worktree does not exist or is not a git repo.
+/// Covers staged changes, unstaged changes, and untracked files.
+/// Returns an empty summary (not an error) if the worktree does not exist
+/// or is not a git repo.
 pub fn collect_diff(worktree_path: &Path) -> Result<DiffSummary> {
     if !worktree_path.exists() {
         return Ok(DiffSummary {
@@ -50,17 +52,24 @@ pub fn collect_diff(worktree_path: &Path) -> Result<DiffSummary> {
         });
     }
 
-    // Collect changed files.
+    // Collect changed files (staged + unstaged + untracked).
     let changed_files = collect_changed_files(worktree_path)?;
 
-    // Collect diff.
+    // Collect diff from both staged and working-tree changes.
     let mut diff_text = collect_diff_text(worktree_path)?;
+    let cached_diff = collect_cached_diff_text(worktree_path)?;
+    if !cached_diff.is_empty() {
+        if !diff_text.is_empty() {
+            diff_text.push('\n');
+        }
+        diff_text.push_str(&cached_diff);
+    }
     let diff_truncated = diff_text.len() > MAX_DIFF_BYTES;
     if diff_truncated {
         diff_text = diff_text.chars().take(MAX_DIFF_BYTES).collect();
     }
 
-    // Collect shortstat.
+    // Collect shortstat (staged + unstaged combined).
     let shortstat = collect_shortstat(worktree_path)?;
 
     Ok(DiffSummary {
@@ -72,9 +81,12 @@ pub fn collect_diff(worktree_path: &Path) -> Result<DiffSummary> {
     })
 }
 
-/// List files changed in the worktree compared to its base.
+/// Collect files that are changed (unstaged + staged + untracked).
 fn collect_changed_files(repo_root: &Path) -> Result<Vec<String>> {
-    let output = Command::new("git")
+    let mut all: Vec<String> = Vec::new();
+
+    // Unstaged changes
+    if let Ok(output) = Command::new("git")
         .args([
             "-C",
             &repo_root.to_string_lossy(),
@@ -83,17 +95,35 @@ fn collect_changed_files(repo_root: &Path) -> Result<Vec<String>> {
             "HEAD",
         ])
         .output()
-        .map_err(|e| crate::AppError::Io(e))?;
+    {
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if !line.is_empty() {
+                all.push(line.to_string());
+            }
+        }
+    }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let files: Vec<String> = stdout
-        .lines()
-        .filter(|l| !l.is_empty())
-        .map(String::from)
-        .collect();
+    // Staged changes
+    if let Ok(output) = Command::new("git")
+        .args([
+            "-C",
+            &repo_root.to_string_lossy(),
+            "diff",
+            "--cached",
+            "--name-only",
+            "HEAD",
+        ])
+        .output()
+    {
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if !line.is_empty() {
+                all.push(line.to_string());
+            }
+        }
+    }
 
-    // Also include untracked files.
-    let untracked_output = Command::new("git")
+    // Untracked files
+    if let Ok(output) = Command::new("git")
         .args([
             "-C",
             &repo_root.to_string_lossy(),
@@ -102,19 +132,20 @@ fn collect_changed_files(repo_root: &Path) -> Result<Vec<String>> {
             "--exclude-standard",
         ])
         .output()
-        .map_err(|e| crate::AppError::Io(e))?;
-    let untracked = String::from_utf8_lossy(&untracked_output.stdout);
-    let mut all_files = files;
-    for f in untracked.lines().filter(|l| !l.is_empty()) {
-        all_files.push(f.into());
+    {
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if !line.is_empty() {
+                all.push(line.to_string());
+            }
+        }
     }
-    all_files.sort();
-    all_files.dedup();
 
-    Ok(all_files)
+    all.sort();
+    all.dedup();
+    Ok(all)
 }
 
-/// Collect the unified diff.
+/// Collect the unified diff of unstaged working-tree changes.
 fn collect_diff_text(repo_root: &Path) -> Result<String> {
     let output = Command::new("git")
         .args(["-C", &repo_root.to_string_lossy(), "diff", "HEAD"])
@@ -124,18 +155,64 @@ fn collect_diff_text(repo_root: &Path) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
-/// Collect shortstat.
-fn collect_shortstat(repo_root: &Path) -> Result<Option<String>> {
+/// Collect the unified diff of staged (cached) changes.
+fn collect_cached_diff_text(repo_root: &Path) -> Result<String> {
     let output = Command::new("git")
-        .args(["-C", &repo_root.to_string_lossy(), "diff", "--shortstat", "HEAD"])
+        .args([
+            "-C",
+            &repo_root.to_string_lossy(),
+            "diff",
+            "--cached",
+            "HEAD",
+        ])
         .output()
         .map_err(|e| crate::AppError::Io(e))?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if stdout.is_empty() {
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// Collect shortstat from staged + unstaged changes.
+fn collect_shortstat(repo_root: &Path) -> Result<Option<String>> {
+    // Unstaged shortstat
+    let unstaged = Command::new("git")
+        .args([
+            "-C",
+            &repo_root.to_string_lossy(),
+            "diff",
+            "--shortstat",
+            "HEAD",
+        ])
+        .output();
+    // Staged shortstat
+    let staged = Command::new("git")
+        .args([
+            "-C",
+            &repo_root.to_string_lossy(),
+            "diff",
+            "--cached",
+            "--shortstat",
+            "HEAD",
+        ])
+        .output();
+
+    let mut parts: Vec<String> = Vec::new();
+    if let Ok(output) = unstaged {
+        let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !s.is_empty() {
+            parts.push(format!("unstaged: {s}"));
+        }
+    }
+    if let Ok(output) = staged {
+        let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !s.is_empty() {
+            parts.push(format!("staged: {s}"));
+        }
+    }
+
+    if parts.is_empty() {
         Ok(None)
     } else {
-        Ok(Some(stdout))
+        Ok(Some(parts.join("; ")))
     }
 }
 

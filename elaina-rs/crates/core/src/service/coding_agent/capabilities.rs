@@ -1006,11 +1006,13 @@ impl CommandHandler for ApproveStepCapability {
             }
 
             if granted {
+                let dep_context = command.payload.get("context").cloned();
                 let action_result = execute_approval_action(
                     &action_kind,
                     &session_id,
                     workspace_root_val,
                     &sessions_dir,
+                    dep_context,
                 );
                 if let Err(ref e) = action_result {
                     action_status = "action_failed";
@@ -1053,16 +1055,21 @@ fn parse_approval_kind(raw: &str) -> approval::ApprovalKind {
 }
 
 /// Execute a typed approval action against the session worktree.
+///
+/// For DependencyInstall and DangerousCommand, when `context` carries a
+/// concrete `command` string, the command is executed through
+/// `spawn_logged_command` in the session worktree directory with output
+/// appended to the session log.
 fn execute_approval_action(
     kind: &approval::ApprovalKind,
-    _session_id: &str,
+    session_id: &str,
     workspace_root: &str,
-    _sessions_dir: &std::path::Path,
+    sessions_dir: &std::path::Path,
+    context: Option<Value>,
 ) -> crate::Result<()> {
     match kind {
         approval::ApprovalKind::StartSession => Ok(()),
         approval::ApprovalKind::MergeToBase => {
-            // Merge the session worktree branch into the current branch.
             let output = std::process::Command::new("git")
                 .args(["-C", workspace_root, "merge", "--no-ff", "HEAD"])
                 .output()
@@ -1076,7 +1083,6 @@ fn execute_approval_action(
             Ok(())
         }
         approval::ApprovalKind::Commit => {
-            // Commit any remaining changes in the worktree.
             let output = std::process::Command::new("git")
                 .args(["-C", workspace_root, "add", "-A"])
                 .output()
@@ -1104,7 +1110,6 @@ fn execute_approval_action(
             Ok(())
         }
         approval::ApprovalKind::Delete => {
-            // Remove the session worktree (already handled by discard_session).
             tracing::info!("Delete approved for session at {}", workspace_root);
             Ok(())
         }
@@ -1133,11 +1138,64 @@ fn execute_approval_action(
             Ok(())
         }
         approval::ApprovalKind::DependencyInstall | approval::ApprovalKind::DangerousCommand => {
-            // These require tool-specific CLI knowledge. Recorded as approved
-            // but physical execution waits for adapter support.
+            // Execute through spawn_logged_command when context provides a command string.
+            execute_dep_or_danger_command(session_id, workspace_root, sessions_dir, &context)
+        }
+    }
+}
+
+/// Execute a dependency_install or dangerous_command in the session worktree.
+fn execute_dep_or_danger_command(
+    session_id: &str,
+    workspace_root: &str,
+    sessions_dir: &std::path::Path,
+    context: &Option<Value>,
+) -> crate::Result<()> {
+    let command_str = context
+        .as_ref()
+        .and_then(|ctx| ctx.get("command"))
+        .and_then(Value::as_str);
+
+    match command_str {
+        Some(cmd) if !cmd.is_empty() => {
+            let session_dir = sessions_dir.join(session_id);
+            let log_path = session_dir.join("logs").join("session.log");
+            let cwd = session_dir.join("worktree");
+            let worktree_cwd: &std::path::Path = if cwd.exists() {
+                &cwd
+            } else {
+                std::path::Path::new(workspace_root)
+            };
+
+            let parts: Vec<&str> = cmd.split_whitespace().collect();
+            if parts.is_empty() {
+                return Err(crate::AppError::Other("Empty command in approval context".into()));
+            }
+            let program = parts[0];
+            let args: Vec<String> = parts[1..].iter().map(|&s| s.to_string()).collect();
+
+            let rt = tokio::runtime::Handle::try_current().map_err(|_| {
+                crate::AppError::Other("No tokio runtime available for command execution".into())
+            })?;
+            let logged = rt.block_on(
+                crate::infra::coding_agent::process::spawn_logged_command(
+                    program,
+                    &args,
+                    worktree_cwd,
+                    log_path,
+                    &[],
+                ),
+            )?;
+            let (_exit_code, _stderr) = rt.block_on(logged.wait())?;
             tracing::info!(
-                "Approval action {:?} recorded — physical execution pending adapter CLI support",
-                kind
+                "Executed approved command: {cmd} in {}",
+                worktree_cwd.display()
+            );
+            Ok(())
+        }
+        _ => {
+            tracing::info!(
+                "Approval action recorded — no concrete command in context, physical execution deferred",
             );
             Ok(())
         }

@@ -247,6 +247,41 @@ impl CodingToolAdapter for CodexAdapter {
             control::append_message_observability(&session_dir, "codex", &message);
             let mut snap = self.read_session(session_id)?;
 
+            // 1. Try durable daemon delivery first (same-runtime path).
+            if super::control_daemon::daemon_is_active(session_id) {
+                match super::control_daemon::deliver_via_daemon(session_id, &message.text).await {
+                    Ok(true) => {
+                        let now = Utc::now().to_rfc3339();
+                        snap.current_step = Some(format!(
+                            "follow-up message delivered to codex via control daemon"
+                        ));
+                        snap.last_control_result = Some(serde_json::json!({
+                            "kind": "delivered",
+                            "action": "send_message",
+                            "supported": true,
+                            "delivery": "control_daemon",
+                            "adapter": "codex",
+                            "session_id": session_id,
+                            "timestamp": now,
+                            "reattachable": false,
+                            "has_approval": message.approval.is_some(),
+                        }));
+                        snap.updated_at = Utc::now().to_rfc3339();
+                        self.write_session(&snap)?;
+                        return Ok(snap);
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "Codex daemon delivery failed for session {}: {e}",
+                            session_id
+                        );
+                        // Fall through to local_cli_followup
+                    }
+                    _ => {}
+                }
+            }
+
+            // 2. Fall back to one-shot local CLI follow-up.
             if let Some(binary) = self.binary_path.as_ref() {
                 control::deliver_local_cli_followup(
                     &mut snap,
@@ -281,7 +316,9 @@ impl CodingToolAdapter for CodexAdapter {
 
     fn cancel_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            // Kill process by PID if one was recorded.
+            // 1. Kill control daemon if active.
+            let _ = super::control_daemon::kill_daemon(session_id).await;
+            // 2. Kill process by PID if one was recorded.
             if let Ok(snap) = self.read_session(session_id) {
                 if let Some(pid) = snap.pid {
                     super::process::kill_process_tree(pid);

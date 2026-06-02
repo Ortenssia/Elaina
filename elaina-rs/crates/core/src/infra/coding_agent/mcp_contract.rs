@@ -151,6 +151,30 @@ impl McpCodingRequest {
     }
 }
 
+/// Standard MCP/JSON-RPC error codes for bridge responses.
+pub mod error_codes {
+    /// Invalid JSON was received by the server.
+    pub const PARSE_ERROR: i32 = -32700;
+    /// The JSON sent is not a valid Request object.
+    pub const INVALID_REQUEST: i32 = -32600;
+    /// The method does not exist / is not available.
+    pub const METHOD_NOT_FOUND: i32 = -32601;
+    /// Invalid method parameter(s).
+    pub const INVALID_PARAMS: i32 = -32602;
+    /// Internal JSON-RPC error.
+    pub const INTERNAL_ERROR: i32 = -32603;
+    /// Bridge command is not configured.
+    pub const BRIDGE_NOT_CONFIGURED: i32 = -32001;
+    /// Bridge process failed to start.
+    pub const BRIDGE_SPAWN_FAILED: i32 = -32002;
+    /// Bridge process timed out.
+    pub const BRIDGE_TIMEOUT: i32 = -32003;
+    /// Bridge returned a non-success exit code.
+    pub const BRIDGE_EXIT_ERROR: i32 = -32004;
+    /// Bridge returned unparseable output.
+    pub const BRIDGE_PARSE_ERROR: i32 = -32005;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

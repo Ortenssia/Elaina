@@ -27,13 +27,17 @@ use super::tool_discovery;
 const MCP_COMMAND_ENV: &str = "ELAINA_CODING_AGENT_MCP_COMMAND";
 const MCP_ARGS_ENV: &str = "ELAINA_CODING_AGENT_MCP_ARGS_JSON";
 const MCP_TIMEOUT_ENV: &str = "ELAINA_CODING_AGENT_MCP_TIMEOUT_MS";
+const MCP_RETRY_ENV: &str = "ELAINA_CODING_AGENT_MCP_RETRIES";
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+const DEFAULT_RETRIES: u32 = 2;
+const RETRY_BASE_DELAY_MS: u64 = 200;
 
 #[derive(Debug, Clone)]
 struct McpBridgeCommand {
     command: String,
     args: Vec<String>,
     timeout_ms: u64,
+    max_retries: u32,
 }
 
 pub struct McpAdapter {
@@ -92,50 +96,32 @@ impl McpAdapter {
         let (program, mut args) = tool_discovery::command_invocation(Path::new(&bridge.command));
         args.extend(bridge.args.clone());
 
-        let mut child = Command::new(&program);
-        child.args(&args);
-        child.stdin(Stdio::piped());
-        child.stdout(Stdio::piped());
-        child.stderr(Stdio::piped());
+        let max_attempts = bridge.max_retries + 1;
+        let mut last_error: Option<AppError> = None;
 
-        #[cfg(target_os = "windows")]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            child.creation_flags(CREATE_NO_WINDOW);
+        for attempt in 0..max_attempts {
+            if attempt > 0 {
+                let delay = RETRY_BASE_DELAY_MS * (1u64 << (attempt - 1));
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                tracing::info!(
+                    "MCP bridge retry {}/{} after {}ms delay",
+                    attempt,
+                    max_attempts.saturating_sub(1),
+                    delay,
+                );
+            }
+
+            match send_bridge_request(&program, &args, request, bridge.timeout_ms).await {
+                Ok(response) => return Ok(response),
+                Err(e) => {
+                    last_error = Some(e);
+                }
+            }
         }
 
-        let mut child = child.spawn().map_err(AppError::Io)?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| AppError::Other("MCP bridge stdin was not available".into()))?;
-        let request_json = serde_json::to_vec(request)?;
-        stdin.write_all(&request_json).await?;
-        stdin.write_all(b"\n").await?;
-        drop(stdin);
-
-        let output = tokio::time::timeout(Duration::from_millis(bridge.timeout_ms), async {
-            child.wait_with_output().await
-        })
-        .await
-        .map_err(|_| AppError::Api("MCP bridge request timed out".into()))??;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return Err(AppError::Api(format!(
-                "MCP bridge exited with {:?}: {}",
-                output.status.code(),
-                stderr
-            )));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let response_text = stdout
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .ok_or_else(|| AppError::Parse("MCP bridge returned no JSON response".into()))?;
-        Ok(serde_json::from_str(response_text)?)
+        Err(last_error.unwrap_or_else(|| {
+            AppError::Api("MCP bridge request failed after all retries".into())
+        }))
     }
 
     fn failed_snapshot(
@@ -428,12 +414,70 @@ fn bridge_from_env() -> Option<McpBridgeCommand> {
         .and_then(|raw| raw.parse::<u64>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(DEFAULT_TIMEOUT_MS);
+    let max_retries = std::env::var(MCP_RETRY_ENV)
+        .ok()
+        .and_then(|raw| raw.parse::<u32>().ok())
+        .unwrap_or(DEFAULT_RETRIES);
 
     Some(McpBridgeCommand {
         command,
         args,
         timeout_ms,
+        max_retries,
     })
+}
+
+/// Send a single request to an MCP bridge process (no retry — the caller loops).
+async fn send_bridge_request(
+    program: &str,
+    args: &[String],
+    request: &McpCodingRequest,
+    timeout_ms: u64,
+) -> Result<McpCodingResponse> {
+    let mut child = Command::new(program);
+    child.args(args);
+    child.stdin(Stdio::piped());
+    child.stdout(Stdio::piped());
+    child.stderr(Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        child.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = child.spawn().map_err(AppError::Io)?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| AppError::Other("MCP bridge stdin was not available".into()))?;
+    let request_json = serde_json::to_vec(request)?;
+    stdin.write_all(&request_json).await?;
+    stdin.write_all(b"\n").await?;
+    drop(stdin);
+
+    let output = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
+        child.wait_with_output().await
+    })
+    .await
+    .map_err(|_| AppError::Api("MCP bridge request timed out".into()))??;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(AppError::Api(format!(
+            "MCP bridge exited with {:?}: {}",
+            output.status.code(),
+            stderr
+        )));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let response_text = stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .ok_or_else(|| AppError::Parse("MCP bridge returned no JSON response".into()))?;
+    Ok(serde_json::from_str(response_text)?)
 }
 
 fn append_response_log(session_dir: &Path, action: &str, response: &McpCodingResponse) {

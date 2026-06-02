@@ -102,6 +102,81 @@ const compactPath = (path?: string | null) => {
   return parts.slice(-3).join("/") || normalized;
 };
 
+// ── PlanCardPreview ──────────────────────────────────────────────────
+
+interface PlanCardData {
+  title?: string;
+  adapter_label?: string;
+  adapter_icon?: string;
+  risk_badge?: string;
+  estimated_duration?: string;
+  may_do?: string[];
+  will_not_do?: string[];
+  network_badge?: string;
+  approval_context?: Record<string, unknown>;
+}
+
+function PlanCardPreview({ card }: { card: PlanCardData }) {
+  const riskTone =
+    card.risk_badge === "dangerous"
+      ? "border-rose-400/40 bg-rose-950/25 text-rose-200"
+      : "border-amber-400/40 bg-amber-950/25 text-amber-200";
+
+  return (
+    <div className="rounded-xl border border-[var(--elaina-gold)]/40 bg-[var(--elaina-gold)]/5 p-3">
+      {/* Header */}
+      <div className="flex items-center gap-2">
+        <span className="text-lg">{card.adapter_icon ?? "💻"}</span>
+        <span className="font-black text-[var(--elaina-gold)]">{card.title ?? "Coding Session Plan"}</span>
+        <span className={`rounded-full px-2 py-0.5 text-[10px] font-black ${riskTone}`}>
+          {card.risk_badge ?? "sensitive"}
+        </span>
+      </div>
+
+      {/* Metadata */}
+      <div className="mt-2 grid grid-cols-2 gap-1 text-[10px]">
+        <span className="text-[var(--elaina-text-muted)]">
+          Adapter: <span className="text-[var(--elaina-text)]">{card.adapter_label ?? "—"}</span>
+        </span>
+        <span className="text-[var(--elaina-text-muted)]">
+          Est. duration: <span className="text-[var(--elaina-text)]">{card.estimated_duration ?? "—"}</span>
+        </span>
+      </div>
+
+      {/* May do */}
+      {card.may_do && card.may_do.length > 0 && (
+        <div className="mt-2">
+          <span className="text-[10px] font-black text-emerald-300">✅ May do:</span>
+          <ul className="mt-1 grid gap-0.5 text-[10px] text-[var(--elaina-text-muted)]">
+            {card.may_do.slice(0, 4).map((item, i) => (
+              <li key={`may-${i}`}>· {item}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Will NOT do */}
+      {card.will_not_do && card.will_not_do.length > 0 && (
+        <div className="mt-2">
+          <span className="text-[10px] font-black text-rose-300">🚫 Will NOT do:</span>
+          <ul className="mt-1 grid gap-0.5 text-[10px] text-[var(--elaina-text-muted)]">
+            {card.will_not_do.slice(0, 4).map((item, i) => (
+              <li key={`wont-${i}`}>· {item}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Network badge */}
+      {card.network_badge && (
+        <div className="mt-2 rounded-lg border border-sky-400/25 bg-sky-950/20 px-2 py-1 text-[10px] text-sky-200">
+          🌐 {card.network_badge}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const formatUnknown = (value: unknown) => {
   if (value === null || value === undefined) return "none";
   try {
@@ -320,9 +395,24 @@ export const SettingsTabOSConsole = ({
                   <MiniStat label="PID" value={`${selectedCodingSession.pid ?? "-"}`} />
                   <MiniStat label="Exit" value={`${selectedCodingSession.exit_code ?? "-"}`} />
                 </div>
-                <pre className="mt-3 max-h-24 overflow-auto rounded-xl border border-[var(--elaina-border-glass)] bg-black/40 p-3 font-mono text-[10px] leading-relaxed text-amber-100/85">
-                  pending: {formatUnknown(selectedCodingSession.pending_approval)}
-                </pre>
+                {(() => {
+                  const pending = selectedCodingSession.pending_approval as Record<string, unknown> | null;
+                  const ctx = pending?.context as PlanCardData | undefined;
+                  const crd = pending?.card as PlanCardData | undefined;
+                  const cardData = ctx ?? crd ?? null;
+                  if (cardData?.adapter_icon || cardData?.adapter_label || cardData?.may_do || cardData?.will_not_do) {
+                    return (
+                      <div className="mt-3">
+                        <PlanCardPreview card={cardData} />
+                      </div>
+                    );
+                  }
+                  return (
+                    <pre className="mt-3 max-h-24 overflow-auto rounded-xl border border-[var(--elaina-border-glass)] bg-black/40 p-3 font-mono text-[10px] leading-relaxed text-amber-100/85">
+                      pending: {formatUnknown(pending)}
+                    </pre>
+                  );
+                })()}
                 <pre className="mt-3 max-h-24 overflow-auto rounded-xl border border-[var(--elaina-border-glass)] bg-black/40 p-3 font-mono text-[10px] leading-relaxed text-sky-100/85">
                   control: {formatUnknown(selectedCodingSession.last_control_result)}
                 </pre>

@@ -8,10 +8,12 @@
 pub mod claude_code;
 pub mod codex;
 pub mod control;
+pub mod control_daemon;
 pub mod diff;
 pub mod fake;
 pub mod git_worktree;
 pub mod mcp;
 pub mod mcp_contract;
 pub mod process;
+pub mod restart_recovery;
 pub mod tool_discovery;

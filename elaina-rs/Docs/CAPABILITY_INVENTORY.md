@@ -69,7 +69,7 @@ runtime commands instead.
 | 5 | `capability.coding_agent_cancel_session` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler) |
 | 6 | `capability.coding_agent_collect_diff` | coding | safe | false | sync | `service/coding_agent/capabilities.rs` |
 | 7 | `capability.coding_agent_collect_artifacts` | coding | safe | false | sync | `service/coding_agent/capabilities.rs` |
-| 8 | `capability.coding_agent_approve_step` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler; commit/merge/delete/push/reset execute, dependency_install/dangerous_command recorded-only) |
+| 8 | `capability.coding_agent_approve_step` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler; all typed actions execute including dep_install/dangerous_command through `spawn_logged_command`) |
 | 9 | `capability.coding_agent_discard_session` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler) |
 
 Write capabilities use the dual-role pattern: they implement both `Capability`
@@ -91,7 +91,7 @@ Dialogue routing                  → high-confidence coding intent creates plan
 Frontend CommandBus controls      → typed session/status/log/start/message/cancel/diff/artifact/approval/discard methods wired
 OS Console controls               → session list/detail/log/diff/artifact plus start/inspect/message/cancel/pending-approval approve-or-reject/discard wired
 Mobile controls                   → backend MobileCommandEnvelope and Tauri dispatch_mobile_command normalize mobile requests into governed AppCommand envelopes; dispatch is gated by ELAINA_MOBILE_AUTH_TOKEN shared-token auth; network exposure/mobile UI/stronger pairing remain Closure Loop 5 work
-MCP extraction                    → service.coding_agent.adapter.mcp is registered as a configurable JSON-over-stdio bridge via ELAINA_CODING_AGENT_MCP_COMMAND; full MCP JSON-RPC/server hardening remains Closure Loop 6 work
+MCP extraction                    → service.coding_agent.adapter.mcp is registered as a configurable JSON-over-stdio bridge with retry support (ELAINA_CODING_AGENT_MCP_RETRIES env) and standard error codes (mcp_contract::error_codes); full MCP JSON-RPC server extraction is future product-maturity work
 ```
 
 Settings read scopes:
@@ -99,6 +99,7 @@ Settings read scopes:
 ```text
 settings_read { scope: "coding_agent_sessions" }
 settings_read { scope: "coding_agent_session", id }
+settings_read { scope: "coding_agent_recovery_status" }
 ```
 
 ## Historical Gap Closed

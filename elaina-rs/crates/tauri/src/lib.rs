@@ -12,6 +12,7 @@ use tauri::Manager;
 use tokio::sync::broadcast;
 
 mod commands;
+pub mod mobile_server;
 pub mod window_manager;
 
 pub struct AppState {
@@ -298,6 +299,12 @@ pub fn run() {
                                 s.app_context = Some(ctx.clone());
                             }
                             tracing::info!("Bootstrap complete");
+
+                            // Start mobile HTTP command relay if configured.
+                            mobile_server::start_mobile_server_if_configured(
+                                scheduler_runtime.clone(),
+                            );
+
                             start_scheduler_loop(scheduler_runtime, app_handle.clone());
 
                             // Start background window hit-test compositor loop

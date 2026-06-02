@@ -51,6 +51,15 @@ impl super::super::AppRuntime {
                     crate::service::coding_agent::store::get_session(id);
                 Some(Ok(serde_json::to_value(&detail).unwrap_or_default()))
             }
+            "coding_agent_recovery_status" => {
+                let sessions_dir =
+                    crate::service::coding_agent::store::sessions_dir();
+                let summary =
+                    crate::infra::coding_agent::restart_recovery::recovery_status_summary(
+                        &sessions_dir,
+                    );
+                Some(Ok(summary))
+            }
             _ => None,
         }
     }

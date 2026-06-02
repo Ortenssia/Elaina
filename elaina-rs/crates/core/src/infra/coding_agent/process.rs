@@ -297,7 +297,7 @@ pub fn kill_process_tree(pid: u32) {
 
 /// Check whether a PID is still alive.
 #[cfg(target_os = "windows")]
-fn check_pid_alive(pid: u32) -> Option<bool> {
+pub fn check_pid_alive(pid: u32) -> Option<bool> {
     let output = std::process::Command::new("tasklist")
         .args(&["/FI", &format!("PID eq {}", pid)])
         .output()
@@ -307,7 +307,7 @@ fn check_pid_alive(pid: u32) -> Option<bool> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn check_pid_alive(pid: u32) -> Option<bool> {
+pub fn check_pid_alive(pid: u32) -> Option<bool> {
     let result = std::process::Command::new("kill")
         .args(&["-0", &pid.to_string()])
         .status()
