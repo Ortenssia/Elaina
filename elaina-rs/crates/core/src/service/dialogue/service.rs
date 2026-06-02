@@ -274,30 +274,80 @@ impl DialogueService {
             .map(|p| p.model_route);
 
         // Slice E: Check for coding-agent intent before tool intent.
-        // High-confidence coding requests are routed to the coding-agent
-        // capability path instead of the normal dialogue LLM.
+        // High-confidence coding requests dispatch capability.coding_agent_start_session
+        // through the runtime, creating a worktree-isolated session immediately.
         let coding_detection = detect_coding_intent(user_prompt);
         if coding_detection.is_coding_intent && coding_detection.confidence == "high" {
             let preferred = coding_detection.preferred_adapter.as_deref().unwrap_or("codex");
             let goal = coding_detection.extracted_goal.as_deref().unwrap_or(user_prompt);
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
-                text: format!(
-                    "我建议让 {} 来处理这个任务：「{}」。你想让我启动编码会话吗？",
-                    preferred, goal
-                ),
-            }));
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
-                text: format!(
-                    "{} で「{}」を実行するコーディングセッションを開始しましょうか？",
-                    preferred, goal
-                ),
-            }));
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
-            self.memory_service.consolidate_async(
-                user_prompt.to_string(),
-                format!("Coding session proposal: {}", goal),
-                String::new(),
-            );
+            let workspace_root =
+                crate::infra::loader::paths::get_project_root().to_string_lossy().to_string();
+
+            // Try to dispatch coding_agent_start_session through the runtime.
+            let dispatched = if let Some(runtime) = self.runtime.as_ref().and_then(|w| w.upgrade()) {
+                let cmd = crate::interface::command::AppCommand::new(
+                    crate::interface::new_protocol_id("cmd_ca"),
+                    "engine.dialogue",
+                    "capability.coding_agent_start_session",
+                    crate::interface::command::CommandKind::Custom(
+                        "coding_agent_start_session".into(),
+                    ),
+                )
+                .with_payload(serde_json::json!({
+                    "adapter": preferred,
+                    "goal": goal,
+                    "workspace_root": &workspace_root,
+                    "approval_policy": "ask_before_mutation",
+                    "network_required": false,
+                }));
+
+                match runtime.dispatch(cmd).await {
+                    Ok(result) => {
+                        let session_id = result
+                            .payload
+                            .get("session_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let status = result
+                            .payload
+                            .get("status")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("started");
+                        let zh_text = format!(
+                            "已通过 {} 启动编码会话「{}」({})。你可以前往 OS 控制台查看进度。",
+                            preferred, goal, session_id
+                        );
+                        let ja_text = format!(
+                            "{} でコーディングセッション「{}」({})を開始しました。",
+                            preferred, goal, session_id
+                        );
+                        Some((zh_text, ja_text))
+                    }
+                    Err(e) => Some((
+                        format!("编码会话启动失败：{}", e),
+                        format!("コーディングセッションの開始に失敗しました：{}", e),
+                    )),
+                }
+            } else {
+                // Runtime not available — fall back to proposal text.
+                Some((
+                    format!("我建议让 {} 来处理这个任务：「{}」。", preferred, goal),
+                    format!("{} で「{}」を実行するコーディングセッションを開始しましょうか？", preferred, goal),
+                ))
+            };
+
+            if let Some((zh, ja)) = dispatched {
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken { text: zh.clone() }));
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
+                    text: ja.clone(),
+                }));
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
+                self.memory_service.consolidate_async(
+                    user_prompt.to_string(),
+                    zh,
+                    ja,
+                );
+            }
             return Ok(());
         }
 
