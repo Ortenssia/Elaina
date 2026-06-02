@@ -1,60 +1,122 @@
-# Elaina — Desktop Companion OS
+# Elaina — Desktop Companion OS / 桌面伴侣操作系统
 
-A personal desktop companion that brings the character Elaina (イレイナ) from *Wandering Witch: The Journey of Elaina* to your desktop. Built with Rust, Tauri, and Live2D.
+> *"没错，就是本小姐！" — 伊蕾娜 (Elaina)*
 
----
-
-## What It Does
-
-- **Live2D character presence** on your desktop with transparent window rendering
-- **Real-time dialogue** via LLM APIs (DeepSeek, OpenAI-compatible, DashScope)
-- **Bilingual output**: Japanese voice + simplified Chinese subtitles
-- **Voice interaction**: push-to-talk or continuous microphone with ASR → TTS pipeline
-- **Vision awareness**: periodic desktop screenshots for contextual commentary
-- **Memory system**: long-term relationship tracking, world-book lore, episodic milestones
-- **Scheduler**: proactive idle chatter, startup self-checks, daily memory consolidation
-- **OS Console**: monitor readiness, TTS services, task queues, security audit
+A personal desktop AI companion featuring a Live2D mascot, bilingual voice interaction, persistent memory, autonomous life simulation, task scheduling, a coding-agent orchestration plane, and a mobile-ready protocol surface. Built with Rust, Tauri v2, and React.
 
 ---
 
-## Architecture
+一个搭载 Live2D 看版娘的个人桌面 AI 伴侣，支持双语语音交互、持久记忆、自主生命模拟、任务调度、编程代理编排和移动端协议。基于 Rust、Tauri v2 和 React 构建。
+
+---
+
+## Features / 功能
+
+### Core Companion / 核心伴侣
+
+| Feature | Description |
+|---|---|
+| **Live2D Mascot** | Transparent-window character rendering with mood-driven expressions, hit-test interaction, and procedural mouth animation. |
+| **Bilingual Dialogue** | Japanese voice output (TTS) + simplified Chinese subtitles via LLM APIs (DeepSeek, DashScope, OpenAI-compatible). |
+| **Voice Interaction** | Push-to-talk or continuous ASR → LLM → TTS pipeline. |
+| **Vision Awareness** | Periodic desktop screenshot capture for contextual commentary. |
+| **Memory System** | Episodic, semantic, preference, procedural, relationship, and lore layers backed by SQLite. |
+| **OS Console** | Operator cockpit: readiness gate, scheduler, task/action queues, memory inspector, TTS services, security audit. |
+
+| 功能 | 说明 |
+|---|---|
+| **Live2D 看版娘** | 透明窗口角色渲染，表情随心情变化，支持点击交互和程序化口型动画。 |
+| **双语对话** | 日文语音输出 + 简体中文字幕，通过 LLM API 驱动。 |
+| **语音交互** | 按键说话或持续录音 → ASR → LLM → TTS 全链路。 |
+| **视觉感知** | 定时截取桌面截图，提供上下文评论。 |
+| **记忆系统** | 情景、语义、偏好、程序、关系和世界书六层记忆，SQLite 持久化。 |
+| **OS 控制台** | 运维面板：就绪检查、调度器、任务队列、记忆查看、TTS 服务、安全审计。 |
+
+### Life OS v5 — 生命模拟
+
+Elaina has a **mind and life**, not just tools. The Life Simulation Runtime ticks every 60 seconds alongside the scheduler, maintaining:
+
+- **Needs** — curiosity, expression, connection, rest (satisfaction/decay curves)
+- **Emotions** — 2D valence/arousal model with inertia, blending, and event-driven perturbation
+- **Energy** — recharge/deplete model keyed to time of day and interaction density
+- **Internal Monologue** — private thought stream (200-entry ring buffer, never injected into dialogue)
+- **Time Awareness** — daily rhythm profiles, seasonal sense, absence detection
+- **Relationship Evolution** — five-phase model (stranger → acquaintance → companion → close friend → intimate)
+- **Autonomous Intentions** — LifeIntent generation with TTL, priority competition, and proactive-mode gating
+- **Diary & Self-Reflection** — first-person daily diary entries and growth markers (v5.6+)
+- **Environmental Awareness** — user presence tracking and activity pattern learning (v5.7+)
+
+伊蕾娜拥有**心灵与生命**，而不仅仅是工具。生命模拟运行时每 60 秒与调度器一起 tick，维护需求、情感、能量、内部独白、时间感知、关系进化、自主意图和日记/反思。
+
+### Coding Agent Orchestration / 编程代理编排
+
+Elaina coordinates installed coding tools (Codex, Claude Code) through governed capabilities:
+
+- **9 registered capabilities** — start, message, cancel, collect-diff, collect-artifacts, approve, discard
+- **Worktree-first isolation** — every coding session runs in an isolated git worktree, never touching the main checkout
+- **Three-tier message delivery** — control daemon (same-runtime) → local CLI follow-up → recorded-only
+- **Structured approval flow** — dialogue intent detection → planned session → visible approval → dispatch → review → merge/discard
+- **Restart recovery** — PID-based detection of lost processes after Elaina restart
+- **MCP bridge** — detachable JSON-over-stdio adapter with retry and standard error codes
+- **Mobile relay** — HTTP server (`ELAINA_MOBILE_HTTP_PORT`) with Bearer token auth
+
+伊蕾娜通过受管控的能力来编排本地编程工具（Codex、Claude Code），包括 worktree 隔离、三级消息投递、结构化审批流、重启恢复、MCP 桥接和移动端中继。
+
+---
+
+## Architecture / 架构
 
 ```
 elaina-rs/
-├── crates/core/       Rust backend — dialogue, memory, speech, vision, agents
-├── crates/tauri/      Tauri shell — window management, protocol bridge
-└── Web/               React frontend — mascot canvas, bubbles, settings, OS Console
+├── crates/core/         Rust 核心 — 对话、记忆、语音、视觉、生命引擎、编程代理
+│   └── src/
+│       ├── interface/   对象协议、命令/事件类型、安全守卫
+│       ├── engine/      对话引擎、多模态引擎、生命引擎、表达式解析
+│       ├── service/     对话、语音(TTS/ASR)、视觉、记忆、代理、主动OS
+│       ├── domain/      生命模拟：需求、情感、能量、时间、关系、独白、意图
+│       ├── infra/       数据库、加载器、编码代理适配器、VFS、进程管理
+│       ├── runtime/     运行时注册、命令分发、安全模型、设置
+│       ├── renderer/    Live2D 渲染状态、布局、气泡/看版娘/工具栏
+│       └── plugin/      插件系统、清单、运行时发现
+├── crates/tauri/        Tauri 外壳 — IPC 命令、窗口管理、移动端服务器
+└── Web/                 React + TypeScript + PixiJS 前端
+    └── src/
+        ├── Service/     命令总线、hooks（启动、聊天、音频、设置等）
+        ├── UI/          组件（伴侣舞台、设置面板、OS 控制台、加载界面）
+        ├── Renderer/    程序化 Live2D 渲染器
+        └── components/  MascotCanvas（运动控制、绘制、碰撞检测）
 
-Tool/                  Developer tools — character production, voice pipelines, PSD
-elaina-py/             Legacy Python backend (deprecated, no longer maintained)
+Tool/                   开发者工具 — 角色制作工坊、语音管道、PSD 处理
 ```
 
-The Rust app communicates entirely through a **versioned object protocol** (`AppCommand` / `CommandResult` / `ObjectEvent`). Every service, engine, and capability is a registered `AppObject`.
+All communication goes through a **versioned object protocol**: `AppCommand` → `SecurityGuard` → `dispatch` → `CommandHandler` → `ObjectEvent`.
+
+所有通信都通过**版本化对象协议**：`AppCommand` → `SecurityGuard` → `dispatch` → `CommandHandler` → `ObjectEvent`。
 
 ---
 
-## Quickstart
+## Quickstart / 快速开始
 
-### Prerequisites
+### Prerequisites / 环境要求
 
-- [Rust](https://rustup.rs) (stable)
+- [Rust](https://rustup.rs) 1.80+
 - [Node.js](https://nodejs.org) 20+
 - API keys for at least one LLM provider (DeepSeek, DashScope, or any OpenAI-compatible endpoint)
 
-### 1. Clone & Install
+### 1. Clone & Install / 克隆并安装
 
 ```bash
 git clone https://github.com/Ortenssia/elaina.git
 cd elaina
 ```
 
-### 2. Configure API Keys
+### 2. Configure API Keys / 配置 API 密钥
 
 ```bash
 cp .env.example .env
 ```
 
-Edit `.env` with your API keys:
+Edit `.env` / 编辑 `.env`：
 
 ```env
 MAINMODELAPI_BASE_URL="https://api.deepseek.com"
@@ -69,128 +131,131 @@ SPEECHAPI_API_KEY="sk-your-key-here"
 
 On first launch the app auto-generates `Config/setting.yaml` with `${ENV_VAR}` references — no manual config file editing needed.
 
-### 3. Install Frontend Dependencies
+首次启动时自动生成 `Config/setting.yaml`（使用 `${ENV_VAR}` 引用 `.env`），无需手动编辑配置文件。
+
+### 3. Install Frontend / 安装前端依赖
 
 ```bash
-cd Web
+cd elaina-rs/Web
 npm install
 cd ..
 ```
 
-### 4. Launch
+### 4. Launch / 启动
 
 ```bash
-cargo run
+# Development / 开发模式
+cargo tauri dev
+
+# Release build / 发布构建
+npm --prefix Web run build
+cargo build --release
+# 二进制文件位于 target/release/elaina-tauri.exe
 ```
 
 The first run opens the **Setup Wizard** (6 steps: models, voice, character, scheduler, complete). After that, Elaina appears on your desktop.
 
+首次运行会打开**设置向导**（6 步：模型、语音、角色、调度、完成）。之后伊蕾娜就会出现在你的桌面上。
+
 ---
 
-## Character Assets
+## Character Assets / 角色资源
 
-Large assets are excluded from Git. You need to provide them separately:
+Large assets are excluded from Git. Provide them separately:
 
-| Asset | Location | Description |
-|-------|----------|-------------|
-| Live2D model | `Characters/Elaina/` | `.model3.json`, `.physics3.json`, textures, motions |
-| Voice reference | `Characters/Elaina/Voice/ref/` | `.wav` files for TTS voice cloning |
-| TTS engines | `Voice/Engines/` | Style-Bert-VITS2, GPT-SoVITS, or CosyVoice |
+大型资源不纳入 Git，需单独提供：
+
+| Asset / 资源 | Location / 位置 | Description / 说明 |
+|---|---|---|
+| Live2D model | `Characters/Elaina/` | `.model3.json`, `.physics3.json`, 贴图, motions |
+| Voice reference | `Characters/Elaina/Voice/ref/` | TTS 声音克隆参考音频 `.wav` |
+| TTS engines | `Voice/Engines/` | Style-Bert-VITS2, GPT-SoVITS, CosyVoice |
 
 A sample character scaffold is at `Characters/_template/`.
 
-### Local TTS Setup (optional)
-
-If you want local voice synthesis instead of cloud API, launch the TTS servers before starting Elaina:
-
-```bash
-# Each engine needs its own Python venv. See Voice/Engines/ for setup.
-# The OS Console can start/stop/restart them from the UI.
-```
+角色模板位于 `Characters/_template/`。
 
 ---
 
-## Creating Characters
-
-Use the **魔女の工坊** (Witch's Workshop) — a standalone Python GUI for character production:
-
-```
-python Tool/character/character_production_gui.py
-```
-
-It guides you through 5 pipeline stages:
-1. **Concept & prompts** — AI-assisted character design via LLM
-2. **Portrait review** — image import and AI visual judging
-3. **Voice source** — Demucs separation → speaker clustering → reference audio
-4. **Database seeding** — core/outfit world-book entries
-5. **PSD slicing** — see-through segmentation for Live2D rendering
-
-The workshop is a developer tool. End users install pre-built characters.
-
----
-
-## Development
+## Development / 开发
 
 ```bash
-# Rust backend
+# Rust backend / 后端
 cargo check --workspace
-cargo test -p elaina-core
+cargo test -p elaina-core        # 279 passed, 6 ignored
+cargo test --workspace
 
-# Frontend
+# Frontend / 前端
 cd Web
-npm run check:protocol   # verify protocol boundary
-npm run build            # production build
+npm run check:protocol            # 验证协议边界
+npm run check:window-shell        # 验证窗口 Shell 协议
+npm run check:release-gate        # 验证发布门禁
+npm run build                     # 生产构建
 
-# Full gate
-cargo test --workspace && npm run check:protocol && npm run build
+# Full gate / 全部门禁
+cargo test --workspace && npm run check:release-gate && npm run build
 ```
 
-Current version: **object-architecture-v2.3.0** — 69 tests, 0 failures.
+**Current version / 当前版本:** `object-architecture-v5.5.0`
 
-Key docs:
-- `Docs/OBJECT_ARCHITECTURE_ROADMAP.md` — long-term vision and phases
-- `Docs/OBJECT_ARCHITECTURE_STATUS.md` — version history and completion status
-- `Docs/SILLYTAVERN_STYLE_PIPELINE_ROADMAP.md` — interaction pipeline design
-- `Docs/BACKEND_PROTOCOL.md` — protocol wire format
+Key docs / 核心文档：
+
+| Document / 文档 | Content / 内容 |
+|---|---|
+| `Docs/OBJECT_ARCHITECTURE_ROADMAP.md` | 长期架构路线图 |
+| `Docs/OBJECT_ARCHITECTURE_STATUS.md` | 版本历史与完成状态 |
+| `Docs/V5_ROADMAP.md` | Life OS v5 生命模拟路线图 |
+| `Docs/LIFE_OS_TECHNICAL.md` | 生命引擎技术实现说明 |
+| `Docs/CODING_AGENT_ORCHESTRATION_PLAN.md` | 编程代理编排技术方案 |
+| `Docs/CAPABILITY_INVENTORY.md` | 能力清单 |
+| `Docs/BACKEND_PROTOCOL.md` | 后端协议格式 |
+| `Docs/CORE_INTERNAL_BOUNDARY_STANDARD.md` | 核心模块边界规范 |
+| `Docs/PRERELEASE_CHECKLIST.md` | 发布前检查清单 |
 
 ---
 
-## Configuration
+## Configuration / 配置
 
 All runtime settings live in `Config/setting.yaml` (auto-generated on first run). API keys use `${ENV_VAR}` syntax resolved from the `.env` file.
 
+所有运行时配置存在 `Config/setting.yaml`（首次运行自动生成）。API key 使用 `${ENV_VAR}` 语法从 `.env` 文件解析。
+
+| Env Variable / 环境变量 | Purpose / 用途 |
+|---|---|
+| `MAINMODELAPI_BASE_URL` | 主推理模型端点 |
+| `MAINMODELAPI_API_KEY` | 主推理模型 API key |
+| `MULTIMODELAPI_BASE_URL` | 视觉/多模态模型端点 |
+| `MULTIMODELAPI_API_KEY` | 视觉/多模态模型 API key |
+| `SPEECHAPI_BASE_URL` | ASR/TTS 云 API 端点 |
+| `SPEECHAPI_API_KEY` | ASR/TTS 云 API key |
+
+### Optional / 可选配置
+
 | Env Variable | Purpose |
-|-------------|---------|
-| `MAINMODELAPI_BASE_URL` | Primary reasoning model endpoint |
-| `MAINMODELAPI_API_KEY` | Primary reasoning model API key |
-| `MULTIMODELAPI_BASE_URL` | Vision/multimodal model endpoint |
-| `MULTIMODELAPI_API_KEY` | Vision/multimodal model API key |
-| `SPEECHAPI_BASE_URL` | ASR/TTS cloud API endpoint |
-| `SPEECHAPI_API_KEY` | ASR/TTS cloud API key |
+|---|---|
+| `ELAINA_ROOT` | 手动指定项目根目录（覆盖自动检测） |
+| `ELAINA_MOBILE_HTTP_PORT` | 启用移动端 HTTP 中继服务端口 |
+| `ELAINA_MOBILE_AUTH_TOKEN` | 移动端 Bearer token 认证 |
+| `ELAINA_CODING_AGENT_MCP_COMMAND` | MCP 桥接命令 |
+| `ELAINA_CODING_AGENT_MCP_RETRIES` | MCP 桥接重试次数（默认 2） |
 
 ---
 
-## Disclaimer
+## Disclaimer / 免责声明
 
-This project is a **character companion framework**. It does not distribute
-copyrighted character assets, voice samples, character model weights, or any
-third-party intellectual property.
+This project is a **character companion framework**. It does not distribute copyrighted character assets, voice samples, character model weights, or any third-party intellectual property.
 
-- The repository contains no character-specific assets. Character names,
-  personalities, and visual designs referenced in documentation are for
-  demonstration purposes only and remain the property of their respective
-  rights holders.
-- Voice synthesis reference audio and interaction voice files are **not**
-  included. Users must provide their own legally acquired voice samples.
-- The Live2D Cubism rendering path (`pixi-live2d-display`) has been removed
-  from the default distribution. Users who add Live2D support are responsible
-  for complying with the [Live2D Cubism SDK License](https://www.live2d.com/en/download/cubism-sdk/).
-- Web search is disabled by default. Enabling it requires explicit
-  configuration of a third-party search API key (e.g. Brave Search).
+本项目是一个**角色伴侣框架**，不分发任何受版权保护的角色资源、语音样本、角色模型权重或第三方知识产权。
 
-Users are solely responsible for ensuring that any character content, voice
-data, and API usage comply with applicable laws and third-party terms.
+- The repository contains no character-specific assets. Character names, personalities, and visual designs referenced in documentation are for demonstration purposes only and remain the property of their respective rights holders. / 仓库中不含任何角色专属资源。文档中引用的角色名称、性格和视觉设计仅作演示用途，版权归各自权利人所有。
+- Voice synthesis reference audio and interaction voice files are **not** included. Users must provide their own legally acquired voice samples. / 语音合成参考音频和交互语音文件**不包含**在内。用户需自行提供合法获取的声音样本。
+- Users who add Live2D support are responsible for complying with the [Live2D Cubism SDK License](https://www.live2d.com/en/download/cubism-sdk/). / 用户若添加 Live2D 支持，需自行遵守 [Live2D Cubism SDK 许可协议](https://www.live2d.com/en/download/cubism-sdk/)。
+- Web search is disabled by default. Enabling it requires explicit configuration of a third-party search API key. / 网页搜索默认关闭，启用需显式配置第三方搜索 API key。
 
-## License
+Users are solely responsible for ensuring that any character content, voice data, and API usage comply with applicable laws and third-party terms.
+
+用户对确保角色内容、语音数据和 API 使用符合适用法律及第三方条款负全部责任。
+
+## License / 许可
 
 [GPL-3.0](LICENSE)
