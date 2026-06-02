@@ -50,22 +50,40 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
     moved: boolean;
   } | null>(null);
 
-  // Load layout from Rust backend on mount
+  // Load layout from Rust backend on mount.
+  // The backend may still be bootstrapping when this component first
+  // mounts behind the loading screen — retry with backoff.
   useEffect(() => {
-    commandBus.loadMascotLayout<MascotLayout>()
-      .then((data) => {
-        setLayout(data);
-      })
-      .catch((err) => {
-        console.error("Failed to load mascot layout:", err);
-        setError(String(err));
-        setLayout(null);
-        setLoading(false);
-      });
+    let disposed = false;
+
+    const loadLayout = async () => {
+      for (let attempt = 0; attempt < 10; attempt++) {
+        try {
+          const data = await commandBus.loadMascotLayout<MascotLayout>();
+          if (!disposed) setLayout(data);
+          return;
+        } catch (err) {
+          if (attempt < 9) {
+            await new Promise((r) => window.setTimeout(r, 1500));
+          } else {
+            if (!disposed) {
+              console.error("Failed to load mascot layout:", err);
+              setError(String(err));
+              setLayout(null);
+              setLoading(false);
+            }
+          }
+        }
+      }
+    };
+
+    void loadLayout();
 
     commandBus.getHitZones()
-      .then((zones) => setHitZones(zones))
+      .then((zones) => { if (!disposed) setHitZones(zones); })
       .catch(() => {});
+
+    return () => { disposed = true; };
   }, []);
 
   // Pre-load all image layers
