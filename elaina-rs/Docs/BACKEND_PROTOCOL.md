@@ -470,8 +470,8 @@ Approval rule:
   audit.
 - `approve_step` must execute typed actions only. It must never become a
   free-form shell bridge.
-- The current backend executes commit, merge, and delete paths; push, reset,
-  dependency install, and dangerous command remain adapter-policy work until
+- The current backend executes commit, merge, delete, push, and reset paths.
+  Dependency install and dangerous command remain adapter-policy work until
   the explicit UI approval loop is implemented.
 
 Coding-agent events use the normal `object-event` envelope with
