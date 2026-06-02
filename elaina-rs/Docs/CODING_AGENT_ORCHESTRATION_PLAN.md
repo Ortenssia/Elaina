@@ -18,34 +18,274 @@ Elaina does not replace Codex or Claude Code.
 Elaina coordinates installed PC tools as detachable, governed capabilities.
 ```
 
-## Implementation Status (2026-06-02)
+## Verified Implementation Status (2026-06-02)
 
 | Phase | Status | Key deliverable |
 |---|---|---|
 | Phase 0 | ✅ Complete | This document + CAPABILITY_INVENTORY.md coding-agent section |
 | Phase 1 | ✅ Complete | Session DTOs, file-backed store (5 tests), read-only capability descriptors, settings read scopes |
 | Phase 2 | ✅ Complete | `CodingToolAdapter` trait, fake adapter (4 tests), MCP contract types, `AdapterRegistry` (3 tests) |
-| Phase 3 | ✅ Complete | `SessionProcess` (3 tests), Codex + ClaudeCode adapters with `is_installed()` detection, runner + events |
-| Phase 4 | ✅ Complete | `git_worktree.rs` (3 tests), `diff.rs` (3 tests), `approval.rs` (4 tests) |
-| Phase 5 | ✅ Complete (backend) | `coding_intent.rs` keyword gating (7 tests); frontend UI panel deferred |
+| Phase 3 | ✅ Slices A-D complete | Write capabilities (start/send/cancel/approve/discard) registered as dual-role CommandHandler. Worktree-first session start. Real Codex/Claude process spawn with background monitor. Diff/artifact collection. All 9 coding-agent capabilities registered + 3 adapters. |
+| Phase 4 | ✅ Slices A-D complete | `git_worktree.rs` (3 tests), `diff.rs` (3 tests), `approval.rs` (4 tests) — all wired into runtime capabilities. |
+| Phase 5 | ✅ Slice E complete (backend) | `coding_intent.rs` wired into DialogueService. High-confidence coding requests propose coding sessions. Frontend UI panel deferred. |
 | Phase 6 | 🔮 Future | WSL/Sandbox/Remote isolation |
 
 **Current validation:**
 ```text
 cargo test -p elaina-core:  233 passed, 0 failed, 6 ignored
-npm run check:release-gate:  Release gate check passed
+npm run check:release-gate from Web/:  Release gate check passed
 ```
 
-**New artefacts:**
+**Current executable surface (all 9 capabilities registered):**
 ```text
-service.coding_agent                          → registered in ObjectRegistry
-service.coding_agent.adapter.codex            → installed? depends on local CLI
-service.coding_agent.adapter.claude_code      → installed? depends on local CLI
-service.coding_agent.adapter.fake             → always installed (test-only)
-capability.coding_agent_read_status           → read-only, safe
-capability.coding_agent_read_log_tail         → read-only, safe
+service.coding_agent                              → registered in ObjectRegistry
+service.coding_agent.adapter.codex                → installed? depends on local CLI
+service.coding_agent.adapter.claude_code          → installed? depends on local CLI
+service.coding_agent.adapter.fake                 → always installed (test-only)
+capability.coding_agent_read_status               → read-only, sync
+capability.coding_agent_read_log_tail             → read-only, sync
+capability.coding_agent_start_session             → dual-role CommandHandler, async_session
+capability.coding_agent_send_message              → dual-role CommandHandler, async_session
+capability.coding_agent_cancel_session            → dual-role CommandHandler, async_session
+capability.coding_agent_collect_diff              → read-only, sync
+capability.coding_agent_collect_artifacts         → read-only, sync
+capability.coding_agent_approve_step              → dual-role CommandHandler, async_session
+capability.coding_agent_discard_session           → dual-role CommandHandler, async_session
 settings_read { scope: "coding_agent_sessions" }
 settings_read { scope: "coding_agent_session", id }
+```
+
+**Deferred to future:**
+```text
+Frontend coding-agent UI panel                     → React component work
+Mobile protocol surface                            → Phase 6 / Slice F
+MCP server extraction                              → Slice F
+```
+
+## Completion Route From Current Foundation
+
+Slices A–E are implemented. The next step is:
+
+```text
+Slice F: true MCP server extraction once the local adapter contract is stable
+```
+
+### Slice A: Runtime Write Capabilities
+
+Goal: prove that the public runtime path can start and control a coding-agent
+session without invoking real local tools yet.
+
+Files to update:
+
+```text
+crates/core/src/service/coding_agent/capabilities.rs
+crates/core/src/service/coding_agent/runner.rs
+crates/core/src/service/coding_agent/events.rs
+crates/core/src/infra/loader/bootstrap.rs
+Docs/CAPABILITY_INVENTORY.md
+Docs/BACKEND_PROTOCOL.md
+```
+
+Register these descriptors:
+
+```text
+capability.coding_agent_start_session
+capability.coding_agent_send_message
+capability.coding_agent_cancel_session
+```
+
+Implementation rules:
+
+- Write capabilities are dual-role capability objects: `Capability` for
+  descriptor discovery and `CommandHandler` for async command execution.
+- `start_session` returns `CommandResult::accepted()`, not `finished`.
+- The first runnable backend is `fake`, so tests prove runtime wiring without
+  depending on local Codex or Claude Code installations.
+- All write operations enter through `AppRuntime::dispatch`.
+- Start/cancel/send-message preserve command source, correlation ID, and audit
+  context.
+
+Exit criteria:
+
+```text
+AppRuntime::dispatch(target = capability.coding_agent_start_session, adapter = fake)
+  -> accepted
+  -> emits coding_agent_session_started
+  -> writes .elaina/coding_sessions/<id>/session.json
+  -> settings_read { scope: "coding_agent_session", id } returns the session
+```
+
+### Slice B: Worktree-First Session Start
+
+Goal: make repository mutation safe before real tools can edit anything.
+
+Files to update:
+
+```text
+crates/core/src/service/coding_agent/runner.rs
+crates/core/src/service/coding_agent/session.rs
+crates/core/src/infra/coding_agent/git_worktree.rs
+crates/core/src/infra/coding_agent/fake.rs
+```
+
+Implementation rules:
+
+- Start creates a worktree before invoking any real adapter.
+- `workspace_root` must be an existing git repository.
+- Session JSON records `worktree_path`, `worktree_branch`, and `base_ref`.
+- Fake adapter starts inside the worktree path, proving cwd handoff without
+  external CLI risk.
+- Failure to create a worktree creates a failed session record with
+  `terminal_cause.kind = "worktree_error"`.
+
+Exit criteria:
+
+```text
+start_session(fake, workspace_root = repo)
+  -> creates .elaina/coding_sessions/<id>/worktree
+  -> creates branch elaina-fake/<id>
+  -> never mutates the main checkout
+```
+
+### Slice C: Real Local Tool Execution
+
+Goal: make installed Codex and Claude Code usable behind the same adapter
+contract.
+
+Files to update:
+
+```text
+crates/core/src/infra/coding_agent/process.rs
+crates/core/src/infra/coding_agent/codex.rs
+crates/core/src/infra/coding_agent/claude_code.rs
+crates/core/src/service/coding_agent/runner.rs
+crates/core/src/service/coding_agent/store.rs
+```
+
+Implementation rules:
+
+- `CodexAdapter` and `ClaudeCodeAdapter` call `SessionProcess::spawn()` with
+  explicit command/args and cwd set to the session worktree.
+- Adapter-specific CLI flags live only in `infra/coding_agent/*`.
+- Before locking the invocation shape, manually verify local CLI behavior with
+  `codex --help` and `claude --help`; do not encode assumptions in service or
+  dialogue code.
+- Process monitor updates `session.json` and emits exactly one terminal event.
+- Missing CLI remains a recoverable diagnostic, not a runtime crash.
+
+Exit criteria:
+
+```text
+start_session(codex or claude_code)
+  -> accepted
+  -> process pid recorded
+  -> log file receives output
+  -> terminal status becomes finished, failed, or cancelled
+```
+
+### Slice D: Review And Approval Loop
+
+Goal: let the user safely decide what happens to completed work.
+
+Files to update:
+
+```text
+crates/core/src/service/coding_agent/capabilities.rs
+crates/core/src/service/coding_agent/approval.rs
+crates/core/src/infra/coding_agent/diff.rs
+crates/core/src/infra/coding_agent/git_worktree.rs
+crates/core/src/runtime/settings/coding_agent.rs
+```
+
+Register these descriptors:
+
+```text
+capability.coding_agent_collect_diff
+capability.coding_agent_collect_artifacts
+capability.coding_agent_approve_step
+capability.coding_agent_discard_session
+```
+
+Implementation rules:
+
+- `collect_diff` and `collect_artifacts` are read-only but still runtime
+  capabilities so they share protocol and audit context.
+- `approve_step` handles approval decisions; it does not silently execute
+  arbitrary actions.
+- `discard_session` marks or archives state and verifies all filesystem paths
+  stay inside `.elaina/coding_sessions`.
+- Commit, merge, push, dependency install, reset, delete, and dangerous command
+  approvals remain separate approval kinds.
+
+Exit criteria:
+
+```text
+finished session
+  -> collect_diff returns changed files + bounded diff
+  -> approval request is visible
+  -> approved action is audited
+  -> rejected action leaves main workspace unchanged
+```
+
+### Slice E: Dialogue And Mobile-Ready Surface
+
+Goal: let a user ask Elaina for coding work in natural language while PC UI and
+future mobile clients use the same protocol.
+
+Files to update:
+
+```text
+crates/core/src/service/dialogue/coding_intent.rs
+crates/core/src/service/dialogue/service.rs
+crates/core/src/service/dialogue/chat_runner.rs
+Web/src/Service/commandBus.ts
+Web/src/UI/Settings/SettingsTabOSConsole.tsx
+```
+
+Implementation rules:
+
+- `detect_coding_intent()` becomes a gate that creates a session proposal, not
+  a raw shell command.
+- Medium-confidence requests ask a clarifying question before dispatch.
+- High-confidence requests still ask for user approval before start unless a
+  future profile explicitly grants a safe auto-start policy.
+- Dialogue never branches on Codex/Claude behavior; it only selects an adapter
+  ID and sends a generic coding-agent command.
+- Mobile clients send the same `AppCommand` envelopes and receive the same
+  `ObjectEvent` envelopes as the PC UI.
+
+Exit criteria:
+
+```text
+User: "让 Codex 帮我修一下这个测试"
+  -> Elaina proposes adapter + workspace + goal
+  -> user approves
+  -> runtime dispatches capability.coding_agent_start_session
+  -> UI/mobile can read status and log tail
+```
+
+### Slice F: MCP Extraction
+
+Goal: turn the local adapter mechanics into a detachable capability server
+without changing Elaina's public protocol.
+
+Implementation rules:
+
+- The first true MCP server should implement the existing
+  `McpCodingRequest`/`McpCodingResponse` shape before adding new fields.
+- Direct subprocess adapters remain valid local fallbacks.
+- MCP transport details stay in `infra/coding_agent` or a plugin process; they
+  must not leak into dialogue, runtime settings, or frontend command naming.
+- The mobile app still talks to PC Elaina, not directly to MCP, Codex, Claude
+  Code, git, or shell.
+
+Exit criteria:
+
+```text
+service.coding_agent.adapter.mcp
+  -> satisfies the same CodingToolAdapter contract
+  -> starts sessions through the same runtime capabilities
+  -> preserves audit, correlation, settings-read, and event semantics
 ```
 
 ## Design Thesis
@@ -1451,34 +1691,42 @@ Manual acceptance scenario:
 - Do not auto-merge, auto-push, or destructive-reset without approval.
 - Do not require Windows Sandbox for the first usable version.
 
-## First Implementation Slice
+## Next Implementation Slice
 
-The first code patch is Phase 1 only. It should not include adapters, local
-processes, git worktrees, dialogue routing, or mobile controls.
+The next code patch should be **Slice A: Runtime Write Capabilities**. Phase 1
+and Phase 2 foundations already exist, so do not restart from the read-only
+model. The immediate goal is to make the fake adapter executable through the
+same runtime path that real Codex/Claude sessions will later use.
 
 Patch order:
 
-1. Add `crates/core/src/service/coding_agent/session.rs` with the DTOs listed in
-   Phase 1.
-2. Add `crates/core/src/service/coding_agent/store.rs` with a file-backed reader
-   for `.elaina/coding_sessions/*/session.json`.
-3. Add `crates/core/src/service/coding_agent/capabilities.rs` with read-only
-   descriptors for `read_status` and `read_log_tail`.
-4. Add `crates/core/src/runtime/settings/coding_agent.rs` and wire it through
-   `runtime/settings/mod.rs` and `runtime/settings/read.rs`.
-5. Register `service.coding_agent` and read-only descriptors in
-   `infra/loader/bootstrap.rs`.
-6. Update `Docs/BACKEND_PROTOCOL.md` and `Docs/CAPABILITY_INVENTORY.md` to
-   include only the read-only surfaces actually implemented.
-7. Add tests for empty, malformed, and valid session directories.
+1. Add dual-role capability objects in
+   `crates/core/src/service/coding_agent/capabilities.rs` for:
+   - `capability.coding_agent_start_session`
+   - `capability.coding_agent_send_message`
+   - `capability.coding_agent_cancel_session`
+2. Implement `CommandHandler` for those objects so `start_session` returns
+   `CommandResult::accepted()`.
+3. Wire the handlers to `service/coding_agent/runner.rs` and the existing
+   `AdapterRegistry`.
+4. Register the new capability descriptors in
+   `crates/core/src/infra/loader/bootstrap.rs`.
+5. Keep the first runnable backend as `fake`; do not spawn Codex or Claude Code
+   in this slice.
+6. Update `Docs/CAPABILITY_INVENTORY.md` and `Docs/BACKEND_PROTOCOL.md` with
+   only the new capabilities that are actually registered.
+7. Add tests proving runtime dispatch, accepted result, event emission, session
+   JSON persistence, and settings-read round trip.
 
-Stop line for the first patch:
+Stop line for the next patch:
 
 ```text
-settings_read { scope: "coding_agent_sessions" } works.
-No command can start a real coding session yet.
+AppRuntime::dispatch can start, message, and cancel a fake coding-agent session.
+No real Codex/Claude process spawn happens yet.
+No git worktree is created yet.
 ```
 
-Only after this read-only contract is stable should Phase 2 introduce the
-adapter trait and fake MCP-shaped adapter. Real local Codex or Claude Code
-execution waits until Phase 3, and repository mutation waits until Phase 4.
+After this slice is green, implement Slice B to add worktree-first start. Only
+after the worktree path is stable should Slice C spawn real Codex or Claude Code
+inside that worktree. This order protects the main checkout and keeps Elaina's
+public protocol stable while the backend grows stronger.
