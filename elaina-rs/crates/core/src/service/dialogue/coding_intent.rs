@@ -9,6 +9,72 @@
 //! normal LLM response can still suggest coding work, and the dialogue engine
 //! can retry with coding routing.
 
+use serde::Serialize;
+
+/// A session plan produced from a high-confidence coding-intent detection.
+///
+/// The dialogue engine creates this plan from `CodingIntentDetection` and
+/// presents it to the user for approval before dispatching
+/// `capability.coding_agent_start_session`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CodingSessionPlan {
+    /// Preferred adapter: "codex", "claude_code", etc.
+    pub adapter: String,
+    /// Extracted goal description.
+    pub goal: String,
+    /// Absolute workspace root path.
+    pub workspace_root: String,
+    /// Whether the session may need network access.
+    pub network_required: bool,
+    /// Network purpose description (if network_required is true).
+    pub network_purpose: Option<String>,
+    /// Whether the user must explicitly approve before dispatch.
+    pub requires_visible_approval: bool,
+    /// Confidence level from detection: "high" | "medium".
+    pub confidence: String,
+    /// Original user message.
+    pub user_message: String,
+}
+
+impl CodingSessionPlan {
+    pub fn from_detection(
+        detection: &CodingIntentDetection,
+        workspace_root: &str,
+    ) -> Self {
+        Self {
+            adapter: detection
+                .preferred_adapter
+                .clone()
+                .unwrap_or_else(|| "codex".into()),
+            goal: detection
+                .extracted_goal
+                .clone()
+                .unwrap_or_else(|| "Coding task".into()),
+            workspace_root: workspace_root.into(),
+            network_required: false,
+            network_purpose: None,
+            requires_visible_approval: true,
+            confidence: detection.confidence.clone(),
+            user_message: detection
+                .extracted_goal
+                .clone()
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Convert to a dispatch payload for `capability.coding_agent_start_session`.
+    pub fn to_dispatch_payload(&self) -> serde_json::Value {
+        serde_json::json!({
+            "adapter": self.adapter,
+            "goal": self.goal,
+            "workspace_root": self.workspace_root,
+            "network_required": self.network_required,
+            "network_purpose": self.network_purpose,
+            "approval_policy": "ask_before_mutation",
+        })
+    }
+}
+
 /// Result of coding-intent detection.
 #[derive(Debug, Clone)]
 pub struct CodingIntentDetection {

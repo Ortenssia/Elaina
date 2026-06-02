@@ -18,7 +18,9 @@ use crate::interface::{AppObject, ObjectMetadata, ObjectType, SemanticEvent};
 use crate::runtime::agent_profile::{AgentProfile, AgentProfileStore, JsonAgentProfileStore};
 use crate::runtime::AppRuntime;
 use crate::service::dialogue::bilingual_parser::{BilingualReply, BilingualStreamParser};
-use crate::service::dialogue::coding_intent::detect_coding_intent;
+use crate::service::dialogue::coding_intent::{
+    detect_coding_intent, CodingSessionPlan,
+};
 use crate::service::dialogue::prompt_builder::build_dialogue_prompt;
 use crate::service::dialogue::stream_runner::stream_agent_chat_with_route;
 use crate::service::memory::MemoryService;
@@ -278,10 +280,11 @@ impl DialogueService {
         // through the runtime, creating a worktree-isolated session immediately.
         let coding_detection = detect_coding_intent(user_prompt);
         if coding_detection.is_coding_intent && coding_detection.confidence == "high" {
-            let preferred = coding_detection.preferred_adapter.as_deref().unwrap_or("codex");
-            let goal = coding_detection.extracted_goal.as_deref().unwrap_or(user_prompt);
             let workspace_root =
                 crate::infra::loader::paths::get_project_root().to_string_lossy().to_string();
+            let plan = CodingSessionPlan::from_detection(&coding_detection, &workspace_root);
+            let preferred = &plan.adapter;
+            let goal = &plan.goal;
 
             // Try to dispatch coding_agent_start_session through the runtime.
             let dispatched = if let Some(runtime) = self.runtime.as_ref().and_then(|w| w.upgrade()) {
@@ -314,12 +317,12 @@ impl DialogueService {
                             .and_then(|v| v.as_str())
                             .unwrap_or("started");
                         let zh_text = format!(
-                            "已通过 {} 启动编码会话「{}」({})。你可以前往 OS 控制台查看进度。",
-                            preferred, goal, session_id
+                            "已通过 {} 启动编码会话「{}」({}，状态：{})。你可以前往 OS 控制台查看进度。",
+                            preferred, goal, session_id, status
                         );
                         let ja_text = format!(
-                            "{} でコーディングセッション「{}」({})を開始しました。",
-                            preferred, goal, session_id
+                            "{} でコーディングセッション「{}」({}、状態：{})を開始しました。",
+                            preferred, goal, session_id, status
                         );
                         Some((zh_text, ja_text))
                     }
