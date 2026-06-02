@@ -1,12 +1,12 @@
-//! Coding-agent session data model (Phase 1: read-only).
+//! Coding-agent session data model.
 //!
-//! These DTOs define the stable session shape before any process execution,
-//! git worktree, or adapter backend is wired in.
+//! These DTOs define the settings-read session shape persisted in
+//! `.elaina/coding_sessions/*/session.json`. The runtime also uses
+//! `interface::coding_adapter::CodingSessionSnapshot` for adapter operations;
+//! keep the two shapes compatible when adding session fields.
 //!
 //!   settings_read { scope: "coding_agent_sessions" }
 //!   settings_read { scope: "coding_agent_session", id }
-//!
-//! Write operations (start / cancel / approve / discard) are not yet available.
 
 use serde::{Deserialize, Serialize};
 

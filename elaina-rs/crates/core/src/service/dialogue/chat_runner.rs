@@ -21,9 +21,18 @@ pub async fn run_agent_chat_with_tools(
     system_prompt: &str,
     messages: &mut Vec<Value>,
     tools: Option<&[Value]>,
-    execute_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
+    dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
 ) -> Result<Value> {
-    run_agent_chat_with_tools_and_route(config, clients, system_prompt, messages, tools, execute_tool, None).await
+    run_agent_chat_with_tools_and_route(
+        config,
+        clients,
+        system_prompt,
+        messages,
+        tools,
+        dispatch_tool,
+        None,
+    )
+    .await
 }
 
 /// Same as run_agent_chat_with_tools, but accepts an optional model_route override
@@ -34,7 +43,7 @@ pub async fn run_agent_chat_with_tools_and_route(
     system_prompt: &str,
     messages: &mut Vec<Value>,
     tools: Option<&[Value]>,
-    execute_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
+    dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
     model_route: Option<&str>,
 ) -> Result<Value> {
     // Resolve model route from profile, fall back to reason_primary
@@ -76,7 +85,7 @@ pub async fn run_agent_chat_with_tools_and_route(
             let func = &tc["function"];
             let name = func["name"].as_str().unwrap_or("");
             let args = func["arguments"].as_str().unwrap_or("{}");
-            let result = execute_tool(name, args).await;
+            let result = dispatch_tool(name, args).await;
             messages.push(serde_json::json!({
                 "role": "tool",
                 "tool_call_id": tc["id"],

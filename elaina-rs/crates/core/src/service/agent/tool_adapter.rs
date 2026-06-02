@@ -3,11 +3,11 @@
 // This module converts from the canonical capability registry to the
 // OpenAI function-calling format the LLM understands.
 //
-// Two dispatch paths exist:
-//   dispatch_capability_via_runtime()  — canonical path through AppRuntime
-//   dispatch_capability()              — compatibility shim (no audit)
+// Tool execution has one production path:
+//   dispatch_capability_via_runtime()  — AppRuntime admission, grants, audit
 //
-// New code MUST use dispatch_capability_via_runtime().
+// ObjectRegistry is used for discovery and schema conversion only; it is not an
+// execution authority for agent tool calls.
 
 use serde_json::Value;
 
@@ -41,10 +41,7 @@ pub fn descriptor_to_openai_tool(desc: &CapabilityDescriptor) -> Value {
 }
 
 /// Build the LLM-facing tool list from a profile's allowed capabilities.
-pub fn build_agent_tools(
-    registry: &ObjectRegistry,
-    profile: &AgentProfile,
-) -> Result<Vec<Value>> {
+pub fn build_agent_tools(registry: &ObjectRegistry, profile: &AgentProfile) -> Result<Vec<Value>> {
     let all_capabilities = registry.list_capabilities()?;
     let mut tools = Vec::new();
 
@@ -150,46 +147,6 @@ pub async fn dispatch_capability_via_runtime(
         .unwrap_or_else(|| result.payload.to_string()))
 }
 
-/// [COMPATIBILITY SHIM] Dispatch a tool call directly through the ObjectRegistry.
-///
-/// **Deprecated.** This path bypasses AppRuntime dispatch, SecurityGuard,
-/// SecurityGrant lookup, and audit persistence. It exists only for callers
-/// that do not have an AppRuntime reference.
-///
-/// New code should use `dispatch_capability_via_runtime()`.
-pub async fn dispatch_capability(
-    registry: &ObjectRegistry,
-    capability_id: &str,
-    args: Value,
-) -> Result<String> {
-    let full_id = if capability_id.starts_with("capability.") {
-        capability_id.to_string()
-    } else {
-        format!("capability.{capability_id}")
-    };
-
-    let cap = registry
-        .get_capability(&full_id)?
-        .ok_or_else(|| crate::AppError::NotFound(format!("Capability not found: {full_id}")))?;
-
-    let input = crate::interface::capability::CapabilityInput {
-        payload: args,
-        context: serde_json::json!({
-            "source": "engine.dialogue",
-            "kind": "tool_call",
-        }),
-    };
-
-    let output = cap.execute(input).await?;
-
-    Ok(output
-        .payload
-        .get("result")
-        .and_then(Value::as_str)
-        .map(ToString::to_string)
-        .unwrap_or_else(|| output.payload.to_string()))
-}
-
 /// Resolve a tool name to the full `capability.*` ID.
 fn _resolve_tool_name(tool_name: &str) -> String {
     if tool_name.starts_with("capability.") {
@@ -202,7 +159,7 @@ fn _resolve_tool_name(tool_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interface::capability::{CapabilityKind, CapabilityInput};
+    use crate::interface::capability::{CapabilityInput, CapabilityKind};
     use serde_json::json;
 
     #[test]
@@ -235,21 +192,35 @@ mod tests {
     #[test]
     fn build_agent_tools_filters_by_allowed_and_usable() {
         let registry = crate::interface::registry::ObjectRegistry::new();
-        use std::sync::Arc;
-        use crate::interface::{AppObject, Capability, CapabilityOutput, ObjectMetadata, ObjectType};
+        use crate::interface::{
+            AppObject, Capability, CapabilityOutput, ObjectMetadata, ObjectType,
+        };
         use futures::future::BoxFuture;
+        use std::sync::Arc;
 
         struct Probe {
             metadata: ObjectMetadata,
             descriptor: CapabilityDescriptor,
         }
         impl AppObject for Probe {
-            fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+            fn metadata(&self) -> &ObjectMetadata {
+                &self.metadata
+            }
         }
         impl Capability for Probe {
-            fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
-            fn execute<'a>(&'a self, _input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
-                Box::pin(async { Ok(CapabilityOutput { payload: json!({}), artifacts: vec![] }) })
+            fn descriptor(&self) -> &CapabilityDescriptor {
+                &self.descriptor
+            }
+            fn execute<'a>(
+                &'a self,
+                _input: CapabilityInput,
+            ) -> BoxFuture<'a, Result<CapabilityOutput>> {
+                Box::pin(async {
+                    Ok(CapabilityOutput {
+                        payload: json!({}),
+                        artifacts: vec![],
+                    })
+                })
             }
         }
 
