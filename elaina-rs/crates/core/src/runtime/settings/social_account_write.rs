@@ -88,6 +88,46 @@ impl super::super::AppRuntime {
     // ── Event ingestion ─────────────────────────────────────────────
 
     fn ingest_social_event(&self, event: &SocialInboundEvent) -> Result<serde_json::Value> {
+        // ── Memory policy gate ──────────────────────────────────────
+        // Check whether this social event should be persisted to
+        // long-term memory. The default policy is "no long-term memory
+        // unless the connector explicitly opts in." Public/group traffic
+        // is always excluded from long-term memory to keep the
+        // relationship model intimate.
+        let memory_policy = self
+            .repo
+            .get_social_connector_policy(&event.connector_id)
+            .ok()
+            .flatten()
+            .map(|p| p.memory_policy)
+            .unwrap_or_default();
+
+        let allow_long_term_memory = match memory_policy {
+            crate::interface::social_account::SocialMemoryPolicy::NoLongTermMemoryWithoutOptIn => {
+                false
+            }
+            crate::interface::social_account::SocialMemoryPolicy::TrustedPrivateSummary => {
+                event.risk.trusted_sender
+                    && event.conversation_type
+                        == crate::interface::social_account::ConversationType::Dm
+            }
+            crate::interface::social_account::SocialMemoryPolicy::PerConversationOptIn => {
+                // Check if this specific conversation has opted in
+                // (stored as a policy extension; for now, default to false)
+                false
+            }
+        };
+
+        // When long-term memory is allowed, we can summarize the event
+        // as a Memory artifact (not implemented yet — gate is in place).
+        if allow_long_term_memory {
+            tracing::debug!(
+                "Social event {} allowed for long-term memory (policy: {:?})",
+                event.event_id,
+                memory_policy
+            );
+        }
+
         // Bound-check: enforce max inbox size per connector
         let count = self
             .repo

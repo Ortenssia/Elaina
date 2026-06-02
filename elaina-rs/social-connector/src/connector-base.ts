@@ -20,6 +20,7 @@ import type {
 } from './types.js';
 import { HealthReporter } from './health-reporter.js';
 import { PolicyEngine } from './policy-engine.js';
+import { ReplayProtector } from './replay-protector.js';
 import type { PlatformSecrets } from './secret-loader.js';
 
 // ── Connector interface ───────────────────────────────────────────────
@@ -56,7 +57,9 @@ export abstract class BaseConnector implements SocialConnector {
 
   protected policyEngine: PolicyEngine;
   protected health: HealthReporter;
+  protected replayProtector: ReplayProtector;
   private healthInterval: ReturnType<typeof setInterval> | null = null;
+  private replayCleanupInterval: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     policy: ConnectorPolicyConfig,
@@ -70,6 +73,8 @@ export abstract class BaseConnector implements SocialConnector {
       policy.enabled,
       runtimeUrl + '/mobile/command'
     );
+    // Replay protection: 10-minute sliding window, cleanup every 5 minutes
+    this.replayProtector = new ReplayProtector(10 * 60 * 1000);
   }
 
   // ── Subclass hooks ──────────────────────────────────────────────────
@@ -95,6 +100,8 @@ export abstract class BaseConnector implements SocialConnector {
     this.healthInterval = this.health.startPeriodicReporting();
     // Clean up stale rate-limit windows every 5 minutes
     setInterval(() => this.policyEngine.cleanup(), 300_000);
+    // Clean up stale replay-protection entries every 5 minutes
+    this.replayCleanupInterval = setInterval(() => this.replayProtector.cleanup(), 300_000);
 
     await this.connect();
     console.log(`[${this.name}] Connector started`);
@@ -104,6 +111,10 @@ export abstract class BaseConnector implements SocialConnector {
     if (this.healthInterval) {
       clearInterval(this.healthInterval);
       this.healthInterval = null;
+    }
+    if (this.replayCleanupInterval) {
+      clearInterval(this.replayCleanupInterval);
+      this.replayCleanupInterval = null;
     }
     this.health.stop();
     await this.disconnect();
@@ -162,7 +173,25 @@ export abstract class BaseConnector implements SocialConnector {
   ): Promise<{ dispatched: boolean; reason: string }> {
     this.health.recordEvent();
 
-    // 1. Check if this is a command message
+    // ── Replay protection ──────────────────────────────────────
+    if (this.replayProtector.isDuplicate(event.event_id)) {
+      console.warn(`[${this.name}] Replay detected: event ${event.event_id}`);
+      return { dispatched: false, reason: 'replay_detected' };
+    }
+    this.replayProtector.record(event.event_id);
+
+    // ── Timestamp freshness check (5 minute drift limit) ──────
+    const eventTime = new Date(event.received_at).getTime();
+    const now = Date.now();
+    const drift = Math.abs(now - eventTime);
+    if (drift > 5 * 60 * 1000) {
+      console.warn(
+        `[${this.name}] Event ${event.event_id} timestamp drift too large: ${Math.round(drift / 1000)}s`
+      );
+      return { dispatched: false, reason: 'timestamp_drift_exceeded' };
+    }
+
+    // 0. Check if this is a command message
     const commandType = this.parseCommand(event.text);
 
     if (!commandType) {
