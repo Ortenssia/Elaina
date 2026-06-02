@@ -22,10 +22,20 @@ use crate::Result;
 pub struct CodingAgentStartRequest {
     /// Adapter label: "codex", "claude_code", "fake".
     pub adapter: String,
-    /// Absolute path to the repository root.
+    /// Absolute path to the repository root (or worktree if pre-allocated).
     pub workspace_root: String,
     /// Human-readable goal for this session.
     pub goal: String,
+    /// Pre-allocated session_id (cs_YYYYMMDD_HHmmss).
+    /// When set, the adapter must use this instead of generating its own.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Worktree path the adapter should use as cwd (set by runner).
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    /// Worktree branch name (set by runner).
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
     /// Whether the session is expected to need network access.
     #[serde(default)]
     pub network_required: bool,

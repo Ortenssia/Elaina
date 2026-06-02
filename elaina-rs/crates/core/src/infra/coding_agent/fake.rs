@@ -82,7 +82,9 @@ impl CodingToolAdapter for FakeAdapter {
     ) -> BoxFuture<'a, Result<CodingSessionSnapshot>> {
         Box::pin(async move {
             let now = Utc::now().to_rfc3339();
-            let id = format!("cs_{}", now.replace(&['-', ':', 'T', 'Z'][..], "").chars().take(15).collect::<String>());
+            let id = request.session_id.clone().unwrap_or_else(|| {
+                format!("cs_{}", now.replace(&['-', ':', 'T', 'Z'][..], "").chars().take(15).collect::<String>())
+            });
 
             let snap = CodingSessionSnapshot {
                 schema_version: 1,
@@ -90,8 +92,8 @@ impl CodingToolAdapter for FakeAdapter {
                 adapter: request.adapter.clone(),
                 status: "starting".into(),
                 workspace_root: request.workspace_root,
-                worktree_path: None,
-                worktree_branch: None,
+                worktree_path: request.worktree_path.clone(),
+                worktree_branch: request.worktree_branch.clone(),
                 task_id: None,
                 plan_id: None,
                 user_request_id: request.correlation_id.clone(),
@@ -176,6 +178,9 @@ mod tests {
             adapter: "fake".into(),
             workspace_root: "F:/Elaina".into(),
             goal: "Fix the dialogue stream bug".into(),
+            session_id: None,
+            worktree_path: None,
+            worktree_branch: None,
             network_required: false,
             network_purpose: None,
             approval_policy: "ask_before_mutation".into(),
@@ -207,6 +212,9 @@ mod tests {
             adapter: "fake".into(),
             workspace_root: "F:/Elaina".into(),
             goal: "Test roundtrip".into(),
+            session_id: None,
+            worktree_path: None,
+            worktree_branch: None,
             network_required: false,
             network_purpose: None,
             approval_policy: "ask_before_mutation".into(),
@@ -232,6 +240,9 @@ mod tests {
             adapter: "fake".into(),
             workspace_root: "F:/Elaina".into(),
             goal: "Test cancel".into(),
+            session_id: None,
+            worktree_path: None,
+            worktree_branch: None,
             network_required: false,
             network_purpose: None,
             approval_policy: "ask_before_mutation".into(),

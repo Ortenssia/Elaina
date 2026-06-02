@@ -37,6 +37,9 @@ pub async fn start_session(
     let adapter = registry.get(adapter_id)?;
     let sessions_dir = store::sessions_dir();
 
+    // Generate session_id once, before worktree + adapter.
+    let session_id = format!("cs_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S"));
+
     let adapter_workspace;
     let mut worktree_path: Option<String> = None;
     let mut worktree_branch: Option<String> = None;
@@ -45,8 +48,7 @@ pub async fn start_session(
         match git_worktree::create_worktree(
             Path::new(workspace_root),
             &sessions_dir,
-            // We don't have a session_id yet — generate one from timestamp
-            &format!("cs_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S")),
+            &session_id,
             adapter_id,
         ) {
             Ok(info) => {
@@ -57,13 +59,9 @@ pub async fn start_session(
             Err(e) => {
                 // Worktree creation failed — create a failed session snapshot.
                 let now = chrono::Utc::now().to_rfc3339();
-                let fail_id = format!(
-                    "cs_err_{}",
-                    now[..19].replace(&['-', ':', 'T'][..], "")
-                );
                 let snap = CodingSessionSnapshot {
                     schema_version: 1,
-                    session_id: fail_id,
+                    session_id: session_id.clone(),
                     adapter: adapter_id.into(),
                     status: "failed".into(),
                     workspace_root: workspace_root.into(),
@@ -103,17 +101,18 @@ pub async fn start_session(
         adapter: adapter_id.into(),
         workspace_root: adapter_workspace,
         goal: goal.into(),
+        session_id: Some(session_id),
+        worktree_path: worktree_path.clone(),
+        worktree_branch: worktree_branch.clone(),
         network_required: false,
         network_purpose: None,
         approval_policy: "ask_before_mutation".into(),
         correlation_id: correlation_id.map(String::from),
     };
 
-    let mut snap = adapter.start_session(request).await?;
-    if worktree_path.is_some() {
-        snap.worktree_path = worktree_path;
-        snap.worktree_branch = worktree_branch;
-    }
+    let snap = adapter.start_session(request).await?;
+    // The adapter now writes worktree metadata itself from the request,
+    // so we don't need to patch it here.
     Ok(snap)
 }
 

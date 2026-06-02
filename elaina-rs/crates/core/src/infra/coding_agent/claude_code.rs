@@ -116,13 +116,20 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
             }
 
             let now = Utc::now().to_rfc3339();
-            let id = format!("cs_{}", now[..19].replace(&['-', ':', 'T'][..], ""));
+            let id = request
+                .session_id
+                .clone()
+                .unwrap_or_else(|| format!("cs_{}", now[..19].replace(&['-', ':', 'T'][..], "")));
 
             let binary = self.binary_path.as_ref().unwrap();
             let binary_str = binary.to_string_lossy().to_string();
             let session_dir = self.session_dir(&id);
             let log_path = session_dir.join("logs").join("session.log");
-            let cwd = std::path::PathBuf::from(&request.workspace_root);
+            let cwd = request
+                .worktree_path
+                .as_deref()
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from(&request.workspace_root));
 
             let session_proc = std::sync::Arc::new(SessionProcess::new(
                 format!("{binary_str} {}", request.goal),
@@ -192,8 +199,8 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
                 adapter: "claude_code".into(),
                 status: "running".into(),
                 workspace_root: request.workspace_root,
-                worktree_path: None,
-                worktree_branch: None,
+                worktree_path: request.worktree_path.clone(),
+                worktree_branch: request.worktree_branch.clone(),
                 task_id: None,
                 plan_id: None,
                 user_request_id: request.correlation_id,
