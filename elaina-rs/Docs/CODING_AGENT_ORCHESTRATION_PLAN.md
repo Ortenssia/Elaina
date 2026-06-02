@@ -26,13 +26,13 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 | Phase 1 | ✅ Complete | Session DTOs, file-backed store (5 tests), read-only capability descriptors, settings read scopes |
 | Phase 2 | ✅ Complete | `CodingToolAdapter` trait, fake adapter (4 tests), MCP contract types, `AdapterRegistry` (3 tests) |
 | Phase 3 | ✅ Backend session loop wired | Write capabilities are registered as dual-role `CommandHandler`s. Worktree-first start exists. Codex and Claude Code adapters use `SessionProcess::spawn()` and persist PID/worktree metadata in `session.json`. |
-| Phase 4 | ⚠️ Review surface registered, action loop partial | `collect_diff`, `collect_artifacts`, `approve_step`, and `discard_session` are registered. Diff/discard use session worktree paths. Approval executes typed commit/merge/delete paths, while push/reset/dependency-install/dangerous-command remain recorded-only until adapter support lands. |
+| Phase 4 | ⚠️ Review surface registered, action loop partial | `collect_diff`, `collect_artifacts`, `approve_step`, and `discard_session` are registered. Diff/discard use session worktree paths. Approval executes typed commit/merge/delete/push/reset paths, while dependency-install/dangerous-command remain recorded-only until adapter support lands. |
 | Phase 5 | ⚠️ Backend dialogue dispatch wired, approval UX deferred | `coding_intent.rs` is called by `DialogueService`; high-confidence requests dispatch `coding_agent_start_session` through the runtime/security path. Frontend OS Console / CommandBus coding-agent controls and explicit approval UX are still deferred. |
 | Phase 6 | 🔮 Future | WSL/Sandbox/Remote isolation |
 
 **Current validation:**
 ```text
-cargo test -p elaina-core:  233 passed, 0 failed, 6 ignored
+cargo test -p elaina-core:  236 passed, 0 failed, 6 ignored
 npm run check:release-gate from Web/:  Release gate check passed
 ```
 
@@ -148,8 +148,9 @@ Implementation route:
    bridge.
 2. Convert every approval action into a structured request with `session_id`,
    target path/branch/ref, user source, and correlation metadata.
-3. Implement `push`, `reset`, and dependency-install through adapter-specific
-   policy gates only after the UI approval flow exists.
+3. Harden `push` and `reset` behind explicit UI approval and integration
+   tests; implement dependency-install through adapter-specific policy gates
+   only after the UI approval flow exists.
 4. Keep destructive actions impossible without explicit visible approval and an
    audit record.
 5. Add a full fake-adapter integration route that creates a change, collects a
