@@ -86,10 +86,9 @@ Current evidence:
 done  - session_id is generated before worktree creation and adapter start
 done  - worktree_path, worktree_branch, and pid are persisted
 done  - Codex and Claude Code adapters both use SessionProcess::spawn()
+done  - cancel_session kills the process by persisted PID before marking cancelled
 open  - send_message currently updates session metadata but does not deliver
         text into a durable live control channel
-open  - cancel_session marks the snapshot cancelled, but adapters do not yet
-        preserve process handles or perform PID-based cancellation after restart
 open  - Codex/Claude invocation still needs a verified goal-delivery contract
         through stdin/args according to each installed CLI
 ```
@@ -140,9 +139,9 @@ Current evidence:
 done  - collect_diff and collect_artifacts are registered
 done  - discard_session removes the session worktree
 done  - approve_step executes typed commit, merge_to_base, and delete actions
+done  - fake start -> diff -> discard integration test passes (3 tests in `tests.rs`)
 open  - push, reset, dependency_install, and dangerous_command are recorded-only
-open  - merge_to_base must be integration-tested against a real worktree branch
-open  - fake start -> worktree -> diff -> discard needs a full integration test
+open  - merge_to_base must be integration-tested against a real worktree branch with changes
 ```
 
 Implementation route:
