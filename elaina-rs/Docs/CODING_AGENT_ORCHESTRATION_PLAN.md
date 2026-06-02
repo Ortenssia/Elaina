@@ -43,6 +43,20 @@ Elaina sees MCP capability contracts.
 The MCP adapter owns local tool mechanics.
 ```
 
+### MCP Maturity Note
+
+The current MCP endpoint surface exists only as a `localStorage` UI draft in the
+frontend (`SettingsTabExtensions.tsx`). There is no backend MCP adapter in
+`infra/` or `runtime/` yet.
+
+MCP is the preferred external boundary, but **it is a design principle during
+Phases 0–4, not a runtime dependency.** The first coding-agent adapters
+(Phase 3) will use direct stdio subprocesses internally. True MCP servers
+(`coding-agent-mcp-codex` as a standalone process) can land in Phase 5 or later.
+
+Elaina core must never depend on MCP transport details. The adapter hides
+whether it talks to a local CLI via stdio or to a remote MCP transport.
+
 ## Architecture Fit
 
 This feature must follow the current core boundary standard:
@@ -59,46 +73,124 @@ Layer responsibilities:
 
 | Layer | Responsibility |
 |---|---|
-| `engine.dialogue` | Detect coding-agent intent, ask clarifying questions, summarize progress and results. |
+| `engine.dialogue` | Detect coding-agent intent through the dialogue intent path (initially a conservative keyword or classifier gate), ask clarifying questions, decide when summarization is needed. |
 | `runtime.elaina` | Own permission, security grants, audit, task records, action plans, cancellation, and event lifecycle. |
-| `service/coding_agent` | Define coding-agent sessions, capability descriptors, provider selection, and result normalization. |
-| `infra/coding_agent` | Implement MCP client/adapters, local CLI process integration inside adapters, git worktrees, log capture, and diff collection. |
+| `service/coding_agent` | Define coding-agent sessions, capability descriptors, adapter selection, result normalization, and LLM-backed progress summarization through existing configured LLM providers. |
+| `infra/coding_agent` | Implement MCP client/adapters, local CLI process integration inside adapters (`SessionProcess` with its own lifecycle — not `ExternalProcessSupervisor`), git worktrees, log capture, and diff collection. |
 | `Web` / future mobile UI | Send protocol commands, show sessions, stream logs, approve sensitive steps, and review final artifacts. |
+
+### Relationship With `service/agent`
+
+`service/agent` and `service/coding_agent` serve different execution models on
+purpose:
+
+| | `service/agent` | `service/coding_agent` |
+|---|---|---|
+| Invoked by | `engine.dialogue` → LLM tool-call | `engine.dialogue` → user coding intent |
+| Calls | `capability.*` (Elaina's own abilities) | External CLI tools (Codex, Claude Code) |
+| Lifetime | Single LLM turn → `CapabilityOutput` | Long session (minutes → days) → `ObjectEvent` stream |
+| Security | `AppRuntime::dispatch` | `AppRuntime::dispatch` (same path) |
+| Exposed as LLM tool? | Yes — `build_agent_tools()` | No — routed to a separate execution path |
+
+Both use `AppRuntime::dispatch` so `SecurityGuard`, `requires_grant` policy,
+`SecurityGrant` lookup, and audit apply identically.
+
+Coding-agent capabilities live in `ObjectRegistry` alongside existing
+capabilities, tagged with `extra.execution_model: "async_session"` so the tool
+adapter and UI know they are long-running, not immediate-return.
 
 Elaina must not add Codex or Claude Code branches directly inside
 `DialogueService`, Tauri command handlers, or frontend local state.
 
 ## Object And Capability Model
 
+### Provider Strategy: Adapters, Not Providers
+
+Codex and Claude Code are **externally-installed tools**, not model-inference
+providers. They do not belong in `ProviderKind`.
+
+```text
+ProviderKind::Llm / Tts / Asr / ...  <- Elaina's own inference providers
+                                        (API keys, model routing, health checks)
+
+codex                                  <- adapter label for an installed CLI
+claude_code                            <- adapter label for an installed CLI
+mcp                                    <- adapter label for an MCP-based tool bridge
+```
+
+The adapters implement a new, lightweight trait — not `Provider`:
+
+```rust
+// interface/coding_adapter.rs
+trait CodingToolAdapter: AppObject {
+    fn tool_name(&self) -> &str;            // "codex", "claude_code"
+    fn is_installed(&self) -> bool;         // CLI availability check
+    async fn start_session(&self, ...) -> Result<SessionHandle>;
+    async fn send_message(&self, ...) -> Result<...>;
+    async fn cancel_session(&self, ...) -> Result<()>;
+    // ...
+}
+```
+
+The trait belongs in `interface` if it is implemented by `infra/coding_agent`;
+otherwise `infra` would have to import `service`, violating the core dependency
+rules. `service/coding_agent` owns the application behavior that consumes the
+trait, while `infra/coding_agent` owns concrete local process, MCP, git, and log
+mechanics.
+
+A future built-in coding agent would **consume** the existing `ProviderKind::Llm`
+(reusing configured API keys), not add a new provider kind.
+
+### Object IDs
+
 Suggested object IDs:
 
 ```text
 service.coding_agent
-provider.coding.mcp
-provider.coding.codex
-provider.coding.claude_code
+service.coding_agent.adapter.codex
+service.coding_agent.adapter.claude_code
+service.coding_agent.adapter.mcp
 ```
+
+Use the `service.*` namespace because `BACKEND_PROTOCOL.md` does not currently
+reserve an `adapter.*` public object namespace. Introducing `adapter.*` would
+require a protocol migration note first.
 
 Suggested capability IDs:
 
 ```text
-capability.coding_agent_plan
 capability.coding_agent_start_session
 capability.coding_agent_send_message
 capability.coding_agent_read_status
 capability.coding_agent_cancel_session
-capability.coding_agent_collect_artifacts
+capability.coding_agent_read_log_tail
 capability.coding_agent_collect_diff
+capability.coding_agent_collect_artifacts
+capability.coding_agent_approve_step
+capability.coding_agent_discard_session
 ```
 
-Initial provider kind:
+These capabilities are registered in `ObjectRegistry` alongside existing
+capabilities. `ObjectRegistry` remains the single discovery source — there is no
+separate coding-agent registry. The distinguishing marker is
+`extra.execution_model: "async_session"`, which tells the dialogue router,
+runtime settings surfaces, and UI that these capabilities return a session
+handle and stream progress through `ObjectEvent`, rather than returning an
+immediate `CapabilityOutput`.
 
-```rust
-ProviderKind::Custom("coding_agent".into())
+Do not expose coding-agent capabilities as LLM tools through `build_agent_tools()`.
+They are routed by `engine.dialogue` to a separate execution path (Phase 5).
+
+### Object Registry Notes
+
+```text
+ObjectRegistry is discovery.   → "what capabilities exist?"
+AppRuntime is admission.       → "may this actor run this now?"
 ```
 
-Avoid expanding `ProviderKind` until there are at least two stable coding-agent
-provider implementations and the protocol surface has settled.
+The same rule applies to coding-agent capabilities. Registry presence does not
+grant execution permission. `AppRuntime::dispatch` still applies `SecurityGuard`,
+`requires_grant` policy, `SecurityGrant` lookup, and audit.
 
 Descriptor metadata should follow the agent capability governance contract:
 
@@ -109,11 +201,20 @@ Descriptor metadata should follow the agent capability governance contract:
   "owner_layer": "service",
   "owner_path": "service/coding_agent",
   "ui_category": "coding",
-  "agent_usable": true,
+  "agent_usable": false,
+  "dialogue_routable": true,
+  "mobile_requestable": true,
   "requires_grant": true,
   "execution_model": "async_session"
 }
 ```
+
+`agent_usable` stays `false` because this flag currently means "safe to expose
+through `build_agent_tools()` as an OpenAI-style LLM tool." Coding-agent
+sessions are routed by dialogue intent and runtime commands instead. The
+separate `dialogue_routable` and `mobile_requestable` flags document that
+Elaina and the mobile client may request the capability through governed
+runtime paths.
 
 ## MCP Boundary
 
@@ -148,15 +249,38 @@ independently and keeps Elaina from becoming a competing coding agent.
 Even when MCP is the external boundary, the local adapter may use subprocesses
 internally because installed tools are commonly exposed as CLIs.
 
+### Relationship With `ExternalProcessSupervisor`
+
+Elaina already has `ExternalProcessSupervisor` for managed Python services
+(TTS, ASR). Coding-agent sessions are a different lifetime model and do **not**
+reuse the supervisor's registration/restart/health-check machinery:
+
+| | Supervisor (TTS) | Coding Session |
+|---|---|---|
+| Lifetime | Indefinite daemon | Finite task (minutes → days) |
+| Restart policy | `OnFailure` | None — notify user |
+| Port health-check | Yes | No port |
+| Recovery on restart | Elaina restarts service | Elaina restores session state; active control resumes only when the control channel supports it |
+| PID persistence | Memory only | Written to `session.json` |
+
+The `infra/coding_agent/process.rs` `SessionProcess` wrapper reuses the
+supervisor's **patterns** (log-capture via `append`, `CREATE_NO_WINDOW` +
+`taskkill /F /T /PID` for Windows process-tree termination, environment-variable
+allowlist, `try_wait` monitoring loop), but does not register with or depend on
+`ExternalProcessSupervisor`.
+
+### Subprocess Requirements
+
 Subprocess use is acceptable only inside the adapter/infra boundary and should
 provide:
 
 - Controlled working directory.
 - Environment variable allowlist.
-- Stdout/stderr log capture.
+- Stdout/stderr log capture (append mode, survives Elaina restart).
 - Timeout and process-tree cancellation.
 - Exit code normalization.
-- Structured terminal status.
+- Structured terminal status (`Starting | Running | Finished | Failed | Cancelled`).
+- Cross-restart recovery: PID + control-channel metadata in `session.json`.
 - No secret leakage in logs or events.
 
 The user-facing architecture remains MCP-first. Subprocesses are an
@@ -173,6 +297,7 @@ Recommended shape:
 F:/Elaina/.elaina/coding_sessions/<session_id>/
   worktree/
   logs/
+    session.log
   artifacts/
   session.json
 ```
@@ -180,9 +305,52 @@ F:/Elaina/.elaina/coding_sessions/<session_id>/
 Recommended branch names:
 
 ```text
-codex/session-<id>
-claude/session-<id>
+elaina-codex/cs_YYYYMMDD_HHmmss
+elaina-claude/cs_YYYYMMDD_HHmmss
 ```
+
+The `elaina-` prefix marks these as Elaina-managed branches (users can safely
+filter or clean them with `git branch | grep "elaina-"`). Timestamps are
+preferred over UUIDs because they are human-readable and naturally
+non-colliding.
+
+### Session State Schema (`session.json`)
+
+```json
+{
+  "schema_version": 1,
+  "session_id": "cs_20260602_090000",
+  "adapter": "codex",
+  "status": "running",
+  "pid": 48201,
+  "worktree_branch": "elaina-codex/cs_20260602_090000",
+  "started_at": "2026-06-02T09:00:00Z",
+  "last_heartbeat": "2026-06-02T09:14:58Z",
+  "control_channel": "stdio",
+  "last_known_task": "Fix the dialogue stream bug",
+  "task_id": "task_xxx",
+  "plan_id": "plan_xxx",
+  "user_request_id": null,
+  "terminal_cause": null,
+  "pending_approval": null
+}
+```
+
+| Field | Purpose |
+|---|---|
+| `schema_version` | Future format migration anchor. |
+| `session_id` | Unique ID; also the directory name (`cs_YYYYMMDD_HHmmss`). |
+| `adapter` | `"codex"`, `"claude_code"`, or `"mcp"`. |
+| `status` | `"running"`, `"finished"`, `"failed"`, `"cancelled"`. |
+| `pid` | Process ID for cross-restart recovery. |
+| `worktree_branch` | Git branch created for this session. |
+| `started_at` / `last_heartbeat` | Cross-restart timeline. |
+| `control_channel` | `"stdio"` (first cut); future `"mcp"`, `"http"`. |
+| `last_known_task` | Human-readable current task — shown to the user during recovery. |
+| `task_id` / `plan_id` | Bidirectional links to the Task/Action system. |
+| `user_request_id` | Traces back to the original dialogue request (`correlation_id`). |
+| `terminal_cause` | Set when `status` becomes `failed` or `cancelled` (see Error Taxonomy). |
+| `pending_approval` | An approval step that was pending when Elaina restarted. |
 
 The worktree protects the main workspace from uncontrolled edits and gives
 Elaina a clean review surface:
@@ -232,16 +400,73 @@ Recommended flow:
 
 ```text
 user asks Elaina for coding work
-  -> dialogue identifies coding-agent intent
+  -> dialogue identifies coding-agent intent (initial keyword/classifier gate)
   -> Elaina explains scope and asks permission if required
   -> runtime creates TaskRecord
   -> runtime creates ActionPlan
-  -> coding_agent_start_session opens MCP session
+  -> coding_agent_start_session opens adapter session (stdio or MCP)
   -> object-event stream reports started/delta/finished/failed/cancelled
   -> collect_diff and collect_artifacts summarize results
   -> dialogue reports outcome to user
   -> memory/audit writeback records the work
 ```
+
+### Cross-Restart Recovery
+
+Coding sessions may outlive an Elaina process. On startup:
+
+```text
+AppRuntime boot
+  -> coding_agent_service.recover_orphaned_sessions()
+    -> scan .elaina/coding_sessions/*/session.json
+    -> for each session with status=running:
+        1. PID exists?  -> recover status and continue log observation
+        2. PID dead?    -> read exit code + log tail -> set finished/failed
+        3. Emit ObjectEvent, restore TaskRecord state
+```
+
+Elaina is the active controller when a durable control channel exists, such as
+an MCP session daemon or adapter-managed control socket. A first-cut stdio
+subprocess may only be recoverable as an observed session after an Elaina
+process restart: Elaina can tail logs, update status, and ask the user whether
+to continue with a new session, but it should not promise to send more
+instructions to an orphaned stdio child unless the adapter explicitly supports
+that.
+
+### Error Taxonomy
+
+```text
+terminal_cause.kind:
+  "process_exit"   — Codex/Claude exited with non-zero code
+  "timeout"        — session exceeded configured max duration
+  "git_conflict"   — generated changes conflict with current branch
+  "disk_full"      — worktree or log write failed
+  "network_lost"   — tool needed network but lost connectivity
+  "cancelled"      — user explicitly cancelled
+  "adapter_error"  — internal Elaina adapter failure
+```
+
+```json
+{
+  "terminal_cause": {
+    "kind": "process_exit",
+    "exit_code": 1,
+    "last_stderr": "error: could not apply patch...",
+    "recoverable": true,
+    "recovery_hint": "Check git status before retrying"
+  }
+}
+```
+
+Recovery paths for `recoverable: true` sessions:
+
+| User action | Effect |
+|---|---|
+| Retry | New session, same task — fresh worktree from current branch |
+| Revise task | Append additional context → restart session |
+| Discard | Archive worktree, mark task failed |
+
+For `recoverable: false` or `cancelled`, only discard is available.
 
 Task record source should preserve the caller:
 
@@ -272,8 +497,51 @@ Required rules:
 - Running tests or package commands requires command logging.
 - Installing dependencies requires explicit approval.
 - Commit, merge, push, reset, delete, or discard require explicit approval.
-- Network use must be declared by the adapter or session plan.
+- Network use must be declared at three layers (see below).
 - Every denied or allowed sensitive action must be auditable.
+- Codex/Claude security warnings must be passed through to the user verbatim — Elaina is a transparent security conduit, not a filter.
+
+### Network Use Declaration (Three-Layer)
+
+```text
+Layer 1 — CapabilityDescriptor.extra:
+    network_required: true, network_purpose: "..."
+
+Layer 2 — Adapter manifest:
+    network_required: true, network_endpoints: ["api.anthropic.com", ...]
+
+Layer 3 — Session start plan:
+    network_required: true, network_purpose: "May install test deps"
+```
+
+The user must see and approve network use before the session starts. If all
+three layers declare `network_required: false` but the adapter detects network
+activity, it emits an audit warning and notifies the user.
+
+### Settings Scope Design
+
+All **write** operations go through `AppRuntime::dispatch` — not a separate
+`settings_write` shortcut:
+
+```text
+capability.coding_agent_approve_step   -> AppRuntime::dispatch
+  -> SecurityGuard (is this caller allowed?)
+  -> coding_agent_service (does this approval belong to this session?)
+  -> audit record
+
+capability.coding_agent_cancel_session -> same path
+capability.coding_agent_discard_session -> same path
+```
+
+`settings_read` scopes remain available for pure read queries:
+
+```text
+settings_read { scope: "coding_agent_sessions" }
+settings_read { scope: "coding_agent_session", id }
+```
+
+This keeps security-sensitive writes inside the `SecurityGuard → requires_grant
+→ SecurityGrant → audit` chain and prevents a parallel unchecked settings path.
 
 Profile gating:
 
@@ -285,6 +553,25 @@ AppRuntime records the audit trail.
 
 Do not expose mobile clients as remote shells. Mobile requests must become
 governed runtime commands.
+
+## Life OS Interaction
+
+Phases 1–5: coding sessions are **user-initiated only.** Only the dialogue path
+can trigger them. `engine.dialogue` detects coding intent → confirms with the
+user → starts a session. The existing `LifeIntentKind` enum (`Greet`,
+`AskQuestion`, `ShareThought`, `SuggestActivity`, `CheckOnUser`, `ExploreInterest`,
+`Rest`) remains unchanged.
+
+Phase 6 and beyond: if autonomous coding suggestions are desired, extend
+`LifeIntentKind` with:
+
+```rust
+LifeIntentKind::SuggestCodingWork
+```
+
+This would only create a **pending task** for user approval — it never
+auto-executes a coding session. The corresponding `SuggestedLifeAction`
+sets `auto_execute_hint: false` and `requires_user_attention: true`.
 
 ## UI And Operator Surface
 
@@ -306,113 +593,824 @@ model:
 The OS Console should eventually include a Coding Agent panel, but the first
 slice may expose the data through runtime settings reads.
 
-Suggested settings scopes:
+Suggested settings scopes (read-only):
 
 ```text
 settings_read  { scope: "coding_agent_sessions" }
 settings_read  { scope: "coding_agent_session", id }
-settings_write { action: "cancel_coding_agent_session", id }
-settings_write { action: "approve_coding_agent_step", id, approval_id }
-settings_write { action: "discard_coding_agent_session", id }
+```
+
+Write operations go through capability dispatch, not settings:
+
+```text
+capability.coding_agent_approve_step { session_id, approval_id }
+    → AppRuntime::dispatch → SecurityGuard → audit
+capability.coding_agent_cancel_session { session_id }
+    → AppRuntime::dispatch → SecurityGuard → audit
+capability.coding_agent_discard_session { session_id }
+    → AppRuntime::dispatch → SecurityGuard → audit
 ```
 
 Direct Tauri commands should be compatibility shims only, if they exist at all.
 
 ## Implementation Phases
 
-### Phase 0: Contract Document And Inventory
+Every phase must preserve the same execution rule:
 
-Deliverables:
+```text
+Discovery:
+  ObjectRegistry capability descriptors
 
-- This document.
-- Capability inventory update for the future coding-agent capability class.
-- Security notes in agent capability governance docs if the capability class is
-  added to the registry.
+Execution:
+  AppRuntime::dispatch
+    -> SecurityGuard
+    -> capability metadata policy
+    -> SecurityGrant lookup
+    -> audit
+    -> service/coding_agent or capability CommandHandler
+```
+
+Do not add raw Tauri commands or frontend-only state as the source of truth.
+Direct invokes may exist only as compatibility shims after the protocol path is
+implemented.
+
+### Async Capability Pattern
+
+The current runtime has two relevant dispatch behaviors:
+
+```text
+target object has CommandHandler -> handler returns CommandResult
+target is plain Capability       -> runtime wraps CapabilityOutput as finished
+```
+
+Coding sessions are long-running, so the start/cancel/approval capabilities
+should be implemented as **dual-role capability objects**:
+
+```rust
+struct CodingAgentStartSessionCapability { ... }
+
+impl AppObject for CodingAgentStartSessionCapability {
+    fn as_command_handler(&self) -> Option<&dyn CommandHandler> {
+        Some(self)
+    }
+}
+
+impl Capability for CodingAgentStartSessionCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor { ... }
+
+    // Not the normal path for async sessions. Keep this as a compatibility
+    // fallback or return an Unsupported error if called directly.
+    fn execute(&self, input: CapabilityInput) -> BoxFuture<'_, Result<CapabilityOutput>> { ... }
+}
+
+impl CommandHandler for CodingAgentStartSessionCapability {
+    fn handle_command(&self, command: AppCommand) -> BoxFuture<'_, Result<CommandResult>> {
+        // create session, spawn monitor, emit started event, return accepted
+    }
+}
+```
+
+This allows the public command target to stay:
+
+```text
+target = "capability.coding_agent_start_session"
+kind   = Custom("coding_agent_start_session")
+```
+
+while still returning `CommandResult::accepted()` and emitting canonical
+`ObjectEvent` lifecycle updates. Plain read-only capabilities may continue to
+return `finished`.
+
+### Phase 0: Contract, Inventory, And Protocol Alignment
+
+Goal: make the future feature legible before code changes.
+
+Primary files:
+
+```text
+Docs/CODING_AGENT_ORCHESTRATION_PLAN.md
+Docs/CAPABILITY_INVENTORY.md
+Docs/AGENT_CAPABILITY_GOVERNANCE_PLAN.md
+Docs/AGENT_CAPABILITY_GOVERNANCE_AUDIT_AND_FIX.md
+Docs/BACKEND_PROTOCOL.md
+Docs/README.md
+```
+
+Tasks:
+
+- Keep this plan as the source of truth for coding-agent orchestration.
+- Add a future "Coding" capability class to `CAPABILITY_INVENTORY.md` once
+  descriptors are introduced.
+- Document that `agent_usable: false` means "not exposed through LLM tools" and
+  that `dialogue_routable` / `mobile_requestable` are the new request surfaces.
+- Add `coding_agent_sessions` and `coding_agent_session` to
+  `BACKEND_PROTOCOL.md` only when Phase 1 implements them.
+- Keep MCP described as the external boundary but not a Phase 1 runtime
+  dependency.
 
 Exit criteria:
 
-- The project has one documented answer for how Elaina should coordinate
-  Codex/Claude Code.
+- Docs answer "MCP or subprocess?" with "MCP boundary, subprocess hidden inside
+  the adapter."
+- Docs answer "Elaina or Codex writes code?" with "Codex/Claude Code execute;
+  Elaina coordinates, audits, and explains."
+- No implementation phase requires a new public namespace not already covered by
+  `BACKEND_PROTOCOL.md`.
+
+Validation:
+
+```powershell
+$doc = "Docs/CODING_AGENT_ORCHESTRATION_PLAN.md"
+Select-String -Path $doc -Pattern '"agent_usable"\s*:\s*true'
+Select-String -Path $doc -Pattern '\badapter\.coding\.'
+```
+
+Both checks should return no matches.
 
 ### Phase 1: Read-Only Session Model
 
-Deliverables:
+Goal: add a stable session data model and protocol read surface with no process
+execution.
 
-- `service/coding_agent` DTOs for session status, logs, artifacts, and provider
-  selection.
-- Runtime settings read scope for `coding_agent_sessions`.
-- No process execution yet.
+Primary files to add:
+
+```text
+crates/core/src/service/coding_agent/mod.rs
+crates/core/src/service/coding_agent/session.rs
+crates/core/src/service/coding_agent/store.rs
+crates/core/src/service/coding_agent/capabilities.rs
+crates/core/src/runtime/settings/coding_agent.rs
+```
+
+Primary files to update:
+
+```text
+crates/core/src/service/mod.rs
+crates/core/src/runtime/settings/mod.rs
+crates/core/src/runtime/settings/read.rs
+crates/core/src/infra/loader/bootstrap.rs
+Docs/BACKEND_PROTOCOL.md
+Docs/CAPABILITY_INVENTORY.md
+```
+
+Session DTOs:
+
+```rust
+pub enum CodingAgentSessionStatus {
+    Planned,
+    Starting,
+    Running,
+    WaitingApproval,
+    Finished,
+    Failed,
+    Cancelled,
+    Archived,
+}
+
+pub struct CodingAgentSession {
+    pub schema_version: u32,
+    pub session_id: String,
+    pub adapter: String,
+    pub status: CodingAgentSessionStatus,
+    pub workspace_root: String,
+    pub worktree_path: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub task_id: Option<String>,
+    pub plan_id: Option<String>,
+    pub user_request_id: Option<String>,
+    pub current_step: Option<String>,
+    pub pending_approval: Option<serde_json::Value>,
+    pub terminal_cause: Option<serde_json::Value>,
+    pub started_at: Option<String>,
+    pub updated_at: String,
+    pub last_heartbeat: Option<String>,
+}
+
+pub struct CodingAgentSessionList {
+    pub version: String, // "coding-agent-sessions-v1"
+    pub enabled: bool,
+    pub sessions: Vec<CodingAgentSession>,
+    pub total: usize,
+    pub diagnostics: Vec<String>,
+}
+```
+
+Settings read contracts:
+
+```json
+{
+  "scope": "coding_agent_sessions",
+  "limit": 50,
+  "include_archived": false
+}
+```
+
+returns:
+
+```json
+{
+  "version": "coding-agent-sessions-v1",
+  "enabled": false,
+  "sessions": [],
+  "total": 0,
+  "diagnostics": []
+}
+```
+
+```json
+{
+  "scope": "coding_agent_session",
+  "id": "cs_20260602_090000",
+  "log_tail_bytes": 12000
+}
+```
+
+returns one session plus optional read-only log/diff placeholders:
+
+```json
+{
+  "version": "coding-agent-session-v1",
+  "session": null,
+  "log_tail": null,
+  "diff_summary": null,
+  "diagnostics": ["session not found"]
+}
+```
+
+Implementation notes:
+
+- Phase 1 reads session files from `.elaina/coding_sessions/*/session.json`.
+- Missing `.elaina/coding_sessions` is not an error; return an empty list with
+  `enabled: false`.
+- Malformed session files must be reported in `diagnostics`, not panic.
+- Register `service.coding_agent` as an object descriptor or lightweight service
+  object in `bootstrap.rs`.
+- Register read-only descriptors such as
+  `capability.coding_agent_read_status` and
+  `capability.coding_agent_read_log_tail`.
+- These descriptors use `agent_usable: false`,
+  `dialogue_routable: true`, and `mobile_requestable: true`.
+
+Tests:
+
+```text
+service::coding_agent::store
+  - empty_missing_session_dir_returns_empty_list
+  - malformed_session_file_reports_diagnostic
+  - valid_session_file_round_trips
+
+runtime::settings
+  - settings_read_coding_agent_sessions_returns_v1_payload
+  - settings_read_unknown_coding_agent_session_returns_diagnostic
+
+bootstrap
+  - registers_service_coding_agent
+  - registers_read_only_coding_agent_capabilities
+```
+
+Validation:
+
+```powershell
+cargo test -p elaina-core coding_agent -- --test-threads=1
+cargo check --workspace
+npm run check:release-gate
+```
 
 Exit criteria:
 
-- UI can display an empty or mocked session list through protocol reads.
+- Runtime protocol can list zero or more sessions.
+- No command can start, cancel, approve, or mutate a session yet.
+- UI or OS Console can render the read-only payload without raw filesystem
+  access.
 
-### Phase 2: MCP Adapter Spike
+### Phase 2: Adapter Contract And MCP-Shaped Mock
 
-Deliverables:
+Goal: introduce a detachable adapter contract and test it without real Codex or
+Claude Code execution.
 
-- `infra/coding_agent` MCP client boundary.
-- A local mock MCP server or fake adapter for tests.
-- Capability descriptors for read/status/cancel operations.
+Primary files to add:
+
+```text
+crates/core/src/interface/coding_adapter.rs
+crates/core/src/infra/coding_agent/mod.rs
+crates/core/src/infra/coding_agent/fake.rs
+crates/core/src/infra/coding_agent/mcp_contract.rs
+crates/core/src/service/coding_agent/adapter_registry.rs
+```
+
+Primary files to update:
+
+```text
+crates/core/src/interface/mod.rs
+crates/core/src/infra/mod.rs
+crates/core/src/infra/loader/bootstrap.rs
+```
+
+Adapter trait:
+
+```rust
+pub trait CodingToolAdapter: AppObject {
+    fn adapter_id(&self) -> &str;
+    fn is_installed(&self) -> bool;
+    fn capabilities(&self) -> Vec<String>;
+    fn start_session<'a>(
+        &'a self,
+        request: CodingAgentStartRequest,
+    ) -> BoxFuture<'a, Result<CodingAgentSession>>;
+    fn send_message<'a>(
+        &'a self,
+        session_id: &'a str,
+        message: CodingAgentMessage,
+    ) -> BoxFuture<'a, Result<CodingAgentSession>>;
+    fn read_status<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<CodingAgentSession>>;
+    fn cancel_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<()>>;
+}
+```
+
+MCP-shaped request payload:
+
+```json
+{
+  "schema_id": "elaina.coding_agent.start_session",
+  "schema_version": "0.1",
+  "adapter": "fake",
+  "workspace_root": "F:/Elaina",
+  "goal": "Fix the dialogue stream bug",
+  "network_required": false,
+  "approval_policy": "ask_before_mutation",
+  "correlation_id": "turn_xxx"
+}
+```
+
+Implementation notes:
+
+- The fake adapter creates deterministic session JSON and log files.
+- The fake adapter must not spawn processes or run git.
+- The `mcp_contract.rs` module defines the payload shape that a later MCP
+  server must satisfy; it does not require an MCP runtime yet.
+- `service/coding_agent/adapter_registry.rs` stores `Arc<dyn CodingToolAdapter>`
+  instances injected by bootstrap.
+- Cancel and approval descriptors may exist, but their handlers return
+  `Unsupported("not executable before Phase 3")`.
+
+Tests:
+
+```text
+interface::coding_adapter
+  - fake_adapter_reports_installed
+  - fake_adapter_start_session_writes_session_json
+  - fake_adapter_status_round_trips
+
+service::coding_agent::adapter_registry
+  - unknown_adapter_returns_not_found
+  - registered_fake_adapter_can_be_selected
+```
+
+Validation:
+
+```powershell
+cargo test -p elaina-core coding_agent -- --test-threads=1
+cargo check --workspace
+```
 
 Exit criteria:
 
-- Runtime can call an MCP-like adapter and receive structured session status.
+- Runtime can call an MCP-shaped fake adapter through the service layer.
+- Adapter selection is injectable and not hard-coded into dialogue.
+- Still no real Codex/Claude Code subprocess execution.
 
-### Phase 3: Local Tool Backend
+### Phase 3: Local Codex And Claude Code Backends
 
-Deliverables:
+Goal: make real local tools executable through the adapter boundary, while
+keeping subprocess details out of Elaina core.
 
-- Codex backend adapter.
-- Claude Code backend adapter.
-- Internal subprocess handling inside the adapter only.
-- Log capture and terminal status.
+Primary files to add:
+
+```text
+crates/core/src/infra/coding_agent/process.rs
+crates/core/src/infra/coding_agent/codex.rs
+crates/core/src/infra/coding_agent/claude_code.rs
+crates/core/src/infra/coding_agent/log_tail.rs
+crates/core/src/service/coding_agent/runner.rs
+crates/core/src/service/coding_agent/events.rs
+```
+
+Primary files to update:
+
+```text
+crates/core/src/service/coding_agent/capabilities.rs
+crates/core/src/infra/loader/bootstrap.rs
+crates/core/src/interface/event.rs or event_types.rs if new typed payloads are needed
+```
+
+Execution command shape:
+
+```json
+{
+  "target": "capability.coding_agent_start_session",
+  "kind": "custom",
+  "payload": {
+    "adapter": "codex",
+    "goal": "Fix the dialogue stream bug",
+    "workspace_root": "F:/Elaina",
+    "approval_policy": "ask_before_mutation",
+    "network_required": true,
+    "network_purpose": "Codex may contact its model service"
+  }
+}
+```
+
+Expected synchronous result:
+
+```json
+{
+  "status": "accepted",
+  "payload": {
+    "session_id": "cs_20260602_090000",
+    "adapter": "codex",
+    "log_path": ".elaina/coding_sessions/cs_20260602_090000/logs/session.log"
+  }
+}
+```
+
+Object events:
+
+```text
+source = "service.coding_agent"
+target = "ui.frontend"
+kind   = "capability_started" | "output_delta" | "capability_finished" | "capability_failed"
+correlation_id = original command correlation_id
+causation_id   = start-session command id
+payload.event  = "coding_agent_session_started" | "coding_agent_log_delta" | ...
+```
+
+Implementation notes:
+
+- `SessionProcess` uses `tokio::process::Command`.
+- Windows process termination uses the same pattern as
+  `ExternalProcessSupervisor`: `taskkill /F /T /PID`.
+- Logs are append-only and survive restart.
+- The adapter receives an allowlisted environment only; never forward the whole
+  parent process environment by default.
+- Phase 3 may run in a session directory without enabling repository mutation.
+  Real repository mutation is not enabled until Phase 4 worktrees are in place.
+- If `codex` or `claude` is not installed, the adapter reports
+  `provider_unavailable` / `not_configured`, not a crash.
+
+Tests:
+
+```text
+infra::coding_agent::process
+  - missing_command_returns_provider_unavailable
+  - process_log_tail_is_bounded
+  - cancel_kills_process_tree_or_marks_cancelled
+
+service::coding_agent::capabilities
+  - start_session_requires_security_grant
+  - start_session_returns_accepted_and_emits_started
+  - process_exit_emits_exactly_one_terminal_event
+```
+
+Validation:
+
+```powershell
+cargo test -p elaina-core coding_agent -- --test-threads=1
+cargo check --workspace
+npm run check:release-gate
+```
+
+Manual smoke, only when local tools are installed:
+
+```powershell
+codex --version
+claude --version
+```
 
 Exit criteria:
 
 - A controlled local session can start, stream logs, finish, fail, and cancel.
+- Missing installed tools are visible in diagnostics.
+- No session can mutate the main repository without the Phase 4 worktree path.
 
-### Phase 4: Worktree And Diff Review
+### Phase 4: Git Worktree, Diff Review, And Approval Gates
 
-Deliverables:
+Goal: make coding-agent work reviewable and isolated from the main workspace.
 
-- Git worktree/session directory manager.
-- Diff and changed-file collection.
-- Artifact collection.
-- Approval gate before merge/commit/push.
+Primary files to add:
+
+```text
+crates/core/src/infra/coding_agent/git_worktree.rs
+crates/core/src/infra/coding_agent/diff.rs
+crates/core/src/service/coding_agent/approval.rs
+```
+
+Primary files to update:
+
+```text
+.gitignore
+crates/core/src/service/coding_agent/session.rs
+crates/core/src/service/coding_agent/capabilities.rs
+crates/core/src/runtime/settings/coding_agent.rs
+```
+
+Required `.gitignore` entry:
+
+```text
+.elaina/
+```
+
+Session start behavior:
+
+```text
+1. Resolve workspace root.
+2. Verify it is a git repository.
+3. Create branch: elaina-<adapter>/cs_YYYYMMDD_HHmmss.
+4. Create worktree under .elaina/coding_sessions/<session_id>/worktree.
+5. Start the adapter with cwd = worktree.
+6. Record branch/worktree paths in session.json.
+```
+
+Review capabilities:
+
+```text
+capability.coding_agent_collect_diff
+capability.coding_agent_collect_artifacts
+capability.coding_agent_approve_step
+capability.coding_agent_discard_session
+```
+
+Approval types:
+
+```json
+{
+  "approval_id": "approval_merge_001",
+  "kind": "merge_to_base",
+  "risk": "dangerous",
+  "summary": "Merge session branch into current branch",
+  "requires_user_confirmation": true
+}
+```
+
+Rules:
+
+- `collect_diff` is read-only.
+- `discard_session` archives the session directory or marks it archived; it must
+  not recursively delete worktrees without explicit path verification.
+- Commit, merge, push, reset, delete, and dependency install approvals are
+  separate approval kinds.
+- Approval execution always targets a capability and goes through
+  `AppRuntime::dispatch`.
+
+Tests:
+
+```text
+infra::coding_agent::git_worktree
+  - creates_worktree_under_session_root
+  - rejects_worktree_path_outside_session_root
+  - collects_changed_files_and_diff_summary
+
+service::coding_agent::approval
+  - approval_id_must_belong_to_session
+  - merge_without_approval_is_denied
+  - discard_requires_verified_session_path
+```
+
+Validation:
+
+```powershell
+cargo test -p elaina-core coding_agent -- --test-threads=1
+cargo check --workspace
+git status --short -- .gitignore elaina-rs/crates/core/src
+```
 
 Exit criteria:
 
-- A completed session produces a reviewable diff without mutating the main
-  workspace directly.
+- A completed session produces a reviewable diff.
+- The main workspace is not mutated directly by the coding tool.
+- Destructive operations require explicit, audited approval.
 
-### Phase 5: Dialogue And Mobile-Ready Protocol
+### Phase 5: Dialogue Routing, OS Console, And Mobile-Ready Protocol
 
-Deliverables:
+Goal: let users request coding work through Elaina and observe it through PC UI
+or a future mobile client.
 
-- Dialogue intent routing for coding-agent requests.
-- Approval prompts.
-- Mobile-safe command/event payloads.
-- OS Console coding-agent session panel.
+Primary files to add or update:
+
+```text
+crates/core/src/service/dialogue/coding_intent.rs
+crates/core/src/engine/dialogue_engine.rs
+Web/src/Service/commandBus.ts
+Web/src/Service/runtimeSnapshot.ts
+Web/src/UI/Settings/SettingsTabOSConsole.tsx
+Web/src/UI/Settings/SettingsTabExtensions.tsx
+```
+
+Intent routing:
+
+```text
+User message
+  -> dialogue coding intent classifier
+  -> if low confidence: ask clarifying question
+  -> if high confidence: propose coding-agent session plan
+  -> user approves
+  -> dispatch capability.coding_agent_start_session
+```
+
+Do not add Codex-specific or Claude-specific branches to the dialogue service.
+Dialogue chooses a generic adapter from user preference, session plan, or
+settings. Adapter-specific behavior stays in `infra/coding_agent`.
+
+Mobile protocol contract:
+
+```text
+Mobile sends AppCommand envelopes to PC runtime.
+Mobile receives ObjectEvent envelopes.
+Mobile never receives raw filesystem authority or shell access.
+```
+
+Frontend read surfaces:
+
+```text
+CommandBus.readCodingAgentSessions()
+CommandBus.readCodingAgentSession(id)
+CommandBus.approveCodingAgentStep(sessionId, approvalId)
+CommandBus.cancelCodingAgentSession(sessionId)
+```
+
+UI states:
+
+```text
+not_configured
+idle
+starting
+running
+waiting_approval
+finished
+failed
+cancelled
+archived
+```
+
+Tests and checks:
+
+```text
+frontend
+  - commandBus has typed methods for coding-agent reads/writes
+  - OS Console renders empty, running, waiting_approval, terminal states
+  - no feature code bypasses CommandBus for coding-agent behavior
+
+backend
+  - dialogue coding intent creates a session plan, not a raw shell command
+  - mobile-originated request preserves source/correlation metadata
+```
+
+Validation:
+
+```powershell
+cargo test -p elaina-core coding_agent -- --test-threads=1
+npm run check:protocol
+npm run check:release-gate
+npm run build
+```
 
 Exit criteria:
 
-- A mobile client can request coding work, approve the start, monitor progress,
-  and approve or reject the final action without direct filesystem or shell
-  access.
+- PC UI and mobile clients use the same protocol concepts.
+- User can approve start, monitor progress, review diff, and approve/reject
+  final action without direct filesystem or shell access.
+- Coding-agent status survives frontend refresh.
 
-### Phase 6: Stronger Isolation Options
+### Phase 6: Stronger Isolation And Remote Execution
 
-Deliverables:
+Goal: make high-risk coding sessions run in stronger containment when
+configured.
 
-- Optional Windows Sandbox, WSL, container, VM, or remote development host
-  backend.
-- Policy-based selection of local vs isolated execution.
+Adapter modes:
+
+```text
+local_worktree
+wsl
+windows_sandbox
+container
+remote_development_host
+mcp_remote
+```
+
+Primary files:
+
+```text
+crates/core/src/infra/coding_agent/isolation.rs
+crates/core/src/infra/coding_agent/remote.rs
+crates/core/src/runtime/settings/coding_agent.rs
+Web/src/UI/Settings/SettingsTabSecurity.tsx
+```
+
+Policy:
+
+```text
+safe documentation tasks       -> local_worktree allowed
+dependency install             -> ask; prefer isolated mode
+network-heavy investigation    -> ask; declare endpoints
+unknown repository mutation    -> isolated mode recommended
+push/merge/destructive actions -> explicit approval regardless of mode
+```
+
+Implementation notes:
+
+- Isolation mode is selected by session plan and policy, not by frontend alone.
+- Remote execution still emits local `ObjectEvent` envelopes.
+- Remote adapters must preserve source, target, correlation ID, and audit
+  context.
+- A remote host is a stronger execution backend, not a bypass around local
+  runtime permissions.
+
+Tests:
+
+```text
+isolation policy
+  - dangerous action recommends isolated mode
+  - isolated backend still requires grant
+  - remote adapter preserves audit source and correlation
+```
+
+Validation:
+
+```powershell
+cargo test -p elaina-core coding_agent -- --test-threads=1
+cargo check --workspace
+npm run check:release-gate
+```
 
 Exit criteria:
 
-- High-risk sessions can run outside the primary workspace and local user
-  process context when configured.
+- High-risk sessions can be routed to stronger containment.
+- Local worktree remains the default lightweight path.
+- Isolation does not change the user-facing protocol or audit model.
+
+### Readiness Gate Integration
+
+Each phase adds its corresponding readiness gate signal without bumping the
+`object-architecture-*` version string. Coding-agent orchestration is a new
+optional capability, not a new architecture object line.
+
+Until the user enables coding-agent orchestration, these checks should report
+`unavailable` or `not_configured` as diagnostics rather than failing the global
+readiness gate.
+
+```text
+Phase 1 → readiness check: "coding_agent_service"
+          (service.coding_agent registered, session settings scope readable)
+
+Phase 3 → readiness check: "coding_agent_adapters"
+          (at least one adapter installed: codex or claude_code)
+
+Phase 4 → readiness check: "coding_agent_worktree"
+          (.elaina/coding_sessions directory readable/writable)
+```
+
+### Whole-Route Completion Evidence
+
+The feature is complete only when evidence exists for every layer:
+
+| Layer | Evidence |
+|---|---|
+| Docs | `CODING_AGENT_ORCHESTRATION_PLAN.md`, `BACKEND_PROTOCOL.md`, and `CAPABILITY_INVENTORY.md` describe the same capability IDs, settings scopes, and security semantics. |
+| Registry | `list_capabilities()` includes all coding-agent descriptors with `agent_usable: false`, `dialogue_routable: true`, and `requires_grant: true` where appropriate. |
+| Runtime | Start, cancel, approve, discard, and collect-diff operations all enter through `AppRuntime::dispatch` and create security audit records when protected. |
+| Session Store | `.elaina/coding_sessions/*/session.json` persists state across restart; malformed sessions become diagnostics. |
+| Adapter Boundary | Fake, Codex, Claude Code, and later MCP/remote adapters all implement the same `CodingToolAdapter` contract. |
+| Process Backend | Local subprocess sessions capture logs, normalize exit status, support cancellation, and emit exactly one terminal event. |
+| Worktree | Coding sessions run inside Elaina-managed worktrees and produce reviewable diffs without direct main-workspace mutation. |
+| UI/Protocol | PC UI and future mobile clients use the same command/result/event contracts and do not access filesystem or shell directly. |
+| Security | Dependency install, commit, merge, push, reset, delete, discard, and network use require visible approval and audit. |
+| Recovery | Restart recovery restores session status and log observation; active control resumes only for adapters with durable control channels. |
+
+Minimum full-route validation after Phase 5:
+
+```powershell
+cargo test -p elaina-core coding_agent -- --test-threads=1
+cargo test -p elaina-core -- --test-threads=1
+cargo check --workspace
+npm run check:protocol
+npm run check:release-gate
+npm run build
+```
+
+Manual acceptance scenario:
+
+```text
+1. User asks Elaina to run a small coding task.
+2. Elaina proposes a session plan and requests approval.
+3. Runtime starts a Codex or Claude Code session in a worktree.
+4. UI receives started/delta/terminal object events.
+5. User reviews logs and diff.
+6. User approves or rejects the final action.
+7. Security audit and session.json preserve the full trace.
+8. The main workspace remains unchanged unless the user approved merge/apply.
+```
 
 ## Non-Goals
 
@@ -425,17 +1423,32 @@ Exit criteria:
 
 ## First Implementation Slice
 
-The first code patch should be deliberately small:
+The first code patch is Phase 1 only. It should not include adapters, local
+processes, git worktrees, dialogue routing, or mobile controls.
 
-1. Add `service/coding_agent` session DTOs.
-2. Add a read-only settings scope for coding-agent sessions.
-3. Add capability descriptors for status/read operations only.
-4. Add a mock MCP adapter used by tests.
-5. Add OS Console or settings UI display for session status.
+Patch order:
 
-Only after the read-only contract is stable should Elaina gain the ability to
-start real local Codex or Claude Code sessions.
+1. Add `crates/core/src/service/coding_agent/session.rs` with the DTOs listed in
+   Phase 1.
+2. Add `crates/core/src/service/coding_agent/store.rs` with a file-backed reader
+   for `.elaina/coding_sessions/*/session.json`.
+3. Add `crates/core/src/service/coding_agent/capabilities.rs` with read-only
+   descriptors for `read_status` and `read_log_tail`.
+4. Add `crates/core/src/runtime/settings/coding_agent.rs` and wire it through
+   `runtime/settings/mod.rs` and `runtime/settings/read.rs`.
+5. Register `service.coding_agent` and read-only descriptors in
+   `infra/loader/bootstrap.rs`.
+6. Update `Docs/BACKEND_PROTOCOL.md` and `Docs/CAPABILITY_INVENTORY.md` to
+   include only the read-only surfaces actually implemented.
+7. Add tests for empty, malformed, and valid session directories.
 
-This keeps the control-plane architecture honest while leaving room for the
-implementation backend to evolve from mock MCP to local subprocesses, sandboxed
-workers, or remote development hosts.
+Stop line for the first patch:
+
+```text
+settings_read { scope: "coding_agent_sessions" } works.
+No command can start a real coding session yet.
+```
+
+Only after this read-only contract is stable should Phase 2 introduce the
+adapter trait and fake MCP-shaped adapter. Real local Codex or Claude Code
+execution waits until Phase 3, and repository mutation waits until Phase 4.
