@@ -77,8 +77,8 @@ Harden A/B/C/D:
   5. ✅ make approve_step execute typed approved actions (merge_to_base, commit, delete)
 
 Complete Slice E:
-  6. turn dialogue proposal into explicit user approval
-  7. dispatch capability.coding_agent_start_session after approval
+  6. ✅ turn dialogue proposal into explicit user approval
+  7. ✅ dispatch capability.coding_agent_start_session after approval
   8. add CommandBus and OS Console surfaces for status/log/diff/approval
 
 Then Slice F:
