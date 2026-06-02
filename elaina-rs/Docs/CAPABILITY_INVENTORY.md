@@ -54,7 +54,7 @@ These capabilities are registered in the runtime, but are not exposed to the LLM
 | 6 | `capability.desktop_capture` | vision | dangerous | true | sync | `service/media.rs` |
 | 7 | `capability.camera_capture` | vision | dangerous | true | sync | `service/media.rs` |
 
-## Coding-Agent Capabilities (Slice A: Read + Write)
+## Coding-Agent Capabilities (Slices A-E: Registered Backend Surface)
 
 These capabilities are registered in the runtime, but are not exposed to the
 LLM (`agent_usable: false`). They are routed through dialogue intent or
@@ -67,19 +67,28 @@ runtime commands instead.
 | 3 | `capability.coding_agent_start_session` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler) |
 | 4 | `capability.coding_agent_send_message` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler) |
 | 5 | `capability.coding_agent_cancel_session` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler) |
+| 6 | `capability.coding_agent_collect_diff` | coding | safe | false | sync | `service/coding_agent/capabilities.rs` |
+| 7 | `capability.coding_agent_collect_artifacts` | coding | safe | false | sync | `service/coding_agent/capabilities.rs` |
+| 8 | `capability.coding_agent_approve_step` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler; commit/merge/delete/push/reset execute, dependency_install/dangerous_command recorded-only) |
+| 9 | `capability.coding_agent_discard_session` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler) |
 
 Write capabilities use the dual-role pattern: they implement both `Capability`
 (descriptor discovery) and `CommandHandler` (async dispatch). `start_session`
 returns `CommandResult::accepted()` and emits `ObjectEvent` lifecycle events.
 All write operations go through `AppRuntime::dispatch`.
 
-Remaining reserved capabilities (Slice D):
+Current maturity notes:
 
 ```text
-capability.coding_agent_collect_diff       → not registered yet
-capability.coding_agent_collect_artifacts  → not registered yet
-capability.coding_agent_approve_step       → not registered yet
-capability.coding_agent_discard_session    → not registered yet
+collect_diff / collect_artifacts  → registered read surfaces
+approve_step                      → registered; commit/merge/delete/push/reset execute, dependency_install/dangerous_command require tool-specific CLI knowledge
+discard_session                   → registered, removes session worktree/branch through verified paths
+Codex adapter                     → uses SessionProcess::spawn() with goal as CLI arg, send_message writes to session log
+Claude Code adapter               → uses SessionProcess::spawn() with goal as CLI arg, send_message writes to session log
+cancel_session                    → kills process by persisted PID before marking cancelled
+Dialogue routing                  → high-confidence coding intent dispatches through runtime/security guard, CodingSessionPlan DTO bridges detection→dispatch
+Frontend/mobile controls          → tracked as Closure Loops 4-5 in CODING_AGENT_ORCHESTRATION_PLAN.md
+MCP extraction                    → tracked as Closure Loop 6 after local loops stabilize
 ```
 
 Settings read scopes:

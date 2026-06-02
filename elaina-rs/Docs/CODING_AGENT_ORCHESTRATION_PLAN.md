@@ -87,10 +87,8 @@ done  - session_id is generated before worktree creation and adapter start
 done  - worktree_path, worktree_branch, and pid are persisted
 done  - Codex and Claude Code adapters both use SessionProcess::spawn()
 done  - cancel_session kills the process by persisted PID before marking cancelled
-open  - send_message currently updates session metadata but does not deliver
-        text into a durable live control channel
-open  - Codex/Claude invocation still needs a verified goal-delivery contract
-        through stdin/args according to each installed CLI
+done  - goal is passed as primary CLI argument to Codex/Claude spawn
+done  - send_message appends message text to session.log and writes structured messages.jsonl
 ```
 
 Implementation route:
@@ -138,9 +136,9 @@ Current evidence:
 ```text
 done  - collect_diff and collect_artifacts are registered
 done  - discard_session removes the session worktree
-done  - approve_step executes typed commit, merge_to_base, and delete actions
+done  - approve_step executes typed commit, merge_to_base, delete, push, and reset actions
 done  - fake start -> diff -> discard integration test passes (3 tests in `tests.rs`)
-open  - push, reset, dependency_install, and dangerous_command are recorded-only
+open  - dependency_install and dangerous_command are recorded-only (require tool-specific CLI knowledge)
 open  - merge_to_base must be integration-tested against a real worktree branch with changes
 ```
 
@@ -188,6 +186,7 @@ Current evidence:
 done  - DialogueService calls coding_intent.rs
 done  - high-confidence coding requests dispatch start_session through
         runtime/security guard
+done  - `CodingSessionPlan` DTO bridges intent detection → session dispatch
 open  - the user-facing explicit pre-start approval UX is not implemented
 open  - dialogue currently does not expose a rich session plan card/state
 ```
