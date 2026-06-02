@@ -391,7 +391,13 @@ fn validate_mobile_target(target: &str, kind: &CommandKind) -> Result<()> {
     let allowed = match kind {
         CommandKind::DialogueSendText => target == "engine.dialogue",
         CommandKind::SettingsRead => target == "runtime.elaina",
+        // SettingsWrite is allowed for social-account audit/logging actions
+        // dispatched from the connector sidecar.
+        CommandKind::SettingsWrite => {
+            target == "runtime.elaina"
+        }
         CommandKind::Custom(kind) => {
+            // coding_agent_* capabilities from mobile/social sources
             target.starts_with("capability.coding_agent_") && kind.starts_with("coding_agent_")
         }
         _ => false,
@@ -403,6 +409,32 @@ fn validate_mobile_target(target: &str, kind: &CommandKind) -> Result<()> {
         Err(AppError::PermissionDenied(format!(
             "Mobile command target '{target}' with kind '{}' is not allowed",
             kind.as_wire()
+        )))
+    }
+}
+
+/// Validate that a SettingsWrite action from a mobile/social source is
+/// restricted to social-account operations (audit, status, drafts).
+pub fn validate_mobile_settings_write_action(action: &str) -> Result<()> {
+    let allowed_actions = &[
+        "save_connector_policy",
+        "ingest_social_event",
+        "create_social_draft",
+        "approve_social_draft",
+        "reject_social_draft",
+        "send_approved_draft",
+        "purge_social_inbox",
+        "purge_social_drafts",
+        "purge_social_audit",
+        "update_connector_status",
+        "delete_connector",
+    ];
+
+    if allowed_actions.contains(&action) {
+        Ok(())
+    } else {
+        Err(AppError::PermissionDenied(format!(
+            "Social/mobile SettingsWrite action '{action}' is not in the allowed social-account action set"
         )))
     }
 }

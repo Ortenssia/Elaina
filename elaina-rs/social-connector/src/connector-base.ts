@@ -296,10 +296,20 @@ export abstract class BaseConnector implements SocialConnector {
     };
   }
 
+  /** Get the mobile auth token for authenticating with the runtime. */
+  protected get authToken(): string | undefined {
+    return process.env.ELAINSA_MOBILE_AUTH_TOKEN || undefined;
+  }
+
   /**
    * Dispatch a command envelope to the PC Elaina runtime.
    */
   protected async dispatchToRuntime(envelope: MobileCommandEnvelope): Promise<void> {
+    // Attach auth token if configured
+    if (this.authToken) {
+      envelope.auth_token = this.authToken;
+    }
+
     const response = await fetch(this.runtimeUrl + '/mobile/command', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

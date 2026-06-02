@@ -1,7 +1,7 @@
 //! Settings write action dispatch.
 //! Each action is handled by its domain module; this file chains them together.
 
-use crate::interface::command::AppCommand;
+use crate::interface::command::{validate_mobile_settings_write_action, AppCommand};
 use crate::{AppError, Result};
 
 use super::super::helpers::payload_str;
@@ -12,6 +12,14 @@ impl super::super::AppRuntime {
         command: &AppCommand,
     ) -> Result<serde_json::Value> {
         let action = payload_str(command, "action")?;
+
+        // ── Social/mobile source guard ──────────────────────────────
+        // SettingsWrite from mobile/social sources is restricted to
+        // social-account operations (audit, status, drafts, etc.).
+        // Other SettingsWrite actions from these sources are denied.
+        if command.source.starts_with("mobile.") || command.source.starts_with("social.") {
+            validate_mobile_settings_write_action(action)?;
+        }
 
         // Delegate to domain scope files in priority order.
         if let Some(result) = self.dispatch_config_write(action, command).await { return result; }
