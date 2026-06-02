@@ -56,7 +56,7 @@ v5.5.0 foundation highlights:
 - Lightweight page-reader cache writes to `Characters/Elaina/World/Browser/page_cache`.
 - Elaina's self-managed TODO board writes to `Characters/Elaina/World/TODO.md`.
 - Scheduler state persists under `Characters/Elaina/World/Runtime/scheduler_state.json`, with legacy `Data/Runtime/scheduler_state.json` migration when needed.
-- coding-agent orchestration Phases 1–2 are complete (session DTOs, adapter trait, fake adapter, settings reads); Phases 3–5 have foundation modules (SessionProcess, Codex/Claude adapters, git worktree, diff, approval types, coding-intent detector) with runtime wiring pending per [CODING_AGENT_ORCHESTRATION_PLAN.md](./CODING_AGENT_ORCHESTRATION_PLAN.md).
+- coding-agent orchestration Slices A–E are complete: all 9 coding-agent capabilities registered, worktree-first session start, Codex adapter uses `SessionProcess::spawn()`, dialogue intent routing wired. Hardening items (Claude Code spawn parity, session_id/worktree handoff, approve_step action execution, dialogue-approval-to-dispatch) are tracked in [CODING_AGENT_ORCHESTRATION_PLAN.md](./CODING_AGENT_ORCHESTRATION_PLAN.md).
 
 ## V3 Transition
 
@@ -561,18 +561,19 @@ The V5 line begins. The Life Engine adds a persistent internal state model that 
 - **Mode policy**: Focus/Quiet suppress non-critical intents; critical check-ins can still be queued, and rest suppresses competing impulses.
 - **OS Console dashboard**: Life Intents shows active queue, priority, task/plan ids, expiry, suppression, and recent history.
 
-### v5.6 Coding-Agent Orchestration (In Progress)
+### v5.6 Coding-Agent Orchestration (Backend In Progress)
 
 - **Coding-tool adapter trait**: `CodingToolAdapter` in `interface/coding_adapter.rs` is the stable boundary between Elaina core and external tools (Codex, Claude Code, future MCP servers). Implemented by `infra/coding_agent`, consumed by `service/coding_agent`.
 - **Session data model**: `CodingAgentSession` (17 fields, 9 lifecycle statuses), file-backed store reading from `.elaina/coding_sessions/*/session.json`, and settings-read recovery are implemented.
 - **Adapter registry**: `AdapterRegistry` stores `Arc<dyn CodingToolAdapter>` instances injected by bootstrap. Three adapters are registered: fake (always installed), codex, claude_code (detect via `which`/`where`).
-- **Session process foundation**: `SessionProcess` can spawn and monitor local CLI subprocesses with append-mode logs and Windows process-tree cancellation, but the Codex/Claude adapters currently persist snapshots rather than wiring this spawn/monitor loop into public session start.
-- **Git worktree and diff helpers**: worktree creation/removal, bounded diff collection, changed-file listing, and shortstat helpers exist. They are not yet invoked by session start/cancel/merge flows.
-- **Approval model foundation**: 7 approval kinds (`MergeToBase`, `Commit`, `Push`, `Reset`, `Delete`, `DependencyInstall`, `DangerousCommand`) are modeled and tested. Approval capabilities are not registered in `AppRuntime::dispatch` yet.
-- **Dialogue intent detector**: `coding_intent.rs` keyword gating and adapter preference detection are implemented and tested, but `DialogueService`/`chat_runner` do not call it yet.
+- **Registered coding-agent capabilities**: nine descriptors are registered: read status, read log tail, start session, send message, cancel session, collect diff, collect artifacts, approve step, and discard session. Write capabilities use the dual-role `Capability` + `CommandHandler` pattern.
+- **Session process foundation**: `SessionProcess` can spawn and monitor local CLI subprocesses with append-mode logs and Windows process-tree cancellation. Codex currently calls `SessionProcess::spawn()`; Claude Code still needs spawn parity and currently records a running snapshot only.
+- **Git worktree and diff helpers**: worktree creation/removal, bounded diff collection, changed-file listing, and shortstat helpers are wired into session start and review capabilities. The session ID/worktree handoff still needs hardening so the adapter snapshot and worktree directory are guaranteed to share the same session ID.
+- **Approval model foundation**: 7 approval kinds (`MergeToBase`, `Commit`, `Push`, `Reset`, `Delete`, `DependencyInstall`, `DangerousCommand`) are modeled and tested. `capability.coding_agent_approve_step` is registered, but currently records approval decisions rather than executing concrete typed actions such as commit, merge, push, or dependency install.
+- **Dialogue intent detector**: `coding_intent.rs` keyword gating and adapter preference detection are implemented and called by `DialogueService`. High-confidence coding requests produce a session proposal; approval-to-dispatch is still pending.
 - **Settings read surface**: `coding_agent_sessions` and `coding_agent_session` scopes with `limit` and `include_archived` filters are implemented.
 - **Read-only capabilities**: `capability.coding_agent_read_status` + `capability.coding_agent_read_log_tail` are registered with `agent_usable: false`, `dialogue_routable: true`, and `mobile_requestable: true`.
-- **Current gap**: users cannot yet message Elaina and have her start, continue, approve, cancel, or discard a Codex/Claude Code task end-to-end.
+- **Current gap**: users can trigger a dialogue proposal, but Elaina does not yet complete the approval-to-dispatch path from natural-language request into a running coding-agent session. The frontend/mobile control surface is also deferred.
 
 ### v5 runway
 
