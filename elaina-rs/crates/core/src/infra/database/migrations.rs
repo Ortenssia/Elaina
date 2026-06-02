@@ -207,6 +207,53 @@ const MIGRATIONS: &[Migration] = &[
              ON action_plans(task_id, status, updated_at);",
         ],
     ),
+    Migration::Steps(
+        "0013_social_account_ledger",
+        &[
+            "CREATE TABLE IF NOT EXISTS social_connector_policy (
+                connector_id TEXT PRIMARY KEY,
+                platform TEXT NOT NULL,
+                policy_json TEXT NOT NULL,
+                updated_at TEXT DEFAULT (datetime('now'))
+            );",
+            "CREATE TABLE IF NOT EXISTS social_connector_status (
+                connector_id TEXT PRIMARY KEY,
+                platform TEXT NOT NULL,
+                status_json TEXT NOT NULL,
+                updated_at TEXT DEFAULT (datetime('now'))
+            );",
+            "CREATE TABLE IF NOT EXISTS social_inbox (
+                event_id TEXT PRIMARY KEY,
+                connector_id TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                conversation_id TEXT NOT NULL DEFAULT '',
+                sender_id TEXT NOT NULL DEFAULT '',
+                event_json TEXT NOT NULL,
+                received_at TEXT NOT NULL
+            );",
+            "CREATE INDEX IF NOT EXISTS idx_social_inbox_connector
+             ON social_inbox(connector_id, received_at);",
+            "CREATE TABLE IF NOT EXISTS social_drafts (
+                draft_id TEXT PRIMARY KEY,
+                connector_id TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                conversation_id TEXT NOT NULL DEFAULT '',
+                draft_json TEXT NOT NULL,
+                created_at TEXT DEFAULT (datetime('now'))
+            );",
+            "CREATE INDEX IF NOT EXISTS idx_social_drafts_connector
+             ON social_drafts(connector_id, created_at);",
+            "CREATE TABLE IF NOT EXISTS social_audit (
+                audit_id TEXT PRIMARY KEY,
+                connector_id TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                entry_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );",
+            "CREATE INDEX IF NOT EXISTS idx_social_audit_connector
+             ON social_audit(connector_id, created_at);",
+        ],
+    ),
     Migration::Fn(
         "seed_world_book",
         seed_world_book_if_empty,

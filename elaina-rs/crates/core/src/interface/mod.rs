@@ -19,6 +19,7 @@ pub mod reply;
 pub mod repository;
 pub mod security;
 pub mod semantic_events;
+pub mod social_account;
 
 pub use capability::*;
 pub use character::*;

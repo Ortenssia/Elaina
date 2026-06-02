@@ -17,6 +17,8 @@ mod memory;
 mod read;
 mod release;
 mod scheduler;
+mod social_account_read;
+mod social_account_write;
 mod tasks;
 mod write;
 

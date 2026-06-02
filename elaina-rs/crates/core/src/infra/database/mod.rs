@@ -1,5 +1,6 @@
 pub mod migrations;
 pub mod models;
+pub mod social_account_ledger;
 pub mod sqlite_dialogue;
 pub mod sqlite_lore;
 pub mod sqlite_memory;
@@ -9,6 +10,7 @@ use crate::interface::security::SecurityDecision;
 use crate::domain::task::{ActionPlan, TaskRecord};
 use crate::Result;
 use models::*;
+use social_account_ledger::SocialAccountLedger;
 use std::collections::HashMap;
 
 // ── Trait decomposition ─────────────────────────────────────────
@@ -77,7 +79,7 @@ pub trait TaskLedger: Send + Sync {
 /// Core memory repository — dialogue, facts, character state, milestones,
 /// lore, maintenance, and embeddings. Requires SecurityLedger and TaskLedger
 /// so that a single Arc<dyn MemoryRepo> still grants access to all three.
-pub trait MemoryRepo: SecurityLedger + TaskLedger {
+pub trait MemoryRepo: SecurityLedger + TaskLedger + SocialAccountLedger {
     // ── Dialogue turns ──────────────────────────────────────────
     fn add_dialogue_turn(
         &self,

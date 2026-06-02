@@ -23,6 +23,7 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_agent_profiles_write(action, command).await { return result; }
         if let Some(result) = self.dispatch_life_write(action, command).await { return result; }
         if let Some(result) = self.dispatch_release_write(action, command).await { return result; }
+        if let Some(result) = self.dispatch_social_account_write(action, command).await { return result; }
 
         Err(AppError::Unsupported(format!(
             "Settings write action '{action}' is not supported"
