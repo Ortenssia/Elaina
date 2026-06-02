@@ -780,7 +780,7 @@ impl Capability for CollectArtifactsCapability {
 pub struct ApproveStepCapability {
     metadata: ObjectMetadata,
     descriptor: CapabilityDescriptor,
-    adapter_registry: Arc<AdapterRegistry>,
+    _adapter_registry: Arc<AdapterRegistry>,
     event_bus: EventBus,
 }
 
@@ -809,7 +809,7 @@ impl ApproveStepCapability {
                     "additionalProperties": false
                 }),
             ),
-            adapter_registry,
+            _adapter_registry: adapter_registry,
             event_bus,
         }
     }
@@ -959,7 +959,7 @@ fn execute_approval_action(
     kind: &approval::ApprovalKind,
     _session_id: &str,
     workspace_root: &str,
-    sessions_dir: &std::path::Path,
+    _sessions_dir: &std::path::Path,
 ) -> crate::Result<()> {
     match kind {
         approval::ApprovalKind::MergeToBase => {
@@ -988,6 +988,12 @@ fn execute_approval_action(
                 .args(["-C", workspace_root, "add", "-A"])
                 .output()
                 .map_err(|e| crate::AppError::Io(e))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(crate::AppError::Other(format!(
+                    "git add failed: {stderr}"
+                )));
+            }
             let output2 = std::process::Command::new("git")
                 .args([
                     "-C",
@@ -1011,11 +1017,38 @@ fn execute_approval_action(
             tracing::info!("Delete approved for session at {}", workspace_root);
             Ok(())
         }
-        _ => {
-            // Push, Reset, DependencyInstall, DangerousCommand — recorded but
-            // physical execution depends on adapter CLI support (future).
+        approval::ApprovalKind::Push => {
+            let output = std::process::Command::new("git")
+                .args(["-C", workspace_root, "push", "origin", "HEAD"])
+                .output()
+                .map_err(|e| crate::AppError::Io(e))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(crate::AppError::Other(format!(
+                    "git push failed: {stderr}"
+                )));
+            }
+            Ok(())
+        }
+        approval::ApprovalKind::Reset => {
+            let output = std::process::Command::new("git")
+                .args(["-C", workspace_root, "reset", "--hard", "HEAD"])
+                .output()
+                .map_err(|e| crate::AppError::Io(e))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(crate::AppError::Other(format!(
+                    "git reset failed: {stderr}"
+                )));
+            }
+            Ok(())
+        }
+        approval::ApprovalKind::DependencyInstall
+        | approval::ApprovalKind::DangerousCommand => {
+            // These require tool-specific CLI knowledge. Recorded as approved
+            // but physical execution waits for adapter support.
             tracing::info!(
-                "Approval action {:?} recorded — physical execution pending adapter support",
+                "Approval action {:?} recorded — physical execution pending adapter CLI support",
                 kind
             );
             Ok(())
@@ -1028,7 +1061,7 @@ fn execute_approval_action(
 pub struct DiscardSessionCapability {
     metadata: ObjectMetadata,
     descriptor: CapabilityDescriptor,
-    adapter_registry: Arc<AdapterRegistry>,
+    _adapter_registry: Arc<AdapterRegistry>,
     event_bus: EventBus,
 }
 
@@ -1055,7 +1088,7 @@ impl DiscardSessionCapability {
                     "additionalProperties": false
                 }),
             ),
-            adapter_registry,
+            _adapter_registry: adapter_registry,
             event_bus,
         }
     }
