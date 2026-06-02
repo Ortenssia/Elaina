@@ -1,0 +1,526 @@
+# Social Account Agent Plan
+
+## Purpose
+
+This document defines the route for letting Elaina connect to, observe, and
+operate a social account as a governed agent surface.
+
+The goal is not to make Elaina secretly become the user on a platform. The goal
+is to make a social account a connector into the PC Elaina runtime:
+
+```text
+Social platform account
+  -> official connector
+  -> governed event/command envelope
+  -> PC Elaina runtime
+  -> approval, audit, memory, coding-agent, and reply surfaces
+```
+
+Target statement:
+
+```text
+Elaina can manage an authorized social account.
+Elaina must not bypass platform rules or impersonate the user invisibly.
+Every external action is scoped, audited, and reversible where possible.
+```
+
+## Recommended Account Model
+
+Use this priority order:
+
+```text
+1. Official bot / official account API
+2. Business or public account API with explicit account owner authorization
+3. Manual-assist personal account workflow
+4. Browser-assisted personal account operation only for temporary, visible,
+   user-approved experiments
+```
+
+Do not start with:
+
+```text
+unofficial personal-account login automation
+password capture inside Elaina
+headless client simulation to bypass platform limits
+silent posting or silent private-message replies
+```
+
+The connector should be allowed to read and reply only through official APIs or
+through visible, user-approved browser/manual workflows. Personal account
+automation is a compliance and trust risk, so it should not be the first
+implementation path.
+
+## Product Scope
+
+Social account Agent functionality should cover four surfaces:
+
+```text
+Inbox triage
+  Read mentions, commands, DMs, group/channel messages, or official-account
+  inbound events within configured scopes.
+
+Command bridge
+  Convert authorized messages into Elaina commands, including coding-agent
+  commands such as creating a Codex/Claude Code session.
+
+Draft and reply
+  Draft replies, ask for approval when needed, send approved outbound messages,
+  and record an audit trail.
+
+Account operations
+  Later: scheduled posts, pinned notices, FAQ replies, moderation suggestions,
+  and analytics summaries when the platform API allows them.
+```
+
+The first version should focus on command bridge and status replies, not broad
+autonomous posting.
+
+## Architecture
+
+### Connector Boundary
+
+Add a social connector boundary around official platform mechanics:
+
+```text
+infra/social_account/<platform>
+  owns platform credentials, API clients, event receiver, send APIs
+
+service/social_account
+  owns normalized account/session/message state, command routing, approval
+  creation, outbound draft policy, audit records
+
+runtime.elaina
+  exposes settings_read/settings_write and dispatches governed commands
+
+Web/mobile/OS Console
+  show accounts, status, inbound queue, drafts, approvals, and audit trail
+```
+
+For the first QQ prototype, a sidecar connector is acceptable:
+
+```text
+QQ official bot sidecar
+  -> HTTP POST /mobile/command or future /social/events
+  -> PC Elaina runtime
+```
+
+The sidecar keeps platform SDK churn out of the core while the protocol proves
+itself. Once stable, the connector can become a plugin or Rust infra adapter.
+
+### Normalized Event Shape
+
+Introduce a normalized inbound event independent of any one platform:
+
+```json
+{
+  "schema_version": 1,
+  "event_id": "social_evt_...",
+  "platform": "qq",
+  "connector_id": "qq_bot_elaina_lab",
+  "account_id": "platform-account-id",
+  "conversation_id": "group-or-dm-id",
+  "conversation_type": "dm|group|channel|thread",
+  "sender_id": "platform-user-id",
+  "sender_display": "display name if available",
+  "text": "/coding fix the failing tests",
+  "attachments": [],
+  "received_at": "iso8601",
+  "raw_ref": "path-or-event-hash",
+  "risk": {
+    "external_visibility": "private|group|public",
+    "trusted_sender": true,
+    "mentions_elaina": true
+  }
+}
+```
+
+Raw platform payloads should be stored only as bounded audit/debug artifacts,
+not injected into long-term memory by default.
+
+### Outbound Draft Shape
+
+External messages should be drafts first unless the account policy explicitly
+allows low-risk auto replies:
+
+```json
+{
+  "draft_id": "social_draft_...",
+  "platform": "qq",
+  "connector_id": "qq_bot_elaina_lab",
+  "conversation_id": "group-or-dm-id",
+  "reply_to_event_id": "social_evt_...",
+  "text": "我已经创建了一个 Codex session，等待你确认启动。",
+  "visibility": "group",
+  "requires_approval": true,
+  "approval_kind": "social_send_message",
+  "expires_at": "iso8601",
+  "audit": {
+    "reason": "External group message",
+    "policy": "ask_before_external_send"
+  }
+}
+```
+
+## Command Bridge
+
+The command bridge translates social messages into governed Elaina commands.
+
+Initial grammar:
+
+```text
+/elaina <natural language request>
+/coding <request for Codex or Claude Code>
+/status
+/status <session_id>
+/approve <approval_id>
+/reject <approval_id>
+/cancel <session_id>
+/diff <session_id>
+/help
+```
+
+For coding-agent interaction:
+
+```text
+social inbound event
+  -> sender/group allowlist check
+  -> command grammar or intent classifier
+  -> MobileCommandEnvelope-compatible command
+  -> runtime security guard
+  -> capability.coding_agent_start_session or dialogue_send_text
+  -> pending approval card
+  -> connector replies with approval/status summary
+```
+
+Social-originated coding commands must never become raw shell commands. They
+can create a planned session, send a follow-up message, read status/log tail, or
+approve an existing prepared action if the sender is authorized.
+
+## Identity And Authorization
+
+Identity is separate from the platform account:
+
+```text
+connector_id
+  one configured connector instance, such as qq_bot_elaina_lab
+
+account_id
+  the bot/public account being managed
+
+conversation_id
+  DM, group, channel, or thread
+
+sender_id
+  platform user ID from the official API
+
+principal
+  Elaina-local identity mapped from platform sender/group
+```
+
+Policy should be configured per connector:
+
+```json
+{
+  "connector_id": "qq_bot_elaina_lab",
+  "platform": "qq",
+  "enabled": true,
+  "allowed_senders": ["platform-user-id"],
+  "allowed_conversations": ["group-id"],
+  "allowed_commands": [
+    "dialogue",
+    "coding_start",
+    "coding_status",
+    "coding_approve",
+    "coding_cancel"
+  ],
+  "outbound_policy": "draft_external_messages",
+  "memory_policy": "no_long_term_memory_without_opt_in",
+  "rate_limits": {
+    "messages_per_minute": 12,
+    "coding_commands_per_hour": 6
+  }
+}
+```
+
+## Capability Surface
+
+Future backend capabilities:
+
+```text
+capability.social_account_list
+capability.social_account_read_status
+capability.social_account_connect
+capability.social_account_disconnect
+capability.social_account_read_inbox
+capability.social_account_ingest_event
+capability.social_account_create_draft
+capability.social_account_approve_outbound
+capability.social_account_send_message
+capability.social_account_read_audit
+```
+
+Settings scopes:
+
+```text
+settings_read { scope: "social_accounts" }
+settings_read { scope: "social_account", id }
+settings_read { scope: "social_account_inbox", connector_id }
+settings_read { scope: "social_account_drafts", connector_id }
+settings_read { scope: "social_account_audit", connector_id }
+```
+
+Object events:
+
+```text
+social_account_connected
+social_account_disconnected
+social_message_received
+social_command_dispatched
+social_draft_created
+social_outbound_approval_required
+social_outbound_sent
+social_connector_failed
+social_rate_limited
+```
+
+## Approval Policy
+
+Default policy:
+
+```text
+Read inbound event                    allowed after connector is enabled
+Summarize inbound event               allowed, private to Elaina UI
+Reply in private DM                   draft first unless sender is trusted
+Reply in group/channel/public         approval required
+Post broadcast content                approval required
+Invoke coding-agent start             approval required unless explicitly trusted
+Approve coding-agent destructive step approval required and audited
+Send raw command                      denied
+Read arbitrary filesystem             denied
+```
+
+Approval UI must show:
+
+```text
+platform
+account
+conversation
+sender
+message being answered
+draft outbound text
+command being invoked, if any
+risk level
+expiry
+audit reason
+```
+
+## Privacy And Memory
+
+Social messages are external-user data. Treat them with stricter defaults than
+the direct Elaina conversation:
+
+```text
+No long-term memory write unless connector policy opts in.
+No raw token, AppSecret, cookie, or platform credential in logs.
+Bound raw event storage by size and retention.
+Redact platform IDs in user-facing summaries unless needed for debugging.
+Store only message excerpts needed for audit and approval.
+Let the account owner purge connector inbox/drafts/audit artifacts.
+```
+
+Relationship/Life OS integration can happen later, but only with explicit
+policy. A public group should not automatically become intimate memory.
+
+## QQ First Prototype
+
+QQ is the best first platform because the current project already has a mobile
+command envelope and the QQ bot path can behave like a mobile/message connector.
+
+Use the official QQ Bot route:
+
+```text
+QQ open platform bot
+  -> sandbox first
+  -> WebSocket/webhook event receiver
+  -> connector command parser
+  -> PC Elaina /mobile/command or future /social/events
+  -> status/draft reply through official send API
+```
+
+Important QQ constraints from the official documentation:
+
+```text
+QQ Bot uses an open platform with API and webhook events.
+Bots have setup, review, release, and usage-scope configuration.
+Sandbox environments are available for configured channels/groups/accounts.
+AppID, Token, and AppSecret are sensitive and must not be exposed.
+IP whitelist and sandbox/formal API endpoint behavior can affect deployment.
+```
+
+Recommended implementation:
+
+```text
+Prototype language:
+  TypeScript sidecar, because it can share command DTOs with the Web/mobile
+  client and can move quickly while platform APIs are still being proven.
+
+Runtime authority:
+  PC Elaina remains Rust/Tauri/AppRuntime.
+
+Transport:
+  Use current POST /mobile/command for first proof.
+  Add /social/events after the social event model is implemented.
+
+Secrets:
+  Store in environment variables or OS secret store.
+  Never store QQ AppSecret in session.json, logs, memory, or social drafts.
+```
+
+Prototype command flow:
+
+```text
+QQ message: /coding 用 codex 检查项目当前失败的测试
+  -> connector verifies sender/group allowlist
+  -> connector sends MobileCommandEnvelope:
+       target = runtime.elaina or capability.coding_agent_start_session
+       source = social.qq.<connector_id>
+       payload.requested_from = "social"
+  -> Elaina creates planned session and approval
+  -> connector replies:
+       已创建 coding plan，等待 PC/手机端审批。approval_id=...
+```
+
+Approval flow:
+
+```text
+QQ message: /approve approval_123
+  -> connector verifies the sender can approve that approval_id
+  -> Elaina approve_step path handles the action
+  -> connector replies with concise outcome
+```
+
+## Browser-Assisted Personal Account Mode
+
+This is not the preferred route. Keep it as an emergency/manual experiment only:
+
+```text
+Elaina may open a visible browser window.
+User logs in manually.
+Elaina may draft text but must ask before typing/submitting.
+No credential capture.
+No background scraping.
+No persistent personal-account automation.
+Every submit/send action requires visible confirmation.
+```
+
+This mode is useful for validating UX ideas but should not become the production
+social-account integration.
+
+## Implementation Slices
+
+### S0: Policy And Documented Contract
+
+- Finalize this plan.
+- Add threat model notes for social account data, outbound messaging, and
+  account credentials.
+- Decide first platform: QQ official bot sandbox.
+
+### S1: Social Event And Draft Models
+
+- Add normalized event/draft DTOs under `interface`.
+- Add storage for bounded inbox, drafts, connector status, and audit trail.
+- Add settings scopes for social accounts, inbox, drafts, and audit.
+
+### S2: Connector Runtime Boundary
+
+- Implement a connector runner as a sidecar process or plugin.
+- Add connector health/status reporting.
+- Add secret loading through environment variables or OS secret store.
+- Add allowlist/rate-limit policy.
+
+### S3: QQ Sandbox Connector
+
+- Create QQ bot in sandbox.
+- Receive inbound events.
+- Parse `/elaina`, `/coding`, `/status`, `/approve`, `/reject`, `/cancel`,
+  and `/diff`.
+- Forward governed envelopes to PC Elaina.
+- Reply with concise status over official QQ send APIs.
+
+### S4: Approval And Draft UI
+
+- Add OS Console social account panel:
+  - connector status
+  - inbox
+  - drafts
+  - approval cards
+  - audit log
+- Add outbound preview and approve/reject controls.
+- Reuse mobile approval semantics where possible.
+
+### S5: Coding-Agent Integration
+
+- Bridge authorized `/coding` messages into planned coding sessions.
+- Return session IDs, approval IDs, status, log-tail summaries, and diff
+  summaries to the social channel.
+- Keep commit/merge/push/reset/delete/dependency/danger approvals on the same
+  `coding_agent_approve_step` path.
+
+### S6: Memory And Life OS Integration
+
+- Add opt-in memory policy.
+- Summarize trusted social interactions as World artifacts or bounded audit
+  notes before considering long-term memory.
+- Keep public/group traffic separate from intimate relationship memory.
+
+### S7: Hardening
+
+- Add replay protection.
+- Add connector secret rotation.
+- Add sender/group revocation.
+- Add rate-limit and abuse tests.
+- Add platform outage/retry handling.
+- Add compliance checklist per platform.
+
+## Acceptance Gates
+
+The first social-account agent release is acceptable when:
+
+```text
+1. A QQ sandbox bot can receive an authorized /coding command.
+2. Elaina creates a planned coding-agent session, not a raw shell command.
+3. Start-session approval is visible in PC UI and/or mobile UI.
+4. The connector can report session status and log-tail summary.
+5. The connector can approve/reject only approval IDs belonging to an
+   authorized sender/conversation.
+6. External outbound replies are drafted or approval-gated by policy.
+7. Secrets never appear in logs, session JSON, memory, or drafts.
+8. Unknown senders/groups are denied or ignored.
+9. Rate limits prevent command flooding.
+10. Disabling the connector immediately stops inbound dispatch and outbound
+    send behavior without affecting PC-local Elaina.
+```
+
+## Open Decisions
+
+```text
+Connector shape:
+  TypeScript sidecar first; Rust plugin/infra adapter later if stability
+  demands it.
+
+Social event endpoint:
+  Reuse /mobile/command for the first QQ proof; add /social/events when the
+  normalized social event model exists.
+
+Outbound autonomy:
+  Start with draft/approval; only allow auto-replies for narrow, low-risk,
+  explicitly configured FAQ/status responses.
+
+Personal account support:
+  Keep manual-assist only unless a platform provides an official personal
+  account API with clear authorization and operating rules.
+```
+
+## References
+
+- QQ Bot official documentation: https://bot.q.qq.com/wiki/

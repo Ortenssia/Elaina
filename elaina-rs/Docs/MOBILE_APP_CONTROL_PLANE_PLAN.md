@@ -259,9 +259,10 @@ and ask PC Elaina to execute it as a shell.
 
 ## QQ Or Messaging Connector Prototype
 
-A QQ connector can be used as a temporary mobile-like control surface, but it
-should be modeled as a connector, not as Elaina "taking over" a personal QQ
-account.
+The detailed social-account route is tracked in
+[SOCIAL_ACCOUNT_AGENT_PLAN.md](./SOCIAL_ACCOUNT_AGENT_PLAN.md). A QQ connector
+can be used as a temporary mobile-like control surface, but it should be modeled
+as a connector, not as Elaina "taking over" a personal QQ account.
 
 Recommended route:
 
@@ -352,7 +353,8 @@ https://bot.q.qq.com/wiki/
 
 ### M5: QQ Connector Prototype
 
-- Build an authorized QQ bot connector as a sidecar process or plugin.
+- Build an authorized QQ bot connector as a sidecar process or plugin following
+  [SOCIAL_ACCOUNT_AGENT_PLAN.md](./SOCIAL_ACCOUNT_AGENT_PLAN.md).
 - Normalize QQ sender/group metadata into device identity.
 - Forward only governed envelopes to PC Elaina.
 - Summarize status, approval cards, and terminal outcomes back to QQ.

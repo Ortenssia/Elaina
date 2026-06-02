@@ -631,10 +631,10 @@ optional mobile HTTP relay
 Dedicated phone-app work is tracked in
 `MOBILE_APP_CONTROL_PLANE_PLAN.md`. The next protocol additions are LAN pairing,
 device-token registry/revocation, and WebSocket/SSE delivery of filtered
-`ObjectEvent` envelopes. QQ or other message-channel prototypes must behave as
-mobile-style connectors: they normalize authorized messages into governed
-command envelopes and never expose raw shell, git, filesystem, Codex, Claude
-Code, or MCP control.
+`ObjectEvent` envelopes. QQ or other message-channel prototypes are planned in
+`SOCIAL_ACCOUNT_AGENT_PLAN.md`; they must behave as governed social connectors:
+they normalize authorized messages into command envelopes and never expose raw
+shell, git, filesystem, Codex, Claude Code, or MCP control.
 
 MCP extraction rule:
 

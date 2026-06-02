@@ -22,6 +22,7 @@ evidence, and one-off fix notes live under [archive/README.md](./archive/README.
 - [V5_ROADMAP.md](./V5_ROADMAP.md) — Life OS roadmap.
 - [CODING_AGENT_ORCHESTRATION_PLAN.md](./CODING_AGENT_ORCHESTRATION_PLAN.md) — Codex/Claude Code orchestration route.
 - [MOBILE_APP_CONTROL_PLANE_PLAN.md](./MOBILE_APP_CONTROL_PLANE_PLAN.md) — mobile app, pairing, event transport, and QQ connector plan.
+- [SOCIAL_ACCOUNT_AGENT_PLAN.md](./SOCIAL_ACCOUNT_AGENT_PLAN.md) — social account connector, QQ bot prototype, outbound approval, and agent-coding bridge route.
 
 ## Release
 

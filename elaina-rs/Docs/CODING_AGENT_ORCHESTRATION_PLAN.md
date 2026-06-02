@@ -2043,10 +2043,10 @@ Manual acceptance scenario:
 All closure loops 1–6 are _complete_. The next implementation pass should
 focus on:
 
-1. **Mobile app control surface** — build the React Native/Expo thin client,
-   pairing/device registry, approval-card UX, event stream, and optional
-   QQ/message-channel connector prototype described in
-   `MOBILE_APP_CONTROL_PLANE_PLAN.md`.
+1. **Mobile and social control surfaces** — build the React Native/Expo thin
+   client, pairing/device registry, approval-card UX, event stream, and the
+   QQ/social-account connector prototype described in
+   `MOBILE_APP_CONTROL_PLANE_PLAN.md` and `SOCIAL_ACCOUNT_AGENT_PLAN.md`.
 2. **MCP JSON-RPC server extraction** — extract the MCP bridge adapter into
    a standalone JSON-RPC server process that implements the full MCP
    protocol with standard error codes (`mcp_contract::error_codes`).
