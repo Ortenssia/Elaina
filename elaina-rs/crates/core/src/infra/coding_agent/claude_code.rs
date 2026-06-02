@@ -145,7 +145,7 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
                 &[],
             ).await?;
 
-            let _pid = session_proc.pid().ok();
+            let pid = session_proc.pid().ok();
 
             // Spawn a background monitor that updates session.json on exit.
             let session_proc_clone = session_proc.clone();
@@ -208,7 +208,7 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
                 current_step: Some(request.goal),
                 pending_approval: None,
                 terminal_cause: None,
-                pid: None,
+                pid,
                 exit_code: None,
                 last_stderr_tail: None,
                 started_at: Some(now.clone()),
@@ -242,8 +242,15 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
 
     fn cancel_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
+            // Kill process by PID if one was recorded.
+            if let Ok(snap) = self.read_session(session_id) {
+                if let Some(pid) = snap.pid {
+                    super::process::kill_process_tree(pid);
+                }
+            }
             let mut snap = self.read_session(session_id)?;
             snap.status = "cancelled".into();
+            snap.pid = None;
             snap.updated_at = Utc::now().to_rfc3339();
             snap.terminal_cause = Some(serde_json::json!({
                 "kind": "cancelled",

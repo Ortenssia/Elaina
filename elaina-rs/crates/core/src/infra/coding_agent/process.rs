@@ -195,7 +195,7 @@ impl SessionProcess {
 
 /// Kill a process and its entire tree on Windows.
 #[cfg(target_os = "windows")]
-fn kill_process_tree(pid: u32) {
+pub fn kill_process_tree(pid: u32) {
     let mut kill_cmd = std::process::Command::new("taskkill");
     kill_cmd.args(&["/F", "/T", "/PID", &pid.to_string()]);
     #[cfg(target_os = "windows")]
@@ -208,7 +208,7 @@ fn kill_process_tree(pid: u32) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn kill_process_tree(pid: u32) {
+pub fn kill_process_tree(pid: u32) {
     let _ = std::process::Command::new("kill")
         .args(&["-TERM", &format!("-{}", pid)])
         .status();
