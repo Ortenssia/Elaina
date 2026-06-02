@@ -81,7 +81,7 @@ Current maturity notes:
 
 ```text
 collect_diff / collect_artifacts  → registered review surfaces; collect_diff persists commit pending approval when changed files exist
-approve_step                      → registered; confirms planned start_session approvals, clears pending approval; commit/merge/delete/push/reset execute, dependency_install/dangerous_command require tool-specific CLI knowledge
+approve_step                      → registered; confirms planned start_session approvals, clears pending approval; commit/merge/delete/push/reset execute, dependency_install/dangerous_command execute through spawn_logged_command when approval context carries a concrete command string, otherwise record the decision without blocking the session
 discard_session                   → registered, removes session worktree/branch through verified paths
 Codex adapter                     → uses SessionProcess::spawn() with goal as CLI arg; send_message attempts adapter-owned `codex exec resume --last` local CLI follow-up before recorded-only fallback
 Claude Code adapter               → uses SessionProcess::spawn() with goal as CLI arg; send_message attempts adapter-owned `claude --print --continue` local CLI follow-up before recorded-only fallback
@@ -89,8 +89,8 @@ send_message control result       → fake reports delivered; Codex/Claude Code 
 cancel_session                    → kills process by persisted PID before marking cancelled
 Dialogue routing                  → high-confidence coding intent creates planned sessions with start_session pending approval; approved plans start through runtime-guarded approve_step
 Frontend CommandBus controls      → typed session/status/log/start/message/cancel/diff/artifact/approval/discard methods wired
-OS Console controls               → session list/detail/log/diff/artifact plus start/inspect/message/cancel/pending-approval approve-or-reject/discard wired
-Mobile controls                   → backend MobileCommandEnvelope and Tauri dispatch_mobile_command normalize mobile requests into governed AppCommand envelopes; dispatch is gated by ELAINA_MOBILE_AUTH_TOKEN shared-token auth; network exposure/mobile UI/stronger pairing remain Closure Loop 5 work
+OS Console controls               → session list/detail/log/diff/artifact plus start/inspect/message/cancel/pending-approval approve-or-reject/discard wired, including PlanCardPreview for structured approval context
+Mobile controls                   → backend MobileCommandEnvelope, Tauri dispatch_mobile_command, and optional localhost HTTP relay normalize mobile requests into governed AppCommand envelopes; dispatch is gated by ELAINA_MOBILE_AUTH_TOKEN shared-token auth; dedicated mobile app, LAN/remote pairing, device registry, event streaming, and QQ/message-channel connector prototype are tracked in MOBILE_APP_CONTROL_PLANE_PLAN.md
 MCP extraction                    → service.coding_agent.adapter.mcp is registered as a configurable JSON-over-stdio bridge with retry support (ELAINA_CODING_AGENT_MCP_RETRIES env) and standard error codes (mcp_contract::error_codes); full MCP JSON-RPC server extraction is future product-maturity work
 ```
 

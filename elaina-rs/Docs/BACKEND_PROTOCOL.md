@@ -578,10 +578,12 @@ CommandBus. Non-fake adapter starts require visible PC confirmation and request
 ask_before_mutation. Follow-up messages now return a visible `control_result`:
 fake sessions report delivered; Codex/Claude Code attempt
 `local_cli_followup` through the installed local CLI and only fall back to
-recorded-only unsupported control when the CLI is unavailable. Restart-resilient
-remote-control/PTY/MCP delivery, backend action-specific pending-approval
-generation beyond diff-review commit, and richer card-style plan presentation
-remain Closure Loop 4 work.
+recorded-only unsupported control when the CLI is unavailable. Restart recovery,
+action-specific approvals, dependency-install/dangerous-command execution when
+approval context carries a concrete command string, and PlanCardPreview
+presentation are implemented backend/UI surfaces. Product hardening now focuses
+on mobile app pairing/event streaming, MCP JSON-RPC extraction, and sandbox
+isolation.
 ```
 
 Mobile-originated requests must preserve:
@@ -617,7 +619,22 @@ dispatch_mobile_command(envelope)
   -> injects requested_from, mobile_device_id, approved_by, correlation, causation, and mobile_auth metadata
   -> never injects or persists the mobile auth token in command payload
   -> preserves source = mobile.<device_id> instead of rewriting it to ui.frontend
+
+optional mobile HTTP relay
+  -> enabled when ELAINA_MOBILE_HTTP_PORT is configured
+  -> binds to 127.0.0.1:<port>
+  -> POST /mobile/command accepts MobileCommandEnvelope JSON
+  -> POST /mobile/health returns authenticated health status
+  -> uses Authorization: Bearer <ELAINA_MOBILE_AUTH_TOKEN>
 ```
+
+Dedicated phone-app work is tracked in
+`MOBILE_APP_CONTROL_PLANE_PLAN.md`. The next protocol additions are LAN pairing,
+device-token registry/revocation, and WebSocket/SSE delivery of filtered
+`ObjectEvent` envelopes. QQ or other message-channel prototypes must behave as
+mobile-style connectors: they normalize authorized messages into governed
+command envelopes and never expose raw shell, git, filesystem, Codex, Claude
+Code, or MCP control.
 
 MCP extraction rule:
 

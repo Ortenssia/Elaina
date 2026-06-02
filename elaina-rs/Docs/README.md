@@ -25,6 +25,7 @@ Read these first when changing `crates/core`.
 
 - [OBJECT_ARCHITECTURE_ROADMAP.md](./OBJECT_ARCHITECTURE_ROADMAP.md) — long-running architecture roadmap.
 - [CODING_AGENT_ORCHESTRATION_PLAN.md](./CODING_AGENT_ORCHESTRATION_PLAN.md) — technical route for coordinating local Codex and Claude Code through governed, mobile-ready capabilities.
+- [MOBILE_APP_CONTROL_PLANE_PLAN.md](./MOBILE_APP_CONTROL_PLANE_PLAN.md) — mobile app architecture, framework decision, pairing route, event transport, and QQ connector prototype plan.
 - [V4_ROADMAP.md](./V4_ROADMAP.md) — v4 companion platform roadmap.
 - [V5_ROADMAP.md](./V5_ROADMAP.md) — Life OS roadmap.
 - [V3_TRANSITION_FRAMEWORK.md](./V3_TRANSITION_FRAMEWORK.md) — v3 transition framework.

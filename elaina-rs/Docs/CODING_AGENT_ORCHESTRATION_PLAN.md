@@ -28,11 +28,11 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 | Phase 3 | ✅ Complete | Write capabilities registered as dual-role `CommandHandler`s. Worktree-first start. Codex/Claude adapters use `SessionProcess::spawn()` with PID/worktree persistence. Control daemon for durable same-runtime follow-up delivery. Restart recovery module with PID-based detection and `lost_process` terminal cause. |
 | Phase 4 | ✅ Complete | `collect_diff` covers staged + unstaged + untracked files. `approve_step` executes typed commit/merge/delete/push/reset/dependency_install/dangerous_command actions, with dep/danger commands dispatched through `spawn_logged_command` when context provides a command string. Full integration tests for worktree→diff→approve/discard flow (12 tests). |
 | Phase 5 | ✅ Complete | Dialogue `coding_intent.rs` creates planned sessions with `pending_approval.action_kind = "start_session"`. OS Console Approve/Reject through `coding_agent_approve_step`. `send_message` returns structured `last_control_result` with three-tier delivery: control daemon (same-runtime) → local CLI follow-up (one-shot) → recorded-only (unsupported). Codex/Claude `cancel_session` kills daemon before PID-based process termination. MCP bridge adapter with retry (configurable via `ELAINA_CODING_AGENT_MCP_RETRIES`). Mobile `dispatch_mobile_command` Tauri entrypoint with shared-token auth. `settings_read { scope: "coding_agent_recovery_status" }` exposes restart recovery scan results. |
-| Phase 6 | 🔮 Future | WSL/Sandbox/Remote isolation; MCP JSON-RPC server extraction; mobile network transport (HTTP/WebSocket server) |
+| Phase 6 | Future | mobile app pairing/event streaming, QQ/message-channel connector prototype, MCP JSON-RPC server extraction, and WSL/Sandbox/Remote isolation |
 
 **Current validation:**
 ```text
-cargo test -p elaina-core:  277 passed, 0 failed, 6 ignored
+cargo test -p elaina-core:  279 passed, 0 failed, 6 ignored
 npm run check:release-gate from Web/:  Release gate check passed
 ```
 
@@ -971,6 +971,13 @@ The future mobile app should not talk directly to Codex, Claude Code, git, or
 the filesystem. It should talk to the PC Elaina runtime through the stable
 backend protocol.
 
+The dedicated mobile app route is now tracked in
+[MOBILE_APP_CONTROL_PLANE_PLAN.md](./MOBILE_APP_CONTROL_PLANE_PLAN.md). That
+document owns the framework decision, pairing model, event transport,
+device-token lifecycle, and QQ/message-channel connector prototype. This
+section keeps the coding-agent-specific invariant: mobile can request and
+approve governed actions, but the PC runtime remains the execution authority.
+
 Mobile responsibilities:
 
 - Send user intent.
@@ -990,6 +997,11 @@ PC runtime responsibilities:
 - Own task/action lifecycle.
 - Emit `ObjectEvent` progress and terminal events.
 - Keep local tools and repository state on the PC.
+- Serve the optional localhost HTTP relay
+  (`ELAINA_MOBILE_HTTP_PORT`, `POST /mobile/command`, `POST /mobile/health`)
+  for local tests and connector prototypes. LAN pairing, WebSocket/SSE event
+  streaming, and remote relay exposure are productization work, not prerequisites
+  for the current coding-agent backend.
 
 The mobile app is an interaction surface. The PC runtime is the execution
 authority.
@@ -2031,10 +2043,14 @@ Manual acceptance scenario:
 All closure loops 1–6 are _complete_. The next implementation pass should
 focus on:
 
-1. **MCP JSON-RPC server extraction** — extract the MCP bridge adapter into
+1. **Mobile app control surface** — build the React Native/Expo thin client,
+   pairing/device registry, approval-card UX, event stream, and optional
+   QQ/message-channel connector prototype described in
+   `MOBILE_APP_CONTROL_PLANE_PLAN.md`.
+2. **MCP JSON-RPC server extraction** — extract the MCP bridge adapter into
    a standalone JSON-RPC server process that implements the full MCP
    protocol with standard error codes (`mcp_contract::error_codes`).
-2. **WSL/Sandbox isolation** — Phase 6 containment modes for high-risk
+3. **WSL/Sandbox isolation** — Phase 6 containment modes for high-risk
    coding sessions.
 
 Stop line:
