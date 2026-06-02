@@ -380,6 +380,7 @@ impl CommandHandler for StartSessionCapability {
                 goal,
                 workspace_root,
                 Some(correlation_id),
+                true, // enable_worktree
             )
             .await?;
 

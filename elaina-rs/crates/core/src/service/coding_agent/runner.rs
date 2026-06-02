@@ -1,39 +1,118 @@
-//! Session runner bridge (Phase 3).
+//! Session runner bridge (Slice B: worktree-first start).
 //!
-//! Coordinates session start/cancel/message through the adapter registry
-//! and emits canonical `ObjectEvent` lifecycle events.
-//!
-//! The runner is consumed by capability handlers; it does not own
-//! process or git mechanics.
+//! Coordinates session start/cancel/message through the adapter registry.
+//! Start creates an isolated git worktree before invoking the adapter,
+//! ensuring no main-workspace mutation without review.
 
+use std::path::Path;
 use std::sync::Arc;
 
+use crate::infra::coding_agent::git_worktree;
 use crate::interface::coding_adapter::{
     CodingAgentMessage, CodingAgentStartRequest, CodingSessionSnapshot,
 };
 use crate::Result;
 
 use super::adapter_registry::AdapterRegistry;
+use super::store;
 
 /// Start a coding session through a registered adapter.
+///
+/// If `enable_worktree` is true, creates an isolated git worktree under
+/// the sessions directory before invoking the adapter. The adapter runs
+/// inside the worktree cwd, and the session snapshot records
+/// `worktree_path`, `worktree_branch`, and the base ref.
+///
+/// When worktree creation fails, the session is still created with
+/// `status: failed` and a `worktree_error` terminal cause — the caller
+/// should treat this as a successful snapshot write (diagnostics visible).
 pub async fn start_session(
     registry: &AdapterRegistry,
     adapter_id: &str,
     goal: &str,
     workspace_root: &str,
     correlation_id: Option<&str>,
+    enable_worktree: bool,
 ) -> Result<CodingSessionSnapshot> {
     let adapter = registry.get(adapter_id)?;
+    let sessions_dir = store::sessions_dir();
+
+    let adapter_workspace;
+    let mut worktree_path: Option<String> = None;
+    let mut worktree_branch: Option<String> = None;
+
+    if enable_worktree {
+        match git_worktree::create_worktree(
+            Path::new(workspace_root),
+            &sessions_dir,
+            // We don't have a session_id yet — generate one from timestamp
+            &format!("cs_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S")),
+            adapter_id,
+        ) {
+            Ok(info) => {
+                adapter_workspace = info.worktree_path.to_string_lossy().to_string();
+                worktree_path = Some(info.worktree_path.to_string_lossy().to_string());
+                worktree_branch = Some(info.branch);
+            }
+            Err(e) => {
+                // Worktree creation failed — create a failed session snapshot.
+                let now = chrono::Utc::now().to_rfc3339();
+                let fail_id = format!(
+                    "cs_err_{}",
+                    now[..19].replace(&['-', ':', 'T'][..], "")
+                );
+                let snap = CodingSessionSnapshot {
+                    schema_version: 1,
+                    session_id: fail_id,
+                    adapter: adapter_id.into(),
+                    status: "failed".into(),
+                    workspace_root: workspace_root.into(),
+                    worktree_path: None,
+                    worktree_branch: None,
+                    task_id: None,
+                    plan_id: None,
+                    user_request_id: correlation_id.map(String::from),
+                    current_step: Some(goal.into()),
+                    pending_approval: None,
+                    terminal_cause: Some(serde_json::json!({
+                        "kind": "worktree_error",
+                        "recoverable": true,
+                        "recovery_hint": e.to_string(),
+                    })),
+                    started_at: Some(now.clone()),
+                    updated_at: now.clone(),
+                    last_heartbeat: Some(now),
+                };
+                // Write the failed snapshot to the sessions dir
+                let dir = sessions_dir.join(&snap.session_id);
+                let _ = std::fs::create_dir_all(dir.join("logs"));
+                let _ = std::fs::write(
+                    dir.join("session.json"),
+                    serde_json::to_string_pretty(&snap).unwrap_or_default(),
+                );
+                return Ok(snap);
+            }
+        }
+    } else {
+        adapter_workspace = workspace_root.to_string();
+    }
+
     let request = CodingAgentStartRequest {
         adapter: adapter_id.into(),
-        workspace_root: workspace_root.into(),
+        workspace_root: adapter_workspace,
         goal: goal.into(),
         network_required: false,
         network_purpose: None,
         approval_policy: "ask_before_mutation".into(),
         correlation_id: correlation_id.map(String::from),
     };
-    adapter.start_session(request).await
+
+    let mut snap = adapter.start_session(request).await?;
+    if worktree_path.is_some() {
+        snap.worktree_path = worktree_path;
+        snap.worktree_branch = worktree_branch;
+    }
+    Ok(snap)
 }
 
 /// Send a message to a running session through its owning adapter.
