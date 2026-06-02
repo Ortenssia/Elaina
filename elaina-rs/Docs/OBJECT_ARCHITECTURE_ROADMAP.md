@@ -362,7 +362,7 @@ Done in v2.3.0 hardening pass:
 
 Remaining priorities:
 
-- Maintain the Rust core organization cleanup tracked in [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md): the root-module cleanup, compatibility re-export removal, Life split, Memory split, and provider relocation are done; next work is only residual boundary drift control.
+- Maintain the Rust core organization cleanup tracked in [archive/CORE_ORGANIZATION_REFACTOR_PLAN.md](./archive/CORE_ORGANIZATION_REFACTOR_PLAN.md): the root-module cleanup, compatibility re-export removal, Life split, Memory split, and provider relocation are done; next work is only residual boundary drift control.
 - Split oversized files when touched: `crates/core/src/runtime/mod.rs`, `Web/src/Service/commandBus.ts`, `Web/src/Service/useSettingsController.ts`, and `crates/core/src/infra/database/sqlite_memory/mod.rs`.
 - Convert managed-window commands into protocol commands.
 - Add a diagnostics export path to the OS Console.

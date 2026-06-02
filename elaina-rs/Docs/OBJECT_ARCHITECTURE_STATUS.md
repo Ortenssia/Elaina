@@ -8,7 +8,7 @@ v5.8.0 is the Life OS Release Candidate release. It integrates all life dimensio
 
 Technical implementation notes for the current Life OS are maintained in [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md).
 
-Current documentation entry point: [README.md](./README.md). Current core boundary standard: [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md). The root-module cleanup tracked in [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md) is complete: runtime, domain, infra, ops, and interface ownership are explicit, compatibility re-exports have been removed, and retired Main/Shared/UI layer notes are consolidated under [architecture_layers/README.md](./architecture_layers/README.md). Follow-up convergence has also moved `LifeEngine` into `engine/life`, Life persistence into `infra/life_persistence.rs`, provider clients into `infra/providers`, and repository/provider-backed memory workflows into `service/memory`. Remaining work is residual boundary maintenance, not a blocker for the root organization plan.
+Current documentation entry point: [README.md](./README.md). Current core boundary standard: [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md). The root-module cleanup tracked in [archive/CORE_ORGANIZATION_REFACTOR_PLAN.md](./archive/CORE_ORGANIZATION_REFACTOR_PLAN.md) is complete: runtime, domain, infra, ops, and interface ownership are explicit, compatibility re-exports have been removed, and retired Main/Shared/UI layer notes are consolidated under [architecture_layers/README.md](./architecture_layers/README.md). Follow-up convergence has also moved `LifeEngine` into `engine/life`, Life persistence into `infra/life_persistence.rs`, provider clients into `infra/providers`, and repository/provider-backed memory workflows into `service/memory`. Remaining work is residual boundary maintenance, not a blocker for the root organization plan.
 
 v5.8.0 foundation highlights:
 - Co-ticking integration: integrates needs, emotion, energy, monologue, time, relationship, intents, narrative, and environment to tick in harmony.
@@ -82,7 +82,7 @@ v5.5.0 foundation highlights:
 
 ## V3 Transition
 
-The active v3.0 route is pinned in [V3_TRANSITION_FRAMEWORK.md](./V3_TRANSITION_FRAMEWORK.md). The next four implementation turns are now treated as one transition program:
+Historical v3 transition notes are archived in [archive/V3_TRANSITION_FRAMEWORK.md](./archive/V3_TRANSITION_FRAMEWORK.md). The original four implementation turns were treated as one transition program:
 - `turn_1`: framework and protocol closure.
 - `turn_2`: proactive OS and permission center.
 - `turn_3`: reliability recovery and diagnostics.

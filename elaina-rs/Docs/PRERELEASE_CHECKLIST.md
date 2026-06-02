@@ -21,12 +21,12 @@ This file codifies what must be verified and updated before every version bump. 
 ### 3. Documentation (must be synchronized)
 
 - [ ] `Docs/OBJECT_ARCHITECTURE_STATUS.md` — version string updated to the new version
-- [ ] `Docs/V3_RELEASE_EVIDENCE.md` — evidence section updated with new version achievements
-- [ ] `Docs/V4_ROADMAP.md` — runway status updated if the release changes v3.4-v4.0 scope
+- [ ] `Docs/V5_ROADMAP.md` — roadmap status updated if the release changes Life OS scope
+- [ ] `Docs/BACKEND_PROTOCOL.md` and `Docs/CAPABILITY_INVENTORY.md` — reviewed if protocol or capability surfaces changed
 - [ ] `Docs/CORE_INTERNAL_BOUNDARY_STANDARD.md` — review if core module ownership or dependency rules changed
 - [ ] `Docs/PRERELEASE_CHECKLIST.md` — this file; review for any needed updates
 - [ ] `elaina-rs/README.md` — review for accuracy (dependencies, structure, commands)
-- [ ] `elaina-rs/crates/core/src/ops/release_gate.rs` — `v3_transition_framework()` target and baseline strings updated if applicable
+- [ ] `elaina-rs/crates/core/src/ops/release_gate.rs` — release-gate target and baseline strings updated if applicable
 
 ### 4. Version Strings to Update
 
@@ -37,8 +37,7 @@ object-architecture-vX.Y.Z → object-architecture-v<NEXT>.<NEXT>.<NEXT>
 
 Files that typically contain version strings:
 - `Docs/OBJECT_ARCHITECTURE_STATUS.md`
-- `Docs/V3_RELEASE_EVIDENCE.md`
-- `Docs/V3_TRANSITION_FRAMEWORK.md`
+- `Docs/V5_ROADMAP.md`
 - `crates/core/src/ops/release_gate.rs`
 - `crates/core/src/runtime/readiness_gate.rs` (readiness gate `version` field)
 
@@ -50,9 +49,9 @@ Files that typically contain version strings:
 
 ### 6. Release Gate
 
-- [ ] `settings_read { scope: "v3_release_gate" }` reports the new version
+- [ ] current release-gate settings scope reports the new version
 - [ ] `npm run check:release-gate` passes against the new version
-- [ ] Release evidence can be written: `settings_write { action: "write_v3_release_evidence" }`
+- [ ] Release evidence can be written through the current release evidence action
 - [ ] If preparing v3.4 or later, `npm run smoke:readiness` writes readiness smoke evidence or is explicitly deferred with rationale
 - [ ] If preparing v3.8 or later, `npm run smoke:plugin-runtime` writes plugin runtime smoke evidence or is explicitly deferred with rationale
 - [ ] If preparing v4.0, `settings_read { scope: "v4_release_gate" }` reports `ready == true` and `settings_write { action: "write_v4_release_evidence" }` writes final v4 evidence

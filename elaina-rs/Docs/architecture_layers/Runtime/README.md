@@ -32,5 +32,5 @@ Boundary rules:
 
 Cleanup status:
 
-- Phase 1 of [CORE_ORGANIZATION_REFACTOR_PLAN.md](../../CORE_ORGANIZATION_REFACTOR_PLAN.md) moved Runtime out of `interface/runtime`.
+- Phase 1 of [CORE_ORGANIZATION_REFACTOR_PLAN.md](../../archive/CORE_ORGANIZATION_REFACTOR_PLAN.md) moved Runtime out of `interface/runtime`.
 - The temporary `interface::runtime` compatibility re-export has been removed. Use `crate::runtime` directly.

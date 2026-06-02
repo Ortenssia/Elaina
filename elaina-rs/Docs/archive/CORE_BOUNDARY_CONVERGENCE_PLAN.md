@@ -2,7 +2,7 @@
 
 This plan turns the current core boundary standard into code movement.
 
-The current standard lives in [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md). The earlier root-module cleanup is tracked in [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md).
+The current standard lives in [CORE_INTERNAL_BOUNDARY_STANDARD.md](../CORE_INTERNAL_BOUNDARY_STANDARD.md). The earlier root-module cleanup is tracked in [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md).
 
 ## Goal
 
@@ -30,9 +30,9 @@ Purpose: prevent new architecture drift.
 
 Work:
 
-- Treat [Docs/README.md](./README.md) as the documentation entry point.
-- Treat [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md) as the current boundary authority.
-- Keep [architecture_layers/README.md](./architecture_layers/README.md) as the layer-note index.
+- Treat [Docs/README.md](../README.md) as the documentation entry point.
+- Treat [CORE_INTERNAL_BOUNDARY_STANDARD.md](../CORE_INTERNAL_BOUNDARY_STANDARD.md) as the current boundary authority.
+- Keep [architecture_layers/README.md](../architecture_layers/README.md) as the layer-note index.
 - Do not recreate retired `Main`, `Shared`, or backend `UI` layers.
 - Place new docs under an existing category: standards, references, roadmaps, release evidence, or layer notes.
 
