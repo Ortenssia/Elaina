@@ -13,3 +13,6 @@ pub mod store;
 pub mod capabilities;
 pub mod events;
 pub mod runner;
+
+#[cfg(test)]
+mod tests;
