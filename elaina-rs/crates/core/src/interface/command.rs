@@ -428,6 +428,7 @@ pub fn validate_mobile_settings_write_action(action: &str) -> Result<()> {
         "purge_social_audit",
         "update_connector_status",
         "delete_connector",
+        "save_social_audit_entry",
     ];
 
     if allowed_actions.contains(&action) {

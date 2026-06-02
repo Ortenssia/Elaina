@@ -6,9 +6,9 @@
 use crate::interface::command::AppCommand;
 use crate::interface::protocol::new_protocol_id;
 use crate::interface::social_account::{
-    ConnectorPolicy, ConnectorStatus, DraftStatus, SocialAuditAction, SocialAuditEntry,
-    SocialInboundEvent, SocialOutboundDraft, DEFAULT_AUDIT_MAX_ENTRIES, DEFAULT_DRAFTS_MAX,
-    DEFAULT_INBOX_MAX_EVENTS,
+    ConnectorPolicy, ConnectorStatus, ConversationType, DraftStatus, SocialAuditAction,
+    SocialAuditEntry, SocialInboundEvent, SocialMemoryPolicy, SocialOutboundDraft,
+    DEFAULT_AUDIT_MAX_ENTRIES, DEFAULT_DRAFTS_MAX, DEFAULT_INBOX_MAX_EVENTS,
 };
 use crate::{AppError, Result};
 
@@ -74,6 +74,11 @@ impl super::super::AppRuntime {
                 let connector_id = payload_str(command, "connector_id").ok()?;
                 Some(self.delete_connector(connector_id))
             }
+            "save_social_audit_entry" => {
+                let entry: SocialAuditEntry =
+                    serde_json::from_value(command.payload.get("entry")?.clone()).ok()?;
+                Some(self.save_social_audit_from_sidecar(&entry))
+            }
             _ => None,
         }
     }
@@ -103,15 +108,14 @@ impl super::super::AppRuntime {
             .unwrap_or_default();
 
         let allow_long_term_memory = match memory_policy {
-            crate::interface::social_account::SocialMemoryPolicy::NoLongTermMemoryWithoutOptIn => {
+            SocialMemoryPolicy::NoLongTermMemoryWithoutOptIn => {
                 false
             }
-            crate::interface::social_account::SocialMemoryPolicy::TrustedPrivateSummary => {
+            SocialMemoryPolicy::TrustedPrivateSummary => {
                 event.risk.trusted_sender
-                    && event.conversation_type
-                        == crate::interface::social_account::ConversationType::Dm
+                    && event.conversation_type == ConversationType::Dm
             }
-            crate::interface::social_account::SocialMemoryPolicy::PerConversationOptIn => {
+            SocialMemoryPolicy::PerConversationOptIn => {
                 // Check if this specific conversation has opted in
                 // (stored as a policy extension; for now, default to false)
                 false
@@ -327,6 +331,21 @@ impl super::super::AppRuntime {
     fn purge_social_audit(&self, connector_id: &str) -> Result<serde_json::Value> {
         let count = self.repo.purge_social_audit(connector_id).unwrap_or(0);
         Ok(serde_json::json!({ "purged": true, "connector_id": connector_id, "removed": count }))
+    }
+
+    // ── Sidecar audit entry ingestion ──────────────────────────────
+
+    fn save_social_audit_from_sidecar(&self, entry: &SocialAuditEntry) -> Result<serde_json::Value> {
+        // Bound-check before append
+        if let Ok(count) = self.repo.count_social_audit(&entry.connector_id) {
+            if count >= DEFAULT_AUDIT_MAX_ENTRIES as u64 {
+                let _ = self
+                    .repo
+                    .trim_social_audit(&entry.connector_id, count.saturating_sub(DEFAULT_AUDIT_MAX_ENTRIES as u64 - 1) as usize);
+            }
+        }
+        self.repo.save_social_audit_entry(entry)?;
+        Ok(serde_json::json!({ "saved": true, "audit_id": entry.audit_id }))
     }
 
     // ── Audit helper ────────────────────────────────────────────────

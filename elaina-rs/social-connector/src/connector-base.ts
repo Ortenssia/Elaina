@@ -59,7 +59,7 @@ export abstract class BaseConnector implements SocialConnector {
   protected health: HealthReporter;
   protected replayProtector: ReplayProtector;
   private healthInterval: ReturnType<typeof setInterval> | null = null;
-  private replayCleanupInterval: ReturnType<typeof setInterval> | null = null;
+  private cleanupInterval: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     policy: ConnectorPolicyConfig,
@@ -98,10 +98,11 @@ export abstract class BaseConnector implements SocialConnector {
 
     this.health.start();
     this.healthInterval = this.health.startPeriodicReporting();
-    // Clean up stale rate-limit windows every 5 minutes
-    setInterval(() => this.policyEngine.cleanup(), 300_000);
-    // Clean up stale replay-protection entries every 5 minutes
-    this.replayCleanupInterval = setInterval(() => this.replayProtector.cleanup(), 300_000);
+    // Clean up stale rate-limit windows and replay-protection entries every 5 minutes
+    this.cleanupInterval = setInterval(() => {
+      this.policyEngine.cleanup();
+      this.replayProtector.cleanup();
+    }, 300_000);
 
     await this.connect();
     console.log(`[${this.name}] Connector started`);
@@ -112,9 +113,9 @@ export abstract class BaseConnector implements SocialConnector {
       clearInterval(this.healthInterval);
       this.healthInterval = null;
     }
-    if (this.replayCleanupInterval) {
-      clearInterval(this.replayCleanupInterval);
-      this.replayCleanupInterval = null;
+    if (this.cleanupInterval) {
+      clearInterval(this.cleanupInterval);
+      this.cleanupInterval = null;
     }
     this.health.stop();
     await this.disconnect();

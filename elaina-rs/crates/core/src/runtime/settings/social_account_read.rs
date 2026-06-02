@@ -50,20 +50,7 @@ impl super::super::AppRuntime {
                     .get_social_connector_status(id)
                     .ok()
                     .flatten()
-                    .map(|s| {
-                        serde_json::json!({
-                            "connector_id": s.connector_id,
-                            "platform": s.platform,
-                            "running": s.running,
-                            "enabled": s.enabled,
-                            "last_connected_at": s.last_connected_at,
-                            "last_event_at": s.last_event_at,
-                            "events_received": s.events_received,
-                            "commands_dispatched": s.commands_dispatched,
-                            "outbound_sent": s.outbound_sent,
-                            "error": s.error,
-                        })
-                    })
+                    .and_then(|s| serde_json::to_value(s).ok())
             })
             .collect();
         Ok(serde_json::json!({ "accounts": statuses }))

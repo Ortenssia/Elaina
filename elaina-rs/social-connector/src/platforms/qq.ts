@@ -65,44 +65,57 @@ const QQ_WEBHOOK_PATH = process.env.QQ_WEBHOOK_PATH || '/webhook/qq';
 
 /**
  * Verify QQ Bot webhook signature (Ed25519).
- * The QQ platform signs each webhook POST with the bot's secret.
+ *
+ * QQ writes the Ed25519 signature over the raw body + timestamp.
+ * The bot's AppSecret is the 32-byte seed for the Ed25519 keypair.
+ *
+ * In sandbox mode, verification is skipped (QQ sandbox may not enforce it).
+ * In production, we need a proper Ed25519 library (e.g., `@noble/ed25519`).
  *
  * Reference: https://bot.q.qq.com/wiki/develop/api-v2/server-inter/robot/event/event-subscribe.html
  */
 function verifyQQSignature(
   rawBody: string,
-  signature: string,
+  signatureHex: string,
+  timestamp: string,
   botSecret: string
 ): boolean {
+  // Sandbox mode: skip verification
+  if (process.env.QQ_SANDBOX_MODE === 'true') {
+    return true;
+  }
+
   try {
-    // Ed25519 (seed = botSecret as 32-byte seed)
-    const seed = Buffer.from(botSecret.substring(0, 32), 'utf-8');
-    // Pad or truncate to 32 bytes
-    const seed32 = Buffer.alloc(32);
-    seed.copy(seed32, 0, 0, Math.min(seed.length, 32));
+    // QQ's signature is over: timestamp + rawBody
+    const message = timestamp + rawBody;
+    const signature = Buffer.from(signatureHex, 'hex');
 
-    const publicKey = crypto.createPublicKey({
-      key: crypto.createPrivateKey({
-        key: seed32,
-        format: 'der',
-        type: 'pkcs8',
-      }).export({ format: 'pem', type: 'pkcs8' }),
-      format: 'pem',
-      type: 'public',
-    });
-
-    const sig = Buffer.from(signature, 'hex');
-    const verify = crypto.createVerify('SHA256');
-    verify.update(rawBody);
-    verify.end();
-    return verify.verify(publicKey, sig);
-  } catch {
-    // In sandbox mode, signature verification may be lenient.
-    // Return true for sandbox, false for production.
-    if (process.env.QQ_SANDBOX_MODE === 'true') {
-      console.warn('[qq] Signature verification skipped (sandbox mode)');
-      return true;
+    // Derive the Ed25519 keypair from the AppSecret seed.
+    // The AppSecret should be a 32-byte hex string.
+    const seed = Buffer.from(botSecret.substring(0, 64), 'hex');
+    if (seed.length < 32) {
+      console.error(
+        '[qq] AppSecret must be at least 32 bytes (64 hex chars). ' +
+        `Got ${seed.length} bytes from first ${botSecret.length} chars.`
+      );
+      return false;
     }
+
+    // Node.js crypto does not natively support importing raw Ed25519 seeds.
+    // For production use, add a dependency on `@noble/ed25519` or equivalent:
+    //
+    //   import * as ed from '@noble/ed25519';
+    //   const publicKey = await ed.getPublicKeyAsync(seed32);
+    //   return await ed.verifyAsync(signature, message, publicKey);
+    //
+    // Until then, this is a stub for production builds.
+    console.error(
+      '[qq] Ed25519 verification not available without @noble/ed25519. ' +
+      'Set QQ_SANDBOX_MODE=true for development.'
+    );
+    return false;
+  } catch (err) {
+    console.error('[qq] Signature verification error:', err);
     return false;
   }
 }
@@ -283,14 +296,14 @@ export class QQConnector extends BaseConnector {
     const timestamp = req.headers['x-signature-timestamp'] as string | undefined;
 
     if (signature && timestamp) {
-      if (!verifyQQSignature(rawBody, signature, this.botSecret)) {
+      if (!verifyQQSignature(rawBody, signature, timestamp, this.botSecret)) {
         console.warn('[qq] Signature verification failed');
-        res.writeHead(401).json({ error: 'signature_verification_failed' });
+        writeJson(res, 401, { error: 'signature_verification_failed' });
         return;
       }
     } else if (process.env.QQ_SANDBOX_MODE !== 'true') {
       console.warn('[qq] Missing signature headers in non-sandbox mode');
-      res.writeHead(401).json({ error: 'missing_signature' });
+      writeJson(res, 401, { error: 'missing_signature' });
       return;
     }
 
@@ -299,13 +312,13 @@ export class QQConnector extends BaseConnector {
     try {
       payload = JSON.parse(rawBody);
     } catch {
-      res.writeHead(400).json({ error: 'invalid_json' });
+      writeJson(res, 400, { error: 'invalid_json' });
       return;
     }
 
     // Handle heartbeat/validation (op=13)
     if (payload.op === 13) {
-      res.writeHead(200).json({ op: 13, d: payload.d });
+      writeJson(res, 200, { op: 13, d: payload.d });
       return;
     }
 
@@ -318,12 +331,12 @@ export class QQConnector extends BaseConnector {
           console.log(`[qq] Event ${event.event_id} not dispatched: ${result.reason}`);
         }
       }
-      res.writeHead(200).json({ op: 0 });
+      writeJson(res, 200, { op: 0 });
       return;
     }
 
     // Unknown op
-    res.writeHead(400).json({ error: 'unknown_op' });
+    writeJson(res, 400, { error: 'unknown_op' });
   }
 
   // ── Event translation ─────────────────────────────────────────────
@@ -427,29 +440,21 @@ export class QQConnector extends BaseConnector {
     return text;
   }
 
-  /** Check if sender is in the policy's trusted sender list. */
+  /** Check if sender is in the policy's allowed senders list. */
   private isTrustedSender(senderId: string): boolean {
-    // This should come from policy; simplified check here
-    return true; // BaseConnector's policy engine handles the actual check
+    return this.policyEngine.isSenderAllowed(senderId).allowed;
   }
 }
 
 // ── HTTP response helpers ──────────────────────────────────────────────
 
-declare module 'node:http' {
-  interface ServerResponse {
-    json(obj: Record<string, unknown>): void;
-  }
-}
-
-// Patch ServerResponse to support .json() shorthand
-if (!http.ServerResponse.prototype.json) {
-  (http.ServerResponse.prototype as Record<string, unknown>).json = function (
-    this: ServerResponse,
-    obj: Record<string, unknown>
-  ) {
-    const body = JSON.stringify(obj);
-    this.writeHead(200, { 'Content-Type': 'application/json' });
-    this.end(body);
-  };
+/** Write a JSON response with the given status code. */
+function writeJson(
+  res: ServerResponse,
+  statusCode: number,
+  obj: Record<string, unknown>
+): void {
+  const body = JSON.stringify(obj);
+  res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+  res.end(body);
 }

@@ -115,24 +115,26 @@ export function SettingsTabSocialAccounts({ settingsTab, onRefresh }: Props) {
   }
 
   async function loadConnectorDetails(connectorId: string) {
-    try {
-      const [inboxResult, draftsResult, auditResult] = await Promise.allSettled([
-        commandBus.getSocialAccountInbox(connectorId),
-        commandBus.getSocialAccountDrafts(connectorId),
-        commandBus.getSocialAccountAudit(connectorId),
-      ]);
+    const [inboxResult, draftsResult, auditResult] = await Promise.allSettled([
+      commandBus.getSocialAccountInbox(connectorId),
+      commandBus.getSocialAccountDrafts(connectorId),
+      commandBus.getSocialAccountAudit(connectorId),
+    ]);
 
-      if (inboxResult.status === "fulfilled") {
-        setInbox((inboxResult.value || []) as SocialInboundEvent[]);
-      }
-      if (draftsResult.status === "fulfilled") {
-        setDrafts((draftsResult.value || []) as SocialOutboundDraft[]);
-      }
-      if (auditResult.status === "fulfilled") {
-        setAuditLog((auditResult.value || []) as SocialAuditEntry[]);
-      }
-    } catch (err) {
-      console.warn("[social-accounts] Failed to load connector details:", err);
+    if (inboxResult.status === "fulfilled") {
+      setInbox((inboxResult.value || []) as SocialInboundEvent[]);
+    } else {
+      console.warn("[social-accounts] Failed to load inbox:", inboxResult.reason);
+    }
+    if (draftsResult.status === "fulfilled") {
+      setDrafts((draftsResult.value || []) as SocialOutboundDraft[]);
+    } else {
+      console.warn("[social-accounts] Failed to load drafts:", draftsResult.reason);
+    }
+    if (auditResult.status === "fulfilled") {
+      setAuditLog((auditResult.value || []) as SocialAuditEntry[]);
+    } else {
+      console.warn("[social-accounts] Failed to load audit:", auditResult.reason);
     }
   }
 

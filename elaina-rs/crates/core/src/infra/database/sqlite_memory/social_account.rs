@@ -2,6 +2,7 @@
 //! Uses JSON columns for flexible schema on event/draft/policy storage.
 
 use rusqlite::params;
+use rusqlite::OptionalExtension;
 
 use crate::infra::database::social_account_ledger::SocialAccountLedger;
 use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
@@ -47,7 +48,13 @@ impl SocialAccountLedger for SQLiteMemoryRepository {
         let mut stmt = conn.prepare("SELECT connector_id FROM social_connector_policy")?;
         let ids: Vec<String> = stmt
             .query_map([], |row| row.get(0))?
-            .filter_map(|r| r.ok())
+            .filter_map(|r| match r {
+                Ok(id) => Some(id),
+                Err(e) => {
+                    tracing::warn!("Failed to read social connector id: {e}");
+                    None
+                }
+            })
             .collect();
         Ok(ids)
     }
@@ -130,8 +137,19 @@ impl SocialAccountLedger for SQLiteMemoryRepository {
                 let json: String = row.get(0)?;
                 Ok(json)
             })?
-            .filter_map(|r| r.ok())
-            .filter_map(|json| serde_json::from_str(&json).ok())
+            .filter_map(|r| match r {
+                Ok(json) => match serde_json::from_str(&json) {
+                    Ok(event) => Some(event),
+                    Err(e) => {
+                        tracing::warn!("Failed to deserialize social inbox event: {e}");
+                        None
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!("Failed to read social inbox row: {e}");
+                    None
+                }
+            })
             .collect();
         Ok(events)
     }
@@ -181,8 +199,7 @@ impl SocialAccountLedger for SQLiteMemoryRepository {
                connector_id = excluded.connector_id,
                platform = excluded.platform,
                conversation_id = excluded.conversation_id,
-               draft_json = excluded.draft_json,
-               created_at = excluded.created_at",
+               draft_json = excluded.draft_json",
             params![
                 draft.draft_id,
                 draft.connector_id,
@@ -221,8 +238,19 @@ impl SocialAccountLedger for SQLiteMemoryRepository {
                 let json: String = row.get(0)?;
                 Ok(json)
             })?
-            .filter_map(|r| r.ok())
-            .filter_map(|json| serde_json::from_str(&json).ok())
+            .filter_map(|r| match r {
+                Ok(json) => match serde_json::from_str(&json) {
+                    Ok(draft) => Some(draft),
+                    Err(e) => {
+                        tracing::warn!("Failed to deserialize social draft: {e}");
+                        None
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!("Failed to read social draft row: {e}");
+                    None
+                }
+            })
             .collect();
         Ok(drafts)
     }
@@ -278,8 +306,19 @@ impl SocialAccountLedger for SQLiteMemoryRepository {
                 let json: String = row.get(0)?;
                 Ok(json)
             })?
-            .filter_map(|r| r.ok())
-            .filter_map(|json| serde_json::from_str(&json).ok())
+            .filter_map(|r| match r {
+                Ok(json) => match serde_json::from_str(&json) {
+                    Ok(entry) => Some(entry),
+                    Err(e) => {
+                        tracing::warn!("Failed to deserialize social audit entry: {e}");
+                        None
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!("Failed to read social audit row: {e}");
+                    None
+                }
+            })
             .collect();
         Ok(entries)
     }
@@ -315,20 +354,5 @@ impl SocialAccountLedger for SQLiteMemoryRepository {
             params![connector_id],
         )?;
         Ok(deleted)
-    }
-}
-
-/// Helper: convert rusqlite OptionalExt result to Option.
-trait OptionalExt<T> {
-    fn optional(self) -> rusqlite::Result<Option<T>>;
-}
-
-impl<T> OptionalExt<T> for rusqlite::Result<T> {
-    fn optional(self) -> rusqlite::Result<Option<T>> {
-        match self {
-            Ok(val) => Ok(Some(val)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e),
-        }
     }
 }
