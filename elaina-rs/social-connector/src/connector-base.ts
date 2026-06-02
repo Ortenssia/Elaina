@@ -1,0 +1,363 @@
+// ── Connector Base ─────────────────────────────────────────────────────
+// Abstract base class for social platform connectors.
+// Each platform (QQ, Discord, Telegram, etc.) implements the abstract
+// methods to handle platform-specific protocol details.
+//
+// The base class provides:
+//   - Policy enforcement (allowlist, rate limits, command filter)
+//   - Health reporting (periodic status push to PC Elaina)
+//   - Command parsing (slash commands → MobileCommandEnvelope)
+//   - Event normalization (platform raw → SocialInboundEvent)
+
+import type {
+  ConnectorPolicyConfig,
+  MobileCommandEnvelope,
+  ParsedSocialCommand,
+  SlashCommand,
+  SocialAuditAction,
+  SocialInboundEvent,
+  SocialOutboundDraft,
+} from './types.js';
+import { HealthReporter } from './health-reporter.js';
+import { PolicyEngine } from './policy-engine.js';
+import type { PlatformSecrets } from './secret-loader.js';
+
+// ── Connector interface ───────────────────────────────────────────────
+
+export interface SocialConnector {
+  /** Human-readable connector name for logging. */
+  readonly name: string;
+
+  /** Unique connector id (e.g. "qq_bot_elaina_lab"). */
+  readonly connectorId: string;
+
+  /** Platform key (e.g. "qq"). */
+  readonly platform: string;
+
+  /** Start the connector: connect to platform, begin receiving events. */
+  start(): Promise<void>;
+
+  /** Stop the connector gracefully. */
+  stop(): Promise<void>;
+
+  /** Send an approved outbound message. */
+  sendMessage(draft: SocialOutboundDraft): Promise<void>;
+
+  /** Get connector health. */
+  getHealth(): ReturnType<HealthReporter['getHealth']>;
+}
+
+// ── Abstract base class ───────────────────────────────────────────────
+
+export abstract class BaseConnector implements SocialConnector {
+  abstract readonly name: string;
+  abstract readonly connectorId: string;
+  abstract readonly platform: string;
+
+  protected policyEngine: PolicyEngine;
+  protected health: HealthReporter;
+  private healthInterval: ReturnType<typeof setInterval> | null = null;
+
+  constructor(
+    policy: ConnectorPolicyConfig,
+    protected secrets: PlatformSecrets,
+    protected runtimeUrl: string
+  ) {
+    this.policyEngine = new PolicyEngine(policy);
+    this.health = new HealthReporter(
+      this.connectorId,
+      this.platform,
+      policy.enabled,
+      runtimeUrl + '/mobile/command'
+    );
+  }
+
+  // ── Subclass hooks ──────────────────────────────────────────────────
+
+  /** Connect to the platform and start listening for events. */
+  protected abstract connect(): Promise<void>;
+
+  /** Disconnect from the platform. */
+  protected abstract disconnect(): Promise<void>;
+
+  /** Send a message through the platform's API. */
+  protected abstract platformSend(draft: SocialOutboundDraft): Promise<void>;
+
+  // ── Public API ──────────────────────────────────────────────────────
+
+  async start(): Promise<void> {
+    if (!this.policyEngine.isEnabled()) {
+      console.log(`[${this.name}] Connector is disabled by policy, skipping start`);
+      return;
+    }
+
+    this.health.start();
+    this.healthInterval = this.health.startPeriodicReporting();
+    // Clean up stale rate-limit windows every 5 minutes
+    setInterval(() => this.policyEngine.cleanup(), 300_000);
+
+    await this.connect();
+    console.log(`[${this.name}] Connector started`);
+  }
+
+  async stop(): Promise<void> {
+    if (this.healthInterval) {
+      clearInterval(this.healthInterval);
+      this.healthInterval = null;
+    }
+    this.health.stop();
+    await this.disconnect();
+    console.log(`[${this.name}] Connector stopped`);
+  }
+
+  async sendMessage(draft: SocialOutboundDraft): Promise<void> {
+    await this.platformSend(draft);
+    this.health.recordOutbound();
+  }
+
+  getHealth() {
+    return this.health.getHealth();
+  }
+
+  // ── Command parsing ─────────────────────────────────────────────────
+
+  /**
+   * Parse a slash command from message text.
+   * Returns null if the message doesn't start with a known slash command.
+   */
+  protected parseCommand(text: string): SlashCommand | null {
+    const trimmed = text.trim();
+    if (!trimmed.startsWith('/')) return null;
+
+    const spaceIndex = trimmed.indexOf(' ');
+    const cmdPart = spaceIndex > 0 ? trimmed.substring(1, spaceIndex) : trimmed.substring(1);
+    const cmd = cmdPart.toLowerCase();
+
+    const validCommands: SlashCommand[] = [
+      'elaina', 'coding', 'status', 'approve', 'reject', 'cancel', 'diff', 'help',
+    ];
+    return validCommands.includes(cmd as SlashCommand) ? (cmd as SlashCommand) : null;
+  }
+
+  /**
+   * Extract the argument text after the slash command.
+   * Example: "/coding fix the tests" → "fix the tests"
+   */
+  protected parseArgument(text: string): string {
+    const trimmed = text.trim();
+    const spaceIndex = trimmed.indexOf(' ');
+    return spaceIndex > 0 ? trimmed.substring(spaceIndex + 1).trim() : '';
+  }
+
+  // ── Event processing pipeline ───────────────────────────────────────
+
+  /**
+   * Process an inbound event through the full pipeline:
+   *   parse → policy check → normalize → dispatch to runtime
+   *
+   * Called by subclasses when a new platform message arrives.
+   */
+  protected async processInboundEvent(
+    event: SocialInboundEvent
+  ): Promise<{ dispatched: boolean; reason: string }> {
+    this.health.recordEvent();
+
+    // 1. Check if this is a command message
+    const commandType = this.parseCommand(event.text);
+
+    if (!commandType) {
+      // Not a command message; if risk.mentions_elaina is true, could route
+      // to dialogue, but for now we only process slash commands.
+      return { dispatched: false, reason: 'not_a_command' };
+    }
+
+    // 2. Build parsed command
+    const parsed: ParsedSocialCommand = {
+      event_id: event.event_id,
+      platform: event.platform,
+      connector_id: event.connector_id,
+      conversation_id: event.conversation_id,
+      conversation_type: event.conversation_type,
+      sender_id: event.sender_id,
+      sender_display: event.sender_display,
+      command: commandType,
+      argument: this.parseArgument(event.text),
+      received_at: event.received_at,
+    };
+
+    // 3. Policy evaluation
+    const decision = this.policyEngine.evaluate(event, parsed);
+    if (!decision.allowed) {
+      console.log(
+        `[${this.name}] Policy denied command '${commandType}' from ${event.sender_id}: ${decision.reason}`
+      );
+      return { dispatched: false, reason: decision.reason };
+    }
+
+    // 4. Build mobile command envelope and dispatch
+    const envelope = this.buildEnvelope(parsed);
+    try {
+      await this.dispatchToRuntime(envelope);
+      this.health.recordDispatch();
+      return { dispatched: true, reason: 'dispatched_to_runtime' };
+    } catch (err) {
+      this.health.setError(`Dispatch failed: ${(err as Error).message}`);
+      return {
+        dispatched: false,
+        reason: `dispatch_error: ${(err as Error).message}`,
+      };
+    }
+  }
+
+  /**
+   * Build a MobileCommandEnvelope from a parsed social command.
+   * Maps slash commands to appropriate runtime targets.
+   */
+  protected buildEnvelope(parsed: ParsedSocialCommand): MobileCommandEnvelope {
+    const { command, argument } = parsed;
+
+    // Map commands to target + kind
+    let target: string;
+    let kind: string;
+    let payload: Record<string, unknown>;
+
+    switch (command) {
+      case 'elaina':
+        target = 'engine.dialogue';
+        kind = 'dialogue_send_text';
+        payload = { text: argument };
+        break;
+
+      case 'coding':
+        target = 'capability.coding_agent_start_session';
+        kind = 'coding_agent_start_session';
+        payload = { request: argument, adapter: 'codex' };
+        break;
+
+      case 'status':
+        target = 'runtime.elaina';
+        kind = 'settings_read';
+        payload = { scope: 'coding_agent_sessions' };
+        break;
+
+      case 'approve':
+        target = 'capability.coding_agent_approve_step';
+        kind = 'coding_agent_approve_step';
+        payload = { approval_id: argument };
+        break;
+
+      case 'reject':
+        target = 'capability.coding_agent_reject_step';
+        kind = 'coding_agent_reject_step';
+        payload = { approval_id: argument };
+        break;
+
+      case 'cancel':
+        target = 'capability.coding_agent_cancel_session';
+        kind = 'coding_agent_cancel_session';
+        payload = { session_id: argument };
+        break;
+
+      case 'diff':
+        target = 'capability.coding_agent_read_diff';
+        kind = 'coding_agent_read_diff';
+        payload = { session_id: argument };
+        break;
+
+      case 'help':
+        target = 'engine.dialogue';
+        kind = 'dialogue_send_text';
+        payload = { text: '/help' };
+        break;
+
+      default:
+        // Should never reach here due to parseCommand validation
+        target = 'runtime.elaina';
+        kind = 'settings_read';
+        payload = { scope: 'status' };
+    }
+
+    return {
+      protocol_version: 'elaina.backend.v1.0',
+      device_id: `social.${parsed.connector_id}`,
+      target,
+      kind,
+      correlation_id: `social_${parsed.event_id}`,
+      causation_id: parsed.event_id,
+      payload: {
+        ...payload,
+        requested_from: 'social',
+        social_platform: parsed.platform,
+        social_connector_id: parsed.connector_id,
+        social_conversation_id: parsed.conversation_id,
+        social_sender_id: parsed.sender_id,
+        social_sender_display: parsed.sender_display,
+      },
+    };
+  }
+
+  /**
+   * Dispatch a command envelope to the PC Elaina runtime.
+   */
+  protected async dispatchToRuntime(envelope: MobileCommandEnvelope): Promise<void> {
+    const response = await fetch(this.runtimeUrl + '/mobile/command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(envelope),
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    if (!response.ok) {
+      const body = await response.text().catch(() => '');
+      throw new Error(
+        `Runtime returned HTTP ${response.status}: ${response.statusText}. Body: ${body.substring(0, 200)}`
+      );
+    }
+  }
+
+  // ── Audit helper ────────────────────────────────────────────────────
+
+  /**
+   * Log an audit event to the connector's audit trail in the runtime.
+   */
+  protected async logAudit(
+    action: SocialAuditAction,
+    conversationId: string | undefined,
+    senderId: string | undefined,
+    referenceId: string | undefined,
+    reason: string
+  ): Promise<void> {
+    try {
+      const entry = {
+        audit_id: `social_audit_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
+        connector_id: this.connectorId,
+        platform: this.platform,
+        action,
+        conversation_id: conversationId,
+        sender_id: senderId,
+        reference_id: referenceId,
+        created_at: new Date().toISOString(),
+        reason,
+      };
+
+      await fetch(this.runtimeUrl + '/mobile/command', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          protocol_version: 'elaina.backend.v1.0',
+          device_id: `social.${this.connectorId}`,
+          target: 'runtime.elaina',
+          kind: 'settings_write',
+          payload: {
+            action: 'save_social_audit_entry',
+            entry,
+          },
+        }),
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch {
+      // Audit logging failure should not crash connector
+      console.warn(`[${this.name}] Failed to log audit entry`);
+    }
+  }
+}
