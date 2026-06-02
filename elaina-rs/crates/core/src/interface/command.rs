@@ -458,6 +458,45 @@ mod tests {
     }
 
     #[test]
+    fn mobile_envelope_allows_settings_read_status_entrypoint() {
+        let envelope = MobileCommandEnvelope {
+            protocol_version: default_protocol_version(),
+            id: Some("cmd_mobile_read".into()),
+            device_id: "phone-1".into(),
+            target: "runtime.elaina".into(),
+            kind: CommandKind::SettingsRead,
+            correlation_id: Some("mobile_read_1".into()),
+            causation_id: None,
+            approved_by: None,
+            payload: serde_json::json!({ "scope": "coding_agent_sessions" }),
+        };
+
+        let command = envelope.into_app_command().unwrap();
+        assert_eq!(command.source, "mobile.phone-1");
+        assert_eq!(command.kind, CommandKind::SettingsRead);
+        assert_eq!(command.payload["scope"], "coding_agent_sessions");
+        assert_eq!(command.payload["requested_from"], "mobile");
+    }
+
+    #[test]
+    fn mobile_envelope_rejects_unsupported_protocol_version() {
+        let envelope = MobileCommandEnvelope {
+            protocol_version: "elaina.backend.v0.9".into(),
+            id: Some("cmd_bad_version".into()),
+            device_id: "phone-1".into(),
+            target: "runtime.elaina".into(),
+            kind: CommandKind::SettingsRead,
+            correlation_id: None,
+            causation_id: None,
+            approved_by: None,
+            payload: serde_json::json!({ "scope": "coding_agent_sessions" }),
+        };
+
+        let error = envelope.into_app_command().unwrap_err();
+        assert!(matches!(error, AppError::Parse(_)));
+    }
+
+    #[test]
     fn mobile_envelope_rejects_remote_shell_shape() {
         let envelope = MobileCommandEnvelope {
             protocol_version: default_protocol_version(),

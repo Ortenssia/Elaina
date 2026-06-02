@@ -444,6 +444,7 @@ pub fn run() {
             get_my_label,
             fetch_models_from_provider,
             commands::protocol::dispatch_app_command,
+            commands::protocol::dispatch_mobile_command,
             commands::status::get_registered_objects,
             commands::status::get_registered_capabilities,
             commands::status::get_registered_providers,

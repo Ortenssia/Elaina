@@ -596,12 +596,14 @@ device identity / auth context
 Current backend mobile status:
 
 ```text
-interface::MobileCommandEnvelope
+dispatch_mobile_command(envelope)
+  -> accepts interface::MobileCommandEnvelope
   -> validates protocol version and device_id
   -> rejects remote-shell-shaped targets
   -> allows dialogue entry, settings_read, and coding-agent capability targets
   -> produces the same AppCommand shape consumed by AppRuntime::dispatch
   -> injects requested_from, mobile_device_id, approved_by, correlation, and causation metadata
+  -> preserves source = mobile.<device_id> instead of rewriting it to ui.frontend
 ```
 
 MCP extraction rule:
@@ -662,7 +664,7 @@ Phase B: Command routing
 - Tauri commands become thin adapters.
 - Runtime dispatch owns command routing.
 - Direct `ctx.repo` / `ctx.service` calls disappear from Tauri command handlers unless they are compatibility shims.
-- The current compatibility entry point is `dispatch_app_command`, which accepts a versioned `AppCommand` and returns a `CommandResult`.
+- The current desktop frontend compatibility entry point is `dispatch_app_command`, which accepts a versioned `AppCommand` and returns a `CommandResult`. Mobile-originated requests use `dispatch_mobile_command`, which accepts `MobileCommandEnvelope`, preserves `mobile.<device_id>` source identity, and normalizes into the same runtime dispatch path.
 - `runtime.elaina` handles short synchronous protocol commands for runtime/status reads, skin discovery, memory counts/history, character state updates, memory clearing, world-book CRUD, runtime config persistence, and skin switching.
 - `window.main` handles Tauri shell/window protocol commands for app quit, launch mode detection, and global pointer position.
 - `window.main` handles renderer hit-region updates by applying `window_click_through_update` payloads to backend `RenderableObject` state, returning the updated `render_state`, and emitting canonical `render_region_updated` events.

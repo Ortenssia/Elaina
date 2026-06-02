@@ -32,7 +32,7 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 
 **Current validation:**
 ```text
-cargo test -p elaina-core:  255 passed, 0 failed, 6 ignored
+cargo test -p elaina-core:  257 passed, 0 failed, 6 ignored
 npm run check:release-gate from Web/:  Release gate check passed
 ```
 
@@ -310,8 +310,8 @@ becoming a remote shell.
 Implementation route:
 
 1. Mobile sends governed `MobileCommandEnvelope` requests that normalize into
-   the same `AppCommand` envelopes as the PC UI. Done for the backend DTO and
-   validation path.
+   the same `AppCommand` envelopes as the PC UI. Done for the backend DTO,
+   validation path, and Tauri `dispatch_mobile_command` transport entrypoint.
 2. PC Elaina remains the authority holder for filesystem, git, adapters, and
    approval policy.
 3. Mobile receives `ObjectEvent`/status envelopes, not raw process handles,
@@ -329,7 +329,7 @@ Implementation route:
 Acceptance evidence:
 
 ```text
-done/open: mobile request -> MobileCommandEnvelope -> PC runtime AppCommand -> security guard -> coding capability
+done/open: mobile request -> dispatch_mobile_command -> MobileCommandEnvelope -> PC runtime AppCommand -> security guard -> coding capability
 PC event       -> mobile status/log/diff/approval view
 mobile approve -> same approve_step path as PC UI
 ```

@@ -1,7 +1,9 @@
 use tauri::{Manager, State};
 
 use crate::ManagedAppState;
-use elaina_core::interface::{AppCommand, CommandKind, CommandResult, ProtocolError};
+use elaina_core::interface::{
+    AppCommand, CommandKind, CommandResult, MobileCommandEnvelope, ProtocolError,
+};
 
 #[tauri::command]
 pub async fn dispatch_app_command(
@@ -64,6 +66,51 @@ pub async fn dispatch_app_command(
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.show();
         }
+    }
+
+    result
+}
+
+#[tauri::command]
+pub async fn dispatch_mobile_command(
+    state: State<'_, ManagedAppState>,
+    envelope: MobileCommandEnvelope,
+) -> Result<CommandResult, String> {
+    let runtime = {
+        let state = state.lock().map_err(|e| format!("Lock poisoned: {e}"))?;
+        let ctx = state.app_context.as_ref().ok_or("App not bootstrapped")?;
+        ctx.runtime.clone()
+    };
+
+    let command = match envelope.into_app_command() {
+        Ok(command) => command,
+        Err(error) => {
+            let fallback = AppCommand::new(
+                elaina_core::interface::new_protocol_id("cmd_mobile_invalid"),
+                "mobile.invalid",
+                "runtime.elaina",
+                CommandKind::Custom("mobile_command_invalid".into()),
+            );
+            return Ok(CommandResult::failed(
+                &fallback,
+                ProtocolError::from(&error),
+            ));
+        }
+    };
+
+    let result = match runtime.dispatch(command.clone()).await {
+        Ok(result) => Ok(result),
+        Err(error) => Ok(CommandResult::failed(&command, ProtocolError::from(&error))),
+    };
+
+    if matches!(&result, Ok(result) if result.ok)
+        && matches!(&command.kind, CommandKind::DialogueSendText)
+    {
+        let text = command
+            .payload
+            .get("text")
+            .and_then(serde_json::Value::as_str);
+        runtime.record_life_dialogue_interaction(text);
     }
 
     result
