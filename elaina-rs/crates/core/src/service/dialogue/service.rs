@@ -5,22 +5,23 @@ use std::sync::{Arc, Weak};
 use futures::future::BoxFuture;
 use futures::StreamExt;
 
-use crate::infra::database::models::LoreEntry;
 use crate::engine::expression_resolver::ExpressionResolver;
-use crate::interface::event_types::{AppEvent, DialogueEvent as BusDialogueEvent};
-use crate::interface::bus::EventBus;
-use crate::interface::character::CharacterObject;
-use crate::interface::registry::ObjectRegistry;
-use crate::interface::{AppObject, ObjectMetadata, ObjectType, SemanticEvent};
+use crate::infra::database::models::LoreEntry;
 use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
 use crate::infra::loader::paths::get_config_dir;
+use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
+use crate::interface::bus::EventBus;
+use crate::interface::character::CharacterObject;
+use crate::interface::event_types::{AppEvent, DialogueEvent as BusDialogueEvent};
+use crate::interface::registry::ObjectRegistry;
+use crate::interface::{AppObject, ObjectMetadata, ObjectType, SemanticEvent};
 use crate::runtime::agent_profile::{AgentProfile, AgentProfileStore, JsonAgentProfileStore};
 use crate::runtime::AppRuntime;
 use crate::service::dialogue::bilingual_parser::{BilingualReply, BilingualStreamParser};
+use crate::service::dialogue::coding_intent::detect_coding_intent;
 use crate::service::dialogue::prompt_builder::build_dialogue_prompt;
 use crate::service::dialogue::stream_runner::stream_agent_chat_with_route;
 use crate::service::memory::MemoryService;
-use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 
 pub struct DialogueService {
@@ -33,13 +34,14 @@ pub struct DialogueService {
     /// Set to `true` when the user interrupts; checked at yield points
     /// in streaming loops to terminate the operation early.
     cancel_flag: Arc<AtomicBool>,
-    /// Optional capability registry for the tool adapter (Phase 4).
-    /// When set, tool schemas are derived from registered capabilities
-    /// instead of the hard-coded list in tools.rs.
+    /// Optional capability registry for the tool adapter.
+    /// When set with an agent profile store and runtime, tool schemas are
+    /// derived from registered capabilities and every tool call is dispatched
+    /// through AppRuntime for admission and audit.
     registry: Option<Arc<ObjectRegistry>>,
     /// Optional agent profile store for capability governance.
     agent_profile_store: Option<Arc<JsonAgentProfileStore>>,
-    /// Weak reference to AppRuntime for tool-call dispatch (Fix 1).
+    /// Weak reference to AppRuntime for tool-call dispatch.
     /// Uses Weak to avoid a reference cycle: AppRuntime.registry stores
     /// capabilities, not DialogueService, but we avoid being defensive.
     runtime: Option<Weak<AppRuntime>>,
@@ -174,7 +176,8 @@ impl DialogueService {
         self.reset_cancel_flag();
 
         // Check for fast reply
-        let fast_path = crate::infra::loader::paths::get_project_root().join("Config/fast_replies.yaml");
+        let fast_path =
+            crate::infra::loader::paths::get_project_root().join("Config/fast_replies.yaml");
         if fast_path.exists() {
             let fast_mgr = crate::service::dialogue::fast_reply::FastReplyManager::load(&fast_path);
             if let Some((zh, ja, _audio)) = fast_mgr.get_fast_reply(user_prompt) {
@@ -270,6 +273,34 @@ impl DialogueService {
             .and_then(|store| store.active().ok().flatten())
             .map(|p| p.model_route);
 
+        // Slice E: Check for coding-agent intent before tool intent.
+        // High-confidence coding requests are routed to the coding-agent
+        // capability path instead of the normal dialogue LLM.
+        let coding_detection = detect_coding_intent(user_prompt);
+        if coding_detection.is_coding_intent && coding_detection.confidence == "high" {
+            let preferred = coding_detection.preferred_adapter.as_deref().unwrap_or("codex");
+            let goal = coding_detection.extracted_goal.as_deref().unwrap_or(user_prompt);
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
+                text: format!(
+                    "我建议让 {} 来处理这个任务：「{}」。你想让我启动编码会话吗？",
+                    preferred, goal
+                ),
+            }));
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
+                text: format!(
+                    "{} で「{}」を実行するコーディングセッションを開始しましょうか？",
+                    preferred, goal
+                ),
+            }));
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
+            self.memory_service.consolidate_async(
+                user_prompt.to_string(),
+                format!("Coding session proposal: {}", goal),
+                String::new(),
+            );
+            return Ok(());
+        }
+
         let prompt_lower = user_prompt.to_lowercase();
         let has_tool_intent = tool_keywords.iter().any(|kw| prompt_lower.contains(kw));
 
@@ -325,17 +356,15 @@ impl DialogueService {
                 &final_audio_context,
             );
 
-            // Build tool list from capability registry if governance is active.
-            // Fix 3: When governance is active, failures produce an empty tool list
-            // (fail-closed), not the hard-coded full list (fail-open).
-            // The hard-coded fallback only applies when governance is NOT active.
+            // Build the LLM-facing tool list only from governed capabilities.
+            // Fail closed: if governance is absent or descriptor conversion fails,
+            // no tools are exposed for this turn.
             let mut tools: Vec<serde_json::Value> = Vec::new();
             let mut tool_profile: Option<AgentProfile> = None;
 
             if let (Some(registry), Some(profile_store)) =
                 (&self.registry, &self.agent_profile_store)
             {
-                // Fix 4: Use the active profile instead of hard-coded ID.
                 let profile = profile_store
                     .active()
                     .unwrap_or_default()
@@ -352,8 +381,7 @@ impl DialogueService {
                         created_at: String::new(),
                         updated_at: String::new(),
                     });
-                match crate::service::agent::tool_adapter::build_agent_tools(registry, &profile)
-                {
+                match crate::service::agent::tool_adapter::build_agent_tools(registry, &profile) {
                     Ok(t) => {
                         tools = t;
                         tool_profile = Some(profile);
@@ -366,85 +394,47 @@ impl DialogueService {
                     }
                 }
             } else {
-                // Governance not active — fall back to hard-coded tools
-                tools = crate::service::agent::tools::get_agent_tools();
+                tracing::debug!(
+                    "Dialogue capability governance is not attached; no tools exposed for this turn"
+                );
             }
 
             let mut messages = prompt.messages.clone();
 
             let registry_ref = self.registry.clone();
             let runtime_ref = self.runtime.clone();
-            // Capture the active profile for execution-time validation (may be None
-            // if we fell back to hard-coded tools)
+            // Capture the active profile for execution-time validation. If this
+            // is missing, execution fails instead of bypassing runtime policy.
             let captured_profile = tool_profile.clone();
+            let tool_schemas = if tools.is_empty() {
+                None
+            } else {
+                Some(tools.as_slice())
+            };
 
-            let response_msg = crate::service::dialogue::chat_runner::run_agent_chat_with_tools_and_route(
-                &config,
-                &self.clients,
-                &prompt.system_prompt,
-                &mut messages,
-                Some(&tools),
-                &move |name, args| {
-                    let reg = registry_ref.clone();
-                    let rt = runtime_ref.clone();
-                    let profile = captured_profile.clone();
-                    let n = name.to_string();
-                    let a = args.to_string();
-                    Box::pin(async move {
-                        let parsed_args: serde_json::Value =
-                            serde_json::from_str(&a).unwrap_or(serde_json::Value::Null);
+            let response_msg =
+                crate::service::dialogue::chat_runner::run_agent_chat_with_tools_and_route(
+                    &config,
+                    &self.clients,
+                    &prompt.system_prompt,
+                    &mut messages,
+                    tool_schemas,
+                    &move |name, args| {
+                        let reg = registry_ref.clone();
+                        let rt = runtime_ref.clone();
+                        let profile = captured_profile.clone();
+                        let n = name.to_string();
+                        let a = args.to_string();
+                        Box::pin(async move {
+                            let parsed_args: serde_json::Value =
+                                serde_json::from_str(&a).unwrap_or(serde_json::Value::Null);
 
-                        // Canonical path: dispatch through AppRuntime for audit.
-                        // Requires both a runtime reference and an active profile.
-                        if let (Some(registry), Some(weak_runtime), Some(ref profile)) =
-                            (&reg, &rt, &profile)
-                        {
-                            if let Some(runtime) = weak_runtime.upgrade() {
-                                let context = crate::service::agent::tool_adapter::AgentToolExecutionContext {
-                                    profile: profile.clone(),
-                                    correlation_id: None, // dialogue turn correlation
-                                };
-                                match crate::service::agent::tool_adapter::dispatch_capability_via_runtime(
-                                    &runtime,
-                                    registry,
-                                    &context,
-                                    &n,
-                                    parsed_args,
-                                )
-                                .await
-                                {
-                                    Ok(result) => return result,
-                                    Err(error) => return format!("Error executing tool: {error}"),
-                                }
-                            }
-                        }
-
-                        // Compatibility fallback: direct registry dispatch (no audit)
-                        if let Some(registry) = &reg {
-                            match crate::service::agent::tool_adapter::dispatch_capability(
-                                registry,
-                                &n,
-                                parsed_args,
-                            )
-                            .await
-                            {
-                                Ok(result) => result,
-                                Err(error) => format!("Error executing tool: {error}"),
-                            }
-                        } else {
-                            // Last-resort fallback: hard-coded tool execution
-                            crate::service::agent::tools::execute_tool(
-                                &n,
-                                &a,
-                                &crate::interface::bus::EventBus::new(1).0,
-                            )
-                            .await
-                        }
-                    }) as BoxFuture<'static, String>
-                },
-                active_model_route.as_deref(),
-            )
-            .await?;
+                            dispatch_dialogue_tool_call(reg, rt, profile, n, parsed_args).await
+                        }) as BoxFuture<'static, String>
+                    },
+                    active_model_route.as_deref(),
+                )
+                .await?;
 
             let content = response_msg["content"].as_str().unwrap_or("");
             let mut reply = crate::service::dialogue::bilingual_parser::parse_bilingual(content);
@@ -690,6 +680,47 @@ impl AppObject for DialogueService {
     }
 }
 
+async fn dispatch_dialogue_tool_call(
+    registry: Option<Arc<ObjectRegistry>>,
+    runtime: Option<Weak<AppRuntime>>,
+    profile: Option<AgentProfile>,
+    tool_name: String,
+    parsed_args: serde_json::Value,
+) -> String {
+    let Some(registry) = registry else {
+        return "Error executing tool: capability registry is not attached; runtime-governed tool execution is required".to_string();
+    };
+    let Some(profile) = profile else {
+        return "Error executing tool: no active agent profile; refusing unaudited tool execution"
+            .to_string();
+    };
+    let Some(weak_runtime) = runtime else {
+        return "Error executing tool: AppRuntime is not attached; refusing unaudited tool execution"
+            .to_string();
+    };
+    let Some(runtime) = weak_runtime.upgrade() else {
+        return "Error executing tool: AppRuntime is unavailable; refusing unaudited tool execution"
+            .to_string();
+    };
+
+    let context = crate::service::agent::tool_adapter::AgentToolExecutionContext {
+        profile,
+        correlation_id: None,
+    };
+    match crate::service::agent::tool_adapter::dispatch_capability_via_runtime(
+        &runtime,
+        &registry,
+        &context,
+        &tool_name,
+        parsed_args,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => format!("Error executing tool: {error}"),
+    }
+}
+
 fn emit_semantic_events(
     event_bus: &EventBus,
     reply: &mut crate::service::dialogue::reply_pipeline::ParsedReply,
@@ -787,6 +818,20 @@ fn emit_world_info_injected(event_bus: &EventBus, lore_entries: &[LoreEntry]) {
 mod tests {
     use super::*;
     use crate::infra::database::models::LoreEntry;
+    use serde_json::json;
+
+    fn sample_agent_profile() -> AgentProfile {
+        AgentProfile {
+            id: "agent.test".into(),
+            label: "Test Agent".into(),
+            principal: "agent.test".into(),
+            model_route: "reason_primary".into(),
+            allowed_capabilities: vec!["capability.web_search".into()],
+            default_enabled: true,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
 
     fn sample_lore_entry() -> LoreEntry {
         LoreEntry {
@@ -877,5 +922,50 @@ mod tests {
             seen,
             vec!["raw", "world", "parsed", "voice", "action", "expression"]
         );
+    }
+
+    #[tokio::test]
+    async fn dialogue_tool_call_requires_capability_registry() {
+        let result = dispatch_dialogue_tool_call(
+            None,
+            None,
+            Some(sample_agent_profile()),
+            "web_search".into(),
+            json!({"query": "Elaina"}),
+        )
+        .await;
+
+        assert!(result.contains("capability registry is not attached"));
+        assert!(result.contains("runtime-governed tool execution is required"));
+    }
+
+    #[tokio::test]
+    async fn dialogue_tool_call_requires_active_profile() {
+        let result = dispatch_dialogue_tool_call(
+            Some(Arc::new(ObjectRegistry::new())),
+            None,
+            None,
+            "web_search".into(),
+            json!({"query": "Elaina"}),
+        )
+        .await;
+
+        assert!(result.contains("no active agent profile"));
+        assert!(result.contains("refusing unaudited tool execution"));
+    }
+
+    #[tokio::test]
+    async fn dialogue_tool_call_requires_available_runtime() {
+        let result = dispatch_dialogue_tool_call(
+            Some(Arc::new(ObjectRegistry::new())),
+            Some(Weak::<AppRuntime>::new()),
+            Some(sample_agent_profile()),
+            "web_search".into(),
+            json!({"query": "Elaina"}),
+        )
+        .await;
+
+        assert!(result.contains("AppRuntime is unavailable"));
+        assert!(result.contains("refusing unaudited tool execution"));
     }
 }
