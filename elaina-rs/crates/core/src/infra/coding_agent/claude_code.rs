@@ -8,6 +8,7 @@ use futures::future::BoxFuture;
 use std::fs;
 use std::path::PathBuf;
 
+use super::process::SessionProcess;
 use crate::interface::coding_adapter::{
     CodingAgentMessage, CodingAgentStartRequest, CodingSessionSnapshot, CodingToolAdapter,
 };
@@ -116,6 +117,74 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
 
             let now = Utc::now().to_rfc3339();
             let id = format!("cs_{}", now[..19].replace(&['-', ':', 'T'][..], ""));
+
+            let binary = self.binary_path.as_ref().unwrap();
+            let binary_str = binary.to_string_lossy().to_string();
+            let session_dir = self.session_dir(&id);
+            let log_path = session_dir.join("logs").join("session.log");
+            let cwd = std::path::PathBuf::from(&request.workspace_root);
+
+            let session_proc = std::sync::Arc::new(SessionProcess::new(
+                format!("{binary_str} {}", request.goal),
+                log_path.clone(),
+            ));
+
+            // Spawn the real process.
+            session_proc.spawn(
+                &binary_str,
+                &[],
+                &cwd,
+                &[],
+            ).await?;
+
+            let _pid = session_proc.pid().ok();
+
+            // Spawn a background monitor that updates session.json on exit.
+            let session_proc_clone = session_proc.clone();
+            let sessions_root_clone = self.sessions_root.clone();
+            let id_clone = id.clone();
+            tokio::spawn(async move {
+                if let Ok((exit_code, stderr_tail)) = session_proc_clone.wait_and_update().await {
+                    let snap_path = sessions_root_clone.join(&id_clone).join("session.json");
+                    if let Ok(raw) = std::fs::read_to_string(&snap_path) {
+                        if let Ok(mut snap) = serde_json::from_str::<CodingSessionSnapshot>(&raw) {
+                            let status = if exit_code == Some(0) {
+                                "finished"
+                            } else if matches!(
+                                &*session_proc_clone.status.read().unwrap(),
+                                &super::process::SessionProcessStatus::Cancelled,
+                            ) {
+                                "cancelled"
+                            } else {
+                                "failed"
+                            };
+                            snap.status = status.into();
+                            snap.updated_at = Utc::now().to_rfc3339();
+                            snap.exit_code = exit_code;
+                            if let Some(stderr) = &stderr_tail {
+                                snap.last_stderr_tail = Some(stderr.clone());
+                            }
+                            if status != "finished" {
+                                snap.terminal_cause = Some(serde_json::json!({
+                                    "kind": "process_exit",
+                                    "exit_code": exit_code,
+                                    "last_stderr": stderr_tail,
+                                    "recoverable": exit_code != Some(0),
+                                    "recovery_hint": if exit_code != Some(0) {
+                                        "Review the session log for details"
+                                    } else {
+                                        ""
+                                    },
+                                }));
+                            }
+                            let _ = std::fs::write(
+                                &snap_path,
+                                serde_json::to_string_pretty(&snap).unwrap_or_default(),
+                            );
+                        }
+                    }
+                }
+            });
 
             let snap = CodingSessionSnapshot {
                 schema_version: 1,
