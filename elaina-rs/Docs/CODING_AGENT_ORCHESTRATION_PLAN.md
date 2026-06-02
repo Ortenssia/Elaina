@@ -25,9 +25,9 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 | Phase 0 | ✅ Complete | This document + CAPABILITY_INVENTORY.md coding-agent section |
 | Phase 1 | ✅ Complete | Session DTOs, file-backed store (5 tests), read-only capability descriptors, settings read scopes |
 | Phase 2 | ✅ Complete | `CodingToolAdapter` trait, fake adapter (4 tests), MCP contract types, `AdapterRegistry` (3 tests) |
-| Phase 3 | ⚠️ Backend foundation wired, hardening pending | Write capabilities are registered as dual-role `CommandHandler`s. Worktree-first start exists. Codex adapter uses `SessionProcess::spawn()`; Claude Code adapter still persists a running snapshot without spawning. Session ID/worktree handoff needs hardening. |
-| Phase 4 | ⚠️ Review surface registered, action loop incomplete | `collect_diff`, `collect_artifacts`, `approve_step`, and `discard_session` are registered. Diff/discard use session worktree paths; approval currently records a decision event and does not execute concrete commit/merge/push/install actions. |
-| Phase 5 | ⚠️ Dialogue proposal wired, dispatch not wired | `coding_intent.rs` is called by `DialogueService` and high-confidence requests propose a coding session. The proposal does not yet create an approval request or dispatch `coding_agent_start_session`. Frontend UI panel deferred. |
+| Phase 3 | ✅ Backend session loop wired | Write capabilities are registered as dual-role `CommandHandler`s. Worktree-first start exists. Codex and Claude Code adapters use `SessionProcess::spawn()` and persist PID/worktree metadata in `session.json`. |
+| Phase 4 | ⚠️ Review surface registered, action loop partial | `collect_diff`, `collect_artifacts`, `approve_step`, and `discard_session` are registered. Diff/discard use session worktree paths. Approval executes typed commit/merge/delete paths, while push/reset/dependency-install/dangerous-command remain recorded-only until adapter support lands. |
+| Phase 5 | ⚠️ Backend dialogue dispatch wired, approval UX deferred | `coding_intent.rs` is called by `DialogueService`; high-confidence requests dispatch `coding_agent_start_session` through the runtime/security path. Frontend OS Console / CommandBus coding-agent controls and explicit approval UX are still deferred. |
 | Phase 6 | 🔮 Future | WSL/Sandbox/Remote isolation |
 
 **Current validation:**
@@ -57,33 +57,289 @@ settings_read { scope: "coding_agent_session", id }
 
 **Deferred to future:**
 ```text
-Frontend coding-agent UI panel                     → React component work
-Mobile protocol surface                            → Phase 6 / Slice F
-MCP server extraction                              → Slice F
+Frontend coding-agent UI panel                     → Closure Loop 4
+Mobile protocol surface                            → Closure Loop 5
+MCP server extraction                              → Closure Loop 6
 ```
 
 ## Completion Route From Current Foundation
 
-The current codebase has moved past the read-only foundation. However, it is
-not ready for MCP extraction yet. The immediate route is to harden the backend
-session loop, then connect dialogue and UI to the same runtime protocol.
+The current codebase has moved past the read-only foundation. The remaining
+work is no longer "add a coding agent capability"; it is to close the runtime
+loops that make the capability controllable, reviewable, and detachable.
+
+MCP is still the preferred long-term boundary. The reason not to extract MCP
+immediately is that the stable contract must first prove how Elaina starts,
+messages, cancels, reviews, approves, persists, and resumes a local coding
+session. Once those loops are stable, MCP becomes a detachable transport around
+known behavior instead of a premature abstraction.
+
+### Closure Loop 1: Session Control
+
+Goal: a user request can start a session, send follow-up text, observe logs,
+cancel it, and recover status after restart without reaching around Elaina's
+runtime.
+
+Current evidence:
 
 ```text
-Harden A/B/C/D:
-  1. ✅ unify session_id before worktree creation and adapter start
-  2. ✅ persist worktree metadata in the same session.json the adapter writes
-  3. ✅ make Claude Code adapter use SessionProcess::spawn(), matching Codex
-  4. ✅ store PID in CodingSessionSnapshot for cross-restart reattach
-  5. ✅ make approve_step execute typed approved actions (merge_to_base, commit, delete)
-
-Complete Slice E:
-  6. ✅ turn dialogue proposal into explicit user approval
-  7. ✅ dispatch capability.coding_agent_start_session after approval
-  8. add CommandBus and OS Console surfaces for status/log/diff/approval
-
-Then Slice F:
-  9. extract the stable adapter mechanics into an MCP server
+done  - session_id is generated before worktree creation and adapter start
+done  - worktree_path, worktree_branch, and pid are persisted
+done  - Codex and Claude Code adapters both use SessionProcess::spawn()
+open  - send_message currently updates session metadata but does not deliver
+        text into a durable live control channel
+open  - cancel_session marks the snapshot cancelled, but adapters do not yet
+        preserve process handles or perform PID-based cancellation after restart
+open  - Codex/Claude invocation still needs a verified goal-delivery contract
+        through stdin/args according to each installed CLI
 ```
+
+Implementation route:
+
+1. Keep `CodingToolAdapter` as the only service-facing boundary.
+2. Add an adapter-owned live process registry for same-runtime cancellation and
+   message delivery.
+3. Define restart behavior explicitly: either reattach through a durable
+   control channel, or downgrade active sessions to observable-only with a
+   clear diagnostic.
+4. Verify Codex and Claude Code CLI invocation contracts locally. The adapter
+   may use subprocesses internally, but Elaina must treat those details as
+   adapter mechanics, not core architecture.
+5. Emit exactly one terminal event per session and make terminal causes
+   deterministic (`completed`, `failed`, `cancelled`, `lost_process`,
+   `unsupported_control_channel`).
+
+Primary files:
+
+```text
+crates/core/src/interface/coding_adapter.rs
+crates/core/src/service/coding_agent/runner.rs
+crates/core/src/service/coding_agent/session.rs
+crates/core/src/infra/coding_agent/process.rs
+crates/core/src/infra/coding_agent/codex.rs
+crates/core/src/infra/coding_agent/claude_code.rs
+```
+
+Acceptance evidence:
+
+```text
+start_session(fake or local adapter) -> accepted -> session.json persists pid/worktree
+send_message(running session)        -> text reaches adapter control path or reports unsupported
+cancel_session(running session)      -> process exits or records lost/unsupported control
+restart runtime                      -> session status is readable and honest
+```
+
+### Closure Loop 2: Review And Approval
+
+Goal: a coding session can produce a diff/artifact review, then apply only the
+user-approved action.
+
+Current evidence:
+
+```text
+done  - collect_diff and collect_artifacts are registered
+done  - discard_session removes the session worktree
+done  - approve_step executes typed commit, merge_to_base, and delete actions
+open  - push, reset, dependency_install, and dangerous_command are recorded-only
+open  - merge_to_base must be integration-tested against a real worktree branch
+open  - fake start -> worktree -> diff -> discard needs a full integration test
+```
+
+Implementation route:
+
+1. Treat `approve_step` as a typed action executor, not a free-form shell
+   bridge.
+2. Convert every approval action into a structured request with `session_id`,
+   target path/branch/ref, user source, and correlation metadata.
+3. Implement `push`, `reset`, and dependency-install through adapter-specific
+   policy gates only after the UI approval flow exists.
+4. Keep destructive actions impossible without explicit visible approval and an
+   audit record.
+5. Add a full fake-adapter integration route that creates a change, collects a
+   diff, approves or discards, and proves the main checkout remains unchanged
+   unless merge/apply was approved.
+
+Primary files:
+
+```text
+crates/core/src/service/coding_agent/capabilities.rs
+crates/core/src/service/coding_agent/session.rs
+crates/core/src/infra/coding_agent/git_worktree.rs
+crates/core/src/infra/coding_agent/diff.rs
+crates/core/src/security/*
+```
+
+Acceptance evidence:
+
+```text
+collect_diff(session)       -> reviewable patch rooted at session worktree
+approve_step(commit)        -> creates a commit in the session worktree
+approve_step(merge_to_base) -> applies the reviewed branch into the base checkout
+discard_session(session)    -> removes worktree without touching base checkout
+```
+
+### Closure Loop 3: Dialogue Approval
+
+Goal: Elaina can understand a coding request, propose a session plan, ask for
+approval, dispatch only after approval, and continue reporting the session.
+
+Current evidence:
+
+```text
+done  - DialogueService calls coding_intent.rs
+done  - high-confidence coding requests dispatch start_session through
+        runtime/security guard
+open  - the user-facing explicit pre-start approval UX is not implemented
+open  - dialogue currently does not expose a rich session plan card/state
+```
+
+Implementation route:
+
+1. Split intent detection from execution: intent creates a `CodingSessionPlan`.
+2. Present the plan as an approval request before any real adapter starts.
+3. Dispatch `capability.coding_agent_start_session` only after the approval
+   grant is recorded.
+4. Return session status and next user action in dialogue replies.
+5. Keep dialogue generic: it may choose `codex`, `claude_code`, `fake`, or
+   later `mcp`, but never hard-code tool mechanics.
+
+Primary files:
+
+```text
+crates/core/src/service/dialogue/coding_intent.rs
+crates/core/src/service/dialogue/service.rs
+crates/core/src/service/coding_agent/capabilities.rs
+crates/core/src/security/*
+```
+
+Acceptance evidence:
+
+```text
+low confidence message  -> asks a clarifying question
+high confidence message -> creates plan and waits for visible approval
+approved plan           -> dispatches start_session via AppRuntime/security
+running session         -> dialogue can summarize status/log/diff next steps
+```
+
+### Closure Loop 4: PC Operator Surface
+
+Goal: the PC Elaina UI gives users an operator surface for sessions instead of
+requiring direct filesystem, terminal, or debug-tool access.
+
+Implementation route:
+
+1. Add typed `CommandBus` methods for all coding-agent reads and writes.
+2. Add an OS Console or Coding panel with empty, starting, running,
+   waiting-approval, finished, failed, cancelled, and archived states.
+3. Show log tail, session metadata, worktree path, adapter, terminal cause,
+   diff/artifacts, and pending approvals.
+4. Route approve/cancel/discard through `CommandBus`; no frontend code should
+   call filesystem or shell directly.
+5. Make the UI protocol match the future mobile protocol exactly.
+
+Primary files:
+
+```text
+Web/src/Service/commandBus.ts
+Web/src/Service/runtimeSnapshot.ts
+Web/src/UI/Settings/SettingsTabOSConsole.tsx
+Web/src/UI/*
+Docs/BACKEND_PROTOCOL.md
+```
+
+Acceptance evidence:
+
+```text
+CommandBus.readCodingAgentSessions()
+CommandBus.readCodingAgentSession(id)
+CommandBus.startCodingAgentSession(plan)
+CommandBus.sendCodingAgentMessage(sessionId, text)
+CommandBus.cancelCodingAgentSession(sessionId)
+CommandBus.approveCodingAgentStep(sessionId, approval)
+CommandBus.discardCodingAgentSession(sessionId)
+```
+
+### Closure Loop 5: Mobile Control Plane
+
+Goal: a future mobile app can ask PC Elaina to operate local PC tools without
+becoming a remote shell.
+
+Implementation route:
+
+1. Mobile sends the same `AppCommand` envelopes as the PC UI.
+2. PC Elaina remains the authority holder for filesystem, git, adapters, and
+   approval policy.
+3. Mobile receives `ObjectEvent`/status envelopes, not raw process handles,
+   shell access, or direct worktree authority.
+4. Every mobile action carries source, device identity, correlation ID, and
+   approval context.
+5. Mobile may request a session, approve a prepared plan, monitor progress,
+   approve final actions, or cancel/discard; it must not directly run Codex,
+   Claude Code, git, or MCP.
+
+Acceptance evidence:
+
+```text
+mobile request -> PC runtime AppCommand -> security guard -> coding capability
+PC event       -> mobile status/log/diff/approval view
+mobile approve -> same approve_step path as PC UI
+```
+
+### Closure Loop 6: MCP Extraction
+
+Goal: after the local adapter behavior is stable, expose it as a detachable MCP
+capability so Codex, Claude Code, or other coding tools can be swapped without
+rewiring Elaina core.
+
+Implementation route:
+
+1. Keep `CodingToolAdapter` as the stable in-process contract.
+2. Map the current `mcp_contract.rs` payloads onto an MCP server/client only
+   after loops 1-4 are passing.
+3. Put transport mechanics in `infra/coding_agent` or a plugin process.
+4. Keep subprocess usage hidden inside adapters. Subprocess is acceptable as a
+   local implementation detail because it automatically benefits from installed
+   CLI updates and keeps Elaina from reimplementing Codex or Claude Code.
+5. Make MCP detachable: disabling the MCP adapter must leave fake/local
+   adapters and the session store behavior intact.
+
+Acceptance evidence:
+
+```text
+adapter = fake/local/mcp all satisfy CodingToolAdapter
+Elaina core sees no MCP transport details
+MCP server receives typed start/message/cancel/review/approval requests
+MCP removal does not break PC-local adapter operation
+```
+
+### Closure Loop 7: Release Evidence
+
+Goal: every closed loop has tests or manual acceptance evidence before the
+document claims it is complete.
+
+Minimum validation after the next implementation pass:
+
+```powershell
+cargo test -p elaina-core coding_agent -- --test-threads=1
+cargo test -p elaina-core -- --test-threads=1
+cargo check --workspace
+npm run check:protocol
+npm run check:release-gate
+npm run build
+```
+
+Documentation must stay synchronized across:
+
+```text
+Docs/CODING_AGENT_ORCHESTRATION_PLAN.md
+Docs/CAPABILITY_INVENTORY.md
+Docs/BACKEND_PROTOCOL.md
+Docs/OBJECT_ARCHITECTURE_STATUS.md
+```
+
+The feature is not complete until the acceptance evidence for loops 1-5 is
+green. MCP extraction is a follow-on boundary extraction, not the first usable
+PC-control milestone.
 
 ### Slice A: Runtime Write Capabilities
 
@@ -1711,40 +1967,40 @@ Manual acceptance scenario:
 
 ## Next Implementation Slice
 
-The next code patch should be **Slice A: Runtime Write Capabilities**. Phase 1
-and Phase 2 foundations already exist, so do not restart from the read-only
-model. The immediate goal is to make the fake adapter executable through the
-same runtime path that real Codex/Claude sessions will later use.
+The next implementation pass should close **Closure Loop 4: PC Operator
+Surface** while continuing the two backend hardening items that make that UI
+honest.
 
 Patch order:
 
-1. Add dual-role capability objects in
-   `crates/core/src/service/coding_agent/capabilities.rs` for:
-   - `capability.coding_agent_start_session`
-   - `capability.coding_agent_send_message`
-   - `capability.coding_agent_cancel_session`
-2. Implement `CommandHandler` for those objects so `start_session` returns
-   `CommandResult::accepted()`.
-3. Wire the handlers to `service/coding_agent/runner.rs` and the existing
-   `AdapterRegistry`.
-4. Register the new capability descriptors in
-   `crates/core/src/infra/loader/bootstrap.rs`.
-5. Keep the first runnable backend as `fake`; do not spawn Codex or Claude Code
-   in this slice.
-6. Update `Docs/CAPABILITY_INVENTORY.md` and `Docs/BACKEND_PROTOCOL.md` with
-   only the new capabilities that are actually registered.
-7. Add tests proving runtime dispatch, accepted result, event emission, session
-   JSON persistence, and settings-read round trip.
+1. Add typed coding-agent methods to `Web/src/Service/commandBus.ts` for
+   session list/read, start, send-message, cancel, collect-diff,
+   collect-artifacts, approve-step, and discard.
+2. Add an OS Console / Coding panel surface that renders:
+   `not_configured`, `idle`, `starting`, `running`, `waiting_approval`,
+   `finished`, `failed`, `cancelled`, and `archived`.
+3. Add the visible pre-start approval path for high-confidence dialogue coding
+   requests before a real Codex or Claude Code session starts.
+4. Harden backend session control so `send_message` either reaches a live
+   adapter control channel or returns a structured unsupported-control result.
+5. Harden `cancel_session` so same-runtime processes can be cancelled through a
+   live handle and restart recovery reports whether PID-based cancellation is
+   supported.
+6. Add integration tests for fake start -> worktree -> diff -> approve/discard.
+7. Update `CAPABILITY_INVENTORY.md`, `OBJECT_ARCHITECTURE_STATUS.md`, and
+   `BACKEND_PROTOCOL.md` only for behavior that is actually implemented.
 
 Stop line for the next patch:
 
 ```text
-AppRuntime::dispatch can start, message, and cancel a fake coding-agent session.
-No real Codex/Claude process spawn happens yet.
-No git worktree is created yet.
+The PC UI can start, observe, message/cancel when supported, review diff, approve,
+and discard a fake coding-agent session through CommandBus/AppRuntime.
+Real Codex/Claude sessions remain adapter-controlled and require explicit user
+approval before start.
+MCP extraction has not started yet.
 ```
 
-After this slice is green, implement Slice B to add worktree-first start. Only
-after the worktree path is stable should Slice C spawn real Codex or Claude Code
-inside that worktree. This order protects the main checkout and keeps Elaina's
-public protocol stable while the backend grows stronger.
+After this slice is green, implement Closure Loop 5 for the mobile control
+plane using the same command/result/event contracts. Only after loops 1-5 are
+stable should Closure Loop 6 extract the adapter behavior into a detachable MCP
+server.

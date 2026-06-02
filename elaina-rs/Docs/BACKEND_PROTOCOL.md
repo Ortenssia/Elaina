@@ -340,6 +340,8 @@ Current important `settings_read` scopes:
 | `memory_profile` | Memora-backed memory layer profile. |
 | `security_audit_log` | Protected command/capability decisions. |
 | `security_grants` | User-approved persistent capability grants. |
+| `coding_agent_sessions` | Coding-agent session list snapshot with optional `limit` and `include_archived`. |
+| `coding_agent_session` | One coding-agent session snapshot by `id`, including status, adapter, worktree metadata, log tail, terminal cause, and approval state when available. |
 
 Life OS settings scopes are read-only today. State changes come from runtime events and existing command paths:
 
@@ -374,6 +376,174 @@ Expected payload shape:
 ```
 
 The frontend must treat this payload as a snapshot. It must not resolve intent competition, TTL expiry, proactive-mode suppression, or task outcome mapping in React.
+
+### 12.1. Coding-Agent Protocol Surface
+
+Coding-agent orchestration uses the same backend protocol as the PC UI, future
+mobile clients, and detachable adapters. The frontend and mobile app must send
+`AppCommand` envelopes to the PC runtime; they must not call Codex, Claude
+Code, git, MCP, the filesystem, or a shell directly.
+
+Protocol authority:
+
+```text
+PC UI / mobile client
+  -> AppCommand
+  -> AppRuntime::dispatch
+  -> SecurityGuard / grants / audit
+  -> capability.coding_agent_*
+  -> service.coding_agent
+  -> CodingToolAdapter
+  -> infra adapter mechanics (local CLI, future MCP, worktree, logs)
+```
+
+Registered command targets:
+
+```text
+capability.coding_agent_start_session
+capability.coding_agent_send_message
+capability.coding_agent_cancel_session
+capability.coding_agent_collect_diff
+capability.coding_agent_collect_artifacts
+capability.coding_agent_approve_step
+capability.coding_agent_discard_session
+```
+
+Read-only runtime snapshots:
+
+```text
+settings_read { scope: "coding_agent_sessions", limit?, include_archived? }
+settings_read { scope: "coding_agent_session", id }
+capability.coding_agent_read_status { session_id? }
+capability.coding_agent_read_log_tail { session_id, max_lines? }
+```
+
+Minimum `start_session` payload:
+
+```json
+{
+  "schema_id": "elaina.coding_agent.start_session",
+  "schema_version": "0.1",
+  "adapter": "codex",
+  "workspace_root": "F:/Elaina",
+  "goal": "Implement the approved coding task",
+  "source_surface": "pc_ui",
+  "requires_visible_approval": true
+}
+```
+
+The runtime may add `session_id`, `worktree_path`, and `worktree_branch`
+before the adapter starts. Those generated fields must be persisted in the same
+session record the adapter writes.
+
+Minimum `approve_step` payload:
+
+```json
+{
+  "schema_id": "elaina.coding_agent.approve_step",
+  "schema_version": "0.1",
+  "session_id": "coding_session_...",
+  "approval_id": "approval_...",
+  "action_kind": "commit",
+  "decision": "approved",
+  "reason": "User approved reviewed diff"
+}
+```
+
+Allowed `action_kind` values:
+
+```text
+merge_to_base
+commit
+push
+reset
+delete
+dependency_install
+dangerous_command
+```
+
+Approval rule:
+
+- `start_session` for a real local adapter requires visible user approval.
+- `commit`, `merge_to_base`, `push`, `reset`, `delete`,
+  `dependency_install`, and `dangerous_command` require explicit approval and
+  audit.
+- `approve_step` must execute typed actions only. It must never become a
+  free-form shell bridge.
+- The current backend executes commit, merge, and delete paths; push, reset,
+  dependency install, and dangerous command remain adapter-policy work until
+  the explicit UI approval loop is implemented.
+
+Coding-agent events use the normal `object-event` envelope with
+`source = "service.coding_agent"` and a feature payload:
+
+```json
+{
+  "schema_id": "elaina.coding_agent.event",
+  "schema_version": "0.1",
+  "event": "coding_agent_session_started",
+  "session_id": "coding_session_...",
+  "adapter": "codex",
+  "status": "running",
+  "worktree_path": "F:/Elaina/.elaina/coding_sessions/.../worktree"
+}
+```
+
+Recommended feature event names:
+
+```text
+coding_agent_session_started
+coding_agent_log_delta
+coding_agent_status_changed
+coding_agent_approval_required
+coding_agent_diff_collected
+coding_agent_artifacts_collected
+coding_agent_approval_recorded
+coding_agent_approval_executed
+coding_agent_session_finished
+coding_agent_session_failed
+coding_agent_session_cancelled
+```
+
+Lifecycle invariant:
+
+- `start_session` returns `CommandResult::accepted()` for long-running work.
+- A started session must emit exactly one terminal event:
+  `coding_agent_session_finished`, `coding_agent_session_failed`, or
+  `coding_agent_session_cancelled`.
+- If control cannot survive restart, recovery must say so explicitly rather
+  than pretending the session is controllable.
+
+PC and mobile command parity:
+
+```text
+CommandBus.readCodingAgentSessions()
+CommandBus.readCodingAgentSession(id)
+CommandBus.startCodingAgentSession(plan)
+CommandBus.sendCodingAgentMessage(sessionId, text)
+CommandBus.cancelCodingAgentSession(sessionId)
+CommandBus.approveCodingAgentStep(sessionId, approval)
+CommandBus.discardCodingAgentSession(sessionId)
+```
+
+Mobile-originated requests must preserve:
+
+```text
+source = mobile.<device_id>
+correlation_id
+causation_id
+requested_from = "mobile"
+approved_by
+device identity / auth context
+```
+
+MCP extraction rule:
+
+MCP is the preferred detachable boundary after the local session, review,
+approval, PC UI, and mobile command loops are stable. Until then, MCP transport
+details stay out of Elaina core. Local subprocesses are allowed only inside
+adapters so Elaina can benefit from installed Codex/Claude Code updates without
+reimplementing either tool.
 
 ## 13. Plugin Descriptors
 
