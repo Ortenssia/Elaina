@@ -59,6 +59,8 @@ interface SettingsTabOSConsoleProps {
   onStartCodingAgentSession: () => void;
   onCancelCodingAgentSession: (session: CodingAgentSession) => void;
   onDiscardCodingAgentSession: (session: CodingAgentSession) => void;
+  onSendCodingAgentMessage: (session: CodingAgentSession) => void;
+  onApproveCodingAgentStep: (session: CodingAgentSession, granted: boolean) => void;
   onRefreshTtsServices: () => void;
   onStartTtsService: (service: string) => void;
   onStopTtsService: (service: string) => void;
@@ -141,6 +143,8 @@ export const SettingsTabOSConsole = ({
   onStartCodingAgentSession,
   onCancelCodingAgentSession,
   onDiscardCodingAgentSession,
+  onSendCodingAgentMessage,
+  onApproveCodingAgentStep,
   onRefreshTtsServices,
   onStartTtsService,
   onStopTtsService,
@@ -178,6 +182,7 @@ export const SettingsTabOSConsole = ({
   const activeCodingSessions = codingSessions.filter((session) => isActiveCodingStatus(session.status)).length;
   const selectedCodingSession = codingAgentSessionDetail?.session ?? null;
   const selectedCodingSessionId = selectedCodingSession?.session_id ?? "";
+  const selectedHasPendingApproval = Boolean(selectedCodingSession?.pending_approval);
   const codingDiagnostics = [
     ...(codingAgentSessions?.diagnostics ?? []),
     ...(codingAgentSessionDetail?.diagnostics ?? []),
@@ -292,9 +297,22 @@ export const SettingsTabOSConsole = ({
                   <span className="font-black text-[var(--elaina-gold)]">
                     {selectedCodingSession.adapter} / {selectedCodingSession.status}
                   </span>
-                  <span className="font-mono text-[10px] text-[var(--elaina-text-muted)]">
-                    {selectedCodingSession.session_id}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-[10px] text-[var(--elaina-text-muted)]">
+                      {selectedCodingSession.session_id}
+                    </span>
+                    <ServiceButton label="Message" onClick={() => onSendCodingAgentMessage(selectedCodingSession)} />
+                    <ServiceButton
+                      label="Approve"
+                      disabled={!selectedHasPendingApproval}
+                      onClick={() => onApproveCodingAgentStep(selectedCodingSession, true)}
+                    />
+                    <ServiceButton
+                      label="Reject"
+                      disabled={!selectedHasPendingApproval}
+                      onClick={() => onApproveCodingAgentStep(selectedCodingSession, false)}
+                    />
+                  </div>
                 </div>
                 <div className="mt-3 grid grid-cols-2 gap-2">
                   <MiniStat label="Branch" value={selectedCodingSession.worktree_branch ?? "-"} />

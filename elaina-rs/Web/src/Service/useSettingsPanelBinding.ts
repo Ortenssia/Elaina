@@ -75,6 +75,8 @@ interface SettingsControllerForPanel {
   startCodingAgentSession: () => void;
   cancelCodingAgentSession: (session: CodingAgentSession) => void;
   discardCodingAgentSession: (session: CodingAgentSession) => void;
+  sendCodingAgentMessage: (session: CodingAgentSession) => void;
+  approveCodingAgentStep: (session: CodingAgentSession, granted: boolean) => void;
   runSchedulerJob: (id: string) => void;
   enableSchedulerJob: (id: string) => void;
   disableSchedulerJob: (id: string) => void;
@@ -212,6 +214,8 @@ export const useSettingsPanelBinding = ({
     onStartCodingAgentSession: settings.startCodingAgentSession,
     onCancelCodingAgentSession: settings.cancelCodingAgentSession,
     onDiscardCodingAgentSession: settings.discardCodingAgentSession,
+    onSendCodingAgentMessage: settings.sendCodingAgentMessage,
+    onApproveCodingAgentStep: settings.approveCodingAgentStep,
     onRunSchedulerJob: settings.runSchedulerJob,
     onEnableSchedulerJob: settings.enableSchedulerJob,
     onDisableSchedulerJob: settings.disableSchedulerJob,

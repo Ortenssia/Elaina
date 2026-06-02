@@ -536,10 +536,11 @@ Current PC frontend status:
 Web/src/Service/commandBus.ts implements the typed coding-agent protocol
 methods above. The Settings controller and OS Console Coding Agents panel now
 render sessions, selected detail, log tail, diff, artifacts, diagnostics, and
-start/inspect/cancel/discard controls through CommandBus. Non-fake adapter
-starts require visible PC confirmation and request ask_before_mutation.
-Send-message controls, approve-step controls, and the richer dialogue
-pre-start plan card remain Closure Loop 4 work.
+start/inspect/message/cancel/approve/reject/discard controls through
+CommandBus. Non-fake adapter starts require visible PC confirmation and request
+ask_before_mutation. Durable live delivery for follow-up messages, backend
+pending-approval generation, and the richer dialogue pre-start plan card remain
+Closure Loop 4 work.
 ```
 
 Mobile-originated requests must preserve:

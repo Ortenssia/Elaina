@@ -147,6 +147,8 @@ export interface SettingsPanelActions {
   onStartCodingAgentSession: () => void;
   onCancelCodingAgentSession: (session: CodingAgentSession) => void;
   onDiscardCodingAgentSession: (session: CodingAgentSession) => void;
+  onSendCodingAgentMessage: (session: CodingAgentSession) => void;
+  onApproveCodingAgentStep: (session: CodingAgentSession, granted: boolean) => void;
   onRunSchedulerJob: (id: string) => void;
   onEnableSchedulerJob: (id: string) => void;
   onDisableSchedulerJob: (id: string) => void;
@@ -298,6 +300,8 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     onStartCodingAgentSession,
     onCancelCodingAgentSession,
     onDiscardCodingAgentSession,
+    onSendCodingAgentMessage,
+    onApproveCodingAgentStep,
     onRunSchedulerJob,
     onEnableSchedulerJob,
     onDisableSchedulerJob,
@@ -447,6 +451,8 @@ export default function SettingsPanel(props: SettingsPanelProps) {
               onStartCodingAgentSession={onStartCodingAgentSession}
               onCancelCodingAgentSession={onCancelCodingAgentSession}
               onDiscardCodingAgentSession={onDiscardCodingAgentSession}
+              onSendCodingAgentMessage={onSendCodingAgentMessage}
+              onApproveCodingAgentStep={onApproveCodingAgentStep}
               onEnableSchedulerJob={onEnableSchedulerJob}
               onDisableSchedulerJob={onDisableSchedulerJob}
               onTickScheduler={onTickScheduler}

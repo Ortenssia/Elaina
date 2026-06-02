@@ -27,7 +27,7 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 | Phase 2 | ✅ Complete | `CodingToolAdapter` trait, fake adapter (4 tests), MCP contract types, `AdapterRegistry` (3 tests) |
 | Phase 3 | ✅ Backend session loop wired | Write capabilities are registered as dual-role `CommandHandler`s. Worktree-first start exists. Codex and Claude Code adapters use `SessionProcess::spawn()` and persist PID/worktree metadata in `session.json`. |
 | Phase 4 | ⚠️ Review surface registered, action loop partial | `collect_diff`, `collect_artifacts`, `approve_step`, and `discard_session` are registered. Diff/discard use session worktree paths. Approval executes typed commit/merge/delete/push/reset paths, while dependency-install/dangerous-command remain recorded-only until adapter support lands. |
-| Phase 5 | ⚠️ Backend dialogue dispatch + PC operator surface wired, approval UX partial | `coding_intent.rs` is called by `DialogueService`; high-confidence requests dispatch `coding_agent_start_session` through the runtime/security path. Frontend `CommandBus` and the OS Console Coding Agents panel expose the session read/start/inspect/cancel/discard path. Rich dialogue plan approval, send-message controls, and approve-step controls are still deferred. |
+| Phase 5 | ⚠️ Backend dialogue dispatch + PC operator surface wired, approval UX partial | `coding_intent.rs` is called by `DialogueService`; high-confidence requests dispatch `coding_agent_start_session` through the runtime/security path. Frontend `CommandBus` and the OS Console Coding Agents panel expose session read/start/inspect/send/cancel/approve/reject/discard controls. Rich dialogue plan approval and durable adapter live-control hardening are still deferred. |
 | Phase 6 | 🔮 Future | WSL/Sandbox/Remote isolation |
 
 **Current validation:**
@@ -57,7 +57,7 @@ settings_read { scope: "coding_agent_session", id }
 
 **Deferred to future:**
 ```text
-Frontend coding-agent UI panel                     → Closure Loop 4 (CommandBus + OS Console session panel wired; message/approve controls pending)
+Frontend coding-agent UI panel                     → Closure Loop 4 (CommandBus + OS Console session/message/approval panel wired; rich dialogue plan pending)
 Mobile protocol surface                            → Closure Loop 5
 MCP server extraction                              → Closure Loop 6
 ```
@@ -232,14 +232,18 @@ done  - CommandBus typed methods exist for session list/read, status/log,
         start, send-message, cancel, collect-diff, collect-artifacts,
         approve-step, and discard
 done  - Settings controller owns coding-agent session list/detail/diff/artifact
-        state and routes start/inspect/cancel/discard through CommandBus
+        state and routes start/inspect/send/cancel/approve/discard through
+        CommandBus
 done  - OS Console Coding Agents panel renders empty/active session states,
         session metadata, log tail, diff, artifacts, diagnostics, and
-        start/inspect/cancel/discard controls
+        start/inspect/message/cancel/discard controls
+done  - OS Console exposes Approve/Reject buttons for pending approvals and
+        routes decisions through `coding_agent_approve_step`
 done  - non-fake adapter start has a visible PC confirmation and requests
         `ask_before_mutation`
-open  - send-message and approve-step controls are not exposed in the OS Console yet
 open  - dialogue currently does not expose a rich pre-start plan card/state
+open  - durable live-control delivery for Codex/Claude follow-up messages is
+        still adapter hardening work
 ```
 
 Implementation route:
@@ -1988,35 +1992,33 @@ Manual acceptance scenario:
 ## Next Implementation Slice
 
 The next implementation pass should continue **Closure Loop 4: PC Operator
-Surface** by adding message delivery controls, approve-step controls, and the
-rich dialogue pre-start plan approval state on top of the now-wired
-`CommandBus` and OS Console session panel.
+Surface** by adding the rich dialogue pre-start plan approval state and
+hardening the backend live-control path on top of the now-wired `CommandBus`
+and OS Console coding-agent panel.
 
 Patch order:
 
-1. Add OS Console send-message controls that either reach a live adapter
-   control channel or render the structured unsupported-control result.
-2. Add OS Console approve-step controls for commit, merge, push, reset, delete,
-   dependency_install, and dangerous_command with explicit visible approval.
-3. Add the visible pre-start approval path for high-confidence dialogue coding
+1. Add the visible pre-start approval path for high-confidence dialogue coding
    requests before a real Codex or Claude Code session starts.
-4. Harden backend session control so `send_message` either reaches a live
+2. Harden backend session control so `send_message` either reaches a live
    adapter control channel or returns a structured unsupported-control result.
-5. Harden `cancel_session` so same-runtime processes can be cancelled through a
+3. Harden `cancel_session` so same-runtime processes can be cancelled through a
    live handle and restart recovery reports whether PID-based cancellation is
    supported.
-6. Add integration tests for fake start -> worktree -> diff -> approve/discard.
-7. Update `CAPABILITY_INVENTORY.md`, `OBJECT_ARCHITECTURE_STATUS.md`, and
+4. Add integration tests for fake start -> worktree -> diff -> approve/discard,
+   including an approval-required pending state consumed from the OS Console.
+5. Update `CAPABILITY_INVENTORY.md`, `OBJECT_ARCHITECTURE_STATUS.md`, and
    `BACKEND_PROTOCOL.md` only for behavior that is actually implemented.
 
 Stop line for the next patch:
 
 ```text
-The PC UI can start, observe, cancel when supported, review diff/artifacts, and
-discard a fake/codex/claude_code coding-agent session through
-CommandBus/AppRuntime. Real Codex/Claude starts require visible PC confirmation
-and `ask_before_mutation`, while message delivery and approve-step execution
-still need visible OS Console controls.
+The PC UI can start, observe, send a protocol message, cancel when supported,
+review diff/artifacts, approve or reject pending approval steps, and discard a
+fake/codex/claude_code coding-agent session through CommandBus/AppRuntime. Real
+Codex/Claude starts require visible PC confirmation and `ask_before_mutation`,
+while durable live delivery and rich dialogue plan approval still need
+hardening.
 MCP extraction has not started yet.
 ```
 

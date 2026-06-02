@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   commandBus,
   type ActionPlan,
+  type CodingAgentApprovalKind,
   type CodingAgentArtifactsResult,
   type CodingAgentDiffSummary,
   type CodingAgentSession,
@@ -118,6 +119,34 @@ const createEmptyLoreDraft = (): NewLoreDraft => ({
   match_mode: "substring",
   case_sensitive: false,
 });
+
+const CODING_AGENT_APPROVAL_KINDS: CodingAgentApprovalKind[] = [
+  "merge_to_base",
+  "commit",
+  "push",
+  "reset",
+  "delete",
+  "dependency_install",
+  "dangerous_command",
+];
+
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+
+const stringField = (value: unknown, keys: string[]) => {
+  const record = asRecord(value);
+  if (!record) return "";
+  for (const key of keys) {
+    const candidate = record[key];
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+  }
+  return "";
+};
+
+const normalizeApprovalKind = (value: string): CodingAgentApprovalKind =>
+  CODING_AGENT_APPROVAL_KINDS.includes(value as CodingAgentApprovalKind)
+    ? value as CodingAgentApprovalKind
+    : "dangerous_command";
 
 export const useSettingsController = ({
   runtime,
@@ -646,6 +675,56 @@ export const useSettingsController = ({
     }
   };
 
+  const sendCodingAgentMessage = async (session: CodingAgentSession) => {
+    const text = window.prompt("Message for coding agent", "");
+    if (!text?.trim()) return;
+    try {
+      await commandBus.sendCodingAgentMessage(session.session_id, session.adapter, text.trim());
+      await inspectCodingAgentSession(session.session_id);
+      showSystemNotice(`已发送消息到 ${session.session_id}。`, 3000);
+    } catch (err) {
+      showSystemNotice(`发送 coding-agent 消息失败: ${err}`, 6000);
+    }
+  };
+
+  const approveCodingAgentStep = async (session: CodingAgentSession, granted: boolean) => {
+    if (!session.pending_approval) {
+      showSystemNotice("当前 session 没有 pending approval。", 4000);
+      return;
+    }
+
+    const inferredApprovalId = stringField(session.pending_approval, ["approval_id", "id"]);
+    const approvalId = inferredApprovalId || window.prompt("Approval ID", "")?.trim() || "";
+    if (!approvalId) return;
+
+    const inferredKind = normalizeApprovalKind(stringField(session.pending_approval, ["action_kind", "kind"]));
+    const kindInput = window.prompt("Approval action kind", inferredKind) ?? inferredKind;
+    const actionKind = normalizeApprovalKind(kindInput.trim());
+    const targetRoot = actionKind === "merge_to_base"
+      ? session.workspace_root
+      : session.worktree_path ?? session.workspace_root;
+    const decisionLabel = granted ? "approve" : "reject";
+    if (!window.confirm(`${decisionLabel} ${actionKind} for ${session.session_id}?`)) return;
+    const note = window.prompt("Approval note", granted ? "Approved from OS Console." : "Rejected from OS Console.") ?? undefined;
+
+    try {
+      await commandBus.approveCodingAgentStep({
+        sessionId: session.session_id,
+        adapter: session.adapter,
+        approvalId,
+        granted,
+        actionKind,
+        workspaceRoot: targetRoot,
+        note: note?.trim() || undefined,
+        context: session.pending_approval,
+      });
+      await inspectCodingAgentSession(session.session_id);
+      showSystemNotice(`已${granted ? "批准" : "拒绝"} ${approvalId}。`, 3500);
+    } catch (err) {
+      showSystemNotice(`处理 coding-agent approval 失败: ${err}`, 7000);
+    }
+  };
+
   const refreshSchedulerQueues = async () => {
     const [schedulerData, proactiveData, diagnosticsData, lifeData, intentData, monologueData, v3ReleaseData, taskData, actionPlanData] = await Promise.all([
       commandBus.getSchedulerState(),
@@ -993,6 +1072,8 @@ export const useSettingsController = ({
     startCodingAgentSession,
     cancelCodingAgentSession,
     discardCodingAgentSession,
+    sendCodingAgentMessage,
+    approveCodingAgentStep,
     runSchedulerJob,
     enableSchedulerJob,
     disableSchedulerJob,
