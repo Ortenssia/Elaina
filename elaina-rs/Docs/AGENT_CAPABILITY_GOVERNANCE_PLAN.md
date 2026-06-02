@@ -10,7 +10,7 @@ Unify the current agent ability surfaces so the project has one answer to these 
 - Which user or plugin grant authorizes it?
 - Where can the frontend display and configure it?
 
-Today those answers are split across LLM tool schemas, runtime capability descriptors, plugin manifests, security grants, localStorage agent profiles, and roleplay character cards. This plan turns them into a governed capability system without rewriting the whole dialogue stack at once.
+Historically those answers were split across LLM tool schemas, runtime capability descriptors, plugin manifests, security grants, localStorage agent profiles, and roleplay character cards. The implemented plan turns them into a governed capability system without rewriting the whole dialogue stack at once.
 
 ## Current Foundation Assessment
 
@@ -25,24 +25,24 @@ Before designing the migration, we audit what already works:
 | Security guard (ACL) | `interface/security.rs` — `SecurityGuard` with source-id whitelist per `CommandKind` | ✅ Complete |
 | Security audit + grants | SQLite-backed `SecurityAuditEntry` / `SecurityGrant`, persisted and queryable | ✅ Complete |
 | Security UI | `SettingsTabSecurity.tsx` — audit log viewer, grant/revoke controls | ✅ Complete |
-| Extensions UI panel | `SettingsTabExtensions.tsx` — capability list, agent profiles (localStorage), plugin controls | ✅ Basic |
-| LLM tool schemas | `service/agent/tools.rs` — 15 hard-coded OpenAI function definitions | ⚠️ Not governed |
-| LLM tool execution | `service/agent/tools.rs` — `execute_tool()` dispatch with direct helpers | ⚠️ No audit, no capability wrapper |
+| Extensions UI panel | `SettingsTabExtensions.tsx` — capability list, backend agent profiles, plugin controls | ✅ Governed profile UI |
+| LLM tool schemas | `service/agent/tool_adapter.rs` — generated from registered capability descriptors | ✅ Governed by active profile |
+| LLM tool execution | `service/agent/tool_adapter.rs` — `dispatch_capability_via_runtime()` | ✅ Runtime-dispatched and audited |
 | Tool intent detection | `service/dialogue/service.rs` — keyword-based `has_tool_intent` gate | ⚠️ Coarse heuristic |
-| Agent profiles | `SettingsTabExtensions.tsx` — `localStorage` key `elaina_agent_profiles` | ❌ Frontend-only, no backend source of truth |
+| Agent profiles | `runtime/agent_profile.rs` + `runtime/settings/agent_profiles.rs` | ✅ Backend runtime source of truth |
 | MCP endpoints | `SettingsTabExtensions.tsx` — `localStorage` key `elaina_mcp_endpoints` | ❌ UI-only draft, no runtime adapter |
 
-**Key insight**: The runtime capability system (`Capability` trait → `ObjectRegistry` → `SecurityGuard`) is already production-quality. The gap is that the 15 LLM tools in `tools.rs` bypass this entire stack — they're dispatched directly from `execute_tool()` with no registry lookup, no audit trail, and no profile-gated access control.
+**Key insight**: Runtime is the execution authority. `ObjectRegistry` provides discovery and descriptors; agent tool calls are converted into `AppCommand`s and dispatched through `AppRuntime`, where profile identity, grants, policy, and audit all apply.
 
 ## Current State
 
 | Surface | Current owner | Current status |
 |---|---|---|
-| LLM tool schemas | `crates/core/src/service/agent/tools.rs` | Hard-coded OpenAI-style tool definitions and direct helper execution. |
-| Runtime capabilities | `ObjectRegistry` via `infra/loader/bootstrap.rs` | Discoverable through `list_capabilities`; used by runtime dispatch. |
+| LLM tool schemas | `crates/core/src/service/agent/tool_adapter.rs` | Descriptor-derived OpenAI-style tool definitions filtered by active profile. |
+| Runtime capabilities | `ObjectRegistry` via `infra/loader/bootstrap.rs` | Discoverable through `list_capabilities`; execution goes through runtime dispatch. |
 | Plugin capabilities | `crates/core/src/plugin` manifests and sidecar runtime | Registered as capability descriptors and guarded by security grants. |
 | Security grants | `runtime/settings` + `SecurityGuard` | Real persistent authorization path for protected plugin/capability access. |
-| Agent profiles | `Web/src/UI/Settings/SettingsTabExtensions.tsx` | UI-local localStorage profile draft, not backend source of truth. |
+| Agent profiles | `runtime/agent_profile.rs` and `runtime/settings/agent_profiles.rs` | Backend source of truth; UI uses runtime settings protocol. |
 | MCP endpoints | `Web/src/UI/Settings/SettingsTabExtensions.tsx` | UI-local localStorage draft, not runtime-bound yet. |
 | Roleplay/game agents | `Web/src/dialogues/agents.ts` | Frontend character-card presets, not core runtime agent capabilities. |
 
@@ -119,7 +119,7 @@ TypeScript `AgentTurnRuntime.fetchAgentResponse` returns `Promise<string>` with 
 
 Existing users may have agent profile data in `localStorage`. Silently losing it on upgrade is a regression.
 
-**Mitigation**: On first load, read `elaina_agent_profiles` from localStorage. If backend profiles are empty and localStorage has data, migrate automatically. Keep the localStorage key as a read-only fallback for one release cycle.
+**Implemented mitigation**: On first load, read `elaina_agent_profiles` from localStorage, merge legacy profiles into backend runtime state, verify backend readback contains every legacy ID, then mark migration complete and clear the legacy key.
 
 ## Phase 0: Inventory Freeze
 
@@ -411,13 +411,13 @@ Settings UI should show:
 - current agent profiles (read from backend `AgentProfileStore`)
 - profile allowed capability toggles (checkbox per capability)
 - sensitivity and grant requirement badges (`extra.sensitivity`, `extra.requires_grant`)
-- plugin capability grant/revoke controls (already partially implemented)
+- plugin capability grant/revoke controls tied to runtime security grants
 - provider/model route selection per profile
 - MCP endpoints section marked disabled/hidden until backend adapter exists
 
 ### Rules
 
-- `Agent 编排` panel reads/writes backend `agent_profiles` via Tauri commands.
+- `Agent 编排` panel reads/writes backend `agent_profiles` through the runtime settings protocol.
 - `MCP 能力入口` must be marked disabled or hidden until backend execution exists.
 - Plugin grant controls stay tied to `security_grants`.
 - LLM tools should be visible as "agent-usable capabilities", not a separate hidden system.
@@ -435,11 +435,13 @@ Settings UI should show:
 
 Goal: remove duplicated ability registries after the new path is verified.
 
+Status: implemented for production dialogue tool execution. Hard-coded LLM tool schema and direct execute entry points have been removed. `service/agent/tools.rs` now only contains helper functions reused by registered capability wrappers.
+
 Tasks:
 
-- Replace hard-coded `get_agent_tools()` contents with descriptor-derived tools.
-- Keep only compatibility adapters that are documented with removal conditions.
-- Remove frontend localStorage agent-profile source of truth (after migration grace period).
+- Replace hard-coded `get_agent_tools()` contents with descriptor-derived tools. Done: `build_agent_tools()` derives schemas from `CapabilityDescriptor`.
+- Remove direct helper execution from dialogue. Done: tool calls go through `dispatch_capability_via_runtime()`.
+- Remove frontend localStorage agent-profile source of truth. Done: localStorage is migration input only.
 - Remove stale MCP endpoint UI if no backend adapter is planned for the milestone.
 - Update release-gate expected capability counts or schema checks.
 
@@ -447,7 +449,7 @@ Exit criteria:
 
 - There is one canonical backend registry for executable abilities.
 - UI, runtime, plugins, and LLM tool-calling all read from that registry.
-- Compatibility shims are gone or explicitly scheduled for removal in a dated follow-up issue.
+- Compatibility shims are gone from production dialogue execution; any remaining direct Tauri profile commands are external compatibility only.
 
 ## Execution Order (Recommended)
 
@@ -507,7 +509,7 @@ Additional targeted checks:
 
 **Phase 4**:
 - User message triggers tool intent → LLM receives capability-derived tool schemas
-- LLM calls `write_world_artifact` → dispatched through registry → file created → result returned to LLM
+- LLM calls `write_world_artifact` → dispatched through `AppRuntime::dispatch` → capability executes → result returned to LLM
 - LLM calls a capability NOT in profile's `allowed_capabilities` → blocked by adapter
 
 ## Non-Goals

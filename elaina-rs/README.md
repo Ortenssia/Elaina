@@ -57,6 +57,7 @@ elaina-rs/
 │   ├── V3_TRANSITION_FRAMEWORK.md
 │   ├── V3_RELEASE_EVIDENCE.md
 │   ├── ELAINA_BROWSER_DESIGN.md
+│   ├── CODING_AGENT_ORCHESTRATION_PLAN.md
 │   └── PRERELEASE_CHECKLIST.md
 ├── Cargo.toml                 # Workspace manifest
 └── tauri.conf.json
@@ -93,7 +94,7 @@ Frontend (commandBus.ts)
 
 ```bash
 cargo check --workspace          # Compile check
-cargo test -p elaina-core        # Core tests (198 passed, 6 ignored)
+cargo test -p elaina-core        # Core tests (233 passed, 6 ignored)
 cargo test --workspace           # Full test suite
 npm run check:protocol           # Frontend protocol boundary check
 npm run check:window-shell       # Managed window protocol check
