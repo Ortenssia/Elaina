@@ -307,6 +307,30 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     registry.register_capability(coding_send_message)?;
     registry.register_capability(coding_cancel_session)?;
 
+    // Slice D (coding_agent): Register diff/artifact read + approve/discard capabilities
+    let coding_collect_diff = Arc::new(
+        crate::service::coding_agent::capabilities::CollectDiffCapability::new(),
+    );
+    let coding_collect_artifacts = Arc::new(
+        crate::service::coding_agent::capabilities::CollectArtifactsCapability::new(),
+    );
+    let coding_approve_step = Arc::new(
+        crate::service::coding_agent::capabilities::ApproveStepCapability::new(
+            runtime.adapter_registry.clone(),
+            event_bus.clone(),
+        ),
+    );
+    let coding_discard_session = Arc::new(
+        crate::service::coding_agent::capabilities::DiscardSessionCapability::new(
+            runtime.adapter_registry.clone(),
+            event_bus.clone(),
+        ),
+    );
+    registry.register_capability(coding_collect_diff)?;
+    registry.register_capability(coding_collect_artifacts)?;
+    registry.register_capability(coding_approve_step)?;
+    registry.register_capability(coding_discard_session)?;
+
     // Scan and load plugin manifests + discover runtime implementations
     let plugins_dir = get_project_root().join("Plugins");
     if plugins_dir.exists() {

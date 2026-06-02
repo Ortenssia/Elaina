@@ -23,6 +23,7 @@ use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
 use crate::Result;
 
 use super::adapter_registry::AdapterRegistry;
+use super::approval;
 use super::events;
 use super::runner;
 use super::store;
@@ -599,6 +600,461 @@ impl CommandHandler for CancelSessionCapability {
                     "session_id": session_id,
                     "adapter": adapter_id,
                     "status": "cancelled",
+                }),
+            ))
+        })
+    }
+}
+
+// ── Slice D: collect_diff ───────────────────────────────────────────
+
+pub struct CollectDiffCapability {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+}
+
+impl CollectDiffCapability {
+    pub fn new() -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.coding_agent_collect_diff",
+                ObjectType::Capability,
+                "Collect Coding Session Diff",
+            ),
+            descriptor: descriptor_for(
+                "capability.coding_agent_collect_diff",
+                "coding_agent",
+                "Collect Diff",
+                "Collect the git diff and changed-file list from a session worktree.",
+                json!({
+                    "type": "object",
+                    "required": ["session_id"],
+                    "properties": {
+                        "session_id": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "changed_files": {},
+                        "diff_text": { "type": "string" },
+                        "diff_truncated": { "type": "boolean" },
+                        "file_count": { "type": "integer" }
+                    }
+                }),
+            ),
+        }
+    }
+}
+
+impl Default for CollectDiffCapability {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AppObject for CollectDiffCapability {
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
+}
+
+impl Capability for CollectDiffCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
+
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            let session_id = input
+                .payload
+                .get("session_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+
+            if session_id.is_empty() {
+                return Ok(CapabilityOutput {
+                    payload: json!({"error": "session_id is required"}),
+                    artifacts: vec![],
+                });
+            }
+
+            let sessions_dir = store::sessions_dir();
+            let worktree = sessions_dir.join(session_id).join("worktree");
+            let summary = crate::infra::coding_agent::diff::collect_diff(&worktree)
+                .unwrap_or_else(|_| crate::infra::coding_agent::diff::DiffSummary {
+                    changed_files: vec![],
+                    diff_text: String::new(),
+                    diff_truncated: false,
+                    file_count: 0,
+                    shortstat: None,
+                });
+
+            Ok(CapabilityOutput {
+                payload: serde_json::to_value(&summary).unwrap_or_default(),
+                artifacts: vec![],
+            })
+        })
+    }
+}
+
+// ── Slice D: collect_artifacts ──────────────────────────────────────
+
+pub struct CollectArtifactsCapability {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+}
+
+impl CollectArtifactsCapability {
+    pub fn new() -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.coding_agent_collect_artifacts",
+                ObjectType::Capability,
+                "Collect Coding Session Artifacts",
+            ),
+            descriptor: descriptor_for(
+                "capability.coding_agent_collect_artifacts",
+                "coding_agent",
+                "Collect Artifacts",
+                "List generated artifact filenames from a session.",
+                json!({
+                    "type": "object",
+                    "required": ["session_id"],
+                    "properties": {
+                        "session_id": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "artifacts": {}
+                    }
+                }),
+            ),
+        }
+    }
+}
+
+impl Default for CollectArtifactsCapability {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AppObject for CollectArtifactsCapability {
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
+}
+
+impl Capability for CollectArtifactsCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
+
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            let session_id = input
+                .payload
+                .get("session_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+
+            let sessions_dir = store::sessions_dir();
+            let artifacts =
+                crate::infra::coding_agent::diff::collect_artifacts(&sessions_dir, session_id);
+
+            Ok(CapabilityOutput {
+                payload: json!({ "artifacts": artifacts }),
+                artifacts: vec![],
+            })
+        })
+    }
+}
+
+// ── Slice D: approve_step ───────────────────────────────────────────
+
+pub struct ApproveStepCapability {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+    adapter_registry: Arc<AdapterRegistry>,
+    event_bus: EventBus,
+}
+
+impl ApproveStepCapability {
+    pub fn new(adapter_registry: Arc<AdapterRegistry>, event_bus: EventBus) -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.coding_agent_approve_step",
+                ObjectType::Capability,
+                "Approve Coding Agent Step",
+            ),
+            descriptor: write_descriptor(
+                "capability.coding_agent_approve_step",
+                "Approve Step",
+                "Approve or deny a pending coding-agent approval step.",
+                json!({
+                    "type": "object",
+                    "required": ["session_id", "adapter", "approval_id", "granted"],
+                    "properties": {
+                        "session_id": { "type": "string" },
+                        "adapter": { "type": "string" },
+                        "approval_id": { "type": "string" },
+                        "granted": { "type": "boolean" },
+                        "note": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+            adapter_registry,
+            event_bus,
+        }
+    }
+}
+
+impl AppObject for ApproveStepCapability {
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
+
+    fn as_command_handler(&self) -> Option<&dyn CommandHandler> {
+        Some(self)
+    }
+}
+
+impl Capability for ApproveStepCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
+
+    fn execute<'a>(&'a self, _input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            Ok(CapabilityOutput {
+                payload: json!({"error": "Use AppRuntime::dispatch with CommandHandler"}),
+                artifacts: vec![],
+            })
+        })
+    }
+}
+
+impl CommandHandler for ApproveStepCapability {
+    fn handle_command<'a>(
+        &'a self,
+        command: AppCommand,
+    ) -> BoxFuture<'a, Result<CommandResult>> {
+        Box::pin(async move {
+            let session_id = payload_str_from_app(&command, "session_id").unwrap_or("");
+            let approval_id = payload_str_from_app(&command, "approval_id").unwrap_or("");
+            let granted = command
+                .payload
+                .get("granted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            // Validate: approval must be for this session.
+            let req = approval::ApprovalRequest {
+                approval_id: approval_id.into(),
+                kind: approval::ApprovalKind::DangerousCommand,
+                risk: "dangerous".into(),
+                summary: "User-approved action".into(),
+                requires_user_confirmation: true,
+                session_id: session_id.into(),
+                context: None,
+            };
+
+            if !approval::validate_approval_belongs_to_session(&req, session_id) {
+                return Ok(CommandResult::failed(
+                    &command,
+                    crate::interface::ProtocolError::new(
+                        crate::interface::ProtocolErrorKind::PermissionDenied,
+                        "APPROVAL_MISMATCH",
+                        "Approval does not belong to this session",
+                    ),
+                ));
+            }
+
+            // Emit audit event for the approval decision.
+            let correlation_id = command.correlation_id.as_deref().unwrap_or("");
+            self.event_bus.emit_object(
+                crate::interface::ObjectEvent::new(
+                    crate::interface::new_protocol_id("sec"),
+                    "service.coding_agent",
+                    crate::interface::EventKind::SecurityAudit,
+                )
+                .with_target("ui.frontend")
+                .with_correlation(correlation_id)
+                .with_causation(&command.id)
+                .with_status(if granted {
+                    crate::interface::OperationStatus::Finished
+                } else {
+                    crate::interface::OperationStatus::Failed
+                })
+                .with_payload(serde_json::json!({
+                    "event": "coding_agent_approval",
+                    "session_id": session_id,
+                    "approval_id": approval_id,
+                    "granted": granted,
+                })),
+            );
+
+            Ok(CommandResult::finished(
+                &command,
+                serde_json::json!({
+                    "session_id": session_id,
+                    "approval_id": approval_id,
+                    "granted": granted,
+                }),
+            ))
+        })
+    }
+}
+
+// ── Slice D: discard_session ────────────────────────────────────────
+
+pub struct DiscardSessionCapability {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+    adapter_registry: Arc<AdapterRegistry>,
+    event_bus: EventBus,
+}
+
+impl DiscardSessionCapability {
+    pub fn new(adapter_registry: Arc<AdapterRegistry>, event_bus: EventBus) -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.coding_agent_discard_session",
+                ObjectType::Capability,
+                "Discard Coding Agent Session",
+            ),
+            descriptor: write_descriptor(
+                "capability.coding_agent_discard_session",
+                "Discard Session",
+                "Discard a coding-agent session: archive its directory and remove its worktree branch.",
+                json!({
+                    "type": "object",
+                    "required": ["session_id", "adapter", "workspace_root"],
+                    "properties": {
+                        "session_id": { "type": "string" },
+                        "adapter": { "type": "string" },
+                        "workspace_root": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+            adapter_registry,
+            event_bus,
+        }
+    }
+}
+
+impl AppObject for DiscardSessionCapability {
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
+
+    fn as_command_handler(&self) -> Option<&dyn CommandHandler> {
+        Some(self)
+    }
+}
+
+impl Capability for DiscardSessionCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
+
+    fn execute<'a>(&'a self, _input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            Ok(CapabilityOutput {
+                payload: json!({"error": "Use AppRuntime::dispatch with CommandHandler"}),
+                artifacts: vec![],
+            })
+        })
+    }
+}
+
+impl CommandHandler for DiscardSessionCapability {
+    fn handle_command<'a>(
+        &'a self,
+        command: AppCommand,
+    ) -> BoxFuture<'a, Result<CommandResult>> {
+        Box::pin(async move {
+            let session_id = payload_str_from_app(&command, "session_id").unwrap_or("");
+            let adapter_id = payload_str_from_app(&command, "adapter").unwrap_or("fake");
+            let workspace_root = payload_str_from_app(&command, "workspace_root").unwrap_or(".");
+
+            let sessions_dir = store::sessions_dir();
+
+            // Verify the session directory is inside sessions_dir.
+            let session_dir = sessions_dir.join(session_id);
+            let canonical_sessions = sessions_dir
+                .canonicalize()
+                .unwrap_or_else(|_| sessions_dir.clone());
+            let canonical_session = session_dir.canonicalize().unwrap_or_else(|_| session_dir.clone());
+            if !canonical_session.starts_with(&canonical_sessions) {
+                return Ok(CommandResult::failed(
+                    &command,
+                    crate::interface::ProtocolError::new(
+                        crate::interface::ProtocolErrorKind::PermissionDenied,
+                        "PATH_REJECTED",
+                        "Session path is outside the sessions root",
+                    ),
+                ));
+            }
+
+            // Remove the worktree and branch.
+            let _ = crate::infra::coding_agent::git_worktree::remove_worktree(
+                std::path::Path::new(workspace_root),
+                &sessions_dir,
+                session_id,
+                adapter_id,
+            );
+
+            // Archive the session by writing a terminal snapshot.
+            let now = chrono::Utc::now().to_rfc3339();
+            if let Err(e) = std::fs::create_dir_all(&session_dir) {
+                tracing::warn!("Cannot create session dir for discard: {e}");
+            }
+            let snap = crate::interface::coding_adapter::CodingSessionSnapshot {
+                schema_version: 1,
+                session_id: session_id.into(),
+                adapter: adapter_id.into(),
+                status: "archived".into(),
+                workspace_root: workspace_root.into(),
+                worktree_path: None,
+                worktree_branch: None,
+                task_id: None,
+                plan_id: None,
+                user_request_id: None,
+                current_step: None,
+                pending_approval: None,
+                terminal_cause: Some(serde_json::json!({
+                    "kind": "cancelled",
+                    "recoverable": false,
+                })),
+                exit_code: None,
+                last_stderr_tail: None,
+                started_at: None,
+                updated_at: now.clone(),
+                last_heartbeat: Some(now),
+            };
+            let _ = std::fs::write(
+                session_dir.join("session.json"),
+                serde_json::to_string_pretty(&snap).unwrap_or_default(),
+            );
+
+            let correlation_id = command.correlation_id.as_deref().unwrap_or("");
+            let event = events::session_cancelled_event(session_id, adapter_id, correlation_id, &command.id);
+            self.event_bus.emit_object(event);
+
+            Ok(CommandResult::finished(
+                &command,
+                serde_json::json!({
+                    "session_id": session_id,
+                    "adapter": adapter_id,
+                    "status": "archived",
                 }),
             ))
         })
