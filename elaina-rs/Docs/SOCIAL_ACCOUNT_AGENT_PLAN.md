@@ -50,6 +50,28 @@ through visible, user-approved browser/manual workflows. Personal account
 automation is a compliance and trust risk, so it should not be the first
 implementation path.
 
+Dedicated test personal accounts are useful, but they do not change the route
+classification:
+
+```text
+Dedicated test account + official bot/API
+  Preferred when the platform allows it. Treat the account as a formal connector
+  identity and follow the normal approval/audit path.
+
+Dedicated test account + visible browser/manual assist
+  Allowed for experiments. The user owns login, Elaina drafts and proposes
+  actions, and every send/submit stays visible and confirmable.
+
+Dedicated test account + unofficial simulated client
+  Research-only. Do not attach this to AppRuntime, memory, coding-agent approval,
+  or production connector settings. It can validate feasibility in isolation, but
+  it must not become the default social-account agent path.
+```
+
+The reason is practical rather than moralistic: a throwaway account reduces
+blast radius, but it does not make unofficial protocol automation stable,
+auditable, or platform-compliant.
+
 ## Product Scope
 
 Social account Agent functionality should cover four surfaces:
@@ -401,7 +423,9 @@ QQ message: /approve approval_123
 
 ## Browser-Assisted Personal Account Mode
 
-This is not the preferred route. Keep it as an emergency/manual experiment only:
+This is not the preferred route for production. It is acceptable for a dedicated
+test account or manual-assist prototype when the account owner is present and
+the browser remains visible:
 
 ```text
 Elaina may open a visible browser window.
@@ -415,6 +439,19 @@ Every submit/send action requires visible confirmation.
 
 This mode is useful for validating UX ideas but should not become the production
 social-account integration.
+
+Test-account experiment rules:
+
+```text
+Use a dedicated account with no sensitive personal history.
+Run in a sandbox group or allowlisted conversation.
+Keep outbound messages behind explicit confirmation.
+Keep coding-agent approvals on the existing approve_step path.
+Do not persist cookies, passwords, QR login state, or device fingerprints.
+Do not run headless or unattended.
+Do not merge this path into the connector registry until an official or clearly
+authorized API route exists.
+```
 
 ## Implementation Slices
 
@@ -517,8 +554,10 @@ Outbound autonomy:
   explicitly configured FAQ/status responses.
 
 Personal account support:
-  Keep manual-assist only unless a platform provides an official personal
-  account API with clear authorization and operating rules.
+  Dedicated test personal accounts may be used for visible manual-assist
+  experiments. Keep unofficial simulated-client automation isolated from
+  AppRuntime unless a platform provides an official personal account API with
+  clear authorization and operating rules.
 ```
 
 ## References
