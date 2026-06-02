@@ -323,6 +323,9 @@ export const SettingsTabOSConsole = ({
                 <pre className="mt-3 max-h-24 overflow-auto rounded-xl border border-[var(--elaina-border-glass)] bg-black/40 p-3 font-mono text-[10px] leading-relaxed text-amber-100/85">
                   pending: {formatUnknown(selectedCodingSession.pending_approval)}
                 </pre>
+                <pre className="mt-3 max-h-24 overflow-auto rounded-xl border border-[var(--elaina-border-glass)] bg-black/40 p-3 font-mono text-[10px] leading-relaxed text-sky-100/85">
+                  control: {formatUnknown(selectedCodingSession.last_control_result)}
+                </pre>
                 <pre className="mt-3 max-h-44 overflow-auto rounded-xl border border-[var(--elaina-border-glass)] bg-black/45 p-3 font-mono text-[10px] leading-relaxed text-emerald-100/85">
                   {codingAgentSessionDetail?.log_tail || selectedCodingSession.last_stderr_tail || "(empty log)"}
                 </pre>

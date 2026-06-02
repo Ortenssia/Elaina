@@ -125,6 +125,9 @@ pub struct CodingSessionSnapshot {
     /// Last captured stderr tail (for diagnostics).
     #[serde(default)]
     pub last_stderr_tail: Option<String>,
+    /// Result of the latest live-control attempt, such as send_message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_control_result: Option<serde_json::Value>,
     /// ISO 8601: when the session was started.
     #[serde(default)]
     pub started_at: Option<String>,

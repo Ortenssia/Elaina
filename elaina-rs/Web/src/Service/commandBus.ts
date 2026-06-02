@@ -744,6 +744,7 @@ export interface CodingAgentSession {
   pid?: number | null;
   exit_code?: number | null;
   last_stderr_tail?: string | null;
+  last_control_result?: unknown | null;
   started_at?: string | null;
   updated_at: string;
   last_heartbeat?: string | null;
@@ -787,6 +788,7 @@ export interface CodingAgentCommandStatus {
   approval_id?: string;
   granted?: boolean;
   action_kind?: string;
+  control_result?: unknown | null;
 }
 
 export interface CodingAgentDiffSummary {

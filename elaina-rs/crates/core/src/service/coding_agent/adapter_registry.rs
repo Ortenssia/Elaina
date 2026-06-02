@@ -69,7 +69,11 @@ impl AdapterRegistry {
     ///
     /// If the session does not belong to a registered adapter return
     /// a diagnostic snapshot rather than an error.
-    pub async fn read_session_status(&self, session_id: &str, adapter_id: &str) -> CodingSessionSnapshot {
+    pub async fn read_session_status(
+        &self,
+        session_id: &str,
+        adapter_id: &str,
+    ) -> CodingSessionSnapshot {
         match self.get(adapter_id) {
             Ok(adapter) => match adapter.read_status(session_id).await {
                 Ok(snap) => snap,
@@ -92,8 +96,9 @@ impl AdapterRegistry {
                         "recovery_hint": "The adapter could not read this session"
                     })),
                     pid: None,
-                exit_code: None,
+                    exit_code: None,
                     last_stderr_tail: None,
+                    last_control_result: None,
                     started_at: None,
                     updated_at: chrono::Utc::now().to_rfc3339(),
                     last_heartbeat: None,
@@ -120,6 +125,7 @@ impl AdapterRegistry {
                 pid: None,
                 exit_code: None,
                 last_stderr_tail: None,
+                last_control_result: None,
                 started_at: None,
                 updated_at: chrono::Utc::now().to_rfc3339(),
                 last_heartbeat: None,

@@ -436,6 +436,24 @@ The runtime may add `session_id`, `worktree_path`, and `worktree_branch`
 before the adapter starts. Those generated fields must be persisted in the same
 session record the adapter writes.
 
+Minimum `send_message` payload:
+
+```json
+{
+  "schema_id": "elaina.coding_agent.send_message",
+  "schema_version": "0.1",
+  "session_id": "coding_session_...",
+  "adapter": "codex",
+  "text": "Continue from the reviewed plan"
+}
+```
+
+The command result includes `control_result`. Fake sessions may report
+`{"kind":"delivered","delivery":"fake_control_channel"}`. Codex and Claude
+Code currently report
+`{"kind":"unsupported_control","delivery":"recorded_only"}` until durable
+PTY/stdin live delivery is implemented.
+
 Minimum `approve_step` payload:
 
 ```json
@@ -500,6 +518,8 @@ Recommended feature event names:
 coding_agent_session_started
 coding_agent_log_delta
 coding_agent_status_changed
+coding_agent_message_sent
+coding_agent_message_unsupported
 coding_agent_approval_required
 coding_agent_diff_collected
 coding_agent_artifacts_collected
@@ -543,9 +563,11 @@ methods above. The Settings controller and OS Console Coding Agents panel now
 render sessions, selected detail, log tail, diff, artifacts, diagnostics, and
 start/inspect/message/cancel/approve/reject/discard controls through
 CommandBus. Non-fake adapter starts require visible PC confirmation and request
-ask_before_mutation. Durable live delivery for follow-up messages, backend
-action-specific pending-approval generation beyond diff-review commit, and the
-richer dialogue pre-start plan card remain Closure Loop 4 work.
+ask_before_mutation. Follow-up messages now return a visible `control_result`:
+fake sessions report delivered; Codex/Claude Code report recorded-only
+unsupported control. Durable live delivery for Codex/Claude follow-up messages,
+backend action-specific pending-approval generation beyond diff-review commit,
+and the richer dialogue pre-start plan card remain Closure Loop 4 work.
 ```
 
 Mobile-originated requests must preserve:

@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use crate::interface::bus::EventBus;
 use crate::interface::capability::{
-    Capability, CapabilityDescriptor, CapabilityInput, CapabilityOutput, CapabilityKind,
+    Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
 };
 use crate::interface::command::{AppCommand, CommandHandler, CommandResult};
 use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
@@ -364,15 +364,11 @@ impl Capability for StartSessionCapability {
 }
 
 impl CommandHandler for StartSessionCapability {
-    fn handle_command<'a>(
-        &'a self,
-        command: AppCommand,
-    ) -> BoxFuture<'a, Result<CommandResult>> {
+    fn handle_command<'a>(&'a self, command: AppCommand) -> BoxFuture<'a, Result<CommandResult>> {
         Box::pin(async move {
             let adapter_id = payload_str_from_app(&command, "adapter").unwrap_or("fake");
             let goal = payload_str_from_app(&command, "goal").unwrap_or("");
-            let workspace_root = payload_str_from_app(&command, "workspace_root")
-                .unwrap_or(".");
+            let workspace_root = payload_str_from_app(&command, "workspace_root").unwrap_or(".");
             let correlation_id = command.correlation_id.as_deref().unwrap_or("");
 
             let snap = runner::start_session(
@@ -464,22 +460,27 @@ impl Capability for SendMessageCapability {
 }
 
 impl CommandHandler for SendMessageCapability {
-    fn handle_command<'a>(
-        &'a self,
-        command: AppCommand,
-    ) -> BoxFuture<'a, Result<CommandResult>> {
+    fn handle_command<'a>(&'a self, command: AppCommand) -> BoxFuture<'a, Result<CommandResult>> {
         Box::pin(async move {
             let adapter_id = payload_str_from_app(&command, "adapter").unwrap_or("fake");
             let session_id = payload_str_from_app(&command, "session_id").unwrap_or("");
             let text = payload_str_from_app(&command, "text").unwrap_or("");
 
-            let snap = runner::send_message(
-                &self.adapter_registry,
-                adapter_id,
-                session_id,
-                text,
-            )
-            .await?;
+            let snap =
+                runner::send_message(&self.adapter_registry, adapter_id, session_id, text).await?;
+            let control_result = snap.last_control_result.clone();
+            let event_name = control_result
+                .as_ref()
+                .and_then(|value| value.get("kind"))
+                .and_then(serde_json::Value::as_str)
+                .map(|kind| {
+                    if kind == "unsupported_control" {
+                        "coding_agent_message_unsupported"
+                    } else {
+                        "coding_agent_message_sent"
+                    }
+                })
+                .unwrap_or("coding_agent_message_sent");
 
             // Emit a simple message-delta event
             self.event_bus.emit_object(
@@ -493,10 +494,11 @@ impl CommandHandler for SendMessageCapability {
                 .with_causation(&command.id)
                 .with_status(crate::interface::OperationStatus::Delta)
                 .with_payload(serde_json::json!({
-                    "event": "coding_agent_message_sent",
+                    "event": event_name,
                     "session_id": session_id,
                     "adapter": adapter_id,
                     "text": text,
+                    "control_result": control_result,
                 })),
             );
 
@@ -506,6 +508,7 @@ impl CommandHandler for SendMessageCapability {
                     "session_id": snap.session_id,
                     "adapter": snap.adapter,
                     "status": snap.status,
+                    "control_result": snap.last_control_result,
                 }),
             ))
         })
@@ -575,23 +578,20 @@ impl Capability for CancelSessionCapability {
 }
 
 impl CommandHandler for CancelSessionCapability {
-    fn handle_command<'a>(
-        &'a self,
-        command: AppCommand,
-    ) -> BoxFuture<'a, Result<CommandResult>> {
+    fn handle_command<'a>(&'a self, command: AppCommand) -> BoxFuture<'a, Result<CommandResult>> {
         Box::pin(async move {
             let adapter_id = payload_str_from_app(&command, "adapter").unwrap_or("fake");
             let session_id = payload_str_from_app(&command, "session_id").unwrap_or("");
 
-            runner::cancel_session(
-                &self.adapter_registry,
-                adapter_id,
-                session_id,
-            )
-            .await?;
+            runner::cancel_session(&self.adapter_registry, adapter_id, session_id).await?;
 
             let correlation_id = command.correlation_id.as_deref().unwrap_or("");
-            let event = events::session_cancelled_event(session_id, adapter_id, correlation_id, &command.id);
+            let event = events::session_cancelled_event(
+                session_id,
+                adapter_id,
+                correlation_id,
+                &command.id,
+            );
             self.event_bus.emit_object(event);
 
             Ok(CommandResult::finished(
@@ -682,13 +682,15 @@ impl Capability for CollectDiffCapability {
 
             let sessions_dir = store::sessions_dir();
             let worktree = sessions_dir.join(session_id).join("worktree");
-            let summary = crate::infra::coding_agent::diff::collect_diff(&worktree)
-                .unwrap_or_else(|_| crate::infra::coding_agent::diff::DiffSummary {
-                    changed_files: vec![],
-                    diff_text: String::new(),
-                    diff_truncated: false,
-                    file_count: 0,
-                    shortstat: None,
+            let summary =
+                crate::infra::coding_agent::diff::collect_diff(&worktree).unwrap_or_else(|_| {
+                    crate::infra::coding_agent::diff::DiffSummary {
+                        changed_files: vec![],
+                        diff_text: String::new(),
+                        diff_truncated: false,
+                        file_count: 0,
+                        shortstat: None,
+                    }
                 });
 
             if summary.file_count > 0 {
@@ -876,10 +878,7 @@ impl Capability for ApproveStepCapability {
 }
 
 impl CommandHandler for ApproveStepCapability {
-    fn handle_command<'a>(
-        &'a self,
-        command: AppCommand,
-    ) -> BoxFuture<'a, Result<CommandResult>> {
+    fn handle_command<'a>(&'a self, command: AppCommand) -> BoxFuture<'a, Result<CommandResult>> {
         Box::pin(async move {
             let session_id = payload_str_from_app(&command, "session_id").unwrap_or("");
             let approval_id = payload_str_from_app(&command, "approval_id").unwrap_or("");
@@ -888,7 +887,8 @@ impl CommandHandler for ApproveStepCapability {
                 .get("granted")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let action_kind_str = payload_str_from_app(&command, "action_kind").unwrap_or("dangerous_command");
+            let action_kind_str =
+                payload_str_from_app(&command, "action_kind").unwrap_or("dangerous_command");
 
             // Parse action kind.
             let action_kind = parse_approval_kind(action_kind_str);
@@ -942,7 +942,8 @@ impl CommandHandler for ApproveStepCapability {
             // Execute the typed action if granted.
             let mut action_status = "confirmed";
             let sessions_dir = store::sessions_dir();
-            let workspace_root_val = payload_str_from_app(&command, "workspace_root").unwrap_or(".");
+            let workspace_root_val =
+                payload_str_from_app(&command, "workspace_root").unwrap_or(".");
 
             if granted {
                 let action_result = execute_approval_action(
@@ -1001,13 +1002,7 @@ fn execute_approval_action(
         approval::ApprovalKind::MergeToBase => {
             // Merge the session worktree branch into the current branch.
             let output = std::process::Command::new("git")
-                .args([
-                    "-C",
-                    workspace_root,
-                    "merge",
-                    "--no-ff",
-                    "HEAD",
-                ])
+                .args(["-C", workspace_root, "merge", "--no-ff", "HEAD"])
                 .output()
                 .map_err(|e| crate::AppError::Io(e))?;
             if !output.status.success() {
@@ -1026,9 +1021,7 @@ fn execute_approval_action(
                 .map_err(|e| crate::AppError::Io(e))?;
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(crate::AppError::Other(format!(
-                    "git add failed: {stderr}"
-                )));
+                return Err(crate::AppError::Other(format!("git add failed: {stderr}")));
             }
             let output2 = std::process::Command::new("git")
                 .args([
@@ -1060,9 +1053,7 @@ fn execute_approval_action(
                 .map_err(|e| crate::AppError::Io(e))?;
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(crate::AppError::Other(format!(
-                    "git push failed: {stderr}"
-                )));
+                return Err(crate::AppError::Other(format!("git push failed: {stderr}")));
             }
             Ok(())
         }
@@ -1079,8 +1070,7 @@ fn execute_approval_action(
             }
             Ok(())
         }
-        approval::ApprovalKind::DependencyInstall
-        | approval::ApprovalKind::DangerousCommand => {
+        approval::ApprovalKind::DependencyInstall | approval::ApprovalKind::DangerousCommand => {
             // These require tool-specific CLI knowledge. Recorded as approved
             // but physical execution waits for adapter support.
             tracing::info!(
@@ -1156,10 +1146,7 @@ impl Capability for DiscardSessionCapability {
 }
 
 impl CommandHandler for DiscardSessionCapability {
-    fn handle_command<'a>(
-        &'a self,
-        command: AppCommand,
-    ) -> BoxFuture<'a, Result<CommandResult>> {
+    fn handle_command<'a>(&'a self, command: AppCommand) -> BoxFuture<'a, Result<CommandResult>> {
         Box::pin(async move {
             let session_id = payload_str_from_app(&command, "session_id").unwrap_or("");
             let adapter_id = payload_str_from_app(&command, "adapter").unwrap_or("fake");
@@ -1172,7 +1159,9 @@ impl CommandHandler for DiscardSessionCapability {
             let canonical_sessions = sessions_dir
                 .canonicalize()
                 .unwrap_or_else(|_| sessions_dir.clone());
-            let canonical_session = session_dir.canonicalize().unwrap_or_else(|_| session_dir.clone());
+            let canonical_session = session_dir
+                .canonicalize()
+                .unwrap_or_else(|_| session_dir.clone());
             if !canonical_session.starts_with(&canonical_sessions) {
                 return Ok(CommandResult::failed(
                     &command,
@@ -1217,6 +1206,7 @@ impl CommandHandler for DiscardSessionCapability {
                 pid: None,
                 exit_code: None,
                 last_stderr_tail: None,
+                last_control_result: None,
                 started_at: None,
                 updated_at: now.clone(),
                 last_heartbeat: Some(now),
@@ -1227,7 +1217,12 @@ impl CommandHandler for DiscardSessionCapability {
             );
 
             let correlation_id = command.correlation_id.as_deref().unwrap_or("");
-            let event = events::session_cancelled_event(session_id, adapter_id, correlation_id, &command.id);
+            let event = events::session_cancelled_event(
+                session_id,
+                adapter_id,
+                correlation_id,
+                &command.id,
+            );
             self.event_bus.emit_object(event);
 
             Ok(CommandResult::finished(

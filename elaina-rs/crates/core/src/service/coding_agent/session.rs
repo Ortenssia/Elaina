@@ -64,6 +64,8 @@ pub struct CodingAgentSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_cause: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_control_result: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
     pub updated_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

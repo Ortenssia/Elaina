@@ -27,12 +27,12 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 | Phase 2 | ✅ Complete | `CodingToolAdapter` trait, fake adapter (4 tests), MCP contract types, `AdapterRegistry` (3 tests) |
 | Phase 3 | ✅ Backend session loop wired | Write capabilities are registered as dual-role `CommandHandler`s. Worktree-first start exists. Codex and Claude Code adapters use `SessionProcess::spawn()` and persist PID/worktree metadata in `session.json`. |
 | Phase 4 | ⚠️ Review surface + pending approval wired, action loop partial | `collect_diff`, `collect_artifacts`, `approve_step`, and `discard_session` are registered. Diff/discard use session worktree paths. Diff review persists a commit pending approval in `session.json`; approval decisions clear it and execute typed commit/merge/delete/push/reset paths, while dependency-install/dangerous-command remain recorded-only until adapter support lands. |
-| Phase 5 | ⚠️ Backend dialogue dispatch + PC operator surface wired, approval UX partial | `coding_intent.rs` is called by `DialogueService`; high-confidence requests dispatch `coding_agent_start_session` through the runtime/security path. Frontend `CommandBus` and the OS Console Coding Agents panel expose session read/start/inspect/send/cancel/approve/reject/discard controls. Rich dialogue plan approval and durable adapter live-control hardening are still deferred. |
+| Phase 5 | ⚠️ Backend dialogue dispatch + PC operator surface wired, approval UX partial | `coding_intent.rs` is called by `DialogueService`; high-confidence requests dispatch `coding_agent_start_session` through the runtime/security path. Frontend `CommandBus` and the OS Console Coding Agents panel expose session read/start/inspect/send/cancel/approve/reject/discard controls. `send_message` now returns a structured `last_control_result`: fake sessions report delivered, while Codex/Claude Code report recorded-only `unsupported_control` until live PTY/stdin support lands. Rich dialogue plan approval is still deferred. |
 | Phase 6 | 🔮 Future | WSL/Sandbox/Remote isolation |
 
 **Current validation:**
 ```text
-cargo test -p elaina-core:  237 passed, 0 failed, 6 ignored
+cargo test -p elaina-core:  240 passed, 0 failed, 6 ignored
 npm run check:release-gate from Web/:  Release gate check passed
 ```
 
@@ -57,7 +57,7 @@ settings_read { scope: "coding_agent_session", id }
 
 **Deferred to future:**
 ```text
-Frontend coding-agent UI panel                     → Closure Loop 4 (CommandBus + OS Console session/message/approval panel wired; rich dialogue plan pending)
+Frontend coding-agent UI panel                     → Closure Loop 4 (CommandBus + OS Console session/message/approval panel wired; send_message control result visible; rich dialogue plan pending)
 Mobile protocol surface                            → Closure Loop 5
 MCP server extraction                              → Closure Loop 6
 ```
@@ -89,13 +89,14 @@ done  - Codex and Claude Code adapters both use SessionProcess::spawn()
 done  - cancel_session kills the process by persisted PID before marking cancelled
 done  - goal is passed as primary CLI argument to Codex/Claude spawn
 done  - send_message appends message text to session.log and writes structured messages.jsonl
+done  - send_message returns `last_control_result`: fake delivers through a test control channel; Codex/Claude Code report recorded-only `unsupported_control`
 ```
 
 Implementation route:
 
 1. Keep `CodingToolAdapter` as the only service-facing boundary.
 2. Add an adapter-owned live process registry for same-runtime cancellation and
-   message delivery.
+   durable Codex/Claude Code message delivery.
 3. Define restart behavior explicitly: either reattach through a durable
    control channel, or downgrade active sessions to observable-only with a
    clear diagnostic.
@@ -2009,8 +2010,9 @@ Patch order:
 
 1. Add the visible pre-start approval path for high-confidence dialogue coding
    requests before a real Codex or Claude Code session starts.
-2. Harden backend session control so `send_message` either reaches a live
-   adapter control channel or returns a structured unsupported-control result.
+2. Done: harden backend session control so `send_message` either reaches a
+   fake adapter control channel or returns a structured unsupported-control
+   result for Codex/Claude Code.
 3. Harden `cancel_session` so same-runtime processes can be cancelled through a
    live handle and restart recovery reports whether PID-based cancellation is
    supported.
@@ -2027,8 +2029,8 @@ The PC UI can start, observe, send a protocol message, cancel when supported,
 review diff/artifacts, approve or reject pending approval steps, and discard a
 fake/codex/claude_code coding-agent session through CommandBus/AppRuntime. Real
 Codex/Claude starts require visible PC confirmation and `ask_before_mutation`,
-while durable live delivery and rich dialogue plan approval still need
-hardening.
+while durable Codex/Claude live delivery and rich dialogue plan approval still
+need hardening.
 MCP extraction has not started yet.
 ```
 

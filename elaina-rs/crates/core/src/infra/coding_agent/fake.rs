@@ -73,6 +73,7 @@ impl CodingToolAdapter for FakeAdapter {
         vec![
             "read_status".into(),
             "read_log_tail".into(),
+            "send_message".into(),
         ]
     }
 
@@ -83,7 +84,13 @@ impl CodingToolAdapter for FakeAdapter {
         Box::pin(async move {
             let now = Utc::now().to_rfc3339();
             let id = request.session_id.clone().unwrap_or_else(|| {
-                format!("cs_{}", now.replace(&['-', ':', 'T', 'Z'][..], "").chars().take(15).collect::<String>())
+                format!(
+                    "cs_{}",
+                    now.replace(&['-', ':', 'T', 'Z'][..], "")
+                        .chars()
+                        .take(15)
+                        .collect::<String>()
+                )
             });
 
             let snap = CodingSessionSnapshot {
@@ -103,6 +110,7 @@ impl CodingToolAdapter for FakeAdapter {
                 pid: None,
                 exit_code: None,
                 last_stderr_tail: None,
+                last_control_result: None,
                 started_at: Some(now.clone()),
                 updated_at: now.clone(),
                 last_heartbeat: Some(now),
@@ -125,10 +133,22 @@ impl CodingToolAdapter for FakeAdapter {
     fn send_message<'a>(
         &'a self,
         session_id: &'a str,
-        _message: CodingAgentMessage,
+        message: CodingAgentMessage,
     ) -> BoxFuture<'a, Result<CodingSessionSnapshot>> {
         Box::pin(async move {
             let mut snap = self.read_session_json(session_id)?;
+            let now = Utc::now().to_rfc3339();
+            snap.current_step = Some(message.text.clone());
+            snap.last_control_result = Some(serde_json::json!({
+                "kind": "delivered",
+                "action": "send_message",
+                "supported": true,
+                "delivery": "fake_control_channel",
+                "adapter": "fake",
+                "session_id": session_id,
+                "timestamp": now,
+                "has_approval": message.approval.is_some(),
+            }));
             snap.updated_at = Utc::now().to_rfc3339();
             self.write_session_json(&snap)?;
             Ok(snap)
@@ -170,8 +190,7 @@ mod tests {
 
     #[tokio::test]
     async fn fake_adapter_start_session_writes_session_json() {
-        let tmp = std::env::temp_dir()
-            .join(format!("elaina_ca_fake_start_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("elaina_ca_fake_start_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
 
         let adapter = FakeAdapter::new(tmp.clone());
@@ -194,9 +213,7 @@ mod tests {
         assert!(snap.session_id.len() > 0);
 
         // Verify file was written
-        let session_file = tmp
-            .join(&snap.session_id)
-            .join("session.json");
+        let session_file = tmp.join(&snap.session_id).join("session.json");
         assert!(session_file.exists());
 
         let _ = fs::remove_dir_all(&tmp);
@@ -204,8 +221,8 @@ mod tests {
 
     #[tokio::test]
     async fn fake_adapter_status_round_trips() {
-        let tmp = std::env::temp_dir()
-            .join(format!("elaina_ca_fake_status_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("elaina_ca_fake_status_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
 
         let adapter = FakeAdapter::new(tmp.clone());
@@ -232,8 +249,8 @@ mod tests {
 
     #[tokio::test]
     async fn fake_adapter_cancel_session_marks_cancelled() {
-        let tmp = std::env::temp_dir()
-            .join(format!("elaina_ca_fake_cancel_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("elaina_ca_fake_cancel_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
 
         let adapter = FakeAdapter::new(tmp.clone());
@@ -254,6 +271,51 @@ mod tests {
         adapter.cancel_session(&started.session_id).await.unwrap();
         let read = adapter.read_status(&started.session_id).await.unwrap();
         assert_eq!(read.status, "cancelled");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn fake_adapter_send_message_records_delivered_control_result() {
+        let tmp =
+            std::env::temp_dir().join(format!("elaina_ca_fake_message_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let adapter = FakeAdapter::new(tmp.clone());
+        let req = CodingAgentStartRequest {
+            adapter: "fake".into(),
+            workspace_root: "F:/Elaina".into(),
+            goal: "Test message".into(),
+            session_id: None,
+            worktree_path: None,
+            worktree_branch: None,
+            network_required: false,
+            network_purpose: None,
+            approval_policy: "ask_before_mutation".into(),
+            correlation_id: None,
+        };
+
+        let started = adapter.start_session(req).await.unwrap();
+        let snap = adapter
+            .send_message(
+                &started.session_id,
+                CodingAgentMessage {
+                    text: "continue with the implementation".into(),
+                    approval: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(snap.status, "running");
+        assert_eq!(
+            snap.last_control_result.as_ref().unwrap()["kind"],
+            "delivered"
+        );
+        assert_eq!(
+            snap.last_control_result.as_ref().unwrap()["delivery"],
+            "fake_control_channel"
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }

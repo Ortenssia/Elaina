@@ -109,8 +109,9 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
                     updated_at: now.clone(),
                     last_heartbeat: Some(now),
                     pid: None,
-                exit_code: None,
+                    exit_code: None,
                     last_stderr_tail: Some("Claude Code CLI is not installed".into()),
+                    last_control_result: None,
                 };
                 self.write_session(&snap)?;
                 return Ok(snap);
@@ -138,12 +139,9 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
             ));
 
             // Spawn the real process with the goal as the primary instruction.
-            session_proc.spawn(
-                &binary_str,
-                &[request.goal.clone()],
-                &cwd,
-                &[],
-            ).await?;
+            session_proc
+                .spawn(&binary_str, &[request.goal.clone()], &cwd, &[])
+                .await?;
 
             let pid = session_proc.pid().ok();
 
@@ -211,6 +209,7 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
                 pid,
                 exit_code: None,
                 last_stderr_tail: None,
+                last_control_result: None,
                 started_at: Some(now.clone()),
                 updated_at: now.clone(),
                 last_heartbeat: Some(now),
@@ -226,7 +225,10 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
         message: CodingAgentMessage,
     ) -> BoxFuture<'a, Result<CodingSessionSnapshot>> {
         Box::pin(async move {
-            let log_path = self.session_dir(session_id).join("logs").join("session.log");
+            let log_path = self
+                .session_dir(session_id)
+                .join("logs")
+                .join("session.log");
             if let Ok(mut file) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -251,7 +253,23 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
                 let _ = writeln!(mfile, "{}", entry);
             }
             let mut snap = self.read_session(session_id)?;
-            snap.current_step = Some(message.text.clone());
+            let now = Utc::now().to_rfc3339();
+            snap.current_step = Some(format!(
+                "message recorded; live control unsupported: {}",
+                message.text
+            ));
+            snap.last_control_result = Some(serde_json::json!({
+                "kind": "unsupported_control",
+                "action": "send_message",
+                "supported": false,
+                "delivery": "recorded_only",
+                "adapter": "claude_code",
+                "session_id": session_id,
+                "timestamp": now,
+                "reason": "This Claude Code session was started without an attached live stdin/PTY control channel.",
+                "recovery_hint": "Review the session log or start a new Claude Code session with the updated goal. Durable live delivery requires adapter PTY/stdin support.",
+                "has_approval": message.approval.is_some(),
+            }));
             snap.updated_at = Utc::now().to_rfc3339();
             self.write_session(&snap)?;
             Ok(snap)
@@ -284,6 +302,55 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
             self.write_session(&snap)?;
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interface::coding_adapter::CodingToolAdapter;
+
+    #[tokio::test]
+    async fn claude_send_message_reports_recorded_only_unsupported_control() {
+        let tmp =
+            std::env::temp_dir().join(format!("elaina_ca_claude_message_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let session_id = "cs_claude_control";
+        let session_dir = tmp.join(session_id);
+        fs::create_dir_all(session_dir.join("logs")).unwrap();
+        fs::write(
+            session_dir.join("session.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "session_id": session_id,
+                "adapter": "claude_code",
+                "status": "running",
+                "workspace_root": "F:/Elaina",
+                "updated_at": "2026-06-02T00:00:00Z"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let adapter = ClaudeCodeAdapter::new(tmp.clone());
+        let snap = adapter
+            .send_message(
+                session_id,
+                CodingAgentMessage {
+                    text: "continue".into(),
+                    approval: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let control = snap.last_control_result.unwrap();
+        assert_eq!(control["kind"], "unsupported_control");
+        assert_eq!(control["delivery"], "recorded_only");
+        assert_eq!(control["adapter"], "claude_code");
+        assert!(tmp.join(session_id).join("messages.jsonl").exists());
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
 
