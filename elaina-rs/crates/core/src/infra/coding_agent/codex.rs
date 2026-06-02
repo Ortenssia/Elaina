@@ -111,7 +111,8 @@ impl CodingToolAdapter for CodexAdapter {
                     started_at: Some(now.clone()),
                     updated_at: now.clone(),
                     last_heartbeat: Some(now),
-                    exit_code: None,
+                    pid: None,
+                exit_code: None,
                     last_stderr_tail: Some("Codex CLI is not installed".into()),
                 };
                 self.write_session(&snap)?;
@@ -211,6 +212,7 @@ impl CodingToolAdapter for CodexAdapter {
                 current_step: Some(request.goal),
                 pending_approval: None,
                 terminal_cause: None,
+                pid: None,
                 exit_code: None,
                 last_stderr_tail: None,
                 started_at: Some(now.clone()),

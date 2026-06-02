@@ -1145,6 +1145,7 @@ impl CommandHandler for DiscardSessionCapability {
                     "kind": "cancelled",
                     "recoverable": false,
                 })),
+                pid: None,
                 exit_code: None,
                 last_stderr_tail: None,
                 started_at: None,

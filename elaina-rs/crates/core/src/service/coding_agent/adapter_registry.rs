@@ -91,7 +91,8 @@ impl AdapterRegistry {
                         "recoverable": false,
                         "recovery_hint": "The adapter could not read this session"
                     })),
-                    exit_code: None,
+                    pid: None,
+                exit_code: None,
                     last_stderr_tail: None,
                     started_at: None,
                     updated_at: chrono::Utc::now().to_rfc3339(),
@@ -116,6 +117,7 @@ impl AdapterRegistry {
                     "recoverable": false,
                     "recovery_hint": "Unknown adapter"
                 })),
+                pid: None,
                 exit_code: None,
                 last_stderr_tail: None,
                 started_at: None,

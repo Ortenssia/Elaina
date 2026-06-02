@@ -116,6 +116,9 @@ pub struct CodingSessionSnapshot {
     /// Terminal cause set when status is failed or cancelled.
     #[serde(default)]
     pub terminal_cause: Option<serde_json::Value>,
+    /// Process ID of the spawned coding tool (for cross-restart reattach).
+    #[serde(default)]
+    pub pid: Option<u32>,
     /// Process exit code (if the process has terminated).
     #[serde(default)]
     pub exit_code: Option<i32>,
