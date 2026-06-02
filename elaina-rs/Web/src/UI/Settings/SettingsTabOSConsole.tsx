@@ -10,6 +10,7 @@ import type {
   InternalMonologueSnapshot,
   LifeIntentSnapshot,
   LifeStateSnapshot,
+  LifeNarrativeSnapshot,
   MemoryCounts,
   MemoryProfile,
   ProactiveModeId,
@@ -23,9 +24,10 @@ import type {
   TaskRecord,
   V3ReleaseGateSnapshot,
 } from "../../Service/commandBus";
+import { commandBus } from "../../Service/commandBus";
 import type { SettingsTab } from "../../Service/settingsTypes";
 import type { TtsServiceStatus } from "../../Service/tts";
-import type { ReactNode } from "react";
+import { useState, useEffect, type ReactNode } from "react";
 
 interface SettingsTabOSConsoleProps {
   settingsTab: SettingsTab;
@@ -33,6 +35,7 @@ interface SettingsTabOSConsoleProps {
   proactiveOs: ProactiveOsSnapshot | null;
   diagnosticsBundle: DiagnosticsBundle | null;
   lifeState: LifeStateSnapshot | null;
+  lifeNarrative: LifeNarrativeSnapshot | null;
   lifeIntents: LifeIntentSnapshot | null;
   internalMonologue: InternalMonologueSnapshot | null;
   v3ReleaseGate: V3ReleaseGateSnapshot | null;
@@ -192,6 +195,7 @@ export const SettingsTabOSConsole = ({
   proactiveOs,
   diagnosticsBundle,
   lifeState,
+  lifeNarrative,
   lifeIntents,
   internalMonologue,
   v3ReleaseGate,
@@ -234,6 +238,29 @@ export const SettingsTabOSConsole = ({
   onWriteDiagnosticsBundle,
   onWriteV3ReleaseEvidence,
 }: SettingsTabOSConsoleProps) => {
+  const [selectedDiaryPath, setSelectedDiaryPath] = useState<string | null>(null);
+  const [diaryContent, setDiaryContent] = useState<string | null>(null);
+  const [diaryLoading, setDiaryLoading] = useState(false);
+
+  useEffect(() => {
+    if (!selectedDiaryPath) {
+      setDiaryContent(null);
+      return;
+    }
+    setDiaryLoading(true);
+    commandBus.readWorldArtifact(selectedDiaryPath)
+      .then((res) => {
+        const art = res.artifacts?.find((a) => a.path === selectedDiaryPath);
+        setDiaryContent(art ? art.content : "无法读取日记内容。");
+      })
+      .catch((err) => {
+        setDiaryContent(`加载失败: ${err}`);
+      })
+      .finally(() => {
+        setDiaryLoading(false);
+      });
+  }, [selectedDiaryPath]);
+
   if (settingsTab !== "os") return null;
 
   const failedTasks = countByStatus(tasks, "failed");
@@ -806,6 +833,91 @@ export const SettingsTabOSConsole = ({
         </div>
       </Panel>
 
+      <Panel title="Life Story / 生命叙事">
+        <div className="grid gap-4 xl:grid-cols-[1.15fr_0.85fr]">
+          <div className="flex flex-col gap-3">
+            {/* Self-Reflection Summary Section */}
+            <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+              <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+                Self-Reflection Summary / 每日心境反思
+              </div>
+              <div className="mt-2 text-[11px] leading-relaxed text-[var(--elaina-text-main)] italic">
+                {lifeNarrative?.reflection_summary ? (
+                  `“ ${lifeNarrative.reflection_summary} ”`
+                ) : (
+                  "今日尚未进行深度反思总结。"
+                )}
+              </div>
+            </div>
+
+            {/* Growth Markers Section */}
+            <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3 flex-1 flex flex-col min-h-[220px]">
+              <div className="mb-2 text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+                Growth Markers / 旅途蜕变印记
+              </div>
+              <div className="grid gap-2 overflow-y-auto max-h-[300px] flex-1 pr-1">
+                {lifeNarrative?.growth_markers && lifeNarrative.growth_markers.length > 0 ? (
+                  lifeNarrative.growth_markers.map((marker) => (
+                    <div key={marker.id} className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3 flex items-start gap-3 transition-all hover:bg-white/[0.02]">
+                      <span className="text-amber-400 text-xs mt-0.5">✦</span>
+                      <div className="flex-1">
+                        <div className="text-[11px] leading-relaxed text-[var(--elaina-text-main)]">
+                          {marker.text}
+                        </div>
+                        <div className="mt-1 font-mono text-[9px] text-[var(--elaina-text-muted)]">
+                          印刻于 {marker.created_at}
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <EmptyLine text="尚未留存任何成长印记。在与 Elaina 共同经历更多故事后，这里会被填满。" />
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Diary Timeline Section */}
+          <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3 flex flex-col min-h-[340px]">
+            <div className="mb-2 text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)] flex items-center justify-between">
+              <span>Diary Timeline / 独白手札</span>
+              <span className={`rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(Boolean(lifeNarrative))}`}>
+                {lifeNarrative ? "SYNCHRONIZED" : "UNLOADED"}
+              </span>
+            </div>
+            <div className="grid gap-2 overflow-y-auto max-h-[360px] flex-1 pr-1">
+              {lifeNarrative?.diaries && lifeNarrative.diaries.length > 0 ? (
+                lifeNarrative.diaries.map((diary) => {
+                  const datePart = diary.path.split("/").pop()?.replace(".md", "") ?? diary.title;
+                  return (
+                    <button
+                      key={diary.path}
+                      onClick={() => setSelectedDiaryPath(diary.path)}
+                      className="w-full text-left rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3 hover:bg-[var(--elaina-primary)]/10 hover:border-[var(--elaina-primary)]/40 transition-all flex flex-col gap-1 group cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-black text-[var(--elaina-gold)] group-hover:text-white transition-colors">
+                          {diary.title || "手札"}
+                        </span>
+                        <span className="font-mono text-[10px] text-sky-300">
+                          {datePart}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[9px] text-[var(--elaina-text-muted)] flex items-center justify-between">
+                        <span>{compactPath(diary.path)}</span>
+                        <span>{diary.modified ? new Date(diary.modified).toLocaleTimeString() : ""}</span>
+                      </div>
+                    </button>
+                  );
+                })
+              ) : (
+                <EmptyLine text="日记本空空如也。等 Elaina 经历一天的活动，在夜幕降临时（默认 21:00）便会执笔书写。" />
+              )}
+            </div>
+          </div>
+        </div>
+      </Panel>
+
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1.15fr_0.85fr]">
         <Panel title="内核自检">
           <div className="mb-3 flex items-center justify-between rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/25 px-3 py-2">
@@ -1101,6 +1213,52 @@ export const SettingsTabOSConsole = ({
           </div>
         </Panel>
       </div>
+
+      {/* Diary Reader Modal Overlay */}
+      {selectedDiaryPath && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm animate-fadeIn">
+          <div className="relative w-full max-w-2xl max-h-[85vh] rounded-3xl border border-[var(--elaina-border-glass)] bg-[linear-gradient(135deg,rgba(15,10,25,0.96),rgba(30,18,45,0.92))] p-6 shadow-[0_24px_64px_rgba(0,0,0,0.8)] backdrop-blur-2xl flex flex-col gap-4">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div>
+                <h3 className="text-lg font-black text-[var(--elaina-gold)]">
+                  {selectedDiaryPath.split("/").pop()?.replace(".md", "") ?? "日记手札"}
+                </h3>
+                <p className="mt-0.5 text-[10px] font-mono text-[var(--elaina-text-muted)]">
+                  {compactPath(selectedDiaryPath)}
+                </p>
+              </div>
+              <button
+                onClick={() => setSelectedDiaryPath(null)}
+                className="text-[var(--elaina-text-muted)] hover:text-white transition-colors text-2xl px-2 cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+              {diaryLoading ? (
+                <div className="h-64 flex flex-col items-center justify-center gap-3">
+                  <div className="w-8 h-8 rounded-full border-4 border-[var(--elaina-gold)] border-t-transparent animate-spin" />
+                  <span className="text-xs text-[var(--elaina-text-muted)]">正以秘术载入手札...</span>
+                </div>
+              ) : (
+                <div className="text-sm leading-relaxed text-slate-100 whitespace-pre-wrap font-serif selection:bg-[var(--elaina-primary)] selection:text-white p-2">
+                  {diaryContent}
+                </div>
+              )}
+            </div>
+
+            <div className="border-t border-white/10 pt-3 flex justify-end">
+              <button
+                onClick={() => setSelectedDiaryPath(null)}
+                className="px-5 py-1.5 text-xs font-bold text-white bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] hover:opacity-90 rounded-xl transition-all shadow-[0_4px_12px_rgba(124,92,191,0.4)] cursor-pointer"
+              >
+                收起手札
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

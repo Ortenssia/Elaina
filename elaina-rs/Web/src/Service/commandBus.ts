@@ -429,6 +429,25 @@ export interface LifeStateSnapshot {
   };
 }
 
+export interface GrowthMarker {
+  id: string;
+  text: string;
+  created_at: string;
+}
+
+export interface DiaryArtifact {
+  path: string;
+  kind: string;
+  title: string;
+  modified: string;
+}
+
+export interface LifeNarrativeSnapshot {
+  growth_markers: GrowthMarker[];
+  reflection_summary: string | null;
+  diaries: DiaryArtifact[];
+}
+
 export type MonologueKind =
   | "reflection"
   | "observation"
@@ -1348,6 +1367,21 @@ export const commandBus = {
     dispatchProtocolPayload<LifeStateSnapshot>("runtime.elaina", "settings_read", {
       scope: "life_state",
     }),
+
+  getLifeNarrative: () =>
+    dispatchProtocolPayload<LifeNarrativeSnapshot>("runtime.elaina", "settings_read", {
+      scope: "life_narrative",
+    }),
+
+  readWorldArtifact: (path: string) =>
+    dispatchProtocolPayload<{ artifacts: Array<{ path: string; kind: string; title: string; content: string }> }>(
+      "runtime.elaina",
+      "settings_read",
+      {
+        scope: "world_artifacts",
+        paths: [path],
+      }
+    ),
 
   getInternalMonologue: (limit = 12, kind?: MonologueKind) =>
     dispatchProtocolPayload<InternalMonologueSnapshot>("runtime.elaina", "settings_read", {

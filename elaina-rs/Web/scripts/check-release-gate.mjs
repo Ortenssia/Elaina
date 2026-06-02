@@ -42,6 +42,8 @@ const files = {
   promptBuilder: read("crates", "core", "src", "service", "dialogue", "prompt_builder.rs"),
   runtimeScheduler: read("crates", "core", "src", "runtime", "scheduler_bridge.rs"),
   settingsOsConsole: read("Web", "src", "UI", "Settings", "SettingsTabOSConsole.tsx"),
+  lifeSettings: read("crates", "core", "src", "runtime", "settings", "life.rs"),
+  narrativeDomain: read("crates", "core", "src", "domain", "life", "narrative.rs"),
 };
 // Combined runtime surface — was runtime.rs before v3.2 modularization
 files.runtime = files.runtimeSettings + files.runtimeGate;
@@ -106,7 +108,7 @@ for (const marker of ["V3ReleaseGateSnapshot", "InstallerUpdateManifest", "Stabl
   }
 }
 
-for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v5.5.0"]) {
+for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v5.6.0"]) {
   if (!files.v4Release.includes(marker) && !files.runtime.includes(marker)) {
     violations.push(`v4 release gate must include ${marker}`);
   }
@@ -184,8 +186,8 @@ for (const semanticEvent of ["MessageRawReceived", "ReplyParsed", "WorldInfoInje
   }
 }
 
-if (!files.runtime.includes('"object-architecture-v5.5.0"')) {
-  violations.push("readiness gate must report object-architecture-v5.5.0");
+if (!files.runtime.includes('"object-architecture-v5.6.0"')) {
+  violations.push("readiness gate must report object-architecture-v5.6.0");
 }
 
 for (const [label, contents] of [
@@ -193,8 +195,8 @@ for (const [label, contents] of [
   ["architecture status", files.statusDoc],
   ["V5 roadmap", files.v5RoadmapDoc],
 ]) {
-  if (!contents.includes("object-architecture-v5.5.0")) {
-    violations.push(`${label} must track object-architecture-v5.5.0`);
+  if (!contents.includes("object-architecture-v5.6.0")) {
+    violations.push(`${label} must track object-architecture-v5.6.0`);
   }
 }
 
@@ -334,9 +336,24 @@ if (!files.statusDoc.includes("v5.5 Autonomous Intention Engine") || !files.stat
   violations.push("architecture status must document v5.5 autonomous intent policy");
 }
 
+// V5.6 Life Narrative & Self-Reflection gate
+for (const marker of ["GrowthMarker", "LifeNarrativeState", "last_diary_date", "reflection_summary"]) {
+  if (!files.narrativeDomain.includes(marker) && !files.v5RoadmapDoc.includes(marker)) {
+    violations.push(`v5.6 narrative types must include ${marker}`);
+  }
+}
+
+if (!files.lifeSettings.includes('"life_narrative"') || !files.commandBus.includes("getLifeNarrative")) {
+  violations.push("v5.6 must expose settings_read life_narrative through backend and frontend");
+}
+
+if (!files.settingsOsConsole.includes("Life Story") || !files.settingsOsConsole.includes("Diary Timeline")) {
+  violations.push("v5.6 OS Console must display the Life Story timeline and Diary Timeline");
+}
+
 const V5_ROADMAP = read("Docs", "V5_ROADMAP.md");
-if (!V5_ROADMAP.includes("Life Engine") || !V5_ROADMAP.includes("object-architecture-v5.5.0")) {
-  violations.push("V5 roadmap must define the Life Engine and v5.5.0 target");
+if (!V5_ROADMAP.includes("Life Engine") || !V5_ROADMAP.includes("object-architecture-v5.6.0")) {
+  violations.push("V5 roadmap must define the Life Engine and v5.6.0 target");
 }
 
 if (!files.readme.includes("V5_ROADMAP.md")) {

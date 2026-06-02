@@ -320,13 +320,34 @@ impl super::AppRuntime {
                     "scheduler_bridge": "pending intents become runtime.life_intent tasks/action plans",
                 }),
             ),
+            readiness_check(
+                "life_narrative",
+                {
+                    let read_result = self.handle_settings_read(
+                        &AppCommand::new(
+                            "probe_narrative",
+                            "probe_narrative",
+                            "runtime.elaina",
+                            CommandKind::SettingsRead,
+                        )
+                        .with_payload(serde_json::json!({ "scope": "life_narrative" })),
+                    );
+                    read_result.is_ok()
+                },
+                serde_json::json!({
+                    "scope": "life_narrative",
+                    "kind": "diary",
+                    "markers": true,
+                    "reflections": true
+                }),
+            ),
         ];
         let ready = checks
             .iter()
             .all(|check| check["ok"].as_bool().unwrap_or(false));
 
         Ok(serde_json::json!({
-            "version": "object-architecture-v5.5.0",
+            "version": "object-architecture-v5.6.0",
             "ready": ready,
             "checks": checks,
         }))
@@ -349,7 +370,7 @@ impl super::AppRuntime {
     ) -> Result<crate::ops::diagnostics::DiagnosticsBundle> {
         Ok(build_diagnostics_bundle(
             serde_json::json!({
-                "version": "object-architecture-v5.5.0",
+                "version": "object-architecture-v5.6.0",
                 "ready": self.scheduler_state_path.exists(),
                 "source": "diagnostics_snapshot"
             }),

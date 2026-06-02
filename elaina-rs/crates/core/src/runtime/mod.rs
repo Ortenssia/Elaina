@@ -11,6 +11,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod tts_scan;
+mod diary;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -169,14 +170,50 @@ impl AppRuntime {
     }
 
     /// Tick the life engine. Called from the system scheduler loop alongside scheduler ticks.
-    pub fn tick_life_engine(&self) {
-        let pending = if let Ok(mut engine) = self.life_engine.write() {
+    pub fn tick_life_engine(self: &Arc<Self>) {
+        let (pending, diary_due, today_str) = if let Ok(mut engine) = self.life_engine.write() {
             engine.tick(chrono::Utc::now());
-            engine.pending_life_intents()
+            let pending = engine.pending_life_intents();
+
+            // Check if today's diary is due
+            let time_ctx = &engine.state.time_context;
+            let offset = chrono::FixedOffset::east_opt(time_ctx.utc_offset_minutes * 60)
+                .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap());
+            let local_now = chrono::Utc::now().with_timezone(&offset);
+            let today_str = local_now.format("%Y-%m-%d").to_string();
+
+            let local_hour = time_ctx.local_hour;
+            let diary_gen_hour = engine.config.diary_generation_hour;
+            let last_diary_date = engine.state.narrative.last_diary_date.clone();
+
+            let diary_due = local_hour >= diary_gen_hour as u8 && last_diary_date.as_ref() != Some(&today_str);
+
+            if diary_due {
+                engine.state.narrative.last_diary_date = Some(today_str.clone());
+                if let Err(e) = crate::infra::life_persistence::save_life_state(&engine.state, &engine.state_path) {
+                    tracing::warn!("Failed to persist life state when marking diary as in-progress: {e}");
+                }
+            }
+
+            (pending, diary_due, today_str)
         } else {
-            Vec::new()
+            (Vec::new(), false, String::new())
         };
+
         self.enqueue_life_intents(pending);
+
+        if diary_due {
+            let self_clone = self.clone();
+            if tokio::runtime::Handle::try_current().is_ok() {
+                tokio::spawn(async move {
+                    if let Err(error) = self_clone.generate_diary_async(today_str).await {
+                        tracing::error!("Failed to generate daily diary and self-reflection: {error}");
+                    }
+                });
+            } else {
+                tracing::warn!("No Tokio runtime active; skipping background diary generation");
+            }
+        }
     }
 
     /// Record a user interaction in the life engine (dialogue exchange, input, etc.).

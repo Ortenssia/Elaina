@@ -21,6 +21,7 @@ import type {
   InternalMonologueSnapshot,
   LifeIntentSnapshot,
   LifeStateSnapshot,
+  LifeNarrativeSnapshot,
   MemoryProfile,
   ProactiveModeId,
   ProactiveOsSnapshot,
@@ -102,6 +103,7 @@ export interface SettingsPanelModel {
   proactiveOs: ProactiveOsSnapshot | null;
   diagnosticsBundle: DiagnosticsBundle | null;
   lifeState: LifeStateSnapshot | null;
+  lifeNarrative: LifeNarrativeSnapshot | null;
   lifeIntents: LifeIntentSnapshot | null;
   internalMonologue: InternalMonologueSnapshot | null;
   v3ReleaseGate: V3ReleaseGateSnapshot | null;
@@ -256,6 +258,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     proactiveOs,
     diagnosticsBundle,
     lifeState,
+    lifeNarrative,
     lifeIntents,
     internalMonologue,
     v3ReleaseGate,
@@ -420,6 +423,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
               proactiveOs={proactiveOs}
               diagnosticsBundle={diagnosticsBundle}
               lifeState={lifeState}
+              lifeNarrative={lifeNarrative}
               lifeIntents={lifeIntents}
               internalMonologue={internalMonologue}
               v3ReleaseGate={v3ReleaseGate}

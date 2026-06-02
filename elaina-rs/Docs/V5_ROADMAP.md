@@ -1,10 +1,10 @@
 # V5 Roadmap
 
-Target: `elaina-personal-role-os-v5.5`
+Target: `elaina-personal-role-os-v5.6`
 
 Baseline: `object-architecture-v4.4.0`
 
-Current release gate: `object-architecture-v5.5.0`
+Current release gate: `object-architecture-v5.6.0`
 
 Current technical notes: [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md)
 
@@ -234,8 +234,9 @@ Deliverables:
 - Add `SelfReflection` — periodic review of recent diary entries and monologue to extract patterns, lessons, and growth markers.
 - Reflection produces `GrowthMarker` records: "became more patient", "learned user's coffee habit", "started feeling more confident".
 - Growth markers influence the character's baseline behavior (e.g., higher trust, more proactive).
-- Add `settings_read { scope: "life_narrative" }` for diary entries, growth markers, and reflection summaries.
 - OS Console gets a "Life Story" tab showing diary timeline and growth markers.
+
+Current v5.6 status: reached. Daily diary is written from Elaina's first-person perspective at the end of the active day (defaults to 21:00) as a World artifact of kind "diary"; daily async self-reflection task reviews recent diary and monologue to extract growth markers and reflection summaries; settings_read "life_narrative" scope returns markers, summary, and diary artifacts; OS Console displays the Life Story timeline of diaries and accumulated growth markers.
 
 Acceptance:
 

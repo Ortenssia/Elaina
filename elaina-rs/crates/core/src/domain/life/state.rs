@@ -5,6 +5,7 @@ use super::emotion::{EmotionConfig, EmotionEventKind, EmotionVector};
 use super::energy::{EnergyConfig, EnergyLevel};
 use super::intent::LifeIntentState;
 use super::internal_monologue::InternalMonologue;
+use super::narrative::LifeNarrativeState;
 use super::needs::{NeedConfig, NeedVector};
 use super::relationship::RelationshipModel;
 use super::time_awareness::TimeContext;
@@ -35,6 +36,8 @@ pub struct LifeState {
     pub relationship: RelationshipModel,
     #[serde(default)]
     pub intents: LifeIntentState,
+    #[serde(default)]
+    pub narrative: LifeNarrativeState,
 }
 
 impl Default for LifeState {
@@ -52,6 +55,7 @@ impl Default for LifeState {
             internal_monologue: InternalMonologue::default(),
             relationship: RelationshipModel::default(),
             intents: LifeIntentState::default(),
+            narrative: LifeNarrativeState::default(),
         }
     }
 }
@@ -66,6 +70,13 @@ pub struct LifeConfig {
     pub enabled: bool,
     /// Minimum seconds between ticks.
     pub tick_interval_seconds: u64,
+    /// The local hour of the day when diary generation is triggered.
+    #[serde(default = "default_diary_hour")]
+    pub diary_generation_hour: u32,
+}
+
+fn default_diary_hour() -> u32 {
+    21
 }
 
 impl Default for LifeConfig {
@@ -76,6 +87,7 @@ impl Default for LifeConfig {
             energy: EnergyConfig::default(),
             enabled: true,
             tick_interval_seconds: 60,
+            diary_generation_hour: 21,
         }
     }
 }

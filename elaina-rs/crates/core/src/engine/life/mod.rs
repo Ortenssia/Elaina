@@ -32,7 +32,7 @@ use crate::infra::life_persistence;
 pub struct LifeEngine {
     pub state: LifeState,
     pub config: LifeConfig,
-    state_path: PathBuf,
+    pub state_path: PathBuf,
     emotion_events: Vec<EmotionEvent>,
     need_satisfactions: Vec<NeedSatisfaction>,
 }

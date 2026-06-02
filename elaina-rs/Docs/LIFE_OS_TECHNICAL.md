@@ -11,7 +11,7 @@ Target ownership under [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUN
 - `infra`: LifeState persistence and external resource adapters.
 - `runtime`: permission/proactive policy and conversion of allowed intents into executable work.
 
-Current release gate: `object-architecture-v5.5.0`.
+Current release gate: `object-architecture-v5.6.0`.
 
 ## Module Map
 
@@ -172,23 +172,24 @@ The frontend uses `CommandBus` DTOs for `LifeStateSnapshot`, `InternalMonologueS
 
 ## Readiness And Validation
 
-Readiness must report `object-architecture-v5.5.0` and include checks for:
+Readiness must report `object-architecture-v5.6.0` and include checks for:
 
 - life state snapshot
 - internal monologue snapshot
 - daily rhythm
 - relationship model
 - life intents
+- life narrative
 
 Current validation command set:
 
 ```bash
 cargo check --workspace
-cargo test -p elaina-core
+cargo test --workspace
 npm run check:release-gate
 npm run build
 npm run smoke:readiness
 npm run smoke:v4-release
 ```
 
-As of v5.5, `cargo test -p elaina-core` is expected to pass with `201 passed, 6 ignored`.
+As of v5.6, `cargo test --workspace` is expected to pass with `277 passed, 6 ignored`.

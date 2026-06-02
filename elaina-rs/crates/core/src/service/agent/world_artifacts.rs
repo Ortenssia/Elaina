@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 const ARTIFACTS_DIR: &str = "Artifacts";
 const MAX_ARTIFACT_BYTES: u64 = 512 * 1024;
-const ALLOWED_KINDS: [&str; 5] = ["note", "web_clip", "drawing", "observation", "draft"];
+const ALLOWED_KINDS: [&str; 6] = ["note", "web_clip", "drawing", "observation", "draft", "diary"];
 
 #[derive(Debug, Clone)]
 struct WorldArtifactEntry {

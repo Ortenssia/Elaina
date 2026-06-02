@@ -65,7 +65,14 @@ pub async fn start_session_with_id(
     // Generate session_id once, before worktree + adapter.
     let session_id = requested_session_id
         .map(ToString::to_string)
-        .unwrap_or_else(|| format!("cs_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S")));
+        .unwrap_or_else(|| {
+            let now = chrono::Utc::now();
+            format!(
+                "cs_{}_{:03}",
+                now.format("%Y%m%d_%H%M%S"),
+                now.timestamp_subsec_millis()
+            )
+        });
 
     let adapter_workspace;
     let mut worktree_path: Option<String> = None;

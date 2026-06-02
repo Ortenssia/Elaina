@@ -128,15 +128,15 @@ impl CommandHandler for AsyncAcceptedHandler {
     }
 }
 
-fn test_runtime() -> (AppRuntime, tokio::sync::broadcast::Receiver<AppEvent>) {
+fn test_runtime() -> (Arc<AppRuntime>, tokio::sync::broadcast::Receiver<AppEvent>) {
     let (event_bus, rx) = EventBus::new(16);
     let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
-    let runtime = AppRuntime::new(
+    let runtime = Arc::new(AppRuntime::new(
         RuntimeConfig::default(),
         repo,
         event_bus,
         Arc::new(crate::infra::vfs::VfsMount::new()),
-    );
+    ));
     (runtime, rx)
 }
 

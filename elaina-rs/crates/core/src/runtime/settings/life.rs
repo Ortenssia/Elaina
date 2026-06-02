@@ -18,6 +18,22 @@ impl super::super::AppRuntime {
                 let kind = command.payload.get("kind").and_then(serde_json::Value::as_str).and_then(MonologueKind::from_filter);
                 Some(self.internal_monologue_snapshot(limit, kind))
             }
+            "life_narrative" => {
+                let narrative = self.life_engine.read().ok().map(|engine| engine.state.narrative.clone()).unwrap_or_default();
+                let artifacts_res = crate::service::agent::world_artifacts::build_world_artifact_context(&serde_json::json!({
+                    "kind": "diary",
+                    "limit": 50
+                }));
+                let diaries = match artifacts_res {
+                    Ok(val) => val.get("artifacts").cloned().unwrap_or(serde_json::json!([])),
+                    Err(_) => serde_json::json!([])
+                };
+                Some(Ok(serde_json::json!({
+                    "growth_markers": narrative.growth_markers,
+                    "reflection_summary": narrative.reflection_summary,
+                    "diaries": diaries
+                })))
+            }
             _ => None,
         }
     }

@@ -16,6 +16,7 @@ pub mod relationship;
 pub mod rules;
 pub mod state;
 pub mod time_awareness;
+pub mod narrative;
 
 // Re-export state types for backward compatibility during migration.
 pub use rules::{
@@ -24,6 +25,7 @@ pub use rules::{
     rhythm_weighted_dominant_need, voice_tone_for_mood,
 };
 pub use state::{LifeConfig, LifeEventRecord, LifeState};
+pub use narrative::{GrowthMarker, LifeNarrativeState};
 
 #[cfg(test)]
 mod tests {
