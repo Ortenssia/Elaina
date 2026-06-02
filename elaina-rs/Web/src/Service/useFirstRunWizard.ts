@@ -34,17 +34,27 @@ export const useFirstRunWizard = () => {
   });
 
   const checkFirstRun = async () => {
-    try {
-      const result = await commandBus.getFirstRunState();
-      setState((prev) => ({
-        ...prev,
-        loading: false,
-        completed: result.completed,
-        wizardData: result.wizard_data ?? {},
-      }));
-    } catch (err) {
-      console.warn("Failed to check first-run state:", err);
-      setState((prev) => ({ ...prev, loading: false, completed: false }));
+    // Retry in case the Rust backend is still bootstrapping (same race as getStatus).
+    const maxRetries = 10;
+    const retryDelayMs = 1500;
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      try {
+        const result = await commandBus.getFirstRunState();
+        setState((prev) => ({
+          ...prev,
+          loading: false,
+          completed: result.completed,
+          wizardData: result.wizard_data ?? {},
+        }));
+        return;
+      } catch (err) {
+        if (attempt < maxRetries - 1) {
+          await new Promise((r) => window.setTimeout(r, retryDelayMs));
+        } else {
+          console.warn("Failed to check first-run state after retries:", err);
+          setState((prev) => ({ ...prev, loading: false, completed: true }));
+        }
+      }
     }
   };
 
