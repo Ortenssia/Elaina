@@ -12,6 +12,11 @@ import type {
   ProviderDescriptor,
   CapabilityDescriptor,
   CharacterSummary,
+  CodingAgentArtifactsResult,
+  CodingAgentDiffSummary,
+  CodingAgentSession,
+  CodingAgentSessionDetail,
+  CodingAgentSessionList,
   DiagnosticsBundle,
   InternalMonologueSnapshot,
   LifeIntentSnapshot,
@@ -100,6 +105,10 @@ export interface SettingsPanelModel {
   lifeIntents: LifeIntentSnapshot | null;
   internalMonologue: InternalMonologueSnapshot | null;
   v3ReleaseGate: V3ReleaseGateSnapshot | null;
+  codingAgentSessions: CodingAgentSessionList | null;
+  codingAgentSessionDetail: CodingAgentSessionDetail | null;
+  codingAgentDiff: CodingAgentDiffSummary | null;
+  codingAgentArtifacts: CodingAgentArtifactsResult | null;
   tasks: TaskRecord[];
   actionPlans: ActionPlan[];
   memoryProfile: MemoryProfile | null;
@@ -133,6 +142,11 @@ export interface SettingsPanelActions {
   onRecoverFailedTtsServices: () => void;
   onReadTtsServiceLogs: (service: string) => void;
   onRefreshOsConsole: () => void;
+  onRefreshCodingAgentSessions: () => void;
+  onInspectCodingAgentSession: (sessionId: string) => void;
+  onStartCodingAgentSession: () => void;
+  onCancelCodingAgentSession: (session: CodingAgentSession) => void;
+  onDiscardCodingAgentSession: (session: CodingAgentSession) => void;
   onRunSchedulerJob: (id: string) => void;
   onEnableSchedulerJob: (id: string) => void;
   onDisableSchedulerJob: (id: string) => void;
@@ -243,6 +257,10 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     lifeIntents,
     internalMonologue,
     v3ReleaseGate,
+    codingAgentSessions,
+    codingAgentSessionDetail,
+    codingAgentDiff,
+    codingAgentArtifacts,
     tasks,
     actionPlans,
     memoryProfile,
@@ -275,6 +293,11 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     onRecoverFailedTtsServices,
     onReadTtsServiceLogs,
     onRefreshOsConsole,
+    onRefreshCodingAgentSessions,
+    onInspectCodingAgentSession,
+    onStartCodingAgentSession,
+    onCancelCodingAgentSession,
+    onDiscardCodingAgentSession,
     onRunSchedulerJob,
     onEnableSchedulerJob,
     onDisableSchedulerJob,
@@ -396,6 +419,10 @@ export default function SettingsPanel(props: SettingsPanelProps) {
               lifeIntents={lifeIntents}
               internalMonologue={internalMonologue}
               v3ReleaseGate={v3ReleaseGate}
+              codingAgentSessions={codingAgentSessions}
+              codingAgentSessionDetail={codingAgentSessionDetail}
+              codingAgentDiff={codingAgentDiff}
+              codingAgentArtifacts={codingAgentArtifacts}
               tasks={tasks}
               actionPlans={actionPlans}
               memoryProfile={memoryProfile}
@@ -415,6 +442,11 @@ export default function SettingsPanel(props: SettingsPanelProps) {
               onRecoverFailedTtsServices={onRecoverFailedTtsServices}
               onReadTtsServiceLogs={onReadTtsServiceLogs}
               onRunSchedulerJob={onRunSchedulerJob}
+              onRefreshCodingAgentSessions={onRefreshCodingAgentSessions}
+              onInspectCodingAgentSession={onInspectCodingAgentSession}
+              onStartCodingAgentSession={onStartCodingAgentSession}
+              onCancelCodingAgentSession={onCancelCodingAgentSession}
+              onDiscardCodingAgentSession={onDiscardCodingAgentSession}
               onEnableSchedulerJob={onEnableSchedulerJob}
               onDisableSchedulerJob={onDisableSchedulerJob}
               onTickScheduler={onTickScheduler}

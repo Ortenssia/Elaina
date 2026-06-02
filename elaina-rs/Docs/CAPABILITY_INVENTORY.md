@@ -87,7 +87,9 @@ Codex adapter                     → uses SessionProcess::spawn() with goal as 
 Claude Code adapter               → uses SessionProcess::spawn() with goal as CLI arg, send_message writes to session log
 cancel_session                    → kills process by persisted PID before marking cancelled
 Dialogue routing                  → high-confidence coding intent dispatches through runtime/security guard, CodingSessionPlan DTO bridges detection→dispatch
-Frontend/mobile controls          → tracked as Closure Loops 4-5 in CODING_AGENT_ORCHESTRATION_PLAN.md
+Frontend CommandBus controls      → typed session/status/log/start/message/cancel/diff/artifact/approval/discard methods wired
+OS Console controls               → session list/detail/log/diff/artifact plus start/inspect/cancel/discard wired; send-message/approve controls still pending
+Mobile controls                   → tracked as Closure Loop 5 in CODING_AGENT_ORCHESTRATION_PLAN.md
 MCP extraction                    → tracked as Closure Loop 6 after local loops stabilize
 ```
 

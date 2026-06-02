@@ -20,7 +20,7 @@ const files = {
   browserDesign: read("Docs", "ELAINA_BROWSER_DESIGN.md"),
   webSearch: read("crates", "core", "src", "service", "agent", "web_search.rs"),
   worldArtifacts: read("crates", "core", "src", "service", "agent", "world_artifacts.rs"),
-  agentTools: read("crates", "core", "src", "service", "agent", "tools.rs"),
+  agentCapabilities: read("crates", "core", "src", "service", "agent", "capabilities.rs"),
   taskService: read("crates", "core", "src", "domain", "task.rs"),
   windowManager: read("crates", "tauri", "src", "window_manager.rs"),
   readme: read("README.md"),
@@ -47,6 +47,10 @@ const files = {
 files.runtime = files.runtimeSettings + files.runtimeGate;
 
 const violations = [];
+
+const hasAgentCapability = (marker) =>
+  files.agentCapabilities.includes(`capability.${marker}`) ||
+  files.agentCapabilities.includes(`"${marker}"`);
 
 for (const stage of ["turn_1", "turn_2", "turn_3", "turn_4"]) {
   if (!files.frameworkDoc.includes(stage) || !files.releaseGate.includes(stage)) {
@@ -119,19 +123,19 @@ if (!files.v4Smoke.includes("write_v4_release_evidence") || !files.packageJson.i
 }
 
 for (const marker of ["read_web_page", "extract_web_links", "open_elaina_browser", "clear_browser_page_cache"]) {
-  if (!files.agentTools.includes(marker) || !files.webSearch.includes(marker.replace("open_elaina_browser", "validate_browser_url"))) {
+  if (!hasAgentCapability(marker) || !files.webSearch.includes(marker.replace("open_elaina_browser", "validate_browser_url"))) {
     violations.push(`v4.1 browser foundation must include ${marker}`);
   }
 }
 
 for (const marker of ["write_world_artifact", "list_world_artifacts", "read_world_artifact"]) {
-  if (!files.agentTools.includes(marker) || !files.worldArtifacts.includes(marker)) {
+  if (!hasAgentCapability(marker) || !files.worldArtifacts.includes(marker)) {
     violations.push(`v4.2 World artifact library must include ${marker}`);
   }
 }
 
 for (const marker of ["clip_web_page_to_world", "search_world_artifacts"]) {
-  if (!files.agentTools.includes(marker) || (!files.worldArtifacts.includes(marker) && !files.webSearch.includes(marker))) {
+  if (!hasAgentCapability(marker) || (!files.worldArtifacts.includes(marker) && !files.webSearch.includes(marker))) {
     violations.push(`v4.3 World capture/retrieval tools must include ${marker}`);
   }
 }
@@ -199,8 +203,8 @@ if (!files.roadmapDoc.includes("object-architecture-v4.4.0")) {
   violations.push("v4 roadmap must track object-architecture-v4.4.0");
 }
 
-if (!files.readme.includes("198 passed, 6 ignored") || !files.statusDoc.includes("198 passed, 6 ignored")) {
-  violations.push("release docs must record the current elaina-core test count (198 passed, 6 ignored)");
+if (!files.readme.includes("236 passed, 6 ignored") || !files.statusDoc.includes("236 passed, 6 ignored")) {
+  violations.push("release docs must record the current elaina-core test count (236 passed, 6 ignored)");
 }
 
 if (!files.evidenceDoc.includes("object-architecture-v3.3.0") || !files.evidenceDoc.includes("v3_release_gate")) {

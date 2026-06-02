@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import {
   commandBus,
   type ActionPlan,
+  type CodingAgentArtifactsResult,
+  type CodingAgentDiffSummary,
+  type CodingAgentSession,
+  type CodingAgentSessionDetail,
+  type CodingAgentSessionList,
   type InternalMonologueSnapshot,
   type LifeIntentSnapshot,
   type LoreEntry,
@@ -154,6 +159,10 @@ export const useSettingsController = ({
   const [v3ReleaseGate, setV3ReleaseGate] = useState<V3ReleaseGateSnapshot | null>(null);
   const [memoryProfile, setMemoryProfile] = useState<MemoryProfile | null>(null);
   const [serviceLogTail, setServiceLogTail] = useState<ServiceLogTail | null>(null);
+  const [codingAgentSessions, setCodingAgentSessions] = useState<CodingAgentSessionList | null>(null);
+  const [codingAgentSessionDetail, setCodingAgentSessionDetail] = useState<CodingAgentSessionDetail | null>(null);
+  const [codingAgentDiff, setCodingAgentDiff] = useState<CodingAgentDiffSummary | null>(null);
+  const [codingAgentArtifacts, setCodingAgentArtifacts] = useState<CodingAgentArtifactsResult | null>(null);
   const loadedSettingsSlicesRef = useRef<Record<string, boolean>>({});
 
   const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
@@ -516,6 +525,7 @@ export const useSettingsController = ({
         auditData,
         grantData,
         memoryData,
+        codingAgentData,
       ] = await Promise.all([
         commandBus.getReadinessGate(),
         commandBus.getMemoryProfile(),
@@ -532,6 +542,7 @@ export const useSettingsController = ({
         commandBus.getSecurityAuditLog(),
         commandBus.getSecurityGrants(),
         commandBus.getMemoryInfo(),
+        commandBus.readCodingAgentSessions({ limit: 20, includeArchived: true }),
       ]);
       setReadinessGate(readinessData);
       setMemoryProfile(memoryProfileData);
@@ -549,9 +560,89 @@ export const useSettingsController = ({
       setSecurityAuditLog(auditData);
       setSecurityGrants(grantData);
       setMemoryCounts(memoryData.counts);
+      setCodingAgentSessions(codingAgentData);
       showSystemNotice("OS 控制台状态已刷新。", 2500);
     } catch (err) {
       showSystemNotice(`OS 控制台刷新失败: ${err}`, 5000);
+    }
+  };
+
+  const refreshCodingAgentSessions = async () => {
+    try {
+      const sessions = await commandBus.readCodingAgentSessions({ limit: 20, includeArchived: true });
+      setCodingAgentSessions(sessions);
+      showSystemNotice("Coding-agent sessions 已刷新。", 2500);
+    } catch (err) {
+      showSystemNotice(`Coding-agent sessions 刷新失败: ${err}`, 5000);
+    }
+  };
+
+  const inspectCodingAgentSession = async (sessionId: string) => {
+    try {
+      const [detail, diff, artifacts] = await Promise.all([
+        commandBus.readCodingAgentSession(sessionId),
+        commandBus.collectCodingAgentDiff(sessionId),
+        commandBus.collectCodingAgentArtifacts(sessionId),
+      ]);
+      setCodingAgentSessionDetail(detail);
+      setCodingAgentDiff(diff);
+      setCodingAgentArtifacts(artifacts);
+      showSystemNotice(`已读取 coding session ${sessionId}。`, 2500);
+    } catch (err) {
+      showSystemNotice(`读取 coding session 失败: ${err}`, 5000);
+    }
+  };
+
+  const startCodingAgentSession = async () => {
+    const goal = window.prompt("Coding agent goal", "Inspect the workspace and report status.");
+    if (!goal?.trim()) return;
+    const workspaceRoot = window.prompt("Workspace root", "F:/Elaina") ?? "F:/Elaina";
+    const adapterInput = window.prompt("Adapter", "fake") ?? "fake";
+    const adapter = adapterInput.trim() || "fake";
+    if (adapter !== "fake") {
+      const approved = window.confirm(
+        `Start ${adapter} from a dedicated coding-agent worktree? Mutation still uses ask_before_mutation.`,
+      );
+      if (!approved) return;
+    }
+    try {
+      await commandBus.startCodingAgentSession({
+        adapter,
+        goal: goal.trim(),
+        workspaceRoot: workspaceRoot.trim() || "F:/Elaina",
+        approvalPolicy: "ask_before_mutation",
+      });
+      const sessions = await commandBus.readCodingAgentSessions({ limit: 20, includeArchived: true });
+      setCodingAgentSessions(sessions);
+      showSystemNotice(`${adapter} coding-agent session 已启动。`, 3000);
+    } catch (err) {
+      showSystemNotice(`启动 coding-agent session 失败: ${err}`, 6000);
+    }
+  };
+
+  const cancelCodingAgentSession = async (session: CodingAgentSession) => {
+    if (!window.confirm(`Cancel coding session ${session.session_id}?`)) return;
+    try {
+      await commandBus.cancelCodingAgentSession(session.session_id, session.adapter);
+      await refreshCodingAgentSessions();
+      showSystemNotice(`已取消 ${session.session_id}。`, 3000);
+    } catch (err) {
+      showSystemNotice(`取消 coding session 失败: ${err}`, 6000);
+    }
+  };
+
+  const discardCodingAgentSession = async (session: CodingAgentSession) => {
+    if (!window.confirm(`Discard coding session ${session.session_id}?`)) return;
+    try {
+      await commandBus.discardCodingAgentSession(
+        session.session_id,
+        session.adapter,
+        session.workspace_root,
+      );
+      await refreshCodingAgentSessions();
+      showSystemNotice(`已归档 ${session.session_id}。`, 3000);
+    } catch (err) {
+      showSystemNotice(`归档 coding session 失败: ${err}`, 6000);
     }
   };
 
@@ -879,6 +970,10 @@ export const useSettingsController = ({
     v3ReleaseGate,
     memoryProfile,
     serviceLogTail,
+    codingAgentSessions,
+    codingAgentSessionDetail,
+    codingAgentDiff,
+    codingAgentArtifacts,
     registeredProviders,
     registeredCapabilities,
     characters,
@@ -893,6 +988,11 @@ export const useSettingsController = ({
     setClearScopes,
     setNewLore,
     refreshOsConsole,
+    refreshCodingAgentSessions,
+    inspectCodingAgentSession,
+    startCodingAgentSession,
+    cancelCodingAgentSession,
+    discardCodingAgentSession,
     runSchedulerJob,
     enableSchedulerJob,
     disableSchedulerJob,

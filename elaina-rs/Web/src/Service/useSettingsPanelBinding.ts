@@ -2,6 +2,11 @@ import type {
   ActionPlan,
   CapabilityDescriptor,
   CharacterSummary,
+  CodingAgentArtifactsResult,
+  CodingAgentDiffSummary,
+  CodingAgentSession,
+  CodingAgentSessionDetail,
+  CodingAgentSessionList,
   DiagnosticsBundle,
   InternalMonologueSnapshot,
   LifeIntentSnapshot,
@@ -60,7 +65,16 @@ interface SettingsControllerForPanel {
   lifeIntents: LifeIntentSnapshot | null;
   internalMonologue: InternalMonologueSnapshot | null;
   v3ReleaseGate: V3ReleaseGateSnapshot | null;
+  codingAgentSessions: CodingAgentSessionList | null;
+  codingAgentSessionDetail: CodingAgentSessionDetail | null;
+  codingAgentDiff: CodingAgentDiffSummary | null;
+  codingAgentArtifacts: CodingAgentArtifactsResult | null;
   refreshOsConsole: () => void;
+  refreshCodingAgentSessions: () => void;
+  inspectCodingAgentSession: (sessionId: string) => void;
+  startCodingAgentSession: () => void;
+  cancelCodingAgentSession: (session: CodingAgentSession) => void;
+  discardCodingAgentSession: (session: CodingAgentSession) => void;
   runSchedulerJob: (id: string) => void;
   enableSchedulerJob: (id: string) => void;
   disableSchedulerJob: (id: string) => void;
@@ -156,6 +170,10 @@ export const useSettingsPanelBinding = ({
     lifeIntents: settings.lifeIntents,
     internalMonologue: settings.internalMonologue,
     v3ReleaseGate: settings.v3ReleaseGate,
+    codingAgentSessions: settings.codingAgentSessions,
+    codingAgentSessionDetail: settings.codingAgentSessionDetail,
+    codingAgentDiff: settings.codingAgentDiff,
+    codingAgentArtifacts: settings.codingAgentArtifacts,
     tasks: settings.tasks,
     actionPlans: settings.actionPlans,
     memoryProfile: settings.memoryProfile,
@@ -189,6 +207,11 @@ export const useSettingsPanelBinding = ({
     onRecoverFailedTtsServices: settings.recoverFailedTtsServices,
     onReadTtsServiceLogs: settings.readTtsServiceLogs,
     onRefreshOsConsole: settings.refreshOsConsole,
+    onRefreshCodingAgentSessions: settings.refreshCodingAgentSessions,
+    onInspectCodingAgentSession: settings.inspectCodingAgentSession,
+    onStartCodingAgentSession: settings.startCodingAgentSession,
+    onCancelCodingAgentSession: settings.cancelCodingAgentSession,
+    onDiscardCodingAgentSession: settings.discardCodingAgentSession,
     onRunSchedulerJob: settings.runSchedulerJob,
     onEnableSchedulerJob: settings.enableSchedulerJob,
     onDisableSchedulerJob: settings.disableSchedulerJob,

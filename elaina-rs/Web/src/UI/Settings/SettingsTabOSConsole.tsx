@@ -1,6 +1,11 @@
 import type {
   ActionPlan,
   CharacterSummary,
+  CodingAgentArtifactsResult,
+  CodingAgentDiffSummary,
+  CodingAgentSession,
+  CodingAgentSessionDetail,
+  CodingAgentSessionList,
   DiagnosticsBundle,
   InternalMonologueSnapshot,
   LifeIntentSnapshot,
@@ -31,6 +36,10 @@ interface SettingsTabOSConsoleProps {
   lifeIntents: LifeIntentSnapshot | null;
   internalMonologue: InternalMonologueSnapshot | null;
   v3ReleaseGate: V3ReleaseGateSnapshot | null;
+  codingAgentSessions: CodingAgentSessionList | null;
+  codingAgentSessionDetail: CodingAgentSessionDetail | null;
+  codingAgentDiff: CodingAgentDiffSummary | null;
+  codingAgentArtifacts: CodingAgentArtifactsResult | null;
   schedulerJobs: SchedulerJob[];
   schedulerState: SchedulerState | null;
   tasks: TaskRecord[];
@@ -45,6 +54,11 @@ interface SettingsTabOSConsoleProps {
   activeCharacterId: string;
   serviceLogTail: ServiceLogTail | null;
   onRefresh: () => void;
+  onRefreshCodingAgentSessions: () => void;
+  onInspectCodingAgentSession: (sessionId: string) => void;
+  onStartCodingAgentSession: () => void;
+  onCancelCodingAgentSession: (session: CodingAgentSession) => void;
+  onDiscardCodingAgentSession: (session: CodingAgentSession) => void;
   onRefreshTtsServices: () => void;
   onStartTtsService: (service: string) => void;
   onStopTtsService: (service: string) => void;
@@ -66,7 +80,7 @@ const statusTone = (ok: boolean) =>
     : "border-rose-400/30 bg-rose-950/30 text-rose-300";
 
 const lifecycleTone = (status: string) => {
-  if (status === "completed" || status === "healthy") return "text-emerald-300";
+  if (status === "completed" || status === "healthy" || status === "finished") return "text-emerald-300";
   if (status === "running" || status === "started") return "text-sky-300";
   if (status === "failed" || status === "degraded") return "text-rose-300";
   if (status === "cancelled" || status === "stopped") return "text-zinc-400";
@@ -75,6 +89,25 @@ const lifecycleTone = (status: string) => {
 
 const countByStatus = <T extends { status: string }>(items: T[], status: string) =>
   items.filter((item) => item.status === status).length;
+
+const isActiveCodingStatus = (status: string) =>
+  status === "planned" || status === "starting" || status === "running" || status === "waiting_approval";
+
+const compactPath = (path?: string | null) => {
+  if (!path) return "-";
+  const normalized = path.replace(/\\/g, "/");
+  const parts = normalized.split("/").filter(Boolean);
+  return parts.slice(-3).join("/") || normalized;
+};
+
+const formatUnknown = (value: unknown) => {
+  if (value === null || value === undefined) return "none";
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+};
 
 export const SettingsTabOSConsole = ({
   settingsTab,
@@ -85,6 +118,10 @@ export const SettingsTabOSConsole = ({
   lifeIntents,
   internalMonologue,
   v3ReleaseGate,
+  codingAgentSessions,
+  codingAgentSessionDetail,
+  codingAgentDiff,
+  codingAgentArtifacts,
   schedulerJobs,
   schedulerState,
   tasks,
@@ -99,6 +136,11 @@ export const SettingsTabOSConsole = ({
   activeCharacterId,
   serviceLogTail,
   onRefresh,
+  onRefreshCodingAgentSessions,
+  onInspectCodingAgentSession,
+  onStartCodingAgentSession,
+  onCancelCodingAgentSession,
+  onDiscardCodingAgentSession,
   onRefreshTtsServices,
   onStartTtsService,
   onStopTtsService,
@@ -132,6 +174,14 @@ export const SettingsTabOSConsole = ({
   const relationshipMemories = relationship?.key_shared_memories ?? [];
   const activeIntents = lifeIntents?.active ?? [];
   const intentHistory = lifeIntents?.history ?? [];
+  const codingSessions = codingAgentSessions?.sessions ?? [];
+  const activeCodingSessions = codingSessions.filter((session) => isActiveCodingStatus(session.status)).length;
+  const selectedCodingSession = codingAgentSessionDetail?.session ?? null;
+  const selectedCodingSessionId = selectedCodingSession?.session_id ?? "";
+  const codingDiagnostics = [
+    ...(codingAgentSessions?.diagnostics ?? []),
+    ...(codingAgentSessionDetail?.diagnostics ?? []),
+  ].filter(Boolean);
 
   return (
     <div className="flex flex-col gap-4 text-xs text-[var(--elaina-text-main)]">
@@ -157,14 +207,148 @@ export const SettingsTabOSConsole = ({
           </button>
         </div>
 
-        <div className="relative mt-5 grid grid-cols-2 gap-3 md:grid-cols-5">
+        <div className="relative mt-5 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
           <MetricCard label="Readiness" value={readinessGate?.ready ? "READY" : "CHECK"} tone={readinessGate?.ready ? "ok" : "warn"} />
           <MetricCard label="Tasks" value={`${runningTasks}/${tasks.length}`} sub={`${failedTasks} failed`} tone={failedTasks ? "bad" : runningTasks ? "live" : "ok"} />
           <MetricCard label="Action Plans" value={`${runningPlans}/${actionPlans.length}`} sub={`${failedPlans} failed`} tone={failedPlans ? "bad" : runningPlans ? "live" : "ok"} />
           <MetricCard label="Scheduler" value={`${enabledSchedulerJobs}/${schedulerJobs.length}`} sub="daily os jobs" tone={enabledSchedulerJobs ? "live" : "warn"} />
+          <MetricCard label="Coding" value={`${activeCodingSessions}/${codingSessions.length}`} sub={codingAgentSessions?.enabled ? "enabled" : "not loaded"} tone={activeCodingSessions ? "live" : codingAgentSessions?.enabled ? "ok" : "warn"} />
           <MetricCard label="TTS Services" value={`${onlineServices}/${ttsServices.length}`} sub={ttsServiceBusy ? `busy: ${ttsServiceBusy}` : "supervised"} tone={onlineServices ? "live" : "warn"} />
         </div>
       </div>
+
+      <Panel title="Coding Agents">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="grid flex-1 grid-cols-2 gap-2 md:grid-cols-4">
+            <MiniStat label="Enabled" value={codingAgentSessions?.enabled ? "yes" : "no"} />
+            <MiniStat label="Sessions" value={`${codingAgentSessions?.total ?? codingSessions.length}`} />
+            <MiniStat label="Active" value={`${activeCodingSessions}`} />
+            <MiniStat label="Selected" value={selectedCodingSession?.adapter ?? "none"} />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <ServiceButton label="Refresh" onClick={onRefreshCodingAgentSessions} />
+            <ServiceButton label="Start" onClick={onStartCodingAgentSession} />
+          </div>
+        </div>
+
+        <div className="grid gap-4 xl:grid-cols-[1.05fr_0.95fr]">
+          <div className="grid gap-2">
+            {codingSessions.slice(0, 10).map((session) => {
+              const selected = selectedCodingSessionId === session.session_id;
+              return (
+                <div
+                  key={session.session_id}
+                  className={`grid gap-3 rounded-2xl border p-3 md:grid-cols-[1fr_auto] ${
+                    selected
+                      ? "border-[var(--elaina-gold)]/50 bg-[var(--elaina-gold)]/10"
+                      : "border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-black">{session.adapter}</span>
+                      <span className={`text-[10px] font-black ${lifecycleTone(session.status)}`}>
+                        {session.status}
+                      </span>
+                      {session.pid && (
+                        <span className="font-mono text-[10px] text-sky-300">pid {session.pid}</span>
+                      )}
+                    </div>
+                    <div className="mt-1 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
+                      {session.session_id} · {compactPath(session.worktree_path ?? session.workspace_root)}
+                    </div>
+                    <div className="mt-1 truncate text-[10px] text-[var(--elaina-text-muted)]">
+                      {session.current_step ?? "idle"} · {session.updated_at}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <ServiceButton label="Inspect" onClick={() => onInspectCodingAgentSession(session.session_id)} />
+                    <ServiceButton
+                      label="Cancel"
+                      disabled={!isActiveCodingStatus(session.status)}
+                      onClick={() => onCancelCodingAgentSession(session)}
+                    />
+                    <ServiceButton
+                      label="Discard"
+                      disabled={session.status === "archived"}
+                      onClick={() => onDiscardCodingAgentSession(session)}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+            {codingSessions.length === 0 && <EmptyLine text="暂无 coding-agent sessions。" />}
+            {codingDiagnostics.length > 0 && (
+              <div className="rounded-xl border border-amber-400/25 bg-amber-950/20 p-3 font-mono text-[10px] leading-relaxed text-amber-100/85">
+                {codingDiagnostics.slice(0, 5).join("\n")}
+              </div>
+            )}
+          </div>
+
+          <div className="grid gap-3">
+            {selectedCodingSession ? (
+              <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-black text-[var(--elaina-gold)]">
+                    {selectedCodingSession.adapter} / {selectedCodingSession.status}
+                  </span>
+                  <span className="font-mono text-[10px] text-[var(--elaina-text-muted)]">
+                    {selectedCodingSession.session_id}
+                  </span>
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <MiniStat label="Branch" value={selectedCodingSession.worktree_branch ?? "-"} />
+                  <MiniStat label="Worktree" value={compactPath(selectedCodingSession.worktree_path)} />
+                  <MiniStat label="PID" value={`${selectedCodingSession.pid ?? "-"}`} />
+                  <MiniStat label="Exit" value={`${selectedCodingSession.exit_code ?? "-"}`} />
+                </div>
+                <pre className="mt-3 max-h-24 overflow-auto rounded-xl border border-[var(--elaina-border-glass)] bg-black/40 p-3 font-mono text-[10px] leading-relaxed text-amber-100/85">
+                  pending: {formatUnknown(selectedCodingSession.pending_approval)}
+                </pre>
+                <pre className="mt-3 max-h-44 overflow-auto rounded-xl border border-[var(--elaina-border-glass)] bg-black/45 p-3 font-mono text-[10px] leading-relaxed text-emerald-100/85">
+                  {codingAgentSessionDetail?.log_tail || selectedCodingSession.last_stderr_tail || "(empty log)"}
+                </pre>
+              </div>
+            ) : (
+              <EmptyLine text="选择一个 coding session 查看详情。" />
+            )}
+
+            {codingAgentDiff && (
+              <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-black text-[var(--elaina-gold)]">Diff</span>
+                  <span className="font-mono text-[10px] text-sky-300">
+                    {codingAgentDiff.file_count} files {codingAgentDiff.diff_truncated ? "· truncated" : ""}
+                  </span>
+                </div>
+                <div className="mt-2 grid gap-1">
+                  {codingAgentDiff.changed_files.slice(0, 6).map((file) => (
+                    <div key={file} className="truncate rounded-lg border border-[var(--elaina-border-glass)] bg-black/20 px-2 py-1 font-mono text-[10px] text-[var(--elaina-text-muted)]">
+                      {file}
+                    </div>
+                  ))}
+                </div>
+                <pre className="mt-3 max-h-44 overflow-auto rounded-xl border border-[var(--elaina-border-glass)] bg-black/45 p-3 font-mono text-[10px] leading-relaxed text-sky-100/85">
+                  {codingAgentDiff.diff_text || codingAgentSessionDetail?.diff_summary || "(empty diff)"}
+                </pre>
+              </div>
+            )}
+
+            {codingAgentArtifacts && codingAgentArtifacts.artifacts.length > 0 && (
+              <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
+                <div className="mb-2 font-black text-[var(--elaina-gold)]">Artifacts</div>
+                <div className="grid gap-1">
+                  {codingAgentArtifacts.artifacts.slice(0, 8).map((artifact) => (
+                    <div key={artifact} className="truncate rounded-lg border border-[var(--elaina-border-glass)] bg-black/20 px-2 py-1 font-mono text-[10px] text-[var(--elaina-text-muted)]">
+                      {artifact}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </Panel>
 
       <Panel title="主动 OS">
         <div className="grid gap-4 xl:grid-cols-[0.9fr_1.1fr]">

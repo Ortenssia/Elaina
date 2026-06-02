@@ -519,11 +519,27 @@ PC and mobile command parity:
 ```text
 CommandBus.readCodingAgentSessions()
 CommandBus.readCodingAgentSession(id)
+CommandBus.readCodingAgentStatus(sessionId?)
+CommandBus.readCodingAgentLogTail(sessionId)
 CommandBus.startCodingAgentSession(plan)
-CommandBus.sendCodingAgentMessage(sessionId, text)
-CommandBus.cancelCodingAgentSession(sessionId)
-CommandBus.approveCodingAgentStep(sessionId, approval)
-CommandBus.discardCodingAgentSession(sessionId)
+CommandBus.sendCodingAgentMessage(sessionId, adapter, text)
+CommandBus.cancelCodingAgentSession(sessionId, adapter)
+CommandBus.collectCodingAgentDiff(sessionId)
+CommandBus.collectCodingAgentArtifacts(sessionId)
+CommandBus.approveCodingAgentStep(approval)
+CommandBus.discardCodingAgentSession(sessionId, adapter, workspaceRoot)
+```
+
+Current PC frontend status:
+
+```text
+Web/src/Service/commandBus.ts implements the typed coding-agent protocol
+methods above. The Settings controller and OS Console Coding Agents panel now
+render sessions, selected detail, log tail, diff, artifacts, diagnostics, and
+start/inspect/cancel/discard controls through CommandBus. Non-fake adapter
+starts require visible PC confirmation and request ask_before_mutation.
+Send-message controls, approve-step controls, and the richer dialogue
+pre-start plan card remain Closure Loop 4 work.
 ```
 
 Mobile-originated requests must preserve:
