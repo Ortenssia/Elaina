@@ -12,6 +12,7 @@ import type {
   LifeIntentSnapshot,
   LifeStateSnapshot,
   LifeNarrativeSnapshot,
+  EnvironmentStateSnapshot,
   MemoryProfile,
   ProactiveModeId,
   ProactiveOsSnapshot,
@@ -64,6 +65,7 @@ interface SettingsControllerForPanel {
   diagnosticsBundle: DiagnosticsBundle | null;
   lifeState: LifeStateSnapshot | null;
   lifeNarrative: LifeNarrativeSnapshot | null;
+  environmentState: EnvironmentStateSnapshot | null;
   lifeIntents: LifeIntentSnapshot | null;
   internalMonologue: InternalMonologueSnapshot | null;
   v3ReleaseGate: V3ReleaseGateSnapshot | null;
@@ -120,6 +122,7 @@ interface SettingsControllerForPanel {
   refreshSecurityAuditLog: () => void;
   grantSecurityCapability: (source: string, target: string, reason: string) => void;
   revokeSecurityCapability: (source: string, target: string) => void;
+  handleSetEnvironmentPermission: (granted: boolean) => void;
 }
 
 interface UseSettingsPanelBindingParams {
@@ -172,6 +175,7 @@ export const useSettingsPanelBinding = ({
     diagnosticsBundle: settings.diagnosticsBundle,
     lifeState: settings.lifeState,
     lifeNarrative: settings.lifeNarrative,
+    environmentState: settings.environmentState,
     lifeIntents: settings.lifeIntents,
     internalMonologue: settings.internalMonologue,
     v3ReleaseGate: settings.v3ReleaseGate,
@@ -235,6 +239,7 @@ export const useSettingsPanelBinding = ({
     onRefreshSecurityAuditLog: settings.refreshSecurityAuditLog,
     onGrantSecurityCapability: settings.grantSecurityCapability,
     onRevokeSecurityCapability: settings.revokeSecurityCapability,
+    onSetEnvironmentPermission: settings.handleSetEnvironmentPermission,
   };
 
   return {

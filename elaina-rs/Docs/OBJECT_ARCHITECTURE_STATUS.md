@@ -2,13 +2,28 @@
 
 ## Current Version
 
-`object-architecture-v5.6.0`
+`object-architecture-v5.7.0`
 
-v5.6.0 is the Life Narrative & Self-Reflection release. It keeps the v5.5 autonomous intention engine, then adds autonomous daily first-person diary writing as a World artifact (`"diary"` kind), daily async self-reflection tasks to extract growth markers and reflection summaries, and settings_read "life_narrative" protocol scope. OS Console displays the Life Story timeline list of diaries (with dates and paths, clicking opens a dialog with the full diary text) and the list of accumulated growth markers. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (277 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+v5.7.0 is the Environmental Awareness release. It keeps the v5.6 narrative and self-reflection engine, then adds user presence tracking (Active, Passive, Away, Returning), hourly activity pattern learning (routine histogram), foreground window title sensing and local classification (Editor, Game, Browser, Other) with opt-in permission gating, settings_read "environment_awareness" and settings_write "set_environment_permission" scopes. OS Console displays the Environmental OS panel with current presence status, app categories, permission toggle, and hourly activity pattern histogram. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (279 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
 
 Technical implementation notes for the current Life OS are maintained in [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md).
 
 Current documentation entry point: [README.md](./README.md). Current core boundary standard: [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md). The root-module cleanup tracked in [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md) is complete: runtime, domain, infra, ops, and interface ownership are explicit, compatibility re-exports have been removed, and retired Main/Shared/UI layer notes are consolidated under [architecture_layers/README.md](./architecture_layers/README.md). Follow-up convergence has also moved `LifeEngine` into `engine/life`, Life persistence into `infra/life_persistence.rs`, provider clients into `infra/providers`, and repository/provider-backed memory workflows into `service/memory`. Remaining work is residual boundary maintenance, not a blocker for the root organization plan.
+
+v5.7.0 foundation highlights:
+- `UserPresence` model tracks Active, Passive, Away, and Returning states based on keyboard/mouse idle time.
+- `ActivityPatterns` tracks daily routine via a 24-hour hourly active ticks histogram.
+- Foreground window sensing retrieves focused window titles and maps them locally to `Editor`, `Game`, `Browser`, or `Other` categories.
+- Local focused window titles are strictly opt-in, permission-gated, and processed entirely locally.
+- `settings_read { scope: "environment_awareness" }` and `settings_write { action: "set_environment_permission", granted }` are supported by the settings controller and Tauri command bus.
+- OS Console UI includes a high-fidelity "Environmental OS" sub-panel displaying user presence, active patterns, and a 24-hour visual routine histogram.
+
+v5.6.0 foundation highlights:
+- Elaina writes a daily first-person diary at the end of her active day (default: 21:00) summarizing interactions, emotions, and thoughts as a World artifact of `diary` kind.
+- A daily self-reflection task reviews recent diaries and monologues to extract growth markers and reflection summaries.
+- `GrowthMarker` records persistent baseline behavior shifts and observations about the user.
+- `settings_read { scope: "life_narrative" }` is exposed by the settings controller.
+- OS Console displays a "Life Story" timeline and accumulated growth markers.
 
 v5.5.0 foundation highlights:
 - `LifeEngine` owns needs, emotion, energy, time context, tick count, and last interaction state.

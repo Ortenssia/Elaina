@@ -1,10 +1,10 @@
 # V5 Roadmap
 
-Target: `elaina-personal-role-os-v5.6`
+Target: `elaina-personal-role-os-v5.7`
 
 Baseline: `object-architecture-v4.4.0`
 
-Current release gate: `object-architecture-v5.6.0`
+Current release gate: `object-architecture-v5.7.0`
 
 Current technical notes: [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md)
 
@@ -259,6 +259,8 @@ Deliverables:
 - `screen_context` is processed locally, never sent to external APIs, and requires explicit user permission.
 - The character can comment on or adapt to context shifts ("You've been coding for 3 hours, maybe stretch?").
 - Add `settings_read { scope: "environment_awareness" }` for current user presence, activity patterns, and screen context (if permitted).
+
+Current v5.7 status: reached. UserPresence (Active, Passive, Away, Returning) and hourly activity pattern learning are implemented; foreground application title sensing and local classification (Editor, Game, Browser, Other) are fully supported and gate-protected; settings_read "environment_awareness" and settings_write "set_environment_permission" are exposed; OS Console includes the Environmental OS panel with status displays, toggle options, and a visual histogram routine.
 
 Acceptance:
 

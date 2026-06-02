@@ -34,6 +34,16 @@ impl super::super::AppRuntime {
                     "diaries": diaries
                 })))
             }
+            "environment_awareness" => {
+                let env = self.life_engine.read().ok().map(|engine| engine.state.environment.clone()).unwrap_or_default();
+                Some(Ok(serde_json::json!({
+                    "presence": env.presence,
+                    "last_active_at": env.last_active_at,
+                    "screen_context": env.screen_context,
+                    "permission_granted": env.permission_granted,
+                    "activity_patterns": env.activity_patterns,
+                })))
+            }
             _ => None,
         }
     }
@@ -45,6 +55,26 @@ impl super::super::AppRuntime {
                 let mode = ProactiveModeId::from_wire(mode)?;
                 if let Ok(mut guard) = self.proactive_mode.write() { *guard = mode; }
                 Some(self.proactive_os_snapshot())
+            }
+            "set_environment_permission" => {
+                let granted = command.payload.get("granted").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                if let Ok(mut engine) = self.life_engine.write() {
+                    engine.state.environment.permission_granted = granted;
+                    if !granted {
+                        engine.state.environment.screen_context = None;
+                    }
+                    if let Err(e) = crate::infra::life_persistence::save_life_state(&engine.state, &engine.state_path) {
+                        tracing::warn!("Failed to persist life state when updating environment permission: {e}");
+                    }
+                }
+                let env = self.life_engine.read().ok().map(|engine| engine.state.environment.clone()).unwrap_or_default();
+                Some(Ok(serde_json::json!({
+                    "presence": env.presence,
+                    "last_active_at": env.last_active_at,
+                    "screen_context": env.screen_context,
+                    "permission_granted": env.permission_granted,
+                    "activity_patterns": env.activity_patterns,
+                })))
             }
             _ => None,
         }

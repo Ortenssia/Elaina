@@ -341,13 +341,33 @@ impl super::AppRuntime {
                     "reflections": true
                 }),
             ),
+            readiness_check(
+                "environment_awareness",
+                {
+                    let read_result = self.handle_settings_read(
+                        &AppCommand::new(
+                            "probe_env",
+                            "probe_env",
+                            "runtime.elaina",
+                            CommandKind::SettingsRead,
+                        )
+                        .with_payload(serde_json::json!({ "scope": "environment_awareness" })),
+                    );
+                    read_result.is_ok()
+                },
+                serde_json::json!({
+                    "scope": "environment_awareness",
+                    "presence": true,
+                    "patterns": true,
+                }),
+            ),
         ];
         let ready = checks
             .iter()
             .all(|check| check["ok"].as_bool().unwrap_or(false));
 
         Ok(serde_json::json!({
-            "version": "object-architecture-v5.6.0",
+            "version": "object-architecture-v5.7.0",
             "ready": ready,
             "checks": checks,
         }))
@@ -370,7 +390,7 @@ impl super::AppRuntime {
     ) -> Result<crate::ops::diagnostics::DiagnosticsBundle> {
         Ok(build_diagnostics_bundle(
             serde_json::json!({
-                "version": "object-architecture-v5.6.0",
+                "version": "object-architecture-v5.7.0",
                 "ready": self.scheduler_state_path.exists(),
                 "source": "diagnostics_snapshot"
             }),

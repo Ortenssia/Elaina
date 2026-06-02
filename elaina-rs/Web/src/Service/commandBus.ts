@@ -448,6 +448,21 @@ export interface LifeNarrativeSnapshot {
   diaries: DiaryArtifact[];
 }
 
+export type UserPresence = "active" | "passive" | "away" | "returning";
+
+export interface ActivityPatterns {
+  hourly_active_ticks: number[];
+  total_observed_ticks: number;
+}
+
+export interface EnvironmentStateSnapshot {
+  presence: UserPresence;
+  last_active_at: string;
+  screen_context: string | null;
+  permission_granted: boolean;
+  activity_patterns: ActivityPatterns;
+}
+
 export type MonologueKind =
   | "reflection"
   | "observation"
@@ -1371,6 +1386,17 @@ export const commandBus = {
   getLifeNarrative: () =>
     dispatchProtocolPayload<LifeNarrativeSnapshot>("runtime.elaina", "settings_read", {
       scope: "life_narrative",
+    }),
+
+  getEnvironmentAwareness: () =>
+    dispatchProtocolPayload<EnvironmentStateSnapshot>("runtime.elaina", "settings_read", {
+      scope: "environment_awareness",
+    }),
+
+  setEnvironmentPermission: (granted: boolean) =>
+    dispatchProtocolPayload<EnvironmentStateSnapshot>("runtime.elaina", "settings_write", {
+      action: "set_environment_permission",
+      granted,
     }),
 
   readWorldArtifact: (path: string) =>

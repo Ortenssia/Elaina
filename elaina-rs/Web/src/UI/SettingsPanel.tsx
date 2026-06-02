@@ -22,6 +22,7 @@ import type {
   LifeIntentSnapshot,
   LifeStateSnapshot,
   LifeNarrativeSnapshot,
+  EnvironmentStateSnapshot,
   MemoryProfile,
   ProactiveModeId,
   ProactiveOsSnapshot,
@@ -104,6 +105,7 @@ export interface SettingsPanelModel {
   diagnosticsBundle: DiagnosticsBundle | null;
   lifeState: LifeStateSnapshot | null;
   lifeNarrative: LifeNarrativeSnapshot | null;
+  environmentState: EnvironmentStateSnapshot | null;
   lifeIntents: LifeIntentSnapshot | null;
   internalMonologue: InternalMonologueSnapshot | null;
   v3ReleaseGate: V3ReleaseGateSnapshot | null;
@@ -167,6 +169,7 @@ export interface SettingsPanelActions {
   onRefreshSecurityAuditLog: () => void;
   onGrantSecurityCapability: (source: string, target: string, reason: string) => void;
   onRevokeSecurityCapability: (source: string, target: string) => void;
+  onSetEnvironmentPermission: (granted: boolean) => void;
 }
 
 interface SettingsPanelProps {
@@ -259,6 +262,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     diagnosticsBundle,
     lifeState,
     lifeNarrative,
+    environmentState,
     lifeIntents,
     internalMonologue,
     v3ReleaseGate,
@@ -321,6 +325,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     onRefreshSecurityAuditLog,
     onGrantSecurityCapability,
     onRevokeSecurityCapability,
+    onSetEnvironmentPermission,
   } = actions;
 
   if (!showSettings) return null;
@@ -423,6 +428,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
               proactiveOs={proactiveOs}
               diagnosticsBundle={diagnosticsBundle}
               lifeState={lifeState}
+              environmentState={environmentState}
               lifeNarrative={lifeNarrative}
               lifeIntents={lifeIntents}
               internalMonologue={internalMonologue}
@@ -463,6 +469,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
               onSetProactiveMode={onSetProactiveMode}
               onWriteDiagnosticsBundle={onWriteDiagnosticsBundle}
               onWriteV3ReleaseEvidence={onWriteV3ReleaseEvidence}
+              onSetEnvironmentPermission={onSetEnvironmentPermission}
             />
 
             <SettingsTabGeneral

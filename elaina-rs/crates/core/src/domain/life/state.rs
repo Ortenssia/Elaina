@@ -6,6 +6,7 @@ use super::energy::{EnergyConfig, EnergyLevel};
 use super::intent::LifeIntentState;
 use super::internal_monologue::InternalMonologue;
 use super::narrative::LifeNarrativeState;
+use super::environment::EnvironmentState;
 use super::needs::{NeedConfig, NeedVector};
 use super::relationship::RelationshipModel;
 use super::time_awareness::TimeContext;
@@ -38,6 +39,8 @@ pub struct LifeState {
     pub intents: LifeIntentState,
     #[serde(default)]
     pub narrative: LifeNarrativeState,
+    #[serde(default)]
+    pub environment: EnvironmentState,
 }
 
 impl Default for LifeState {
@@ -56,6 +59,7 @@ impl Default for LifeState {
             relationship: RelationshipModel::default(),
             intents: LifeIntentState::default(),
             narrative: LifeNarrativeState::default(),
+            environment: EnvironmentState::default(),
         }
     }
 }

@@ -17,6 +17,7 @@ pub mod rules;
 pub mod state;
 pub mod time_awareness;
 pub mod narrative;
+pub mod environment;
 
 // Re-export state types for backward compatibility during migration.
 pub use rules::{
@@ -26,6 +27,7 @@ pub use rules::{
 };
 pub use state::{LifeConfig, LifeEventRecord, LifeState};
 pub use narrative::{GrowthMarker, LifeNarrativeState};
+pub use environment::{UserPresence, EnvironmentState, ActivityPatterns};
 
 #[cfg(test)]
 mod tests {
@@ -54,5 +56,24 @@ mod tests {
         let config = LifeConfig::default();
         assert!(config.enabled);
         assert_eq!(config.tick_interval_seconds, 60);
+    }
+
+    #[test]
+    fn environment_state_default_and_serialization() {
+        let state = super::environment::EnvironmentState::default();
+        assert_eq!(state.presence, super::environment::UserPresence::Active);
+        assert!(!state.permission_granted);
+        assert_eq!(state.activity_patterns.hourly_active_ticks.len(), 24);
+        
+        let serialized = serde_json::to_string(&state).unwrap();
+        let deserialized: super::environment::EnvironmentState = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(deserialized.presence, super::environment::UserPresence::Active);
+    }
+
+    #[test]
+    fn user_presence_serialization_lowercase() {
+        let presence = super::environment::UserPresence::Returning;
+        let val = serde_json::to_value(&presence).unwrap();
+        assert_eq!(val.as_str().unwrap(), "returning");
     }
 }

@@ -11,6 +11,7 @@ import type {
   LifeIntentSnapshot,
   LifeStateSnapshot,
   LifeNarrativeSnapshot,
+  EnvironmentStateSnapshot,
   MemoryCounts,
   MemoryProfile,
   ProactiveModeId,
@@ -35,6 +36,7 @@ interface SettingsTabOSConsoleProps {
   proactiveOs: ProactiveOsSnapshot | null;
   diagnosticsBundle: DiagnosticsBundle | null;
   lifeState: LifeStateSnapshot | null;
+  environmentState: EnvironmentStateSnapshot | null;
   lifeNarrative: LifeNarrativeSnapshot | null;
   lifeIntents: LifeIntentSnapshot | null;
   internalMonologue: InternalMonologueSnapshot | null;
@@ -77,6 +79,7 @@ interface SettingsTabOSConsoleProps {
   onSetProactiveMode: (mode: ProactiveModeId) => void;
   onWriteDiagnosticsBundle: () => void;
   onWriteV3ReleaseEvidence: () => void;
+  onSetEnvironmentPermission: (granted: boolean) => void;
 }
 
 const statusTone = (ok: boolean) =>
@@ -195,6 +198,7 @@ export const SettingsTabOSConsole = ({
   proactiveOs,
   diagnosticsBundle,
   lifeState,
+  environmentState,
   lifeNarrative,
   lifeIntents,
   internalMonologue,
@@ -237,6 +241,7 @@ export const SettingsTabOSConsole = ({
   onSetProactiveMode,
   onWriteDiagnosticsBundle,
   onWriteV3ReleaseEvidence,
+  onSetEnvironmentPermission,
 }: SettingsTabOSConsoleProps) => {
   const [selectedDiaryPath, setSelectedDiaryPath] = useState<string | null>(null);
   const [diaryContent, setDiaryContent] = useState<string | null>(null);
@@ -558,6 +563,152 @@ export const SettingsTabOSConsole = ({
                 ))}
                 {(!proactiveOs || proactiveOs.timeline.length === 0) && <EmptyLine text="暂无任务时间线。" />}
               </div>
+            </div>
+          </div>
+        </div>
+      </Panel>
+
+      <Panel title="Environmental OS / 环境感知">
+        <div className="grid gap-4 xl:grid-cols-[0.95fr_1.05fr]">
+          <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3 flex flex-col gap-3 justify-between">
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/5 pb-2">
+                <div>
+                  <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+                    Presence State
+                  </div>
+                  <div className="mt-1 text-base font-black text-[var(--elaina-gold)] font-serif">
+                    {(() => {
+                      const presence = environmentState?.presence || "away";
+                      const presenceConfig: Record<string, { label: string, color: string, desc: string, pulse: boolean }> = {
+                        active: { label: "活跃 / Active", color: "text-violet-400 border-violet-400/35 bg-violet-950/20", desc: "检测到近期用户输入，正处于专注互动状态。", pulse: true },
+                        passive: { label: "消极 / Passive", color: "text-amber-400 border-amber-400/35 bg-amber-950/20", desc: "屏幕点亮但无输入。可能在阅读、看视频或短暂离开。", pulse: false },
+                        away: { label: "暂离 / Away", color: "text-zinc-400 border-zinc-500/30 bg-zinc-900/10", desc: "无输入时间已达5分钟，判定用户目前已离开电脑前。", pulse: false },
+                        returning: { label: "返回中 / Returning", color: "text-emerald-400 border-emerald-400/35 bg-emerald-950/20", desc: "刚从暂离状态恢复输入，正在重新连接交互。", pulse: true },
+                      };
+                      return presenceConfig[presence]?.label || presence;
+                    })()}
+                  </div>
+                </div>
+                {(() => {
+                  const presence = environmentState?.presence || "away";
+                  const presenceConfig: Record<string, { label: string, color: string, desc: string, pulse: boolean }> = {
+                    active: { label: "活跃 / Active", color: "text-violet-400 border-violet-400/35 bg-violet-950/20", desc: "检测到近期用户输入，正处于专注互动状态。", pulse: true },
+                    passive: { label: "消极 / Passive", color: "text-amber-400 border-amber-400/35 bg-amber-950/20", desc: "屏幕点亮但无输入。可能在阅读、看视频或短暂离开。", pulse: false },
+                    away: { label: "暂离 / Away", color: "text-zinc-400 border-zinc-500/30 bg-zinc-900/10", desc: "无输入时间已达5分钟，判定用户目前已离开电脑前。", pulse: false },
+                    returning: { label: "返回中 / Returning", color: "text-emerald-400 border-emerald-400/35 bg-emerald-950/20", desc: "刚从暂离状态恢复输入，正在重新连接交互。", pulse: true },
+                  };
+                  return (
+                    <div className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[10px] font-black ${presenceConfig[presence]?.color || ""}`}>
+                      {presenceConfig[presence]?.pulse && (
+                        <span className="relative flex h-2 w-2">
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-current opacity-75"></span>
+                          <span className="relative inline-flex rounded-full h-2 w-2 bg-current"></span>
+                        </span>
+                      )}
+                      <span>{presence.toUpperCase()}</span>
+                    </div>
+                  );
+                })()}
+              </div>
+              <p className="mt-2 text-[11px] leading-relaxed text-[var(--elaina-text-muted)] font-serif">
+                {(() => {
+                  const presence = environmentState?.presence || "away";
+                  const presenceConfig: Record<string, { label: string, color: string, desc: string, pulse: boolean }> = {
+                    active: { label: "活跃 / Active", color: "text-violet-400 border-violet-400/35 bg-violet-950/20", desc: "检测到近期用户输入，正处于专注互动状态。", pulse: true },
+                    passive: { label: "消极 / Passive", color: "text-amber-400 border-amber-400/35 bg-amber-950/20", desc: "屏幕点亮但无输入。可能在阅读、看视频或短暂离开。", pulse: false },
+                    away: { label: "暂离 / Away", color: "text-zinc-400 border-zinc-500/30 bg-zinc-900/10", desc: "无输入时间已达5分钟，判定用户目前已离开电脑前。", pulse: false },
+                    returning: { label: "返回中 / Returning", color: "text-emerald-400 border-emerald-400/35 bg-emerald-950/20", desc: "刚从暂离状态恢复输入，正在重新连接交互。", pulse: true },
+                  };
+                  return presenceConfig[presence]?.desc || "";
+                })()}
+              </p>
+              <div className="mt-2 text-[10px] text-[var(--elaina-text-muted)] font-mono">
+                最近活跃时间: {environmentState?.last_active_at ? new Date(environmentState.last_active_at).toLocaleString() : "暂无记录"}
+              </div>
+            </div>
+
+            <div className="border-t border-white/5 pt-3">
+              <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)] mb-2">
+                Foreground App Sensing / 前台窗口感知 (Opt-in)
+              </div>
+              {environmentState?.permission_granted ? (
+                <div className="rounded-xl bg-black/20 border border-[var(--elaina-border-glass)] p-2.5 flex flex-col gap-1.5 mb-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] text-[var(--elaina-text-muted)] font-serif">当前前台分类:</span>
+                    <span className="px-2 py-0.5 rounded bg-[var(--elaina-primary)]/20 text-[var(--elaina-gold)] font-bold text-[10px] font-mono">
+                      {environmentState.screen_context || "Unknown"}
+                    </span>
+                  </div>
+                  <div className="text-[10px] leading-relaxed text-slate-300 font-serif">
+                    {environmentState.screen_context === "Editor" && "💻 Elaina 识别您在开发/写作，她会尽量保持安静不打扰您的专注。"}
+                    {environmentState.screen_context === "Game" && "🎮 Elaina 识别您在游戏，她会在您游戏时默默陪伴，并触发趣味吐槽。"}
+                    {environmentState.screen_context === "Browser" && "🌐 Elaina 识别您在浏览网页，她会乐于同您闲聊和互动。"}
+                    {(environmentState.screen_context === "Other" || environmentState.screen_context === "Unknown" || !environmentState.screen_context) && "💼 混杂或日常办公前台，使用标准交互策略。"}
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl bg-rose-950/10 border border-rose-500/10 p-2.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)] mb-2 font-serif">
+                  🔒 前台窗口标题收集权限未启用。Elaina 无法识别您的前台应用（仅在本地提取并自动分类，保障隐私安全）。
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[9px] text-[var(--elaina-text-muted)] max-w-[200px] font-serif">
+                  * 权限仅影响本地标题匹配，分类完全在本地运行，绝不上传任何隐私。
+                </span>
+                <button
+                  onClick={() => onSetEnvironmentPermission(!environmentState?.permission_granted)}
+                  className={`px-3 py-1.5 rounded-lg text-[10px] font-black transition-all border cursor-pointer ${
+                    environmentState?.permission_granted
+                      ? "bg-rose-500/10 border-rose-500/30 text-rose-300 hover:bg-rose-500/20"
+                      : "bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25"
+                  }`}
+                >
+                  {environmentState?.permission_granted ? "禁用窗口嗅探" : "启用窗口嗅探"}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3 flex flex-col justify-between min-h-[220px]">
+            <div>
+              <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+                Hourly Active Routine / 每日活跃模式图谱
+              </div>
+              <p className="mt-1 text-[10px] leading-relaxed text-[var(--elaina-text-muted)] font-serif">
+                记录在每个小时内，您保持活跃的 tick 次数。用于自动习得您的日常作息 routine。
+              </p>
+            </div>
+            
+            <div className="mt-3 flex items-end justify-between h-28 border-b border-white/10 pb-1 gap-1 px-1">
+              {Array.from({ length: 24 }).map((_, i) => {
+                const ticks = environmentState?.activity_patterns.hourly_active_ticks?.[i] || 0;
+                const activeTicks = environmentState?.activity_patterns.hourly_active_ticks || [];
+                const maxTick = activeTicks.length > 0 ? Math.max(...activeTicks) : 1;
+                const pct = maxTick > 0 ? (ticks / maxTick) * 100 : 0;
+                return (
+                  <div key={i} className="group relative flex-1 flex flex-col justify-end h-full items-center">
+                    <div 
+                      className={`w-full bg-gradient-to-t from-[var(--elaina-primary)] to-[var(--elaina-gold)] rounded-t hover:brightness-125 transition-all duration-300 cursor-pointer ${ticks > 0 ? "shadow-[0_0_8px_rgba(248,216,122,0.15)]" : ""}`}
+                      style={{ height: `${Math.max(pct, ticks > 0 ? 4 : 1)}%` }}
+                    />
+                    <div className="absolute bottom-full mb-1 hidden group-hover:block z-10 bg-slate-950/95 text-[9px] text-[var(--elaina-gold)] px-1.5 py-0.5 rounded border border-[var(--elaina-border-glass)] whitespace-nowrap shadow-xl font-mono">
+                      {i}点: {ticks} ticks
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex justify-between text-[9px] font-mono text-[var(--elaina-text-muted)] mt-1 px-1">
+              <span>00:00</span>
+              <span>06:00</span>
+              <span>12:00</span>
+              <span>18:00</span>
+              <span>23:00</span>
+            </div>
+            <div className="mt-2 text-[9px] text-[var(--elaina-text-muted)] font-mono flex items-center justify-between border-t border-white/5 pt-2">
+              <span>总观测点数: {environmentState?.activity_patterns.total_observed_ticks || 0}</span>
+              <span>学习强度: {environmentState?.activity_patterns.total_observed_ticks ? "已建立心智模型" : "开始学习作息"}</span>
             </div>
           </div>
         </div>

@@ -13,6 +13,7 @@ import {
   type LoreEntry,
   type LifeStateSnapshot,
   type LifeNarrativeSnapshot,
+  type EnvironmentStateSnapshot,
   type MemoryCounts,
   type MemoryProfile,
   type ProviderDescriptor,
@@ -186,6 +187,7 @@ export const useSettingsController = ({
   const [diagnosticsBundle, setDiagnosticsBundle] = useState<DiagnosticsBundle | null>(null);
   const [lifeState, setLifeState] = useState<LifeStateSnapshot | null>(null);
   const [lifeNarrative, setLifeNarrative] = useState<LifeNarrativeSnapshot | null>(null);
+  const [environmentState, setEnvironmentState] = useState<EnvironmentStateSnapshot | null>(null);
   const [lifeIntents, setLifeIntents] = useState<LifeIntentSnapshot | null>(null);
   const [internalMonologue, setInternalMonologue] = useState<InternalMonologueSnapshot | null>(null);
   const [v3ReleaseGate, setV3ReleaseGate] = useState<V3ReleaseGateSnapshot | null>(null);
@@ -559,6 +561,7 @@ export const useSettingsController = ({
         memoryData,
         codingAgentData,
         lifeNarrativeData,
+        environmentData,
       ] = await Promise.all([
         commandBus.getReadinessGate(),
         commandBus.getMemoryProfile(),
@@ -577,6 +580,7 @@ export const useSettingsController = ({
         commandBus.getMemoryInfo(),
         commandBus.readCodingAgentSessions({ limit: 20, includeArchived: true }),
         commandBus.getLifeNarrative(),
+        commandBus.getEnvironmentAwareness(),
       ]);
       setReadinessGate(readinessData);
       setMemoryProfile(memoryProfileData);
@@ -588,6 +592,7 @@ export const useSettingsController = ({
       setDiagnosticsBundle(diagnosticsData);
       setLifeState(lifeData);
       setLifeNarrative(lifeNarrativeData);
+      setEnvironmentState(environmentData);
       setLifeIntents(intentData);
       setInternalMonologue(monologueData);
       setV3ReleaseGate(v3ReleaseData);
@@ -732,7 +737,7 @@ export const useSettingsController = ({
   };
 
   const refreshSchedulerQueues = async () => {
-    const [schedulerData, proactiveData, diagnosticsData, lifeData, intentData, monologueData, v3ReleaseData, taskData, actionPlanData, lifeNarrativeData] = await Promise.all([
+    const [schedulerData, proactiveData, diagnosticsData, lifeData, intentData, monologueData, v3ReleaseData, taskData, actionPlanData, lifeNarrativeData, environmentData] = await Promise.all([
       commandBus.getSchedulerState(),
       commandBus.getProactiveOs(),
       commandBus.getDiagnosticsBundle(),
@@ -743,6 +748,7 @@ export const useSettingsController = ({
       commandBus.listTasks(),
       commandBus.listActionPlans(),
       commandBus.getLifeNarrative(),
+      commandBus.getEnvironmentAwareness(),
     ]);
     setSchedulerState(schedulerData);
     setSchedulerJobs(schedulerData.jobs);
@@ -750,6 +756,7 @@ export const useSettingsController = ({
     setDiagnosticsBundle(diagnosticsData);
     setLifeState(lifeData);
     setLifeNarrative(lifeNarrativeData);
+    setEnvironmentState(environmentData);
     setLifeIntents(intentData);
     setInternalMonologue(monologueData);
     setV3ReleaseGate(v3ReleaseData);
@@ -1043,7 +1050,18 @@ export const useSettingsController = ({
     }
   };
 
+  const handleSetEnvironmentPermission = async (granted: boolean) => {
+    try {
+      const updated = await commandBus.setEnvironmentPermission(granted);
+      setEnvironmentState(updated);
+      showSystemNotice(`已${granted ? "开启" : "关闭"}环境感知权限。`, 3000);
+    } catch (err) {
+      showSystemNotice(`更新环境感知权限失败: ${err}`, 5000);
+    }
+  };
+
   return {
+    handleSetEnvironmentPermission,
     readinessGate,
     tasks,
     actionPlans,
@@ -1054,6 +1072,7 @@ export const useSettingsController = ({
     lifeState,
     lifeIntents,
     lifeNarrative,
+    environmentState,
     internalMonologue,
     v3ReleaseGate,
     memoryProfile,

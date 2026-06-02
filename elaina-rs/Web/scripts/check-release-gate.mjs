@@ -44,6 +44,7 @@ const files = {
   settingsOsConsole: read("Web", "src", "UI", "Settings", "SettingsTabOSConsole.tsx"),
   lifeSettings: read("crates", "core", "src", "runtime", "settings", "life.rs"),
   narrativeDomain: read("crates", "core", "src", "domain", "life", "narrative.rs"),
+  environmentDomain: read("crates", "core", "src", "domain", "life", "environment.rs"),
 };
 // Combined runtime surface — was runtime.rs before v3.2 modularization
 files.runtime = files.runtimeSettings + files.runtimeGate;
@@ -108,7 +109,7 @@ for (const marker of ["V3ReleaseGateSnapshot", "InstallerUpdateManifest", "Stabl
   }
 }
 
-for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v5.6.0"]) {
+for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v5.7.0"]) {
   if (!files.v4Release.includes(marker) && !files.runtime.includes(marker)) {
     violations.push(`v4 release gate must include ${marker}`);
   }
@@ -186,8 +187,8 @@ for (const semanticEvent of ["MessageRawReceived", "ReplyParsed", "WorldInfoInje
   }
 }
 
-if (!files.runtime.includes('"object-architecture-v5.6.0"')) {
-  violations.push("readiness gate must report object-architecture-v5.6.0");
+if (!files.runtime.includes('"object-architecture-v5.7.0"')) {
+  violations.push("readiness gate must report object-architecture-v5.7.0");
 }
 
 for (const [label, contents] of [
@@ -195,8 +196,8 @@ for (const [label, contents] of [
   ["architecture status", files.statusDoc],
   ["V5 roadmap", files.v5RoadmapDoc],
 ]) {
-  if (!contents.includes("object-architecture-v5.6.0")) {
-    violations.push(`${label} must track object-architecture-v5.6.0`);
+  if (!contents.includes("object-architecture-v5.7.0")) {
+    violations.push(`${label} must track object-architecture-v5.7.0`);
   }
 }
 
@@ -205,8 +206,8 @@ if (!files.roadmapDoc.includes("object-architecture-v4.4.0")) {
   violations.push("v4 roadmap must track object-architecture-v4.4.0");
 }
 
-if (!files.readme.includes("277 passed, 6 ignored") || !files.statusDoc.includes("277 passed, 6 ignored")) {
-  violations.push("release docs must record the current elaina-core test count (277 passed, 6 ignored)");
+if (!files.readme.includes("279 passed, 6 ignored") || !files.statusDoc.includes("279 passed, 6 ignored")) {
+  violations.push("release docs must record the current elaina-core test count (279 passed, 6 ignored)");
 }
 
 if (!files.evidenceDoc.includes("object-architecture-v3.3.0") || !files.evidenceDoc.includes("v3_release_gate")) {
@@ -352,12 +353,27 @@ if (!files.settingsOsConsole.includes("Life Story") || !files.settingsOsConsole.
 }
 
 const V5_ROADMAP = read("Docs", "V5_ROADMAP.md");
-if (!V5_ROADMAP.includes("Life Engine") || !V5_ROADMAP.includes("object-architecture-v5.6.0")) {
-  violations.push("V5 roadmap must define the Life Engine and v5.6.0 target");
+if (!V5_ROADMAP.includes("Life Engine") || !V5_ROADMAP.includes("object-architecture-v5.7.0")) {
+  violations.push("V5 roadmap must define the Life Engine and v5.7.0 target");
 }
 
 if (!files.readme.includes("V5_ROADMAP.md")) {
   violations.push("README must link to V5_ROADMAP.md");
+}
+
+// V5.7 Environmental Awareness checks
+for (const marker of ["UserPresence", "ActivityPatterns", "EnvironmentState", "permission_granted"]) {
+  if (!files.environmentDomain.includes(marker)) {
+    violations.push(`v5.7 environment domain must define ${marker}`);
+  }
+}
+
+if (!files.runtime.includes('"environment_awareness"') || !files.commandBus.includes("getEnvironmentAwareness")) {
+  violations.push("v5.7 must expose settings_read environment_awareness through backend and frontend");
+}
+
+if (!files.settingsOsConsole.includes("Environmental OS") || !files.settingsOsConsole.includes("Hourly Active Routine")) {
+  violations.push("v5.7 OS Console must display the Environmental OS and Hourly Active Routine");
 }
 
 if (violations.length > 0) {

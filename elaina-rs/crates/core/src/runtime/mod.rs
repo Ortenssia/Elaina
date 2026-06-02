@@ -172,27 +172,83 @@ impl AppRuntime {
     /// Tick the life engine. Called from the system scheduler loop alongside scheduler ticks.
     pub fn tick_life_engine(self: &Arc<Self>) {
         let (pending, diary_due, today_str) = if let Ok(mut engine) = self.life_engine.write() {
-            engine.tick(chrono::Utc::now());
+            // Update environment state
+            let idle_ms = win_sensing::get_system_idle_ms();
+            let prev_presence = engine.state.environment.presence;
+            
+            let current_presence = if idle_ms >= 300_000 {
+                crate::domain::life::environment::UserPresence::Away
+            } else if prev_presence == crate::domain::life::environment::UserPresence::Away {
+                crate::domain::life::environment::UserPresence::Returning
+            } else if idle_ms > 60_000 {
+                crate::domain::life::environment::UserPresence::Passive
+            } else {
+                crate::domain::life::environment::UserPresence::Active
+            };
+            
+            engine.state.environment.presence = current_presence;
+            let now_utc = chrono::Utc::now();
+            if current_presence == crate::domain::life::environment::UserPresence::Active || current_presence == crate::domain::life::environment::UserPresence::Returning {
+                engine.state.environment.last_active_at = now_utc;
+            }
+            
+            // Get local hour
+            let (utc_offset_minutes, local_hour_u8) = {
+                let time_ctx = &engine.state.time_context;
+                (time_ctx.utc_offset_minutes, time_ctx.local_hour)
+            };
+            let offset = chrono::FixedOffset::east_opt(utc_offset_minutes * 60)
+                .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap());
+            let local_now = now_utc.with_timezone(&offset);
+            use chrono::Timelike;
+            let local_hour = local_now.hour() as usize;
+
+            // Increment activity patterns
+            engine.state.environment.activity_patterns.total_observed_ticks += 1;
+            if current_presence == crate::domain::life::environment::UserPresence::Active || current_presence == crate::domain::life::environment::UserPresence::Returning {
+                if local_hour < 24 {
+                    engine.state.environment.activity_patterns.hourly_active_ticks[local_hour] += 1;
+                }
+            }
+
+            // Screen context mapping
+            if engine.state.environment.permission_granted {
+                if let Some(title) = win_sensing::get_focused_window_title() {
+                    let title_lower = title.to_lowercase();
+                    let classification = if title_lower.contains("visual studio") || title_lower.contains("code") || title_lower.contains("rustrover") || title_lower.contains("clion") || title_lower.contains("rider") || title_lower.contains("eclipse") || title_lower.contains("idea") {
+                        "Editor".to_string()
+                    } else if title_lower.contains("steam") || title_lower.contains("game") || title_lower.contains("genshin") || title_lower.contains("minecraft") || title_lower.contains("cyberpunk") {
+                        "Game".to_string()
+                    } else if title_lower.contains("chrome") || title_lower.contains("edge") || title_lower.contains("firefox") || title_lower.contains("opera") || title_lower.contains("browser") {
+                        "Browser".to_string()
+                    } else {
+                        "Other".to_string()
+                    };
+                    engine.state.environment.screen_context = Some(classification);
+                } else {
+                    engine.state.environment.screen_context = Some("Unknown".to_string());
+                }
+            } else {
+                engine.state.environment.screen_context = None;
+            }
+
+            // Perform regular engine tick
+            engine.tick(now_utc);
             let pending = engine.pending_life_intents();
 
             // Check if today's diary is due
-            let time_ctx = &engine.state.time_context;
-            let offset = chrono::FixedOffset::east_opt(time_ctx.utc_offset_minutes * 60)
-                .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap());
-            let local_now = chrono::Utc::now().with_timezone(&offset);
             let today_str = local_now.format("%Y-%m-%d").to_string();
-
-            let local_hour = time_ctx.local_hour;
             let diary_gen_hour = engine.config.diary_generation_hour;
             let last_diary_date = engine.state.narrative.last_diary_date.clone();
 
-            let diary_due = local_hour >= diary_gen_hour as u8 && last_diary_date.as_ref() != Some(&today_str);
+            let diary_due = local_hour_u8 >= diary_gen_hour as u8 && last_diary_date.as_ref() != Some(&today_str);
 
             if diary_due {
                 engine.state.narrative.last_diary_date = Some(today_str.clone());
-                if let Err(e) = crate::infra::life_persistence::save_life_state(&engine.state, &engine.state_path) {
-                    tracing::warn!("Failed to persist life state when marking diary as in-progress: {e}");
-                }
+            }
+
+            if let Err(e) = crate::infra::life_persistence::save_life_state(&engine.state, &engine.state_path) {
+                tracing::warn!("Failed to persist life state: {e}");
             }
 
             (pending, diary_due, today_str)
@@ -510,4 +566,64 @@ impl CommandHandler for AppRuntime {
             Ok(CommandResult::finished(&command, payload))
         })
     }
+}
+
+#[cfg(target_os = "windows")]
+mod win_sensing {
+    use std::ffi::c_void;
+    
+    #[repr(C)]
+    struct LASTINPUTINFO {
+        cb_size: u32,
+        dw_time: u32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetLastInputInfo(plii: *mut LASTINPUTINFO) -> i32;
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowTextW(hwnd: *mut c_void, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn GetTickCount() -> u32;
+    }
+
+    pub fn get_system_idle_ms() -> u64 {
+        let mut lii = LASTINPUTINFO {
+            cb_size: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dw_time: 0,
+        };
+        unsafe {
+            if GetLastInputInfo(&mut lii) != 0 {
+                let tick = GetTickCount();
+                if tick >= lii.dw_time {
+                    (tick - lii.dw_time) as u64
+                } else {
+                    ((u32::MAX - lii.dw_time) + tick) as u64
+                }
+            } else {
+                0
+            }
+        }
+    }
+
+    pub fn get_focused_window_title() -> Option<String> {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_null() {
+                return None;
+            }
+            let mut buf = vec![0u16; 256];
+            let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), 256);
+            if len > 0 {
+                Some(String::from_utf16_lossy(&buf[..len as usize]))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod win_sensing {
+    pub fn get_system_idle_ms() -> u64 { 0 }
+    pub fn get_focused_window_title() -> Option<String> { None }
 }

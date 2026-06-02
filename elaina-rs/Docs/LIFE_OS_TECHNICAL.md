@@ -11,7 +11,7 @@ Target ownership under [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUN
 - `infra`: LifeState persistence and external resource adapters.
 - `runtime`: permission/proactive policy and conversion of allowed intents into executable work.
 
-Current release gate: `object-architecture-v5.6.0`.
+Current release gate: `object-architecture-v5.7.0`.
 
 ## Module Map
 
@@ -24,7 +24,9 @@ crates/core/src/domain/life/
 ├── time_awareness.rs       # local phase, season, absence, rhythm profiles
 ├── relationship.rs         # intimacy/trust, phases, milestones, behavior profiles
 ├── internal_monologue.rs   # private thought stream
-└── intent.rs               # LifeIntent generation, TTL, active/history state
+├── intent.rs               # LifeIntent generation, TTL, active/history state
+├── narrative.rs            # daily diary and self-reflection
+└── environment.rs          # presence sensing, active pattern learning, window classification
 ```
 
 Runtime bridge files:
@@ -172,7 +174,7 @@ The frontend uses `CommandBus` DTOs for `LifeStateSnapshot`, `InternalMonologueS
 
 ## Readiness And Validation
 
-Readiness must report `object-architecture-v5.6.0` and include checks for:
+Readiness must report `object-architecture-v5.7.0` and include checks for:
 
 - life state snapshot
 - internal monologue snapshot
@@ -180,6 +182,7 @@ Readiness must report `object-architecture-v5.6.0` and include checks for:
 - relationship model
 - life intents
 - life narrative
+- environment awareness
 
 Current validation command set:
 
@@ -192,4 +195,4 @@ npm run smoke:readiness
 npm run smoke:v4-release
 ```
 
-As of v5.6, `cargo test --workspace` is expected to pass with `277 passed, 6 ignored`.
+As of v5.7, `cargo test --workspace` is expected to pass with `279 passed, 6 ignored`.
