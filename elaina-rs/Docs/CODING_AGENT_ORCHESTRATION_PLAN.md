@@ -25,9 +25,9 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 | Phase 0 | ✅ Complete | This document + CAPABILITY_INVENTORY.md coding-agent section |
 | Phase 1 | ✅ Complete | Session DTOs, file-backed store (5 tests), read-only capability descriptors, settings read scopes |
 | Phase 2 | ✅ Complete | `CodingToolAdapter` trait, fake adapter (4 tests), MCP contract types, `AdapterRegistry` (3 tests) |
-| Phase 3 | ✅ Slices A-D complete | Write capabilities (start/send/cancel/approve/discard) registered as dual-role CommandHandler. Worktree-first session start. Real Codex/Claude process spawn with background monitor. Diff/artifact collection. All 9 coding-agent capabilities registered + 3 adapters. |
-| Phase 4 | ✅ Slices A-D complete | `git_worktree.rs` (3 tests), `diff.rs` (3 tests), `approval.rs` (4 tests) — all wired into runtime capabilities. |
-| Phase 5 | ✅ Slice E complete (backend) | `coding_intent.rs` wired into DialogueService. High-confidence coding requests propose coding sessions. Frontend UI panel deferred. |
+| Phase 3 | ⚠️ Backend foundation wired, hardening pending | Write capabilities are registered as dual-role `CommandHandler`s. Worktree-first start exists. Codex adapter uses `SessionProcess::spawn()`; Claude Code adapter still persists a running snapshot without spawning. Session ID/worktree handoff needs hardening. |
+| Phase 4 | ⚠️ Review surface registered, action loop incomplete | `collect_diff`, `collect_artifacts`, `approve_step`, and `discard_session` are registered. Diff/discard use session worktree paths; approval currently records a decision event and does not execute concrete commit/merge/push/install actions. |
+| Phase 5 | ⚠️ Dialogue proposal wired, dispatch not wired | `coding_intent.rs` is called by `DialogueService` and high-confidence requests propose a coding session. The proposal does not yet create an approval request or dispatch `coding_agent_start_session`. Frontend UI panel deferred. |
 | Phase 6 | 🔮 Future | WSL/Sandbox/Remote isolation |
 
 **Current validation:**
@@ -64,10 +64,25 @@ MCP server extraction                              → Slice F
 
 ## Completion Route From Current Foundation
 
-Slices A–E are implemented. The next step is:
+The current codebase has moved past the read-only foundation. However, it is
+not ready for MCP extraction yet. The immediate route is to harden the backend
+session loop, then connect dialogue and UI to the same runtime protocol.
 
 ```text
-Slice F: true MCP server extraction once the local adapter contract is stable
+Harden A/B/C/D:
+  1. ✅ unify session_id before worktree creation and adapter start
+  2. ✅ persist worktree metadata in the same session.json the adapter writes
+  3. ✅ make Claude Code adapter use SessionProcess::spawn(), matching Codex
+  4. ✅ store PID in CodingSessionSnapshot for cross-restart reattach
+  5. ✅ make approve_step execute typed approved actions (merge_to_base, commit, delete)
+
+Complete Slice E:
+  6. turn dialogue proposal into explicit user approval
+  7. dispatch capability.coding_agent_start_session after approval
+  8. add CommandBus and OS Console surfaces for status/log/diff/approval
+
+Then Slice F:
+  9. extract the stable adapter mechanics into an MCP server
 ```
 
 ### Slice A: Runtime Write Capabilities
@@ -320,9 +335,10 @@ frontend (`SettingsTabExtensions.tsx`). There is no backend MCP adapter in
 `infra/` or `runtime/` yet.
 
 MCP is the preferred external boundary, but **it is a design principle during
-Phases 0–4, not a runtime dependency.** The first coding-agent adapters
-(Phase 3) will use direct stdio subprocesses internally. True MCP servers
-(`coding-agent-mcp-codex` as a standalone process) can land in Phase 5 or later.
+the local-adapter hardening slices, not a runtime dependency.** The first
+coding-agent adapters use direct stdio subprocesses internally. True MCP
+servers (`coding-agent-mcp-codex` as a standalone process) should land only
+after the local adapter contract is stable enough for Slice F.
 
 Elaina core must never depend on MCP transport details. The adapter hides
 whether it talks to a local CLI via stdio or to a remote MCP transport.
@@ -1325,8 +1341,10 @@ Implementation notes:
 - Logs are append-only and survive restart.
 - The adapter receives an allowlisted environment only; never forward the whole
   parent process environment by default.
-- Phase 3 may run in a session directory without enabling repository mutation.
-  Real repository mutation is not enabled until Phase 4 worktrees are in place.
+- The original Phase 3 plan allowed a non-mutating session directory before
+  worktrees. The current implementation route is stricter: worktree-first start
+  should be hardened before any real Codex or Claude Code process can edit a
+  repository.
 - If `codex` or `claude` is not installed, the adapter reports
   `provider_unavailable` / `not_configured`, not a crash.
 
