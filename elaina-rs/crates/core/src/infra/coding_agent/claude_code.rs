@@ -137,10 +137,10 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
                 log_path.clone(),
             ));
 
-            // Spawn the real process.
+            // Spawn the real process with the goal as the primary instruction.
             session_proc.spawn(
                 &binary_str,
-                &[],
+                &[request.goal.clone()],
                 &cwd,
                 &[],
             ).await?;
@@ -223,10 +223,35 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
     fn send_message<'a>(
         &'a self,
         session_id: &'a str,
-        _message: CodingAgentMessage,
+        message: CodingAgentMessage,
     ) -> BoxFuture<'a, Result<CodingSessionSnapshot>> {
         Box::pin(async move {
+            let log_path = self.session_dir(session_id).join("logs").join("session.log");
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+            {
+                use std::io::Write;
+                let ts = Utc::now().to_rfc3339();
+                let _ = writeln!(file, "[{ts}] [message] {}", message.text);
+            }
+            let msg_path = self.session_dir(session_id).join("messages.jsonl");
+            if let Ok(mut mfile) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&msg_path)
+            {
+                use std::io::Write;
+                let entry = serde_json::json!({
+                    "timestamp": Utc::now().to_rfc3339(),
+                    "text": message.text,
+                    "has_approval": message.approval.is_some(),
+                });
+                let _ = writeln!(mfile, "{}", entry);
+            }
             let mut snap = self.read_session(session_id)?;
+            snap.current_step = Some(message.text.clone());
             snap.updated_at = Utc::now().to_rfc3339();
             self.write_session(&snap)?;
             Ok(snap)
