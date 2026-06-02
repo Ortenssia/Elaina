@@ -473,6 +473,11 @@ Approval rule:
 - The current backend executes commit, merge, delete, push, and reset paths.
   Dependency install and dangerous command remain adapter-policy work until
   the explicit UI approval loop is implemented.
+- `collect_diff` returns a bounded diff payload and, when changed files exist,
+  persists a session-scoped `pending_approval` request for a commit action.
+  This is a review-state update only; it must not mutate the main checkout.
+- `approve_step` clears the persisted `pending_approval` after approve/reject
+  and preserves adapter-owned fields in `session.json`.
 
 Coding-agent events use the normal `object-event` envelope with
 `source = "service.coding_agent"` and a feature payload:
@@ -539,8 +544,8 @@ render sessions, selected detail, log tail, diff, artifacts, diagnostics, and
 start/inspect/message/cancel/approve/reject/discard controls through
 CommandBus. Non-fake adapter starts require visible PC confirmation and request
 ask_before_mutation. Durable live delivery for follow-up messages, backend
-pending-approval generation, and the richer dialogue pre-start plan card remain
-Closure Loop 4 work.
+action-specific pending-approval generation beyond diff-review commit, and the
+richer dialogue pre-start plan card remain Closure Loop 4 work.
 ```
 
 Mobile-originated requests must preserve:

@@ -691,6 +691,41 @@ impl Capability for CollectDiffCapability {
                     shortstat: None,
                 });
 
+            if summary.file_count > 0 {
+                let approval_kind = approval::ApprovalKind::Commit;
+                let approval = json!({
+                    "schema_id": "elaina.coding_agent.approval_request",
+                    "schema_version": "0.1",
+                    "approval_id": format!(
+                        "{}:commit:{}",
+                        session_id,
+                        chrono::Utc::now().format("%Y%m%d_%H%M%S")
+                    ),
+                    "session_id": session_id,
+                    "kind": "commit",
+                    "action_kind": "commit",
+                    "risk": approval::risk_level(&approval_kind),
+                    "summary": format!(
+                        "Review and commit {} changed coding-agent file(s)",
+                        summary.file_count
+                    ),
+                    "requires_user_confirmation": approval::requires_user_confirmation(&approval_kind),
+                    "context": {
+                        "changed_files": summary.changed_files.clone(),
+                        "file_count": summary.file_count,
+                        "shortstat": summary.shortstat.clone(),
+                        "diff_truncated": summary.diff_truncated
+                    },
+                });
+                if let Err(e) = store::set_pending_approval(session_id, approval) {
+                    tracing::warn!(
+                        "Failed to persist pending approval for coding session {}: {}",
+                        session_id,
+                        e
+                    );
+                }
+            }
+
             Ok(CapabilityOutput {
                 payload: serde_json::to_value(&summary).unwrap_or_default(),
                 artifacts: vec![],
@@ -926,6 +961,7 @@ impl CommandHandler for ApproveStepCapability {
                     );
                 }
             }
+            store::record_approval_decision(session_id, granted, action_kind_str, action_status)?;
 
             Ok(CommandResult::finished(
                 &command,

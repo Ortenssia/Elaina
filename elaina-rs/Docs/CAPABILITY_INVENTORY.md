@@ -80,8 +80,8 @@ All write operations go through `AppRuntime::dispatch`.
 Current maturity notes:
 
 ```text
-collect_diff / collect_artifacts  → registered read surfaces
-approve_step                      → registered; commit/merge/delete/push/reset execute, dependency_install/dangerous_command require tool-specific CLI knowledge
+collect_diff / collect_artifacts  → registered review surfaces; collect_diff persists commit pending approval when changed files exist
+approve_step                      → registered; clears pending approval; commit/merge/delete/push/reset execute, dependency_install/dangerous_command require tool-specific CLI knowledge
 discard_session                   → registered, removes session worktree/branch through verified paths
 Codex adapter                     → uses SessionProcess::spawn() with goal as CLI arg, send_message writes to session log
 Claude Code adapter               → uses SessionProcess::spawn() with goal as CLI arg, send_message writes to session log

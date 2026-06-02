@@ -1,4 +1,4 @@
-//! File-backed coding-agent session store (Phase 1: read-only).
+//! File-backed coding-agent session store.
 //!
 //! Reads `.elaina/coding_sessions/*/session.json` and surfaces parse results
 //! as a `CodingAgentSessionList` or individual `CodingAgentSessionDetail`.
@@ -6,11 +6,12 @@
 //! Missing directory → empty list with `enabled: false`.
 //! Malformed files → recorded in `diagnostics`.
 //!
-//! No process execution, git mutation, or write path yet.
-
 use std::fs;
 use std::path::PathBuf;
 
+use serde_json::Value;
+
+use crate::Result;
 use crate::infra::loader::paths::get_project_root;
 
 use super::session::{
@@ -166,6 +167,102 @@ pub fn get_session_from(dir: &std::path::Path, id: &str) -> CodingAgentSessionDe
     }
 }
 
+/// Persist a pending approval request for a session without dropping adapter
+/// fields that are not represented by the settings-read DTO.
+pub fn set_pending_approval(session_id: &str, approval: Value) -> Result<()> {
+    set_pending_approval_from(&sessions_dir(), session_id, approval)
+}
+
+/// Testable variant of `set_pending_approval`.
+pub fn set_pending_approval_from(
+    dir: &std::path::Path,
+    session_id: &str,
+    approval: Value,
+) -> Result<()> {
+    update_session_json_from(dir, session_id, |session| {
+        session["status"] = Value::String("waiting_approval".into());
+        session["current_step"] = Value::String(
+            approval
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("Waiting for coding-agent approval")
+                .into(),
+        );
+        session["pending_approval"] = approval;
+        Ok(())
+    })
+}
+
+/// Record an approval decision and clear the pending approval from the session.
+pub fn record_approval_decision(
+    session_id: &str,
+    granted: bool,
+    action_kind: &str,
+    action_status: &str,
+) -> Result<()> {
+    record_approval_decision_from(
+        &sessions_dir(),
+        session_id,
+        granted,
+        action_kind,
+        action_status,
+    )
+}
+
+/// Testable variant of `record_approval_decision`.
+pub fn record_approval_decision_from(
+    dir: &std::path::Path,
+    session_id: &str,
+    granted: bool,
+    action_kind: &str,
+    action_status: &str,
+) -> Result<()> {
+    update_session_json_from(dir, session_id, |session| {
+        if let Some(object) = session.as_object_mut() {
+            object.remove("pending_approval");
+        }
+
+        if granted && action_status == "action_failed" {
+            session["status"] = Value::String("failed".into());
+            session["current_step"] = Value::String(format!("approval action failed: {action_kind}"));
+            session["terminal_cause"] = serde_json::json!({
+                "kind": "approval_action_failed",
+                "action_kind": action_kind,
+                "recoverable": true
+            });
+        } else if granted && matches!(action_kind, "dependency_install" | "dangerous_command") {
+            session["status"] = Value::String("running".into());
+            session["current_step"] =
+                Value::String(format!("approval recorded: {action_kind}"));
+        } else if granted {
+            session["status"] = Value::String("finished".into());
+            session["current_step"] =
+                Value::String(format!("approved action completed: {action_kind}"));
+        } else {
+            session["status"] = Value::String("running".into());
+            session["current_step"] =
+                Value::String(format!("approval rejected: {action_kind}"));
+        }
+
+        Ok(())
+    })
+}
+
+fn update_session_json_from<F>(dir: &std::path::Path, session_id: &str, mutate: F) -> Result<()>
+where
+    F: FnOnce(&mut Value) -> Result<()>,
+{
+    let session_file = dir.join(session_id).join("session.json");
+    let raw = fs::read_to_string(&session_file)?;
+    let mut session: Value = serde_json::from_str(&raw)?;
+    mutate(&mut session)?;
+    let now = chrono::Utc::now().to_rfc3339();
+    session["updated_at"] = Value::String(now.clone());
+    session["last_heartbeat"] = Value::String(now);
+    fs::write(session_file, serde_json::to_string_pretty(&session)?)?;
+    Ok(())
+}
+
 /// Read the tail of `logs/session.log` bounded to `max_bytes`.
 fn read_log_tail(
     session_dir: &std::path::Path,
@@ -308,6 +405,53 @@ mod tests {
         assert_eq!(detail.version, "coding-agent-session-v1");
         assert!(detail.session.is_none());
         assert!(!detail.diagnostics.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn pending_approval_update_preserves_adapter_extra_fields() {
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_ca_test_pending_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        write_test_session(&tmp, "cs_pending", "running");
+        let session_file = tmp.join("cs_pending").join("session.json");
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&session_file).unwrap()).unwrap();
+        raw["pid"] = serde_json::json!(4242);
+        fs::write(&session_file, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+
+        set_pending_approval_from(
+            &tmp,
+            "cs_pending",
+            serde_json::json!({
+                "approval_id": "cs_pending:commit:001",
+                "session_id": "cs_pending",
+                "action_kind": "commit",
+                "summary": "Review and commit 1 changed file"
+            }),
+        )
+        .unwrap();
+
+        let pending: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&session_file).unwrap()).unwrap();
+        assert_eq!(pending["pid"], 4242);
+        assert_eq!(pending["status"], "waiting_approval");
+        assert_eq!(
+            pending["pending_approval"]["approval_id"],
+            "cs_pending:commit:001"
+        );
+
+        record_approval_decision_from(&tmp, "cs_pending", true, "commit", "confirmed").unwrap();
+        let decided: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&session_file).unwrap()).unwrap();
+        assert_eq!(decided["pid"], 4242);
+        assert_eq!(decided["status"], "finished");
+        assert!(decided.get("pending_approval").is_none());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

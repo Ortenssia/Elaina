@@ -26,13 +26,13 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 | Phase 1 | ✅ Complete | Session DTOs, file-backed store (5 tests), read-only capability descriptors, settings read scopes |
 | Phase 2 | ✅ Complete | `CodingToolAdapter` trait, fake adapter (4 tests), MCP contract types, `AdapterRegistry` (3 tests) |
 | Phase 3 | ✅ Backend session loop wired | Write capabilities are registered as dual-role `CommandHandler`s. Worktree-first start exists. Codex and Claude Code adapters use `SessionProcess::spawn()` and persist PID/worktree metadata in `session.json`. |
-| Phase 4 | ⚠️ Review surface registered, action loop partial | `collect_diff`, `collect_artifacts`, `approve_step`, and `discard_session` are registered. Diff/discard use session worktree paths. Approval executes typed commit/merge/delete/push/reset paths, while dependency-install/dangerous-command remain recorded-only until adapter support lands. |
+| Phase 4 | ⚠️ Review surface + pending approval wired, action loop partial | `collect_diff`, `collect_artifacts`, `approve_step`, and `discard_session` are registered. Diff/discard use session worktree paths. Diff review persists a commit pending approval in `session.json`; approval decisions clear it and execute typed commit/merge/delete/push/reset paths, while dependency-install/dangerous-command remain recorded-only until adapter support lands. |
 | Phase 5 | ⚠️ Backend dialogue dispatch + PC operator surface wired, approval UX partial | `coding_intent.rs` is called by `DialogueService`; high-confidence requests dispatch `coding_agent_start_session` through the runtime/security path. Frontend `CommandBus` and the OS Console Coding Agents panel expose session read/start/inspect/send/cancel/approve/reject/discard controls. Rich dialogue plan approval and durable adapter live-control hardening are still deferred. |
 | Phase 6 | 🔮 Future | WSL/Sandbox/Remote isolation |
 
 **Current validation:**
 ```text
-cargo test -p elaina-core:  236 passed, 0 failed, 6 ignored
+cargo test -p elaina-core:  237 passed, 0 failed, 6 ignored
 npm run check:release-gate from Web/:  Release gate check passed
 ```
 
@@ -136,8 +136,13 @@ Current evidence:
 ```text
 done  - collect_diff and collect_artifacts are registered
 done  - discard_session removes the session worktree
+done  - collect_diff persists a session-scoped commit pending approval when
+        changed files are present
 done  - approve_step executes typed commit, merge_to_base, delete, push, and reset actions
+done  - approve_step clears persisted pending approval and updates session
+        lifecycle status without dropping adapter-owned JSON fields
 done  - fake start -> diff -> discard integration test passes (3 tests in `tests.rs`)
+done  - store test proves pending approval updates preserve adapter extra fields
 open  - dependency_install and dangerous_command are recorded-only (require tool-specific CLI knowledge)
 open  - merge_to_base must be integration-tested against a real worktree branch with changes
 ```
@@ -171,8 +176,10 @@ Acceptance evidence:
 
 ```text
 collect_diff(session)       -> reviewable patch rooted at session worktree
+collect_diff(changed)       -> session status becomes waiting_approval
 approve_step(commit)        -> creates a commit in the session worktree
 approve_step(merge_to_base) -> applies the reviewed branch into the base checkout
+approve_step(decision)      -> pending_approval is removed from session.json
 discard_session(session)    -> removes worktree without touching base checkout
 ```
 
@@ -239,6 +246,8 @@ done  - OS Console Coding Agents panel renders empty/active session states,
         start/inspect/message/cancel/discard controls
 done  - OS Console exposes Approve/Reject buttons for pending approvals and
         routes decisions through `coding_agent_approve_step`
+done  - backend diff review now creates the pending approval consumed by those
+        OS Console buttons
 done  - non-fake adapter start has a visible PC confirmation and requests
         `ask_before_mutation`
 open  - dialogue currently does not expose a rich pre-start plan card/state
@@ -2006,7 +2015,8 @@ Patch order:
    live handle and restart recovery reports whether PID-based cancellation is
    supported.
 4. Add integration tests for fake start -> worktree -> diff -> approve/discard,
-   including an approval-required pending state consumed from the OS Console.
+   including a worktree change that creates a pending approval and then clears
+   it through `approve_step`.
 5. Update `CAPABILITY_INVENTORY.md`, `OBJECT_ARCHITECTURE_STATUS.md`, and
    `BACKEND_PROTOCOL.md` only for behavior that is actually implemented.
 
