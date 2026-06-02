@@ -287,6 +287,7 @@ impl DialogueService {
             let goal = &plan.goal;
             let session_id = format!("cp_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S"));
             let correlation_id = event_bus.correlation_id();
+            let card_json = plan.card.as_ref().map(|c| serde_json::to_value(c).unwrap_or_default());
             let approval = crate::service::coding_agent::store::create_planned_start_session(
                 &session_id,
                 preferred,
@@ -294,6 +295,7 @@ impl DialogueService {
                 &workspace_root,
                 correlation_id.as_deref(),
                 user_prompt,
+                card_json,
             )?;
 
             let plan_payload = serde_json::json!({

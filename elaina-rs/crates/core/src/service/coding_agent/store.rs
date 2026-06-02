@@ -23,6 +23,10 @@ pub fn sessions_dir() -> PathBuf {
 
 /// Create a planned coding-agent session that waits for visible user approval
 /// before any local coding tool is spawned.
+///
+/// `card` is an optional rich plan card for UI rendering. When present,
+/// it is included in `pending_approval.context.card` so the OS Console
+/// can render a `PlanCardPreview` instead of raw JSON.
 pub fn create_planned_start_session(
     session_id: &str,
     adapter: &str,
@@ -30,6 +34,7 @@ pub fn create_planned_start_session(
     workspace_root: &str,
     user_request_id: Option<&str>,
     user_message: &str,
+    card: Option<serde_json::Value>,
 ) -> Result<Value> {
     create_planned_start_session_from(
         &sessions_dir(),
@@ -39,6 +44,7 @@ pub fn create_planned_start_session(
         workspace_root,
         user_request_id,
         user_message,
+        card,
     )
 }
 
@@ -51,8 +57,24 @@ pub fn create_planned_start_session_from(
     workspace_root: &str,
     user_request_id: Option<&str>,
     user_message: &str,
+    card: Option<serde_json::Value>,
 ) -> Result<Value> {
     let now = chrono::Utc::now().to_rfc3339();
+    let mut context = serde_json::json!({
+        "source": "dialogue",
+        "user_message": user_message
+    });
+    // Merge card data into context for PlanCardPreview rendering.
+    if let Some(ref c) = card {
+        if let Some(obj) = context.as_object_mut() {
+            if let Some(card_obj) = c.as_object() {
+                for (k, v) in card_obj {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+
     let approval = serde_json::json!({
         "schema_id": "elaina.coding_agent.approval_request",
         "schema_version": "0.1",
@@ -68,10 +90,7 @@ pub fn create_planned_start_session_from(
         "workspace_root": workspace_root,
         "approval_policy": "ask_before_mutation",
         "network_required": false,
-        "context": {
-            "source": "dialogue",
-            "user_message": user_message
-        }
+        "context": context
     });
     let session = serde_json::json!({
         "schema_version": 1,
@@ -559,6 +578,7 @@ mod tests {
             "F:/Elaina",
             Some("turn_001"),
             "用 codex 帮我修测试",
+            None,
         )
         .unwrap();
 

@@ -427,6 +427,38 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     ));
     registry.register_object(multimodal_engine.clone() as Arc<dyn AppObject>)?;
 
+    // ── Coding-agent restart recovery: scan orphaned sessions ──────────
+    // Only runs when coding_sessions directory exists (no-op on first run).
+    let recovered = crate::infra::coding_agent::restart_recovery::recover_orphaned_sessions(
+        &sessions_dir,
+    );
+    if !recovered.is_empty() {
+        tracing::info!(
+            "Coding-agent restart recovery: {} orphaned session(s) recovered",
+            recovered.len()
+        );
+        for r in &recovered {
+            let event = crate::interface::ObjectEvent::new(
+                crate::interface::new_protocol_id("evt_ca_recovery"),
+                "service.coding_agent",
+                crate::interface::EventKind::CapabilityFailed,
+            )
+            .with_target("ui.frontend")
+            .with_status(crate::interface::OperationStatus::Failed)
+            .with_payload(serde_json::json!({
+                "event": "coding_agent_session_recovered",
+                "session_id": r.session_id,
+                "adapter": r.adapter,
+                "previous_status": r.previous_status,
+                "recovered_status": r.recovered_status,
+                "pid_alive": r.pid_alive,
+                "reattachable": r.reattachable,
+                "recovery_action": r.recovery_action,
+            }));
+            event_bus.emit_object(event);
+        }
+    }
+
     Ok(AppContext {
         config: shared_config,
         repo: repo as Arc<dyn MemoryRepo>,

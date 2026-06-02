@@ -381,6 +381,7 @@ mod integration_tests {
             "F:/Elaina",
             Some("turn_reject"),
             "Please fix the tests",
+            None,
         )
         .unwrap();
         assert_eq!(approval["action_kind"], "start_session");
