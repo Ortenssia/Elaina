@@ -4,7 +4,7 @@
 
 `object-architecture-v5.5.0`
 
-v5.5.0 is the Autonomous Intention Engine release. It keeps the v5.4 relationship-aware Life OS, then adds persisted `LifeIntent` state with active intent queue, TTL expiry, history, deterministic generation rules, proactive-mode suppression, and a bridge into the existing task/action queue as `runtime.life_intent` work. Memora remains the memory home; Life state, private monologue, time context, relationship state, and intent history live in `Characters/Elaina/World/Life/life_state.json`. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (198 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+v5.5.0 is the Autonomous Intention Engine release. It keeps the v5.4 relationship-aware Life OS, then adds persisted `LifeIntent` state with active intent queue, TTL expiry, history, deterministic generation rules, proactive-mode suppression, and a bridge into the existing task/action queue as `runtime.life_intent` work. Memora remains the memory home; Life state, private monologue, time context, relationship state, and intent history live in `Characters/Elaina/World/Life/life_state.json`. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (233 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
 
 Technical implementation notes for the current Life OS are maintained in [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md).
 
@@ -560,6 +560,18 @@ The V5 line begins. The Life Engine adds a persistent internal state model that 
 - **Mode policy**: Focus/Quiet suppress non-critical intents; critical check-ins can still be queued, and rest suppresses competing impulses.
 - **OS Console dashboard**: Life Intents shows active queue, priority, task/plan ids, expiry, suppression, and recent history.
 
+### v5.6 Coding-Agent Orchestration
+
+- **Coding-tool adapter trait**: `CodingToolAdapter` in `interface/coding_adapter.rs` — stable boundary between Elaina core and external tools (Codex, Claude Code, future MCP servers). Implemented by `infra/coding_agent`, consumed by `service/coding_agent`.
+- **Session data model**: `CodingAgentSession` (17 fields, 9 lifecycle statuses), file-backed store reading from `.elaina/coding_sessions/*/session.json` with cross-restart recovery.
+- **Adapter registry**: `AdapterRegistry` stores `Arc<dyn CodingToolAdapter>` instances injected by bootstrap. Three adapters registered: fake (always installed), codex, claude_code (detect via `which`/`where`).
+- **Session process**: `SessionProcess` manages local CLI subprocesses with log capture (append mode), Windows process-tree cancellation (`taskkill /F /T /PID`), and status tracking — independent of `ExternalProcessSupervisor`.
+- **Git worktree isolation**: Sessions run in `elaina-<adapter>/cs_YYYYMMDD_HHmmss` branches under `.elaina/coding_sessions/<id>/worktree`. Diff collection (128 KB bounded), changed-file listing, shortstat.
+- **Approval system**: 7 approval kinds (`MergeToBase`, `Commit`, `Push`, `Reset`, `Delete`, `DependencyInstall`, `DangerousCommand`) — all require explicit user confirmation. Approvals go through `AppRuntime::dispatch`.
+- **Dialogue intent routing**: `coding_intent.rs` keyword gating with 14 high-confidence directive phrases + 15 medium-confidence keywords. Adapter preference detection (`codex` vs `claude_code`).
+- **Settings read surface**: `coding_agent_sessions` and `coding_agent_session` scopes with `limit` and `include_archived` filters.
+- **Read-only capabilities**: `capability.coding_agent_read_status` + `capability.coding_agent_read_log_tail` (`agent_usable: false`, `dialogue_routable: true`, `mobile_requestable: true`).
+
 ### v5 runway
 
 - **v5.0 Life Engine Foundation**: core tick loop, LifeState schema, emotion/need/energy models, persistence.
@@ -568,9 +580,10 @@ The V5 line begins. The Life Engine adds a persistent internal state model that 
 - **v5.3 Time Awareness & Daily Rhythm**: time phase detection, rhythm profiles, seasonal awareness, time-since-interaction.
 - **v5.4 Relationship Evolution Engine**: relationship phases, intimacy/trust metrics, milestones, behavior adaptation.
 - **v5.5 Autonomous Intention Engine**: LifeIntent generation from internal state, intent competition, scheduler integration.
-- **v5.6 Life Narrative & Self-Reflection**: daily diary (World artifacts), growth markers, self-reflection cycle.
-- **v5.7 Environmental Awareness**: user presence tracking, activity pattern learning, screen context (permission-gated).
-- **v5.8 Life OS Release Candidate**: integration, 30-day soak simulation, life state migration, release evidence.
+- **v5.6 Coding-Agent Orchestration**: external tool coordination, session lifecycle, worktree isolation, diff review, approval gates.
+- **v5.7 Life Narrative & Self-Reflection**: daily diary (World artifacts), growth markers, self-reflection cycle.
+- **v5.8 Environmental Awareness**: user presence tracking, activity pattern learning, screen context (permission-gated).
+- **v5.9 Life OS Release Candidate**: integration, 30-day soak simulation, life state migration, release evidence.
 
 ### v5.0 acceptance gates
 

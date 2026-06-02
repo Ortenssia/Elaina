@@ -18,6 +18,36 @@ Elaina does not replace Codex or Claude Code.
 Elaina coordinates installed PC tools as detachable, governed capabilities.
 ```
 
+## Implementation Status (2026-06-02)
+
+| Phase | Status | Key deliverable |
+|---|---|---|
+| Phase 0 | ✅ Complete | This document + CAPABILITY_INVENTORY.md coding-agent section |
+| Phase 1 | ✅ Complete | Session DTOs, file-backed store (5 tests), read-only capability descriptors, settings read scopes |
+| Phase 2 | ✅ Complete | `CodingToolAdapter` trait, fake adapter (4 tests), MCP contract types, `AdapterRegistry` (3 tests) |
+| Phase 3 | ✅ Complete | `SessionProcess` (3 tests), Codex + ClaudeCode adapters with `is_installed()` detection, runner + events |
+| Phase 4 | ✅ Complete | `git_worktree.rs` (3 tests), `diff.rs` (3 tests), `approval.rs` (4 tests) |
+| Phase 5 | ✅ Complete (backend) | `coding_intent.rs` keyword gating (7 tests); frontend UI panel deferred |
+| Phase 6 | 🔮 Future | WSL/Sandbox/Remote isolation |
+
+**Current validation:**
+```text
+cargo test -p elaina-core:  233 passed, 0 failed, 6 ignored
+npm run check:release-gate:  Release gate check passed
+```
+
+**New artefacts:**
+```text
+service.coding_agent                          → registered in ObjectRegistry
+service.coding_agent.adapter.codex            → installed? depends on local CLI
+service.coding_agent.adapter.claude_code      → installed? depends on local CLI
+service.coding_agent.adapter.fake             → always installed (test-only)
+capability.coding_agent_read_status           → read-only, safe
+capability.coding_agent_read_log_tail         → read-only, safe
+settings_read { scope: "coding_agent_sessions" }
+settings_read { scope: "coding_agent_session", id }
+```
+
 ## Design Thesis
 
 The correct product shape is:
