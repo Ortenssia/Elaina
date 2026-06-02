@@ -175,6 +175,8 @@ pub struct MobileCommandEnvelope {
     pub protocol_version: String,
     #[serde(default)]
     pub id: Option<CommandId>,
+    #[serde(default, skip_serializing)]
+    pub auth_token: Option<String>,
     pub device_id: String,
     pub target: ObjectId,
     pub kind: CommandKind,
@@ -189,7 +191,41 @@ pub struct MobileCommandEnvelope {
 }
 
 impl MobileCommandEnvelope {
-    pub fn into_app_command(self) -> Result<AppCommand> {
+    pub fn into_app_command_with_auth(self, expected_token: &str) -> Result<AppCommand> {
+        let expected_token = expected_token.trim();
+        if expected_token.is_empty() {
+            return Err(AppError::PermissionDenied(
+                "Mobile auth token is not configured".into(),
+            ));
+        }
+
+        {
+            let Some(provided_token) = self.auth_token.as_deref() else {
+                return Err(AppError::PermissionDenied(
+                    "Mobile auth token is required".into(),
+                ));
+            };
+            if provided_token != expected_token {
+                return Err(AppError::PermissionDenied(
+                    "Mobile auth token is invalid".into(),
+                ));
+            }
+        }
+
+        let mut command = self.into_app_command()?;
+        if let Some(payload) = command.payload.as_object_mut() {
+            payload.insert(
+                "mobile_auth".into(),
+                serde_json::json!({
+                    "authenticated": true,
+                    "method": "shared_token"
+                }),
+            );
+        }
+        Ok(command)
+    }
+
+    fn into_app_command(self) -> Result<AppCommand> {
         if self.protocol_version != default_protocol_version() {
             return Err(AppError::Parse(format!(
                 "Unsupported mobile command protocol version '{}'",
@@ -413,6 +449,7 @@ mod tests {
         let envelope = MobileCommandEnvelope {
             protocol_version: default_protocol_version(),
             id: Some("cmd_mobile_1".into()),
+            auth_token: Some("phone-secret".into()),
             device_id: "phone.alpha".into(),
             target: "capability.coding_agent_send_message".into(),
             kind: CommandKind::Custom("coding_agent_send_message".into()),
@@ -426,7 +463,7 @@ mod tests {
             }),
         };
 
-        let command = envelope.into_app_command().unwrap();
+        let command = envelope.into_app_command_with_auth("phone-secret").unwrap();
         assert_eq!(command.id, "cmd_mobile_1");
         assert_eq!(command.source, "mobile.phone.alpha");
         assert_eq!(command.target, "capability.coding_agent_send_message");
@@ -435,6 +472,44 @@ mod tests {
         assert_eq!(command.payload["requested_from"], "mobile");
         assert_eq!(command.payload["mobile_device_id"], "phone.alpha");
         assert_eq!(command.payload["approved_by"], "user.local");
+        assert_eq!(command.payload["mobile_auth"]["authenticated"], true);
+        assert_eq!(command.payload["mobile_auth"]["method"], "shared_token");
+        assert!(command.payload.get("auth_token").is_none());
+        assert!(!command.payload.to_string().contains("phone-secret"));
+    }
+
+    #[test]
+    fn mobile_envelope_auth_rejects_missing_invalid_or_unconfigured_token() {
+        let envelope = MobileCommandEnvelope {
+            protocol_version: default_protocol_version(),
+            id: Some("cmd_mobile_auth".into()),
+            auth_token: Some("phone-secret".into()),
+            device_id: "phone.alpha".into(),
+            target: "runtime.elaina".into(),
+            kind: CommandKind::SettingsRead,
+            correlation_id: None,
+            causation_id: None,
+            approved_by: None,
+            payload: serde_json::json!({ "scope": "coding_agent_sessions" }),
+        };
+
+        let missing = MobileCommandEnvelope {
+            auth_token: None,
+            ..envelope.clone()
+        };
+        let error = missing
+            .into_app_command_with_auth("phone-secret")
+            .unwrap_err();
+        assert!(matches!(error, AppError::PermissionDenied(_)));
+
+        let error = envelope
+            .clone()
+            .into_app_command_with_auth("different-secret")
+            .unwrap_err();
+        assert!(matches!(error, AppError::PermissionDenied(_)));
+
+        let error = envelope.into_app_command_with_auth("  ").unwrap_err();
+        assert!(matches!(error, AppError::PermissionDenied(_)));
     }
 
     #[test]
@@ -442,6 +517,7 @@ mod tests {
         let envelope = MobileCommandEnvelope {
             protocol_version: default_protocol_version(),
             id: None,
+            auth_token: None,
             device_id: "phone-1".into(),
             target: "engine.dialogue".into(),
             kind: CommandKind::DialogueSendText,
@@ -462,6 +538,7 @@ mod tests {
         let envelope = MobileCommandEnvelope {
             protocol_version: default_protocol_version(),
             id: Some("cmd_mobile_read".into()),
+            auth_token: None,
             device_id: "phone-1".into(),
             target: "runtime.elaina".into(),
             kind: CommandKind::SettingsRead,
@@ -483,6 +560,7 @@ mod tests {
         let envelope = MobileCommandEnvelope {
             protocol_version: "elaina.backend.v0.9".into(),
             id: Some("cmd_bad_version".into()),
+            auth_token: None,
             device_id: "phone-1".into(),
             target: "runtime.elaina".into(),
             kind: CommandKind::SettingsRead,
@@ -501,6 +579,7 @@ mod tests {
         let envelope = MobileCommandEnvelope {
             protocol_version: default_protocol_version(),
             id: Some("cmd_bad".into()),
+            auth_token: None,
             device_id: "phone_alpha".into(),
             target: "shell.local".into(),
             kind: CommandKind::Custom("shell_exec".into()),
@@ -519,6 +598,7 @@ mod tests {
         let envelope = MobileCommandEnvelope {
             protocol_version: default_protocol_version(),
             id: Some("cmd_bad".into()),
+            auth_token: None,
             device_id: "../phone".into(),
             target: "runtime.elaina".into(),
             kind: CommandKind::SettingsRead,

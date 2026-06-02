@@ -380,9 +380,11 @@ The frontend must treat this payload as a snapshot. It must not resolve intent c
 ### 12.1. Coding-Agent Protocol Surface
 
 Coding-agent orchestration uses the same backend protocol as the PC UI, future
-mobile clients, and detachable adapters. The frontend and mobile app must send
-`AppCommand` envelopes to the PC runtime; they must not call Codex, Claude
-Code, git, MCP, the filesystem, or a shell directly.
+mobile clients, and detachable adapters. The frontend sends `AppCommand`
+envelopes to the PC runtime. Mobile clients send `MobileCommandEnvelope`
+requests that the PC runtime authenticates and normalizes into `AppCommand`.
+Neither surface may call Codex, Claude Code, git, MCP, the filesystem, or a
+shell directly.
 
 Protocol authority:
 
@@ -590,7 +592,16 @@ correlation_id
 causation_id
 requested_from = "mobile"
 approved_by
-device identity / auth context
+device identity / non-secret auth context
+```
+
+Mobile transport authentication:
+
+```text
+ELAINA_MOBILE_AUTH_TOKEN must be configured on the PC runtime.
+MobileCommandEnvelope.auth_token must match it.
+dispatch_mobile_command rejects missing, invalid, or unconfigured tokens.
+auth_token is not copied into AppCommand payload.
 ```
 
 Current backend mobile status:
@@ -598,11 +609,13 @@ Current backend mobile status:
 ```text
 dispatch_mobile_command(envelope)
   -> accepts interface::MobileCommandEnvelope
+  -> requires ELAINA_MOBILE_AUTH_TOKEN shared-token auth
   -> validates protocol version and device_id
   -> rejects remote-shell-shaped targets
   -> allows dialogue entry, settings_read, and coding-agent capability targets
   -> produces the same AppCommand shape consumed by AppRuntime::dispatch
-  -> injects requested_from, mobile_device_id, approved_by, correlation, and causation metadata
+  -> injects requested_from, mobile_device_id, approved_by, correlation, causation, and mobile_auth metadata
+  -> never injects or persists the mobile auth token in command payload
   -> preserves source = mobile.<device_id> instead of rewriting it to ui.frontend
 ```
 
@@ -664,7 +677,7 @@ Phase B: Command routing
 - Tauri commands become thin adapters.
 - Runtime dispatch owns command routing.
 - Direct `ctx.repo` / `ctx.service` calls disappear from Tauri command handlers unless they are compatibility shims.
-- The current desktop frontend compatibility entry point is `dispatch_app_command`, which accepts a versioned `AppCommand` and returns a `CommandResult`. Mobile-originated requests use `dispatch_mobile_command`, which accepts `MobileCommandEnvelope`, preserves `mobile.<device_id>` source identity, and normalizes into the same runtime dispatch path.
+- The current desktop frontend compatibility entry point is `dispatch_app_command`, which accepts a versioned `AppCommand` and returns a `CommandResult`. Mobile-originated requests use `dispatch_mobile_command`, which accepts `MobileCommandEnvelope`, requires `ELAINA_MOBILE_AUTH_TOKEN` shared-token authentication, preserves `mobile.<device_id>` source identity, and normalizes into the same runtime dispatch path without leaking the token into payloads.
 - `runtime.elaina` handles short synchronous protocol commands for runtime/status reads, skin discovery, memory counts/history, character state updates, memory clearing, world-book CRUD, runtime config persistence, and skin switching.
 - `window.main` handles Tauri shell/window protocol commands for app quit, launch mode detection, and global pointer position.
 - `window.main` handles renderer hit-region updates by applying `window_click_through_update` payloads to backend `RenderableObject` state, returning the updated `render_state`, and emitting canonical `render_region_updated` events.

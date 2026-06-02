@@ -32,7 +32,7 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 
 **Current validation:**
 ```text
-cargo test -p elaina-core:  257 passed, 0 failed, 6 ignored
+cargo test -p elaina-core:  258 passed, 0 failed, 6 ignored
 npm run check:release-gate from Web/:  Release gate check passed
 ```
 
@@ -58,7 +58,7 @@ settings_read { scope: "coding_agent_session", id }
 **Deferred to future:**
 ```text
 Frontend coding-agent UI panel                     → Closure Loop 4 (CommandBus + OS Console session/message/approval panel wired; planned pre-start approval + send_message control result visible)
-Mobile protocol surface                            → Closure Loop 5
+Mobile protocol surface                            → Closure Loop 5 (backend envelope + shared-token Tauri dispatch wired; network/mobile UI still open)
 MCP server extraction                              → Closure Loop 6
 ```
 
@@ -311,7 +311,8 @@ Implementation route:
 
 1. Mobile sends governed `MobileCommandEnvelope` requests that normalize into
    the same `AppCommand` envelopes as the PC UI. Done for the backend DTO,
-   validation path, and Tauri `dispatch_mobile_command` transport entrypoint.
+   validation path, shared-token auth gate, and Tauri `dispatch_mobile_command`
+   transport entrypoint.
 2. PC Elaina remains the authority holder for filesystem, git, adapters, and
    approval policy.
 3. Mobile receives `ObjectEvent`/status envelopes, not raw process handles,
@@ -319,7 +320,7 @@ Implementation route:
 4. Every mobile action carries source, device identity, correlation ID, and
    approval context. Done for `source = mobile.<device_id>`,
    `mobile_device_id`, `requested_from = "mobile"`, `approved_by`,
-   correlation, and causation metadata.
+   correlation, causation metadata, and non-secret `mobile_auth` context.
 5. Mobile may request a session, approve a prepared plan, monitor progress,
    approve final actions, or cancel/discard; it must not directly run Codex,
    Claude Code, git, or MCP. Backend envelope validation now rejects remote
@@ -329,7 +330,7 @@ Implementation route:
 Acceptance evidence:
 
 ```text
-done/open: mobile request -> dispatch_mobile_command -> MobileCommandEnvelope -> PC runtime AppCommand -> security guard -> coding capability
+done/open: mobile request -> shared-token-gated dispatch_mobile_command -> MobileCommandEnvelope -> PC runtime AppCommand -> security guard -> coding capability
 PC event       -> mobile status/log/diff/approval view
 mobile approve -> same approve_step path as PC UI
 ```
@@ -973,7 +974,9 @@ Mobile responsibilities:
 
 PC runtime responsibilities:
 
-- Authenticate the mobile client.
+- Authenticate the mobile client. The current backend entrypoint requires
+  `ELAINA_MOBILE_AUTH_TOKEN` and rejects missing, invalid, or unconfigured
+  mobile tokens before dispatch.
 - Convert requests into `AppCommand` envelopes.
 - Enforce local security policy.
 - Own task/action lifecycle.
@@ -1819,7 +1822,8 @@ settings. Adapter-specific behavior stays in `infra/coding_agent`.
 Mobile protocol contract:
 
 ```text
-Mobile sends AppCommand envelopes to PC runtime.
+Mobile sends MobileCommandEnvelope requests to PC runtime.
+PC runtime authenticates and normalizes them into AppCommand envelopes.
 Mobile receives ObjectEvent envelopes.
 Mobile never receives raw filesystem authority or shell access.
 ```

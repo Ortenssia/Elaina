@@ -58,7 +58,10 @@ pub async fn dispatch_app_command(
             CommandKind::DialogueSendText | CommandKind::DialogueSendAudio
         )
     {
-        let text = command.payload.get("text").and_then(serde_json::Value::as_str);
+        let text = command
+            .payload
+            .get("text")
+            .and_then(serde_json::Value::as_str);
         runtime.record_life_dialogue_interaction(text);
     }
 
@@ -82,7 +85,8 @@ pub async fn dispatch_mobile_command(
         ctx.runtime.clone()
     };
 
-    let command = match envelope.into_app_command() {
+    let auth_token = std::env::var("ELAINA_MOBILE_AUTH_TOKEN").unwrap_or_default();
+    let command = match envelope.into_app_command_with_auth(&auth_token) {
         Ok(command) => command,
         Err(error) => {
             let fallback = AppCommand::new(
