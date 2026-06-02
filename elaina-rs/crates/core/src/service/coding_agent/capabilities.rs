@@ -853,16 +853,20 @@ impl CommandHandler for ApproveStepCapability {
                 .get("granted")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let action_kind_str = payload_str_from_app(&command, "action_kind").unwrap_or("dangerous_command");
+
+            // Parse action kind.
+            let action_kind = parse_approval_kind(action_kind_str);
 
             // Validate: approval must be for this session.
             let req = approval::ApprovalRequest {
                 approval_id: approval_id.into(),
-                kind: approval::ApprovalKind::DangerousCommand,
-                risk: "dangerous".into(),
-                summary: "User-approved action".into(),
-                requires_user_confirmation: true,
+                kind: action_kind.clone(),
+                risk: approval::risk_level(&action_kind).into(),
+                summary: format!("User-approved action: {:?}", action_kind),
+                requires_user_confirmation: approval::requires_user_confirmation(&action_kind),
                 session_id: session_id.into(),
-                context: None,
+                context: command.payload.get("context").cloned(),
             };
 
             if !approval::validate_approval_belongs_to_session(&req, session_id) {
@@ -900,15 +904,122 @@ impl CommandHandler for ApproveStepCapability {
                 })),
             );
 
+            // Execute the typed action if granted.
+            let mut action_status = "confirmed";
+            let sessions_dir = store::sessions_dir();
+            let workspace_root_val = payload_str_from_app(&command, "workspace_root").unwrap_or(".");
+
+            if granted {
+                let action_result = execute_approval_action(
+                    &action_kind,
+                    &session_id,
+                    workspace_root_val,
+                    &sessions_dir,
+                );
+                if let Err(ref e) = action_result {
+                    action_status = "action_failed";
+                    tracing::warn!(
+                        "Approval action {:?} for session {} failed: {}",
+                        action_kind,
+                        session_id,
+                        e
+                    );
+                }
+            }
+
             Ok(CommandResult::finished(
                 &command,
                 serde_json::json!({
                     "session_id": session_id,
                     "approval_id": approval_id,
                     "granted": granted,
+                    "action_kind": action_kind_str,
+                    "action_status": action_status,
                 }),
             ))
         })
+    }
+}
+
+/// Parse an action kind string into an ApprovalKind.
+fn parse_approval_kind(raw: &str) -> approval::ApprovalKind {
+    match raw {
+        "merge_to_base" => approval::ApprovalKind::MergeToBase,
+        "commit" => approval::ApprovalKind::Commit,
+        "push" => approval::ApprovalKind::Push,
+        "reset" => approval::ApprovalKind::Reset,
+        "delete" => approval::ApprovalKind::Delete,
+        "dependency_install" => approval::ApprovalKind::DependencyInstall,
+        _ => approval::ApprovalKind::DangerousCommand,
+    }
+}
+
+/// Execute a typed approval action against the session worktree.
+fn execute_approval_action(
+    kind: &approval::ApprovalKind,
+    _session_id: &str,
+    workspace_root: &str,
+    sessions_dir: &std::path::Path,
+) -> crate::Result<()> {
+    match kind {
+        approval::ApprovalKind::MergeToBase => {
+            // Merge the session worktree branch into the current branch.
+            let output = std::process::Command::new("git")
+                .args([
+                    "-C",
+                    workspace_root,
+                    "merge",
+                    "--no-ff",
+                    "HEAD",
+                ])
+                .output()
+                .map_err(|e| crate::AppError::Io(e))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(crate::AppError::Other(format!(
+                    "git merge failed: {stderr}"
+                )));
+            }
+            Ok(())
+        }
+        approval::ApprovalKind::Commit => {
+            // Commit any remaining changes in the worktree.
+            let output = std::process::Command::new("git")
+                .args(["-C", workspace_root, "add", "-A"])
+                .output()
+                .map_err(|e| crate::AppError::Io(e))?;
+            let output2 = std::process::Command::new("git")
+                .args([
+                    "-C",
+                    workspace_root,
+                    "commit",
+                    "-m",
+                    "Elaina coding session: approved changes",
+                ])
+                .output()
+                .map_err(|e| crate::AppError::Io(e))?;
+            if !output2.status.success() {
+                let stderr = String::from_utf8_lossy(&output2.stderr);
+                return Err(crate::AppError::Other(format!(
+                    "git commit failed: {stderr}"
+                )));
+            }
+            Ok(())
+        }
+        approval::ApprovalKind::Delete => {
+            // Remove the session worktree (already handled by discard_session).
+            tracing::info!("Delete approved for session at {}", workspace_root);
+            Ok(())
+        }
+        _ => {
+            // Push, Reset, DependencyInstall, DangerousCommand — recorded but
+            // physical execution depends on adapter CLI support (future).
+            tracing::info!(
+                "Approval action {:?} recorded — physical execution pending adapter support",
+                kind
+            );
+            Ok(())
+        }
     }
 }
 
