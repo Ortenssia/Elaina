@@ -53,7 +53,10 @@ pub fn collect_diff(worktree_path: &Path) -> Result<DiffSummary> {
     }
 
     // Collect changed files (staged + unstaged + untracked).
-    let changed_files = collect_changed_files(worktree_path)?;
+    // Errors from any single git command are logged but do not block
+    // the diff — individual failures produce empty partial results while
+    // the overall diff may still have useful data from other commands.
+    let changed_files = collect_changed_files(worktree_path);
 
     // Collect diff from both staged and working-tree changes.
     let mut diff_text = collect_diff_text(worktree_path)?;
@@ -64,13 +67,21 @@ pub fn collect_diff(worktree_path: &Path) -> Result<DiffSummary> {
         }
         diff_text.push_str(&cached_diff);
     }
+    // Truncate to MAX_DIFF_BYTES by actual byte count, not char count.
     let diff_truncated = diff_text.len() > MAX_DIFF_BYTES;
     if diff_truncated {
-        diff_text = diff_text.chars().take(MAX_DIFF_BYTES).collect();
+        let mut byte_count = 0usize;
+        diff_text = diff_text
+            .chars()
+            .take_while(|ch| {
+                byte_count += ch.len_utf8();
+                byte_count <= MAX_DIFF_BYTES
+            })
+            .collect::<String>();
     }
 
     // Collect shortstat (staged + unstaged combined).
-    let shortstat = collect_shortstat(worktree_path)?;
+    let shortstat = collect_shortstat(worktree_path);
 
     Ok(DiffSummary {
         file_count: changed_files.len(),
@@ -82,67 +93,61 @@ pub fn collect_diff(worktree_path: &Path) -> Result<DiffSummary> {
 }
 
 /// Collect files that are changed (unstaged + staged + untracked).
-fn collect_changed_files(repo_root: &Path) -> Result<Vec<String>> {
+///
+/// Individual git command failures are logged but do not fail the
+/// overall collection; other commands may still return useful data.
+fn collect_changed_files(repo_root: &Path) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
+    let repo = repo_root.to_string_lossy();
 
     // Unstaged changes
-    if let Ok(output) = Command::new("git")
-        .args([
-            "-C",
-            &repo_root.to_string_lossy(),
-            "diff",
-            "--name-only",
-            "HEAD",
-        ])
+    match Command::new("git")
+        .args(["-C", &repo, "diff", "--name-only", "HEAD"])
         .output()
     {
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            if !line.is_empty() {
-                all.push(line.to_string());
+        Ok(output) => {
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                if !line.is_empty() {
+                    all.push(line.to_string());
+                }
             }
         }
+        Err(e) => tracing::warn!("git diff --name-only failed for {repo}: {e}"),
     }
 
     // Staged changes
-    if let Ok(output) = Command::new("git")
-        .args([
-            "-C",
-            &repo_root.to_string_lossy(),
-            "diff",
-            "--cached",
-            "--name-only",
-            "HEAD",
-        ])
+    match Command::new("git")
+        .args(["-C", &repo, "diff", "--cached", "--name-only", "HEAD"])
         .output()
     {
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            if !line.is_empty() {
-                all.push(line.to_string());
+        Ok(output) => {
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                if !line.is_empty() {
+                    all.push(line.to_string());
+                }
             }
         }
+        Err(e) => tracing::warn!("git diff --cached --name-only failed for {repo}: {e}"),
     }
 
     // Untracked files
-    if let Ok(output) = Command::new("git")
-        .args([
-            "-C",
-            &repo_root.to_string_lossy(),
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-        ])
+    match Command::new("git")
+        .args(["-C", &repo, "ls-files", "--others", "--exclude-standard"])
         .output()
     {
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            if !line.is_empty() {
-                all.push(line.to_string());
+        Ok(output) => {
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                if !line.is_empty() {
+                    all.push(line.to_string());
+                }
             }
         }
+        Err(e) => tracing::warn!("git ls-files failed for {repo}: {e}"),
     }
 
     all.sort();
     all.dedup();
-    Ok(all)
+    all
 }
 
 /// Collect the unified diff of unstaged working-tree changes.
@@ -172,47 +177,45 @@ fn collect_cached_diff_text(repo_root: &Path) -> Result<String> {
 }
 
 /// Collect shortstat from staged + unstaged changes.
-fn collect_shortstat(repo_root: &Path) -> Result<Option<String>> {
-    // Unstaged shortstat
-    let unstaged = Command::new("git")
-        .args([
-            "-C",
-            &repo_root.to_string_lossy(),
-            "diff",
-            "--shortstat",
-            "HEAD",
-        ])
-        .output();
-    // Staged shortstat
-    let staged = Command::new("git")
-        .args([
-            "-C",
-            &repo_root.to_string_lossy(),
-            "diff",
-            "--cached",
-            "--shortstat",
-            "HEAD",
-        ])
-        .output();
-
+///
+/// Individual git command failures are logged but do not fail the
+/// overall collection.
+fn collect_shortstat(repo_root: &Path) -> Option<String> {
+    let repo = repo_root.to_string_lossy();
     let mut parts: Vec<String> = Vec::new();
-    if let Ok(output) = unstaged {
-        let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if !s.is_empty() {
-            parts.push(format!("unstaged: {s}"));
+
+    // Unstaged shortstat
+    match Command::new("git")
+        .args(["-C", &repo, "diff", "--shortstat", "HEAD"])
+        .output()
+    {
+        Ok(output) => {
+            let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !s.is_empty() {
+                parts.push(format!("unstaged: {s}"));
+            }
         }
+        Err(e) => tracing::warn!("git diff --shortstat failed for {repo}: {e}"),
     }
-    if let Ok(output) = staged {
-        let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if !s.is_empty() {
-            parts.push(format!("staged: {s}"));
+
+    // Staged shortstat
+    match Command::new("git")
+        .args(["-C", &repo, "diff", "--cached", "--shortstat", "HEAD"])
+        .output()
+    {
+        Ok(output) => {
+            let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !s.is_empty() {
+                parts.push(format!("staged: {s}"));
+            }
         }
+        Err(e) => tracing::warn!("git diff --cached --shortstat failed for {repo}: {e}"),
     }
 
     if parts.is_empty() {
-        Ok(None)
+        None
     } else {
-        Ok(Some(parts.join("; ")))
+        Some(parts.join("; "))
     }
 }
 

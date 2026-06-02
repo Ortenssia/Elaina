@@ -1013,7 +1013,8 @@ impl CommandHandler for ApproveStepCapability {
                     workspace_root_val,
                     &sessions_dir,
                     dep_context,
-                );
+                )
+                .await;
                 if let Err(ref e) = action_result {
                     action_status = "action_failed";
                     tracing::warn!(
@@ -1056,35 +1057,62 @@ fn parse_approval_kind(raw: &str) -> approval::ApprovalKind {
 
 /// Execute a typed approval action against the session worktree.
 ///
+/// For MergeToBase/Commit/Push/Reset, operations target the isolated session
+/// worktree at `sessions_dir/<session_id>/worktree`, NOT the main repository.
 /// For DependencyInstall and DangerousCommand, when `context` carries a
-/// concrete `command` string, the command is executed through
-/// `spawn_logged_command` in the session worktree directory with output
-/// appended to the session log.
-fn execute_approval_action(
+/// concrete `command` string, the command is executed asynchronously through
+/// `spawn_logged_command` in the worktree directory.
+async fn execute_approval_action(
     kind: &approval::ApprovalKind,
     session_id: &str,
     workspace_root: &str,
     sessions_dir: &std::path::Path,
     context: Option<Value>,
 ) -> crate::Result<()> {
+    // Resolve the git working directory: prefer the isolated worktree.
+    let worktree_path = sessions_dir.join(session_id).join("worktree");
+    let git_cwd: &std::path::Path = if worktree_path.exists() {
+        &worktree_path
+    } else {
+        std::path::Path::new(workspace_root)
+    };
+    let git_cwd_str = git_cwd.to_string_lossy();
+
     match kind {
+        // StartSession is handled by the caller (handle_command returns early
+        // before reaching execute_approval_action). This arm is unreachable.
         approval::ApprovalKind::StartSession => Ok(()),
         approval::ApprovalKind::MergeToBase => {
+            // Merge the worktree branch back into the base branch.
+            // The base repo is workspace_root, the worktree is git_cwd.
+            // First, get the worktree's branch name so we can merge it.
+            let branch_output = std::process::Command::new("git")
+                .args(["-C", &git_cwd_str, "rev-parse", "--abbrev-ref", "HEAD"])
+                .output()
+                .map_err(|e| crate::AppError::Io(e))?;
+            let branch = String::from_utf8_lossy(&branch_output.stdout)
+                .trim()
+                .to_string();
+            if branch.is_empty() || branch == "HEAD" {
+                return Err(crate::AppError::Other(
+                    "Cannot determine worktree branch for merge".into(),
+                ));
+            }
             let output = std::process::Command::new("git")
-                .args(["-C", workspace_root, "merge", "--no-ff", "HEAD"])
+                .args(["-C", workspace_root, "merge", "--no-ff", &branch])
                 .output()
                 .map_err(|e| crate::AppError::Io(e))?;
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 return Err(crate::AppError::Other(format!(
-                    "git merge failed: {stderr}"
+                    "git merge {branch} failed: {stderr}"
                 )));
             }
             Ok(())
         }
         approval::ApprovalKind::Commit => {
             let output = std::process::Command::new("git")
-                .args(["-C", workspace_root, "add", "-A"])
+                .args(["-C", &git_cwd_str, "add", "-A"])
                 .output()
                 .map_err(|e| crate::AppError::Io(e))?;
             if !output.status.success() {
@@ -1094,7 +1122,7 @@ fn execute_approval_action(
             let output2 = std::process::Command::new("git")
                 .args([
                     "-C",
-                    workspace_root,
+                    &git_cwd_str,
                     "commit",
                     "-m",
                     "Elaina coding session: approved changes",
@@ -1110,12 +1138,12 @@ fn execute_approval_action(
             Ok(())
         }
         approval::ApprovalKind::Delete => {
-            tracing::info!("Delete approved for session at {}", workspace_root);
+            tracing::info!("Delete approved for session at {}", git_cwd.display());
             Ok(())
         }
         approval::ApprovalKind::Push => {
             let output = std::process::Command::new("git")
-                .args(["-C", workspace_root, "push", "origin", "HEAD"])
+                .args(["-C", &git_cwd_str, "push", "origin", "HEAD"])
                 .output()
                 .map_err(|e| crate::AppError::Io(e))?;
             if !output.status.success() {
@@ -1126,7 +1154,7 @@ fn execute_approval_action(
         }
         approval::ApprovalKind::Reset => {
             let output = std::process::Command::new("git")
-                .args(["-C", workspace_root, "reset", "--hard", "HEAD"])
+                .args(["-C", &git_cwd_str, "reset", "--hard", "HEAD"])
                 .output()
                 .map_err(|e| crate::AppError::Io(e))?;
             if !output.status.success() {
@@ -1138,16 +1166,23 @@ fn execute_approval_action(
             Ok(())
         }
         approval::ApprovalKind::DependencyInstall | approval::ApprovalKind::DangerousCommand => {
-            // Execute through spawn_logged_command when context provides a command string.
-            execute_dep_or_danger_command(session_id, workspace_root, sessions_dir, &context)
+            execute_dep_or_danger_command(
+                session_id,
+                workspace_root,
+                git_cwd,
+                sessions_dir,
+                &context,
+            )
+            .await
         }
     }
 }
 
 /// Execute a dependency_install or dangerous_command in the session worktree.
-fn execute_dep_or_danger_command(
+async fn execute_dep_or_danger_command(
     session_id: &str,
-    workspace_root: &str,
+    _workspace_root: &str,
+    worktree_cwd: &std::path::Path,
     sessions_dir: &std::path::Path,
     context: &Option<Value>,
 ) -> crate::Result<()> {
@@ -1160,12 +1195,6 @@ fn execute_dep_or_danger_command(
         Some(cmd) if !cmd.is_empty() => {
             let session_dir = sessions_dir.join(session_id);
             let log_path = session_dir.join("logs").join("session.log");
-            let cwd = session_dir.join("worktree");
-            let worktree_cwd: &std::path::Path = if cwd.exists() {
-                &cwd
-            } else {
-                std::path::Path::new(workspace_root)
-            };
 
             let parts: Vec<&str> = cmd.split_whitespace().collect();
             if parts.is_empty() {
@@ -1174,19 +1203,15 @@ fn execute_dep_or_danger_command(
             let program = parts[0];
             let args: Vec<String> = parts[1..].iter().map(|&s| s.to_string()).collect();
 
-            let rt = tokio::runtime::Handle::try_current().map_err(|_| {
-                crate::AppError::Other("No tokio runtime available for command execution".into())
-            })?;
-            let logged = rt.block_on(
-                crate::infra::coding_agent::process::spawn_logged_command(
-                    program,
-                    &args,
-                    worktree_cwd,
-                    log_path,
-                    &[],
-                ),
-            )?;
-            let (_exit_code, _stderr) = rt.block_on(logged.wait())?;
+            let logged = crate::infra::coding_agent::process::spawn_logged_command(
+                program,
+                &args,
+                worktree_cwd,
+                log_path,
+                &[],
+            )
+            .await?;
+            let (_exit_code, _stderr) = logged.wait().await?;
             tracing::info!(
                 "Executed approved command: {cmd} in {}",
                 worktree_cwd.display()

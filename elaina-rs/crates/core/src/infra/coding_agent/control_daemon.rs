@@ -88,35 +88,49 @@ impl ControlDaemon {
 
     /// Spawn a background monitor that waits for the process to exit and
     /// updates session.json with the terminal status.
+    ///
+    /// Only overwrites status to `"finished"` when the session is still
+    /// `"running"` — never clobbers a prior `"cancelled"` or `"failed"`.
     pub fn spawn_exit_monitor(self: &Arc<Self>) {
         let daemon = self.clone();
         let session_dir = self.session_dir.clone();
 
         tokio::spawn(async move {
-            // Wait for the child to exit. We need to take ownership of the child
-            // from the Mutex, so we periodically check.
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
 
                 // Check if the PID is still alive.
                 if !process::check_pid_alive(daemon.pid).unwrap_or(false) {
-                    // Process is dead — update session.json.
+                    // Process is dead — update session.json, but only if
+                    // the session is still running (don't clobber cancelled/failed).
                     let snap_path = session_dir.join("session.json");
                     if let Ok(raw) = fs::read_to_string(&snap_path) {
                         if let Ok(mut snap) =
                             serde_json::from_str::<CodingSessionSnapshot>(&raw)
                         {
-                            snap.status = "finished".into();
-                            snap.updated_at = Utc::now().to_rfc3339();
-                            snap.last_heartbeat = Some(Utc::now().to_rfc3339());
-                            snap.pid = None;
-                            let _ = control::write_session_snapshot(&session_dir, &snap);
+                            if snap.status == "running" {
+                                snap.status = "finished".into();
+                                snap.updated_at = Utc::now().to_rfc3339();
+                                snap.last_heartbeat = Some(Utc::now().to_rfc3339());
+                                snap.pid = None;
+                                if let Err(e) = control::write_session_snapshot(&session_dir, &snap) {
+                                    tracing::warn!(
+                                        "Failed to write terminal session snapshot for {}: {e}",
+                                        daemon.session_id
+                                    );
+                                }
+                            }
                         }
                     }
 
                     // Drop the child handle so write_message will fail cleanly.
                     let mut guard = daemon.child.lock().await;
                     *guard = None;
+
+                    // Remove the daemon from the global registry to prevent
+                    // unbounded growth (memory leak).
+                    crate::infra::coding_agent::control_daemon::DAEMON_REGISTRY
+                        .remove(&daemon.session_id);
                     break;
                 }
             }
@@ -195,7 +209,9 @@ pub async fn spawn_control_daemon(
     }
 
     let child = cmd.spawn().map_err(crate::AppError::Io)?;
-    let pid = child.id().unwrap_or(0);
+    let pid = child.id().filter(|&p| p > 0).ok_or_else(|| {
+        crate::AppError::Other("Failed to obtain a valid PID for the control daemon process".into())
+    })?;
 
     let daemon = Arc::new(ControlDaemon::new(
         session_id.clone(),

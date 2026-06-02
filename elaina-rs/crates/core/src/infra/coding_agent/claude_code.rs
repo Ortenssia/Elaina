@@ -148,62 +148,30 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| std::path::PathBuf::from(&request.workspace_root));
 
-            let session_proc = std::sync::Arc::new(SessionProcess::new(
-                process::format_command_line(&program, &spawn_args),
+            // Spawn via control daemon so send_message can deliver
+            // follow-up messages through the daemon's stdin pipe.
+            let pid = match super::control_daemon::spawn_control_daemon(
+                id.clone(),
+                "claude_code".into(),
+                &program,
+                &spawn_args,
+                &cwd,
+                session_dir.clone(),
                 log_path.clone(),
-            ));
-
-            // Spawn the real process with the goal as the primary instruction.
-            session_proc.spawn(&program, &spawn_args, &cwd, &[]).await?;
-
-            let pid = session_proc.pid().ok();
-
-            // Spawn a background monitor that updates session.json on exit.
-            let session_proc_clone = session_proc.clone();
-            let sessions_root_clone = self.sessions_root.clone();
-            let id_clone = id.clone();
-            tokio::spawn(async move {
-                if let Ok((exit_code, stderr_tail)) = session_proc_clone.wait_and_update().await {
-                    let snap_path = sessions_root_clone.join(&id_clone).join("session.json");
-                    if let Ok(raw) = std::fs::read_to_string(&snap_path) {
-                        if let Ok(mut snap) = serde_json::from_str::<CodingSessionSnapshot>(&raw) {
-                            let status = if exit_code == Some(0) {
-                                "finished"
-                            } else if matches!(
-                                &*session_proc_clone.status.read().unwrap(),
-                                &super::process::SessionProcessStatus::Cancelled,
-                            ) {
-                                "cancelled"
-                            } else {
-                                "failed"
-                            };
-                            snap.status = status.into();
-                            snap.updated_at = Utc::now().to_rfc3339();
-                            snap.exit_code = exit_code;
-                            if let Some(stderr) = &stderr_tail {
-                                snap.last_stderr_tail = Some(stderr.clone());
-                            }
-                            if status != "finished" {
-                                snap.terminal_cause = Some(serde_json::json!({
-                                    "kind": "process_exit",
-                                    "exit_code": exit_code,
-                                    "last_stderr": stderr_tail,
-                                    "recoverable": exit_code != Some(0),
-                                    "recovery_hint": if exit_code != Some(0) {
-                                        "Review the session log for details"
-                                    } else {
-                                        ""
-                                    },
-                                }));
-                            }
-                            let _ = std::fs::write(
-                                &snap_path,
-                                serde_json::to_string_pretty(&snap).unwrap_or_default(),
-                            );
-                        }
-                    }
+            )
+            .await
+            {
+                Ok(daemon) => Some(daemon.pid),
+                Err(e) => {
+                    tracing::warn!("Claude Code control daemon spawn failed: {e} — falling back to session process");
+                    let sp = std::sync::Arc::new(SessionProcess::new(
+                        process::format_command_line(&program, &spawn_args),
+                        log_path.clone(),
+                    ));
+                    sp.spawn(&program, &spawn_args, &cwd, &[]).await?;
+                    sp.pid().ok()
                 }
-            });
+            };
 
             let snap = CodingSessionSnapshot {
                 schema_version: 1,

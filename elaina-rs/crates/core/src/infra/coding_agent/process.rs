@@ -296,14 +296,21 @@ pub fn kill_process_tree(pid: u32) {
 }
 
 /// Check whether a PID is still alive.
+///
+/// Uses `tasklist /FI "PID eq N" /FO CSV` on Windows for structured,
+/// column-precise matching that avoids false-positives from numeric
+/// characters appearing in other output columns.
 #[cfg(target_os = "windows")]
 pub fn check_pid_alive(pid: u32) -> Option<bool> {
     let output = std::process::Command::new("tasklist")
-        .args(&["/FI", &format!("PID eq {}", pid)])
+        .args(&["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
         .output()
         .ok()?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    Some(stdout.contains(&pid.to_string()))
+    // CSV output: "image.exe","1234","Console","1","123,456 K"
+    // The PID is the second CSV field. Match the quoted PID exactly.
+    let target = format!("\"{pid}\"");
+    Some(stdout.contains(&target))
 }
 
 #[cfg(not(target_os = "windows"))]
