@@ -11,7 +11,8 @@ export type SettingsTab =
   | "wardrobe"
   | "memory"
   | "security"
-  | "extensions";
+  | "extensions"
+  | "social";
 
 export type RouteKey =
   | "reason_primary"

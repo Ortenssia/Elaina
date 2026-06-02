@@ -1689,6 +1689,58 @@ export const commandBus = {
       },
     }).then(() => undefined),
 
+  // ── Social Account Agent ────────────────────────────────────
+
+  listSocialAccounts: () =>
+    dispatchProtocolPayload<{ accounts: unknown[] }>("runtime.elaina", "settings_read", {
+      scope: "social_accounts",
+    }),
+
+  getSocialAccountStatus: (connectorId: string) =>
+    dispatchProtocolPayload<unknown>("runtime.elaina", "settings_read", {
+      scope: "social_account",
+      connector_id: connectorId,
+    }),
+
+  getSocialAccountInbox: (connectorId: string) =>
+    dispatchProtocolPayload<unknown[]>("runtime.elaina", "settings_read", {
+      scope: "social_account_inbox",
+      connector_id: connectorId,
+    }),
+
+  getSocialAccountDrafts: (connectorId: string) =>
+    dispatchProtocolPayload<unknown[]>("runtime.elaina", "settings_read", {
+      scope: "social_account_drafts",
+      connector_id: connectorId,
+    }),
+
+  getSocialAccountAudit: (connectorId: string) =>
+    dispatchProtocolPayload<unknown[]>("runtime.elaina", "settings_read", {
+      scope: "social_account_audit",
+      connector_id: connectorId,
+    }),
+
+  approveSocialDraft: (draftId: string) =>
+    dispatchProtocolPayload<unknown>("runtime.elaina", "settings_write", {
+      action: "approve_social_draft",
+      draft_id: draftId,
+    }),
+
+  rejectSocialDraft: (draftId: string, reason: string) =>
+    dispatchProtocolPayload<unknown>("runtime.elaina", "settings_write", {
+      action: "reject_social_draft",
+      draft_id: draftId,
+      reason,
+    }),
+
+  purgeSocialInbox: (connectorId: string) =>
+    dispatchProtocolPayload<unknown>("runtime.elaina", "settings_write", {
+      action: "purge_social_inbox",
+      connector_id: connectorId,
+    }),
+
+  // ── Misc ────────────────────────────────────────────────────
+
   clearBrowserPageCache: () =>
     dispatchProtocolPayload<BrowserCacheClearResult>("runtime.elaina", "settings_write", {
       action: "clear_browser_page_cache",

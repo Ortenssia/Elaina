@@ -44,6 +44,7 @@ import { SettingsTabCompanion } from "./Settings/SettingsTabCompanion";
 import { SettingsTabSecurity } from "./Settings/SettingsTabSecurity";
 import { SettingsTabOSConsole } from "./Settings/SettingsTabOSConsole";
 import { SettingsTabExtensions } from "./Settings/SettingsTabExtensions";
+import { SettingsTabSocialAccounts } from "./Settings/SettingsTabSocialAccounts";
 
 export interface MemoryCounts {
   dialogue_history: number;
@@ -200,6 +201,7 @@ const settingsChapters: {
       ["providers", "接口契约", "提供商与密钥"],
       ["security", "权限结界", "授权与审计"],
       ["extensions", "使魔扩展", "插件与能力"],
+      ["social", "社交账号", "社交平台连接"],
     ],
   },
   {
@@ -226,6 +228,7 @@ const tabMeta: Record<SettingsTab, { title: string; subtitle: string; sigil: str
   memory: { title: "记忆书库", subtitle: "整理世界书、记忆计数和清理范围。", sigil: "▣" },
   security: { title: "权限结界", subtitle: "审计能力调用，授予或撤销插件权限。", sigil: "⬖" },
   extensions: { title: "使魔扩展", subtitle: "查看插件能力、运行时绑定和扩展授权。", sigil: "⬗" },
+  social: { title: "社交账号", subtitle: "管理 Elaina 的社交平台连接器、收发消息与待发审批。", sigil: "◉" },
 };
 
 export default function SettingsPanel(props: SettingsPanelProps) {
@@ -570,6 +573,11 @@ export default function SettingsPanel(props: SettingsPanelProps) {
               grants={securityGrants}
               onGrant={onGrantSecurityCapability}
               onRevoke={onRevokeSecurityCapability}
+            />
+
+            <SettingsTabSocialAccounts
+              settingsTab={settingsTab}
+              onRefresh={onRefreshOsConsole}
             />
           </div>
         </main>
