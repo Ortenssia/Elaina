@@ -52,13 +52,24 @@ export default function LoadingScreen({ actions, model }: Props) {
   const [avatarUrl, setAvatarUrl] = useState<string>("");
 
   useEffect(() => {
-    commandBus.getAvatarPath()
-      .then((path) => {
-        setAvatarUrl(convertFileSrc(path));
-      })
-      .catch((err) => {
-        console.warn("Failed to load avatar path:", err);
-      });
+    let disposed = false;
+    const loadAvatar = async () => {
+      // Retry in case the Rust backend is still bootstrapping.
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try {
+          const path = await commandBus.getAvatarPath();
+          if (!disposed) setAvatarUrl(convertFileSrc(path));
+          return;
+        } catch {
+          if (attempt < 7) {
+            await new Promise((r) => window.setTimeout(r, 1000));
+          }
+        }
+      }
+      if (!disposed) console.warn("Failed to load avatar path after retries");
+    };
+    void loadAvatar();
+    return () => { disposed = true; };
   }, []);
 
   const getPoeticProgressText = () => {
