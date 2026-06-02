@@ -945,6 +945,66 @@ impl CommandHandler for ApproveStepCapability {
             let workspace_root_val =
                 payload_str_from_app(&command, "workspace_root").unwrap_or(".");
 
+            if action_kind == approval::ApprovalKind::StartSession {
+                if granted {
+                    let context = command.payload.get("context").cloned().unwrap_or_default();
+                    let adapter = payload_str_from_app(&command, "adapter")
+                        .or_else(|| context.get("adapter").and_then(Value::as_str))
+                        .unwrap_or("fake");
+                    let goal = context
+                        .get("goal")
+                        .and_then(Value::as_str)
+                        .or_else(|| payload_str_from_app(&command, "goal"))
+                        .unwrap_or("Coding task");
+                    let workspace_root = context
+                        .get("workspace_root")
+                        .and_then(Value::as_str)
+                        .unwrap_or(workspace_root_val);
+
+                    let snap = runner::start_session_with_id(
+                        &self._adapter_registry,
+                        adapter,
+                        goal,
+                        workspace_root,
+                        Some(correlation_id),
+                        true,
+                        Some(session_id),
+                    )
+                    .await?;
+
+                    let started_event =
+                        events::session_started_event(&snap, &command.id, correlation_id);
+                    self.event_bus.emit_object(started_event);
+                    if snap.status == "failed" {
+                        let failed_event =
+                            events::session_failed_event(&snap, correlation_id, &command.id);
+                        self.event_bus.emit_object(failed_event);
+                        action_status = "action_failed";
+                    } else {
+                        action_status = "started";
+                    }
+                } else {
+                    action_status = "rejected";
+                    store::record_approval_decision(
+                        session_id,
+                        false,
+                        action_kind_str,
+                        action_status,
+                    )?;
+                }
+
+                return Ok(CommandResult::finished(
+                    &command,
+                    serde_json::json!({
+                        "session_id": session_id,
+                        "approval_id": approval_id,
+                        "granted": granted,
+                        "action_kind": action_kind_str,
+                        "action_status": action_status,
+                    }),
+                ));
+            }
+
             if granted {
                 let action_result = execute_approval_action(
                     &action_kind,
@@ -981,6 +1041,7 @@ impl CommandHandler for ApproveStepCapability {
 /// Parse an action kind string into an ApprovalKind.
 fn parse_approval_kind(raw: &str) -> approval::ApprovalKind {
     match raw {
+        "start_session" => approval::ApprovalKind::StartSession,
         "merge_to_base" => approval::ApprovalKind::MergeToBase,
         "commit" => approval::ApprovalKind::Commit,
         "push" => approval::ApprovalKind::Push,
@@ -999,6 +1060,7 @@ fn execute_approval_action(
     _sessions_dir: &std::path::Path,
 ) -> crate::Result<()> {
     match kind {
+        approval::ApprovalKind::StartSession => Ok(()),
         approval::ApprovalKind::MergeToBase => {
             // Merge the session worktree branch into the current branch.
             let output = std::process::Command::new("git")

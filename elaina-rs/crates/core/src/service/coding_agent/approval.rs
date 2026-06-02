@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalKind {
+    /// Start a planned coding-agent session.
+    StartSession,
     /// Merge the session branch into the current branch.
     MergeToBase,
     /// Commit changes in the session worktree.
@@ -57,17 +59,15 @@ pub struct ApprovalDecision {
 }
 
 /// Validate that an approval ID belongs to the expected session.
-pub fn validate_approval_belongs_to_session(
-    request: &ApprovalRequest,
-    session_id: &str,
-) -> bool {
+pub fn validate_approval_belongs_to_session(request: &ApprovalRequest, session_id: &str) -> bool {
     request.session_id == session_id
 }
 
 /// Check whether an approval kind can proceed without user confirmation.
 pub fn requires_user_confirmation(kind: &ApprovalKind) -> bool {
     match kind {
-        ApprovalKind::MergeToBase
+        ApprovalKind::StartSession
+        | ApprovalKind::MergeToBase
         | ApprovalKind::Push
         | ApprovalKind::Delete
         | ApprovalKind::DangerousCommand
@@ -80,6 +80,7 @@ pub fn requires_user_confirmation(kind: &ApprovalKind) -> bool {
 /// Default risk level for an approval kind.
 pub fn risk_level(kind: &ApprovalKind) -> &'static str {
     match kind {
+        ApprovalKind::StartSession => "sensitive",
         ApprovalKind::MergeToBase => "dangerous",
         ApprovalKind::Push => "dangerous",
         ApprovalKind::Delete => "dangerous",
@@ -105,7 +106,10 @@ mod tests {
             session_id: "cs_20260602_100000".into(),
             context: None,
         };
-        assert!(validate_approval_belongs_to_session(&req, "cs_20260602_100000"));
+        assert!(validate_approval_belongs_to_session(
+            &req,
+            "cs_20260602_100000"
+        ));
         assert!(!validate_approval_belongs_to_session(&req, "cs_other"));
     }
 
@@ -127,6 +131,7 @@ mod tests {
     fn all_approval_kinds_require_confirmation() {
         // Phase 4 safety: every approval kind requires explicit user confirmation.
         let kinds = [
+            ApprovalKind::StartSession,
             ApprovalKind::MergeToBase,
             ApprovalKind::Commit,
             ApprovalKind::Push,
@@ -138,5 +143,12 @@ mod tests {
         for kind in &kinds {
             assert!(requires_user_confirmation(kind));
         }
+    }
+
+    #[test]
+    fn start_session_approval_is_sensitive_and_visible() {
+        let kind = ApprovalKind::StartSession;
+        assert!(requires_user_confirmation(&kind));
+        assert_eq!(risk_level(&kind), "sensitive");
     }
 }

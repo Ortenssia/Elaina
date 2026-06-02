@@ -804,6 +804,7 @@ export interface CodingAgentArtifactsResult {
 }
 
 export type CodingAgentApprovalKind =
+  | "start_session"
   | "merge_to_base"
   | "commit"
   | "push"

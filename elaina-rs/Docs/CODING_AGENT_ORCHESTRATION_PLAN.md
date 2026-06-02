@@ -27,12 +27,12 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 | Phase 2 | ✅ Complete | `CodingToolAdapter` trait, fake adapter (4 tests), MCP contract types, `AdapterRegistry` (3 tests) |
 | Phase 3 | ✅ Backend session loop wired | Write capabilities are registered as dual-role `CommandHandler`s. Worktree-first start exists. Codex and Claude Code adapters use `SessionProcess::spawn()` and persist PID/worktree metadata in `session.json`. |
 | Phase 4 | ⚠️ Review surface + pending approval wired, action loop partial | `collect_diff`, `collect_artifacts`, `approve_step`, and `discard_session` are registered. Diff/discard use session worktree paths. Diff review persists a commit pending approval in `session.json`; approval decisions clear it and execute typed commit/merge/delete/push/reset paths, while dependency-install/dangerous-command remain recorded-only until adapter support lands. |
-| Phase 5 | ⚠️ Backend dialogue dispatch + PC operator surface wired, approval UX partial | `coding_intent.rs` is called by `DialogueService`; high-confidence requests dispatch `coding_agent_start_session` through the runtime/security path. Frontend `CommandBus` and the OS Console Coding Agents panel expose session read/start/inspect/send/cancel/approve/reject/discard controls. `send_message` now returns a structured `last_control_result`: fake sessions report delivered, while Codex/Claude Code report recorded-only `unsupported_control` until live PTY/stdin support lands. Rich dialogue plan approval is still deferred. |
+| Phase 5 | ⚠️ Backend dialogue dispatch + PC operator surface wired, approval UX partial | `coding_intent.rs` is called by `DialogueService`; high-confidence requests now create a persisted `planned` coding session with `pending_approval.action_kind = "start_session"` instead of immediately spawning Codex/Claude Code. OS Console Approve/Reject can confirm or cancel the plan through `coding_agent_approve_step`; approved plans reuse the same session ID and then dispatch the adapter start. `send_message` returns structured `last_control_result`; durable Codex/Claude live PTY/stdin delivery is still deferred. |
 | Phase 6 | 🔮 Future | WSL/Sandbox/Remote isolation |
 
 **Current validation:**
 ```text
-cargo test -p elaina-core:  240 passed, 0 failed, 6 ignored
+cargo test -p elaina-core:  243 passed, 0 failed, 6 ignored
 npm run check:release-gate from Web/:  Release gate check passed
 ```
 
@@ -57,7 +57,7 @@ settings_read { scope: "coding_agent_session", id }
 
 **Deferred to future:**
 ```text
-Frontend coding-agent UI panel                     → Closure Loop 4 (CommandBus + OS Console session/message/approval panel wired; send_message control result visible; rich dialogue plan pending)
+Frontend coding-agent UI panel                     → Closure Loop 4 (CommandBus + OS Console session/message/approval panel wired; planned pre-start approval + send_message control result visible)
 Mobile protocol surface                            → Closure Loop 5
 MCP server extraction                              → Closure Loop 6
 ```
@@ -193,19 +193,23 @@ Current evidence:
 
 ```text
 done  - DialogueService calls coding_intent.rs
-done  - high-confidence coding requests dispatch start_session through
-        runtime/security guard
-done  - `CodingSessionPlan` DTO bridges intent detection → session dispatch
-open  - the user-facing explicit pre-start approval UX is not implemented
-open  - dialogue currently does not expose a rich session plan card/state
+done  - high-confidence coding requests create a planned session with
+        `pending_approval.action_kind = "start_session"` instead of spawning
+        Codex/Claude immediately
+done  - `CodingSessionPlan` DTO bridges intent detection → planned session
+        approval state
+done  - approving a start_session pending approval starts the adapter through
+        the runtime-guarded approve_step handler and reuses the planned session ID
+open  - dialogue currently does not expose a richer card-style plan surface
 ```
 
 Implementation route:
 
-1. Split intent detection from execution: intent creates a `CodingSessionPlan`.
-2. Present the plan as an approval request before any real adapter starts.
-3. Dispatch `capability.coding_agent_start_session` only after the approval
-   grant is recorded.
+1. Done: split intent detection from execution; intent creates a
+   `CodingSessionPlan` and planned session.
+2. Done: present the plan as a session-scoped approval request before any real
+   adapter starts.
+3. Start the adapter only after the approval grant is recorded.
 4. Return session status and next user action in dialogue replies.
 5. Keep dialogue generic: it may choose `codex`, `claude_code`, `fake`, or
    later `mcp`, but never hard-code tool mechanics.
@@ -224,7 +228,7 @@ Acceptance evidence:
 ```text
 low confidence message  -> asks a clarifying question
 high confidence message -> creates plan and waits for visible approval
-approved plan           -> dispatches start_session via AppRuntime/security
+approved plan           -> starts adapter via runtime-guarded approve_step
 running session         -> dialogue can summarize status/log/diff next steps
 ```
 
@@ -251,7 +255,9 @@ done  - backend diff review now creates the pending approval consumed by those
         OS Console buttons
 done  - non-fake adapter start has a visible PC confirmation and requests
         `ask_before_mutation`
-open  - dialogue currently does not expose a rich pre-start plan card/state
+done  - dialogue-created planned sessions appear as pending approvals and can
+        be approved/rejected through the OS Console controls
+open  - richer card-style plan presentation is still UI polish
 open  - durable live-control delivery for Codex/Claude follow-up messages is
         still adapter hardening work
 ```
@@ -2008,8 +2014,8 @@ and OS Console coding-agent panel.
 
 Patch order:
 
-1. Add the visible pre-start approval path for high-confidence dialogue coding
-   requests before a real Codex or Claude Code session starts.
+1. Done: add the visible pre-start approval path for high-confidence dialogue
+   coding requests before a real Codex or Claude Code session starts.
 2. Done: harden backend session control so `send_message` either reaches a
    fake adapter control channel or returns a structured unsupported-control
    result for Codex/Claude Code.
@@ -2029,8 +2035,8 @@ The PC UI can start, observe, send a protocol message, cancel when supported,
 review diff/artifacts, approve or reject pending approval steps, and discard a
 fake/codex/claude_code coding-agent session through CommandBus/AppRuntime. Real
 Codex/Claude starts require visible PC confirmation and `ask_before_mutation`,
-while durable Codex/Claude live delivery and rich dialogue plan approval still
-need hardening.
+while durable Codex/Claude live delivery and richer card-style plan
+presentation still need hardening.
 MCP extraction has not started yet.
 ```
 

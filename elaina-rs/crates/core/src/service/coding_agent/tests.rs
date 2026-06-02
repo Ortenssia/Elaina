@@ -61,8 +61,7 @@ mod integration_tests {
 
     #[test]
     fn fake_start_worktree_diff_discard_roundtrip() {
-        let tmp = std::env::temp_dir()
-            .join(format!("elaina_ca_roundtrip_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("elaina_ca_roundtrip_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
@@ -85,24 +84,23 @@ mod integration_tests {
 
         // 3. Start a fake session (no worktree — Phase 3 without worktree for speed)
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let snap = rt.block_on(runner::start_session(
-            &registry,
-            "fake",
-            "Fix the dialogue stream bug",
-            repo_dir.to_string_lossy().as_ref(),
-            Some("turn_001"),
-            false, // disable worktree for unit-test speed
-        ))
-        .unwrap();
+        let snap = rt
+            .block_on(runner::start_session(
+                &registry,
+                "fake",
+                "Fix the dialogue stream bug",
+                repo_dir.to_string_lossy().as_ref(),
+                Some("turn_001"),
+                false, // disable worktree for unit-test speed
+            ))
+            .unwrap();
 
         assert_eq!(snap.adapter, "fake");
         assert_eq!(snap.status, "running");
         assert!(!snap.session_id.is_empty());
 
         // 4. Verify session JSON was written
-        let session_file = sessions_dir
-            .join(&snap.session_id)
-            .join("session.json");
+        let session_file = sessions_dir.join(&snap.session_id).join("session.json");
         assert!(session_file.exists());
 
         // 5. Read session back through store
@@ -112,13 +110,11 @@ mod integration_tests {
 
         // 6. Cancel the session through the adapter
         let adapter = registry.get("fake").unwrap();
-        rt.block_on(adapter.cancel_session(&snap.session_id)).unwrap();
+        rt.block_on(adapter.cancel_session(&snap.session_id))
+            .unwrap();
 
         let after_cancel = store::get_session_from(&sessions_dir, &snap.session_id);
-        assert_eq!(
-            after_cancel.session.unwrap().status.as_str(),
-            "cancelled"
-        );
+        assert_eq!(after_cancel.session.unwrap().status.as_str(), "cancelled");
 
         // 7. Clean up — main checkout is unchanged (no worktree was created)
         let readme = repo_dir.join("README.md");
@@ -131,19 +127,17 @@ mod integration_tests {
 
     #[test]
     fn fake_session_diff_collect_returns_empty_for_no_changes() {
-        let diff = crate::infra::coding_agent::diff::collect_diff(
-            Path::new("/nonexistent/path"),
-        )
-        .unwrap();
+        let diff =
+            crate::infra::coding_agent::diff::collect_diff(Path::new("/nonexistent/path")).unwrap();
         assert!(diff.changed_files.is_empty());
         assert!(diff.diff_text.is_empty());
         assert!(!diff.diff_truncated);
     }
 
     #[test]
-    fn discard_session_writes_archived_snapshot() {
-        let tmp = std::env::temp_dir()
-            .join(format!("elaina_ca_discard_{}", std::process::id()));
+    fn fake_start_with_planned_session_id_reuses_session_record() {
+        let tmp =
+            std::env::temp_dir().join(format!("elaina_ca_planned_reuse_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let sessions_dir = tmp.join("sessions");
         fs::create_dir_all(&sessions_dir).unwrap();
@@ -154,19 +148,56 @@ mod integration_tests {
             .unwrap();
 
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let snap = rt.block_on(runner::start_session(
-            &registry,
-            "fake",
-            "Test discard",
-            &tmp.to_string_lossy(),
-            None,
-            false,
-        ))
-        .unwrap();
+        let snap = rt
+            .block_on(runner::start_session_with_id(
+                &registry,
+                "fake",
+                "Start approved planned session",
+                &tmp.to_string_lossy(),
+                Some("turn_planned"),
+                false,
+                Some("cp_planned_001"),
+            ))
+            .unwrap();
+
+        assert_eq!(snap.session_id, "cp_planned_001");
+        assert_eq!(snap.status, "running");
+        assert!(sessions_dir
+            .join("cp_planned_001")
+            .join("session.json")
+            .exists());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn discard_session_writes_archived_snapshot() {
+        let tmp = std::env::temp_dir().join(format!("elaina_ca_discard_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let sessions_dir = tmp.join("sessions");
+        fs::create_dir_all(&sessions_dir).unwrap();
+
+        let registry = AdapterRegistry::new();
+        registry
+            .register(Arc::new(FakeAdapter::new(sessions_dir.clone())) as Arc<_>)
+            .unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let snap = rt
+            .block_on(runner::start_session(
+                &registry,
+                "fake",
+                "Test discard",
+                &tmp.to_string_lossy(),
+                None,
+                false,
+            ))
+            .unwrap();
 
         // Cancel via adapter (same path as discard)
         let adapter = registry.get("fake").unwrap();
-        rt.block_on(adapter.cancel_session(&snap.session_id)).unwrap();
+        rt.block_on(adapter.cancel_session(&snap.session_id))
+            .unwrap();
 
         // Verify the session is cancelled
         let detail = store::get_session_from(&sessions_dir, &snap.session_id);

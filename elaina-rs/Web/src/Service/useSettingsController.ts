@@ -121,6 +121,7 @@ const createEmptyLoreDraft = (): NewLoreDraft => ({
 });
 
 const CODING_AGENT_APPROVAL_KINDS: CodingAgentApprovalKind[] = [
+  "start_session",
   "merge_to_base",
   "commit",
   "push",

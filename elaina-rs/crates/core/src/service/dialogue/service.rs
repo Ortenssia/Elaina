@@ -18,9 +18,7 @@ use crate::interface::{AppObject, ObjectMetadata, ObjectType, SemanticEvent};
 use crate::runtime::agent_profile::{AgentProfile, AgentProfileStore, JsonAgentProfileStore};
 use crate::runtime::AppRuntime;
 use crate::service::dialogue::bilingual_parser::{BilingualReply, BilingualStreamParser};
-use crate::service::dialogue::coding_intent::{
-    detect_coding_intent, CodingSessionPlan,
-};
+use crate::service::dialogue::coding_intent::{detect_coding_intent, CodingSessionPlan};
 use crate::service::dialogue::prompt_builder::build_dialogue_prompt;
 use crate::service::dialogue::stream_runner::stream_agent_chat_with_route;
 use crate::service::memory::MemoryService;
@@ -276,81 +274,64 @@ impl DialogueService {
             .map(|p| p.model_route);
 
         // Slice E: Check for coding-agent intent before tool intent.
-        // High-confidence coding requests dispatch capability.coding_agent_start_session
-        // through the runtime, creating a worktree-isolated session immediately.
+        // High-confidence coding requests create a visible pre-start plan first.
+        // The local coding tool is spawned only after the user approves the
+        // planned session through capability.coding_agent_approve_step.
         let coding_detection = detect_coding_intent(user_prompt);
         if coding_detection.is_coding_intent && coding_detection.confidence == "high" {
-            let workspace_root =
-                crate::infra::loader::paths::get_project_root().to_string_lossy().to_string();
+            let workspace_root = crate::infra::loader::paths::get_project_root()
+                .to_string_lossy()
+                .to_string();
             let plan = CodingSessionPlan::from_detection(&coding_detection, &workspace_root);
             let preferred = &plan.adapter;
             let goal = &plan.goal;
+            let session_id = format!("cp_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S"));
+            let correlation_id = event_bus.correlation_id();
+            let approval = crate::service::coding_agent::store::create_planned_start_session(
+                &session_id,
+                preferred,
+                goal,
+                &workspace_root,
+                correlation_id.as_deref(),
+                user_prompt,
+            )?;
 
-            // Try to dispatch coding_agent_start_session through the runtime.
-            let dispatched = if let Some(runtime) = self.runtime.as_ref().and_then(|w| w.upgrade()) {
-                let cmd = crate::interface::command::AppCommand::new(
-                    crate::interface::new_protocol_id("cmd_ca"),
+            let plan_payload = serde_json::json!({
+                "schema_id": "elaina.coding_agent.pre_start_plan",
+                "schema_version": "0.1",
+                "event": "coding_agent_plan_pending",
+                "session_id": session_id,
+                "plan": plan,
+                "pending_approval": approval,
+            });
+            event_bus.emit_object(
+                crate::interface::ObjectEvent::new(
+                    crate::interface::new_protocol_id("evt_ca_plan"),
                     "engine.dialogue",
-                    "capability.coding_agent_start_session",
-                    crate::interface::command::CommandKind::Custom(
-                        "coding_agent_start_session".into(),
-                    ),
+                    crate::interface::EventKind::StateChanged,
                 )
-                .with_payload(serde_json::json!({
-                    "adapter": preferred,
-                    "goal": goal,
-                    "workspace_root": &workspace_root,
-                    "approval_policy": "ask_before_mutation",
-                    "network_required": false,
-                }));
+                .with_target("ui.frontend")
+                .with_status(crate::interface::OperationStatus::Accepted)
+                .with_payload(plan_payload),
+            );
 
-                match runtime.dispatch(cmd).await {
-                    Ok(result) => {
-                        let session_id = result
-                            .payload
-                            .get("session_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let status = result
-                            .payload
-                            .get("status")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("started");
-                        let zh_text = format!(
-                            "已通过 {} 启动编码会话「{}」({}，状态：{})。你可以前往 OS 控制台查看进度。",
-                            preferred, goal, session_id, status
-                        );
-                        let ja_text = format!(
-                            "{} でコーディングセッション「{}」({}、状態：{})を開始しました。",
-                            preferred, goal, session_id, status
-                        );
-                        Some((zh_text, ja_text))
-                    }
-                    Err(e) => Some((
-                        format!("编码会话启动失败：{}", e),
-                        format!("コーディングセッションの開始に失敗しました：{}", e),
-                    )),
-                }
-            } else {
-                // Runtime not available — fall back to proposal text.
-                Some((
-                    format!("我建议让 {} 来处理这个任务：「{}」。", preferred, goal),
-                    format!("{} で「{}」を実行するコーディングセッションを開始しましょうか？", preferred, goal),
-                ))
-            };
-
-            if let Some((zh, ja)) = dispatched {
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken { text: zh.clone() }));
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
-                    text: ja.clone(),
-                }));
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
-                self.memory_service.consolidate_async(
-                    user_prompt.to_string(),
-                    zh,
-                    ja,
-                );
-            }
+            let zh = format!(
+                "我已经准备好让 {} 处理这个任务：「{}」。我还没有启动它；请在 OS 控制台确认计划后再开始。",
+                preferred, goal
+            );
+            let ja = format!(
+                "{} で「{}」を実行する計画を用意しました。まだ開始していません。OS Console で承認してください。",
+                preferred, goal
+            );
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
+                text: zh.clone(),
+            }));
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
+                text: ja.clone(),
+            }));
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
+            self.memory_service
+                .consolidate_async(user_prompt.to_string(), zh, ja);
             return Ok(());
         }
 

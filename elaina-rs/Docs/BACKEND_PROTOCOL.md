@@ -436,6 +436,12 @@ The runtime may add `session_id`, `worktree_path`, and `worktree_branch`
 before the adapter starts. Those generated fields must be persisted in the same
 session record the adapter writes.
 
+Dialogue-originated coding requests do not start a real adapter immediately.
+High-confidence requests create a `planned` session with a
+`pending_approval.action_kind = "start_session"` approval request. Approving
+that request through `coding_agent_approve_step` starts the adapter with the
+same session ID; rejecting it marks the planned session cancelled.
+
 Minimum `send_message` payload:
 
 ```json
@@ -518,6 +524,7 @@ Recommended feature event names:
 coding_agent_session_started
 coding_agent_log_delta
 coding_agent_status_changed
+coding_agent_plan_pending
 coding_agent_message_sent
 coding_agent_message_unsupported
 coding_agent_approval_required
@@ -567,7 +574,7 @@ ask_before_mutation. Follow-up messages now return a visible `control_result`:
 fake sessions report delivered; Codex/Claude Code report recorded-only
 unsupported control. Durable live delivery for Codex/Claude follow-up messages,
 backend action-specific pending-approval generation beyond diff-review commit,
-and the richer dialogue pre-start plan card remain Closure Loop 4 work.
+and richer card-style plan presentation remain Closure Loop 4 work.
 ```
 
 Mobile-originated requests must preserve:

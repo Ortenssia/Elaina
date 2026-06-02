@@ -34,11 +34,38 @@ pub async fn start_session(
     correlation_id: Option<&str>,
     enable_worktree: bool,
 ) -> Result<CodingSessionSnapshot> {
+    start_session_with_id(
+        registry,
+        adapter_id,
+        goal,
+        workspace_root,
+        correlation_id,
+        enable_worktree,
+        None,
+    )
+    .await
+}
+
+/// Start a coding session with an optional pre-allocated session ID.
+///
+/// Planned dialogue sessions use this to keep the pre-start approval record
+/// and the eventual running session under the same session directory.
+pub async fn start_session_with_id(
+    registry: &AdapterRegistry,
+    adapter_id: &str,
+    goal: &str,
+    workspace_root: &str,
+    correlation_id: Option<&str>,
+    enable_worktree: bool,
+    requested_session_id: Option<&str>,
+) -> Result<CodingSessionSnapshot> {
     let adapter = registry.get(adapter_id)?;
     let sessions_dir = store::sessions_dir();
 
     // Generate session_id once, before worktree + adapter.
-    let session_id = format!("cs_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S"));
+    let session_id = requested_session_id
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("cs_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S")));
 
     let adapter_workspace;
     let mut worktree_path: Option<String> = None;

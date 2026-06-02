@@ -11,16 +11,95 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::Result;
 use crate::infra::loader::paths::get_project_root;
+use crate::Result;
 
-use super::session::{
-    CodingAgentSession, CodingAgentSessionDetail, CodingAgentSessionList,
-};
+use super::session::{CodingAgentSession, CodingAgentSessionDetail, CodingAgentSessionList};
 
 /// Root sessions directory relative to the project root.
 pub fn sessions_dir() -> PathBuf {
     get_project_root().join(".elaina").join("coding_sessions")
+}
+
+/// Create a planned coding-agent session that waits for visible user approval
+/// before any local coding tool is spawned.
+pub fn create_planned_start_session(
+    session_id: &str,
+    adapter: &str,
+    goal: &str,
+    workspace_root: &str,
+    user_request_id: Option<&str>,
+    user_message: &str,
+) -> Result<Value> {
+    create_planned_start_session_from(
+        &sessions_dir(),
+        session_id,
+        adapter,
+        goal,
+        workspace_root,
+        user_request_id,
+        user_message,
+    )
+}
+
+/// Testable variant of `create_planned_start_session`.
+pub fn create_planned_start_session_from(
+    dir: &std::path::Path,
+    session_id: &str,
+    adapter: &str,
+    goal: &str,
+    workspace_root: &str,
+    user_request_id: Option<&str>,
+    user_message: &str,
+) -> Result<Value> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let approval = serde_json::json!({
+        "schema_id": "elaina.coding_agent.approval_request",
+        "schema_version": "0.1",
+        "approval_id": format!("{session_id}:start_session:001"),
+        "session_id": session_id,
+        "action_kind": "start_session",
+        "kind": "start_session",
+        "risk": "sensitive",
+        "summary": format!("Start {adapter} coding-agent session: {goal}"),
+        "requires_user_confirmation": true,
+        "adapter": adapter,
+        "goal": goal,
+        "workspace_root": workspace_root,
+        "approval_policy": "ask_before_mutation",
+        "network_required": false,
+        "context": {
+            "source": "dialogue",
+            "user_message": user_message
+        }
+    });
+    let session = serde_json::json!({
+        "schema_version": 1,
+        "session_id": session_id,
+        "adapter": adapter,
+        "status": "planned",
+        "workspace_root": workspace_root,
+        "worktree_path": null,
+        "worktree_branch": null,
+        "task_id": null,
+        "plan_id": session_id,
+        "user_request_id": user_request_id,
+        "current_step": format!("Waiting for visible approval to start {adapter}: {goal}"),
+        "pending_approval": approval,
+        "terminal_cause": null,
+        "last_control_result": null,
+        "started_at": null,
+        "updated_at": now,
+        "last_heartbeat": now
+    });
+
+    let session_dir = dir.join(session_id);
+    fs::create_dir_all(session_dir.join("logs"))?;
+    fs::write(
+        session_dir.join("session.json"),
+        serde_json::to_string_pretty(&session)?,
+    )?;
+    Ok(session["pending_approval"].clone())
 }
 
 /// Read all sessions from `.elaina/coding_sessions/*/session.json`.
@@ -135,12 +214,10 @@ pub fn get_session_from(dir: &std::path::Path, id: &str) -> CodingAgentSessionDe
         };
     }
 
-    let session: CodingAgentSession = match fs::read_to_string(&session_file)
-        .and_then(|raw| {
-            serde_json::from_str(&raw).map_err(|e| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
-            })
-        }) {
+    let session: CodingAgentSession = match fs::read_to_string(&session_file).and_then(|raw| {
+        serde_json::from_str(&raw)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+    }) {
         Ok(s) => s,
         Err(e) => {
             return CodingAgentSessionDetail {
@@ -222,9 +299,18 @@ pub fn record_approval_decision_from(
             object.remove("pending_approval");
         }
 
-        if granted && action_status == "action_failed" {
+        if !granted && action_kind == "start_session" {
+            session["status"] = Value::String("cancelled".into());
+            session["current_step"] = Value::String("start_session rejected".into());
+            session["terminal_cause"] = serde_json::json!({
+                "kind": "approval_rejected",
+                "action_kind": action_kind,
+                "recoverable": false
+            });
+        } else if granted && action_status == "action_failed" {
             session["status"] = Value::String("failed".into());
-            session["current_step"] = Value::String(format!("approval action failed: {action_kind}"));
+            session["current_step"] =
+                Value::String(format!("approval action failed: {action_kind}"));
             session["terminal_cause"] = serde_json::json!({
                 "kind": "approval_action_failed",
                 "action_kind": action_kind,
@@ -232,16 +318,14 @@ pub fn record_approval_decision_from(
             });
         } else if granted && matches!(action_kind, "dependency_install" | "dangerous_command") {
             session["status"] = Value::String("running".into());
-            session["current_step"] =
-                Value::String(format!("approval recorded: {action_kind}"));
+            session["current_step"] = Value::String(format!("approval recorded: {action_kind}"));
         } else if granted {
             session["status"] = Value::String("finished".into());
             session["current_step"] =
                 Value::String(format!("approved action completed: {action_kind}"));
         } else {
             session["status"] = Value::String("running".into());
-            session["current_step"] =
-                Value::String(format!("approval rejected: {action_kind}"));
+            session["current_step"] = Value::String(format!("approval rejected: {action_kind}"));
         }
 
         Ok(())
@@ -337,7 +421,8 @@ mod tests {
 
     #[test]
     fn valid_session_file_round_trips() {
-        let tmp = std::env::temp_dir().join(format!("elaina_ca_test_roundtrip_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("elaina_ca_test_roundtrip_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
@@ -360,7 +445,8 @@ mod tests {
 
     #[test]
     fn malformed_session_file_reports_diagnostic() {
-        let tmp = std::env::temp_dir().join(format!("elaina_ca_test_malformed_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("elaina_ca_test_malformed_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
@@ -378,7 +464,8 @@ mod tests {
 
     #[test]
     fn archived_sessions_filtered_when_excluded() {
-        let tmp = std::env::temp_dir().join(format!("elaina_ca_test_archived_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("elaina_ca_test_archived_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
@@ -397,7 +484,8 @@ mod tests {
 
     #[test]
     fn get_session_with_unknown_id_returns_diagnostic() {
-        let tmp = std::env::temp_dir().join(format!("elaina_ca_test_unknown_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("elaina_ca_test_unknown_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
@@ -411,10 +499,8 @@ mod tests {
 
     #[test]
     fn pending_approval_update_preserves_adapter_extra_fields() {
-        let tmp = std::env::temp_dir().join(format!(
-            "elaina_ca_test_pending_{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("elaina_ca_test_pending_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
@@ -452,6 +538,53 @@ mod tests {
         assert_eq!(decided["pid"], 4242);
         assert_eq!(decided["status"], "finished");
         assert!(decided.get("pending_approval").is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn planned_start_session_writes_start_approval() {
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_ca_test_planned_start_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let approval = create_planned_start_session_from(
+            &tmp,
+            "cp_20260602_120000",
+            "codex",
+            "Fix the failing test",
+            "F:/Elaina",
+            Some("turn_001"),
+            "用 codex 帮我修测试",
+        )
+        .unwrap();
+
+        assert_eq!(approval["action_kind"], "start_session");
+        assert_eq!(approval["adapter"], "codex");
+        assert_eq!(approval["goal"], "Fix the failing test");
+
+        let session_file = tmp.join("cp_20260602_120000").join("session.json");
+        let session: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&session_file).unwrap()).unwrap();
+        assert_eq!(session["status"], "planned");
+        assert_eq!(session["pending_approval"]["action_kind"], "start_session");
+        assert_eq!(session["user_request_id"], "turn_001");
+
+        record_approval_decision_from(
+            &tmp,
+            "cp_20260602_120000",
+            false,
+            "start_session",
+            "rejected",
+        )
+        .unwrap();
+        let rejected: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&session_file).unwrap()).unwrap();
+        assert_eq!(rejected["status"], "cancelled");
+        assert!(rejected.get("pending_approval").is_none());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
