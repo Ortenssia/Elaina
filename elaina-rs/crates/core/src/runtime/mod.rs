@@ -171,7 +171,26 @@ impl AppRuntime {
 
     /// Tick the life engine. Called from the system scheduler loop alongside scheduler ticks.
     pub fn tick_life_engine(self: &Arc<Self>) {
-        let (pending, diary_due, today_str) = if let Ok(mut engine) = self.life_engine.write() {
+        let (pending, diary_due, today_str) = self.tick_life_engine_impl();
+        self.enqueue_life_intents(pending);
+
+        if diary_due {
+            let self_clone = self.clone();
+            if tokio::runtime::Handle::try_current().is_ok() {
+                tokio::spawn(async move {
+                    if let Err(error) = self_clone.generate_diary_async(today_str).await {
+                        tracing::error!("Failed to generate daily diary and self-reflection: {error}");
+                    }
+                });
+            } else {
+                tracing::warn!("No Tokio runtime active; skipping background diary generation");
+            }
+        }
+    }
+
+    /// Inner tick logic of the life engine (can be called synchronously from &self).
+    pub fn tick_life_engine_impl(&self) -> (Vec<crate::domain::life::intent::LifeIntent>, bool, String) {
+        if let Ok(mut engine) = self.life_engine.write() {
             // Update environment state
             let idle_ms = win_sensing::get_system_idle_ms();
             let prev_presence = engine.state.environment.presence;
@@ -254,21 +273,6 @@ impl AppRuntime {
             (pending, diary_due, today_str)
         } else {
             (Vec::new(), false, String::new())
-        };
-
-        self.enqueue_life_intents(pending);
-
-        if diary_due {
-            let self_clone = self.clone();
-            if tokio::runtime::Handle::try_current().is_ok() {
-                tokio::spawn(async move {
-                    if let Err(error) = self_clone.generate_diary_async(today_str).await {
-                        tracing::error!("Failed to generate daily diary and self-reflection: {error}");
-                    }
-                });
-            } else {
-                tracing::warn!("No Tokio runtime active; skipping background diary generation");
-            }
         }
     }
 

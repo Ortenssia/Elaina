@@ -1399,6 +1399,16 @@ export const commandBus = {
       granted,
     }),
 
+  forceLifeTick: () =>
+    dispatchProtocolPayload<EnvironmentStateSnapshot>("runtime.elaina", "settings_write", {
+      action: "force_life_tick",
+    }),
+
+  resetLifeState: () =>
+    dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", {
+      action: "reset_life_state",
+    }),
+
   readWorldArtifact: (path: string) =>
     dispatchProtocolPayload<{ artifacts: Array<{ path: string; kind: string; title: string; content: string }> }>(
       "runtime.elaina",

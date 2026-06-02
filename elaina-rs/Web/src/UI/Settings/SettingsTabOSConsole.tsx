@@ -80,6 +80,8 @@ interface SettingsTabOSConsoleProps {
   onWriteDiagnosticsBundle: () => void;
   onWriteV3ReleaseEvidence: () => void;
   onSetEnvironmentPermission: (granted: boolean) => void;
+  onForceLifeTick: () => void;
+  onResetLifeState: () => void;
 }
 
 const statusTone = (ok: boolean) =>
@@ -242,6 +244,8 @@ export const SettingsTabOSConsole = ({
   onWriteDiagnosticsBundle,
   onWriteV3ReleaseEvidence,
   onSetEnvironmentPermission,
+  onForceLifeTick,
+  onResetLifeState,
 }: SettingsTabOSConsoleProps) => {
   const [selectedDiaryPath, setSelectedDiaryPath] = useState<string | null>(null);
   const [diaryContent, setDiaryContent] = useState<string | null>(null);
@@ -717,21 +721,35 @@ export const SettingsTabOSConsole = ({
       <Panel title="Life OS">
         <div className="grid gap-4 xl:grid-cols-[0.9fr_1.1fr]">
           <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/5 pb-2">
               <div>
                 <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
                   Emotion & Drive
                 </div>
-              <div className="mt-1 text-lg font-black text-[var(--elaina-gold)]">
+                <div className="mt-1 text-lg font-black text-[var(--elaina-gold)]">
                   {lifeState?.emotion.mood ?? "unknown"} / {lifeState?.needs.dominant ?? "unknown"}
                 </div>
-                <div className="mt-0.5 font-mono text-[10px] text-[var(--elaina-text-muted)]">
-                  rhythm: {lifeState?.time.rhythm?.id ?? "unknown"} · raw need {lifeState?.needs.dominant_raw ?? "unknown"}
-                </div>
               </div>
-              <span className={`rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(Boolean(lifeState?.energy.can_be_proactive))}`}>
-                {lifeState?.energy.can_be_proactive ? "PROACTIVE OK" : "LOW ENERGY"}
-              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={onForceLifeTick}
+                  className="rounded bg-violet-600/30 hover:bg-violet-600/50 border border-violet-500/30 px-2 py-1 text-[9px] font-black text-violet-200 cursor-pointer"
+                >
+                  ⚡ 强制Tick
+                </button>
+                <button
+                  onClick={onResetLifeState}
+                  className="rounded bg-rose-600/20 hover:bg-rose-600/40 border border-rose-500/25 px-2 py-1 text-[9px] font-black text-rose-200 cursor-pointer"
+                >
+                  🔄 重置生命
+                </button>
+                <span className={`rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(Boolean(lifeState?.energy.can_be_proactive))}`}>
+                  {lifeState?.energy.can_be_proactive ? "PROACTIVE OK" : "LOW ENERGY"}
+                </span>
+              </div>
+            </div>
+            <div className="mt-2 font-mono text-[10px] text-[var(--elaina-text-muted)]">
+              rhythm: {lifeState?.time.rhythm?.id ?? "unknown"} · raw need {lifeState?.needs.dominant_raw ?? "unknown"}
             </div>
             <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4">
               <MiniStat label="Curiosity" value={lifePct(lifeState?.needs.curiosity)} />

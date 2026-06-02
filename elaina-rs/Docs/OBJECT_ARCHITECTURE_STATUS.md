@@ -2,13 +2,20 @@
 
 ## Current Version
 
-`object-architecture-v5.7.0`
+`object-architecture-v5.8.0`
 
-v5.7.0 is the Environmental Awareness release. It keeps the v5.6 narrative and self-reflection engine, then adds user presence tracking (Active, Passive, Away, Returning), hourly activity pattern learning (routine histogram), foreground window title sensing and local classification (Editor, Game, Browser, Other) with opt-in permission gating, settings_read "environment_awareness" and settings_write "set_environment_permission" scopes. OS Console displays the Environmental OS panel with current presence status, app categories, permission toggle, and hourly activity pattern histogram. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (279 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+v5.8.0 is the Life OS Release Candidate release. It integrates all life dimensions (needs, emotion, energy, monologue, time, relationship, intents, narrative, environment) to co-tick in harmony, adds ForceTick and ResetState debugging tools, exposes settings actions to force state updates and reset the engine, and bumps the readiness/release gates. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (279 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
 
 Technical implementation notes for the current Life OS are maintained in [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md).
 
 Current documentation entry point: [README.md](./README.md). Current core boundary standard: [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md). The root-module cleanup tracked in [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md) is complete: runtime, domain, infra, ops, and interface ownership are explicit, compatibility re-exports have been removed, and retired Main/Shared/UI layer notes are consolidated under [architecture_layers/README.md](./architecture_layers/README.md). Follow-up convergence has also moved `LifeEngine` into `engine/life`, Life persistence into `infra/life_persistence.rs`, provider clients into `infra/providers`, and repository/provider-backed memory workflows into `service/memory`. Remaining work is residual boundary maintenance, not a blocker for the root organization plan.
+
+v5.8.0 foundation highlights:
+- Co-ticking integration: integrates needs, emotion, energy, monologue, time, relationship, intents, narrative, and environment to tick in harmony.
+- ForceTick debugging tool: supports settings_write `force_life_tick` action to manually trigger state ticks and process diary/intents.
+- ResetState debugging tool: supports settings_write `reset_life_state` to reset the engine to default settings.
+- OS Console UI includes ForceTick and ResetState buttons inside the Life OS panel.
+- Readiness and release gate verified at `object-architecture-v5.8.0`.
 
 v5.7.0 foundation highlights:
 - `UserPresence` model tracks Active, Passive, Away, and Returning states based on keyboard/mouse idle time.

@@ -1060,7 +1060,32 @@ export const useSettingsController = ({
     }
   };
 
+  const handleForceLifeTick = async () => {
+    try {
+      const updated = await commandBus.forceLifeTick();
+      setEnvironmentState(updated);
+      await refreshSchedulerQueues();
+      showSystemNotice("已强制触发 LifeEngine 状态演化与事件处理。", 3000);
+    } catch (err) {
+      showSystemNotice(`强制 LifeEngine tick 失败: ${err}`, 5000);
+    }
+  };
+
+  const handleResetLifeState = async () => {
+    try {
+      const res = await commandBus.resetLifeState();
+      if (res.success) {
+        await refreshSchedulerQueues();
+        showSystemNotice("已将 LifeEngine 状态重置为出厂设定。", 3000);
+      }
+    } catch (err) {
+      showSystemNotice(`重置 LifeEngine 失败: ${err}`, 5000);
+    }
+  };
+
   return {
+    handleForceLifeTick,
+    handleResetLifeState,
     handleSetEnvironmentPermission,
     readinessGate,
     tasks,

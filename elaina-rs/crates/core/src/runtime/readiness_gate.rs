@@ -367,7 +367,7 @@ impl super::AppRuntime {
             .all(|check| check["ok"].as_bool().unwrap_or(false));
 
         Ok(serde_json::json!({
-            "version": "object-architecture-v5.7.0",
+            "version": "object-architecture-v5.8.0",
             "ready": ready,
             "checks": checks,
         }))
@@ -390,7 +390,7 @@ impl super::AppRuntime {
     ) -> Result<crate::ops::diagnostics::DiagnosticsBundle> {
         Ok(build_diagnostics_bundle(
             serde_json::json!({
-                "version": "object-architecture-v5.7.0",
+                "version": "object-architecture-v5.8.0",
                 "ready": self.scheduler_state_path.exists(),
                 "source": "diagnostics_snapshot"
             }),

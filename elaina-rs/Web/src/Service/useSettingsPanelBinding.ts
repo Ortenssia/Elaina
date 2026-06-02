@@ -123,6 +123,8 @@ interface SettingsControllerForPanel {
   grantSecurityCapability: (source: string, target: string, reason: string) => void;
   revokeSecurityCapability: (source: string, target: string) => void;
   handleSetEnvironmentPermission: (granted: boolean) => void;
+  handleForceLifeTick: () => void;
+  handleResetLifeState: () => void;
 }
 
 interface UseSettingsPanelBindingParams {
@@ -240,6 +242,8 @@ export const useSettingsPanelBinding = ({
     onGrantSecurityCapability: settings.grantSecurityCapability,
     onRevokeSecurityCapability: settings.revokeSecurityCapability,
     onSetEnvironmentPermission: settings.handleSetEnvironmentPermission,
+    onForceLifeTick: settings.handleForceLifeTick,
+    onResetLifeState: settings.handleResetLifeState,
   };
 
   return {

@@ -109,7 +109,7 @@ for (const marker of ["V3ReleaseGateSnapshot", "InstallerUpdateManifest", "Stabl
   }
 }
 
-for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v5.7.0"]) {
+for (const marker of ["V4ReleaseGateSnapshot", "V4BackendProtocolGate", "write_v4_release_evidence", "object-architecture-v5.8.0"]) {
   if (!files.v4Release.includes(marker) && !files.runtime.includes(marker)) {
     violations.push(`v4 release gate must include ${marker}`);
   }
@@ -187,8 +187,8 @@ for (const semanticEvent of ["MessageRawReceived", "ReplyParsed", "WorldInfoInje
   }
 }
 
-if (!files.runtime.includes('"object-architecture-v5.7.0"')) {
-  violations.push("readiness gate must report object-architecture-v5.7.0");
+if (!files.runtime.includes('"object-architecture-v5.8.0"')) {
+  violations.push("readiness gate must report object-architecture-v5.8.0");
 }
 
 for (const [label, contents] of [
@@ -196,8 +196,8 @@ for (const [label, contents] of [
   ["architecture status", files.statusDoc],
   ["V5 roadmap", files.v5RoadmapDoc],
 ]) {
-  if (!contents.includes("object-architecture-v5.7.0")) {
-    violations.push(`${label} must track object-architecture-v5.7.0`);
+  if (!contents.includes("object-architecture-v5.8.0")) {
+    violations.push(`${label} must track object-architecture-v5.8.0`);
   }
 }
 
@@ -353,8 +353,8 @@ if (!files.settingsOsConsole.includes("Life Story") || !files.settingsOsConsole.
 }
 
 const V5_ROADMAP = read("Docs", "V5_ROADMAP.md");
-if (!V5_ROADMAP.includes("Life Engine") || !V5_ROADMAP.includes("object-architecture-v5.7.0")) {
-  violations.push("V5 roadmap must define the Life Engine and v5.7.0 target");
+if (!V5_ROADMAP.includes("Life Engine") || !V5_ROADMAP.includes("object-architecture-v5.8.0")) {
+  violations.push("V5 roadmap must define the Life Engine and v5.8.0 target");
 }
 
 if (!files.readme.includes("V5_ROADMAP.md")) {
@@ -374,6 +374,14 @@ if (!files.runtime.includes('"environment_awareness"') || !files.commandBus.incl
 
 if (!files.settingsOsConsole.includes("Environmental OS") || !files.settingsOsConsole.includes("Hourly Active Routine")) {
   violations.push("v5.7 OS Console must display the Environmental OS and Hourly Active Routine");
+}
+
+// V5.8 Life OS Release Candidate checks
+if (!files.lifeSettings.includes("force_life_tick") || !files.lifeSettings.includes("reset_life_state")) {
+  violations.push("v5.8 must support force_life_tick and reset_life_state write actions");
+}
+if (!files.settingsOsConsole.includes("onForceLifeTick") || !files.settingsOsConsole.includes("onResetLifeState")) {
+  violations.push("v5.8 OS Console must include ForceTick and ResetState UI buttons");
 }
 
 if (violations.length > 0) {

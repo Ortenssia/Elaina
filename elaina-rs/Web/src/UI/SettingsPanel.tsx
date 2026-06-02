@@ -170,6 +170,8 @@ export interface SettingsPanelActions {
   onGrantSecurityCapability: (source: string, target: string, reason: string) => void;
   onRevokeSecurityCapability: (source: string, target: string) => void;
   onSetEnvironmentPermission: (granted: boolean) => void;
+  onForceLifeTick: () => void;
+  onResetLifeState: () => void;
 }
 
 interface SettingsPanelProps {
@@ -326,6 +328,8 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     onGrantSecurityCapability,
     onRevokeSecurityCapability,
     onSetEnvironmentPermission,
+    onForceLifeTick,
+    onResetLifeState,
   } = actions;
 
   if (!showSettings) return null;
@@ -470,6 +474,8 @@ export default function SettingsPanel(props: SettingsPanelProps) {
               onWriteDiagnosticsBundle={onWriteDiagnosticsBundle}
               onWriteV3ReleaseEvidence={onWriteV3ReleaseEvidence}
               onSetEnvironmentPermission={onSetEnvironmentPermission}
+              onForceLifeTick={onForceLifeTick}
+              onResetLifeState={onResetLifeState}
             />
 
             <SettingsTabGeneral

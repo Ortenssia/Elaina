@@ -76,6 +76,35 @@ impl super::super::AppRuntime {
                     "activity_patterns": env.activity_patterns,
                 })))
             }
+            "force_life_tick" => {
+                let (pending, diary_due, today_str) = self.tick_life_engine_impl();
+                self.enqueue_life_intents(pending);
+                if diary_due {
+                    if let Err(e) = self.generate_diary_async(today_str).await {
+                        tracing::error!("Failed to generate daily diary on forced tick: {e}");
+                    }
+                }
+                let env = self.life_engine.read().ok().map(|engine| engine.state.environment.clone()).unwrap_or_default();
+                Some(Ok(serde_json::json!({
+                    "success": true,
+                    "presence": env.presence,
+                    "last_active_at": env.last_active_at,
+                    "screen_context": env.screen_context,
+                    "permission_granted": env.permission_granted,
+                    "activity_patterns": env.activity_patterns,
+                })))
+            }
+            "reset_life_state" => {
+                if let Ok(mut engine) = self.life_engine.write() {
+                    engine.state = crate::domain::life::state::LifeState::default();
+                    if let Err(e) = crate::infra::life_persistence::save_life_state(&engine.state, &engine.state_path) {
+                        tracing::warn!("Failed to persist reset life state: {e}");
+                    }
+                }
+                Some(Ok(serde_json::json!({
+                    "success": true
+                })))
+            }
             _ => None,
         }
     }

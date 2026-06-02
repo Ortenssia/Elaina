@@ -1,6 +1,6 @@
 # Elaina (Rust Rewrite)
 
-Elaina is a desktop AI companion — a Live2D mascot with voice interaction, memory, task scheduling, proactive behavior, and a dedicated browser/artifact space. This is the Rust/Tauri rewrite of the original Python codebase, currently at `object-architecture-v5.7.0`. The v5 line gives Elaina a **mind and life** through a Life Simulation Runtime: internal state ticks alongside the scheduler, persists in World, reacts to dialogue interaction, keeps a private internal monologue stream, adapts to local time, evolves relationship state, generates autonomous LifeIntent records, and senses environmental presence / foreground application categories to modulate dialogue styles. See [Docs/V5_ROADMAP.md](Docs/V5_ROADMAP.md).
+Elaina is a desktop AI companion — a Live2D mascot with voice interaction, memory, task scheduling, proactive behavior, and a dedicated browser/artifact space. This is the Rust/Tauri rewrite of the original Python codebase, currently at `object-architecture-v5.8.0`. The v5 line gives Elaina a **mind and life** through a Life Simulation Runtime: internal state ticks alongside the scheduler, persists in World, reacts to dialogue interaction, keeps a private internal monologue stream, adapts to local time, evolves relationship state, generates autonomous LifeIntent records, senses environmental presence, and provides interactive debug controls in the OS Console. See [Docs/V5_ROADMAP.md](Docs/V5_ROADMAP.md).
 
 ## Quick Start
 

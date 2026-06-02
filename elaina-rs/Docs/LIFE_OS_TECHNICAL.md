@@ -11,7 +11,7 @@ Target ownership under [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUN
 - `infra`: LifeState persistence and external resource adapters.
 - `runtime`: permission/proactive policy and conversion of allowed intents into executable work.
 
-Current release gate: `object-architecture-v5.7.0`.
+Current release gate: `object-architecture-v5.8.0`.
 
 ## Module Map
 
@@ -174,7 +174,7 @@ The frontend uses `CommandBus` DTOs for `LifeStateSnapshot`, `InternalMonologueS
 
 ## Readiness And Validation
 
-Readiness must report `object-architecture-v5.7.0` and include checks for:
+Readiness must report `object-architecture-v5.8.0` and include checks for:
 
 - life state snapshot
 - internal monologue snapshot
@@ -195,4 +195,4 @@ npm run smoke:readiness
 npm run smoke:v4-release
 ```
 
-As of v5.7, `cargo test --workspace` is expected to pass with `279 passed, 6 ignored`.
+As of v5.8, `cargo test --workspace` is expected to pass with `279 passed, 6 ignored`.

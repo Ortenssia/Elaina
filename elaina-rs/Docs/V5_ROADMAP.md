@@ -1,10 +1,10 @@
 # V5 Roadmap
 
-Target: `elaina-personal-role-os-v5.7`
+Target: `elaina-personal-role-os-v5.8`
 
 Baseline: `object-architecture-v4.4.0`
 
-Current release gate: `object-architecture-v5.7.0`
+Current release gate: `object-architecture-v5.8.0`
 
 Current technical notes: [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md)
 
@@ -282,8 +282,9 @@ Deliverables:
 - Soak test: simulate 30 days of user interaction patterns, verify the character's life state evolves plausibly.
 - Life state migration: upgrading from v5.x to v5.y preserves life history.
 - Release evidence: readiness gate, life engine smoke test, 30-day simulation soak test.
-- Bump readiness and release gate to `object-architecture-v5.0.0`.
+- Bump readiness and release gate to `object-architecture-v5.8.0`.
 
+Current v5.8 status: reached. Life OS subsystems co-tick in harmony; interactive ForceTick and ResetState debugging tools are implemented and bound in the OS Console UI; readiness gate and release verification checks confirm the v5.8 targets.
 Acceptance:
 
 - The character behaves differently at day 30 than day 1 in ways that feel natural and earned.
