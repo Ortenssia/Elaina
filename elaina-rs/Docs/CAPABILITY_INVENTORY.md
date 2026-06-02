@@ -54,22 +54,35 @@ These capabilities are registered in the runtime, but are not exposed to the LLM
 | 6 | `capability.desktop_capture` | vision | dangerous | true | sync | `service/media.rs` |
 | 7 | `capability.camera_capture` | vision | dangerous | true | sync | `service/media.rs` |
 
-## Coding-Agent Capabilities (Phase 1: Read-Only)
+## Coding-Agent Capabilities (Slice A: Read + Write)
 
 These capabilities are registered in the runtime, but are not exposed to the
 LLM (`agent_usable: false`). They are routed through dialogue intent or
-runtime settings reads instead.
+runtime commands instead.
 
 | # | Capability ID | Category | Sensitivity | Requires Grant | Execution Model | Implementation |
 |---|---|---|---|---|---|---|
 | 1 | `capability.coding_agent_read_status` | coding | safe | false | sync | `service/coding_agent/capabilities.rs` |
 | 2 | `capability.coding_agent_read_log_tail` | coding | safe | false | sync | `service/coding_agent/capabilities.rs` |
+| 3 | `capability.coding_agent_start_session` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler) |
+| 4 | `capability.coding_agent_send_message` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler) |
+| 5 | `capability.coding_agent_cancel_session` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler) |
 
-All write operations (`start_session`, `cancel_session`, `approve_step`,
-`discard_session`, `collect_diff`, `collect_artifacts`) are reserved for
-Phases 3–4 and are not registered yet.
+Write capabilities use the dual-role pattern: they implement both `Capability`
+(descriptor discovery) and `CommandHandler` (async dispatch). `start_session`
+returns `CommandResult::accepted()` and emits `ObjectEvent` lifecycle events.
+All write operations go through `AppRuntime::dispatch`.
 
-Settings read scopes added:
+Remaining reserved capabilities (Slice D):
+
+```text
+capability.coding_agent_collect_diff       → not registered yet
+capability.coding_agent_collect_artifacts  → not registered yet
+capability.coding_agent_approve_step       → not registered yet
+capability.coding_agent_discard_session    → not registered yet
+```
+
+Settings read scopes:
 
 ```text
 settings_read { scope: "coding_agent_sessions" }

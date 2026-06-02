@@ -284,6 +284,29 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         if claude_installed { "installed" } else { "not_installed" },
     );
 
+    // Slice A (coding_agent): Register write capabilities (dual-role CommandHandler)
+    let coding_start_session = Arc::new(
+        crate::service::coding_agent::capabilities::StartSessionCapability::new(
+            runtime.adapter_registry.clone(),
+            event_bus.clone(),
+        ),
+    );
+    let coding_send_message = Arc::new(
+        crate::service::coding_agent::capabilities::SendMessageCapability::new(
+            runtime.adapter_registry.clone(),
+            event_bus.clone(),
+        ),
+    );
+    let coding_cancel_session = Arc::new(
+        crate::service::coding_agent::capabilities::CancelSessionCapability::new(
+            runtime.adapter_registry.clone(),
+            event_bus.clone(),
+        ),
+    );
+    registry.register_capability(coding_start_session)?;
+    registry.register_capability(coding_send_message)?;
+    registry.register_capability(coding_cancel_session)?;
+
     // Scan and load plugin manifests + discover runtime implementations
     let plugins_dir = get_project_root().join("Plugins");
     if plugins_dir.exists() {
