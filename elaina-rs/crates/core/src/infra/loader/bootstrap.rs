@@ -1,24 +1,24 @@
 use std::sync::Arc;
 
-use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
-use crate::infra::database::MemoryRepo;
 use crate::engine::dialogue_engine::DialogueEngine;
 use crate::engine::multimodal_engine::MultimodalEngine;
-use crate::interface::bus::EventBus;
-use crate::interface::coding_adapter::CodingToolAdapter;
-use crate::interface::{AppObject, DescriptorObject, ObjectMetadata, ObjectRegistry, ObjectType};
-use crate::runtime::AppRuntime;
+use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
+use crate::infra::database::MemoryRepo;
 use crate::infra::loader::config::load_runtime_config;
 use crate::infra::loader::env::load_dotenv;
 use crate::infra::loader::paths::get_config_dir;
 use crate::infra::loader::paths::get_project_root;
 use crate::infra::loader::persona::load_persona_system_prompt;
+use crate::infra::providers::catalog::build_provider_catalog;
+use crate::infra::providers::client_factory::build_clients;
+use crate::interface::bus::EventBus;
+use crate::interface::coding_adapter::CodingToolAdapter;
+use crate::interface::{AppObject, DescriptorObject, ObjectMetadata, ObjectRegistry, ObjectType};
 use crate::renderer::resource::RendererResourceCapability;
+use crate::runtime::AppRuntime;
 use crate::service::dialogue::service::DialogueService;
 use crate::service::media::{CameraCaptureCapability, DesktopCaptureCapability};
 use crate::service::memory::MemoryService;
-use crate::infra::providers::catalog::build_provider_catalog;
-use crate::infra::providers::client_factory::build_clients;
 use crate::service::speech::asr::AsrService;
 use crate::service::speech::interactive_voice::InteractiveVoiceCapability;
 use crate::service::speech::tts::TtsService;
@@ -76,11 +76,15 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     );
     vfs_mount.mount(
         "/characters",
-        Arc::new(crate::infra::vfs::LocalFsBackend::new(root.join("Characters"))),
+        Arc::new(crate::infra::vfs::LocalFsBackend::new(
+            root.join("Characters"),
+        )),
     );
     vfs_mount.mount(
         "/engines",
-        Arc::new(crate::infra::vfs::LocalFsBackend::new(root.join("Voice/Engines"))),
+        Arc::new(crate::infra::vfs::LocalFsBackend::new(
+            root.join("Voice/Engines"),
+        )),
     );
     vfs_mount.mount(
         "/plugins",
@@ -215,10 +219,14 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     registry.register_capability(camera_capture)?;
 
     // Phase 3A: Register world artifact + TODO capabilities (agent-usable)
-    let world_artifact_write = Arc::new(crate::service::agent::capabilities::WorldArtifactWriteCapability::new());
-    let world_artifact_list = Arc::new(crate::service::agent::capabilities::WorldArtifactListCapability::new());
-    let world_artifact_read = Arc::new(crate::service::agent::capabilities::WorldArtifactReadCapability::new());
-    let world_artifact_search = Arc::new(crate::service::agent::capabilities::WorldArtifactSearchCapability::new());
+    let world_artifact_write =
+        Arc::new(crate::service::agent::capabilities::WorldArtifactWriteCapability::new());
+    let world_artifact_list =
+        Arc::new(crate::service::agent::capabilities::WorldArtifactListCapability::new());
+    let world_artifact_read =
+        Arc::new(crate::service::agent::capabilities::WorldArtifactReadCapability::new());
+    let world_artifact_search =
+        Arc::new(crate::service::agent::capabilities::WorldArtifactSearchCapability::new());
     let todo_manage = Arc::new(crate::service::agent::capabilities::TodoManageCapability::new());
     registry.register_capability(world_artifact_write)?;
     registry.register_capability(world_artifact_list)?;
@@ -229,11 +237,18 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     // Phase 3B: Register web observation capabilities (agent-usable)
     let web_search = Arc::new(crate::service::agent::capabilities::WebSearchCapability::new());
     let read_web_page = Arc::new(crate::service::agent::capabilities::WebPageReadCapability::new());
-    let extract_web_links = Arc::new(crate::service::agent::capabilities::WebLinkExtractCapability::new());
-    let clip_web_page_to_world = Arc::new(crate::service::agent::capabilities::WebClipToWorldCapability::new());
-    let open_elaina_browser = Arc::new(crate::service::agent::capabilities::BrowserOpenCapability::new(event_bus.clone()));
-    let close_elaina_browser = Arc::new(crate::service::agent::capabilities::BrowserCloseCapability::new(event_bus.clone()));
-    let clear_browser_page_cache = Arc::new(crate::service::agent::capabilities::BrowserClearCacheCapability::new());
+    let extract_web_links =
+        Arc::new(crate::service::agent::capabilities::WebLinkExtractCapability::new());
+    let clip_web_page_to_world =
+        Arc::new(crate::service::agent::capabilities::WebClipToWorldCapability::new());
+    let open_elaina_browser = Arc::new(
+        crate::service::agent::capabilities::BrowserOpenCapability::new(event_bus.clone()),
+    );
+    let close_elaina_browser = Arc::new(
+        crate::service::agent::capabilities::BrowserCloseCapability::new(event_bus.clone()),
+    );
+    let clear_browser_page_cache =
+        Arc::new(crate::service::agent::capabilities::BrowserClearCacheCapability::new());
     registry.register_capability(web_search)?;
     registry.register_capability(read_web_page)?;
     registry.register_capability(extract_web_links)?;
@@ -244,8 +259,10 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
 
     // Phase 3C: Register local system + renderer effect capabilities (sensitive)
     let read_file = Arc::new(crate::service::agent::capabilities::FileReadCapability::new());
-    let set_system_volume = Arc::new(crate::service::agent::capabilities::SystemVolumeCapability::new());
-    let change_avatar_skin = Arc::new(crate::service::agent::capabilities::AvatarSkinCapability::new(event_bus.clone()));
+    let set_system_volume =
+        Arc::new(crate::service::agent::capabilities::SystemVolumeCapability::new());
+    let change_avatar_skin =
+        Arc::new(crate::service::agent::capabilities::AvatarSkinCapability::new(event_bus.clone()));
     registry.register_capability(read_file)?;
     registry.register_capability(set_system_volume)?;
     registry.register_capability(change_avatar_skin)?;
@@ -256,32 +273,66 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         ObjectType::Service,
         "Coding Agent Service",
     ))))?;
-    let coding_read_status = Arc::new(crate::service::coding_agent::capabilities::ReadStatusCapability::new());
-    let coding_read_log_tail = Arc::new(crate::service::coding_agent::capabilities::ReadLogTailCapability::new());
+    let coding_read_status =
+        Arc::new(crate::service::coding_agent::capabilities::ReadStatusCapability::new());
+    let coding_read_log_tail =
+        Arc::new(crate::service::coding_agent::capabilities::ReadLogTailCapability::new());
     registry.register_capability(coding_read_status)?;
     registry.register_capability(coding_read_log_tail)?;
 
     // Phase 2 (coding_agent): Register fake adapter for contract validation
-    let sessions_dir = get_project_root()
-        .join(".elaina")
-        .join("coding_sessions");
-    let fake_adapter = Arc::new(crate::infra::coding_agent::fake::FakeAdapter::new(sessions_dir.clone()));
-    runtime.adapter_registry.register(fake_adapter.clone() as Arc<dyn crate::interface::coding_adapter::CodingToolAdapter>)?;
+    let sessions_dir = get_project_root().join(".elaina").join("coding_sessions");
+    let fake_adapter = Arc::new(crate::infra::coding_agent::fake::FakeAdapter::new(
+        sessions_dir.clone(),
+    ));
+    runtime.adapter_registry.register(
+        fake_adapter.clone() as Arc<dyn crate::interface::coding_adapter::CodingToolAdapter>
+    )?;
     registry.register_object(fake_adapter as Arc<dyn AppObject>)?;
 
-    // Phase 3 (coding_agent): Register Codex and Claude Code backend adapters
-    let codex_adapter = Arc::new(crate::infra::coding_agent::codex::CodexAdapter::new(sessions_dir.clone()));
-    let claude_code_adapter = Arc::new(crate::infra::coding_agent::claude_code::ClaudeCodeAdapter::new(sessions_dir));
+    // Phase 3/6 (coding_agent): Register local and detachable backend adapters
+    let codex_adapter = Arc::new(crate::infra::coding_agent::codex::CodexAdapter::new(
+        sessions_dir.clone(),
+    ));
+    let claude_code_adapter = Arc::new(
+        crate::infra::coding_agent::claude_code::ClaudeCodeAdapter::new(sessions_dir.clone()),
+    );
+    let mcp_adapter = Arc::new(crate::infra::coding_agent::mcp::McpAdapter::new(
+        sessions_dir.clone(),
+    ));
     let codex_installed = codex_adapter.is_installed();
     let claude_installed = claude_code_adapter.is_installed();
-    runtime.adapter_registry.register(codex_adapter.clone() as Arc<dyn crate::interface::coding_adapter::CodingToolAdapter>)?;
-    runtime.adapter_registry.register(claude_code_adapter.clone() as Arc<dyn crate::interface::coding_adapter::CodingToolAdapter>)?;
+    let mcp_installed = mcp_adapter.is_installed();
+    runtime.adapter_registry.register(
+        codex_adapter.clone() as Arc<dyn crate::interface::coding_adapter::CodingToolAdapter>
+    )?;
+    runtime
+        .adapter_registry
+        .register(claude_code_adapter.clone()
+            as Arc<dyn crate::interface::coding_adapter::CodingToolAdapter>)?;
+    runtime.adapter_registry.register(
+        mcp_adapter.clone() as Arc<dyn crate::interface::coding_adapter::CodingToolAdapter>
+    )?;
     registry.register_object(codex_adapter as Arc<dyn AppObject>)?;
     registry.register_object(claude_code_adapter as Arc<dyn AppObject>)?;
+    registry.register_object(mcp_adapter as Arc<dyn AppObject>)?;
     tracing::info!(
-        "Coding-tool adapters: codex={} claude_code={}",
-        if codex_installed { "installed" } else { "not_installed" },
-        if claude_installed { "installed" } else { "not_installed" },
+        "Coding-tool adapters: codex={} claude_code={} mcp={}",
+        if codex_installed {
+            "installed"
+        } else {
+            "not_installed"
+        },
+        if claude_installed {
+            "installed"
+        } else {
+            "not_installed"
+        },
+        if mcp_installed {
+            "installed"
+        } else {
+            "not_installed"
+        },
     );
 
     // Slice A (coding_agent): Register write capabilities (dual-role CommandHandler)
@@ -308,12 +359,10 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     registry.register_capability(coding_cancel_session)?;
 
     // Slice D (coding_agent): Register diff/artifact read + approve/discard capabilities
-    let coding_collect_diff = Arc::new(
-        crate::service::coding_agent::capabilities::CollectDiffCapability::new(),
-    );
-    let coding_collect_artifacts = Arc::new(
-        crate::service::coding_agent::capabilities::CollectArtifactsCapability::new(),
-    );
+    let coding_collect_diff =
+        Arc::new(crate::service::coding_agent::capabilities::CollectDiffCapability::new());
+    let coding_collect_artifacts =
+        Arc::new(crate::service::coding_agent::capabilities::CollectArtifactsCapability::new());
     let coding_approve_step = Arc::new(
         crate::service::coding_agent::capabilities::ApproveStepCapability::new(
             runtime.adapter_registry.clone(),

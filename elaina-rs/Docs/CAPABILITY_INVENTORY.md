@@ -91,7 +91,7 @@ Dialogue routing                  → high-confidence coding intent creates plan
 Frontend CommandBus controls      → typed session/status/log/start/message/cancel/diff/artifact/approval/discard methods wired
 OS Console controls               → session list/detail/log/diff/artifact plus start/inspect/message/cancel/pending-approval approve-or-reject/discard wired
 Mobile controls                   → backend MobileCommandEnvelope and Tauri dispatch_mobile_command normalize mobile requests into governed AppCommand envelopes; dispatch is gated by ELAINA_MOBILE_AUTH_TOKEN shared-token auth; network exposure/mobile UI/stronger pairing remain Closure Loop 5 work
-MCP extraction                    → tracked as Closure Loop 6 after local loops stabilize
+MCP extraction                    → service.coding_agent.adapter.mcp is registered as a configurable JSON-over-stdio bridge via ELAINA_CODING_AGENT_MCP_COMMAND; full MCP JSON-RPC/server hardening remains Closure Loop 6 work
 ```
 
 Settings read scopes:

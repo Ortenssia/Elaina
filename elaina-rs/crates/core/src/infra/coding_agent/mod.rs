@@ -11,6 +11,7 @@ pub mod control;
 pub mod diff;
 pub mod fake;
 pub mod git_worktree;
+pub mod mcp;
 pub mod mcp_contract;
 pub mod process;
 pub mod tool_discovery;

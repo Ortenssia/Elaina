@@ -315,12 +315,12 @@ impl StartSessionCapability {
             descriptor: write_descriptor(
                 "capability.coding_agent_start_session",
                 "Start Session",
-                "Start a coding-agent session through a registered adapter (fake, codex, or claude_code).",
+                "Start a coding-agent session through a registered adapter (fake, codex, claude_code, or mcp).",
                 json!({
                     "type": "object",
                     "required": ["adapter", "goal"],
                     "properties": {
-                        "adapter": { "type": "string", "description": "Adapter label: fake, codex, claude_code." },
+                        "adapter": { "type": "string", "description": "Adapter label: fake, codex, claude_code, mcp." },
                         "goal": { "type": "string", "description": "Human-readable goal for this session." },
                         "workspace_root": { "type": "string", "description": "Absolute path to the repository root." },
                         "approval_policy": { "type": "string", "description": "ask_before_mutation (default) or auto_approve_safe." },

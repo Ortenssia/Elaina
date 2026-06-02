@@ -32,7 +32,7 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 
 **Current validation:**
 ```text
-cargo test -p elaina-core:  258 passed, 0 failed, 6 ignored
+cargo test -p elaina-core:  262 passed, 0 failed, 6 ignored
 npm run check:release-gate from Web/:  Release gate check passed
 ```
 
@@ -41,6 +41,7 @@ npm run check:release-gate from Web/:  Release gate check passed
 service.coding_agent                              → registered in ObjectRegistry
 service.coding_agent.adapter.codex                → installed? depends on local CLI
 service.coding_agent.adapter.claude_code          → installed? depends on local CLI
+service.coding_agent.adapter.mcp                  → installed? depends on ELAINA_CODING_AGENT_MCP_COMMAND
 service.coding_agent.adapter.fake                 → always installed (test-only)
 capability.coding_agent_read_status               → read-only, sync
 capability.coding_agent_read_log_tail             → read-only, sync
@@ -59,7 +60,7 @@ settings_read { scope: "coding_agent_session", id }
 ```text
 Frontend coding-agent UI panel                     → Closure Loop 4 (CommandBus + OS Console session/message/approval panel wired; planned pre-start approval + send_message control result visible)
 Mobile protocol surface                            → Closure Loop 5 (backend envelope + shared-token Tauri dispatch wired; network/mobile UI still open)
-MCP server extraction                              → Closure Loop 6
+MCP server extraction                              → Closure Loop 6 (MCP bridge adapter registered; full JSON-RPC/server hardening open)
 ```
 
 ## Completion Route From Current Foundation
@@ -344,8 +345,10 @@ rewiring Elaina core.
 Implementation route:
 
 1. Keep `CodingToolAdapter` as the stable in-process contract.
-2. Map the current `mcp_contract.rs` payloads onto an MCP server/client only
-   after loops 1-4 are passing.
+2. Map the current `mcp_contract.rs` payloads onto an MCP server/client. First
+   bridge is now wired as `service.coding_agent.adapter.mcp`, using
+   `ELAINA_CODING_AGENT_MCP_COMMAND` plus optional
+   `ELAINA_CODING_AGENT_MCP_ARGS_JSON` for JSON-over-stdio calls.
 3. Put transport mechanics in `infra/coding_agent` or a plugin process.
 4. Keep subprocess usage hidden inside adapters. Subprocess is acceptable as a
    local implementation detail because it automatically benefits from installed
@@ -358,7 +361,7 @@ Acceptance evidence:
 ```text
 adapter = fake/local/mcp all satisfy CodingToolAdapter
 Elaina core sees no MCP transport details
-MCP server receives typed start/message/cancel/review/approval requests
+MCP bridge receives typed start/message/cancel/status requests
 MCP removal does not break PC-local adapter operation
 ```
 
@@ -636,15 +639,18 @@ The MCP adapter owns local tool mechanics.
 
 ### MCP Maturity Note
 
-The current MCP endpoint surface exists only as a `localStorage` UI draft in the
-frontend (`SettingsTabExtensions.tsx`). There is no backend MCP adapter in
-`infra/` or `runtime/` yet.
+The MCP endpoint surface no longer exists only as a frontend draft:
+`infra/coding_agent/mcp.rs` registers `service.coding_agent.adapter.mcp` as a
+configurable JSON-over-stdio bridge. It is installed only when
+`ELAINA_CODING_AGENT_MCP_COMMAND` is configured, and unconfigured use writes a
+visible failed session instead of pretending the bridge exists.
 
-MCP is the preferred external boundary, but **it is a design principle during
-the local-adapter hardening slices, not a runtime dependency.** The first
-coding-agent adapters use direct stdio subprocesses internally. True MCP
-servers (`coding-agent-mcp-codex` as a standalone process) should land only
-after the local adapter contract is stable enough for Slice F.
+MCP is the preferred external boundary. The first executable bridge is a
+runtime adapter, not just a document: Elaina core still depends only on
+`CodingToolAdapter`, while the MCP bridge owns the external process mechanics.
+True MCP JSON-RPC servers (`coding-agent-mcp-codex` as a standalone process)
+still need hardening after the local session, review, approval, and UI control
+paths are stable.
 
 Elaina core must never depend on MCP transport details. The adapter hides
 whether it talks to a local CLI via stdio or to a remote MCP transport.
@@ -2051,7 +2057,8 @@ fake/codex/claude_code coding-agent session through CommandBus/AppRuntime. Real
 Codex/Claude starts require visible PC confirmation and `ask_before_mutation`,
 while restart-resilient Codex/Claude remote-control/PTY/MCP delivery and richer
 card-style plan presentation still need hardening.
-MCP extraction has not started yet.
+MCP extraction has started with a registered configurable bridge adapter, while
+full MCP JSON-RPC/server hardening remains open.
 ```
 
 After this slice is green, implement Closure Loop 5 for the mobile control

@@ -622,10 +622,15 @@ dispatch_mobile_command(envelope)
 MCP extraction rule:
 
 MCP is the preferred detachable boundary after the local session, review,
-approval, PC UI, and mobile command loops are stable. Until then, MCP transport
-details stay out of Elaina core. Local subprocesses are allowed only inside
-adapters so Elaina can benefit from installed Codex/Claude Code updates without
-reimplementing either tool.
+approval, PC UI, and mobile command loops are stable. The current backend
+registers `service.coding_agent.adapter.mcp` as a configurable bridge adapter:
+`ELAINA_CODING_AGENT_MCP_COMMAND` points at the external bridge process,
+`ELAINA_CODING_AGENT_MCP_ARGS_JSON` may provide static argv, and requests are
+sent as the typed `mcp_contract.rs` JSON shape over stdio. Full MCP JSON-RPC
+server/client hardening remains future work. MCP transport details stay out of
+Elaina core; local subprocesses are allowed only inside adapters so Elaina can
+benefit from installed Codex/Claude Code updates without reimplementing either
+tool.
 
 ## 13. Plugin Descriptors
 
