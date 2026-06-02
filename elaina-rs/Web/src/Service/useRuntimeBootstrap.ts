@@ -58,19 +58,43 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
         console.warn("Failed to get launch mode, defaulting to prod:", err);
       }
 
-      let status: RuntimeStatus;
-      try {
-        status = await commandBus.getStatus();
+      // Retry getStatus with backoff — in release builds the Rust backend may
+      // still be bootstrapping when the frontend first loads.
+      const bootstrapMaxRetries = 12;
+      const bootstrapRetryDelayMs = 1500;
+      let statusResult: RuntimeStatus | null = null;
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < bootstrapMaxRetries; attempt++) {
         if (disposed) return;
-        actions.setCharacterState(status.intimacy, status.mood);
-        actions.setLevelDesc(status.level_description);
-        actions.setMascotMood(status.mood);
+        try {
+          const s = await commandBus.getStatus();
+          statusResult = s;
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (attempt < bootstrapMaxRetries - 1) {
+            await new Promise((r) => window.setTimeout(r, bootstrapRetryDelayMs));
+          }
+        }
+      }
+
+      if (statusResult && !disposed) {
+        actions.setCharacterState(statusResult.intimacy, statusResult.mood);
+        actions.setLevelDesc(statusResult.level_description);
+        actions.setMascotMood(statusResult.mood);
         actions.setStatusText("ready");
         safeUpdateLoadingStep("backend", { status: "done", sublabel: "核心服务已就绪" });
-      } catch (err) {
-        safeUpdateLoadingStep("backend", { status: "error", sublabel: shortError(err) });
+      } else {
+        // All retries exhausted — mark ALL steps as error so the loading
+        // screen does not remain stuck on pending steps.
+        const errLabel = shortError(lastErr);
+        safeUpdateLoadingStep("backend", { status: "error", sublabel: errLabel });
+        safeUpdateLoadingStep("config", { status: "error", sublabel: "跳过（后台连接失败）" });
+        safeUpdateLoadingStep("tts", { status: "error", sublabel: "跳过（后台连接失败）" });
+        safeUpdateLoadingStep("persona", { status: "error", sublabel: "跳过（后台连接失败）" });
         actions.setStatusText("error");
-        actions.showSystemNotice(`后台初始化失败：${String(err)}`, 9000);
+        actions.showSystemNotice(`后台初始化失败：${String(lastErr)}`, 9000);
         return;
       }
 
