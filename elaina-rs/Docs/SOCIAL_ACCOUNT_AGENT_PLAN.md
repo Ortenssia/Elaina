@@ -560,6 +560,170 @@ Personal account support:
   clear authorization and operating rules.
 ```
 
+## Threat Model
+
+### Threat Actors
+
+```text
+T1: External social-platform user
+  - Sends crafted messages to exploit command parser
+  - Attempts to trigger unauthorized coding-agent actions
+  - Floods connector with rate-limit-bypass attempts
+  - Impersonates authorized sender ID
+
+T2: Platform adversary (compromised platform infrastructure)
+  - Forges webhook events to inject commands
+  - Replays captured events to duplicate actions
+  - Modifies in-transit messages between platform and connector
+
+T3: Local attacker with filesystem access
+  - Reads connector secrets from env/config files
+  - Modifies connector policy to escalate privileges
+  - Injects crafted events into the local event bus
+
+T4: Supply-chain compromise of connector dependencies
+  - Malicious npm package exfiltrates platform tokens
+  - Compromised dependency modifies outbound message policy
+```
+
+### Asset Classification
+
+```text
+A1: Platform credentials (AppID, Token, AppSecret)
+  Classification: CRITICAL
+  Storage: OS secret store or environment variables only
+  Never in: session.json, logs, memory, drafts, git
+
+A2: Inbound social messages
+  Classification: SENSITIVE (external user data)
+  Retention: bounded, purgeable by account owner
+  Scope: connector inbox only, not long-term memory by default
+
+A3: Outbound drafts and audit trail
+  Classification: INTERNAL
+  Retention: purgeable, but audit trail preserved until explicit clear
+
+A4: Connector policy configuration
+  Classification: INTERNAL
+  Integrity: must be validated on load, reject on corruption
+
+A5: Rate-limit counters and abuse detection state
+  Classification: INTERNAL
+  Integrity: monotonic counters where applicable
+```
+
+### Threat Mitigations
+
+```text
+M1: Command parser hardening
+  - Strict grammar: only known slash commands pass through
+  - Input length limits (command text ≤ 2000 chars)
+  - No shell metacharacter passthrough
+  - Sender allowlist checked BEFORE any command processing
+
+M2: Webhook integrity
+  - Validate platform signature on every webhook POST (QQ: Ed25519)
+  - Reject events with timestamp drift > 5 minutes
+  - Deduplicate by event_id within a sliding window
+
+M3: Secret isolation
+  - Secrets loaded at startup, never serialized
+  - Redact secrets from all log output, error messages, and debug dumps
+  - Use OS credential manager where available
+
+M4: Policy enforcement
+  - Policy loaded on connector start, immutable at runtime
+  - Policy changes require connector restart
+  - Rate limits enforced per-sender and per-conversation
+
+M5: Audit trail
+  - Every outbound send logged with reason, policy ref, and approval ID
+  - Every denied command logged with sender, conversation, and reason
+  - Audit entries append-only during connector lifetime
+
+M6: Connector isolation
+  - Sidecar runs as separate process
+  - Sidecar crash does not affect PC Elaina runtime
+  - Disabling connector in settings immediately stops dispatch
+```
+
+### Trust Boundaries
+
+```text
+┌─────────────────────────────────────────────────┐
+│  QQ Platform (external, untrusted)              │
+│  ┌───────────────────────────────────────────┐  │
+│  │ Webhook POST → signature validation →     │  │
+│  │ parser → allowlist → rate limit →         │  │
+│  │ command envelope → PC Elaina              │  │
+│  └───────────────────────────────────────────┘  │
+│              ↑ trust boundary                    │
+├─────────────────────────────────────────────────┤
+│  Connector Sidecar (TypeScript, isolated)        │
+│  ┌───────────────────────────────────────────┐  │
+│  │ Secrets (env / OS keychain)               │  │
+│  │ Policy (immutable per session)             │  │
+│  │ Inbox (bounded buffer)                     │  │
+│  │ Audit trail (append-only)                  │  │
+│  └───────────────────────────────────────────┘  │
+│              ↑ trust boundary                    │
+├─────────────────────────────────────────────────┤
+│  PC Elaina Runtime (Rust/Tauri)                  │
+│  ┌───────────────────────────────────────────┐  │
+│  │ /mobile/command or /social/events         │  │
+│  │ security_guard → dispatch                  │  │
+│  │ approval cards → coding-agent             │  │
+│  └───────────────────────────────────────────┘  │
+└─────────────────────────────────────────────────┘
+```
+
+### Abuse Scenarios and Responses
+
+```text
+S1: Flood attack on /coding command
+  → Rate limit per sender (6 coding commands/hour)
+  → Rate limit per connector (50 total commands/hour)
+  → Auto-disable sender after threshold breach
+
+S2: Attempted prompt injection via /elaina text
+  → Text treated as user input, not system prompt
+  → Dialogue layer handles input sanitization
+  → No special escaping path for social-originated text
+
+S3: Replay of a valid webhook event
+  → event_id deduplication sliding window (10 min)
+  → Timestamp freshness check (5 min drift limit)
+  → Signature re-validation on every POST
+
+S4: Credential leak via error message
+  → Connector redacts secrets from ALL string output
+  → Structured error codes, not raw stack traces, cross boundary
+  → PC Elaina never sees raw platform tokens
+
+S5: Unauthorized sender impersonating trusted user
+  → Sender ID comes from platform API, not user-supplied text
+  → Allowlist is exact match on platform user ID
+  → Changes in sender display name logged but do not affect auth
+```
+
+## Platform Decision
+
+```text
+First platform: QQ official bot sandbox
+  - QQ open platform provides official bot API with webhook events
+  - Sandbox environment available for development
+  - Existing /mobile/command transport can be reused for first proof
+  - TypeScript sidecar preferred for rapid prototyping
+```
+
+## Plan Status
+
+This plan is finalized for implementation (Slices S0–S7). Each slice must be
+completed, committed, and documented before proceeding to the next.
+
+Last updated: 2026-06-03
+Status: FINALIZED — Ready for S1 implementation
+
 ## References
 
 - QQ Bot official documentation: https://bot.q.qq.com/wiki/
