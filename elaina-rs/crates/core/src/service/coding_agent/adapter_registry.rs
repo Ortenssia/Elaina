@@ -91,6 +91,8 @@ impl AdapterRegistry {
                         "recoverable": false,
                         "recovery_hint": "The adapter could not read this session"
                     })),
+                    exit_code: None,
+                    last_stderr_tail: None,
                     started_at: None,
                     updated_at: chrono::Utc::now().to_rfc3339(),
                     last_heartbeat: None,
@@ -114,6 +116,8 @@ impl AdapterRegistry {
                     "recoverable": false,
                     "recovery_hint": "Unknown adapter"
                 })),
+                exit_code: None,
+                last_stderr_tail: None,
                 started_at: None,
                 updated_at: chrono::Utc::now().to_rfc3339(),
                 last_heartbeat: None,
@@ -131,7 +135,6 @@ impl Default for AdapterRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use crate::infra::coding_agent::fake::FakeAdapter;
 
     #[test]

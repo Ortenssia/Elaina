@@ -79,6 +79,8 @@ pub async fn start_session(
                         "recoverable": true,
                         "recovery_hint": e.to_string(),
                     })),
+                    exit_code: None,
+                    last_stderr_tail: Some(e.to_string()),
                     started_at: Some(now.clone()),
                     updated_at: now.clone(),
                     last_heartbeat: Some(now),

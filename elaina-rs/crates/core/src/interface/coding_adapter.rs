@@ -106,6 +106,12 @@ pub struct CodingSessionSnapshot {
     /// Terminal cause set when status is failed or cancelled.
     #[serde(default)]
     pub terminal_cause: Option<serde_json::Value>,
+    /// Process exit code (if the process has terminated).
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    /// Last captured stderr tail (for diagnostics).
+    #[serde(default)]
+    pub last_stderr_tail: Option<String>,
     /// ISO 8601: when the session was started.
     #[serde(default)]
     pub started_at: Option<String>,

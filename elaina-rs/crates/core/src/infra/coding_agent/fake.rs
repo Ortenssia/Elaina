@@ -98,6 +98,8 @@ impl CodingToolAdapter for FakeAdapter {
                 current_step: Some(request.goal.clone()),
                 pending_approval: None,
                 terminal_cause: None,
+                exit_code: None,
+                last_stderr_tail: None,
                 started_at: Some(now.clone()),
                 updated_at: now.clone(),
                 last_heartbeat: Some(now),

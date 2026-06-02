@@ -111,6 +111,8 @@ impl CodingToolAdapter for CodexAdapter {
                     started_at: Some(now.clone()),
                     updated_at: now.clone(),
                     last_heartbeat: Some(now),
+                    exit_code: None,
+                    last_stderr_tail: Some("Codex CLI is not installed".into()),
                 };
                 self.write_session(&snap)?;
                 return Ok(snap);
@@ -119,10 +121,74 @@ impl CodingToolAdapter for CodexAdapter {
             let now = Utc::now().to_rfc3339();
             let id = format!("cs_{}", now[..19].replace(&['-', ':', 'T'][..], ""));
 
-            let _session_proc = SessionProcess::new(
-                format!("codex {}", request.goal),
-                self.session_dir(&id).join("logs").join("session.log"),
-            );
+            let binary = self.binary_path.as_ref().unwrap();
+            let binary_str = binary.to_string_lossy().to_string();
+            let session_dir = self.session_dir(&id);
+            let log_path = session_dir.join("logs").join("session.log");
+            let cwd = std::path::PathBuf::from(&request.workspace_root);
+
+            let session_proc = std::sync::Arc::new(SessionProcess::new(
+                format!("{binary_str} {}", request.goal),
+                log_path.clone(),
+            ));
+
+            // Spawn the real process.
+            session_proc.spawn(
+                &binary_str,
+                &[],
+                &cwd,
+                &[],
+            ).await?;
+
+            let pid = session_proc.pid().ok();
+
+            // Spawn a background monitor that updates session.json on exit.
+            let session_proc_clone = session_proc.clone();
+            let sessions_root_clone = self.sessions_root.clone();
+            let id_clone = id.clone();
+            tokio::spawn(async move {
+                if let Ok((exit_code, stderr_tail)) = session_proc_clone.wait_and_update().await {
+                    // Read existing snapshot, update with terminal status.
+                    let snap_path = sessions_root_clone.join(&id_clone).join("session.json");
+                    if let Ok(raw) = std::fs::read_to_string(&snap_path) {
+                        if let Ok(mut snap) = serde_json::from_str::<CodingSessionSnapshot>(&raw) {
+                            let status = if exit_code == Some(0) {
+                                "finished"
+                            } else if matches!(
+                                &*session_proc_clone.status.read().unwrap(),
+                                &super::process::SessionProcessStatus::Cancelled,
+                            ) {
+                                "cancelled"
+                            } else {
+                                "failed"
+                            };
+                            snap.status = status.into();
+                            snap.updated_at = Utc::now().to_rfc3339();
+                            snap.exit_code = exit_code;
+                            if let Some(stderr) = &stderr_tail {
+                                snap.last_stderr_tail = Some(stderr.clone());
+                            }
+                            if status != "finished" {
+                                snap.terminal_cause = Some(serde_json::json!({
+                                    "kind": "process_exit",
+                                    "exit_code": exit_code,
+                                    "last_stderr": stderr_tail,
+                                    "recoverable": exit_code != Some(0),
+                                    "recovery_hint": if exit_code != Some(0) {
+                                        "Review the session log for details"
+                                    } else {
+                                        ""
+                                    },
+                                }));
+                            }
+                            let _ = std::fs::write(
+                                &snap_path,
+                                serde_json::to_string_pretty(&snap).unwrap_or_default(),
+                            );
+                        }
+                    }
+                }
+            });
 
             let snap = CodingSessionSnapshot {
                 schema_version: 1,
@@ -138,15 +204,14 @@ impl CodingToolAdapter for CodexAdapter {
                 current_step: Some(request.goal),
                 pending_approval: None,
                 terminal_cause: None,
+                exit_code: None,
+                last_stderr_tail: None,
                 started_at: Some(now.clone()),
                 updated_at: now.clone(),
                 last_heartbeat: Some(now),
             };
             self.write_session(&snap)?;
 
-            // NOTE: Actual subprocess spawn happens in Phase 4 when worktree
-            // isolation is available. Phase 3 records the session as running
-            // and provides log observation.
             Ok(snap)
         })
     }
