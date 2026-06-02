@@ -13,6 +13,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
+use tokio::process::Child;
 use tokio::process::Command;
 
 use crate::{AppError, Result};
@@ -49,11 +50,91 @@ pub struct SessionProcess {
     log_path: PathBuf,
 }
 
+/// A spawned local CLI command whose stdout/stderr are appended to a session log.
+pub struct LoggedCommand {
+    pub command_line: String,
+    pub pid: Option<u32>,
+    child: Child,
+    log_path: PathBuf,
+}
+
+impl LoggedCommand {
+    /// Wait for the command to exit and return its exit code plus a bounded log tail.
+    pub async fn wait(mut self) -> Result<(Option<i32>, Option<String>)> {
+        let status = self.child.wait().await?;
+        let stderr_tail = tail_bytes(&self.log_path, 2048);
+        Ok((status.code(), stderr_tail))
+    }
+}
+
+/// Spawn a short-lived local CLI command with stdout/stderr appended to a log.
+///
+/// This is used for durable follow-up delivery: Elaina can submit an additional
+/// instruction to an installed tool in the session worktree without depending on
+/// an in-memory stdin handle that would disappear after an Elaina restart.
+pub async fn spawn_logged_command(
+    command: &str,
+    args: &[String],
+    cwd: &Path,
+    log_path: PathBuf,
+    env_allowlist: &[(String, String)],
+) -> Result<LoggedCommand> {
+    if let Some(parent) = log_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let stdout = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)?;
+    let stderr = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)?;
+
+    let mut cmd = Command::new(command);
+    cmd.args(args);
+    cmd.current_dir(cwd);
+    for (k, v) in env_allowlist {
+        cmd.env(k, v);
+    }
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::from(stdout));
+    cmd.stderr(Stdio::from(stderr));
+
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let child = cmd.spawn().map_err(AppError::Io)?;
+    let pid = child.id();
+    Ok(LoggedCommand {
+        command_line: format_command_line(command, args),
+        pid,
+        child,
+        log_path,
+    })
+}
+
+pub fn format_command_line(command: &str, args: &[String]) -> String {
+    std::iter::once(command.to_string())
+        .chain(args.iter().map(|arg| quote_arg(arg)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn quote_arg(arg: &str) -> String {
+    if arg.is_empty() || arg.chars().any(char::is_whitespace) {
+        format!("\"{}\"", arg.replace('"', "\\\""))
+    } else {
+        arg.to_string()
+    }
+}
+
 impl SessionProcess {
-    pub fn new(
-        command_line: impl Into<String>,
-        log_path: PathBuf,
-    ) -> Self {
+    pub fn new(command_line: impl Into<String>, log_path: PathBuf) -> Self {
         Self {
             command_line: command_line.into(),
             status: RwLock::new(SessionProcessStatus::Starting),
@@ -273,28 +354,22 @@ mod tests {
         // The adapter should handle missing commands gracefully.
         // This test validates the pattern: a SessionProcess for a
         // nonexistent command fails at spawn, not at construction.
-        let tmp = std::env::temp_dir()
-            .join(format!("elaina_ca_proc_test_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("elaina_ca_proc_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
-        let proc = SessionProcess::new(
-            "missing_command_xyz",
-            tmp.join("session.log"),
-        );
+        let proc = SessionProcess::new("missing_command_xyz", tmp.join("session.log"));
 
-        let result = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(proc.spawn(
-                "missing_command_xyz",
-                &[],
-                &tmp,
-                &[],
-            ));
+        let result = tokio::runtime::Runtime::new().unwrap().block_on(proc.spawn(
+            "missing_command_xyz",
+            &[],
+            &tmp,
+            &[],
+        ));
 
         // Should be a clean error, not a panic.
         match result {
-            Ok(_) => {} // Some systems might report success if the command resolves differently
+            Ok(_) => {}  // Some systems might report success if the command resolves differently
             Err(_) => {} // Expected: command not found → Io error
         }
 
@@ -303,8 +378,8 @@ mod tests {
 
     #[test]
     fn process_log_tail_is_bounded() {
-        let tmp = std::env::temp_dir()
-            .join(format!("elaina_ca_logtail_{}.log", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("elaina_ca_logtail_{}.log", std::process::id()));
         let long_line: String = std::iter::repeat("x").take(3000).collect();
         fs::write(&tmp, &long_line).unwrap();
 
@@ -316,14 +391,29 @@ mod tests {
     }
 
     #[test]
+    fn command_line_quotes_whitespace_arguments() {
+        let line = format_command_line(
+            "codex",
+            &[
+                "exec".into(),
+                "resume".into(),
+                "--last".into(),
+                "continue the work".into(),
+            ],
+        );
+        assert_eq!(line, "codex exec resume --last \"continue the work\"");
+    }
+
+    #[test]
     fn cancel_kills_process_tree_or_marks_cancelled() {
         // A SessionProcess that was never spawned should report
         // cancellation cleanly (no panic).
-        let tmp = std::env::temp_dir()
-            .join(format!("elaina_ca_cancel_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("elaina_ca_cancel_{}", std::process::id()));
         let proc = SessionProcess::new("echo", tmp.join("session.log"));
         proc.request_cancel();
-        assert!(*proc.status.read().unwrap() == SessionProcessStatus::Starting
-             || *proc.status.read().unwrap() == SessionProcessStatus::Cancelled);
+        assert!(
+            *proc.status.read().unwrap() == SessionProcessStatus::Starting
+                || *proc.status.read().unwrap() == SessionProcessStatus::Cancelled
+        );
     }
 }

@@ -83,9 +83,9 @@ Current maturity notes:
 collect_diff / collect_artifacts  → registered review surfaces; collect_diff persists commit pending approval when changed files exist
 approve_step                      → registered; confirms planned start_session approvals, clears pending approval; commit/merge/delete/push/reset execute, dependency_install/dangerous_command require tool-specific CLI knowledge
 discard_session                   → registered, removes session worktree/branch through verified paths
-Codex adapter                     → uses SessionProcess::spawn() with goal as CLI arg, send_message is recorded-only unsupported_control until live PTY/stdin support lands
-Claude Code adapter               → uses SessionProcess::spawn() with goal as CLI arg, send_message is recorded-only unsupported_control until live PTY/stdin support lands
-send_message control result       → fake reports delivered; Codex/Claude Code report recorded-only unsupported_control until live PTY/stdin support lands
+Codex adapter                     → uses SessionProcess::spawn() with goal as CLI arg; send_message attempts adapter-owned `codex exec resume --last` local CLI follow-up before recorded-only fallback
+Claude Code adapter               → uses SessionProcess::spawn() with goal as CLI arg; send_message attempts adapter-owned `claude --print --continue` local CLI follow-up before recorded-only fallback
+send_message control result       → fake reports delivered; Codex/Claude Code report `local_cli_followup` delivery when the local CLI can be spawned, otherwise recorded-only unsupported_control
 cancel_session                    → kills process by persisted PID before marking cancelled
 Dialogue routing                  → high-confidence coding intent creates planned sessions with start_session pending approval; approved plans start through runtime-guarded approve_step
 Frontend CommandBus controls      → typed session/status/log/start/message/cancel/diff/artifact/approval/discard methods wired

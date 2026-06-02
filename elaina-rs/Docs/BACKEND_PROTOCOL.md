@@ -456,9 +456,12 @@ Minimum `send_message` payload:
 
 The command result includes `control_result`. Fake sessions may report
 `{"kind":"delivered","delivery":"fake_control_channel"}`. Codex and Claude
-Code currently report
-`{"kind":"unsupported_control","delivery":"recorded_only"}` until durable
-PTY/stdin live delivery is implemented.
+Code sessions attempt adapter-owned local CLI follow-up delivery with
+`{"kind":"delivered","delivery":"local_cli_followup"}` after writing the
+message to `messages.jsonl` and `logs/session.log`. If the local CLI is
+unavailable, the adapter falls back to
+`{"kind":"unsupported_control","delivery":"recorded_only"}`. Durable
+PTY/remote-control/MCP daemon delivery remains future adapter hardening.
 
 Minimum `approve_step` payload:
 
@@ -571,10 +574,12 @@ render sessions, selected detail, log tail, diff, artifacts, diagnostics, and
 start/inspect/message/cancel/approve/reject/discard controls through
 CommandBus. Non-fake adapter starts require visible PC confirmation and request
 ask_before_mutation. Follow-up messages now return a visible `control_result`:
-fake sessions report delivered; Codex/Claude Code report recorded-only
-unsupported control. Durable live delivery for Codex/Claude follow-up messages,
-backend action-specific pending-approval generation beyond diff-review commit,
-and richer card-style plan presentation remain Closure Loop 4 work.
+fake sessions report delivered; Codex/Claude Code attempt
+`local_cli_followup` through the installed local CLI and only fall back to
+recorded-only unsupported control when the CLI is unavailable. Restart-resilient
+remote-control/PTY/MCP delivery, backend action-specific pending-approval
+generation beyond diff-review commit, and richer card-style plan presentation
+remain Closure Loop 4 work.
 ```
 
 Mobile-originated requests must preserve:

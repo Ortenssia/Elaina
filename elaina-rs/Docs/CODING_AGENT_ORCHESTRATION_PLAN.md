@@ -27,12 +27,12 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 | Phase 2 | ✅ Complete | `CodingToolAdapter` trait, fake adapter (4 tests), MCP contract types, `AdapterRegistry` (3 tests) |
 | Phase 3 | ✅ Backend session loop wired | Write capabilities are registered as dual-role `CommandHandler`s. Worktree-first start exists. Codex and Claude Code adapters use `SessionProcess::spawn()` and persist PID/worktree metadata in `session.json`. |
 | Phase 4 | ⚠️ Review surface + pending approval wired, action loop partial | `collect_diff`, `collect_artifacts`, `approve_step`, and `discard_session` are registered. Diff/discard use session worktree paths. Diff review persists a commit pending approval in `session.json`; approval decisions clear it and execute typed commit/merge/delete/push/reset paths, while dependency-install/dangerous-command remain recorded-only until adapter support lands. |
-| Phase 5 | ⚠️ Backend dialogue dispatch + PC operator surface wired, approval UX partial | `coding_intent.rs` is called by `DialogueService`; high-confidence requests now create a persisted `planned` coding session with `pending_approval.action_kind = "start_session"` instead of immediately spawning Codex/Claude Code. OS Console Approve/Reject can confirm or cancel the plan through `coding_agent_approve_step`; approved plans reuse the same session ID and then dispatch the adapter start. `send_message` returns structured `last_control_result`; durable Codex/Claude live PTY/stdin delivery is still deferred. |
+| Phase 5 | ⚠️ Backend dialogue dispatch + PC operator surface wired, approval UX partial | `coding_intent.rs` is called by `DialogueService`; high-confidence requests now create a persisted `planned` coding session with `pending_approval.action_kind = "start_session"` instead of immediately spawning Codex/Claude Code. OS Console Approve/Reject can confirm or cancel the plan through `coding_agent_approve_step`; approved plans reuse the same session ID and then dispatch the adapter start. `send_message` returns structured `last_control_result`; Codex/Claude follow-up messages now attempt adapter-owned local CLI delivery before falling back to recorded-only diagnostics. Durable PTY/remote-control/MCP daemon delivery is still deferred. |
 | Phase 6 | 🔮 Future | WSL/Sandbox/Remote isolation |
 
 **Current validation:**
 ```text
-cargo test -p elaina-core:  243 passed, 0 failed, 6 ignored
+cargo test -p elaina-core:  250 passed, 0 failed, 6 ignored
 npm run check:release-gate from Web/:  Release gate check passed
 ```
 
@@ -89,14 +89,14 @@ done  - Codex and Claude Code adapters both use SessionProcess::spawn()
 done  - cancel_session kills the process by persisted PID before marking cancelled
 done  - goal is passed as primary CLI argument to Codex/Claude spawn
 done  - send_message appends message text to session.log and writes structured messages.jsonl
-done  - send_message returns `last_control_result`: fake delivers through a test control channel; Codex/Claude Code report recorded-only `unsupported_control`
+done  - send_message returns `last_control_result`: fake delivers through a test control channel; Codex/Claude Code attempt `local_cli_followup` delivery and report recorded-only `unsupported_control` only when the local CLI is unavailable
 ```
 
 Implementation route:
 
 1. Keep `CodingToolAdapter` as the only service-facing boundary.
-2. Add an adapter-owned live process registry for same-runtime cancellation and
-   durable Codex/Claude Code message delivery.
+2. Add an adapter-owned remote-control/PTY or MCP daemon for same-runtime
+   cancellation and restart-resilient Codex/Claude Code message delivery.
 3. Define restart behavior explicitly: either reattach through a durable
    control channel, or downgrade active sessions to observable-only with a
    clear diagnostic.
@@ -105,7 +105,7 @@ Implementation route:
    adapter mechanics, not core architecture.
 5. Emit exactly one terminal event per session and make terminal causes
    deterministic (`completed`, `failed`, `cancelled`, `lost_process`,
-   `unsupported_control_channel`).
+   `unsupported_control_channel`, `local_cli_followup_failed`).
 
 Primary files:
 
@@ -257,9 +257,12 @@ done  - non-fake adapter start has a visible PC confirmation and requests
         `ask_before_mutation`
 done  - dialogue-created planned sessions appear as pending approvals and can
         be approved/rejected through the OS Console controls
+done  - Codex/Claude `send_message` now records the message and attempts
+        adapter-owned `local_cli_followup` delivery through the installed local
+        CLI in the session worktree
 open  - richer card-style plan presentation is still UI polish
-open  - durable live-control delivery for Codex/Claude follow-up messages is
-        still adapter hardening work
+open  - restart-resilient remote-control/PTY/MCP delivery for Codex/Claude
+        follow-up messages is still adapter hardening work
 ```
 
 Implementation route:
@@ -2016,9 +2019,10 @@ Patch order:
 
 1. Done: add the visible pre-start approval path for high-confidence dialogue
    coding requests before a real Codex or Claude Code session starts.
-2. Done: harden backend session control so `send_message` either reaches a
-   fake adapter control channel or returns a structured unsupported-control
-   result for Codex/Claude Code.
+2. Done: harden backend session control so `send_message` reaches the fake
+   adapter control channel, attempts Codex/Claude `local_cli_followup`, or
+   returns a structured unsupported-control result when the local CLI is
+   unavailable.
 3. Harden `cancel_session` so same-runtime processes can be cancelled through a
    live handle and restart recovery reports whether PID-based cancellation is
    supported.
@@ -2035,8 +2039,8 @@ The PC UI can start, observe, send a protocol message, cancel when supported,
 review diff/artifacts, approve or reject pending approval steps, and discard a
 fake/codex/claude_code coding-agent session through CommandBus/AppRuntime. Real
 Codex/Claude starts require visible PC confirmation and `ask_before_mutation`,
-while durable Codex/Claude live delivery and richer card-style plan
-presentation still need hardening.
+while restart-resilient Codex/Claude remote-control/PTY/MCP delivery and richer
+card-style plan presentation still need hardening.
 MCP extraction has not started yet.
 ```
 

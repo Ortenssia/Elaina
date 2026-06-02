@@ -8,7 +8,8 @@ use futures::future::BoxFuture;
 use std::fs;
 use std::path::PathBuf;
 
-use super::process::SessionProcess;
+use super::process::{self, SessionProcess};
+use super::{control, tool_discovery};
 use crate::interface::coding_adapter::{
     CodingAgentMessage, CodingAgentStartRequest, CodingSessionSnapshot, CodingToolAdapter,
 };
@@ -24,6 +25,19 @@ pub struct ClaudeCodeAdapter {
 impl ClaudeCodeAdapter {
     pub fn new(sessions_root: PathBuf) -> Self {
         let binary_path = find_claude();
+        Self {
+            metadata: ObjectMetadata::new(
+                "service.coding_agent.adapter.claude_code",
+                ObjectType::Component,
+                "Claude Code Tool Adapter",
+            ),
+            sessions_root,
+            binary_path,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_binary(sessions_root: PathBuf, binary_path: Option<PathBuf>) -> Self {
         Self {
             metadata: ObjectMetadata::new(
                 "service.coding_agent.adapter.claude_code",
@@ -124,7 +138,8 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
                 .unwrap_or_else(|| format!("cs_{}", now[..19].replace(&['-', ':', 'T'][..], "")));
 
             let binary = self.binary_path.as_ref().unwrap();
-            let binary_str = binary.to_string_lossy().to_string();
+            let (program, mut spawn_args) = tool_discovery::command_invocation(binary);
+            spawn_args.push(request.goal.clone());
             let session_dir = self.session_dir(&id);
             let log_path = session_dir.join("logs").join("session.log");
             let cwd = request
@@ -134,14 +149,12 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
                 .unwrap_or_else(|| std::path::PathBuf::from(&request.workspace_root));
 
             let session_proc = std::sync::Arc::new(SessionProcess::new(
-                format!("{binary_str} {}", request.goal),
+                process::format_command_line(&program, &spawn_args),
                 log_path.clone(),
             ));
 
             // Spawn the real process with the goal as the primary instruction.
-            session_proc
-                .spawn(&binary_str, &[request.goal.clone()], &cwd, &[])
-                .await?;
+            session_proc.spawn(&program, &spawn_args, &cwd, &[]).await?;
 
             let pid = session_proc.pid().ok();
 
@@ -225,53 +238,31 @@ impl CodingToolAdapter for ClaudeCodeAdapter {
         message: CodingAgentMessage,
     ) -> BoxFuture<'a, Result<CodingSessionSnapshot>> {
         Box::pin(async move {
-            let log_path = self
-                .session_dir(session_id)
-                .join("logs")
-                .join("session.log");
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_path)
-            {
-                use std::io::Write;
-                let ts = Utc::now().to_rfc3339();
-                let _ = writeln!(file, "[{ts}] [message] {}", message.text);
-            }
-            let msg_path = self.session_dir(session_id).join("messages.jsonl");
-            if let Ok(mut mfile) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&msg_path)
-            {
-                use std::io::Write;
-                let entry = serde_json::json!({
-                    "timestamp": Utc::now().to_rfc3339(),
-                    "text": message.text,
-                    "has_approval": message.approval.is_some(),
-                });
-                let _ = writeln!(mfile, "{}", entry);
-            }
+            let session_dir = self.session_dir(session_id);
+            control::append_message_observability(&session_dir, "claude_code", &message);
             let mut snap = self.read_session(session_id)?;
-            let now = Utc::now().to_rfc3339();
-            snap.current_step = Some(format!(
-                "message recorded; live control unsupported: {}",
-                message.text
-            ));
-            snap.last_control_result = Some(serde_json::json!({
-                "kind": "unsupported_control",
-                "action": "send_message",
-                "supported": false,
-                "delivery": "recorded_only",
-                "adapter": "claude_code",
-                "session_id": session_id,
-                "timestamp": now,
-                "reason": "This Claude Code session was started without an attached live stdin/PTY control channel.",
-                "recovery_hint": "Review the session log or start a new Claude Code session with the updated goal. Durable live delivery requires adapter PTY/stdin support.",
-                "has_approval": message.approval.is_some(),
-            }));
-            snap.updated_at = Utc::now().to_rfc3339();
-            self.write_session(&snap)?;
+
+            if let Some(binary) = self.binary_path.as_ref() {
+                control::deliver_local_cli_followup(
+                    &mut snap,
+                    "claude_code",
+                    binary,
+                    claude_followup_args(&message.text),
+                    &session_dir,
+                    &message,
+                )
+                .await?;
+            } else {
+                control::mark_control_unavailable(
+                    &mut snap,
+                    "claude_code",
+                    "Claude Code CLI is not installed on this machine.",
+                    "Install Claude Code or configure a future MCP adapter, then send the message again.",
+                    &message,
+                );
+                self.write_session(&snap)?;
+            }
+
             Ok(snap)
         })
     }
@@ -332,7 +323,7 @@ mod tests {
         )
         .unwrap();
 
-        let adapter = ClaudeCodeAdapter::new(tmp.clone());
+        let adapter = ClaudeCodeAdapter::new_with_binary(tmp.clone(), None);
         let snap = adapter
             .send_message(
                 session_id,
@@ -352,10 +343,58 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[tokio::test]
+    async fn claude_send_message_reports_followup_spawn_failure() {
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_ca_claude_message_spawn_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let session_id = "cs_claude_control_spawn";
+        let session_dir = tmp.join(session_id);
+        fs::create_dir_all(session_dir.join("logs")).unwrap();
+        fs::write(
+            session_dir.join("session.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "session_id": session_id,
+                "adapter": "claude_code",
+                "status": "running",
+                "workspace_root": "F:/Elaina",
+                "updated_at": "2026-06-02T00:00:00Z"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let adapter = ClaudeCodeAdapter::new_with_binary(
+            tmp.clone(),
+            Some(PathBuf::from("missing_elaina_claude_command")),
+        );
+        let snap = adapter
+            .send_message(
+                session_id,
+                CodingAgentMessage {
+                    text: "continue".into(),
+                    approval: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let control = snap.last_control_result.unwrap();
+        assert_eq!(control["kind"], "delivery_failed");
+        assert_eq!(control["delivery"], "local_cli_followup");
+        assert_eq!(control["control_status"], "spawn_failed");
+        assert_eq!(control["adapter"], "claude_code");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }
 
 fn find_claude() -> Option<PathBuf> {
-    if let Some(p) = which_cmd("claude") {
+    if let Some(p) = tool_discovery::find_command("claude") {
         return Some(p);
     }
     #[cfg(target_os = "windows")]
@@ -375,23 +414,6 @@ fn find_claude() -> Option<PathBuf> {
     None
 }
 
-fn which_cmd(name: &str) -> Option<PathBuf> {
-    #[cfg(target_os = "windows")]
-    {
-        let output = std::process::Command::new("where")
-            .arg(name)
-            .output()
-            .ok()?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        stdout.lines().next().map(PathBuf::from)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let output = std::process::Command::new("which")
-            .arg(name)
-            .output()
-            .ok()?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        stdout.lines().next().map(PathBuf::from)
-    }
+fn claude_followup_args(text: &str) -> Vec<String> {
+    vec!["--print".into(), "--continue".into(), text.into()]
 }
