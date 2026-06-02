@@ -12,6 +12,7 @@
 
 import 'dotenv/config';
 import type { ConnectorPolicyConfig } from './types.js';
+import { QQConnector } from './platforms/qq.js';
 
 const RUNTIME_URL = process.env.ELAINSA_RUNTIME_URL || 'http://127.0.0.1:11451';
 const CONNECTOR_ID = process.env.CONNECTOR_ID || 'qq_bot_elaina_lab';
@@ -57,27 +58,14 @@ async function main(): Promise<void> {
     `allowed_conversations=${policy.allowed_conversations.length}`
   );
 
-  // Platform-specific connector is loaded dynamically.
-  // For now, import the QQ connector when available (S3).
+  // Platform-specific connector
   let connector;
 
-  try {
-    if (PLATFORM === 'qq') {
-      // Dynamic import — QQ connector will be implemented in S3
-      const { QQConnector } = await import('./platforms/qq.js');
-      connector = new QQConnector(policy, RUNTIME_URL);
-    } else {
-      throw new Error(`Unsupported platform: ${PLATFORM}`);
-    }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ERR_MODULE_NOT_FOUND') {
-      console.error(
-        `[elaina-social-connector] QQ connector not yet implemented. ` +
-        `This will be available after S3. Error: ${(err as Error).message}`
-      );
-      process.exit(1);
-    }
-    throw err;
+  if (PLATFORM === 'qq') {
+    connector = new QQConnector(policy, RUNTIME_URL);
+  } else {
+    console.error(`[elaina-social-connector] Unsupported platform: ${PLATFORM}`);
+    process.exit(1);
   }
 
   // Graceful shutdown
