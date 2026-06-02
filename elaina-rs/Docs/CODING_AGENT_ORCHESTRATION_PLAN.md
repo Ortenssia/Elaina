@@ -32,7 +32,7 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 
 **Current validation:**
 ```text
-cargo test -p elaina-core:  250 passed, 0 failed, 6 ignored
+cargo test -p elaina-core:  255 passed, 0 failed, 6 ignored
 npm run check:release-gate from Web/:  Release gate check passed
 ```
 
@@ -309,21 +309,27 @@ becoming a remote shell.
 
 Implementation route:
 
-1. Mobile sends the same `AppCommand` envelopes as the PC UI.
+1. Mobile sends governed `MobileCommandEnvelope` requests that normalize into
+   the same `AppCommand` envelopes as the PC UI. Done for the backend DTO and
+   validation path.
 2. PC Elaina remains the authority holder for filesystem, git, adapters, and
    approval policy.
 3. Mobile receives `ObjectEvent`/status envelopes, not raw process handles,
    shell access, or direct worktree authority.
 4. Every mobile action carries source, device identity, correlation ID, and
-   approval context.
+   approval context. Done for `source = mobile.<device_id>`,
+   `mobile_device_id`, `requested_from = "mobile"`, `approved_by`,
+   correlation, and causation metadata.
 5. Mobile may request a session, approve a prepared plan, monitor progress,
    approve final actions, or cancel/discard; it must not directly run Codex,
-   Claude Code, git, or MCP.
+   Claude Code, git, or MCP. Backend envelope validation now rejects remote
+   shell-shaped targets and only allows dialogue entry, settings reads, and
+   coding-agent capability targets.
 
 Acceptance evidence:
 
 ```text
-mobile request -> PC runtime AppCommand -> security guard -> coding capability
+done/open: mobile request -> MobileCommandEnvelope -> PC runtime AppCommand -> security guard -> coding capability
 PC event       -> mobile status/log/diff/approval view
 mobile approve -> same approve_step path as PC UI
 ```

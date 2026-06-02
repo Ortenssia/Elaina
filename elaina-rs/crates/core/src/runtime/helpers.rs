@@ -1,7 +1,7 @@
+use crate::domain::task::{ActionPlan, TaskStatus};
+use crate::infra::scheduler::SchedulerTick;
 use crate::interface::command::{AppCommand, CommandKind};
 use crate::interface::OperationStatus;
-use crate::infra::scheduler::SchedulerTick;
-use crate::domain::task::{ActionPlan, TaskStatus};
 use crate::{AppError, Result};
 
 pub(super) fn payload_str<'a>(command: &'a AppCommand, key: &str) -> Result<&'a str> {
@@ -49,43 +49,7 @@ pub(super) fn readiness_check(id: &str, ok: bool, details: serde_json::Value) ->
 }
 
 pub(super) fn command_kind_from_wire(kind: &str) -> CommandKind {
-    match kind {
-        "dialogue_send_text" => CommandKind::DialogueSendText,
-        "dialogue_send_audio" => CommandKind::DialogueSendAudio,
-        "dialogue_interrupt" => CommandKind::DialogueInterrupt,
-        "dialogue_custom_agent" => CommandKind::DialogueCustomAgent,
-        "speech_synthesize" => CommandKind::SpeechSynthesize,
-        "speech_transcribe" => CommandKind::SpeechTranscribe,
-        "speech_interactive_voice" => CommandKind::SpeechInteractiveVoice,
-        "speech_service_status" => CommandKind::SpeechServiceStatus,
-        "speech_service_start" => CommandKind::SpeechServiceStart,
-        "speech_service_start_all" => CommandKind::SpeechServiceStartAll,
-        "speech_service_stop" => CommandKind::SpeechServiceStop,
-        "speech_service_restart" => CommandKind::SpeechServiceRestart,
-        "speech_service_logs" => CommandKind::SpeechServiceLogs,
-        "speech_service_recover" => CommandKind::SpeechServiceRecover,
-        "vision_analyze" => CommandKind::VisionAnalyze,
-        "knowledge_search" => CommandKind::KnowledgeSearch,
-        "settings_read" => CommandKind::SettingsRead,
-        "settings_write" => CommandKind::SettingsWrite,
-        "state_update" => CommandKind::StateUpdate,
-        "camera_open" => CommandKind::CameraOpen,
-        "camera_close" => CommandKind::CameraClose,
-        "camera_capture" => CommandKind::CameraCapture,
-        "desktop_capture" => CommandKind::DesktopCapture,
-        "window_quit" => CommandKind::WindowQuit,
-        "window_launch_mode_read" => CommandKind::WindowLaunchModeRead,
-        "window_open" => CommandKind::WindowOpen,
-        "window_close" => CommandKind::WindowClose,
-        "window_drag_start" => CommandKind::WindowDragStart,
-        "window_click_through_update" => CommandKind::WindowClickThroughUpdate,
-        "pointer_position_read" => CommandKind::PointerPositionRead,
-        "plugin_enable" => CommandKind::PluginEnable,
-        "plugin_disable" => CommandKind::PluginDisable,
-        "plugin_invoke" => CommandKind::PluginInvoke,
-        "render_resource_read" => CommandKind::RenderResourceRead,
-        other => CommandKind::Custom(other.to_string()),
-    }
+    CommandKind::from_wire(kind)
 }
 
 pub(super) fn command_kind_from_step(kind: &str) -> CommandKind {

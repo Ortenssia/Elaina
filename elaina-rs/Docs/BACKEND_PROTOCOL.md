@@ -593,6 +593,17 @@ approved_by
 device identity / auth context
 ```
 
+Current backend mobile status:
+
+```text
+interface::MobileCommandEnvelope
+  -> validates protocol version and device_id
+  -> rejects remote-shell-shaped targets
+  -> allows dialogue entry, settings_read, and coding-agent capability targets
+  -> produces the same AppCommand shape consumed by AppRuntime::dispatch
+  -> injects requested_from, mobile_device_id, approved_by, correlation, and causation metadata
+```
+
 MCP extraction rule:
 
 MCP is the preferred detachable boundary after the local session, review,

@@ -90,7 +90,7 @@ cancel_session                    → kills process by persisted PID before mark
 Dialogue routing                  → high-confidence coding intent creates planned sessions with start_session pending approval; approved plans start through runtime-guarded approve_step
 Frontend CommandBus controls      → typed session/status/log/start/message/cancel/diff/artifact/approval/discard methods wired
 OS Console controls               → session list/detail/log/diff/artifact plus start/inspect/message/cancel/pending-approval approve-or-reject/discard wired
-Mobile controls                   → tracked as Closure Loop 5 in CODING_AGENT_ORCHESTRATION_PLAN.md
+Mobile controls                   → backend MobileCommandEnvelope normalizes mobile requests into governed AppCommand envelopes; auth/transport/mobile UI remain Closure Loop 5 work
 MCP extraction                    → tracked as Closure Loop 6 after local loops stabilize
 ```
 
