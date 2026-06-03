@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+﻿import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -41,12 +41,12 @@ const files = {
   internalMonologue: read("crates", "core", "src", "domain", "life", "internal_monologue.rs"),
   promptBuilder: read("crates", "core", "src", "service", "dialogue", "prompt_builder.rs"),
   runtimeScheduler: read("crates", "core", "src", "runtime", "scheduler_bridge.rs"),
-  settingsOsConsole: read("Web", "src", "UI", "Settings", "SettingsTabOSConsole.tsx"),
+  settingsLifeEngine: read("Web", "src", "UI", "Settings", "SettingsTabLifeEngine.tsx"),
   lifeSettings: read("crates", "core", "src", "runtime", "settings", "life.rs"),
   narrativeDomain: read("crates", "core", "src", "domain", "life", "narrative.rs"),
   environmentDomain: read("crates", "core", "src", "domain", "life", "environment.rs"),
 };
-// Combined runtime surface — was runtime.rs before v3.2 modularization
+// Combined runtime surface �?was runtime.rs before v3.2 modularization
 files.runtime = files.runtimeSettings + files.runtimeGate;
 
 const violations = [];
@@ -201,13 +201,13 @@ for (const [label, contents] of [
   }
 }
 
-// V4 roadmap is a historical document — must still record its own version
+// V4 roadmap is a historical document �?must still record its own version
 if (!files.roadmapDoc.includes("object-architecture-v4.4.0")) {
   violations.push("v4 roadmap must track object-architecture-v4.4.0");
 }
 
-if (!files.readme.includes("279 passed, 6 ignored") || !files.statusDoc.includes("279 passed, 6 ignored")) {
-  violations.push("release docs must record the current elaina-core test count (279 passed, 6 ignored)");
+if (!files.readme.includes("285 passed, 6 ignored") || !files.statusDoc.includes("285 passed, 6 ignored")) {
+  violations.push("release docs must record the current elaina-core test count (285 passed, 6 ignored)");
 }
 
 if (!files.evidenceDoc.includes("object-architecture-v3.3.0") || !files.evidenceDoc.includes("v3_release_gate")) {
@@ -261,7 +261,7 @@ if (!files.lifeEngine.includes("internal_monologue_snapshot") || !files.lifeEngi
   violations.push("v5.2 LifeEngine must generate and snapshot private monologue entries");
 }
 
-if (!files.settingsOsConsole.includes("Internal Monologue") || !files.settingsOsConsole.includes("Private Thought Stream")) {
+if (!files.settingsLifeEngine.includes("Internal Monologue") || !files.settingsLifeEngine.includes("Private Thought Stream")) {
   violations.push("v5.2 OS Console must display the read-only Internal Monologue viewer");
 }
 
@@ -283,7 +283,7 @@ if (!files.runtimeScheduler.includes("idle_greeting_context") || !files.runtimeS
   violations.push("v5.3 idle greeting must adapt to rhythm and absence context");
 }
 
-if (!files.commandBus.includes("days_since_last_interaction") || !files.settingsOsConsole.includes("Local Hour")) {
+if (!files.commandBus.includes("days_since_last_interaction") || !files.settingsLifeEngine.includes("Local Hour")) {
   violations.push("v5.3 frontend must expose rhythm and absence context in OS Console");
 }
 
@@ -301,7 +301,7 @@ if (!files.runtime.includes("relationship_model") || !files.runtime.includes("li
   violations.push("v5.4 readiness gate must include relationship_model check");
 }
 
-if (!files.commandBus.includes("RelationshipBehaviorProfile") || !files.settingsOsConsole.includes("Relationship OS")) {
+if (!files.commandBus.includes("RelationshipBehaviorProfile") || !files.settingsLifeEngine.includes("Relationship OS")) {
   violations.push("v5.4 frontend must surface relationship state in OS Console");
 }
 
@@ -329,7 +329,7 @@ if (!files.runtimeScheduler.includes("enqueue_life_intents") || !files.runtimeSc
   violations.push("v5.5 runtime must bridge LifeIntent into task/action queues");
 }
 
-if (!files.commandBus.includes("LifeIntentSnapshot") || !files.settingsOsConsole.includes("Life Intents")) {
+if (!files.commandBus.includes("LifeIntentSnapshot") || !files.settingsLifeEngine.includes("Life Intents")) {
   violations.push("v5.5 frontend must surface Life Intents in OS Console");
 }
 
@@ -348,7 +348,7 @@ if (!files.lifeSettings.includes('"life_narrative"') || !files.commandBus.includ
   violations.push("v5.6 must expose settings_read life_narrative through backend and frontend");
 }
 
-if (!files.settingsOsConsole.includes("Life Story") || !files.settingsOsConsole.includes("Diary Timeline")) {
+if (!files.settingsLifeEngine.includes("Life Story") || !files.settingsLifeEngine.includes("Diary Timeline")) {
   violations.push("v5.6 OS Console must display the Life Story timeline and Diary Timeline");
 }
 
@@ -372,7 +372,7 @@ if (!files.runtime.includes('"environment_awareness"') || !files.commandBus.incl
   violations.push("v5.7 must expose settings_read environment_awareness through backend and frontend");
 }
 
-if (!files.settingsOsConsole.includes("Environmental OS") || !files.settingsOsConsole.includes("Hourly Active Routine")) {
+if (!files.settingsLifeEngine.includes("Environmental OS") || !files.settingsLifeEngine.includes("Hourly Active Routine")) {
   violations.push("v5.7 OS Console must display the Environmental OS and Hourly Active Routine");
 }
 
@@ -380,7 +380,7 @@ if (!files.settingsOsConsole.includes("Environmental OS") || !files.settingsOsCo
 if (!files.lifeSettings.includes("force_life_tick") || !files.lifeSettings.includes("reset_life_state")) {
   violations.push("v5.8 must support force_life_tick and reset_life_state write actions");
 }
-if (!files.settingsOsConsole.includes("onForceLifeTick") || !files.settingsOsConsole.includes("onResetLifeState")) {
+if (!files.settingsLifeEngine.includes("onForceLifeTick") || !files.settingsLifeEngine.includes("onResetLifeState")) {
   violations.push("v5.8 OS Console must include ForceTick and ResetState UI buttons");
 }
 

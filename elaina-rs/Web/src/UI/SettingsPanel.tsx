@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type {
   CompanionConfig,
   ModelRoute,
@@ -42,7 +43,9 @@ import StatusTab from "./StatusTab";
 import { SettingsTabTraveler } from "./Settings/SettingsTabTraveler";
 import { SettingsTabCompanion } from "./Settings/SettingsTabCompanion";
 import { SettingsTabSecurity } from "./Settings/SettingsTabSecurity";
-import { SettingsTabOSConsole } from "./Settings/SettingsTabOSConsole";
+import { SettingsTabCodingAgent } from "./Settings/SettingsTabCodingAgent";
+import { SettingsTabLifeEngine } from "./Settings/SettingsTabLifeEngine";
+import { SettingsTabSystemCore } from "./Settings/SettingsTabSystemCore";
 import { SettingsTabExtensions } from "./Settings/SettingsTabExtensions";
 import { SettingsTabSocialAccounts } from "./Settings/SettingsTabSocialAccounts";
 
@@ -189,7 +192,9 @@ const settingsChapters: {
     title: "星相中枢",
     hint: "运行、模型与人格",
     items: [
-      ["os", "OS 控制台", "调度、任务、诊断"],
+      ["coding", "编程使魔", "代码助手、会话与规划"],
+      ["life", "生命引擎", "环境感知、作息与记忆手札"],
+      ["system", "系统内核", "调度器、诊断与服务"],
       ["models", "魔力源流", "模型与路由"],
       ["preferences", "旅伴偏好", "语言、窗口、主动陪伴"],
     ],
@@ -217,7 +222,9 @@ const settingsChapters: {
 ];
 
 const tabMeta: Record<SettingsTab, { title: string; subtitle: string; sigil: string }> = {
-  os: { title: "OS 控制台", subtitle: "检查运行核心、调度任务、诊断证据与主动陪伴策略。", sigil: "✦" },
+  coding: { title: "编程使魔", subtitle: "管理自动编程会话、审查操作与代码差异。", sigil: "💻" },
+  life: { title: "生命引擎", subtitle: "查看心智模型、作息规律与私人独白。", sigil: "🧬" },
+  system: { title: "系统内核", subtitle: "检查运行核心、调度任务、诊断证据与安全。", sigil: "⚙️" },
   models: { title: "魔力源流", subtitle: "把思考、感知、听写与声音炼成绑定到各自的模型契约。", sigil: "✧" },
   providers: { title: "接口契约", subtitle: "管理 OpenAI-compatible 端点、本地服务和模型清单来源。", sigil: "◇" },
   preferences: { title: "旅伴偏好", subtitle: "调整交互语言、窗口行为、主动陪伴和日常语气。", sigil: "☽" },
@@ -232,6 +239,7 @@ const tabMeta: Record<SettingsTab, { title: string; subtitle: string; sigil: str
 };
 
 export default function SettingsPanel(props: SettingsPanelProps) {
+  const [developerMode, setDeveloperMode] = useState(false);
   const {
     actions,
     model,
@@ -263,7 +271,6 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     readinessGate,
     schedulerJobs,
     schedulerState,
-    proactiveOs,
     diagnosticsBundle,
     lifeState,
     lifeNarrative,
@@ -318,7 +325,6 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     onEnableSchedulerJob,
     onDisableSchedulerJob,
     onTickScheduler,
-    onSetProactiveMode,
     onWriteDiagnosticsBundle,
     onWriteV3ReleaseEvidence,
     onForceState,
@@ -353,13 +359,28 @@ export default function SettingsPanel(props: SettingsPanelProps) {
             魔女设定书
           </span>
         </div>
-        <button
-          onClick={onClose}
-          data-no-drag
-          className="text-[var(--elaina-text-muted)] hover:text-white transition-colors text-2xl px-2 leading-none cursor-pointer"
-        >
-          ×
-        </button>
+        <div className="flex items-center gap-4">
+          <label className="flex items-center gap-1.5 cursor-pointer" data-no-drag>
+            <div className="relative">
+              <input
+                type="checkbox"
+                className="sr-only"
+                checked={developerMode}
+                onChange={(e) => setDeveloperMode(e.target.checked)}
+              />
+              <div className={`block w-8 h-4.5 rounded-full transition-colors ${developerMode ? "bg-rose-500" : "bg-black/40 border border-[var(--elaina-border-glass)]"}`}></div>
+              <div className={`absolute left-0.5 top-0.5 bg-white w-3.5 h-3.5 rounded-full transition-transform ${developerMode ? "translate-x-3.5" : ""}`}></div>
+            </div>
+            <span className="text-[10px] font-bold text-[var(--elaina-text-muted)]">开发者模式</span>
+          </label>
+          <button
+            onClick={onClose}
+            data-no-drag
+            className="text-[var(--elaina-text-muted)] hover:text-white transition-colors text-2xl px-2 leading-none cursor-pointer"
+          >
+            ×
+          </button>
+        </div>
       </h3>
 
       <div className="grid min-h-0 flex-1 grid-cols-[230px_minmax(0,1fr)] gap-4">
@@ -427,42 +448,13 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto p-5 pr-4 scrollbar-none">
-            <SettingsTabOSConsole
+            <SettingsTabCodingAgent
               settingsTab={settingsTab}
-              readinessGate={readinessGate}
-              schedulerJobs={schedulerJobs}
-              schedulerState={schedulerState}
-              proactiveOs={proactiveOs}
-              diagnosticsBundle={diagnosticsBundle}
-              lifeState={lifeState}
-              environmentState={environmentState}
-              lifeNarrative={lifeNarrative}
-              lifeIntents={lifeIntents}
-              internalMonologue={internalMonologue}
-              v3ReleaseGate={v3ReleaseGate}
+              developerMode={developerMode}
               codingAgentSessions={codingAgentSessions}
               codingAgentSessionDetail={codingAgentSessionDetail}
               codingAgentDiff={codingAgentDiff}
               codingAgentArtifacts={codingAgentArtifacts}
-              tasks={tasks}
-              actionPlans={actionPlans}
-              memoryProfile={memoryProfile}
-              memoryCounts={memoryCounts}
-              ttsServices={ttsServices}
-              ttsServiceBusy={ttsServiceBusy}
-              securityAuditLog={securityAuditLog}
-              securityGrants={securityGrants}
-              characters={characters}
-              activeCharacterId={activeCharacterId}
-              serviceLogTail={serviceLogTail}
-              onRefresh={onRefreshOsConsole}
-              onRefreshTtsServices={onRefreshTtsServices}
-              onStartTtsService={onStartTtsService}
-              onStopTtsService={onStopTtsService}
-              onRestartTtsService={onRestartTtsService}
-              onRecoverFailedTtsServices={onRecoverFailedTtsServices}
-              onReadTtsServiceLogs={onReadTtsServiceLogs}
-              onRunSchedulerJob={onRunSchedulerJob}
               onRefreshCodingAgentSessions={onRefreshCodingAgentSessions}
               onInspectCodingAgentSession={onInspectCodingAgentSession}
               onStartCodingAgentSession={onStartCodingAgentSession}
@@ -470,15 +462,55 @@ export default function SettingsPanel(props: SettingsPanelProps) {
               onDiscardCodingAgentSession={onDiscardCodingAgentSession}
               onSendCodingAgentMessage={onSendCodingAgentMessage}
               onApproveCodingAgentStep={onApproveCodingAgentStep}
-              onEnableSchedulerJob={onEnableSchedulerJob}
-              onDisableSchedulerJob={onDisableSchedulerJob}
-              onTickScheduler={onTickScheduler}
-              onSetProactiveMode={onSetProactiveMode}
-              onWriteDiagnosticsBundle={onWriteDiagnosticsBundle}
-              onWriteV3ReleaseEvidence={onWriteV3ReleaseEvidence}
+            />
+
+            <SettingsTabLifeEngine
+              settingsTab={settingsTab}
+              developerMode={developerMode}
+              environmentState={environmentState}
+              lifeState={lifeState}
+              lifeIntents={lifeIntents}
+              internalMonologue={internalMonologue}
+              lifeNarrative={lifeNarrative}
               onSetEnvironmentPermission={onSetEnvironmentPermission}
               onForceLifeTick={onForceLifeTick}
               onResetLifeState={onResetLifeState}
+            />
+
+            <SettingsTabSystemCore
+              settingsTab={settingsTab}
+              developerMode={developerMode}
+              readinessGate={readinessGate}
+              activeCharacter={characters.find(c => c.id === activeCharacterId) || null}
+              activeCharacterId={activeCharacterId}
+              characters={characters}
+              memoryCounts={memoryCounts}
+              memoryProfile={memoryProfile}
+              schedulerState={schedulerState}
+              schedulerJobs={schedulerJobs}
+              autoSchedulerJobs={schedulerJobs.filter((job) => job.status === "enabled").length}
+              diagnosticsBundle={diagnosticsBundle}
+              v3ReleaseGate={v3ReleaseGate}
+              ttsServices={ttsServices}
+              ttsServiceBusy={ttsServiceBusy}
+              serviceLogTail={serviceLogTail}
+              tasks={tasks}
+              actionPlans={actionPlans}
+              securityAuditLog={securityAuditLog}
+              deniedSecurity={securityAuditLog.filter((e) => !e.allowed).length}
+              securityGrants={securityGrants.map(g => g.target)}
+              onTickScheduler={onTickScheduler}
+              onRunSchedulerJob={onRunSchedulerJob}
+              onDisableSchedulerJob={onDisableSchedulerJob}
+              onEnableSchedulerJob={onEnableSchedulerJob}
+              onWriteDiagnosticsBundle={onWriteDiagnosticsBundle}
+              onWriteV3ReleaseEvidence={onWriteV3ReleaseEvidence}
+              onRefreshTtsServices={onRefreshTtsServices}
+              onRecoverFailedTtsServices={onRecoverFailedTtsServices}
+              onStartTtsService={onStartTtsService}
+              onStopTtsService={onStopTtsService}
+              onRestartTtsService={onRestartTtsService}
+              onReadTtsServiceLogs={onReadTtsServiceLogs}
             />
 
             <SettingsTabGeneral

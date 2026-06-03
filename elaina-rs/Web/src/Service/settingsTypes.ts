@@ -1,7 +1,9 @@
 import type { ClearMemoryPayload } from "./commandBus";
 
 export type SettingsTab =
-  | "os"
+  | "coding"
+  | "life"
+  | "system"
   | "models"
   | "providers"
   | "preferences"

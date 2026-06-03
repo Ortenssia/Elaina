@@ -169,7 +169,7 @@ export const useSettingsController = ({
     setTtsServiceBusy,
   } = runtime;
   const { runtimeConfig, selectedSkinPath } = runtime.snapshot;
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("os");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("system");
   const [clearScopes, setClearScopes] = useState(createDefaultClearScopes);
   const [newLore, setNewLore] = useState(createEmptyLoreDraft);
   const [registeredProviders, setRegisteredProviders] = useState<ProviderDescriptor[]>([]);
@@ -284,7 +284,7 @@ export const useSettingsController = ({
       }
     };
 
-    if (settingsTab === "os") void loadOsSlice();
+    if (settingsTab === "system") void loadOsSlice();
     if (settingsTab === "memory") void loadMemorySlice();
     if (settingsTab === "security" || settingsTab === "extensions") void loadSecuritySlice();
   }, [showSettings, settingsTab]);
