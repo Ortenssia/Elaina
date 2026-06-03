@@ -7,26 +7,26 @@
 //
 // Usage:
 //   node dist/index.js                     # use defaults
-//   ELAINSA_RUNTIME_URL=http://... node ... # custom runtime URL
+//   ELAINA_RUNTIME_URL=http://... node ... # custom runtime URL
 //   CONNECTOR_ID=qq_bot_elaina_lab node ... # custom connector id
 
 import 'dotenv/config';
 import type { ConnectorPolicyConfig } from './types.js';
 import { QQConnector } from './platforms/qq.js';
 
-const RUNTIME_URL = process.env.ELAINSA_RUNTIME_URL || 'http://127.0.0.1:11451';
+const RUNTIME_URL = process.env.ELAINA_RUNTIME_URL || 'http://127.0.0.1:11451';
 const CONNECTOR_ID = process.env.CONNECTOR_ID || 'qq_bot_elaina_lab';
 const PLATFORM = process.env.PLATFORM || 'qq';
 
 // ── Default policy (can be overridden via connector-specific config) ───
 
 function loadPolicy(): ConnectorPolicyConfig {
-  const allowedSenders = process.env.ELAINSA_QQ_ALLOWED_SENDERS
-    ? process.env.ELAINSA_QQ_ALLOWED_SENDERS.split(',').map((s) => s.trim()).filter(Boolean)
+  const allowedSenders = process.env.ELAINA_QQ_ALLOWED_SENDERS
+    ? process.env.ELAINA_QQ_ALLOWED_SENDERS.split(',').map((s) => s.trim()).filter(Boolean)
     : [];
 
-  const allowedConversations = process.env.ELAINSA_QQ_ALLOWED_CONVERSATIONS
-    ? process.env.ELAINSA_QQ_ALLOWED_CONVERSATIONS.split(',').map((s) => s.trim()).filter(Boolean)
+  const allowedConversations = process.env.ELAINA_QQ_ALLOWED_CONVERSATIONS
+    ? process.env.ELAINA_QQ_ALLOWED_CONVERSATIONS.split(',').map((s) => s.trim()).filter(Boolean)
     : [];
 
   return {

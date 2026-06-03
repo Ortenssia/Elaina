@@ -123,8 +123,6 @@ function verifyQQSignature(
 
 export class QQConnector extends BaseConnector {
   readonly name = 'QQBot';
-  readonly connectorId: string;
-  readonly platform = 'qq';
 
   private server: http.Server | null = null;
   private botAppId: string;
@@ -133,8 +131,7 @@ export class QQConnector extends BaseConnector {
 
   constructor(policy: ConnectorPolicyConfig, runtimeUrl: string) {
     const secrets = loadQQSecrets();
-    super(policy, secrets, runtimeUrl);
-    this.connectorId = policy.connector_id;
+    super(policy, secrets, runtimeUrl, policy.connector_id, 'qq');
     this.botAppId = secrets.appId;
     this.botToken = secrets.token;
     this.botSecret = secrets.appSecret;

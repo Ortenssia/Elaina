@@ -68,10 +68,6 @@ interface SocialAuditEntry {
   reason: string;
 }
 
-interface SocialAccountsSnapshot {
-  accounts: ConnectorStatus[];
-}
-
 // ── Component ───────────────────────────────────────────────────────────
 
 interface Props {
@@ -194,7 +190,7 @@ export function SettingsTabSocialAccounts({ settingsTab, onRefresh }: Props) {
             onClick={() => { onRefresh(); loadAccounts(); }}
             className="rounded-xl border border-sky-400/30 bg-sky-400/15 px-4 py-2 text-[11px] font-black tracking-wider text-sky-300 shadow-[0_0_18px_rgba(98,180,240,0.12)] transition-all hover:bg-sky-400/25 cursor-pointer"
           >
-            刷新控制台
+            {loading ? "刷新中..." : "刷新控制台"}
           </button>
         </div>
 

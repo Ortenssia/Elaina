@@ -12,23 +12,23 @@ export interface PlatformSecrets {
   appSecret: string;
 }
 
-/** Prefix for environment variable names, e.g. "ELAINSA_QQ" */
-const ENV_PREFIX = 'ELAINSA_QQ';
+/** Prefix for environment variable names, e.g. "ELAINA_QQ" */
+const ENV_PREFIX = 'ELAINA_QQ';
 
 /**
  * Load QQ Bot secrets from environment variables.
  *
  * Expected env vars:
- *   ELAINSA_QQ_APP_ID      — Bot AppID
- *   ELAINSA_QQ_TOKEN        — Bot Token
- *   ELAINSA_QQ_APP_SECRET   — Bot AppSecret
+ *   ELAINA_QQ_APP_ID      — Bot AppID
+ *   ELAINA_QQ_TOKEN       — Bot Token
+ *   ELAINA_QQ_APP_SECRET  — Bot AppSecret
  *
  * Throws if any required variable is missing.
  */
 export function loadQQSecrets(): PlatformSecrets {
-  const appId = requireEnv('ELAINSA_QQ_APP_ID');
-  const token = requireEnv('ELAINSA_QQ_TOKEN');
-  const appSecret = requireEnv('ELAINSA_QQ_APP_SECRET');
+  const appId = requireEnv('ELAINA_QQ_APP_ID');
+  const token = requireEnv('ELAINA_QQ_TOKEN');
+  const appSecret = requireEnv('ELAINA_QQ_APP_SECRET');
 
   // Basic validation: non-empty, no placeholder values
   for (const [key, val] of Object.entries({ appId, token, appSecret })) {

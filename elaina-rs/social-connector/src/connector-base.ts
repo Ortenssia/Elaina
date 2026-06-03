@@ -52,8 +52,8 @@ export interface SocialConnector {
 
 export abstract class BaseConnector implements SocialConnector {
   abstract readonly name: string;
-  abstract readonly connectorId: string;
-  abstract readonly platform: string;
+  readonly connectorId: string;
+  readonly platform: string;
 
   protected policyEngine: PolicyEngine;
   protected health: HealthReporter;
@@ -64,8 +64,12 @@ export abstract class BaseConnector implements SocialConnector {
   constructor(
     policy: ConnectorPolicyConfig,
     protected secrets: PlatformSecrets,
-    protected runtimeUrl: string
+    protected runtimeUrl: string,
+    connectorId: string,
+    platform: string
   ) {
+    this.connectorId = connectorId;
+    this.platform = platform;
     this.policyEngine = new PolicyEngine(policy);
     this.health = new HealthReporter(
       this.connectorId,
@@ -328,7 +332,7 @@ export abstract class BaseConnector implements SocialConnector {
 
   /** Get the mobile auth token for authenticating with the runtime. */
   protected get authToken(): string | undefined {
-    return process.env.ELAINSA_MOBILE_AUTH_TOKEN || undefined;
+    return process.env.ELAINA_MOBILE_AUTH_TOKEN || undefined;
   }
 
   /**

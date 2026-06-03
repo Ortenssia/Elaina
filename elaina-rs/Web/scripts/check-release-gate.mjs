@@ -8,8 +8,8 @@ const read = (...parts) => readFileSync(join(repoRoot, ...parts), "utf8");
 
 const files = {
   packageJson: read("Web", "package.json"),
-  frameworkDoc: read("Docs", "V3_TRANSITION_FRAMEWORK.md"),
-  evidenceDoc: read("Docs", "V3_RELEASE_EVIDENCE.md"),
+  frameworkDoc: read("Docs", "archive", "V3_TRANSITION_FRAMEWORK.md"),
+  evidenceDoc: read("Docs", "archive", "V3_RELEASE_EVIDENCE.md"),
   statusDoc: read("Docs", "OBJECT_ARCHITECTURE_STATUS.md"),
   commandBus: read("Web", "src", "Service", "commandBus.ts"),
   runtimeSettings: read("crates", "core", "src", "runtime", "settings", "read.rs"),
@@ -24,7 +24,7 @@ const files = {
   taskService: read("crates", "core", "src", "domain", "task.rs"),
   windowManager: read("crates", "tauri", "src", "window_manager.rs"),
   readme: read("README.md"),
-  roadmapDoc: read("Docs", "V4_ROADMAP.md"),
+  roadmapDoc: read("Docs", "archive", "V4_ROADMAP.md"),
   v5RoadmapDoc: read("Docs", "V5_ROADMAP.md"),
   v3Release: read("crates", "core", "src", "ops", "v3_release.rs"),
   v4Release: read("crates", "core", "src", "ops", "v4_release.rs"),

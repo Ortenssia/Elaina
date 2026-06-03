@@ -137,6 +137,9 @@ fn test_runtime() -> (Arc<AppRuntime>, tokio::sync::broadcast::Receiver<AppEvent
         event_bus,
         Arc::new(crate::infra::vfs::VfsMount::new()),
     ));
+    runtime
+        .scheduler
+        .set_enabled("idle_proactive_greeting", true);
     (runtime, rx)
 }
 
