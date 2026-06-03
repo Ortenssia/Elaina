@@ -77,7 +77,8 @@ export abstract class BaseConnector implements SocialConnector {
       this.connectorId,
       this.platform,
       policy.enabled,
-      runtimeUrl + '/mobile/command'
+      runtimeUrl + '/mobile/command',
+      this.authToken
     );
     // Replay protection: 10-minute sliding window, cleanup every 5 minutes
     this.replayProtector = new ReplayProtector(10 * 60 * 1000);
@@ -404,9 +405,14 @@ export abstract class BaseConnector implements SocialConnector {
       envelope.auth_token = this.authToken;
     }
 
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.authToken) {
+      headers['Authorization'] = `Bearer ${this.authToken}`;
+    }
+
     const response = await fetch(this.runtimeUrl + '/mobile/command', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(envelope),
       signal: AbortSignal.timeout(10_000),
     });
@@ -444,9 +450,14 @@ export abstract class BaseConnector implements SocialConnector {
         reason,
       };
 
+      const auditHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (this.authToken) {
+        auditHeaders['Authorization'] = `Bearer ${this.authToken}`;
+      }
+
       await fetch(this.runtimeUrl + '/mobile/command', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: auditHeaders,
         body: JSON.stringify({
           protocol_version: 'elaina.backend.v1.0',
           device_id: `social.${this.connectorId}`,

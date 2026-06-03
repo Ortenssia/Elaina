@@ -18,6 +18,7 @@ export class HealthReporter {
     private platform: string,
     private enabled: boolean,
     private reportUrl: string,
+    private authToken?: string,
     private reportIntervalMs: number = 30_000
   ) {}
 
@@ -77,9 +78,13 @@ export class HealthReporter {
     const report = async () => {
       try {
         const health = this.getHealth();
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (this.authToken) {
+          headers['Authorization'] = `Bearer ${this.authToken}`;
+        }
         const response = await fetch(this.reportUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             protocol_version: 'elaina.backend.v1.0',
             device_id: `social.${this.connectorId}`,

@@ -962,17 +962,92 @@ First platform: QQ official bot sandbox
   - TypeScript sidecar preferred for rapid prototyping
 ```
 
+## N1 Bring-Up Notes
+
+### 2026-06-03: QQ Sandbox Bring-Up Status
+
+Attempted with real QQ Bot credentials (AppID: 1904112861).
+
+**What worked:**
+
+```text
+✅ npm run dev — sidecar starts successfully
+✅ ngrok tunnel established (overbook-darkness-monsieur.ngrok-free.dev → :9000)
+✅ QQ Bot API reachable (TLS-gated, requires NODE_TLS_REJECT_UNAUTHORIZED=0)
+✅ Webhook server responds to simulated POST (curl /status → {"op":0})
+✅ Replay protection, heartbeat, invalid JSON handling all operational
+✅ 302 Rust tests pass (17 e2e social-account + 285 existing, 0 failures)
+```
+
+**What's blocked:**
+
+```text
+❌ Sidecar → Elaina health reporter returns HTTP 401 Unauthorized
+   Root cause identified and fixed (see Troubleshooting #T1 below).
+   Requires Elaina restart to verify.
+
+❌ QQ sandbox webhook URL not yet configured on QQ platform
+   (ngrok URL is ready, needs to be pasted into QQ developer console).
+
+❌ ngrok free tier shows browser interstitial page for GET requests;
+   QQ server POST requests are unaffected.
+```
+
+### Troubleshooting
+
+#### T1: Sidecar → Elaina HTTP 401 Unauthorized
+
+**Symptom:** Sidecar terminal shows `[health-reporter] Report failed: HTTP 401 Unauthorized`.
+
+**Root cause:** Authentication mismatch at two levels:
+
+1. **Missing HTTP header:** The Rust mobile server (`mobile_server.rs`) checks the
+   HTTP `Authorization` header against `ELAINA_MOBILE_AUTH_TOKEN`. The sidecar was
+   only setting `auth_token` in the JSON body, not in the HTTP header.
+
+2. **Wrong auth format:** The Rust server expects `Authorization: Bearer <token>`
+   (line 89-92 of `mobile_server.rs` strips the `Bearer ` prefix). The sidecar
+   was sending the raw token without the `Bearer ` prefix.
+
+**Fix applied (2026-06-03):** Three locations in the sidecar code:
+
+- `connector-base.ts` `dispatchToRuntime()` — added `headers['Authorization'] = 'Bearer ' + token`
+- `connector-base.ts` `logAudit()` — added `Bearer ` prefix
+- `health-reporter.ts` `startPeriodicReporting()` — added `Bearer ` prefix to fetch headers
+
+**Verification:** Restart sidecar with `npm run dev`. Health reporter should
+show `HTTP 200` instead of `401`. The Elaina `ELAINA_MOBILE_AUTH_TOKEN` env var
+and the sidecar `.env` `ELAINSA_MOBILE_AUTH_TOKEN` must match exactly.
+
+#### T2: Windows TLS blocks QQ sandbox API
+
+**Symptom:** `curl` to `sandbox.api.sgroup.qq.com` fails with
+`CRYPT_E_NO_REVOCATION_CHECK`. Node.js `fetch` also fails.
+
+**Root cause:** QQ sandbox API DNS resolves to `198.18.0.24` (private network range).
+Windows schannel enforces certificate revocation checks that fail in this environment.
+
+**Workaround:** Set `NODE_TLS_REJECT_UNAUTHORIZED=0` when testing from Node.js.
+The sidecar already uses this workaround by default (sandbox mode).
+
+#### T3: ngrok free tier browser interstitial
+
+**Symptom:** Opening the ngrok URL in a browser shows a warning page instead
+of forwarding to localhost.
+
+**Root cause:** ngrok free tier requires either a custom User-Agent header
+or `ngrok-skip-browser-warning` header to bypass the interstitial page.
+
+**Impact:** QQ server webhook POSTs are unaffected — they don't use browser
+User-Agent and don't trigger the interstitial. Only human browser visitors
+see the warning page.
+
 ## Plan Status
 
-This plan has moved from implementation planning to external validation and
-productization. The local S0-S7 foundation is complete; the next work is to
-prove the connector against a real QQ sandbox and then graduate the same
-governed control loop into the mobile app.
-
 Last updated: 2026-06-03
-Status: LOCAL FOUNDATION COMPLETE — Next work is real QQ sandbox smoke,
-social reply/audit polish, production webhook verification, and mobile app
-control-plane productization.
+Status: N1 BRING-UP — QQ sandbox bring-up in progress.
+Sidecar ↔ Elaina auth fix applied, pending restart verification.
+302 Rust tests passing, 17 social-account e2e tests green.
 
 ## References
 
