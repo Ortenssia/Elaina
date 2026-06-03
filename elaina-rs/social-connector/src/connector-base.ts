@@ -277,6 +277,7 @@ export abstract class BaseConnector implements SocialConnector {
     try {
       await this.dispatchToRuntime(envelope);
       this.health.recordDispatch();
+      this.health.setError(null);
       return { dispatched: true, reason: 'dispatched_to_runtime' };
     } catch (err) {
       this.health.setError(`Dispatch failed: ${(err as Error).message}`);
