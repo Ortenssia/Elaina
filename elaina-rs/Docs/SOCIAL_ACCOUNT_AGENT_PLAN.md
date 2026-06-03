@@ -1017,7 +1017,7 @@ Attempted with real QQ Bot credentials (AppID: 1904112861).
 
 **Verification:** Restart sidecar with `npm run dev`. Health reporter should
 show `HTTP 200` instead of `401`. The Elaina `ELAINA_MOBILE_AUTH_TOKEN` env var
-and the sidecar `.env` `ELAINSA_MOBILE_AUTH_TOKEN` must match exactly.
+and the sidecar `.env` `ELAINA_MOBILE_AUTH_TOKEN` must match exactly.
 
 #### T2: Windows TLS blocks QQ sandbox API
 
