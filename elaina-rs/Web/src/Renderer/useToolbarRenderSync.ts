@@ -1,30 +1,10 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect } from "react";
 import { syncRenderObject } from "./RenderObjectSync";
-import type { Bounds, HitRegion } from "../Service/commandBus";
-
-interface UseToolbarRenderSyncParams {
-  cameraOpen: boolean;
-  cameraPreviewRef: RefObject<HTMLDivElement | null>;
-  chatPanelRef: RefObject<HTMLDivElement | null>;
-  controlBarRef: RefObject<HTMLDivElement | null>;
-  badgesRef?: RefObject<HTMLDivElement | null>;
-  isControlsVisible: boolean;
-  keyboardOpen: boolean;
-  isFullScreenOverlay: boolean;
-}
+import type { Bounds } from "../Service/commandBus";
+import { HitRegionRegistry } from "./HitRegionRegistry";
 
 const TOOLBAR_OBJECT_ID = "renderer.toolbar";
 const TOOLBAR_Z_INDEX = 30;
-
-const boundsFromElement = (element: HTMLElement): Bounds => {
-  const rect = element.getBoundingClientRect();
-  return {
-    x: rect.left,
-    y: rect.top,
-    width: rect.width,
-    height: rect.height,
-  };
-};
 
 const mergeBounds = (left: Bounds | null, right: Bounds): Bounds => {
   if (!left) return right;
@@ -47,16 +27,7 @@ const fullViewportBounds = (): Bounds => ({
   height: window.innerHeight,
 });
 
-export const useToolbarRenderSync = ({
-  cameraOpen,
-  cameraPreviewRef,
-  chatPanelRef,
-  controlBarRef,
-  badgesRef,
-  isControlsVisible,
-  keyboardOpen,
-  isFullScreenOverlay,
-}: UseToolbarRenderSyncParams) => {
+export const useToolbarRenderSync = (isFullScreenOverlay: boolean) => {
   useEffect(() => {
     if (isFullScreenOverlay) {
       const bounds = fullViewportBounds();
@@ -69,57 +40,11 @@ export const useToolbarRenderSync = ({
     }
 
     const updateToolbarBounds = () => {
-      const hitRegions: HitRegion[] = [];
+      const hitRegions = HitRegionRegistry.getAll();
       let overallBounds: Bounds | null = null;
 
-      if (isControlsVisible && controlBarRef.current) {
-        const bounds = boundsFromElement(controlBarRef.current);
-        hitRegions.push({ id: "toolbar_body", bounds, behavior: "interactive" });
-        overallBounds = mergeBounds(overallBounds, bounds);
-      }
-
-      if (isControlsVisible && badgesRef && badgesRef.current) {
-        const badgesEl = badgesRef.current;
-        const rect = badgesEl.getBoundingClientRect();
-        const bounds = {
-          x: rect.left,
-          y: rect.top,
-          width: rect.width,
-          height: rect.height,
-        };
-
-        const interactiveEls = badgesEl.querySelectorAll(".pointer-events-auto");
-        interactiveEls.forEach((el, index) => {
-          const r = el.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) {
-            hitRegions.push({
-              id: `badge_interactive_${index}`,
-              bounds: {
-                x: r.left,
-                y: r.top,
-                width: r.width,
-                height: r.height,
-              },
-              behavior: "interactive",
-            });
-          }
-        });
-
-        if (interactiveEls.length > 0) {
-          overallBounds = mergeBounds(overallBounds, bounds);
-        }
-      }
-
-      if (keyboardOpen && chatPanelRef.current) {
-        const bounds = boundsFromElement(chatPanelRef.current);
-        hitRegions.push({ id: "chat_panel", bounds, behavior: "interactive" });
-        overallBounds = mergeBounds(overallBounds, bounds);
-      }
-
-      if (cameraOpen && cameraPreviewRef.current) {
-        const bounds = boundsFromElement(cameraPreviewRef.current);
-        hitRegions.push({ id: "camera_preview", bounds, behavior: "interactive" });
-        overallBounds = mergeBounds(overallBounds, bounds);
+      for (const region of hitRegions) {
+        overallBounds = mergeBounds(overallBounds, region.bounds);
       }
 
       const active = hitRegions.length > 0;
@@ -133,24 +58,11 @@ export const useToolbarRenderSync = ({
     };
 
     updateToolbarBounds();
-
-    let intervalId: number | undefined;
-    if (isControlsVisible || keyboardOpen || cameraOpen) {
-      intervalId = window.setInterval(updateToolbarBounds, 250);
-    }
+    const intervalId = window.setInterval(updateToolbarBounds, 250);
 
     return () => {
-      if (intervalId) window.clearInterval(intervalId);
+      window.clearInterval(intervalId);
       void syncRenderObject(TOOLBAR_OBJECT_ID, false, TOOLBAR_Z_INDEX, null, []);
     };
-  }, [
-    cameraOpen,
-    cameraPreviewRef,
-    chatPanelRef,
-    controlBarRef,
-    badgesRef,
-    isControlsVisible,
-    keyboardOpen,
-    isFullScreenOverlay,
-  ]);
+  }, [isFullScreenOverlay]);
 };

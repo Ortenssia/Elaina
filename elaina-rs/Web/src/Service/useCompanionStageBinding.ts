@@ -101,16 +101,7 @@ export const useCompanionStageBinding = ({
   const headerBadgesRef = useRef<HTMLDivElement | null>(null);
   const isControlsVisible = baseControlsVisible || cameraOpen;
 
-  useToolbarRenderSync({
-    cameraOpen,
-    cameraPreviewRef,
-    chatPanelRef,
-    controlBarRef,
-    badgesRef: headerBadgesRef,
-    isControlsVisible,
-    keyboardOpen,
-    isFullScreenOverlay,
-  });
+  useToolbarRenderSync(isFullScreenOverlay);
 
   const model: CompanionStageModel = {
     buildMark,

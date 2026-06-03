@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import MascotCanvas from "../components/MascotCanvas";
 import CameraPreview from "./CameraPreview";
 import ChatPanel from "./ChatPanel";
@@ -7,6 +7,7 @@ import HeaderBadges from "./HeaderBadges";
 import SpeechBubble from "./SpeechBubble";
 import UserSpeechBubble from "./UserSpeechBubble";
 import type { TtsServiceStatus } from "../Service/tts";
+import { useRegisterHitRegion } from "../Renderer/HitRegionRegistry";
 
 export interface CompanionStageModel {
   buildMark: string;
@@ -181,6 +182,8 @@ interface DraggableWrapperProps {
   children: React.ReactNode;
   className?: string;
   label: string;
+  activeInteraction?: boolean;
+  interactionQuery?: string;
 }
 
 function DraggableWrapper({
@@ -194,7 +197,10 @@ function DraggableWrapper({
   children,
   className = "",
   label,
+  activeInteraction = false,
+  interactionQuery,
 }: DraggableWrapperProps) {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
     startX: number;
     startY: number;
@@ -258,8 +264,51 @@ function DraggableWrapper({
     e.stopPropagation();
   };
 
+  const getHitRegions = useCallback(() => {
+    if (!wrapperRef.current) return [];
+    
+    if (isEditable) {
+      const rect = wrapperRef.current.getBoundingClientRect();
+      return [{
+        id: `draggable_${id}`,
+        bounds: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+        behavior: "interactive" as const
+      }];
+    }
+    
+    if (activeInteraction) {
+      if (interactionQuery) {
+        const els = wrapperRef.current.querySelectorAll(interactionQuery);
+        const regions: any[] = [];
+        els.forEach((el, index) => {
+          const rect = el.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            regions.push({
+              id: `draggable_${id}_child_${index}`,
+              bounds: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+              behavior: "interactive" as const
+            });
+          }
+        });
+        return regions;
+      } else {
+        const rect = wrapperRef.current.getBoundingClientRect();
+        return [{
+          id: `draggable_${id}`,
+          bounds: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+          behavior: "interactive" as const
+        }];
+      }
+    }
+    
+    return [];
+  }, [id, isEditable, activeInteraction, interactionQuery]);
+
+  useRegisterHitRegion(`draggable_wrapper_${id}`, isEditable || activeInteraction, getHitRegions);
+
   return (
     <div
+      ref={wrapperRef}
       style={{
         left: `${baseRect.left + offset.x}px`,
         top: `${baseRect.top + offset.y}px`,
@@ -442,6 +491,17 @@ export default function CompanionStage(props: CompanionStageProps) {
     saveLayoutOffsets({});
   };
 
+  const getCameraRegions = useCallback(() => {
+    if (!cameraPreviewRef.current) return [];
+    const rect = cameraPreviewRef.current.getBoundingClientRect();
+    return [{
+      id: "camera_preview",
+      bounds: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+      behavior: "interactive" as const
+    }];
+  }, []);
+  useRegisterHitRegion("camera_preview", cameraOpen, getCameraRegions);
+
   return (
     <>
       {isLayoutEditable && (
@@ -469,6 +529,8 @@ export default function CompanionStage(props: CompanionStageProps) {
         onOffsetChange={handleOffsetChange}
         className="z-50"
         label="顶部徽章"
+        activeInteraction={isControlsVisible}
+        interactionQuery=".pointer-events-auto"
       >
         <HeaderBadges
           panelRef={headerBadgesRef}
@@ -548,6 +610,7 @@ export default function CompanionStage(props: CompanionStageProps) {
         onOffsetChange={handleOffsetChange}
         className="z-50"
         label="输入框"
+        activeInteraction={keyboardOpen}
       >
         <ChatPanel
           panelRef={chatPanelRef}
@@ -579,6 +642,7 @@ export default function CompanionStage(props: CompanionStageProps) {
         onOffsetChange={handleOffsetChange}
         className="z-50"
         label="控制栏"
+        activeInteraction={isControlsVisible}
       >
         <ControlBar
           panelRef={controlBarRef}
