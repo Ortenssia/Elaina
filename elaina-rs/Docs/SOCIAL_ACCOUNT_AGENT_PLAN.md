@@ -976,21 +976,28 @@ Attempted with real QQ Bot credentials (AppID: 1904112861).
 ✅ QQ Bot API reachable (TLS-gated, requires NODE_TLS_REJECT_UNAUTHORIZED=0)
 ✅ Webhook server responds to simulated POST (curl /status → {"op":0})
 ✅ Replay protection, heartbeat, invalid JSON handling all operational
-✅ 302 Rust tests pass (17 e2e social-account + 285 existing, 0 failures)
+✅ 303 Rust tests pass (17 e2e social-account + mobile.social ACL coverage +
+   existing suite, 0 failures)
+✅ 2026-06-03 restart verification passed:
+   - /mobile/health returns 200 {"status":"ok","runtime":"connected"}
+   - /mobile/command settings_read returns ok=true
+   - update_connector_status returns ok=true
+   - simulated QQ /status webhook increments events_received=1 and
+     commands_dispatched=1 in Elaina connector status
 ```
 
 **What's blocked:**
 
 ```text
-❌ Sidecar → Elaina health reporter returns HTTP 401 Unauthorized
-   Root cause identified and fixed (see Troubleshooting #T1 below).
-   Requires Elaina restart to verify.
-
 ❌ QQ sandbox webhook URL not yet configured on QQ platform
    (ngrok URL is ready, needs to be pasted into QQ developer console).
 
 ❌ ngrok free tier shows browser interstitial page for GET requests;
    QQ server POST requests are unaffected.
+
+⚠ ELAINA_QQ_ALLOWED_SENDERS and ELAINA_QQ_ALLOWED_CONVERSATIONS are currently
+  empty in .env, which means open sender/conversation policy during local
+  bring-up. Fill them before exposing the connector to real QQ traffic.
 ```
 
 ### Troubleshooting
@@ -999,25 +1006,55 @@ Attempted with real QQ Bot credentials (AppID: 1904112861).
 
 **Symptom:** Sidecar terminal shows `[health-reporter] Report failed: HTTP 401 Unauthorized`.
 
-**Root cause:** Authentication mismatch at two levels:
+**Root cause:** Authentication mismatch across five levels:
 
-1. **Missing HTTP header:** The Rust mobile server (`mobile_server.rs`) checks the
+1. **Wrong `.env` key names:** The local `.env` used `ELAINSA_RUNTIME_URL` and
+   `ELAINSA_MOBILE_AUTH_TOKEN`, so the sidecar did not load the configured URL
+   or token. The keys must be `ELAINA_RUNTIME_URL` and
+   `ELAINA_MOBILE_AUTH_TOKEN`.
+
+2. **Missing HTTP header:** The Rust mobile server (`mobile_server.rs`) checks the
    HTTP `Authorization` header against `ELAINA_MOBILE_AUTH_TOKEN`. The sidecar was
    only setting `auth_token` in the JSON body, not in the HTTP header.
 
-2. **Wrong auth format:** The Rust server expects `Authorization: Bearer <token>`
+3. **Wrong auth format:** The Rust server expects `Authorization: Bearer <token>`
    (line 89-92 of `mobile_server.rs` strips the `Bearer ` prefix). The sidecar
    was sending the raw token without the `Bearer ` prefix.
 
-**Fix applied (2026-06-03):** Three locations in the sidecar code:
+4. **Missing body token on reporter/audit envelopes:** The HTTP relay accepts the
+   `Authorization` header, but the core `MobileCommandEnvelope` validation also
+   requires `auth_token` in the JSON body. `dispatchToRuntime()` already did this;
+   `health-reporter.ts` and `logAudit()` initially did not.
+
+5. **Static ACL gap:** `SettingsWrite` had a social-action whitelist, but the
+   static `SecurityGuard` ACL did not allow `mobile.social.*` sources to reach
+   that whitelist.
+
+**Fix applied (2026-06-03):**
 
 - `connector-base.ts` `dispatchToRuntime()` — added `headers['Authorization'] = 'Bearer ' + token`
 - `connector-base.ts` `logAudit()` — added `Bearer ` prefix
 - `health-reporter.ts` `startPeriodicReporting()` — added `Bearer ` prefix to fetch headers
+- `connector-base.ts` `logAudit()` — added `auth_token` to the envelope body
+- `health-reporter.ts` `startPeriodicReporting()` — added `auth_token` to the envelope body
+- `interface/security.rs` — added `mobile.social.*` to the `SettingsWrite` ACL
+- `start_elaina.bat` — loads `ELAINA_RUNTIME_URL` and
+  `ELAINA_MOBILE_AUTH_TOKEN` from `social-connector/.env` and sets
+  `ELAINA_MOBILE_HTTP_PORT` before launching `elaina-tauri.exe`
 
-**Verification:** Restart sidecar with `npm run dev`. Health reporter should
-show `HTTP 200` instead of `401`. The Elaina `ELAINA_MOBILE_AUTH_TOKEN` env var
-and the sidecar `.env` `ELAINA_MOBILE_AUTH_TOKEN` must match exactly.
+**Verification:** Restart Elaina through `start_elaina.bat`, then restart
+sidecar with `npm run dev`. The current local verification passes:
+
+```text
+/mobile/health                         -> HTTP 200, status=ok
+/mobile/command settings_read           -> HTTP 200, ok=true
+/mobile/command update_connector_status -> HTTP 200, ok=true
+simulated QQ /status webhook            -> HTTP 200 {"op":0}
+Elaina social_account status            -> events_received=1, commands_dispatched=1
+```
+
+The Elaina `ELAINA_MOBILE_AUTH_TOKEN` env var and the sidecar `.env`
+`ELAINA_MOBILE_AUTH_TOKEN` must match exactly.
 
 #### T2: Windows TLS blocks QQ sandbox API
 
@@ -1046,8 +1083,11 @@ see the warning page.
 
 Last updated: 2026-06-03
 Status: N1 BRING-UP — QQ sandbox bring-up in progress.
-Sidecar ↔ Elaina auth fix applied, pending restart verification.
-302 Rust tests passing, 17 social-account e2e tests green.
+Sidecar ↔ Elaina local restart verification passed.
+Remaining external work: configure QQ sandbox webhook URL, fill sender/group
+allowlists, and run real QQ inbound/outbound smoke.
+303 Rust tests passing after ACL fix; social-connector TypeScript check/build
+also pass after the restart fix.
 
 ## References
 

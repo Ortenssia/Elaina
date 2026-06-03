@@ -87,6 +87,7 @@ export class HealthReporter {
           headers,
           body: JSON.stringify({
             protocol_version: 'elaina.backend.v1.0',
+            auth_token: this.authToken,
             device_id: `social.${this.connectorId}`,
             target: 'runtime.elaina',
             kind: 'settings_write',

@@ -79,12 +79,14 @@ impl Default for SecurityGuard {
             vec!["system.vision".to_string(), "ui.frontend".to_string()],
         );
 
-        // 3. Settings Write: only allowed for system.settings, ui.frontend
+        // 3. Settings Write: only allowed for system settings, UI, runtime
+        // action loop, and governed social connector status/audit writes.
         acl.insert(
             CommandKind::SettingsWrite,
             vec![
                 "system.settings".to_string(),
                 "runtime.action_loop".to_string(),
+                "mobile.social.*".to_string(),
                 "ui.frontend".to_string(),
             ],
         );
@@ -248,5 +250,19 @@ mod tests {
             .allowed_sources
             .iter()
             .any(|source| source == "ui.frontend"));
+    }
+
+    #[test]
+    fn settings_write_allows_mobile_social_connector_sources() {
+        let guard = SecurityGuard::new();
+        let cmd = AppCommand::new(
+            "cmd_1",
+            "mobile.social.qq_bot_elaina_lab",
+            "runtime.elaina",
+            CommandKind::SettingsWrite,
+        );
+
+        let decision = guard.authorize(&cmd);
+        assert!(decision.allowed);
     }
 }
