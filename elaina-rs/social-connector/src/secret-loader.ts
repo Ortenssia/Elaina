@@ -6,9 +6,9 @@
 export interface PlatformSecrets {
   /** QQ bot AppID */
   appId: string;
-  /** QQ bot Token (for websocket/webhook auth) */
-  token: string;
-  /** QQ bot AppSecret (for API signing) */
+  /** Legacy QQ bot Token, if the platform page still exposes one. */
+  token?: string;
+  /** QQ bot AppSecret/clientSecret, used to mint app access tokens. */
   appSecret: string;
 }
 
@@ -20,18 +20,20 @@ const ENV_PREFIX = 'ELAINA_QQ';
  *
  * Expected env vars:
  *   ELAINA_QQ_APP_ID      — Bot AppID
- *   ELAINA_QQ_TOKEN       — Bot Token
  *   ELAINA_QQ_APP_SECRET  — Bot AppSecret
+ *
+ * Optional legacy env var:
+ *   ELAINA_QQ_TOKEN       — Bot Token, retained for older console surfaces
  *
  * Throws if any required variable is missing.
  */
 export function loadQQSecrets(): PlatformSecrets {
   const appId = requireEnv('ELAINA_QQ_APP_ID');
-  const token = requireEnv('ELAINA_QQ_TOKEN');
+  const token = process.env.ELAINA_QQ_TOKEN?.trim() || undefined;
   const appSecret = requireEnv('ELAINA_QQ_APP_SECRET');
 
   // Basic validation: non-empty, no placeholder values
-  for (const [key, val] of Object.entries({ appId, token, appSecret })) {
+  for (const [key, val] of Object.entries({ appId, appSecret })) {
     if (val.trim().length === 0) {
       throw new Error(`Secret ${ENV_PREFIX}_${key.toUpperCase()} is empty`);
     }
@@ -41,6 +43,12 @@ export function loadQQSecrets(): PlatformSecrets {
         `Set real values before starting the connector.`
       );
     }
+  }
+  if (token && (token.startsWith('your-') || token === 'changeme' || token === 'PLACEHOLDER')) {
+    throw new Error(
+      `Secret ${ENV_PREFIX}_TOKEN appears to be a placeholder. ` +
+      `Set a real value or remove it before starting the connector.`
+    );
   }
 
   return { appId, token, appSecret };
@@ -52,7 +60,7 @@ export function loadQQSecrets(): PlatformSecrets {
  */
 export function redactSecrets(text: string, secrets: PlatformSecrets): string {
   let result = text;
-  const toRedact = [secrets.appId, secrets.token, secrets.appSecret];
+  const toRedact = [secrets.appId, secrets.token, secrets.appSecret].filter(Boolean);
   for (const secret of toRedact) {
     if (secret && secret.length > 4) {
       // Replace all but first/last 2 chars with REDACTED

@@ -416,7 +416,7 @@ Use the official QQ Bot route:
 ```text
 QQ open platform bot
   -> sandbox first
-  -> WebSocket/webhook event receiver
+  -> Gateway/WebSocket event receiver
   -> connector command parser
   -> PC Elaina /mobile/command or future /social/events
   -> status/draft reply through official send API
@@ -425,11 +425,14 @@ QQ open platform bot
 Important QQ constraints from the official documentation:
 
 ```text
-QQ Bot uses an open platform with API and webhook events.
+QQ Bot uses an open platform with API, Gateway/WebSocket events, and webhook
+events on older/developer-console surfaces.
 Bots have setup, review, release, and usage-scope configuration.
 Sandbox environments are available for configured channels/groups/accounts.
 AppID, Token, and AppSecret are sensitive and must not be exposed.
-IP whitelist and sandbox/formal API endpoint behavior can affect deployment.
+IP whitelist and sandbox/formal API endpoint behavior can affect webhook
+deployment. The newer OpenClaw-style QQ robot page may not expose webhook
+callback settings at all, so the connector must support outbound Gateway mode.
 ```
 
 Recommended implementation:
@@ -445,6 +448,13 @@ Runtime authority:
 Transport:
   Use current POST /mobile/command for first proof.
   Add /social/events after the social event model is implemented.
+
+QQ inbound mode:
+  Primary: Gateway/WebSocket, because the current QQ robot list page only
+  exposes AppID/AppSecret and "scan to chat"; it does not expose the old
+  developer callback URL page.
+  Compatibility: webhook receiver remains available for local fixture tests
+  and older QQ developer-console surfaces.
 
 Secrets:
   Store in environment variables or OS secret store.
@@ -528,10 +538,13 @@ authorized API route exists.
 - Add secret loading through environment variables or OS secret store.
 - Add allowlist/rate-limit policy.
 
-### S3: QQ Sandbox Connector [Local Complete; External QQ Smoke Pending]
+### S3: QQ Sandbox Connector [Gateway Implemented; Live Credential Smoke Pending]
 
 - Create QQ bot in sandbox.
 - Receive inbound events.
+- Support `ELAINA_QQ_RECEIVER_MODE=gateway` for current QQ robot pages that do
+  not expose callback URL settings.
+- Retain webhook mode for local simulation and older developer-console setups.
 - Parse `/elaina`, `/coding`, `/status`, `/approve`, `/reject`, `/cancel`,
   and `/diff`.
 - Forward governed envelopes to PC Elaina.
@@ -618,17 +631,24 @@ Setup tasks:
    - ELAINA_RUNTIME_URL
    - ELAINA_MOBILE_AUTH_TOKEN
    - ELAINA_QQ_APP_ID
-   - ELAINA_QQ_TOKEN
    - ELAINA_QQ_APP_SECRET
+   - ELAINA_QQ_RECEIVER_MODE=gateway
+   - ELAINA_QQ_GATEWAY_INTENTS=GROUP_AND_C2C_EVENT,PUBLIC_GUILD_MESSAGES
    - ELAINA_QQ_ALLOWED_SENDERS
    - ELAINA_QQ_ALLOWED_CONVERSATIONS
-4. For sandbox only, set QQ_SANDBOX_MODE=true.
-5. If needed, set QQ_WEBHOOK_PORT, QQ_WEBHOOK_PATH, and QQ_API_BASE.
+4. ELAINA_QQ_TOKEN is optional legacy metadata; current Gateway auth mints an
+   app access token from AppID + AppSecret.
+5. For sandbox only, set QQ_SANDBOX_MODE=true and use the sandbox QQ_API_BASE.
+   For the current OpenClaw-style robot page, use Gateway mode first.
 6. Start PC Elaina with matching ELAINA_MOBILE_AUTH_TOKEN and
    ELAINA_MOBILE_HTTP_PORT.
-7. Run the connector with npm run dev.
-8. Expose the webhook path through a temporary tunnel or LAN-reachable URL and
-   register it in the QQ sandbox console.
+7. Run the connector with npm run start.
+8. Watch social-connector/logs/qq-gateway.stderr.log and stdout.log. A healthy
+   Gateway run reaches QQ access-token fetch, gateway discovery, socket connect,
+   Hello, Identify, and READY.
+9. Webhook-only setup: if an older QQ developer console exposes callback URL
+   settings, set ELAINA_QQ_RECEIVER_MODE=webhook, expose QQ_WEBHOOK_PATH, and
+   register that callback URL. This is no longer the primary route.
 ```
 
 Smoke commands:
@@ -673,7 +693,40 @@ The user can operate a minimal coding loop from QQ while PC UI keeps the source,
 approval, and audit state inspectable.
 ```
 
-### N3: Production Webhook Integrity
+### N3: Gateway Reliability And Credential Recovery
+
+Goal: make the QQ connector reliable on the current no-callback QQ robot page.
+
+Tasks:
+
+```text
+- Keep `npm run start` on `node --use-system-ca` for Windows TLS compatibility.
+- Add a dedicated credential check command that calls getAppAccessToken without
+  printing AppSecret or access token values.
+- Persist no access token to disk; cache it only in connector memory and refresh
+  before expiry.
+- Expand Gateway tests with synthetic Hello, READY, Dispatch, HeartbeatACK,
+  Reconnect, and InvalidSession frames.
+- Add operator-facing diagnostics for:
+  invalid appid or secret,
+  sandbox/formal API base mismatch,
+  missing sandbox user/group allowlist,
+  Gateway connect timeout,
+  and reconnect limit reached.
+```
+
+Exit criteria:
+
+```text
+The connector can run in Gateway mode for a full smoke session, receive a real
+QQ `/status` message, write connector health into Elaina, and keep reconnecting
+without exposing credentials.
+```
+
+### N4: Production Webhook Integrity
+
+Compatibility goal: keep webhook mode safe for older QQ developer-console
+surfaces that still expose callback URL settings.
 
 Goal: make the connector safe outside sandbox.
 
@@ -696,7 +749,7 @@ Non-sandbox webhook traffic is rejected unless the QQ signature, timestamp,
 allowlist, and replay checks all pass.
 ```
 
-### N4: Mobile-App Control Plane Handoff
+### N5: Mobile-App Control Plane Handoff
 
 Goal: graduate the QQ connector from "temporary mobile-like surface" into a
 broader mobile control plane.
@@ -718,7 +771,7 @@ A phone app can perform the same governed operations currently proven by the QQ
 connector, while Codex and Claude Code continue to run only on the PC.
 ```
 
-### N5: Personal Account Manual-Assist Experiment
+### N6: Personal Account Manual-Assist Experiment
 
 Goal: allow experiments with a dedicated personal test account without turning
 it into hidden account simulation.
@@ -990,13 +1043,30 @@ Attempted with real QQ Bot credentials (AppID: 1904112861).
    - direct local /coding fake reaches the runtime but is rejected by the
      coding-agent security grant gate, now surfaced as connector health error
      instead of being silently counted as dispatched
+✅ 2026-06-03 Gateway implementation pass:
+   - QQConnector now supports ELAINA_QQ_RECEIVER_MODE=gateway
+   - Gateway mode mints QQ app access tokens from AppID + AppSecret
+   - Gateway discovery uses QQ_API_BASE /gateway
+   - WebSocket Hello -> Identify -> heartbeat -> Dispatch handling implemented
+   - READY clears connector health error
+   - Reconnect, InvalidSession, and reconnect limit handling implemented
+   - C2C_MESSAGE_CREATE, GROUP_AT_MESSAGE_CREATE, DIRECT_MESSAGE_CREATE,
+     AT_MESSAGE_CREATE, and MESSAGE_CREATE translate into SocialInboundEvent
+   - npm run start uses node --use-system-ca for Windows TLS compatibility
+   - npm run check and npm run build pass
 ```
 
 **What's blocked:**
 
 ```text
-❌ QQ sandbox webhook URL not yet configured on QQ platform
-   (ngrok URL is ready, needs to be pasted into QQ developer console).
+❌ Live QQ Gateway smoke is blocked by credentials:
+   QQ getAppAccessToken currently returns "invalid appid or secret" for the
+   local .env values. This means the code reached the QQ token endpoint, but
+   the AppID/AppSecret pair must be refreshed from the current QQ robot page.
+
+❌ The current OpenClaw-style QQ robot list page does not expose the old
+   "Development / Callback URL" settings, so ngrok/webhook is no longer a
+   viable primary route for this bot.
 
 ❌ /coding over social connector still needs an explicit grant/product decision:
    current runtime error is "Capability 'capability.coding_agent_start_session'
@@ -1004,9 +1074,6 @@ Attempted with real QQ Bot credentials (AppID: 1904112861).
    'mobile.social.qq_bot_elaina_lab'". /status works; /coding should either
    create a planned start-session approval without direct grant, or require an
    operator-created security grant before external use.
-
-❌ ngrok free tier shows browser interstitial page for GET requests;
-   QQ server POST requests are unaffected.
 
 ⚠ ELAINA_QQ_ALLOWED_SENDERS and ELAINA_QQ_ALLOWED_CONVERSATIONS are currently
   empty in .env, which means open sender/conversation policy during local
@@ -1069,16 +1136,24 @@ Elaina social_account status            -> events_received=1, commands_dispatche
 The Elaina `ELAINA_MOBILE_AUTH_TOKEN` env var and the sidecar `.env`
 `ELAINA_MOBILE_AUTH_TOKEN` must match exactly.
 
-#### T2: Windows TLS blocks QQ sandbox API
+#### T2: Windows TLS blocks QQ API
 
 **Symptom:** `curl` to `sandbox.api.sgroup.qq.com` fails with
-`CRYPT_E_NO_REVOCATION_CHECK`. Node.js `fetch` also fails.
+`CRYPT_E_NO_REVOCATION_CHECK` or Node.js `fetch` fails with
+`unable to verify the first certificate`.
 
-**Root cause:** QQ sandbox API DNS resolves to `198.18.0.24` (private network range).
-Windows schannel enforces certificate revocation checks that fail in this environment.
+**Root cause:** Windows and Node may use different certificate stores. Node's
+bundled CA set can reject QQ/Tencent-chain certificates that Windows trusts.
 
-**Workaround:** Set `NODE_TLS_REJECT_UNAUTHORIZED=0` when testing from Node.js.
-The sidecar already uses this workaround by default (sandbox mode).
+**Fix applied (2026-06-03):** `social-connector/package.json` now runs:
+
+```text
+node --use-system-ca dist/index.js
+```
+
+This keeps TLS verification enabled while letting Node use the Windows system
+certificate store. Do not use `NODE_TLS_REJECT_UNAUTHORIZED=0` for the normal
+connector path.
 
 #### T3: ngrok free tier browser interstitial
 
@@ -1120,13 +1195,17 @@ commands from being counted as successful dispatches.
 ## Plan Status
 
 Last updated: 2026-06-03
-Status: N1 BRING-UP — QQ sandbox bring-up in progress.
-Sidecar ↔ Elaina local restart verification passed.
-Remaining external work: configure QQ sandbox webhook URL, fill sender/group
-allowlists, decide the /coding grant/planned-session route, and run real QQ
-inbound/outbound smoke.
+Status: N1 BRING-UP — Gateway route implemented; live QQ credential smoke
+pending.
+Sidecar ↔ Elaina local restart verification passed. QQ Gateway implementation,
+token fetch path, gateway discovery path, heartbeat, dispatch translation, and
+reconnect handling are in code.
+Remaining external work: refresh the current QQ robot AppID/AppSecret pair in
+social-connector/.env, run real QQ `/status` inbound smoke over Gateway, fill
+sender/group allowlists, decide the /coding grant/planned-session route, and run
+real QQ outbound reply smoke.
 303 Rust tests passing after ACL fix; social-connector TypeScript check/build
-also pass after the restart fix.
+also pass after the Gateway implementation.
 
 ## References
 
