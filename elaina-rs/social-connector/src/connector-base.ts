@@ -423,6 +423,17 @@ export abstract class BaseConnector implements SocialConnector {
         `Runtime returned HTTP ${response.status}: ${response.statusText}. Body: ${body.substring(0, 200)}`
       );
     }
+
+    const result = await response.json().catch(() => null) as {
+      ok?: boolean;
+      status?: string;
+      error?: { message?: string; code?: string };
+    } | null;
+    if (result && result.ok === false) {
+      throw new Error(
+        `Runtime command failed: ${result.error?.message || result.error?.code || result.status || 'unknown error'}`
+      );
+    }
   }
 
   // ── Audit helper ────────────────────────────────────────────────────

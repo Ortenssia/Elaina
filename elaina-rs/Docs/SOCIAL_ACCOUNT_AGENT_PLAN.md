@@ -984,6 +984,12 @@ Attempted with real QQ Bot credentials (AppID: 1904112861).
    - update_connector_status returns ok=true
    - simulated QQ /status webhook increments events_received=1 and
      commands_dispatched=1 in Elaina connector status
+✅ 2026-06-03 local command bridge retest:
+   - direct local /status webhook increments events_received and
+     commands_dispatched
+   - direct local /coding fake reaches the runtime but is rejected by the
+     coding-agent security grant gate, now surfaced as connector health error
+     instead of being silently counted as dispatched
 ```
 
 **What's blocked:**
@@ -991,6 +997,13 @@ Attempted with real QQ Bot credentials (AppID: 1904112861).
 ```text
 ❌ QQ sandbox webhook URL not yet configured on QQ platform
    (ngrok URL is ready, needs to be pasted into QQ developer console).
+
+❌ /coding over social connector still needs an explicit grant/product decision:
+   current runtime error is "Capability 'capability.coding_agent_start_session'
+   requires an explicit security grant for source
+   'mobile.social.qq_bot_elaina_lab'". /status works; /coding should either
+   create a planned start-session approval without direct grant, or require an
+   operator-created security grant before external use.
 
 ❌ ngrok free tier shows browser interstitial page for GET requests;
    QQ server POST requests are unaffected.
@@ -1079,13 +1092,39 @@ or `ngrok-skip-browser-warning` header to bypass the interstitial page.
 User-Agent and don't trigger the interstitial. Only human browser visitors
 see the warning page.
 
+#### T4: Social /coding reaches runtime but is rejected by security grant
+
+**Symptom:** Local `/coding fake ...` webhook returns `{"op":0}`, but no coding
+session is created.
+
+**Observed runtime result:** HTTP `/mobile/command` returns `ok=false` with:
+
+```text
+Capability 'capability.coding_agent_start_session' requires an explicit
+security grant for source 'mobile.social.qq_bot_elaina_lab'
+```
+
+**Fix applied:** `connector-base.ts` now parses the `CommandResult` body after
+HTTP 200 and treats `ok:false` as a dispatch error. This prevents failed runtime
+commands from being counted as successful dispatches.
+
+**Remaining product decision:** choose one path before real `/coding` exposure:
+
+```text
+1. Social /coding creates a planned coding-agent session and approval card
+   without directly invoking start_session.
+2. Operator grants mobile.social.<connector_id> access to
+   capability.coding_agent_start_session for controlled tests.
+```
+
 ## Plan Status
 
 Last updated: 2026-06-03
 Status: N1 BRING-UP — QQ sandbox bring-up in progress.
 Sidecar ↔ Elaina local restart verification passed.
 Remaining external work: configure QQ sandbox webhook URL, fill sender/group
-allowlists, and run real QQ inbound/outbound smoke.
+allowlists, decide the /coding grant/planned-session route, and run real QQ
+inbound/outbound smoke.
 303 Rust tests passing after ACL fix; social-connector TypeScript check/build
 also pass after the restart fix.
 
