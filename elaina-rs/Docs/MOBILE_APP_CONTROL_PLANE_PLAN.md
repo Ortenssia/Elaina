@@ -45,6 +45,22 @@ backend loop. A real phone app still needs pairing, LAN/relay exposure, event
 streaming, and device management before it should be treated as a production
 remote-control surface.
 
+Social/message connector foundation now also exists locally:
+
+```text
+social-connector TypeScript sidecar
+  -> QQ sandbox webhook receiver
+  -> slash-command parser
+  -> allowlist/rate/replay policy
+  -> MobileCommandEnvelope
+  -> PC /mobile/command
+```
+
+This is useful because QQ can act as a temporary mobile-like control surface
+while the dedicated phone app is still unbuilt. It does not change the mobile
+architecture: PC Elaina remains the authority and Codex/Claude Code remain PC
+tools.
+
 ## Framework Decision
 
 Recommended first implementation:
@@ -308,8 +324,9 @@ Bind allowed senders/groups before enabling coding-agent requests.
 
 This prototype is enough to test agent-coding interaction before the dedicated
 mobile app exists because the PC backend already accepts governed mobile-style
-commands. The missing work is the connector itself plus event/status reply
-formatting.
+commands. The local connector foundation now exists. The remaining work is real
+QQ sandbox credentials, webhook registration, allowlisted sender/group testing,
+runtime result formatting, and production signature verification.
 
 QQ official documentation:
 
@@ -351,13 +368,27 @@ https://bot.q.qq.com/wiki/
 - Stream filtered `ObjectEvent` envelopes to paired devices.
 - Add polling fallback for unstable networks.
 
-### M5: QQ Connector Prototype
+### M5: QQ Connector Prototype [Local Sidecar Foundation Complete; Real QQ Smoke Pending]
 
 - Build an authorized QQ bot connector as a sidecar process or plugin following
   [SOCIAL_ACCOUNT_AGENT_PLAN.md](./SOCIAL_ACCOUNT_AGENT_PLAN.md).
 - Normalize QQ sender/group metadata into device identity.
 - Forward only governed envelopes to PC Elaina.
 - Summarize status, approval cards, and terminal outcomes back to QQ.
+
+Current status:
+
+```text
+Done locally:
+  TypeScript sidecar, QQ webhook receiver, command parser, allowlist/rate/replay
+  policy, health reporting, env secret loading, and MobileCommandEnvelope
+  dispatch.
+
+Pending externally:
+  Real QQ sandbox bot, live webhook URL, allowlisted sender/conversation IDs,
+  inbound /coding smoke, outbound status replies, and non-sandbox Ed25519
+  verification.
+```
 
 ### M6: Hardening
 
@@ -367,6 +398,98 @@ https://bot.q.qq.com/wiki/
 - Remote relay design, if needed.
 - Notification strategy.
 - Threat model review for mobile-originated approvals.
+
+## Next Mobile Product Update Plan
+
+The next mobile work should proceed only after the QQ/social connector proves
+the same command-envelope loop from an external surface.
+
+### MP0: Social Connector External Smoke
+
+Dependency: [SOCIAL_ACCOUNT_AGENT_PLAN.md](./SOCIAL_ACCOUNT_AGENT_PLAN.md) N1-N3.
+
+Exit criteria:
+
+```text
+An external QQ sandbox message can create/read/approve/reject/cancel/diff a
+coding-agent session through PC Elaina without exposing shell, git, filesystem,
+Codex, Claude Code, MCP, or secret authority to the connector.
+```
+
+### MP1: Shared TypeScript Protocol Client
+
+Tasks:
+
+```text
+- Extract a small protocol client from Web/src/Service/commandBus.ts patterns.
+- Keep DTOs aligned with MobileCommandEnvelope and coding-agent command payloads.
+- Add fixture tests for mobile and social-originated envelopes.
+- Keep auth token handling outside logged payloads.
+```
+
+Exit criteria:
+
+```text
+Web, mobile prototype, and social connector can all construct the same governed
+command shapes without copying fragile ad hoc JSON.
+```
+
+### MP2: Pairing And Device Registry
+
+Tasks:
+
+```text
+- PC settings scope for mobile devices.
+- One-time QR pairing code.
+- Hashed per-device tokens.
+- Device revoke/rotate/list actions.
+- Reject unknown, revoked, or expired devices.
+```
+
+Exit criteria:
+
+```text
+A phone is a named, revocable principal instead of a shared anonymous token.
+```
+
+### MP3: React Native/Expo App Shell
+
+Tasks:
+
+```text
+- Pairing screen.
+- Conversation screen.
+- Coding session list.
+- Session detail with status, log tail, diff summary, artifacts, and recovery.
+- Structured approval cards for start_session, commit, merge, push, reset,
+  delete, dependency_install, and dangerous_command.
+```
+
+Exit criteria:
+
+```text
+The phone can operate the same coding-agent lifecycle currently exposed by the
+desktop OS Console, while PC Elaina keeps all execution authority.
+```
+
+### MP4: Event Stream And Notifications
+
+Tasks:
+
+```text
+- Add WebSocket or SSE /mobile/events.
+- Stream filtered ObjectEvent envelopes to paired devices.
+- Keep polling fallback.
+- Add notification strategy for new approvals, finished sessions, failed
+  sessions, and lost-process recovery.
+```
+
+Exit criteria:
+
+```text
+The mobile app can follow long-running Codex/Claude Code work without becoming a
+terminal or remote shell.
+```
 
 ## Acceptance Gates
 

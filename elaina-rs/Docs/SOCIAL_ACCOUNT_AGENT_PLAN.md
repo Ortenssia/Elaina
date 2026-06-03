@@ -24,6 +24,59 @@ Elaina must not bypass platform rules or impersonate the user invisibly.
 Every external action is scoped, audited, and reversible where possible.
 ```
 
+## Current Implementation Baseline
+
+Last verified: 2026-06-03.
+
+The local S0-S7 foundation is implemented and committed. This means the project
+now has an executable social-account connector route, not only a planning
+document.
+
+Implemented foundation:
+
+```text
+Rust runtime
+  - normalized social account DTOs
+  - bounded inbox/draft/audit/status persistence
+  - settings_read/settings_write scopes for connector status, inbox, drafts,
+    audit, connector policy, draft approval/rejection/send, and purge actions
+  - mobile-compatible dispatch path for social-originated coding commands
+
+Web UI
+  - Settings social-account panel
+  - connector status, inbox, drafts, approval controls, audit surface
+
+TypeScript sidecar
+  - social-connector package with reproducible package-lock
+  - connector policy, allowlist, rate limits, replay protection, health report
+  - QQ webhook receiver, event normalization, command parser, send API wrapper
+  - env-based secret loading with ELAINA_* naming
+
+Coding-agent bridge
+  - /coding -> capability.coding_agent_start_session
+  - /status -> coding-agent session list/detail
+  - /approve and /reject -> capability.coding_agent_approve_step
+  - /cancel -> capability.coding_agent_cancel_session
+  - /diff -> capability.coding_agent_collect_diff
+```
+
+Current verification:
+
+```text
+npm run check                         # social-connector TypeScript check
+cargo check --workspace               # Rust workspace check
+cargo test -p elaina-core -- --test-threads=1
+npm run build                         # Web build
+```
+
+Known external gap:
+
+```text
+The code is locally executable, but it has not yet completed a real QQ sandbox
+round trip with live platform credentials, a configured webhook URL, allowlisted
+sender/conversation IDs, and a real inbound/outbound message smoke test.
+```
+
 ## Recommended Account Model
 
 Use this priority order:
@@ -455,27 +508,27 @@ authorized API route exists.
 
 ## Implementation Slices
 
-### S0: Policy And Documented Contract
+### S0: Policy And Documented Contract [Complete]
 
 - Finalize this plan.
 - Add threat model notes for social account data, outbound messaging, and
   account credentials.
 - Decide first platform: QQ official bot sandbox.
 
-### S1: Social Event And Draft Models
+### S1: Social Event And Draft Models [Complete]
 
 - Add normalized event/draft DTOs under `interface`.
 - Add storage for bounded inbox, drafts, connector status, and audit trail.
 - Add settings scopes for social accounts, inbox, drafts, and audit.
 
-### S2: Connector Runtime Boundary
+### S2: Connector Runtime Boundary [Complete]
 
 - Implement a connector runner as a sidecar process or plugin.
 - Add connector health/status reporting.
 - Add secret loading through environment variables or OS secret store.
 - Add allowlist/rate-limit policy.
 
-### S3: QQ Sandbox Connector
+### S3: QQ Sandbox Connector [Local Complete; External QQ Smoke Pending]
 
 - Create QQ bot in sandbox.
 - Receive inbound events.
@@ -484,7 +537,7 @@ authorized API route exists.
 - Forward governed envelopes to PC Elaina.
 - Reply with concise status over official QQ send APIs.
 
-### S4: Approval And Draft UI
+### S4: Approval And Draft UI [Complete]
 
 - Add OS Console social account panel:
   - connector status
@@ -495,7 +548,7 @@ authorized API route exists.
 - Add outbound preview and approve/reject controls.
 - Reuse mobile approval semantics where possible.
 
-### S5: Coding-Agent Integration
+### S5: Coding-Agent Integration [Local Complete; External QQ Smoke Pending]
 
 - Bridge authorized `/coding` messages into planned coding sessions.
 - Return session IDs, approval IDs, status, log-tail summaries, and diff
@@ -503,14 +556,14 @@ authorized API route exists.
 - Keep commit/merge/push/reset/delete/dependency/danger approvals on the same
   `coding_agent_approve_step` path.
 
-### S6: Memory And Life OS Integration
+### S6: Memory And Life OS Integration [Complete Foundation]
 
 - Add opt-in memory policy.
 - Summarize trusted social interactions as World artifacts or bounded audit
   notes before considering long-term memory.
 - Keep public/group traffic separate from intimate relationship memory.
 
-### S7: Hardening
+### S7: Hardening [Complete Foundation; Production Signature Pending]
 
 - Add replay protection.
 - Add connector secret rotation.
@@ -518,6 +571,177 @@ authorized API route exists.
 - Add rate-limit and abuse tests.
 - Add platform outage/retry handling.
 - Add compliance checklist per platform.
+
+## Next Update Plan
+
+The next work should not add another broad planning document. It should close
+the external execution loop in small, observable steps.
+
+### N0: Protocol Mapping Close-Out
+
+Status: complete locally.
+
+Purpose: make the sidecar command grammar match the backend capability surface
+before real QQ traffic reaches the runtime.
+
+Required behavior:
+
+```text
+/coding <request>              -> start a Codex session by default
+/coding codex <request>        -> start a Codex session
+/coding claude_code <request>  -> start a Claude Code session
+/status                        -> list coding-agent sessions
+/status <session_id>           -> read one coding-agent session
+/approve <approval_id>         -> approve through coding_agent_approve_step
+/reject <approval_id>          -> reject through coding_agent_approve_step
+/cancel <session_id>           -> cancel the default social adapter session
+/diff <session_id>             -> collect the coding-agent diff
+```
+
+Verification:
+
+```text
+cd social-connector
+npm run check
+```
+
+### N1: Real QQ Sandbox Bring-Up
+
+Goal: prove that an official QQ sandbox bot can reach PC Elaina.
+
+Setup tasks:
+
+```text
+1. Create or select the QQ sandbox bot from the official QQ bot platform.
+2. Copy social-connector/.env.example to social-connector/.env.
+3. Fill:
+   - ELAINA_RUNTIME_URL
+   - ELAINA_MOBILE_AUTH_TOKEN
+   - ELAINA_QQ_APP_ID
+   - ELAINA_QQ_TOKEN
+   - ELAINA_QQ_APP_SECRET
+   - ELAINA_QQ_ALLOWED_SENDERS
+   - ELAINA_QQ_ALLOWED_CONVERSATIONS
+4. For sandbox only, set QQ_SANDBOX_MODE=true.
+5. If needed, set QQ_WEBHOOK_PORT, QQ_WEBHOOK_PATH, and QQ_API_BASE.
+6. Start PC Elaina with matching ELAINA_MOBILE_AUTH_TOKEN and
+   ELAINA_MOBILE_HTTP_PORT.
+7. Run the connector with npm run dev.
+8. Expose the webhook path through a temporary tunnel or LAN-reachable URL and
+   register it in the QQ sandbox console.
+```
+
+Smoke commands:
+
+```text
+/status
+/coding codex make a tiny harmless inspection of the current repo
+/approve <start_session_approval_id>
+/status <session_id>
+/diff <session_id>
+/reject <approval_id>
+```
+
+Exit criteria:
+
+```text
+The connector receives a QQ event, passes allowlist/rate/replay checks, posts a
+MobileCommandEnvelope to PC Elaina, creates or reads a coding-agent session, and
+returns a concise QQ status reply without exposing secrets.
+```
+
+### N2: Social Reply And Audit Loop
+
+Goal: make the QQ interaction usable instead of only dispatching commands.
+
+Tasks:
+
+```text
+- Format runtime command results into short QQ-safe replies.
+- Include session_id, approval_id, adapter, status, and next available action.
+- Record inbound command accepted/denied decisions in the social audit store.
+- Record outbound status replies as social drafts or approved status replies
+  according to connector policy.
+- Add a visible PC UI check that a social-originated command appears in inbox,
+  audit, and coding-agent session state.
+```
+
+Exit criteria:
+
+```text
+The user can operate a minimal coding loop from QQ while PC UI keeps the source,
+approval, and audit state inspectable.
+```
+
+### N3: Production Webhook Integrity
+
+Goal: make the connector safe outside sandbox.
+
+Tasks:
+
+```text
+- Replace the current sandbox-only Ed25519 verification stub with a real
+  implementation, for example using @noble/ed25519.
+- Keep QQ_SANDBOX_MODE=true limited to development.
+- Add fixture tests for signed QQ payloads, missing signatures, stale
+  timestamps, duplicate event IDs, unknown senders, unknown groups, and malformed
+  command text.
+- Add dependency review for the sidecar npm package set.
+```
+
+Exit criteria:
+
+```text
+Non-sandbox webhook traffic is rejected unless the QQ signature, timestamp,
+allowlist, and replay checks all pass.
+```
+
+### N4: Mobile-App Control Plane Handoff
+
+Goal: graduate the QQ connector from "temporary mobile-like surface" into a
+broader mobile control plane.
+
+Tasks:
+
+```text
+- Extract a shared TypeScript protocol client from Web commandBus patterns.
+- Build the first React Native/Expo mobile shell:
+  conversation, sessions, session detail, approval cards, pairing status.
+- Add paired-device identity and token revocation on PC.
+- Add event streaming or polling fallback for coding-agent session updates.
+```
+
+Exit criteria:
+
+```text
+A phone app can perform the same governed operations currently proven by the QQ
+connector, while Codex and Claude Code continue to run only on the PC.
+```
+
+### N5: Personal Account Manual-Assist Experiment
+
+Goal: allow experiments with a dedicated personal test account without turning
+it into hidden account simulation.
+
+Allowed route:
+
+```text
+visible browser/manual assist only
+user owns login
+Elaina drafts text
+user confirms every send/submit
+no credential capture
+no headless personal-account automation
+no AppRuntime connector registry integration until an official or clearly
+authorized API route exists
+```
+
+Exit criteria:
+
+```text
+The experiment can evaluate UX and command grammar, but it must not be confused
+with the production connector path.
+```
 
 ## Acceptance Gates
 
@@ -538,16 +762,33 @@ The first social-account agent release is acceptable when:
     send behavior without affecting PC-local Elaina.
 ```
 
+Current gate status:
+
+```text
+Local protocol and UI foundation:
+  Passed by local TypeScript, Rust, and Web verification.
+
+Real QQ sandbox round trip:
+  Pending. Requires live sandbox bot credentials, webhook registration,
+  allowlisted sender/conversation IDs, and inbound/outbound smoke testing.
+
+Production webhook integrity:
+  Pending. Requires real Ed25519 verification before non-sandbox operation.
+
+Mobile productization:
+  Pending. Tracked in MOBILE_APP_CONTROL_PLANE_PLAN.md.
+```
+
 ## Open Decisions
 
 ```text
 Connector shape:
-  TypeScript sidecar first; Rust plugin/infra adapter later if stability
-  demands it.
+  Decided for now: TypeScript sidecar first. Rust plugin/infra adapter later if
+  stability demands it.
 
 Social event endpoint:
-  Reuse /mobile/command for the first QQ proof; add /social/events when the
-  normalized social event model exists.
+  Decided for first proof: reuse /mobile/command. Add /social/events only when
+  the social connector needs a separate event ingestion lane.
 
 Outbound autonomy:
   Start with draft/approval; only allow auto-replies for narrow, low-risk,
@@ -558,6 +799,11 @@ Personal account support:
   experiments. Keep unofficial simulated-client automation isolated from
   AppRuntime unless a platform provides an official personal account API with
   clear authorization and operating rules.
+
+Default coding adapter:
+  Current QQ command default is Codex. Command syntax may specify codex,
+  claude_code, claude, or fake as the first /coding argument. Future UI should
+  make adapter choice explicit in approval/status replies.
 ```
 
 ## Threat Model
@@ -718,11 +964,15 @@ First platform: QQ official bot sandbox
 
 ## Plan Status
 
-This plan is finalized for implementation (Slices S0–S7). Each slice must be
-completed, committed, and documented before proceeding to the next.
+This plan has moved from implementation planning to external validation and
+productization. The local S0-S7 foundation is complete; the next work is to
+prove the connector against a real QQ sandbox and then graduate the same
+governed control loop into the mobile app.
 
 Last updated: 2026-06-03
-Status: FINALIZED — Ready for S1 implementation
+Status: LOCAL FOUNDATION COMPLETE — Next work is real QQ sandbox smoke,
+social reply/audit polish, production webhook verification, and mobile app
+control-plane productization.
 
 ## References
 

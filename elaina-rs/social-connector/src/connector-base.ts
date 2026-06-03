@@ -23,6 +23,8 @@ import { PolicyEngine } from './policy-engine.js';
 import { ReplayProtector } from './replay-protector.js';
 import type { PlatformSecrets } from './secret-loader.js';
 
+const DEFAULT_CODING_ADAPTER = 'codex';
+
 // ── Connector interface ───────────────────────────────────────────────
 
 export interface SocialConnector {
@@ -165,6 +167,47 @@ export abstract class BaseConnector implements SocialConnector {
     return spaceIndex > 0 ? trimmed.substring(spaceIndex + 1).trim() : '';
   }
 
+  /**
+   * Parse `/coding [adapter] <request>`.
+   *
+   * Codex remains the default because the first social-account route is meant
+   * to prove a small, predictable control surface before broad adapter routing.
+   */
+  protected parseCodingArgument(argument: string): { adapter: string; request: string } {
+    const trimmed = argument.trim();
+    const [first, ...rest] = trimmed.split(/\s+/);
+
+    if (first === 'codex' || first === 'claude_code' || first === 'claude' || first === 'fake') {
+      return {
+        adapter: first === 'claude' ? 'claude_code' : first,
+        request: rest.join(' ').trim(),
+      };
+    }
+
+    return { adapter: DEFAULT_CODING_ADAPTER, request: trimmed };
+  }
+
+  /**
+   * Approval IDs produced by the coding-agent store use
+   * `<session_id>:<action_kind>:<sequence>`. Social `/approve` and `/reject`
+   * commands only carry the approval id, so recover the fields the backend
+   * command handler requires.
+   */
+  protected parseApprovalReference(argument: string): {
+    approvalId: string;
+    sessionId: string;
+    actionKind: string;
+  } {
+    const approvalId = argument.trim();
+    const parts = approvalId.split(':');
+
+    return {
+      approvalId,
+      sessionId: parts.length >= 2 ? parts[0] : '',
+      actionKind: parts.length >= 2 ? parts[1] : 'dangerous_command',
+    };
+  }
+
   // ── Event processing pipeline ───────────────────────────────────────
 
   /**
@@ -263,38 +306,55 @@ export abstract class BaseConnector implements SocialConnector {
         break;
 
       case 'coding':
+        const coding = this.parseCodingArgument(argument);
         target = 'capability.coding_agent_start_session';
         kind = 'coding_agent_start_session';
-        payload = { request: argument, adapter: 'codex' };
+        payload = { goal: coding.request, adapter: coding.adapter };
         break;
 
       case 'status':
         target = 'runtime.elaina';
         kind = 'settings_read';
-        payload = { scope: 'coding_agent_sessions' };
+        payload = argument
+          ? { scope: 'coding_agent_session', id: argument }
+          : { scope: 'coding_agent_sessions' };
         break;
 
       case 'approve':
+        const approval = this.parseApprovalReference(argument);
         target = 'capability.coding_agent_approve_step';
         kind = 'coding_agent_approve_step';
-        payload = { approval_id: argument };
+        payload = {
+          session_id: approval.sessionId,
+          adapter: DEFAULT_CODING_ADAPTER,
+          approval_id: approval.approvalId,
+          granted: true,
+          action_kind: approval.actionKind,
+        };
         break;
 
       case 'reject':
-        target = 'capability.coding_agent_reject_step';
-        kind = 'coding_agent_reject_step';
-        payload = { approval_id: argument };
+        const rejection = this.parseApprovalReference(argument);
+        target = 'capability.coding_agent_approve_step';
+        kind = 'coding_agent_approve_step';
+        payload = {
+          session_id: rejection.sessionId,
+          adapter: DEFAULT_CODING_ADAPTER,
+          approval_id: rejection.approvalId,
+          granted: false,
+          action_kind: rejection.actionKind,
+        };
         break;
 
       case 'cancel':
         target = 'capability.coding_agent_cancel_session';
         kind = 'coding_agent_cancel_session';
-        payload = { session_id: argument };
+        payload = { session_id: argument, adapter: DEFAULT_CODING_ADAPTER };
         break;
 
       case 'diff':
-        target = 'capability.coding_agent_read_diff';
-        kind = 'coding_agent_read_diff';
+        target = 'capability.coding_agent_collect_diff';
+        kind = 'coding_agent_collect_diff';
         payload = { session_id: argument };
         break;
 

@@ -28,7 +28,7 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 | Phase 3 | ✅ Complete | Write capabilities registered as dual-role `CommandHandler`s. Worktree-first start. Codex/Claude adapters use `SessionProcess::spawn()` with PID/worktree persistence. Control daemon for durable same-runtime follow-up delivery. Restart recovery module with PID-based detection and `lost_process` terminal cause. |
 | Phase 4 | ✅ Complete | `collect_diff` covers staged + unstaged + untracked files. `approve_step` executes typed commit/merge/delete/push/reset/dependency_install/dangerous_command actions, with dep/danger commands dispatched through `spawn_logged_command` when context provides a command string. Full integration tests for worktree→diff→approve/discard flow (12 tests). |
 | Phase 5 | ✅ Complete | Dialogue `coding_intent.rs` creates planned sessions with `pending_approval.action_kind = "start_session"`. OS Console Approve/Reject through `coding_agent_approve_step`. `send_message` returns structured `last_control_result` with three-tier delivery: control daemon (same-runtime) → local CLI follow-up (one-shot) → recorded-only (unsupported). Codex/Claude `cancel_session` kills daemon before PID-based process termination. MCP bridge adapter with retry (configurable via `ELAINA_CODING_AGENT_MCP_RETRIES`). Mobile `dispatch_mobile_command` Tauri entrypoint with shared-token auth. `settings_read { scope: "coding_agent_recovery_status" }` exposes restart recovery scan results. |
-| Phase 6 | Future | mobile app pairing/event streaming, QQ/message-channel connector prototype, MCP JSON-RPC server extraction, and WSL/Sandbox/Remote isolation |
+| Phase 6 | Future | mobile app pairing/event streaming, real QQ/social external smoke and productization, MCP JSON-RPC server extraction, and WSL/Sandbox/Remote isolation |
 
 **Current validation:**
 ```text
@@ -974,7 +974,9 @@ backend protocol.
 The dedicated mobile app route is now tracked in
 [MOBILE_APP_CONTROL_PLANE_PLAN.md](./MOBILE_APP_CONTROL_PLANE_PLAN.md). That
 document owns the framework decision, pairing model, event transport,
-device-token lifecycle, and QQ/message-channel connector prototype. This
+device-token lifecycle, and QQ/message-channel productization. The local
+TypeScript QQ sidecar foundation is tracked in
+[SOCIAL_ACCOUNT_AGENT_PLAN.md](./SOCIAL_ACCOUNT_AGENT_PLAN.md); this
 section keeps the coding-agent-specific invariant: mobile can request and
 approve governed actions, but the PC runtime remains the execution authority.
 
