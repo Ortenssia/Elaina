@@ -135,20 +135,36 @@ fn get_python_executable(
     engine_dir: &std::path::Path,
     project_root: &std::path::Path,
 ) -> std::path::PathBuf {
-    #[cfg(target_os = "windows")]
-    let subpath = match env {
-        PythonEnv::LocalVenv { relative_dir } => format!("{}/Scripts/python.exe", relative_dir),
-        PythonEnv::SharedConda { env_name } => format!(".conda/envs/{}/python.exe", env_name),
-    };
-    #[cfg(not(target_os = "windows"))]
-    let subpath = match env {
-        PythonEnv::LocalVenv { relative_dir } => format!("{}/bin/python", relative_dir),
-        PythonEnv::SharedConda { env_name } => format!(".conda/envs/{}/bin/python", env_name),
-    };
-
     match env {
-        PythonEnv::LocalVenv { .. } => engine_dir.join(subpath),
-        PythonEnv::SharedConda { .. } => project_root.join(subpath),
+        PythonEnv::LocalVenv { relative_dir } => {
+            #[cfg(target_os = "windows")]
+            {
+                // Prefer relative_dir + "2" (e.g. venv2) if it exists, to bypass locked venv folders
+                let venv2_path = engine_dir.join(format!("{}2/Scripts/python.exe", relative_dir));
+                if venv2_path.exists() {
+                    return venv2_path;
+                }
+                engine_dir.join(format!("{}/Scripts/python.exe", relative_dir))
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let venv2_path = engine_dir.join(format!("{}2/bin/python", relative_dir));
+                if venv2_path.exists() {
+                    return venv2_path;
+                }
+                engine_dir.join(format!("{}/bin/python", relative_dir))
+            }
+        }
+        PythonEnv::SharedConda { env_name } => {
+            #[cfg(target_os = "windows")]
+            {
+                project_root.join(format!(".conda/envs/{}/python.exe", env_name))
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                project_root.join(format!(".conda/envs/{}/bin/python", env_name))
+            }
+        }
     }
 }
 

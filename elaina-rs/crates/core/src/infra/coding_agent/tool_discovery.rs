@@ -6,22 +6,66 @@ use std::path::{Path, PathBuf};
 /// also see npm `.ps1` shims. Prefer executable shims first because Rust's
 /// `Command::new()` can spawn them directly.
 pub fn find_command(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    let paths = std::env::split_paths(&path_var);
     let mut candidates = Vec::new();
 
     #[cfg(target_os = "windows")]
     {
-        if let Ok(output) = std::process::Command::new("where.exe").arg(name).output() {
-            candidates.extend(paths_from_stdout(&output.stdout));
-        }
-        if candidates.is_empty() {
-            candidates.extend(find_with_powershell(name));
+        let pathext_var = std::env::var_os("PATHEXT")
+            .unwrap_or_else(|| std::ffi::OsString::from(".EXE;.CMD;.BAT;.PS1"));
+        let extensions: Vec<String> = pathext_var
+            .to_string_lossy()
+            .split(';')
+            .map(|ext| ext.trim().to_lowercase())
+            .filter(|ext| !ext.is_empty())
+            .collect();
+
+        let has_ext = name.contains('.');
+
+        for path in paths {
+            if has_ext {
+                let file_path = path.join(name);
+                if file_path.is_file() {
+                    candidates.push(file_path);
+                }
+            } else {
+                for ext in &extensions {
+                    let normalized_ext = if ext.starts_with('.') {
+                        &ext[1..]
+                    } else {
+                        ext
+                    };
+                    let file_path = path.join(format!("{}.{}", name, normalized_ext));
+                    if file_path.is_file() {
+                        candidates.push(file_path);
+                    }
+                }
+            }
         }
     }
 
     #[cfg(not(target_os = "windows"))]
     {
-        if let Ok(output) = std::process::Command::new("which").arg(name).output() {
-            candidates.extend(paths_from_stdout(&output.stdout));
+        for path in paths {
+            let file_path = path.join(name);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if file_path.is_file() {
+                    if let Ok(metadata) = file_path.metadata() {
+                        if metadata.mode() & 0o111 != 0 {
+                            candidates.push(file_path);
+                        }
+                    }
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                if file_path.is_file() {
+                    candidates.push(file_path);
+                }
+            }
         }
     }
 

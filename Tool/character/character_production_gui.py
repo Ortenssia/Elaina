@@ -71,7 +71,6 @@ else:
     if not (PROJ_ROOT / "Config").exists():
         PROJ_ROOT = Path(r"f:\Elaina")
 
-sys.path.insert(0, str(PROJ_ROOT / "elaina-py" / "Core"))
 sys.path.insert(0, str(PROJ_ROOT / "Tool" / "character"))
 
 def _acquire_single_instance_lock() -> bool:

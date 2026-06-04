@@ -38,3 +38,7 @@ exclude = [
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 ignore = ["E501"]
+
+[tool.setuptools.packages.find]
+where = ["elaina-py/Core"]
+

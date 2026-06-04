@@ -1,15 +1,12 @@
 param(
-    [ValidateSet("elaina", "workshop", "all")]
-    [string]$Target = "elaina"
+    [ValidateSet("workshop")]
+    [string]$Target = "workshop"
 )
 
 $ErrorActionPreference = "Stop"
 
 $targets = @()
-if ($Target -eq "elaina" -or $Target -eq "all") {
-    $targets += @{ Name = "Elaina.exe"; Spec = "Tool\build\pyinstaller\Elaina.spec" }
-}
-if ($Target -eq "workshop" -or $Target -eq "all") {
+if ($Target -eq "workshop") {
     $targets += @{ Name = "魔女の工坊.exe"; Spec = "Tool\build\pyinstaller\魔女の工坊.spec" }
 }
 

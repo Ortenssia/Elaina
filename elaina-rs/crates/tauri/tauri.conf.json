@@ -29,8 +29,8 @@
         "enable": true,
         "scope": {
           "allow": [
-            "F:/Elaina/**/*",
-            "f:/Elaina/**/*",
+            "E:/Elaina/**/*",
+            "e:/Elaina/**/*",
             "C:/Users/20476/Pictures/Elaina/**/*",
             "c:/Users/20476/Pictures/Elaina/**/*"
           ]
