@@ -58,7 +58,7 @@ impl DesktopCaptureCapability {
         }
         #[cfg(not(target_os = "windows"))]
         {
-            Err(crate::AppError::Unsupported("Desktop capture is not supported on this platform".into()))
+            run_linux_desktop_capture()
         }
     }
 }
@@ -246,4 +246,49 @@ fn unix_ms() -> u128 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn run_linux_desktop_capture() -> Result<String> {
+    use crate::infra::coding_agent::tool_discovery::find_command;
+    let out_dir = capture_dir()?;
+    let path = out_dir.join(format!("desktop_{}.png", unix_ms()));
+    let path_str = path.to_string_lossy().to_string();
+
+    // 1. Try gnome-screenshot
+    if find_command("gnome-screenshot").is_some() {
+        let mut cmd = Command::new("gnome-screenshot");
+        cmd.args(["-f", &path_str]);
+        if let Ok(output) = cmd.output() {
+            if output.status.success() {
+                return Ok(path_str);
+            }
+        }
+    }
+
+    // 2. Try spectacle (KDE)
+    if find_command("spectacle").is_some() {
+        let mut cmd = Command::new("spectacle");
+        cmd.args(["-b", "-n", "-o", &path_str]);
+        if let Ok(output) = cmd.output() {
+            if output.status.success() {
+                return Ok(path_str);
+            }
+        }
+    }
+
+    // 3. Try scrot (Generic X11 fallback)
+    if find_command("scrot").is_some() {
+        let mut cmd = Command::new("scrot");
+        cmd.arg(&path_str);
+        if let Ok(output) = cmd.output() {
+            if output.status.success() {
+                return Ok(path_str);
+            }
+        }
+    }
+
+    Err(crate::AppError::Unsupported(
+        "No supported desktop capture utility found. Please install 'gnome-screenshot', 'spectacle', or 'scrot'.".into()
+    ))
 }

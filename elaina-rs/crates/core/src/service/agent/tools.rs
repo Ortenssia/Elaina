@@ -135,10 +135,41 @@ fn set_system_volume(volume_percent: i32) -> String {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        format!(
-            "Error: volume control is only supported on Windows. Target volume: {}%",
-            val
-        )
+        use crate::infra::coding_agent::tool_discovery::find_command;
+        if find_command("wpctl").is_some() {
+            let volume_str = format!("{}%", val);
+            let _ = std::process::Command::new("wpctl")
+                .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &volume_str])
+                .status();
+            let _ = std::process::Command::new("wpctl")
+                .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
+                .status();
+            return format!("Success: Linux system volume adjusted to approximately {}% via wpctl (PipeWire).", val);
+        }
+
+        if find_command("pactl").is_some() {
+            let volume_str = format!("{}%", val);
+            let _ = std::process::Command::new("pactl")
+                .args(["set-sink-volume", "@DEFAULT_SINK@", &volume_str])
+                .status();
+            let _ = std::process::Command::new("pactl")
+                .args(["set-sink-mute", "@DEFAULT_SINK@", "false"])
+                .status();
+            return format!("Success: Linux system volume adjusted to approximately {}% via pactl (PulseAudio).", val);
+        }
+
+        if find_command("amixer").is_some() {
+            let volume_str = format!("{}%", val);
+            let _ = std::process::Command::new("amixer")
+                .args(["sset", "Master", &volume_str])
+                .status();
+            let _ = std::process::Command::new("amixer")
+                .args(["sset", "Master", "unmute"])
+                .status();
+            return format!("Success: Linux system volume adjusted to approximately {}% via amixer.", val);
+        }
+
+        format!("Error: no volume control backend (wpctl, pactl, amixer) found on Linux. Target volume: {}%", val)
     }
 }
 

@@ -628,6 +628,37 @@ mod win_sensing {
 
 #[cfg(not(target_os = "windows"))]
 mod win_sensing {
-    pub fn get_system_idle_ms() -> u64 { 0 }
-    pub fn get_focused_window_title() -> Option<String> { None }
+    use crate::infra::coding_agent::tool_discovery::find_command;
+    use std::process::Command;
+
+    pub fn get_system_idle_ms() -> u64 {
+        if find_command("xprintidle").is_some() {
+            if let Ok(output) = Command::new("xprintidle").output() {
+                if output.status.success() {
+                    let out_str = String::from_utf8_lossy(&output.stdout);
+                    if let Ok(ms) = out_str.trim().parse::<u64>() {
+                        return ms;
+                    }
+                }
+            }
+        }
+        0
+    }
+
+    pub fn get_focused_window_title() -> Option<String> {
+        if find_command("xdotool").is_some() {
+            if let Ok(output) = Command::new("xdotool")
+                .args(["getwindowfocus", "getwindowname"])
+                .output()
+            {
+                if output.status.success() {
+                    let title = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    if !title.is_empty() {
+                        return Some(title);
+                    }
+                }
+            }
+        }
+        None
+    }
 }

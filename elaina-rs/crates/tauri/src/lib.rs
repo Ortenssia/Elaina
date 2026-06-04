@@ -114,6 +114,137 @@ async fn fetch_models_from_provider(
     Ok(models)
 }
 
+#[cfg(target_os = "linux")]
+fn get_cpu_usage_linux() -> u32 {
+    fn read_cpu_ticks() -> Option<(u64, u64)> {
+        let content = std::fs::read_to_string("/proc/stat").ok()?;
+        let first_line = content.lines().next()?;
+        let mut parts = first_line.split_whitespace();
+        if parts.next()? != "cpu" { return None; }
+        let mut user = 0u64;
+        let mut nice = 0u64;
+        let mut system = 0u64;
+        let mut idle = 0u64;
+        let mut iowait = 0u64;
+        let mut irq = 0u64;
+        let mut softirq = 0u64;
+        let mut steal = 0u64;
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { user = v; }
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { nice = v; }
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { system = v; }
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { idle = v; }
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { iowait = v; }
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { irq = v; }
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { softirq = v; }
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { steal = v; }
+        
+        let idle_ticks = idle + iowait;
+        let total_ticks = user + nice + system + idle_ticks + irq + softirq + steal;
+        Some((idle_ticks, total_ticks))
+    }
+
+    if let Some((idle1, total1)) = read_cpu_ticks() {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        if let Some((idle2, total2)) = read_cpu_ticks() {
+            let idle_diff = idle2.saturating_sub(idle1);
+            let total_diff = total2.saturating_sub(total1);
+            if total_diff > 0 {
+                let used_diff = total_diff.saturating_sub(idle_diff);
+                return ((used_diff * 100) / total_diff) as u32;
+            }
+        }
+    }
+    0
+}
+
+#[cfg(target_os = "linux")]
+fn get_mem_percent_linux() -> u32 {
+    if let Ok(content) = std::fs::read_to_string("/proc/meminfo") {
+        let mut total = 0u64;
+        let mut available = 0u64;
+        for line in content.lines() {
+            let mut parts = line.split_whitespace();
+            if let Some(name) = parts.next() {
+                if name == "MemTotal:" {
+                    if let Some(val) = parts.next().and_then(|s| s.parse::<u64>().ok()) {
+                        total = val;
+                    }
+                } else if name == "MemAvailable:" {
+                    if let Some(val) = parts.next().and_then(|s| s.parse::<u64>().ok()) {
+                        available = val;
+                    }
+                }
+            }
+        }
+        if total > 0 {
+            return (((total - available) * 100) / total) as u32;
+        }
+    }
+    0
+}
+
+#[cfg(target_os = "linux")]
+fn get_app_mem_mb_linux() -> u32 {
+    if let Ok(content) = std::fs::read_to_string("/proc/self/statm") {
+        if let Some(first) = content.split_whitespace().next() {
+            if let Ok(pages) = first.parse::<u64>() {
+                let resident_pages = content.split_whitespace().nth(1)
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(pages);
+                return ((resident_pages * 4096) / (1024 * 1024)) as u32;
+            }
+        }
+    }
+    0
+}
+
+#[cfg(target_os = "linux")]
+fn get_cpu_temp_linux() -> u32 {
+    for i in 0..10 {
+        let path = format!("/sys/class/thermal/thermal_zone{}/temp", i);
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            if let Ok(millidegrees) = content.trim().parse::<i32>() {
+                return (millidegrees / 1000).max(0) as u32;
+            }
+        }
+    }
+    0
+}
+
+#[cfg(target_os = "linux")]
+fn get_gpu_stats_linux() -> (u32, u32, String) {
+    use elaina_core::infra::coding_agent::tool_discovery::find_command;
+    if find_command("nvidia-smi").is_some() {
+        if let Ok(output) = std::process::Command::new("nvidia-smi")
+            .args(["--query-gpu=utilization.gpu,temperature.gpu,name", "--format=csv,noheader,nounits"])
+            .output()
+        {
+            if output.status.success() {
+                let out_str = String::from_utf8_lossy(&output.stdout);
+                let mut lines = out_str.lines();
+                if let Some(line) = lines.next() {
+                    let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+                    if parts.len() >= 2 {
+                        let gpu_util = parts[0].parse::<u32>().unwrap_or(0);
+                        let gpu_temp = parts[1].parse::<u32>().unwrap_or(0);
+                        let gpu_name = parts.get(2).copied().unwrap_or("NVIDIA GPU").to_string();
+                        
+                        let gpu_json = serde_json::json!([{
+                            "name": gpu_name,
+                            "kind": "dedicated",
+                            "utilization": gpu_util,
+                            "temperature": gpu_temp
+                        }]);
+                        
+                        return (gpu_util, gpu_temp, gpu_json.to_string());
+                    }
+                }
+            }
+        }
+    }
+    (0, 0, "[]".to_string())
+}
+
 #[tauri::command]
 async fn get_system_stats() -> std::result::Result<String, String> {
     #[cfg(target_os = "windows")]
@@ -207,9 +338,22 @@ async fn get_system_stats() -> std::result::Result<String, String> {
                 }
             }
         }
+        Ok("0|0|0".to_string())
     }
 
-    Ok("0|0|0".to_string())
+    #[cfg(target_os = "linux")]
+    {
+        let cpu = get_cpu_usage_linux();
+        let mem = get_mem_percent_linux();
+        let app_mem = get_app_mem_mb_linux();
+        let cpu_temp = get_cpu_temp_linux();
+        let (gpu, gpu_temp, gpu_json) = get_gpu_stats_linux();
+
+        return Ok(format!("{}|{}|{}|{}|{}|{}|{}", cpu, mem, app_mem, cpu_temp, gpu, gpu_temp, gpu_json));
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "linux")))]
+    Ok("0|0|0|0|0|0|[]".to_string())
 }
 
 #[tauri::command]

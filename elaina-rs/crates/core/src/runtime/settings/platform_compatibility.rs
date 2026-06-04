@@ -45,10 +45,27 @@ impl super::super::AppRuntime {
                 detail: "Windows Forms screenshot backend is active.".to_string(),
             });
         } else {
-            capabilities.insert("desktop_capture".to_string(), CapabilitySupportStatus {
-                status: "unsupported".to_string(),
-                detail: "Desktop capture portal/tool fallbacks are not implemented on Linux yet.".to_string(),
-            });
+            let has_gnome = find_command("gnome-screenshot").is_some();
+            let has_spectacle = find_command("spectacle").is_some();
+            let has_scrot = find_command("scrot").is_some();
+            if has_gnome || has_spectacle || has_scrot {
+                let detail = if has_gnome {
+                    "gnome-screenshot backend is active."
+                } else if has_spectacle {
+                    "spectacle backend is active."
+                } else {
+                    "scrot backend is active."
+                };
+                capabilities.insert("desktop_capture".to_string(), CapabilitySupportStatus {
+                    status: "supported".to_string(),
+                    detail: detail.to_string(),
+                });
+            } else {
+                capabilities.insert("desktop_capture".to_string(), CapabilitySupportStatus {
+                    status: "unsupported".to_string(),
+                    detail: "No screenshot utility (gnome-screenshot, spectacle, scrot) found.".to_string(),
+                });
+            }
         }
 
         // Volume Control
@@ -58,10 +75,27 @@ impl super::super::AppRuntime {
                 detail: "Windows Wscript.Shell SendKeys volume control is active.".to_string(),
             });
         } else {
-            capabilities.insert("volume_control".to_string(), CapabilitySupportStatus {
-                status: "unsupported".to_string(),
-                detail: "PipeWire/PulseAudio volume controls are not implemented on Linux yet.".to_string(),
-            });
+            let has_wpctl = find_command("wpctl").is_some();
+            let has_pactl = find_command("pactl").is_some();
+            let has_amixer = find_command("amixer").is_some();
+            if has_wpctl || has_pactl || has_amixer {
+                let detail = if has_wpctl {
+                    "PipeWire (wpctl) control is active."
+                } else if has_pactl {
+                    "PulseAudio (pactl) control is active."
+                } else {
+                    "ALSA (amixer) control is active."
+                };
+                capabilities.insert("volume_control".to_string(), CapabilitySupportStatus {
+                    status: "supported".to_string(),
+                    detail: detail.to_string(),
+                });
+            } else {
+                capabilities.insert("volume_control".to_string(), CapabilitySupportStatus {
+                    status: "unsupported".to_string(),
+                    detail: "No audio backend CLI (wpctl, pactl, amixer) found.".to_string(),
+                });
+            }
         }
 
         // Environment Awareness
@@ -71,10 +105,22 @@ impl super::super::AppRuntime {
                 detail: "Windows user32 presence sensing is active.".to_string(),
             });
         } else {
-            capabilities.insert("environment_awareness".to_string(), CapabilitySupportStatus {
-                status: "unsupported".to_string(),
-                detail: "X11/Wayland environment awareness is not implemented on Linux yet.".to_string(),
-            });
+            let has_xdotool = find_command("xdotool").is_some();
+            let has_xprintidle = find_command("xprintidle").is_some();
+            if has_xdotool || has_xprintidle {
+                let mut tools = Vec::new();
+                if has_xdotool { tools.push("xdotool"); }
+                if has_xprintidle { tools.push("xprintidle"); }
+                capabilities.insert("environment_awareness".to_string(), CapabilitySupportStatus {
+                    status: "supported".to_string(),
+                    detail: format!("X11 presence sensing active via tool(s): {}.", tools.join(", ")),
+                });
+            } else {
+                capabilities.insert("environment_awareness".to_string(), CapabilitySupportStatus {
+                    status: "degraded".to_string(),
+                    detail: "Neither xdotool nor xprintidle was found. sniffer degraded.".to_string(),
+                });
+            }
         }
 
         // Click-Through Overlay
