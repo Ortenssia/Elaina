@@ -521,6 +521,16 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
             <option value="900x675">中尺寸 (900 x 675)</option>
             <option value="1000x750">大尺寸 (1000 x 750)</option>
           </select>
+          <div className="text-zinc-300">Linux 窗口模式</div>
+          <select
+            value={runtimeConfig.companion.linux_window_mode || "desktop_overlay"}
+            onChange={(e) => onUpdateCompanion({ linux_window_mode: e.target.value })}
+            className="px-3 py-2 rounded bg-[#101a36] border border-white/10 text-white focus:outline-none focus:ring-1 focus:ring-pink-400"
+          >
+            <option value="desktop_overlay">桌面画布模式 (desktop_overlay)</option>
+            <option value="normal_window">普通窗口模式 (normal_window)</option>
+            <option value="diagnostic_safe">安全诊断模式 (diagnostic_safe)</option>
+          </select>
         </div>
       )}
     </>

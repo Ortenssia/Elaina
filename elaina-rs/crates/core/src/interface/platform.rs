@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+
+pub static TRAY_ONLINE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlatformSupportSnapshot {
@@ -10,6 +13,8 @@ pub struct PlatformSupportSnapshot {
     pub asset_scope_root: String,
     pub tools: HashMap<String, ToolStatus>,
     pub capabilities: HashMap<String, CapabilitySupportStatus>,
+    #[serde(default)]
+    pub tray_online: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

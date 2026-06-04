@@ -178,6 +178,7 @@ export interface SettingsPanelActions {
   onSetEnvironmentPermission: (granted: boolean) => void;
   onForceLifeTick: () => void;
   onResetLifeState: () => void;
+  onQuitApp?: () => void;
 }
 
 interface SettingsPanelProps {
@@ -342,6 +343,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     onSetEnvironmentPermission,
     onForceLifeTick,
     onResetLifeState,
+    onQuitApp,
   } = actions;
 
   if (!showSettings) return null;
@@ -628,13 +630,24 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           铭刻设定
           <span className="ml-2 text-xs opacity-75">保存</span>
         </button>
-        <button
-          onClick={onClose}
-          className="px-6 py-2 text-sm font-bold text-white bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] hover:opacity-90 rounded-xl transition-all shadow-[0_4px_12px_rgba(124,92,191,0.4)] tracking-wider"
-        >
-          合上书本
-          <span className="ml-2 text-xs opacity-75">关闭</span>
-        </button>
+        <div className="flex gap-2">
+          {!platformCompatibility?.tray_online && onQuitApp && (
+            <button
+              onClick={onQuitApp}
+              className="px-6 py-2 text-sm font-bold text-white bg-red-700/90 hover:bg-red-600 rounded-xl transition-all shadow-[0_4px_12px_rgba(220,38,38,0.3)] tracking-wider"
+            >
+              退出系统
+              <span className="ml-2 text-xs opacity-75">退出</span>
+            </button>
+          )}
+          <button
+            onClick={onClose}
+            className="px-6 py-2 text-sm font-bold text-white bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] hover:opacity-90 rounded-xl transition-all shadow-[0_4px_12px_rgba(124,92,191,0.4)] tracking-wider"
+          >
+            合上书本
+            <span className="ml-2 text-xs opacity-75">关闭</span>
+          </button>
+        </div>
       </div>
     </div>
   );

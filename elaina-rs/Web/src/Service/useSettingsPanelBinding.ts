@@ -237,6 +237,9 @@ export const useSettingsPanelBinding = ({
     onWriteV3ReleaseEvidence: settings.writeV3ReleaseEvidence,
     onForceState: settings.forceState,
     onSetSkin: settings.setSkin,
+    onQuitApp: () => {
+      import("./commandBus").then(({ commandBus }) => commandBus.quitApp());
+    },
     onClearMemory: settings.clearMemory,
     onSaveLore: settings.saveLore,
     onDeleteLore: settings.deleteLore,

@@ -37,6 +37,7 @@ export interface CompanionConfig {
   alarm_sound: string;
   always_on_top?: boolean;
   window_size?: string;
+  linux_window_mode?: string;
   roast: {
     interval_minutes: number;
     style: string;

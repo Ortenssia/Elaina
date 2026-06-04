@@ -283,7 +283,12 @@ pub fn run() {
                 )));
             }
 
-            setup_tray(app)?;
+            if let Err(error) = setup_tray(app) {
+                tracing::warn!("Failed to setup system tray: {error}. Proceeding without tray.");
+                elaina_core::interface::platform::TRAY_ONLINE.store(false, std::sync::atomic::Ordering::SeqCst);
+            } else {
+                elaina_core::interface::platform::TRAY_ONLINE.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
 
             // Bootstrap async
             tauri::async_runtime::spawn({
@@ -306,6 +311,45 @@ pub fn run() {
                             );
 
                             start_scheduler_loop(scheduler_runtime, app_handle.clone());
+
+                            let config = &ctx.runtime.config;
+
+                            // Handle Linux window modes on startup
+                            if let Some(window) = app_handle.get_webview_window("main") {
+                                let mode = if cfg!(target_os = "linux") {
+                                    let env_mode = &config.companion.linux_window_mode;
+                                    if env_mode == "normal_window" {
+                                        "normal_window"
+                                    } else if env_mode == "diagnostic_safe" {
+                                        "diagnostic_safe"
+                                    } else {
+                                        // Default is desktop_overlay. Force degrade on Wayland.
+                                        let is_wayland = std::env::var("XDG_SESSION_TYPE")
+                                            .map(|v| v.to_lowercase() == "wayland")
+                                            .unwrap_or(false)
+                                            || std::env::var("WAYLAND_DISPLAY").is_ok();
+                                        if is_wayland {
+                                            tracing::info!("Wayland compositor detected: degrading desktop_overlay to normal_window");
+                                            "normal_window"
+                                        } else {
+                                            "desktop_overlay"
+                                        }
+                                    }
+                                } else {
+                                    "desktop_overlay"
+                                };
+
+                                tracing::info!("Applying window properties for mode: {}", mode);
+                                if mode == "normal_window" || mode == "diagnostic_safe" {
+                                    let _ = window.set_decorations(true);
+                                    let _ = window.set_always_on_top(false);
+                                    let _ = window.set_shadow(true);
+                                } else {
+                                    let _ = window.set_decorations(false);
+                                    let _ = window.set_always_on_top(config.companion.always_on_top);
+                                    let _ = window.set_shadow(false);
+                                }
+                            }
 
                             // Start background window hit-test compositor loop
                             if let Some(window) = app_handle.get_webview_window("main") {

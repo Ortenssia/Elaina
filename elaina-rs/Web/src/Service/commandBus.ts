@@ -312,6 +312,7 @@ export interface PlatformSupportSnapshot {
   asset_scope_root: string;
   tools: Record<string, ToolStatus>;
   capabilities: Record<string, CapabilitySupportStatus>;
+  tray_online: boolean;
 }
 
 export interface ReadinessGate {

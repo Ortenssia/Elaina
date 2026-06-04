@@ -103,6 +103,8 @@ impl super::super::AppRuntime {
             });
         }
 
+        let tray_online = crate::interface::platform::TRAY_ONLINE.load(std::sync::atomic::Ordering::SeqCst);
+
         let snapshot = PlatformSupportSnapshot {
             os,
             arch,
@@ -111,6 +113,7 @@ impl super::super::AppRuntime {
             asset_scope_root,
             tools,
             capabilities,
+            tray_online,
         };
 
         serde_json::to_value(snapshot).map_err(AppError::from)

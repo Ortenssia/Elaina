@@ -86,6 +86,8 @@ pub struct CompanionConfig {
     pub always_on_top: bool,
     #[serde(default = "default_window_size")]
     pub window_size: String,
+    #[serde(default = "default_linux_window_mode")]
+    pub linux_window_mode: String,
 }
 
 fn default_mic_mode() -> String {
@@ -105,6 +107,9 @@ fn default_always_on_top() -> bool {
 }
 fn default_window_size() -> String {
     "850x650".into()
+}
+fn default_linux_window_mode() -> String {
+    "desktop_overlay".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -361,6 +366,7 @@ companion:
   tts_speech_mode: ja_only
   voice_thoughts: false
   window_size: 850x650
+  linux_window_mode: desktop_overlay
 
 traveler:
   name: 旅行者
