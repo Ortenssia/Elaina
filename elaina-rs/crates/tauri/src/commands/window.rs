@@ -331,17 +331,20 @@ fn render_region_updated_event(command: &AppCommand, render_state: &RenderState)
     event
 }
 
+#[cfg(target_os = "windows")]
 #[repr(C)]
 struct POINT {
     x: i32,
     y: i32,
 }
 
+#[cfg(target_os = "windows")]
 #[link(name = "user32")]
 extern "system" {
     fn GetCursorPos(lpPoint: *mut POINT) -> i32;
 }
 
+#[cfg(target_os = "windows")]
 pub fn read_global_cursor_position() -> Result<(i32, i32), String> {
     let mut point = POINT { x: 0, y: 0 };
     unsafe {
@@ -351,6 +354,11 @@ pub fn read_global_cursor_position() -> Result<(i32, i32), String> {
             Err("Failed to get cursor position".into())
         }
     }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn read_global_cursor_position() -> Result<(i32, i32), String> {
+    Err("Not supported on this platform".into())
 }
 
 #[cfg(test)]

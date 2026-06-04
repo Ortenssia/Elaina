@@ -93,7 +93,7 @@ impl WindowManager {
             .center()
             .shadow(true);
 
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
             if descriptor.is_elaina_browser_window() {
                 let profile_dir = elaina_core::infra::loader::paths::get_elaina_world_dir()

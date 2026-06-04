@@ -52,7 +52,14 @@ impl DesktopCaptureCapability {
     }
 
     pub fn capture(&self) -> Result<String> {
-        run_powershell_desktop_capture()
+        #[cfg(target_os = "windows")]
+        {
+            run_powershell_desktop_capture()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Err(crate::AppError::Unsupported("Desktop capture is not supported on this platform".into()))
+        }
     }
 }
 
@@ -184,6 +191,7 @@ impl Capability for CameraCaptureCapability {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn run_powershell_desktop_capture() -> Result<String> {
     let out_dir = capture_dir()?;
     let path = out_dir.join(format!("desktop_{}.png", unix_ms()));
