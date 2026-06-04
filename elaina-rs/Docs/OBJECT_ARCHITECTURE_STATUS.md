@@ -10,7 +10,7 @@ Technical implementation notes for the current Life OS are maintained in [LIFE_O
 
 ## Linux Compatibility
 
-Active development is following the first turn (L0 + L1 compile baseline) of the [LINUX_COMPATIBILITY_PLAN.md](./LINUX_COMPATIBILITY_PLAN.md) to close the `linux_compatibility` readiness gate.
+Phases L0 through L6 of the [LINUX_COMPATIBILITY_PLAN.md](./LINUX_COMPATIBILITY_PLAN.md) are fully implemented, validated, and integrated, closing the linux_compatibility readiness gate. The Linux compatibility gates and release checks are verified.
 
 Current documentation entry point: [README.md](./README.md). Current core boundary standard: [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md). The root-module cleanup tracked in [archive/CORE_ORGANIZATION_REFACTOR_PLAN.md](./archive/CORE_ORGANIZATION_REFACTOR_PLAN.md) is complete: runtime, domain, infra, ops, and interface ownership are explicit, compatibility re-exports have been removed, and retired Main/Shared/UI layer notes are consolidated under [architecture_layers/README.md](./architecture_layers/README.md). Follow-up convergence has also moved `LifeEngine` into `engine/life`, Life persistence into `infra/life_persistence.rs`, provider clients into `infra/providers`, and repository/provider-backed memory workflows into `service/memory`. Remaining work is residual boundary maintenance, not a blocker for the root organization plan.
 
