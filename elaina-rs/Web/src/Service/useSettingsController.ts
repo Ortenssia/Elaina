@@ -40,7 +40,7 @@ export const useSettingsController = ({
   } = runtime;
   const { runtimeConfig, selectedSkinPath } = runtime.snapshot;
 
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("system");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("models");
   const [registeredProviders, setRegisteredProviders] = useState<ProviderDescriptor[]>([]);
   const [registeredCapabilities, setRegisteredCapabilities] = useState<CapabilityDescriptor[]>([]);
   const [platformCompatibility, setPlatformCompatibility] = useState<PlatformSupportSnapshot | null>(null);
