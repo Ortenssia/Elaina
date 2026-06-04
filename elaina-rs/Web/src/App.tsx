@@ -134,7 +134,7 @@ export function MainWindow() {
   });
   const companionVoice = useCompanionVoice({
     audio: companionAudio,
-    ensureCurrentTtsServiceReady: settingsController.ensureCurrentTtsServiceReady,
+    ensureCurrentTtsServiceReady: settingsController.tts.ensureCurrentTtsServiceReady,
     setStatusText,
     showSystemNotice,
     voiceEnabled,
@@ -282,7 +282,7 @@ export function MainWindow() {
     onToggleMic: toggleMicRecording,
     onToggleSettings: toggleSettings,
     onToggleVoice: toggleVoice,
-    onSelectTtsProvider: settingsController.selectTtsProvider,
+    onSelectTtsProvider: settingsController.tts.selectTtsProvider,
     onControlBarHoverChange: setControlBarHovered,
     onQuit: windowShell.quitApp,
   });

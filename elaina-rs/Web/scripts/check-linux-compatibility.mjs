@@ -42,10 +42,10 @@ if (!processContent.includes("cmd.process_group(0)")) {
   violations.push("process.rs must configure process_group(0) on Unix targets for coding agent sessions");
 }
 
-// 5. Verify useSettingsController.ts fallback is present
-const controllerContent = read("Web", "src", "Service", "useSettingsController.ts");
-if (!controllerContent.includes('platformCompatibility?.os === "linux" ? "~/Elaina" : "F:/Elaina"')) {
-  violations.push("useSettingsController.ts must dynamically default the workspace root to ~/Elaina on Linux");
+// 5. Verify coding-agent settings fallback is present
+const codingAgentSettingsContent = read("Web", "src", "Service", "settings", "codingAgentSettings.ts");
+if (!codingAgentSettingsContent.includes('platformCompatibility?.os === "linux" ? "~/Elaina" : "F:/Elaina"')) {
+  violations.push("codingAgentSettings.ts must dynamically default the workspace root to ~/Elaina on Linux");
 }
 
 if (violations.length > 0) {

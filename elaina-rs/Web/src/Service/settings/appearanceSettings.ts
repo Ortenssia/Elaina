@@ -20,7 +20,6 @@ interface UseAppearanceSettingsParams {
 
 export function useAppearanceSettings({
   selectedSkinPath,
-  runtimeConfig,
   setCharacterState,
   setRuntimeConfig,
   setCurrentSkinPath,

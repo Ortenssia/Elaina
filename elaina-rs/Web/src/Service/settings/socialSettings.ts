@@ -1,13 +1,11 @@
 import type { RuntimeConfigSetter } from "./settingsControllerTypes";
-import type { CompanionConfig, RuntimeConfig } from "../tts";
+import type { CompanionConfig } from "../tts";
 
 interface UseSocialSettingsParams {
-  runtimeConfig: RuntimeConfig | null;
   setRuntimeConfig: RuntimeConfigSetter;
 }
 
 export function useSocialSettings({
-  runtimeConfig,
   setRuntimeConfig,
 }: UseSocialSettingsParams) {
   const updateCompanion = (patch: Partial<CompanionConfig>) => {

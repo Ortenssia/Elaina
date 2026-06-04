@@ -13,10 +13,7 @@ import type {
   LifeIntentSnapshot,
   LifeNarrativeSnapshot,
   LifeStateSnapshot,
-  LoreEntry,
-  MemoryCounts,
   MemoryProfile,
-  PlatformSupportSnapshot,
   ProactiveModeId,
   ProactiveOsSnapshot,
   ReadinessGate,
@@ -25,16 +22,15 @@ import type {
   SecurityAuditEntry,
   SecurityGrant,
   ServiceLogTail,
-  SkinInfo,
   TaskRecord,
   V3ReleaseGateSnapshot,
 } from "../commandBus";
+import type { TtsServiceStatus } from "../tts";
 import type { RouteKey } from "../settingsTypes";
 import type {
   CompanionConfig,
   ModelRoute,
   ProviderConfig,
-  RuntimeConfig,
   TravelerConfig,
 } from "../tts";
 
@@ -62,14 +58,14 @@ export interface SettingsProvidersSection {
 
 export interface SettingsTtsSection {
   serviceLogTail: ServiceLogTail | null;
-  refreshTtsServiceStatus: () => Promise<import("../commandBus").TtsServiceStatus[]>;
+  refreshTtsServiceStatus: () => Promise<TtsServiceStatus[]>;
   startAllTtsServices: () => Promise<void>;
   startTtsService: (service: string) => Promise<void>;
   stopTtsService: (service: string) => Promise<void>;
   restartTtsService: (service: string) => Promise<void>;
   recoverFailedTtsServices: () => Promise<void>;
   readTtsServiceLogs: (service: string) => Promise<void>;
-  ensureCurrentTtsServiceReady: () => Promise<import("../commandBus").TtsServiceStatus | null>;
+  ensureCurrentTtsServiceReady: () => Promise<TtsServiceStatus | null>;
   selectTtsProvider: (provider: string) => Promise<void>;
 }
 
