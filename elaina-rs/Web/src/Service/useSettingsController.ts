@@ -641,7 +641,8 @@ export const useSettingsController = ({
   const startCodingAgentSession = async () => {
     const goal = window.prompt("Coding agent goal", "Inspect the workspace and report status.");
     if (!goal?.trim()) return;
-    const defaultRoot = platformCompatibility?.asset_scope_root || "F:/Elaina";
+    const defaultRoot = platformCompatibility?.asset_scope_root || 
+      (platformCompatibility?.os === "linux" ? "~/Elaina" : "F:/Elaina");
     const workspaceRoot = window.prompt("Workspace root", defaultRoot) ?? defaultRoot;
     const adapterInput = window.prompt("Adapter", "fake") ?? "fake";
     const adapter = adapterInput.trim() || "fake";

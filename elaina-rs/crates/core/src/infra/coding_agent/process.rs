@@ -108,6 +108,12 @@ pub async fn spawn_logged_command(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
     let child = cmd.spawn().map_err(AppError::Io)?;
     let pid = child.id();
     Ok(LoggedCommand {
@@ -205,6 +211,12 @@ impl SessionProcess {
         {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
         }
 
         match cmd.spawn() {
