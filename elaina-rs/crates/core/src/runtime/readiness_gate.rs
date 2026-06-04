@@ -361,6 +361,25 @@ impl super::AppRuntime {
                     "patterns": true,
                 }),
             ),
+            readiness_check(
+                "platform_compatibility",
+                {
+                    let read_result = self.handle_settings_read(
+                        &AppCommand::new(
+                            "probe_platform",
+                            "probe_platform",
+                            "runtime.elaina",
+                            CommandKind::SettingsRead,
+                        )
+                        .with_payload(serde_json::json!({ "scope": "platform_compatibility" })),
+                    );
+                    read_result.is_ok()
+                },
+                serde_json::json!({
+                    "scope": "platform_compatibility",
+                    "snapshot_dto": "PlatformSupportSnapshot",
+                }),
+            ),
         ];
         let ready = checks
             .iter()

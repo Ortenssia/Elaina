@@ -187,12 +187,12 @@ Readiness must report `object-architecture-v5.8.0` and include checks for:
 Current validation command set:
 
 ```bash
+npm run build
 cargo check --workspace
 cargo test --workspace
 npm run check:release-gate
-npm run build
 npm run smoke:readiness
 npm run smoke:v4-release
 ```
 
-As of v5.8, `cargo test --workspace` is expected to pass with `279 passed, 6 ignored`.
+As of v5.8, `cargo test -p elaina-core` is expected to pass with `303 passed, 6 ignored`. Run the frontend build first when `Web/dist` is absent, because the Tauri workspace check embeds that directory.

@@ -20,6 +20,7 @@ import {
   type ProactiveModeId,
   type ProactiveOsSnapshot,
   type ReadinessGate,
+  type PlatformSupportSnapshot,
   type SchedulerJob,
   type SchedulerState,
   type SecurityAuditEntry,
@@ -179,6 +180,7 @@ export const useSettingsController = ({
   const [securityAuditLog, setSecurityAuditLog] = useState<SecurityAuditEntry[]>([]);
   const [securityGrants, setSecurityGrants] = useState<SecurityGrant[]>([]);
   const [readinessGate, setReadinessGate] = useState<ReadinessGate | null>(null);
+  const [platformCompatibility, setPlatformCompatibility] = useState<PlatformSupportSnapshot | null>(null);
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [actionPlans, setActionPlans] = useState<ActionPlan[]>([]);
   const [schedulerJobs, setSchedulerJobs] = useState<SchedulerJob[]>([]);
@@ -562,6 +564,7 @@ export const useSettingsController = ({
         codingAgentData,
         lifeNarrativeData,
         environmentData,
+        platformData,
       ] = await Promise.all([
         commandBus.getReadinessGate(),
         commandBus.getMemoryProfile(),
@@ -581,8 +584,10 @@ export const useSettingsController = ({
         commandBus.readCodingAgentSessions({ limit: 20, includeArchived: true }),
         commandBus.getLifeNarrative(),
         commandBus.getEnvironmentAwareness(),
+        commandBus.getPlatformCompatibility(),
       ]);
       setReadinessGate(readinessData);
+      setPlatformCompatibility(platformData);
       setMemoryProfile(memoryProfileData);
       setTasks(taskData);
       setActionPlans(actionPlanData);
@@ -636,7 +641,8 @@ export const useSettingsController = ({
   const startCodingAgentSession = async () => {
     const goal = window.prompt("Coding agent goal", "Inspect the workspace and report status.");
     if (!goal?.trim()) return;
-    const workspaceRoot = window.prompt("Workspace root", "F:/Elaina") ?? "F:/Elaina";
+    const defaultRoot = platformCompatibility?.asset_scope_root || "F:/Elaina";
+    const workspaceRoot = window.prompt("Workspace root", defaultRoot) ?? defaultRoot;
     const adapterInput = window.prompt("Adapter", "fake") ?? "fake";
     const adapter = adapterInput.trim() || "fake";
     if (adapter !== "fake") {
@@ -649,7 +655,7 @@ export const useSettingsController = ({
       await commandBus.startCodingAgentSession({
         adapter,
         goal: goal.trim(),
-        workspaceRoot: workspaceRoot.trim() || "F:/Elaina",
+        workspaceRoot: workspaceRoot.trim() || defaultRoot,
         approvalPolicy: "ask_before_mutation",
       });
       const sessions = await commandBus.readCodingAgentSessions({ limit: 20, includeArchived: true });
@@ -1088,6 +1094,7 @@ export const useSettingsController = ({
     handleResetLifeState,
     handleSetEnvironmentPermission,
     readinessGate,
+    platformCompatibility,
     tasks,
     actionPlans,
     schedulerJobs,

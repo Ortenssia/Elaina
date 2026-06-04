@@ -294,6 +294,26 @@ export interface ReadinessCheck {
   details: unknown;
 }
 
+export interface ToolStatus {
+  available: boolean;
+  path: string | null;
+}
+
+export interface CapabilitySupportStatus {
+  status: "supported" | "degraded" | "unsupported" | "unknown" | string;
+  detail: string;
+}
+
+export interface PlatformSupportSnapshot {
+  os: string;
+  arch: string;
+  tauri_shell_supported: boolean;
+  webview_family: string;
+  asset_scope_root: string;
+  tools: Record<string, ToolStatus>;
+  capabilities: Record<string, CapabilitySupportStatus>;
+}
+
 export interface ReadinessGate {
   version: string;
   ready: boolean;
@@ -1133,6 +1153,13 @@ export const commandBus = {
       "runtime.elaina",
       "settings_read",
       { scope: "readiness_gate" },
+    ),
+
+  getPlatformCompatibility: () =>
+    dispatchProtocolPayload<PlatformSupportSnapshot>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "platform_compatibility" },
     ),
 
   getV3TransitionFramework: () =>

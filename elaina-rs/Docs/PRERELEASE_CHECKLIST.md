@@ -6,6 +6,7 @@ This file codifies what must be verified and updated before every version bump. 
 
 ### 1. Compilation & Tests
 
+- [ ] If `Web/dist` is absent, run `npm run build` from `Web/` before the workspace Tauri check
 - [ ] `cargo check --workspace` passes with zero errors
 - [ ] `cargo test -p elaina-core` passes (all non-ignored tests green)
 - [ ] `cargo test --workspace` passes
@@ -56,15 +57,16 @@ Files that typically contain version strings:
 - [ ] If preparing v3.8 or later, `npm run smoke:plugin-runtime` writes plugin runtime smoke evidence or is explicitly deferred with rationale
 - [ ] If preparing v4.0, `settings_read { scope: "v4_release_gate" }` reports `ready == true` and `settings_write { action: "write_v4_release_evidence" }` writes final v4 evidence
 
-### 7. File-Length Audit
+### 7. Responsibility Audit
 
-- [ ] No source file exceeds 800 lines (🔴 must-split threshold)
-- [ ] Files in 500–800 range have documented single-responsibility justification
+- [ ] Files over 800 lines have a documented single-responsibility justification or a scoped split plan
+- [ ] Large files are split only when they mix unrelated responsibilities, block local reasoning, make tests brittle, or force unrelated changes into the same module
+- [ ] Files in the 500-800 range are reviewed for responsibility clarity when touched; size alone is not a release blocker
 
 ### 8. Git
 
 - [ ] All changes committed with a descriptive message referencing the version
-- [ ] `cargo check --workspace && cargo test --workspace && npm run build` all pass on the commit
+- [ ] `npm run build`, `cargo check --workspace`, and `cargo test --workspace` all pass on the commit
 - [ ] Version tag created: `git tag object-architecture-vX.Y.Z`
 
 ## After Release

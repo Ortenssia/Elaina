@@ -14,9 +14,11 @@ mod config;
 mod diagnostics;
 mod life;
 mod memory;
+mod platform_compatibility;
 mod read;
 mod release;
 mod scheduler;
+
 mod social_account_read;
 mod social_account_write;
 mod tasks;

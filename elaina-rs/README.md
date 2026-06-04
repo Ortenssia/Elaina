@@ -93,22 +93,26 @@ Frontend (commandBus.ts)
 ## Gate Commands
 
 ```bash
+npm run build                    # Full frontend build (tsc + checks + vite; creates Web/dist for Tauri)
 cargo check --workspace          # Compile check
-cargo test -p elaina-core        # Core tests (285 passed, 6 ignored)
+cargo test -p elaina-core        # Core tests (303 passed, 6 ignored)
 cargo test --workspace           # Full test suite
 npm run check:protocol           # Frontend protocol boundary check
 npm run check:window-shell       # Managed window protocol check
 npm run check:release-gate       # Release consistency gate
-npm run build                    # Full frontend build (tsc + checks + vite)
 ```
 
-## File-Length Guidelines
+## Responsibility Guidelines
 
 See `Docs/OBJECT_ARCHITECTURE_STATUS.md#file-length-guidelines` for the formal policy. In brief:
 
-- ✅ **< 500 lines**: Normal
-- 🟡 **500–800 lines**: Acceptable with single responsibility; review on touch
-- 🔴 **> 800 lines**: Must split — requires a plan along responsibility boundaries
+- **Small files**: preferred when a responsibility naturally fits there.
+- **Large files**: acceptable when they are cohesive and locally understandable.
+- **Split required**: when a file mixes unrelated responsibilities, blocks local reasoning, makes tests brittle, or forces unrelated changes into the same module.
+
+## Linux Compatibility
+
+This project is progressively implementing cross-platform support. See [Docs/LINUX_COMPATIBILITY_PLAN.md](Docs/LINUX_COMPATIBILITY_PLAN.md) for the active `linux_compatibility` roadmap.
 
 ## License
 

@@ -27,6 +27,7 @@ import type {
   MemoryProfile,
   ProactiveModeId,
   ProactiveOsSnapshot,
+  PlatformSupportSnapshot,
   ReadinessGate,
   SchedulerJob,
   SchedulerState,
@@ -103,6 +104,7 @@ export interface SettingsPanelModel {
   securityAuditLog: SecurityAuditEntry[];
   securityGrants: SecurityGrant[];
   readinessGate: ReadinessGate | null;
+  platformCompatibility: PlatformSupportSnapshot | null;
   schedulerJobs: SchedulerJob[];
   schedulerState: SchedulerState | null;
   proactiveOs: ProactiveOsSnapshot | null;
@@ -269,6 +271,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     securityAuditLog,
     securityGrants,
     readinessGate,
+    platformCompatibility,
     schedulerJobs,
     schedulerState,
     diagnosticsBundle,
@@ -477,10 +480,11 @@ export default function SettingsPanel(props: SettingsPanelProps) {
               onResetLifeState={onResetLifeState}
             />
 
-            <SettingsTabSystemCore
+             <SettingsTabSystemCore
               settingsTab={settingsTab}
               developerMode={developerMode}
               readinessGate={readinessGate}
+              platformCompatibility={platformCompatibility}
               activeCharacter={characters.find(c => c.id === activeCharacterId) || null}
               activeCharacterId={activeCharacterId}
               characters={characters}

@@ -262,7 +262,7 @@ Each folder has one cleanup assignment. Do not start broad reshuffles until thes
 | Folder | Current assignment | Done when |
 |---|---|---|
 | `interface` | Stay pure and stable. | Import scan shows no concrete-layer imports. |
-| `domain` | Pure state and rules; split mixed memory adapters out. | `domain/life` and `domain/task` stay pure; `domain/memory` no longer imports provider clients or concrete database models. |
+| `domain` | Pure state and rules; keep memory adapters out. | `domain/life` and `domain/task` stay pure; `domain/memory` no longer imports provider clients or concrete database models. |
 | `engine` | Agent core behavior: decision loops, state machines, dialogue loop, scheduling logic. | Engine code advances behavior through domain rules and service abilities without owning provider clients or storage adapters. |
 | `service` | Keep application abilities here, not OS lifecycle or raw provider clients. | Service facades can be changed without touching runtime lifecycle except registration/settings exposure. |
 | `runtime` | Own lifecycle and host policy without becoming a catch-all. | Runtime hosts and dispatches but delegates agent behavior, app abilities, provider calls, and persistence adapters to their owners. |
@@ -290,7 +290,7 @@ bin       -> runtime, infra, ops
 
 Temporary exceptions:
 
-- `domain/memory` may still use `infra::database`, `infra::loader::config`, and `service::providers::OpenAiCompatClient` until the memory boundary split is complete.
+- `domain/memory` may still use `infra::loader::config::MemoryConfig` until memory configuration DTO ownership is normalized. Provider clients and concrete database models are no longer allowed there.
 - `infra/loader/bootstrap.rs` may wire runtime, engines, services, providers, renderers, and repositories because it is the composition root.
 - Tests may use broader imports when the test is explicitly integration-shaped.
 
@@ -353,7 +353,7 @@ Should not depend on:
 
 Current exception:
 
-- `domain/memory` is mixed and needs a split.
+- `domain/memory` is mostly pure; its remaining exception is the direct `MemoryConfig` import from `infra::loader::config`.
 
 Target `domain/memory` shape:
 
@@ -523,9 +523,9 @@ May depend on:
 
 Should not be imported by reusable domain or service modules.
 
-## Memory Boundary Split Plan
+## Memory Boundary Closure Plan
 
-The next structural cleanup should target `domain/memory` because it is the main remaining mixed boundary.
+The major memory boundary split is closed for provider and database ownership. The next cleanup should remove the remaining configuration DTO dependency from `domain/memory` without changing memory behavior.
 
 ### Phase M1: Separate Pure Models
 
@@ -542,9 +542,9 @@ Acceptance:
 - Pure model/rule files import only `std`, third-party pure crates, and `crate::interface`.
 - Existing memory tests still pass.
 
-### Phase M2: Move Provider-Backed Work Out
+### Phase M2: Keep Provider-Backed Work Out
 
-Move provider-dependent functions into a service adapter:
+Provider-dependent functions belong in service/infra adapters:
 
 - Embedding-backed semantic retrieval that calls `OpenAiCompatClient`.
 - Memory consolidation prompts.
@@ -564,7 +564,7 @@ Acceptance:
 - `MemoryService` remains registered as `service.memory`.
 - World-book search behavior stays compatible.
 
-### Phase M3: Introduce Repository Input DTOs
+### Phase M3: Keep Repository Input DTOs Neutral
 
 Stop pure domain logic from depending on concrete `infra::database::models`.
 
@@ -577,6 +577,16 @@ Acceptance:
 
 - `domain/memory` no longer imports `crate::infra::database::models`.
 - Repository adapters remain behind `infra/database`.
+
+### Phase M3.5: Normalize Memory Config Ownership
+
+Move the pure fields needed by memory budgeting into an interface/domain DTO, or pass them into domain functions as plain values.
+
+Acceptance:
+
+- `domain/memory` no longer imports `crate::infra::loader::config::MemoryConfig`.
+- Loader-owned config remains in `infra/loader`.
+- Existing memory scheduler tests continue to pass.
 
 ### Phase M4: Tighten Settings Ownership
 

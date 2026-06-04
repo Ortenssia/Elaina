@@ -10,6 +10,7 @@ import type {
   TaskRecord,
   ServiceLogTail,
   V3ReleaseGateSnapshot,
+  PlatformSupportSnapshot,
 } from "../../Service/commandBus";
 import type { TtsServiceStatus } from "../../Service/tts";
 import type { CharacterSummary } from "../../Service/commandBus";
@@ -27,6 +28,7 @@ interface SettingsTabSystemCoreProps {
   settingsTab: SettingsTab;
   developerMode: boolean;
   readinessGate: ReadinessGate | null;
+  platformCompatibility: PlatformSupportSnapshot | null;
   activeCharacter: CharacterSummary | null;
   activeCharacterId: string;
   characters: any[];
@@ -64,6 +66,7 @@ export const SettingsTabSystemCore = ({
   settingsTab,
   developerMode,
   readinessGate,
+  platformCompatibility,
   activeCharacter,
   activeCharacterId,
   characters,
@@ -100,7 +103,7 @@ export const SettingsTabSystemCore = ({
 
   return (
     <div className="flex flex-col gap-4 text-xs text-[var(--elaina-text-main)]">
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1.15fr_0.85fr]">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1.1fr_0.9fr_1fr]">
         <Panel title="内核自检 (Readiness Gate)">
           <div className="mb-3 flex items-center justify-between rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/25 px-3 py-2">
             <span className="font-bold text-[var(--elaina-text-muted)]">{readinessGate?.version ?? "unknown"}</span>
@@ -176,6 +179,58 @@ export const SettingsTabSystemCore = ({
             ))}
             {schedulerJobs.length === 0 && <EmptyLine text="暂无调度任务。" />}
           </div>
+        </Panel>
+
+        <Panel title="平台兼容性 (Platform Compatibility)">
+          {platformCompatibility ? (
+            <div className="grid gap-3">
+              <div className="grid grid-cols-2 gap-2">
+                <MiniStat label="Operating System" value={platformCompatibility.os} />
+                <MiniStat label="CPU Architecture" value={platformCompatibility.arch} />
+                <MiniStat label="WebView Family" value={platformCompatibility.webview_family} />
+                <MiniStat label="Tauri Shell" value={platformCompatibility.tauri_shell_supported ? "Supported" : "Unsupported"} />
+              </div>
+              <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/30 p-3">
+                <div className="font-bold text-[10px] text-[var(--elaina-text-muted)] uppercase tracking-wider mb-2">Required Tools</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {Object.entries(platformCompatibility.tools).map(([name, status]: [string, any]) => (
+                    <div key={name} className="flex items-center justify-between text-[11px]">
+                      <span className="font-mono">{name}</span>
+                      <span className={`text-[10px] font-black ${status.available ? "text-emerald-300" : "text-rose-300"}`}>
+                        {status.available ? "AVAILABLE" : "MISSING"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/30 p-3">
+                <div className="font-bold text-[10px] text-[var(--elaina-text-muted)] uppercase tracking-wider mb-2">Capability Support Status</div>
+                <div className="grid gap-2 max-h-64 overflow-auto">
+                  {Object.entries(platformCompatibility.capabilities).map(([name, status]: [string, any]) => (
+                    <div key={name} className="flex flex-col gap-0.5 border-b border-[var(--elaina-border-glass)]/30 pb-2 last:border-0 last:pb-0">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold font-mono text-[10px]">{name}</span>
+                        <span className={`rounded-full border px-2 py-0.5 text-[8px] font-black ${
+                          status.status === "supported" ? "border-emerald-500/30 bg-emerald-950/40 text-emerald-300" :
+                          status.status === "degraded" ? "border-amber-500/30 bg-amber-950/40 text-amber-300" :
+                          status.status === "unsupported" ? "border-rose-500/30 bg-rose-950/40 text-rose-300" :
+                          "border-sky-500/30 bg-sky-950/40 text-sky-300"
+                        }`}>
+                          {status.status.toUpperCase()}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-[var(--elaina-text-muted)]">{status.detail}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="truncate font-mono text-[9px] text-[var(--elaina-text-muted)] mt-1">
+                asset root: {platformCompatibility.asset_scope_root}
+              </div>
+            </div>
+          ) : (
+            <EmptyLine text="还没有读取平台兼容性数据。" />
+          )}
         </Panel>
       </div>
 

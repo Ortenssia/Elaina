@@ -238,14 +238,14 @@ The system currently has:
 - Service supervisor: managed Python-backed speech services with status, restart/recover, and log-tail access.
 - OS Console: operator cockpit for readiness, scheduler, task/action queues, memory, character, TTS services, security audit, and grants.
 
-Current practical completion estimate:
+Current practical completion estimate as of `object-architecture-v5.8.0`:
 
-- Architecture baseline: about 85%.
-- v1.0 kernel readiness: about 95%.
-- v2.0 daily OS baseline: about 75%.
-- Mature daily-use OS: about 50-60%.
+- Architecture baseline: about 95%.
+- Life OS release-candidate scope: about 90%.
+- Local coding-agent and social-connector foundation: about 80%.
+- Mature daily-use OS: about 65-70%.
 
-The remaining gap is not "more primitives"; it is product maturity: setup, diagnostics, cancellation, recovery, soak testing, backup/restore, install/update, and strict protocol closure.
+The remaining gap is not "more primitives"; it is product maturity: external QQ/social smoke, dedicated mobile app pairing and event streaming, MCP server extraction, stronger isolation modes, installer/update polish, and longer soak evidence.
 
 ## 10. Road To Mature Daily OS
 
@@ -353,9 +353,9 @@ Acceptance:
 - Routine failures are repairable from the UI.
 - The system can run as a daily companion OS rather than a development build.
 
-## 11. Immediate Engineering Priorities (updated v2.3.0)
+## 11. Immediate Engineering Priorities (updated v5.8.0)
 
-Done in v2.3.0 hardening pass:
+Already closed by the v2.3.0 hardening pass:
 
 - [x] Close dialogue/model/TTS cancellation with canonical `cancelled` events. → `Arc<AtomicBool>` cancel flag + `cancel_current_stream()` in `DialogueService`.
 - [x] Fix `sqlite_memory.rs` Mutex poisoning (26 `.lock().unwrap()` → `lock_conn()` recovery). File is still oversized and needs splitting when next touched.
@@ -363,8 +363,8 @@ Done in v2.3.0 hardening pass:
 Remaining priorities:
 
 - Maintain the Rust core organization cleanup tracked in [archive/CORE_ORGANIZATION_REFACTOR_PLAN.md](./archive/CORE_ORGANIZATION_REFACTOR_PLAN.md): the root-module cleanup, compatibility re-export removal, Life split, Memory split, and provider relocation are done; next work is only residual boundary drift control.
-- Split oversized files when touched: `crates/core/src/runtime/mod.rs`, `Web/src/Service/commandBus.ts`, `Web/src/Service/useSettingsController.ts`, and `crates/core/src/infra/database/sqlite_memory/mod.rs`.
-- Convert managed-window commands into protocol commands.
-- Add a diagnostics export path to the OS Console.
-- Sync the SillyTavern-style interaction pipeline roadmap with the current Rust `reply_pipeline` implementation.
-- Add a small smoke script that reads `settings_read { scope: "readiness_gate" }` from a running app and records the result as a release artifact.
+- Audit large high-churn files when touched, but split them only when responsibilities are mixed or local reasoning has become difficult. File length alone is not a release blocker.
+- Keep managed-window and other frontend operations behind protocol/window-shell shims; route any new raw invoke surface through the established command boundary.
+- Execute the next productization loop: real QQ sandbox smoke, paired mobile-device identity, LAN/event streaming design, and outbound status reply hardening.
+- Plan MCP JSON-RPC server extraction after the current local adapter contract remains stable through external connector smoke.
+- Plan stronger isolation modes for high-risk coding-agent sessions: WSL, sandboxed worktrees, or remote execution.

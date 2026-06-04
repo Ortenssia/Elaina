@@ -17,6 +17,7 @@ import type {
   ProactiveModeId,
   ProactiveOsSnapshot,
   ProviderDescriptor,
+  PlatformSupportSnapshot,
   ReadinessGate,
   SchedulerJob,
   SchedulerState,
@@ -59,6 +60,7 @@ interface SettingsControllerForPanel {
   newLore: NewLoreDraft;
   memoryProfile: MemoryProfile | null;
   readinessGate: ReadinessGate | null;
+  platformCompatibility: PlatformSupportSnapshot | null;
   schedulerJobs: SchedulerJob[];
   schedulerState: SchedulerState | null;
   proactiveOs: ProactiveOsSnapshot | null;
@@ -171,6 +173,7 @@ export const useSettingsPanelBinding = ({
     securityAuditLog: settings.securityAuditLog,
     securityGrants: settings.securityGrants,
     readinessGate: settings.readinessGate,
+    platformCompatibility: settings.platformCompatibility,
     schedulerJobs: settings.schedulerJobs,
     schedulerState: settings.schedulerState,
     proactiveOs: settings.proactiveOs,

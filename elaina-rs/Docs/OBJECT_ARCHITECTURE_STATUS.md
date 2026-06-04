@@ -4,9 +4,13 @@
 
 `object-architecture-v5.8.0`
 
-v5.8.0 is the Life OS Release Candidate release. It integrates all life dimensions (needs, emotion, energy, monologue, time, relationship, intents, narrative, environment) to co-tick in harmony, adds ForceTick and ResetState debugging tools, exposes settings actions to force state updates and reset the engine, and bumps the readiness/release gates. Current validation target: `cargo check --workspace`, `cargo test -p elaina-core` (285 passed, 6 ignored), `npm run check:release-gate`, `npm run build`, `npm run smoke:readiness`, and `npm run smoke:v4-release`.
+v5.8.0 is the Life OS Release Candidate release. It integrates all life dimensions (needs, emotion, energy, monologue, time, relationship, intents, narrative, environment) to co-tick in harmony, adds ForceTick and ResetState debugging tools, exposes settings actions to force state updates and reset the engine, and bumps the readiness/release gates. Current validation target: `npm run build` from `Web/`, then `cargo check --workspace`, `cargo test -p elaina-core` (303 passed, 6 ignored), `npm run check:release-gate`, `npm run smoke:readiness`, and `npm run smoke:v4-release`. The workspace check expects `Web/dist` to exist because the Tauri crate embeds the frontend path during context generation.
 
 Technical implementation notes for the current Life OS are maintained in [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md).
+
+## Linux Compatibility
+
+Active development is following the first turn (L0 + L1 compile baseline) of the [LINUX_COMPATIBILITY_PLAN.md](./LINUX_COMPATIBILITY_PLAN.md) to close the `linux_compatibility` readiness gate.
 
 Current documentation entry point: [README.md](./README.md). Current core boundary standard: [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md). The root-module cleanup tracked in [archive/CORE_ORGANIZATION_REFACTOR_PLAN.md](./archive/CORE_ORGANIZATION_REFACTOR_PLAN.md) is complete: runtime, domain, infra, ops, and interface ownership are explicit, compatibility re-exports have been removed, and retired Main/Shared/UI layer notes are consolidated under [architecture_layers/README.md](./architecture_layers/README.md). Follow-up convergence has also moved `LifeEngine` into `engine/life`, Life persistence into `infra/life_persistence.rs`, provider clients into `infra/providers`, and repository/provider-backed memory workflows into `service/memory`. Remaining work is residual boundary maintenance, not a blocker for the root organization plan.
 
@@ -624,8 +628,6 @@ The V5 line begins. The Life Engine adds a persistent internal state model that 
 - Life state persists across restarts and evolves with idle time.
 - All v4.4 gates still pass.
 
-## File-Length Guidelines
-
 ## File Organization Guidelines
 
 The decision to split a file is driven by three questions, in descending order of importance:
@@ -644,7 +646,12 @@ Line count is **not** a primary criterion. It is a trailing indicator — a file
 
 The correct outcome of an 🔴 investigation might be: "this file is 900 lines of a single well-scoped abstraction; leave it alone." The wrong outcome is always: mechanical line-cutting that replaces one large coherent module with several small files that expose intricate cross-module contracts. A 600-line file with one responsibility is better than five 120-line files whose relationships you have to reconstruct.
 
-Current 🔴 investigate candidates: none.
+Current red investigate candidates (not automatic split targets):
+- `Web/src/Service/commandBus.ts` — protocol facade; split only if command families can be separated without weakening the single frontend command boundary.
+- `crates/core/src/service/coding_agent/capabilities.rs` — coding-agent capability handlers; split only along stable handler/action families.
+- `crates/core/src/service/agent/capabilities.rs` — agent capability registration/execution surface; split only if descriptor registration and execution responsibilities can be separated cleanly.
+- `Web/src/Service/useSettingsController.ts` — settings controller facade; split only if settings sections already have independent state/control ownership.
+- `crates/core/src/service/dialogue/service.rs` and `crates/core/src/engine/life/mod.rs` — investigate on touch; preserve cohesive orchestration if no mixed responsibility is found.
 
 Previously investigated and resolved:
 - `database/sqlite_memory` (was 865 lines, one file) — split by design: `MemoryRepo` trait decomposed into `MemoryRepo` + `SecurityLedger` + `TaskLedger`, implemented in `sqlite_memory/mod.rs` (594), `security.rs` (223), `task.rs` (107). The three domains shared no tables and no cross-calls.

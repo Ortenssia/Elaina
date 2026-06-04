@@ -12,7 +12,9 @@ impl super::super::AppRuntime {
         let scope = payload_str(command, "scope")?;
 
         // Delegate to domain scope files in priority order.
+        if let Some(result) = self.dispatch_platform_compatibility_read(scope, command) { return result; }
         if let Some(result) = self.dispatch_config_read(scope, command) { return result; }
+
         if let Some(result) = self.dispatch_character_read(scope, command) { return result; }
         if let Some(result) = self.dispatch_memory_read(scope, command) { return result; }
         if let Some(result) = self.dispatch_scheduler_read(scope, command) { return result; }

@@ -32,7 +32,7 @@ Elaina coordinates installed PC tools as detachable, governed capabilities.
 
 **Current validation:**
 ```text
-cargo test -p elaina-core:  279 passed, 0 failed, 6 ignored
+cargo test -p elaina-core:  303 passed, 0 failed, 6 ignored
 npm run check:release-gate from Web/:  Release gate check passed
 ```
 
