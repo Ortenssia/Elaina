@@ -164,7 +164,7 @@ export function useTtsServiceSettings({
       await commandBus.saveRuntimeConfig(finalConfig);
       showSystemNotice(`已将语音合成引擎切换为「${normalized}」，默认模型「${model}」`, 5000);
     } catch (err) {
-      alert("切换语音服务失败: " + err);
+      showSystemNotice("切换语音服务失败: " + err, 5000);
     }
   };
 

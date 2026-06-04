@@ -29,6 +29,7 @@ export interface UseSettingsControllerParams {
   showSettings: boolean;
   setMascotMood: (mood: string) => void;
   showSystemNotice: (text: string, durationMs?: number) => void;
+  confirmAction: (message: string, options?: { confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
 
 export type NoticeFn = UseSettingsControllerParams["showSystemNotice"];

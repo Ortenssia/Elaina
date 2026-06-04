@@ -49,7 +49,7 @@ export function useAppearanceSettings({
       await commandBus.setSkin(selectedSkinPath);
       window.location.reload();
     } catch (err) {
-      alert("更换皮肤出错: " + err);
+      showSystemNotice("更换皮肤出错: " + err, 5000);
     }
   };
 

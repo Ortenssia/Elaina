@@ -26,6 +26,7 @@ import { isManagedWindowId, type AppWindowTarget } from "./Service/managedWindow
 import { useFirstRunWizard } from "./Service/useFirstRunWizard";
 import SetupWizard from "./UI/SetupWizard";
 import { normalizeTtsProvider } from "./Service/tts";
+import { useConfirmable } from "./UI/Settings/useConfirmable";
 
 const BUILD_MARK = "rs-ui-2026-05-26-voice-interactive";
 
@@ -131,6 +132,7 @@ export function MainWindow() {
     showSettings,
     setMascotMood,
     showSystemNotice,
+    confirmAction: async () => false,
   });
   const companionVoice = useCompanionVoice({
     audio: companionAudio,
@@ -355,11 +357,13 @@ export function MainWindow() {
 function SettingsWindow() {
   const runtime = useRuntimeSnapshot();
   const { setSelectedSkinPath } = runtime;
+  const { confirmAction, ConfirmDialog } = useConfirmable();
   const settingsController = useSettingsController({
     runtime,
     showSettings: true,
     setMascotMood: () => {},
     showSystemNotice: () => {},
+    confirmAction,
   });
   const settingsPanel = useSettingsPanelBinding({
     onClose: () => {
@@ -387,6 +391,7 @@ function SettingsWindow() {
         actions={settingsPanel.actions}
         model={settingsPanel.model}
       />
+      {ConfirmDialog}
     </div>
   );
 }

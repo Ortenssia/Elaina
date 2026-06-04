@@ -26,6 +26,7 @@ export const useSettingsController = ({
   showSettings,
   setMascotMood,
   showSystemNotice,
+  confirmAction,
 }: UseSettingsControllerParams) => {
   const {
     setCharacterState,
@@ -59,6 +60,7 @@ export const useSettingsController = ({
     runtimeConfig,
     setRuntimeConfig,
     showSystemNotice,
+    confirmAction,
   });
 
   const tts = useTtsServiceSettings({
@@ -74,6 +76,8 @@ export const useSettingsController = ({
     setLoreEntries,
     setMemoryCounts,
     setMascotMood,
+    showSystemNotice,
+    confirmAction,
   });
 
   const security = useSecuritySettings({
@@ -206,7 +210,7 @@ export const useSettingsController = ({
       await commandBus.saveRuntimeConfig(config);
       showSystemNotice("设置已经写入 setting.yaml，部分模型/服务改动重启后会完全生效。", 5000);
     } catch (err) {
-      alert("保存设置失败: " + err);
+      showSystemNotice("保存设置失败: " + err, 5000);
     }
   };
 

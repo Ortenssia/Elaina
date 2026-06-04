@@ -32,6 +32,8 @@ interface UseMemorySettingsParams {
   setLoreEntries: SettingsRuntimeController["setLoreEntries"];
   setMemoryCounts: SettingsRuntimeController["setMemoryCounts"];
   setMascotMood: (mood: string) => void;
+  showSystemNotice: (text: string, durationMs?: number) => void;
+  confirmAction: (message: string, options?: { confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
 
 export function useMemorySettings({
@@ -39,6 +41,8 @@ export function useMemorySettings({
   setLoreEntries,
   setMemoryCounts,
   setMascotMood,
+  showSystemNotice,
+  confirmAction,
 }: UseMemorySettingsParams) {
   const [clearScopes, setClearScopes] = useState(createDefaultClearScopes);
   const [newLore, setNewLore] = useState(createEmptyLoreDraft);
@@ -59,10 +63,11 @@ export function useMemorySettings({
   };
 
   const clearMemory = async () => {
-    if (!confirm("这会删除所选类别的记忆，操作无法撤销。确定要清除吗？")) return;
+    const approved = await confirmAction("这会删除所选类别的记忆，操作无法撤销。确定要清除吗？", { confirmLabel: "清除", danger: true });
+    if (!approved) return;
     try {
       await commandBus.clearMemory(clearScopes);
-      alert("清理成功！");
+      showSystemNotice("清理成功！", 3000);
       const memoryData = await commandBus.getMemoryInfo();
       setMemoryCounts(memoryData.counts);
       if (clearScopes.reset_character_state) {
@@ -70,13 +75,13 @@ export function useMemorySettings({
         setMascotMood("Normal");
       }
     } catch (err) {
-      alert("清理出错: " + err);
+      showSystemNotice("清理出错: " + err, 5000);
     }
   };
 
   const saveLore = async () => {
     if (!newLore.key.trim() || !newLore.value.trim()) {
-      alert("关键词和设定内容都要填。");
+      showSystemNotice("关键词和设定内容都要填。", 3000);
       return;
     }
     try {
@@ -89,12 +94,13 @@ export function useMemorySettings({
       const memoryData = await commandBus.getMemoryInfo();
       setMemoryCounts(memoryData.counts);
     } catch (err) {
-      alert("保存世界书失败: " + err);
+      showSystemNotice("保存世界书失败: " + err, 5000);
     }
   };
 
   const deleteLore = async (key: string) => {
-    if (!confirm(`删除世界书条目「${key}」？`)) return;
+    const approved = await confirmAction(`删除世界书条目「${key}」？`, { confirmLabel: "删除", danger: true });
+    if (!approved) return;
     await commandBus.deleteLoreEntry(key);
     await refreshLoreEntries();
   };

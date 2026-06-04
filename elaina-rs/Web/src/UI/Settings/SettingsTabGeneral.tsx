@@ -195,6 +195,9 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   onFetchModels,
   onUpdateCompanion,
 }) => {
+  const [showAddProviderForm, setShowAddProviderForm] = React.useState(false);
+  const [newProviderName, setNewProviderName] = React.useState("");
+
   if (settingsTab !== "models" && settingsTab !== "providers" && settingsTab !== "preferences") {
     return null;
   }
@@ -268,17 +271,60 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
               <div className="text-base font-bold text-white">接口契约簿</div>
               <div className="mt-1 text-xs text-zinc-400">先登记契约源，再把它们绑定到魔力源流。</div>
             </div>
-            <button
-              onClick={() => {
-                const name = prompt("请输入新提供商的名称（如 CustomAPI）:");
-                if (name) {
-                  onAddProvider(name);
-                }
-              }}
-              className="px-4 py-1.5 text-xs font-bold text-white bg-pink-600/90 hover:bg-pink-500 rounded-lg transition-all shadow-[0_2px_8px_rgba(219,39,119,0.3)]"
-            >
-              添加契约源
-            </button>
+            {!showAddProviderForm && (
+              <button
+                onClick={() => {
+                  setNewProviderName("");
+                  setShowAddProviderForm(true);
+                }}
+                className="px-4 py-1.5 text-xs font-bold text-white bg-pink-600/90 hover:bg-pink-500 rounded-lg transition-all shadow-[0_2px_8px_rgba(219,39,119,0.3)]"
+              >
+                添加契约源
+              </button>
+            )}
+            {showAddProviderForm && (
+              <div className="flex items-center gap-2">
+                <input
+                  value={newProviderName}
+                  onChange={(e) => setNewProviderName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && newProviderName.trim()) {
+                      onAddProvider(newProviderName.trim());
+                      setShowAddProviderForm(false);
+                      setNewProviderName("");
+                    } else if (e.key === "Escape") {
+                      setShowAddProviderForm(false);
+                      setNewProviderName("");
+                    }
+                  }}
+                  placeholder="例如 CustomAPI"
+                  autoFocus
+                  className="px-3 py-1.5 text-xs rounded-lg bg-[#0d1730]/90 border border-white/15 text-white w-40 focus:outline-none focus:ring-1 focus:ring-pink-400"
+                />
+                <button
+                  onClick={() => {
+                    if (newProviderName.trim()) {
+                      onAddProvider(newProviderName.trim());
+                      setShowAddProviderForm(false);
+                      setNewProviderName("");
+                    }
+                  }}
+                  disabled={!newProviderName.trim()}
+                  className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-600/90 hover:bg-emerald-500 disabled:opacity-50 rounded-lg transition-all"
+                >
+                  确认
+                </button>
+                <button
+                  onClick={() => {
+                    setShowAddProviderForm(false);
+                    setNewProviderName("");
+                  }}
+                  className="px-3 py-1.5 text-xs font-bold text-[var(--elaina-text-muted)] bg-white/5 hover:bg-white/10 rounded-lg transition-all"
+                >
+                  取消
+                </button>
+              </div>
+            )}
           </div>
 
           {runtimeConfig &&

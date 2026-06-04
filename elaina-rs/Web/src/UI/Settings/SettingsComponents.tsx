@@ -207,3 +207,121 @@ export const ProgressBar = ({ label, percentage, color = "bg-sky-400" }: { label
     </div>
   );
 };
+
+// ── Product-grade form components ─────────────────────────────────
+
+/** Section wrapper with title and optional description. */
+export const SettingsSection = ({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children: ReactNode;
+}) => (
+  <section className="flex flex-col gap-3">
+    <div>
+      <h4 className="text-xs font-black uppercase tracking-[0.18em] text-[var(--elaina-gold)]">
+        {title}
+      </h4>
+      {description && (
+        <p className="mt-0.5 text-[10px] text-[var(--elaina-text-muted)]">{description}</p>
+      )}
+    </div>
+    <div className="flex flex-col gap-2">{children}</div>
+  </section>
+);
+
+/** Label + control field row. */
+export const SettingsField = ({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  children: ReactNode;
+}) => (
+  <div className="flex flex-col gap-1">
+    <label className="text-[10px] font-bold text-[var(--elaina-text-muted)]">{label}</label>
+    {children}
+    {hint && <span className="text-[9px] text-[var(--elaina-text-muted)]/70">{hint}</span>}
+  </div>
+);
+
+/** Visually isolated danger zone for destructive actions. */
+export const SettingsDangerZone = ({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children: ReactNode;
+}) => (
+  <div className="rounded-xl border border-red-500/30 bg-red-950/15 p-3">
+    <div className="text-[10px] font-black uppercase tracking-[0.18em] text-red-400">{title}</div>
+    {description && (
+      <p className="mt-0.5 text-[10px] text-red-300/70">{description}</p>
+    )}
+    <div className="mt-2">{children}</div>
+  </div>
+);
+
+/** Inline status badge for local feedback (dirty/saving/saved/error). */
+export const SettingsInlineStatus = ({
+  status,
+  message,
+}: {
+  status: "idle" | "dirty" | "saving" | "saved" | "error";
+  message?: string;
+}) => {
+  if (status === "idle") return null;
+  const styles = {
+    dirty: "border-amber-400/30 bg-amber-950/20 text-amber-300",
+    saving: "border-sky-400/30 bg-sky-950/20 text-sky-300",
+    saved: "border-emerald-400/30 bg-emerald-950/20 text-emerald-300",
+    error: "border-rose-400/30 bg-rose-950/20 text-rose-300",
+  }[status];
+  return (
+    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[9px] font-bold ${styles}`}>
+      {message ?? status}
+    </span>
+  );
+};
+
+/** Empty state placeholder for data-driven tabs with no content. */
+export const SettingsEmptyState = ({ message }: { message: string }) => (
+  <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
+    <span className="text-2xl opacity-30">◇</span>
+    <p className="text-xs text-[var(--elaina-text-muted)]">{message}</p>
+  </div>
+);
+
+/** Loading state placeholder for lazy-loaded tabs. */
+export const SettingsLoadingState = ({ message = "加载中…" }: { message?: string }) => (
+  <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
+    <span className="text-sm text-[var(--elaina-gold)] animate-pulse">⟳</span>
+    <p className="text-xs text-[var(--elaina-text-muted)]">{message}</p>
+  </div>
+);
+
+/** Danger-styled button for destructive actions. */
+export const SettingsDangerButton = ({
+  label,
+  disabled,
+  onClick,
+}: {
+  label: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) => (
+  <button
+    onClick={onClick}
+    disabled={disabled}
+    className="rounded-lg border border-red-500/40 bg-red-950/30 px-3 py-1.5 text-[10px] font-bold text-red-300 transition-colors hover:bg-red-900/40 disabled:cursor-not-allowed disabled:opacity-40"
+  >
+    {label}
+  </button>
+);

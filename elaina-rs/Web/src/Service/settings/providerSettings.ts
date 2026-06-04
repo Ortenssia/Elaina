@@ -8,12 +8,14 @@ interface UseProviderSettingsParams {
   runtimeConfig: RuntimeConfig | null;
   setRuntimeConfig: RuntimeConfigSetter;
   showSystemNotice: NoticeFn;
+  confirmAction: (message: string, options?: { confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
 
 export function useProviderSettings({
   runtimeConfig,
   setRuntimeConfig,
   showSystemNotice,
+  confirmAction,
 }: UseProviderSettingsParams) {
   const updateProvider = (name: string, patch: Partial<ProviderConfig>) => {
     setRuntimeConfig((current) =>
@@ -53,8 +55,9 @@ export function useProviderSettings({
     });
   };
 
-  const deleteProvider = (name: string) => {
-    if (!confirm(`确定要删除提供商「${name}」吗？`)) return;
+  const deleteProvider = async (name: string) => {
+    const approved = await confirmAction(`确定要删除提供商「${name}」吗？相关的路由绑定也会被清除。`, { confirmLabel: "删除", danger: true });
+    if (!approved) return;
     setRuntimeConfig((current) => {
       if (!current) return current;
       const nextProviders = { ...current.providers };
