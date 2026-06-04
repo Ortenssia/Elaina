@@ -1,0 +1,184 @@
+import { useState } from "react";
+import {
+  commandBus,
+  type ServiceLogTail,
+} from "../commandBus";
+import {
+  normalizeTtsProvider,
+  TTS_MODEL_PRESETS,
+  ttsServiceIdForProvider,
+  normalizeRuntimeConfig,
+  type RuntimeConfig,
+} from "../tts";
+import type { SettingsRuntimeController, NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
+
+interface UseTtsServiceSettingsParams {
+  runtimeConfig: RuntimeConfig | null;
+  setRuntimeConfig: RuntimeConfigSetter;
+  setTtsServices: SettingsRuntimeController["setTtsServices"];
+  setTtsServiceBusy: SettingsRuntimeController["setTtsServiceBusy"];
+  showSystemNotice: NoticeFn;
+}
+
+export function useTtsServiceSettings({
+  runtimeConfig,
+  setRuntimeConfig,
+  setTtsServices,
+  setTtsServiceBusy,
+  showSystemNotice,
+}: UseTtsServiceSettingsParams) {
+  const [serviceLogTail, setServiceLogTail] = useState<ServiceLogTail | null>(null);
+
+  const refreshTtsServiceStatus = async () => {
+    try {
+      const services = await commandBus.getTtsServiceStatus();
+      setTtsServices(services);
+      return services;
+    } catch (err) {
+      console.error("Failed to read TTS service status:", err);
+      showSystemNotice("语音服务状态读取失败：" + err, 5000);
+      return [];
+    }
+  };
+
+  const startTtsService = async (service: string) => {
+    setTtsServiceBusy(service);
+    try {
+      await commandBus.startTtsService(service);
+      showSystemNotice("语音服务启动命令已发出。加载模型可能需要几十秒，请稍后刷新端口状态。", 6000);
+      window.setTimeout(() => void refreshTtsServiceStatus(), 5000);
+    } catch (err) {
+      showSystemNotice("语音服务启动失败：" + err, 7000);
+    } finally {
+      setTtsServiceBusy(null);
+    }
+  };
+
+  const startAllTtsServices = async () => {
+    setTtsServiceBusy("all");
+    try {
+      await commandBus.startAllTtsServices();
+      showSystemNotice("全部语音服务启动命令已发出。它们会分别打开日志窗口，显存占用会比较高。", 7000);
+      window.setTimeout(() => void refreshTtsServiceStatus(), 8000);
+    } catch (err) {
+      showSystemNotice("启动全部语音服务失败：" + err, 7000);
+    } finally {
+      setTtsServiceBusy(null);
+    }
+  };
+
+  const stopTtsService = async (service: string) => {
+    setTtsServiceBusy(service);
+    try {
+      await commandBus.stopTtsService(service);
+      showSystemNotice("语音服务停止命令已发出。", 3000);
+      await refreshTtsServiceStatus();
+    } catch (err) {
+      showSystemNotice(`语音服务停止失败: ${err}`, 5000);
+    } finally {
+      setTtsServiceBusy(null);
+    }
+  };
+
+  const restartTtsService = async (service: string) => {
+    setTtsServiceBusy(service);
+    try {
+      await commandBus.restartTtsService(service);
+      showSystemNotice("语音服务重启命令已发出。", 4000);
+      window.setTimeout(() => void refreshTtsServiceStatus(), 5000);
+    } catch (err) {
+      showSystemNotice(`语音服务重启失败: ${err}`, 6000);
+    } finally {
+      setTtsServiceBusy(null);
+    }
+  };
+
+  const recoverFailedTtsServices = async () => {
+    setTtsServiceBusy("recover");
+    try {
+      const services = await commandBus.recoverFailedTtsServices();
+      setTtsServices(services);
+      showSystemNotice("已请求恢复失败的语音服务。", 4000);
+    } catch (err) {
+      showSystemNotice(`恢复语音服务失败: ${err}`, 6000);
+    } finally {
+      setTtsServiceBusy(null);
+    }
+  };
+
+  const readTtsServiceLogs = async (service: string) => {
+    try {
+      const logs = await commandBus.getTtsServiceLogs(service);
+      setServiceLogTail(logs);
+    } catch (err) {
+      showSystemNotice(`读取服务日志失败: ${err}`, 5000);
+    }
+  };
+
+  const waitForTtsServiceOnline = async (serviceId: string, timeoutMs: number = 60000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const services = await commandBus.getTtsServiceStatus();
+      setTtsServices(services);
+      const service = services.find((item) => item.service === serviceId);
+      if (service?.online) return service;
+      await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    }
+    return null;
+  };
+
+  const ensureCurrentTtsServiceReady = async () => {
+    const provider = runtimeConfig?.tts_primary.provider ?? "Style-Bert-VITS2-JPEXTRA";
+    const serviceId = ttsServiceIdForProvider(provider);
+    const services = await commandBus.getTtsServiceStatus();
+    setTtsServices(services);
+    const current = services.find((item) => item.service === serviceId);
+    if (current?.online) return current;
+
+    await commandBus.startTtsService(serviceId);
+    showSystemNotice(`正在启动 ${current?.label ?? normalizeTtsProvider(provider)} 语音服务，请稍等模型加载...`, 7000);
+    const online = await waitForTtsServiceOnline(serviceId, 70000);
+    if (!online) {
+      throw new Error(
+        `${current?.label ?? normalizeTtsProvider(provider)} 没有在端口 ${current?.port ?? "?"} 监听。请看刚打开的服务窗口错误日志。`,
+      );
+    }
+    return online;
+  };
+
+  const selectTtsProvider = async (provider: string) => {
+    if (!runtimeConfig) return;
+    const normalized = normalizeTtsProvider(provider);
+    const presetModels = TTS_MODEL_PRESETS[normalized] ?? [];
+    const model = presetModels[0] ?? "default";
+    const updatedConfig = {
+      ...runtimeConfig,
+      tts_primary: {
+        provider: normalized,
+        model,
+      },
+    };
+    const finalConfig = normalizeRuntimeConfig(updatedConfig);
+    setRuntimeConfig(finalConfig);
+    try {
+      await commandBus.saveRuntimeConfig(finalConfig);
+      showSystemNotice(`已将语音合成引擎切换为「${normalized}」，默认模型「${model}」`, 5000);
+    } catch (err) {
+      alert("切换语音服务失败: " + err);
+    }
+  };
+
+  return {
+    serviceLogTail,
+    setServiceLogTail,
+    refreshTtsServiceStatus,
+    startAllTtsServices,
+    startTtsService,
+    stopTtsService,
+    restartTtsService,
+    recoverFailedTtsServices,
+    readTtsServiceLogs,
+    ensureCurrentTtsServiceReady,
+    selectTtsProvider,
+  };
+}
