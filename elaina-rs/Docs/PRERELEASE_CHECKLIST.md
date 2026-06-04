@@ -19,6 +19,14 @@ This file codifies what must be verified and updated before every version bump. 
 - [ ] `npm run check:window-shell` passes standalone
 - [ ] `npm run check:release-gate` passes standalone
 
+### 2b. Linux Compatibility
+
+- [ ] `npm run check:linux-compat` passes standalone
+- [ ] Packaging: AppImage, deb, or rpm artifact builds successfully on Linux
+- [ ] Launch smoke: packaged Linux binary boots successfully with no crashes
+- [ ] Managed-window smoke: transparent window overlay or fallback normal window mode functions under X11/Wayland
+- [ ] Diagnostics: platform compatibility telemetry reports expected degraded or supported statuses for local capture, volume, sensing, and TTS engines
+
 ### 3. Documentation (must be synchronized)
 
 - [ ] `Docs/OBJECT_ARCHITECTURE_STATUS.md` — version string updated to the new version

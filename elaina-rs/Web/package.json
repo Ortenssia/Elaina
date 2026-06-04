@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && npm run check:protocol && npm run check:window-shell && npm run check:release-gate && npm run check:core-boundaries && vite build",
+    "build": "tsc && npm run check:protocol && npm run check:window-shell && npm run check:release-gate && npm run check:linux-compat && npm run check:core-boundaries && vite build",
     "check:protocol": "node scripts/check-protocol-boundary.mjs",
     "check:window-shell": "node scripts/check-window-shell.mjs",
     "check:release-gate": "node scripts/check-release-gate.mjs",
+    "check:linux-compat": "node scripts/check-linux-compatibility.mjs",
     "check:core-boundaries": "node scripts/check-core-boundaries.mjs",
     "smoke:readiness": "cargo run -p elaina-core --bin readiness_smoke",
     "smoke:plugin-runtime": "cargo run -p elaina-core --bin plugin_runtime_smoke",
