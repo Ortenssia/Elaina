@@ -139,19 +139,10 @@ fn get_python_executable(
         PythonEnv::LocalVenv { relative_dir } => {
             #[cfg(target_os = "windows")]
             {
-                // Prefer relative_dir + "2" (e.g. venv2) if it exists, to bypass locked venv folders
-                let venv2_path = engine_dir.join(format!("{}2/Scripts/python.exe", relative_dir));
-                if venv2_path.exists() {
-                    return venv2_path;
-                }
                 engine_dir.join(format!("{}/Scripts/python.exe", relative_dir))
             }
             #[cfg(not(target_os = "windows"))]
             {
-                let venv2_path = engine_dir.join(format!("{}2/bin/python", relative_dir));
-                if venv2_path.exists() {
-                    return venv2_path;
-                }
                 engine_dir.join(format!("{}/bin/python", relative_dir))
             }
         }
