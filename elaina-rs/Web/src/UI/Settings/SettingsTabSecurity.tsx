@@ -100,23 +100,23 @@ export const SettingsTabSecurity: React.FC<SettingsTabSecurityProps> = ({
     );
 
   return (
-    <div className="flex flex-col gap-3.5 text-xs text-[var(--elaina-text-main)]">
-      <div className="grid grid-cols-4 gap-3">
-        <div className="bg-[var(--elaina-bg-deep)]/45 border border-[var(--elaina-border-glass)] rounded-2xl p-3 text-[var(--elaina-text-main)] backdrop-blur-xl shadow-lg flex flex-col justify-between">
+    <div className="flex flex-col gap-3 text-xs text-[var(--elaina-text-main)]">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="bg-[var(--elaina-bg-deep)]/45 border border-[var(--elaina-border-glass)] rounded-xl p-3 text-[var(--elaina-text-main)] flex flex-col justify-between">
           <div className="text-[10px] text-[var(--elaina-text-muted)] font-bold mb-1">审计总数</div>
-          <div className="text-xl font-extrabold">{auditCount}</div>
+          <div className="text-lg font-bold">{auditCount}</div>
         </div>
-        <div className="bg-[var(--elaina-bg-deep)]/45 border border-[var(--elaina-border-glass)] rounded-2xl p-3 text-[var(--elaina-text-main)] backdrop-blur-xl shadow-lg flex flex-col justify-between">
+        <div className="bg-[var(--elaina-bg-deep)]/45 border border-[var(--elaina-border-glass)] rounded-xl p-3 text-[var(--elaina-text-main)] flex flex-col justify-between">
           <div className="text-[10px] text-[var(--elaina-text-muted)] font-bold mb-1">最近允许</div>
-          <div className="text-xl font-extrabold text-emerald-400 drop-shadow-[0_0_6px_rgba(52,211,153,0.3)]">{auditLog.length - denied}</div>
+          <div className="text-lg font-bold text-emerald-400 drop-shadow-[0_0_6px_rgba(52,211,153,0.3)]">{auditLog.length - denied}</div>
         </div>
-        <div className="bg-[var(--elaina-bg-deep)]/45 border border-[var(--elaina-border-glass)] rounded-2xl p-3 text-[var(--elaina-text-main)] backdrop-blur-xl shadow-lg flex flex-col justify-between">
+        <div className="bg-[var(--elaina-bg-deep)]/45 border border-[var(--elaina-border-glass)] rounded-xl p-3 text-[var(--elaina-text-main)] flex flex-col justify-between">
           <div className="text-[10px] text-[var(--elaina-text-muted)] font-bold mb-1">最近拦截</div>
-          <div className="text-xl font-extrabold text-rose-400 drop-shadow-[0_0_6px_rgba(244,63,94,0.3)]">{denied}</div>
+          <div className="text-lg font-bold text-rose-400 drop-shadow-[0_0_6px_rgba(244,63,94,0.3)]">{denied}</div>
         </div>
-        <div className="bg-[var(--elaina-bg-deep)]/45 border border-[var(--elaina-border-glass)] rounded-2xl p-3 text-[var(--elaina-text-main)] backdrop-blur-xl shadow-lg flex flex-col justify-between">
+        <div className="bg-[var(--elaina-bg-deep)]/45 border border-[var(--elaina-border-glass)] rounded-xl p-3 text-[var(--elaina-text-main)] flex flex-col justify-between">
           <div className="text-[10px] text-[var(--elaina-text-muted)] font-bold mb-1">授权记录</div>
-          <div className="text-xl font-extrabold text-sky-400 drop-shadow-[0_0_6px_rgba(56,189,248,0.3)]">{grantCount}</div>
+          <div className="text-lg font-bold text-sky-400 drop-shadow-[0_0_6px_rgba(56,189,248,0.3)]">{grantCount}</div>
         </div>
       </div>
 
@@ -128,8 +128,8 @@ export const SettingsTabSecurity: React.FC<SettingsTabSecurityProps> = ({
       </button>
 
       {pluginCapabilities.length > 0 && (
-        <div className="bg-[var(--elaina-bg-deep)]/30 border border-[var(--elaina-border-glass)] rounded-2xl p-4 backdrop-blur-xl">
-          <div className="font-bold text-[11px] text-[var(--elaina-gold)] drop-shadow-[0_0_4px_var(--elaina-gold-glow)] mb-3">🛡️ 插件权限声明</div>
+        <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5">
+          <div className="font-bold text-[11px] text-[var(--elaina-gold)] mb-3">🛡️ 插件权限声明</div>
           <div className="grid gap-2.5">
             {pluginCapabilities.map((capability) => {
               const plugin = capability.extra?.plugin ?? {};
@@ -137,7 +137,7 @@ export const SettingsTabSecurity: React.FC<SettingsTabSecurityProps> = ({
               return (
                 <div
                   key={capability.id}
-                  className="grid grid-cols-[1fr_auto] gap-3 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/25 p-3 hover:bg-[var(--elaina-bg-surface)]/45 transition-all"
+                  className="grid grid-cols-[1fr_auto] gap-3 rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/25 p-2.5 hover:bg-[var(--elaina-bg-surface)]/45 transition-all"
                 >
                   <div className="min-w-0 flex flex-col gap-0.5">
                     <div className="font-bold text-[11px] text-[var(--elaina-text-main)] truncate">
@@ -165,15 +165,15 @@ export const SettingsTabSecurity: React.FC<SettingsTabSecurityProps> = ({
       )}
 
       {pluginRequests.length > 0 && (
-        <div className="bg-[var(--elaina-bg-deep)]/30 border border-[var(--elaina-border-glass)] rounded-2xl p-4 backdrop-blur-xl">
-          <div className="font-bold text-[11px] text-[var(--elaina-gold)] drop-shadow-[0_0_4px_var(--elaina-gold-glow)] mb-3">🔑 插件授权管理</div>
+        <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5">
+          <div className="font-bold text-[11px] text-[var(--elaina-gold)] mb-3">🔑 插件授权管理</div>
           <div className="grid gap-2.5">
             {pluginRequests.map((request) => {
               const grant = activeGrant(request.source, request.target);
               return (
                 <div
                   key={request.key}
-                  className="grid grid-cols-[1fr_auto] gap-3 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/25 p-3 hover:bg-[var(--elaina-bg-surface)]/45 transition-all"
+                  className="grid grid-cols-[1fr_auto] gap-3 rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/25 p-2.5 hover:bg-[var(--elaina-bg-surface)]/45 transition-all"
                 >
                   <div className="min-w-0 flex flex-col gap-0.5">
                     <div className="font-bold text-[11px] text-[var(--elaina-text-main)] truncate">
@@ -217,15 +217,15 @@ export const SettingsTabSecurity: React.FC<SettingsTabSecurityProps> = ({
       )}
 
       {grants.length > 0 && (
-        <div className="bg-[var(--elaina-bg-deep)]/30 border border-[var(--elaina-border-glass)] rounded-2xl p-4 backdrop-blur-xl">
-          <div className="font-bold text-[11px] text-[var(--elaina-gold)] drop-shadow-[0_0_4px_var(--elaina-gold-glow)] mb-3">📜 授权账本</div>
+        <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5">
+          <div className="font-bold text-[11px] text-[var(--elaina-gold)] mb-3">📜 授权账本</div>
           <div className="grid gap-2.5">
             {grants.slice(0, 8).map((grant) => {
               const expired = isExpiredGrant(grant);
               return (
                 <div
                   key={grant.id}
-                  className="grid grid-cols-[1fr_auto] gap-3 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/25 p-3 hover:bg-[var(--elaina-bg-surface)]/45 transition-all"
+                  className="grid grid-cols-[1fr_auto] gap-3 rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/25 p-2.5 hover:bg-[var(--elaina-bg-surface)]/45 transition-all"
                 >
                   <div className="min-w-0 flex flex-col gap-0.5">
                     <div className="font-bold text-[11px] text-[var(--elaina-text-main)] truncate">
@@ -243,7 +243,7 @@ export const SettingsTabSecurity: React.FC<SettingsTabSecurityProps> = ({
                     className={`self-start px-2 py-0.5 rounded-full text-[9px] font-bold tracking-wider border ${
                       grant.allowed && !expired
                         ? "bg-sky-950/45 border-sky-500/30 text-sky-300"
-                        : "bg-zinc-950/40 border border-zinc-700/30 text-zinc-400"
+                        : "bg-zinc-950/40 border border-zinc-700/30 text-[var(--elaina-text-muted)]"
                     }`}
                   >
                     {grant.allowed && !expired ? "ACTIVE" : expired ? "EXPIRED" : "REVOKED"}
@@ -261,7 +261,7 @@ export const SettingsTabSecurity: React.FC<SettingsTabSecurityProps> = ({
           return (
             <div
               key={entry.id}
-              className="bg-[var(--elaina-bg-deep)]/30 border border-[var(--elaina-border-glass)] rounded-xl p-3.5 text-[var(--elaina-text-main)] grid gap-2"
+              className="bg-[var(--elaina-bg-deep)]/30 border border-[var(--elaina-border-glass)] rounded-lg p-2.5 text-[var(--elaina-text-main)] grid gap-2"
             >
               <div className="flex items-center justify-between gap-3">
                 <span className="font-bold text-[11px] truncate">

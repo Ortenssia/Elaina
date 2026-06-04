@@ -126,9 +126,9 @@ export const MetricCard = ({ label, value, sub, tone }: { label: string; value: 
 };
 
 export const Panel = ({ title, children, actions }: { title: string; children: ReactNode; actions?: ReactNode }) => (
-  <section className="rounded-3xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-4 shadow-[0_12px_32px_rgba(0,0,0,0.22)] backdrop-blur-xl flex flex-col h-full">
+  <section className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/30 p-4 flex flex-col h-full">
     <div className="mb-3 flex items-center justify-between">
-      <div className="text-[11px] font-black uppercase tracking-[0.22em] text-[var(--elaina-gold)] drop-shadow-[0_0_6px_var(--elaina-gold-glow)]">
+      <div className="text-[11px] font-bold tracking-[0.16em] text-[var(--elaina-gold)]">
         {title}
       </div>
       {actions && <div>{actions}</div>}
@@ -140,9 +140,9 @@ export const Panel = ({ title, children, actions }: { title: string; children: R
 );
 
 export const MiniStat = ({ label, value }: { label: string; value: string | ReactNode }) => (
-  <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
-    <div className="truncate text-[9px] font-black uppercase tracking-[0.16em] text-[var(--elaina-text-muted)]">{label}</div>
-    <div className="mt-1 truncate text-sm font-black text-[var(--elaina-text-main)]">{value}</div>
+  <div className="rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/15 px-2.5 py-2">
+    <div className="truncate text-[9px] font-bold uppercase tracking-[0.14em] text-[var(--elaina-text-muted)]">{label}</div>
+    <div className="mt-0.5 truncate text-sm font-bold text-[var(--elaina-text-main)]">{value}</div>
   </div>
 );
 
@@ -207,6 +207,22 @@ export const ProgressBar = ({ label, percentage, color = "bg-sky-400" }: { label
     </div>
   );
 };
+
+// ── Shared style tokens ────────────────────────────────────────────
+
+/** Standard card class for form-based tabs (lighter than Panel). */
+export const settingsCard = "rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5";
+
+/** Standard input class for text/select fields. */
+export const settingsInput = "w-full px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50";
+
+/** Standard section header for form groups. */
+export const SettingsGroupHeader = ({ title, subtitle }: { title: string; subtitle?: string }) => (
+  <div className="border-b border-[var(--elaina-border-glass)] pb-2">
+    <div className="text-xs font-bold text-[var(--elaina-text-main)]">{title}</div>
+    {subtitle && <div className="mt-0.5 text-[10px] text-[var(--elaina-text-muted)]">{subtitle}</div>}
+  </div>
+);
 
 // ── Product-grade form components ─────────────────────────────────
 

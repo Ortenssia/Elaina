@@ -45,7 +45,7 @@ export default function StatusTab(props: StatusTabProps) {
           {levelDesc || "正常的毒舌吐槽、冷静旁观的旅行者"}
         </span>
       </div>
-      <div className="flex justify-between items-center bg-[var(--elaina-bg-surface)]/40 border border(--elaina-border-glass) px-3.5 py-2.5 rounded-xl">
+      <div className="flex justify-between items-center bg-[var(--elaina-bg-surface)]/40 border border-[var(--elaina-border-glass)] px-3.5 py-2.5 rounded-xl">
         <span className="text-[var(--elaina-text-muted)] font-medium">当前情绪:</span>
         <span className="font-bold text-purple-300 drop-shadow-[0_0_6px_rgba(196,168,245,0.4)]">{currentMood}</span>
       </div>

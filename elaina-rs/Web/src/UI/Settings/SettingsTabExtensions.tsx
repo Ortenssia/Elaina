@@ -71,7 +71,7 @@ const agentUsableBadge = (usable: boolean) =>
       Agent 可用
     </span>
   ) : (
-    <span className="px-1.5 py-0.5 rounded-full border border-zinc-500/20 bg-zinc-800/40 text-zinc-500 text-[9px]">
+    <span className="px-1.5 py-0.5 rounded-full border border-zinc-500/20 bg-[var(--elaina-bg-deep)]/30 text-zinc-500 text-[9px]">
       内部
     </span>
   );
@@ -281,11 +281,11 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
   return (
     <div className="flex flex-col gap-4 text-sm">
       {/* ── Capability Console ──────────────────────────────────────── */}
-      <section className="rounded-xl border border-white/10 bg-white/5 p-3">
+      <section className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3">
         <div className="flex items-center justify-between mb-3">
           <div>
-            <div className="text-zinc-100 font-bold">能力目录</div>
-            <div className="text-[11px] text-zinc-400">
+            <div className="text-[var(--elaina-text-main)] font-bold">能力目录</div>
+            <div className="text-[11px] text-[var(--elaina-text-muted)]">
               已注册 {nonPluginCaps.length} 个核心能力，{pluginCapabilities.length} 个插件能力。
               选择 Agent Profile 后可以切换每个能力的开关。
             </div>
@@ -294,7 +294,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
             <select
               value={selectedProfileId}
               onChange={(e) => setSelectedProfileId(e.target.value)}
-              className="px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white text-xs"
+              className="px-2 py-1.5 rounded bg-black/25 border border-[var(--elaina-border-glass)] text-white text-xs"
             >
               {agents.map((a) => (
                 <option key={a.id} value={a.id}>{a.label}</option>
@@ -307,8 +307,8 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
           {Array.from(categorized.entries()).map(([catKey, caps]) => {
             const catInfo = UI_CATEGORIES[catKey] ?? { label: catKey, icon: "📋" };
             return (
-              <div key={catKey} className="rounded-lg border border-white/5 bg-[#101a36]/40 overflow-hidden">
-                <div className="px-3 py-2 border-b border-white/5 flex items-center gap-2">
+              <div key={catKey} className="rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/60 overflow-hidden">
+                <div className="px-3 py-2 border-b border-[var(--elaina-border-glass)] flex items-center gap-2">
                   <span>{catInfo.icon}</span>
                   <span className="font-bold text-xs text-zinc-200">{catInfo.label}</span>
                   <span className="text-[10px] text-zinc-500">({caps.length})</span>
@@ -365,8 +365,8 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
       <section className="rounded-xl border border-amber-300/20 bg-amber-400/10 p-3">
         <div className="flex items-center justify-between gap-3 mb-3">
           <div>
-            <div className="text-zinc-100 font-bold">Elaina 观测镜</div>
-            <div className="text-[11px] text-zinc-300/80">
+            <div className="text-[var(--elaina-text-main)] font-bold">Elaina 观测镜</div>
+            <div className="text-[11px] text-[var(--elaina-text-main)]/80">
               使用独立 WebView profile 打开网页，和你的主浏览器数据隔离。
             </div>
           </div>
@@ -374,11 +374,11 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
             Browser Service
           </span>
         </div>
-        <div className="grid grid-cols-[1fr_84px_84px_84px] gap-2">
+        <div className="grid grid-cols-[1fr_auto_auto_auto] gap-2">
           <input
             value={browserUrl}
             onChange={(event) => setBrowserUrl(event.target.value)}
-            className="min-w-0 px-3 py-2 rounded-lg bg-[#101a36]/80 border border-white/10 text-white"
+            className="min-w-0 px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-white"
             placeholder="https://example.com"
           />
           <button
@@ -409,11 +409,11 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
       </section>
 
       {/* ── Agent 编排 ───────────────────────────────────────────────── */}
-      <section className="rounded-xl border border-white/10 bg-white/5 p-3">
+      <section className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3">
         <div className="flex items-center justify-between gap-3 mb-3">
           <div>
-            <div className="text-zinc-100 font-bold">Agent 编排</div>
-            <div className="text-[11px] text-zinc-400">
+            <div className="text-[var(--elaina-text-main)] font-bold">Agent 编排</div>
+            <div className="text-[11px] text-[var(--elaina-text-muted)]">
               统一管理 Agent 名称、模型路由和允许调用的能力。{agentsLoaded ? "✓ 已同步后端" : "⏳ 加载中…"}
             </div>
           </div>
@@ -443,7 +443,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
           {agents.map((agent, index) => {
             const isActive = agent.id === activeId;
             return (
-            <div key={agent.id} className={`grid grid-cols-[1fr_130px_1.5fr_auto] gap-2 items-center rounded-lg p-2 ${isActive ? "bg-purple-900/30 border border-purple-400/30" : "bg-[#101a36]/80 border border-white/10"}`}>
+            <div key={agent.id} className={`grid grid-cols-[1fr_auto_1.5fr_auto] gap-2 items-center rounded-lg p-2 ${isActive ? "bg-purple-900/30 border border-purple-400/30" : "bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)]"}`}>
               <div className="flex items-center gap-1.5 min-w-0">
                 {isActive && (
                   <span className="shrink-0 text-xs" title="当前活跃 Agent">⭐</span>
@@ -456,7 +456,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                     updateAgents(next);
                   }}
                   onBlur={() => saveAgentToBackend(agents[index])}
-                  className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white flex-1"
+                  className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-[var(--elaina-border-glass)] text-white flex-1"
                 />
               </div>
               <select
@@ -467,7 +467,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                   updateAgents(next);
                   saveAgentToBackend({ ...agent, model_route: event.target.value, updated_at: new Date().toISOString() });
                 }}
-                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white"
+                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-[var(--elaina-border-glass)] text-white"
               >
                 <option value="reason_primary">主思考</option>
                 <option value="reason_backup">备份思考</option>
@@ -484,7 +484,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                   updateAgents(next);
                 }}
                 onBlur={() => saveAgentToBackend(agents[index])}
-                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white font-mono text-xs"
+                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-[var(--elaina-border-glass)] text-white font-mono text-xs"
                 placeholder="capability.world_book_search, capability..."
               />
               <div className="flex items-center gap-1">
@@ -514,11 +514,11 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
       </section>
 
       {/* ── MCP 能力入口 ─────────────────────────────────────────────── */}
-      <section className="rounded-xl border border-white/10 bg-white/5 p-3 opacity-60">
+      <section className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3 opacity-60">
         <div className="flex items-center justify-between gap-3 mb-3">
           <div>
-            <div className="text-zinc-100 font-bold">MCP 能力入口</div>
-            <div className="text-[11px] text-zinc-400">
+            <div className="text-[var(--elaina-text-main)] font-bold">MCP 能力入口</div>
+            <div className="text-[11px] text-[var(--elaina-text-muted)]">
               先登记本地 MCP 连接配置，后续由 runtime adapter 接管启动与授权。（后端适配器尚未就绪，暂不可用）
             </div>
           </div>
@@ -537,21 +537,21 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
         </div>
         <div className="grid gap-2">
           {mcpEndpoints.length === 0 && (
-            <div className="rounded-lg border border-dashed border-white/10 px-3 py-4 text-center text-xs text-zinc-400">
+            <div className="rounded-lg border border-dashed border-[var(--elaina-border-glass)] px-3 py-4 text-center text-xs text-[var(--elaina-text-muted)]">
               还没有登记 MCP 入口。
             </div>
           )}
           {mcpEndpoints.map((endpoint, _index) => (
-            <div key={endpoint.id} className="grid grid-cols-[120px_1fr_76px_64px] gap-2 items-center rounded-lg bg-[#101a36]/80 border border-white/10 p-2">
+            <div key={endpoint.id} className="grid grid-cols-[auto_1fr_auto_auto] gap-2 items-center rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] p-2">
               <input
                 value={endpoint.label}
                 disabled
-                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white opacity-50"
+                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-[var(--elaina-border-glass)] text-white opacity-50"
               />
               <input
                 value={endpoint.command}
                 disabled
-                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-white/10 text-white font-mono text-xs opacity-50"
+                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-[var(--elaina-border-glass)] text-white font-mono text-xs opacity-50"
               />
               <span className="text-xs text-zinc-500">暂不可用</span>
               <span />
@@ -561,18 +561,18 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
       </section>
 
       {/* ── 第三方插件与能力 ─────────────────────────────────────────── */}
-      <section className="rounded-xl border border-white/10 bg-white/5 p-3">
+      <section className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3">
         <div className="flex items-center justify-between mb-3">
           <div>
-            <div className="text-zinc-100 font-bold">第三方插件与能力</div>
-            <div className="text-[11px] text-zinc-400">
+            <div className="text-[var(--elaina-text-main)] font-bold">第三方插件与能力</div>
+            <div className="text-[11px] text-[var(--elaina-text-muted)]">
               已加载 {providerCount} 个 provider，{pluginCapabilities.length} 个插件能力。授权会写入安全账本。
             </div>
           </div>
         </div>
         <div className="grid gap-2">
           {pluginCapabilities.length === 0 && (
-            <div className="rounded-lg border border-dashed border-white/10 px-3 py-4 text-center text-xs text-zinc-400">
+            <div className="rounded-lg border border-dashed border-[var(--elaina-border-glass)] px-3 py-4 text-center text-xs text-[var(--elaina-text-muted)]">
               暂无 runtime 插件能力。将 manifest 放入 Plugins 目录并声明 runtime_impl 后会出现在这里。
             </div>
           )}
@@ -580,13 +580,13 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
             const source = pluginSourceFor(capability);
             const grant = grants.find((item) => item.source === source && item.target === capability.id && item.allowed);
             return (
-              <div key={`${source}:${capability.id}`} className="flex items-center justify-between gap-3 rounded-lg bg-[#101a36]/80 border border-white/10 p-2">
+              <div key={`${source}:${capability.id}`} className="flex items-center justify-between gap-3 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] p-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-xs text-purple-200 truncate">{capability.id}</span>
                     <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-100 text-[10px]">{source}</span>
                   </div>
-                  <div className="text-[11px] text-zinc-400 truncate">{capability.description || capability.name}</div>
+                  <div className="text-[11px] text-[var(--elaina-text-muted)] truncate">{capability.description || capability.name}</div>
                 </div>
                 {grant ? (
                   <button

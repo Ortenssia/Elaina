@@ -35,7 +35,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   }
 
   return (
-    <div className="flex flex-col gap-4 text-xs text-[var(--elaina-text-main)]">
+    <div className="flex flex-col gap-3.5 text-xs text-[var(--elaina-text-main)]">
       {characters.length > 1 && (
         <div className="flex flex-col gap-2">
           <span className="text-[var(--elaina-text-muted)] font-bold px-0.5">选择角色:</span>
@@ -67,15 +67,18 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
       <div className="flex flex-col gap-2">
         <span className="text-[var(--elaina-text-muted)] font-bold px-0.5">选择皮肤装扮:</span>
         {skins.length === 0 ? (
-          <div className="text-[var(--elaina-text-muted)] italic text-[11px] py-2 px-0.5">正在扫描衣柜...</div>
+          <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
+            <span className="text-xl opacity-30">◇</span>
+            <p className="text-xs text-[var(--elaina-text-muted)]">正在扫描衣柜...</p>
+          </div>
         ) : (
           <select
             value={selectedSkinPath}
             onChange={(e) => onSetSelectedSkinPath(e.target.value)}
-            className="w-full px-3 py-2 bg-[var(--elaina-bg-deep)]/80 border border-[var(--elaina-border-glass)] rounded-xl text-white focus:outline-none focus:ring-1 focus:ring-[var(--elaina-primary-light)] focus:border-[var(--elaina-primary-light)] cursor-pointer"
+            className="w-full px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50 cursor-pointer"
           >
             {skins.map((skin) => (
-              <option key={skin.path} value={skin.path} className="bg-[var(--elaina-bg-surface)] text-white">
+              <option key={skin.path} value={skin.path} className="bg-[var(--elaina-bg-surface)] text-[var(--elaina-text-main)]">
                 {skin.name} {skin.path === currentSkinPath ? "(当前装扮)" : ""}
               </option>
             ))}
@@ -86,7 +89,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
       <button
         onClick={onSetSkin}
         disabled={selectedSkinPath === currentSkinPath}
-        className="w-full py-2.5 text-xs font-bold text-white bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] hover:opacity-90 disabled:opacity-40 disabled:pointer-events-none rounded-xl active:scale-[0.98] transition-all shadow-[0_4px_12px_rgba(124,92,191,0.4)]"
+        className="w-full py-2.5 text-xs font-bold text-white bg-[var(--elaina-primary)]/80 hover:opacity-90 disabled:opacity-40 disabled:pointer-events-none rounded-xl active:scale-[0.98] transition-all shadow-[0_4px_12px_rgba(124,92,191,0.4)]"
       >
         👘 切换装扮
       </button>

@@ -171,14 +171,13 @@ export function SettingsTabSocialAccounts({ settingsTab, onRefresh }: Props) {
   return (
     <div className="flex flex-col gap-4 text-xs text-[var(--elaina-text-main)]">
       {/* Header */}
-      <div className="relative overflow-hidden rounded-3xl border border-[var(--elaina-border-glass)] bg-[radial-gradient(circle_at_12%_10%,rgba(98,180,240,0.18),transparent_28%),linear-gradient(135deg,rgba(9,13,24,0.92),rgba(22,32,49,0.82))] p-5 shadow-[0_18px_50px_rgba(0,0,0,0.38)]">
-        <div className="absolute right-0 top-0 h-28 w-28 rounded-full bg-sky-400/20 blur-3xl" />
+      <div className="relative overflow-hidden rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-5">
         <div className="relative flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="text-[10px] uppercase tracking-[0.28em] text-[var(--elaina-text-muted)]">
               Social Account Agent
             </div>
-            <h4 className="mt-1 text-2xl font-black text-sky-300 drop-shadow-[0_0_10px_rgba(98,180,240,0.3)]">
+            <h4 className="mt-1 text-2xl font-bold text-sky-300 drop-shadow-[0_0_10px_rgba(98,180,240,0.3)]">
               社交账号控制台
             </h4>
             <p className="mt-2 max-w-[620px] text-[11px] leading-relaxed text-[var(--elaina-text-muted)]">
@@ -203,7 +202,7 @@ export function SettingsTabSocialAccounts({ settingsTab, onRefresh }: Props) {
               className={`rounded-xl border px-3 py-2 text-left transition-all cursor-pointer ${
                 selectedConnector === account.connector_id
                   ? "border-sky-400/50 bg-sky-400/15 text-sky-200 shadow-[0_0_18px_rgba(98,180,240,0.12)]"
-                  : "border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 hover:bg-white/5"
+                  : "border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 hover:bg-[var(--elaina-bg-deep)]/20"
               }`}
             >
               <div className="text-sm font-black">{account.platform.toUpperCase()}</div>
@@ -232,7 +231,7 @@ export function SettingsTabSocialAccounts({ settingsTab, onRefresh }: Props) {
       {selectedAccount && (
         <div className="grid gap-4 xl:grid-cols-[1fr_1fr]">
           {/* Status panel */}
-          <section className="rounded-3xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-4 shadow-[0_12px_32px_rgba(0,0,0,0.22)]">
+          <section className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-4">
             <div className="mb-3 text-[11px] font-black uppercase tracking-[0.22em] text-sky-300">
               连接器状态
             </div>
@@ -254,7 +253,7 @@ export function SettingsTabSocialAccounts({ settingsTab, onRefresh }: Props) {
           </section>
 
           {/* Inbox panel */}
-          <section className="rounded-3xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-4 shadow-[0_12px_32px_rgba(0,0,0,0.22)]">
+          <section className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-4">
             <div className="mb-3 flex items-center justify-between">
               <span className="text-[11px] font-black uppercase tracking-[0.22em] text-emerald-300">
                 收件箱 ({inbox.length})
@@ -306,7 +305,7 @@ export function SettingsTabSocialAccounts({ settingsTab, onRefresh }: Props) {
           </section>
 
           {/* Drafts (approval cards) */}
-          <section className="rounded-3xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-4 shadow-[0_12px_32px_rgba(0,0,0,0.22)] xl:col-span-2">
+          <section className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-4 xl:col-span-2">
             <div className="mb-3 flex items-center justify-between">
               <span className="text-[11px] font-black uppercase tracking-[0.22em] text-amber-300">
                 待审批草稿 ({pendingDrafts.length})
@@ -338,7 +337,7 @@ export function SettingsTabSocialAccounts({ settingsTab, onRefresh }: Props) {
                           {draft.conversation_id}
                         </span>
                         <span className={`rounded-full border px-1.5 py-0.5 text-[8px] font-black ${
-                          isPending ? "border-amber-400/40 text-amber-300" : "border-zinc-400/40 text-zinc-400"
+                          isPending ? "border-amber-400/40 text-amber-300" : "border-zinc-400/40 text-[var(--elaina-text-muted)]"
                         }`}>
                           {draft.status.toUpperCase()}
                         </span>
@@ -384,9 +383,9 @@ export function SettingsTabSocialAccounts({ settingsTab, onRefresh }: Props) {
           </section>
 
           {/* Audit log */}
-          <section className="rounded-3xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-4 shadow-[0_12px_32px_rgba(0,0,0,0.22)] xl:col-span-2">
+          <section className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-4 xl:col-span-2">
             <div className="mb-3 flex items-center justify-between">
-              <span className="text-[11px] font-black uppercase tracking-[0.22em] text-zinc-300">
+              <span className="text-[11px] font-black uppercase tracking-[0.22em] text-[var(--elaina-text-main)]">
                 审计日志 ({auditLog.length})
               </span>
             </div>
@@ -433,7 +432,7 @@ export function SettingsTabSocialAccounts({ settingsTab, onRefresh }: Props) {
 
 function MiniStat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-2">
+    <div className="rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/15 px-2.5 py-2">
       <div className="truncate text-[9px] font-black uppercase tracking-[0.16em] text-[var(--elaina-text-muted)]">
         {label}
       </div>

@@ -17,6 +17,14 @@ import {
   ProgressBar,
 } from "./SettingsComponents";
 
+interface PresenceInfo { label: string; color: string; desc: string; pulse: boolean }
+const PRESENCE_CONFIG: Record<string, PresenceInfo> = {
+  active: { label: "活跃", color: "text-violet-400 border-violet-400/35 bg-violet-950/20", desc: "检测到近期用户输入，正处于专注互动状态。", pulse: true },
+  passive: { label: "消极", color: "text-amber-400 border-amber-400/35 bg-amber-950/20", desc: "屏幕点亮但无输入。可能在阅读、看视频或短暂离开。", pulse: false },
+  away: { label: "暂离", color: "text-zinc-400 border-zinc-500/30 bg-zinc-900/10", desc: "无输入时间已达5分钟，判定用户目前已离开电脑前。", pulse: false },
+  returning: { label: "返回中", color: "text-emerald-400 border-emerald-400/35 bg-emerald-950/20", desc: "刚从暂离状态恢复输入，正在重新连接交互。", pulse: true },
+};
+
 interface SettingsTabLifeEngineProps {
   settingsTab: SettingsTab;
   developerMode: boolean;
@@ -78,7 +86,7 @@ export const SettingsTabLifeEngine = ({
   return (
     <div className="flex flex-col gap-4 text-xs text-[var(--elaina-text-main)]">
       <Panel
-        title="Environmental OS / 环境感知"
+        title="环境感知"
         actions={
           <button
             onClick={() => onSetEnvironmentPermission(!environmentState?.permission_granted)}
@@ -95,35 +103,23 @@ export const SettingsTabLifeEngine = ({
         <div className="grid gap-4 xl:grid-cols-[0.95fr_1.05fr]">
           <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3 flex flex-col gap-3 justify-between">
             <div>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/5 pb-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--elaina-border-glass)] pb-2">
                 <div>
-                  <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+                  <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)]">
                     Presence State
                   </div>
                   <div className="mt-1 text-base font-black text-[var(--elaina-gold)] font-serif">
                     {(() => {
                       const presence = environmentState?.presence || "away";
-                      const presenceConfig: Record<string, { label: string, color: string, desc: string, pulse: boolean }> = {
-                        active: { label: "活跃 / Active", color: "text-violet-400 border-violet-400/35 bg-violet-950/20", desc: "检测到近期用户输入，正处于专注互动状态。", pulse: true },
-                        passive: { label: "消极 / Passive", color: "text-amber-400 border-amber-400/35 bg-amber-950/20", desc: "屏幕点亮但无输入。可能在阅读、看视频或短暂离开。", pulse: false },
-                        away: { label: "暂离 / Away", color: "text-zinc-400 border-zinc-500/30 bg-zinc-900/10", desc: "无输入时间已达5分钟，判定用户目前已离开电脑前。", pulse: false },
-                        returning: { label: "返回中 / Returning", color: "text-emerald-400 border-emerald-400/35 bg-emerald-950/20", desc: "刚从暂离状态恢复输入，正在重新连接交互。", pulse: true },
-                      };
-                      return presenceConfig[presence]?.label || presence;
+                      return PRESENCE_CONFIG[presence]?.label || presence;
                     })()}
                   </div>
                 </div>
                 {(() => {
                   const presence = environmentState?.presence || "away";
-                  const presenceConfig: Record<string, { label: string, color: string, desc: string, pulse: boolean }> = {
-                    active: { label: "活跃 / Active", color: "text-violet-400 border-violet-400/35 bg-violet-950/20", desc: "检测到近期用户输入，正处于专注互动状态。", pulse: true },
-                    passive: { label: "消极 / Passive", color: "text-amber-400 border-amber-400/35 bg-amber-950/20", desc: "屏幕点亮但无输入。可能在阅读、看视频或短暂离开。", pulse: false },
-                    away: { label: "暂离 / Away", color: "text-zinc-400 border-zinc-500/30 bg-zinc-900/10", desc: "无输入时间已达5分钟，判定用户目前已离开电脑前。", pulse: false },
-                    returning: { label: "返回中 / Returning", color: "text-emerald-400 border-emerald-400/35 bg-emerald-950/20", desc: "刚从暂离状态恢复输入，正在重新连接交互。", pulse: true },
-                  };
                   return (
-                    <div className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[10px] font-black ${presenceConfig[presence]?.color || ""}`}>
-                      {presenceConfig[presence]?.pulse && (
+                    <div className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${PRESENCE_CONFIG[presence]?.color || ""}`}>
+                      {PRESENCE_CONFIG[presence]?.pulse && (
                         <span className="relative flex h-2 w-2">
                           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-current opacity-75"></span>
                           <span className="relative inline-flex rounded-full h-2 w-2 bg-current"></span>
@@ -137,13 +133,7 @@ export const SettingsTabLifeEngine = ({
               <p className="mt-2 text-[11px] leading-relaxed text-[var(--elaina-text-muted)] font-serif">
                 {(() => {
                   const presence = environmentState?.presence || "away";
-                  const presenceConfig: Record<string, { label: string, color: string, desc: string, pulse: boolean }> = {
-                    active: { label: "活跃 / Active", color: "text-violet-400 border-violet-400/35 bg-violet-950/20", desc: "检测到近期用户输入，正处于专注互动状态。", pulse: true },
-                    passive: { label: "消极 / Passive", color: "text-amber-400 border-amber-400/35 bg-amber-950/20", desc: "屏幕点亮但无输入。可能在阅读、看视频或短暂离开。", pulse: false },
-                    away: { label: "暂离 / Away", color: "text-zinc-400 border-zinc-500/30 bg-zinc-900/10", desc: "无输入时间已达5分钟，判定用户目前已离开电脑前。", pulse: false },
-                    returning: { label: "返回中 / Returning", color: "text-emerald-400 border-emerald-400/35 bg-emerald-950/20", desc: "刚从暂离状态恢复输入，正在重新连接交互。", pulse: true },
-                  };
-                  return presenceConfig[presence]?.desc || "";
+                  return PRESENCE_CONFIG[presence]?.desc || "";
                 })()}
               </p>
               <div className="mt-2 text-[10px] text-[var(--elaina-text-muted)] font-mono">
@@ -151,9 +141,9 @@ export const SettingsTabLifeEngine = ({
               </div>
             </div>
 
-            <div className="border-t border-white/5 pt-3">
-              <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)] mb-2">
-                Foreground App Sensing / 前台窗口感知
+            <div className="border-t border-[var(--elaina-border-glass)] pt-3">
+              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)] mb-2">
+                前台窗口感知
               </div>
               {environmentState?.permission_granted ? (
                 <div className="rounded-xl bg-black/20 border border-[var(--elaina-border-glass)] p-2.5 flex flex-col gap-1.5 mb-2">
@@ -180,7 +170,7 @@ export const SettingsTabLifeEngine = ({
 
           <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3 flex flex-col justify-between min-h-[220px]">
             <div>
-              <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)]">
                 Hourly Active Routine / 每日活跃模式图谱
               </div>
               <p className="mt-1 text-[10px] leading-relaxed text-[var(--elaina-text-muted)] font-serif">
@@ -214,7 +204,7 @@ export const SettingsTabLifeEngine = ({
               <span>18:00</span>
               <span>23:00</span>
             </div>
-            <div className="mt-2 text-[9px] text-[var(--elaina-text-muted)] font-mono flex items-center justify-between border-t border-white/5 pt-2">
+            <div className="mt-2 text-[9px] text-[var(--elaina-text-muted)] font-mono flex items-center justify-between border-t border-[var(--elaina-border-glass)] pt-2">
               <span>总观测点数: {environmentState?.activity_patterns.total_observed_ticks || 0}</span>
               <span>学习强度: {environmentState?.activity_patterns.total_observed_ticks ? "已建立心智模型" : "开始学习作息"}</span>
             </div>
@@ -223,7 +213,7 @@ export const SettingsTabLifeEngine = ({
       </Panel>
 
       <Panel
-        title="Life OS"
+        title="生命状态"
         actions={
           <div className="flex items-center gap-2">
             <button
@@ -248,9 +238,9 @@ export const SettingsTabLifeEngine = ({
       >
         <div className="grid gap-4 xl:grid-cols-[0.9fr_1.1fr]">
           <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/5 pb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--elaina-border-glass)] pb-2">
               <div>
-                <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+                <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)]">
                   Emotion & Drive
                 </div>
                 <div className="mt-1 text-lg font-black text-[var(--elaina-gold)]">
@@ -267,7 +257,7 @@ export const SettingsTabLifeEngine = ({
               <ProgressBar label="Expression" percentage={lifePct(lifeState?.needs.expression)} color="bg-pink-400" />
               <ProgressBar label="Connection" percentage={lifePct(lifeState?.needs.connection)} color="bg-amber-400" />
               <ProgressBar label="Rest" percentage={lifePct(lifeState?.needs.rest)} color="bg-blue-400" />
-              <div className="col-span-2 border-t border-white/5 pt-3 mt-1" />
+              <div className="col-span-2 border-t border-[var(--elaina-border-glass)] pt-3 mt-1" />
               <ProgressBar label="Valence" percentage={lifePct((lifeState?.emotion.valence ?? 0) / 2 + 0.5)} color="bg-purple-400" />
               <ProgressBar label="Arousal" percentage={lifePct(lifeState?.emotion.arousal)} color="bg-rose-400" />
               <ProgressBar label={`Energy (${lifeState?.energy.label ?? ""})`} percentage={lifePct(lifeState?.energy.level)} color="bg-yellow-400" />
@@ -278,7 +268,7 @@ export const SettingsTabLifeEngine = ({
           <div className="grid gap-3">
             <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-black text-[var(--elaina-gold)]">Expression Advice</span>
+                <span className="font-bold text-[var(--elaina-gold)]">表达建议</span>
                 <span className="font-mono text-[10px] text-sky-300">
                   {lifeState?.expression.expression_id ?? "idle"} · {lifeState?.expression.motion_group ?? "mood_normal"}
                 </span>
@@ -295,7 +285,7 @@ export const SettingsTabLifeEngine = ({
             </div>
             
             <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
-              <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">Time & Memory Trace</div>
+              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)]">时间与记忆痕迹</div>
               <div className="mt-2 grid grid-cols-2 gap-2">
                 <MiniStat label="Time Phase" value={lifeState?.time.phase ?? "unknown"} />
                 <MiniStat label="Season" value={lifeState?.time.season ?? "unknown"} />
@@ -307,12 +297,12 @@ export const SettingsTabLifeEngine = ({
         </div>
       </Panel>
 
-      <Panel title="Relationship OS">
+      <Panel title="关系状态">
         <div className="grid gap-4 xl:grid-cols-[0.85fr_1.15fr]">
           <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+                <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)]">
                   Phase & Trust
                 </div>
                 <div className="mt-1 text-lg font-black text-[var(--elaina-gold)]">
@@ -333,7 +323,7 @@ export const SettingsTabLifeEngine = ({
 
           <div className="grid gap-3">
             <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
-              <div className="mb-2 text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+              <div className="mb-2 text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)]">
                 Milestones
               </div>
               <div className="grid max-h-32 gap-2 overflow-auto">
@@ -352,7 +342,7 @@ export const SettingsTabLifeEngine = ({
               </div>
             </div>
             <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
-              <div className="mb-2 text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+              <div className="mb-2 text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)]">
                 Key Shared Memories
               </div>
               <div className="grid max-h-32 gap-2 overflow-auto">
@@ -372,10 +362,10 @@ export const SettingsTabLifeEngine = ({
       </Panel>
       
       {developerMode && (
-        <Panel title="Developer Tools: Life Intents & Monologue">
+        <Panel title="开发者工具：意图与独白">
           <div className="grid gap-4 xl:grid-cols-2">
             <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
-              <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)]">
                 Active Intents ({activeIntents.length})
               </div>
               <div className="grid max-h-44 mt-2 gap-2 overflow-auto">
@@ -397,8 +387,8 @@ export const SettingsTabLifeEngine = ({
             </div>
             
             <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
-              <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
-                Private Thought Stream / Internal Monologue ({monologueEntries.length})
+              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)]">
+                内心独白 ({monologueEntries.length})
               </div>
               <div className="grid max-h-44 mt-2 gap-2 overflow-auto">
                 {monologueEntries.map((entry) => (
@@ -418,12 +408,12 @@ export const SettingsTabLifeEngine = ({
         </Panel>
       )}
 
-      <Panel title="Life Story / 生命叙事">
+      <Panel title="生命叙事">
         <div className="grid gap-4 xl:grid-cols-[1.15fr_0.85fr]">
           <div className="flex flex-col gap-3">
             {/* Self-Reflection Summary Section */}
             <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
-              <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
+              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)]">
                 Self-Reflection Summary / 每日心境反思
               </div>
               <div className="mt-2 text-[11px] leading-relaxed text-[var(--elaina-text-main)] italic">
@@ -437,8 +427,8 @@ export const SettingsTabLifeEngine = ({
 
             {/* Growth Markers Section */}
             <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3 flex-1 flex flex-col min-h-[220px]">
-              <div className="mb-2 text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">
-                Growth Markers / 旅途蜕变印记
+              <div className="mb-2 text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)]">
+                旅途蜕变印记
               </div>
               <div className="grid gap-2 overflow-y-auto max-h-[300px] flex-1 pr-1">
                 {lifeNarrative?.growth_markers && lifeNarrative.growth_markers.length > 0 ? (
@@ -464,8 +454,8 @@ export const SettingsTabLifeEngine = ({
 
           {/* Diary Timeline Section */}
           <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3 flex flex-col min-h-[340px]">
-            <div className="mb-2 text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)] flex items-center justify-between">
-              <span>Diary Timeline / 独白手札</span>
+            <div className="mb-2 text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)] flex items-center justify-between">
+              <span>独白手札</span>
             </div>
             <div className="grid gap-2 overflow-y-auto max-h-[360px] flex-1 pr-1">
               {lifeNarrative?.diaries && lifeNarrative.diaries.length > 0 ? (
