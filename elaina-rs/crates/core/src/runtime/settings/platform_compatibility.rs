@@ -143,10 +143,8 @@ impl super::super::AppRuntime {
                 detail: "Windows local voice engine setup is active.".to_string(),
             });
         } else {
-            capabilities.insert("tts_engines".to_string(), CapabilitySupportStatus {
-                status: "unsupported".to_string(),
-                detail: "Linux voice engine setup and preflight checks are not implemented yet.".to_string(),
-            });
+            let tts_status = crate::service::speech::tts_preflight::check_tts_engines_preflight();
+            capabilities.insert("tts_engines".to_string(), tts_status);
         }
 
         let tray_online = crate::interface::platform::TRAY_ONLINE.load(std::sync::atomic::Ordering::SeqCst);
