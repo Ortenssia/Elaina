@@ -78,6 +78,7 @@ documents are read only when their contracts are touched.
 | [Docs/programs/V5_ROADMAP.md](Docs/programs/V5_ROADMAP.md) | Lumos/Life OS release line and acceptance gates. |
 | [Docs/reference/LIFE_OS_TECHNICAL.md](Docs/reference/LIFE_OS_TECHNICAL.md) | Runtime behavior of Lumos and Life OS surfaces. |
 | [Docs/reference/LINUX_COMPATIBILITY_PLAN.md](Docs/reference/LINUX_COMPATIBILITY_PLAN.md) | Linux platform policy, WebKitGTK notes, and compatibility evidence. |
+| [Docs/programs/DOCUMENTATION_GOVERNANCE_PLAN.md](Docs/programs/DOCUMENTATION_GOVERNANCE_PLAN.md) | Planning and results for documentation-system changes. |
 
 ## Responsibility Policy
 

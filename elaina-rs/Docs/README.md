@@ -30,6 +30,9 @@ ENGINEERING_GUIDE.md
 Read broader history only when investigating a regression, release gate failure,
 or architectural decision that is not explained by the current guide.
 
+Documentation-structure changes are governed by
+[programs/DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md).
+
 ## Document Classes
 
 | Class | Location | Authority |

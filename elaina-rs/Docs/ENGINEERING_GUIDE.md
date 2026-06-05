@@ -18,10 +18,10 @@ These rules apply before every code change.
    `unsupported`, or `unknown` instead of silently assuming Windows, Linux, or
    macOS semantics.
 3. **Plan before implementation**: every update that changes code must have a
-   written plan before code is edited. The plan can be an active `programs/`
-   document section, a focused update note, or a checklist in the relevant
-   planning document. No plan, no code change.
-4. **Commit small completed updates**: each small completed update should be
+   written plan before code is edited. The plan must record scope, affected
+   surfaces, compatibility concerns, verification commands, real-run plan, and
+   rollback or follow-up risk. No plan, no code change.
+4. **Commit small completed updates**: each small completed update must be
    committed before starting the next update so the next turn begins from a
    clean worktree. Do not mix unrelated changes in one commit.
 5. **Update the plan after implementation**: after every update, synchronize the
@@ -29,8 +29,10 @@ These rules apply before every code change.
    and what risks or follow-up issues remain.
 6. **Build and run functional changes**: after any functional update, rebuild
    and run the application on a real local instance to verify behavior. Passing
-   static checks is not enough. Document-only updates may use documentation link
-   checks and release gates instead.
+   static checks is not enough. Record the command, platform, scenario, and
+   observed result. If the app cannot be run, stop and record the blocker rather
+   than treating automated checks as sufficient. Document-only updates may use
+   documentation link checks and release gates instead.
 
 ## Default Workflow
 
@@ -59,6 +61,7 @@ These rules apply before every code change.
 | Coding-agent orchestration, worktrees, approvals, MCP bridge | [programs/CODING_AGENT_ORCHESTRATION_PLAN.md](./programs/CODING_AGENT_ORCHESTRATION_PLAN.md) |
 | Mobile control plane, pairing, event transport | [programs/MOBILE_APP_CONTROL_PLANE_PLAN.md](./programs/MOBILE_APP_CONTROL_PLANE_PLAN.md) |
 | Social connector or QQ/message-channel integration | [programs/SOCIAL_ACCOUNT_AGENT_PLAN.md](./programs/SOCIAL_ACCOUNT_AGENT_PLAN.md) |
+| Documentation structure or engineering-guide policy | [programs/DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) |
 | Release readiness, version evidence, public status | [OBJECT_ARCHITECTURE_STATUS.md](./OBJECT_ARCHITECTURE_STATUS.md), [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md) |
 
 If a change fits more than one row, read only the rows whose contracts you
@@ -108,13 +111,51 @@ actually touch.
 
 Current release marker: `object-architecture-v5.8.0`.
 
+## Planning Records
+
+Planning records must be close to the work they govern.
+
+| Update type | Planning record location |
+|---|---|
+| Existing active program | The relevant file under `programs/`. |
+| Protocol, capability, boundary, platform, or subsystem contract | The relevant file under `reference/`. |
+| Release work | [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md) and [OBJECT_ARCHITECTURE_STATUS.md](./OBJECT_ARCHITECTURE_STATUS.md). |
+| Cross-cutting documentation governance | [programs/DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md). |
+| Truly new product/platform route | A new file under `programs/`, never the top-level `Docs/` directory. |
+
+Minimum planning record:
+
+```text
+Scope:
+Affected surfaces:
+Path/OS compatibility check:
+Implementation steps:
+Verification:
+Real-run plan:
+Rollback/follow-up risks:
+```
+
+Minimum result record:
+
+```text
+Changed:
+Verified:
+Real-run result:
+Problems encountered:
+Remaining risks/follow-up:
+Commit:
+```
+
+For document-only updates, `Real-run result` may be `not applicable`; include
+the documentation checks and release gates that were run.
+
 ## Documentation Policy
 
 Documentation should reduce the number of files a maintainer must read.
 
 - Put durable rules in this guide or a `reference/` document.
 - Put temporary execution routes in `programs/`.
-- Every code update must have a planning record before implementation and a
+- Every update must have a planning record before implementation and a
   result record after verification.
 - Move completed or obsolete plans to `archive/`.
 - Delete duplicated notes after their content is merged into a durable document.
