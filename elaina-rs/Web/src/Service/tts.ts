@@ -2,14 +2,12 @@ export const LOCAL_TTS_PROVIDERS = [
   "GPT-SoVITS-V2ProPlus",
   "GPT-SoVITS-V4",
   "Style-Bert-VITS2-JPEXTRA",
-  "CosyVoice3",
 ];
 
 export const TTS_MODEL_PRESETS: Record<string, string[]> = {
   "GPT-SoVITS-V2ProPlus": ["default"],
   "GPT-SoVITS-V4": ["default"],
   "Style-Bert-VITS2-JPEXTRA": ["Elaina/Elaina_e100_s41000", "default"],
-  CosyVoice3: ["Fun-CosyVoice3-0.5B"],
 };
 
 export interface ModelRoute {
@@ -102,9 +100,6 @@ export function normalizeTtsProvider(provider: string) {
   ) {
     return "Style-Bert-VITS2-JPEXTRA";
   }
-  if (normalized === "cosyvoice3" || normalized === "cosy-voice3" || normalized === "cosyvoice") {
-    return "CosyVoice3";
-  }
   return provider;
 }
 
@@ -138,6 +133,5 @@ export function ttsServiceIdForProvider(provider: string) {
   if (normalized === "style-bert-vits2-jpextra") return "style-bert-vits2-jpextra";
   if (normalized === "gpt-sovits-v2proplus") return "gpt-sovits-v2proplus";
   if (normalized === "gpt-sovits-v4") return "gpt-sovits-v4";
-  if (normalized === "cosyvoice3") return "cosyvoice3";
   return "style-bert-vits2-jpextra";
 }

@@ -211,13 +211,6 @@ export const useCompanionInteractions = ({
     return () => window.clearTimeout(timer);
   }, [windowHovered, statusText, inputDisabled, showPlatform]);
 
-  useEffect(() => {
-    const hoverGreetingTimer = window.setTimeout(() => {
-      triggerHoverGreeting();
-    }, 12000);
-    return () => window.clearTimeout(hoverGreetingTimer);
-  }, []);
-
   return {
     handlePartClick,
     showWelcomeBubble,

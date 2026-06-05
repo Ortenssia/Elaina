@@ -33,7 +33,6 @@ export default function StatusTab(props: StatusTabProps) {
     if (serviceId === "style-bert-vits2-jpextra") return "Style-Bert-VITS2-JPEXTRA";
     if (serviceId === "gpt-sovits-v2proplus") return "GPT-SoVITS-V2ProPlus";
     if (serviceId === "gpt-sovits-v4") return "GPT-SoVITS-V4";
-    if (serviceId === "cosyvoice3") return "CosyVoice3";
     return serviceId;
   };
 

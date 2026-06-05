@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use super::tts_providers::{
     has_japanese_kana, is_style_bert_provider, normalize_tts_provider, resolve_ref_audio,
-    synthesize_cosyvoice3, synthesize_gpt_sovits, synthesize_style_bert,
+    synthesize_gpt_sovits, synthesize_style_bert,
 };
 
 use super::tts_service_manager::{get_manifest, is_port_online, TTS_SERVICES};
@@ -193,11 +193,9 @@ impl TtsService {
                 synthesize_style_bert(&clean, mood, self.voice_desc.as_ref(), &config).await
             } else if provider == "gpt-sovits-v2proplus" || provider == "gpt-sovits-v4" {
                 synthesize_gpt_sovits(&clean, provider, &ref_audio, &config).await
-            } else if provider == "cosyvoice3" {
-                synthesize_cosyvoice3(&clean).await
             } else {
                 Err(crate::AppError::Config(format!(
-                    "Unsupported TTS provider '{provider}'. Allowed: GPT-SoVITS-V2ProPlus, GPT-SoVITS-V4, Style-Bert-VITS2-JPEXTRA, CosyVoice3"
+                    "Unsupported TTS provider '{provider}'. Allowed: GPT-SoVITS-V2ProPlus, GPT-SoVITS-V4, Style-Bert-VITS2-JPEXTRA"
                 )))
             }
         };
@@ -219,8 +217,6 @@ impl TtsService {
                                 .await
                         } else if spec.id == "gpt-sovits-v2proplus" || spec.id == "gpt-sovits-v4" {
                             synthesize_gpt_sovits(&clean, spec.id, &ref_audio, &config).await
-                        } else if spec.id == "cosyvoice3" {
-                            synthesize_cosyvoice3(&clean).await
                         } else {
                             Err(crate::AppError::Config(format!(
                                 "Unsupported provider: {}",

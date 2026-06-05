@@ -132,12 +132,6 @@ impl super::AppRuntime {
             scan_gpt_sovits(v4_gpt, v4_sovits),
         );
 
-        // 4. CosyVoice3
-        map.insert(
-            "CosyVoice3".to_string(),
-            vec!["Fun-CosyVoice3-0.5B".to_string(), "default".to_string()],
-        );
-
         map
     }
 }

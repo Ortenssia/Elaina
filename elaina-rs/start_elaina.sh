@@ -45,8 +45,6 @@ if [ -n "$SELECTED_TTS" ]; then
         TTS_ID="gpt-sovits-v2proplus"
     elif [[ "$LOWER_TTS" == *"v4"* ]]; then
         TTS_ID="gpt-sovits-v4"
-    elif [[ "$LOWER_TTS" == *"cosyvoice"* ]]; then
-        TTS_ID="cosyvoice3"
     fi
 fi
 
@@ -56,8 +54,6 @@ if [ -z "$TTS_ID" ]; then
         TTS_ID="style-bert-vits2-jpextra"
     elif [ -d "Voice/Engines/GPT-SoVITS" ]; then
         TTS_ID="gpt-sovits-v2proplus"
-    elif [ -d "Voice/Engines/CosyVoice" ]; then
-        TTS_ID="cosyvoice3"
     fi
 fi
 
@@ -104,20 +100,6 @@ elif [ "$TTS_ID" = "gpt-sovits-v4" ]; then
         sleep 3
     else
         echo "[Warn] GPT-SoVITS engine directory not found at $GS_DIR"
-    fi
-elif [ "$TTS_ID" = "cosyvoice3" ]; then
-    CV_DIR="Voice/Engines/CosyVoice"
-    if [ -d "$CV_DIR" ]; then
-        echo "[Start] Starting CosyVoice3 Voice Server in background..."
-        PYTHON_PATH=".conda/envs/CosyVoice3/bin/python"
-        if [ -f "$PYTHON_PATH" ]; then
-            (cd "$CV_DIR" && PYTHONPATH=".:third_party/Matcha-TTS:$PYTHONPATH" PYTHONUNBUFFERED=1 "../../$PYTHON_PATH" cosyvoice_server.py) > /dev/null 2>&1 &
-        else
-            echo "[Error] Conda Python env 'CosyVoice3' not found at $PYTHON_PATH"
-        fi
-        sleep 3
-    else
-        echo "[Warn] CosyVoice engine directory not found at $CV_DIR"
     fi
 else
     echo "[Info] No TTS service started (TTS_ID='$TTS_ID')."

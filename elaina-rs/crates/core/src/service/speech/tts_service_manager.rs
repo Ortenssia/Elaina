@@ -105,22 +105,6 @@ pub const TTS_SERVICES: &[TtsServiceSpec] = &[
             "Voice/Engines/GPT-SoVITS/GPT_SoVITS",
         ],
     },
-    TtsServiceSpec {
-        id: "cosyvoice3",
-        label: "CosyVoice3",
-        port: 5001,
-        working_dir_rel: "Voice/Engines/CosyVoice",
-        env_type: PythonEnv::SharedConda {
-            env_name: "CosyVoice3",
-        },
-        script: "cosyvoice_server.py",
-        args: &[],
-        env_vars: &[("PYTHONUNBUFFERED", "1")],
-        python_path_vars: &[
-            "Voice/Engines/CosyVoice",
-            "Voice/Engines/CosyVoice/third_party/Matcha-TTS",
-        ],
-    },
 ];
 
 pub fn is_port_online(port: u16) -> bool {

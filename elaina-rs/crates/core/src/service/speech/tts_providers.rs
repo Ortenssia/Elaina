@@ -17,11 +17,10 @@ pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
         | "style-bert-vits2-extra"
         | "style-bert-vits2"
         | "style-bert-vits" => "style-bert-vits2-jpextra",
-        "cosyvoice3" | "cosy-voice3" | "cosyvoice" => "cosyvoice3",
         "speechapi" => "style-bert-vits2-jpextra",
         _ => {
             return Err(crate::AppError::Config(format!(
-                "Unsupported TTS provider '{}'. Allowed: GPT-SoVITS-V2ProPlus, GPT-SoVITS-V4, Style-Bert-VITS2-JPEXTRA, CosyVoice3",
+                "Unsupported TTS provider '{}'. Allowed: GPT-SoVITS-V2ProPlus, GPT-SoVITS-V4, Style-Bert-VITS2-JPEXTRA",
                 provider
             )));
         }
@@ -264,19 +263,6 @@ pub async fn synthesize_gpt_sovits(
     let resp = client
         .post(url)
         .json(&body)
-        .send()
-        .await?
-        .error_for_status()?;
-    Ok(resp.bytes().await?.to_vec())
-}
-
-pub async fn synthesize_cosyvoice3(text: &str) -> Result<Vec<u8>> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()?;
-    let resp = client
-        .post("http://127.0.0.1:5001/v1/tts")
-        .json(&serde_json::json!({ "text": text }))
         .send()
         .await?
         .error_for_status()?;

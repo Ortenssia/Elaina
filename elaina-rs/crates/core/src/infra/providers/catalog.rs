@@ -43,7 +43,6 @@ pub fn build_provider_catalog(config: &RuntimeConfig) -> Vec<Arc<dyn Provider>> 
     providers.push(Arc::new(super::tts_gpt_sovits::TtsGptSovits::new(
         config.clone(),
     )));
-    providers.push(Arc::new(super::tts_cosyvoice::TtsCosyvoice::new()));
 
     for name in config.providers.keys() {
         let provider_config = config.providers.get(name);
@@ -194,10 +193,5 @@ mod tests {
             .unwrap();
         assert!(gpt_sovits.as_tts_provider().is_some());
 
-        let cosyvoice = catalog
-            .iter()
-            .find(|p| p.descriptor().id == "provider.cosyvoice")
-            .unwrap();
-        assert!(cosyvoice.as_tts_provider().is_some());
     }
 }
