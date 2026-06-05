@@ -1,5 +1,13 @@
 import React from "react";
-import type { RuntimeConfig, ModelRoute, ProviderConfig, CompanionConfig } from "../../Service/tts";
+import {
+  INTERACTION_LANGUAGE_OPTIONS,
+  normalizeTtsSpeechModeForProvider,
+  ttsSpeechModeOptionsForProvider,
+  type RuntimeConfig,
+  type ModelRoute,
+  type ProviderConfig,
+  type CompanionConfig,
+} from "../../Service/tts";
 import type { RouteKey, SettingsTab } from "../../Service/settingsTypes";
 import type { ProviderDescriptor, CapabilityDescriptor } from "../../Service/commandBus";
 
@@ -197,6 +205,15 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
 }) => {
   const [showAddProviderForm, setShowAddProviderForm] = React.useState(false);
   const [newProviderName, setNewProviderName] = React.useState("");
+  const ttsSpeechModeOptions = runtimeConfig
+    ? ttsSpeechModeOptionsForProvider(runtimeConfig.tts_primary.provider)
+    : [];
+  const currentTtsSpeechMode = runtimeConfig
+    ? normalizeTtsSpeechModeForProvider(
+      runtimeConfig.tts_primary.provider,
+      runtimeConfig.companion.tts_speech_mode,
+    )
+    : "ja_only";
 
   if (settingsTab !== "models" && settingsTab !== "providers" && settingsTab !== "preferences") {
     return null;
@@ -491,17 +508,22 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 <option value="push_to_talk">push_to_talk</option>
                 <option value="continuous">continuous</option>
               </select>
-              <div className="text-[var(--elaina-text-muted)]">TTS 语言</div>
-              <select value={runtimeConfig.companion.tts_speech_mode} onChange={(e) => onUpdateCompanion({ tts_speech_mode: e.target.value })} className={modelInputClass}>
-                <option value="ja_only">仅日语</option>
-                <option value="zh_only">仅中文</option>
-                <option value="bilingual">双语</option>
+              <div className="text-[var(--elaina-text-muted)]">语音语言</div>
+              <select
+                value={currentTtsSpeechMode}
+                onChange={(e) => onUpdateCompanion({ tts_speech_mode: e.target.value })}
+                className={modelInputClass}
+                disabled={ttsSpeechModeOptions.length <= 1}
+              >
+                {ttsSpeechModeOptions.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
               </select>
               <div className="text-[var(--elaina-text-muted)]">交互语言</div>
               <select value={runtimeConfig.companion.interaction_language} onChange={(e) => onUpdateCompanion({ interaction_language: e.target.value })} className={modelInputClass} title="控制气泡优先显示中文、日语或中日双语">
-                <option value="zh">中文</option>
-                <option value="ja">日语</option>
-                <option value="bilingual">中日双语</option>
+                {INTERACTION_LANGUAGE_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
               </select>
             </div>
           </div>

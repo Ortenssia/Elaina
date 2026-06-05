@@ -8,6 +8,7 @@ import {
   TTS_MODEL_PRESETS,
   ttsServiceIdForProvider,
   normalizeRuntimeConfig,
+  ttsSpeechModeLabel,
   type RuntimeConfig,
 } from "../tts";
 import type { SettingsRuntimeController, NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
@@ -162,7 +163,10 @@ export function useTtsServiceSettings({
     setRuntimeConfig(finalConfig);
     try {
       await commandBus.saveRuntimeConfig(finalConfig);
-      showSystemNotice(`已将语音合成引擎切换为「${normalized}」，默认模型「${model}」`, 5000);
+      showSystemNotice(
+        `已将语音合成引擎切换为「${normalized}」，语音语言「${ttsSpeechModeLabel(finalConfig.companion.tts_speech_mode)}」`,
+        5000,
+      );
     } catch (err) {
       showSystemNotice("切换语音服务失败: " + err, 5000);
     }

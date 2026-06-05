@@ -25,7 +25,7 @@ import { useWindowShell } from "./Service/useWindowShell";
 import { isManagedWindowId, type AppWindowTarget } from "./Service/managedWindows";
 import { useFirstRunWizard } from "./Service/useFirstRunWizard";
 import SetupWizard from "./UI/SetupWizard";
-import { normalizeTtsProvider } from "./Service/tts";
+import { normalizeTtsProvider, normalizeTtsSpeechModeForProvider } from "./Service/tts";
 import { useConfirmable } from "./UI/Settings/useConfirmable";
 
 const BUILD_MARK = "rs-ui-2026-05-26-voice-interactive";
@@ -162,9 +162,11 @@ export function MainWindow() {
     if (!result.didFinish) return;
 
     const ttsProvider = normalizeTtsProvider(runtimeConfig?.tts_primary.provider ?? "");
-    const ttsSpeechMode = runtimeConfig?.companion.tts_speech_mode ?? "ja_only";
-    const styleOnlyJapanese = ttsProvider === "Style-Bert-VITS2-JPEXTRA";
-    const shouldUseBackendVoiceText = styleOnlyJapanese || ttsSpeechMode === "ja_only";
+    const ttsSpeechMode = normalizeTtsSpeechModeForProvider(
+      ttsProvider,
+      runtimeConfig?.companion.tts_speech_mode,
+    );
+    const shouldUseBackendVoiceText = ttsSpeechMode === "ja_only";
     const backendVoiceText = voiceOverride?.text.trim() ?? "";
     const speech = shouldUseBackendVoiceText ? (backendVoiceText || result.speech) : (result.speech || backendVoiceText);
 

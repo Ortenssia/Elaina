@@ -8,6 +8,7 @@ import {
   LOCAL_TTS_PROVIDERS,
   TTS_MODEL_PRESETS,
   normalizeTtsProvider,
+  normalizeTtsSpeechModeForProvider,
   type ModelRoute,
   type RuntimeConfig,
 } from "../tts";
@@ -58,9 +59,22 @@ export function useModelSettings({
   const [fetchingState, setFetchingState] = useState<Record<string, boolean>>({});
 
   const updateRoute = (key: RouteKey, patch: Partial<ModelRoute>) => {
-    setRuntimeConfig((current) =>
-      current ? { ...current, [key]: { ...current[key], ...patch } } : current,
-    );
+    setRuntimeConfig((current) => {
+      if (!current) return current;
+      const nextRoute = { ...current[key], ...patch };
+      const nextConfig = { ...current, [key]: nextRoute };
+      if (key !== "tts_primary" || !patch.provider) return nextConfig;
+      return {
+        ...nextConfig,
+        companion: {
+          ...current.companion,
+          tts_speech_mode: normalizeTtsSpeechModeForProvider(
+            patch.provider,
+            current.companion.tts_speech_mode,
+          ),
+        },
+      };
+    });
   };
 
   const routeProviderOptions = (key: RouteKey) => {

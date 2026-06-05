@@ -1,3 +1,5 @@
+import { isJapaneseOnlyTtsProvider, normalizeTtsSpeechModeForProvider } from "./tts";
+
 export const renderInteractionText = (mode: string, zh: string, ja: string) => {
   if (mode === "ja") return ja || zh;
   if (mode === "bilingual") {
@@ -10,19 +12,15 @@ export const renderInteractionText = (mode: string, zh: string, ja: string) => {
 export const currentSpeechText = (mode: string, zh: string, ja: string, provider?: string) => {
   const zhCandidate = normalizeSpeakableText(zh);
   const jaCandidate = normalizeSpeakableText(ja);
-  if (isJpOnlyProvider(provider)) return jaCandidate;
-  if (mode === "ja_only") return jaCandidate || zhCandidate;
-  if (mode === "zh_only") return zhCandidate;
-  if (mode === "bilingual") {
+  if (isJapaneseOnlyTtsProvider(provider)) return jaCandidate;
+  const speechMode = normalizeTtsSpeechModeForProvider(provider, mode);
+  if (speechMode === "ja_only") return jaCandidate || zhCandidate;
+  if (speechMode === "zh_only") return zhCandidate;
+  if (speechMode === "bilingual") {
     if (zhCandidate && jaCandidate) return `${zhCandidate}\n\n${jaCandidate}`;
     return zhCandidate || jaCandidate;
   }
   return jaCandidate || zhCandidate;
-};
-
-const isJpOnlyProvider = (provider?: string) => {
-  const normalized = (provider ?? "").toLowerCase().replace(/_/g, "-");
-  return normalized.includes("style-bert-vits2");
 };
 
 export const normalizeSpeakableText = (text: string) => {

@@ -444,6 +444,113 @@ Recommended manual smoke:
 - Toggle developer mode and verify advanced tabs appear.
 - Confirm Linux compatibility gate still passes.
 
+## Follow-up: TTS Speech Language Binding
+
+Scope:
+
+- Bind companion speech-language availability to the selected TTS provider.
+- Keep interaction display language as a separate companion preference.
+- Show user-facing language labels such as Chinese and Japanese instead of raw
+  config codes.
+
+Affected surfaces:
+
+- `Web/src/Service/tts.ts`
+- `Web/src/Service/dialogue.ts`
+- `Web/src/Service/settings/modelSettings.ts`
+- `Web/src/Service/settings/ttsServiceSettings.ts`
+- `Web/src/UI/Settings/SettingsTabGeneral.tsx`
+- `Web/src/App.tsx`
+
+Path/OS compatibility check:
+
+- No production path handling or OS-specific behavior changes are planned.
+
+Implementation steps:
+
+1. Add provider-aware speech-language option helpers in the TTS service layer.
+2. Normalize companion `tts_speech_mode` when the selected TTS provider changes.
+3. Use provider-aware speech-mode normalization when choosing dialogue speech
+   text.
+4. Render readable language labels in settings selects and notices.
+
+Verification:
+
+- `npm run build` from `Web/`.
+- Debug Tauri build from the workspace.
+- Release Tauri build from the workspace.
+
+Real-run plan:
+
+- Not separately planned for this commit unless the Tauri build launches a
+  runnable instance; visual/manual verification should confirm the settings
+  dropdown labels and provider-bound speech-language options.
+
+Startup sync plan:
+
+- If a successful Windows Tauri release executable is produced, sync or record
+  the Startup deployment status according to the engineering guide.
+
+Rollback/follow-up risks:
+
+- Existing configs using a speech mode unsupported by the selected provider are
+  normalized in memory when loaded or when the provider changes.
+- The earlier TTS service startup/switching reliability issue and extension
+  capability display issue remain separate follow-up work.
+
+Result record:
+
+Changed:
+
+- Added provider-aware TTS speech-language helpers and labels.
+- Normalized companion `tts_speech_mode` when the TTS provider changes or when
+  runtime config is loaded.
+- Updated dialogue speech selection and the main companion speech path to use
+  provider-bound speech-mode normalization.
+- Updated Settings voice/preferences controls and TTS service switch notices to
+  show readable labels such as Chinese and Japanese instead of raw config codes.
+
+Verified:
+
+- `npm run build` from `Web/` passed.
+- `cargo tauri build --debug` from the workspace passed and produced
+  `target/debug/elaina-tauri.exe` plus debug MSI/NSIS bundles.
+- `cargo tauri build` from the workspace passed and produced
+  `target/release/elaina-tauri.exe` plus release MSI/NSIS bundles.
+
+Real-run result:
+
+- Not launched as an interactive app during this update. Build artifacts were
+  produced successfully; manual UI verification of the settings dropdown labels
+  and provider-bound speech-language options remains recommended.
+
+Startup sync result:
+
+- Synced the successful Windows release executable to
+  `E:\Elaina\Startup\elaina-tauri.exe`.
+
+Problems encountered:
+
+- Planning record was added after the code edits as a process repair; future
+  updates must create or update the record before implementation.
+- Existing Vite dynamic-import/chunk-size warnings remain.
+- Existing Rust warnings remain in
+  `crates/core/src/infra/coding_agent/tool_discovery.rs`.
+- Debug build reported an incremental-cache hard-link warning and copied files
+  instead.
+
+Remaining risks/follow-up:
+
+- The earlier TTS service startup/switching reliability issue remains separate
+  follow-up work.
+- The extension capability display issue remains separate follow-up work.
+- Manual visual verification is still needed for the settings labels and
+  disabled single-option speech-language dropdown.
+
+Commit:
+
+- This commit: `fix: bind tts speech language to provider`.
+
 ## Review Checklist
 
 For every PR or local change set:

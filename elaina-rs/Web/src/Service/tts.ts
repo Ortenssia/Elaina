@@ -10,6 +10,28 @@ export const TTS_MODEL_PRESETS: Record<string, string[]> = {
   "Style-Bert-VITS2-JPEXTRA": ["Elaina/Elaina_e100_s41000", "default"],
 };
 
+export type TtsSpeechMode = "ja_only" | "zh_only" | "bilingual";
+export type InteractionLanguage = "zh" | "ja" | "bilingual";
+
+export interface LanguageOption<T extends string> {
+  value: T;
+  label: string;
+}
+
+const TTS_SPEECH_MODE_VALUES: TtsSpeechMode[] = ["ja_only", "zh_only", "bilingual"];
+
+export const INTERACTION_LANGUAGE_OPTIONS: LanguageOption<InteractionLanguage>[] = [
+  { value: "zh", label: "中文" },
+  { value: "ja", label: "日语" },
+  { value: "bilingual", label: "中日双语" },
+];
+
+export const TTS_SPEECH_MODE_LABELS: Record<TtsSpeechMode, string> = {
+  ja_only: "日语",
+  zh_only: "中文",
+  bilingual: "自动（中日混合）",
+};
+
 export interface ModelRoute {
   provider: string;
   model: string;
@@ -96,15 +118,60 @@ export function normalizeTtsProvider(provider: string) {
     normalized === "style-bert-vits2-jpextra" ||
     normalized === "style-bert-vits2-extra" ||
     normalized === "style-bert-vits2" ||
-    normalized === "style-bert-vits"
+    normalized === "style-bert-vits" ||
+    normalized === "speechapi"
   ) {
     return "Style-Bert-VITS2-JPEXTRA";
   }
   return provider;
 }
 
+export function isJapaneseOnlyTtsProvider(provider?: string) {
+  const normalized = normalizeTtsProvider(provider ?? "").toLowerCase();
+  return normalized.includes("style-bert-vits2");
+}
+
+export function ttsSpeechModeLabel(mode?: string) {
+  if (mode && TTS_SPEECH_MODE_VALUES.includes(mode as TtsSpeechMode)) {
+    return TTS_SPEECH_MODE_LABELS[mode as TtsSpeechMode];
+  }
+  return "日语";
+}
+
+export function interactionLanguageLabel(language?: string) {
+  const option = INTERACTION_LANGUAGE_OPTIONS.find((item) => item.value === language);
+  return option?.label ?? "中文";
+}
+
+export function ttsSpeechModeOptionsForProvider(provider?: string): LanguageOption<TtsSpeechMode>[] {
+  if (isJapaneseOnlyTtsProvider(provider)) {
+    return [{ value: "ja_only", label: TTS_SPEECH_MODE_LABELS.ja_only }];
+  }
+
+  return [
+    { value: "ja_only", label: TTS_SPEECH_MODE_LABELS.ja_only },
+    { value: "zh_only", label: TTS_SPEECH_MODE_LABELS.zh_only },
+    { value: "bilingual", label: TTS_SPEECH_MODE_LABELS.bilingual },
+  ];
+}
+
+export function normalizeTtsSpeechModeForProvider(
+  provider: string | undefined,
+  mode: string | undefined,
+): TtsSpeechMode {
+  const normalizedMode = TTS_SPEECH_MODE_VALUES.includes(mode as TtsSpeechMode)
+    ? mode as TtsSpeechMode
+    : "ja_only";
+  const allowed = ttsSpeechModeOptionsForProvider(provider).map((option) => option.value);
+  return allowed.includes(normalizedMode) ? normalizedMode : (allowed[0] ?? "ja_only");
+}
+
 export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
   const ttsProvider = normalizeTtsProvider(config.tts_primary.provider);
+  const ttsSpeechMode = normalizeTtsSpeechModeForProvider(
+    ttsProvider,
+    config.companion.tts_speech_mode,
+  );
   if (LOCAL_TTS_PROVIDERS.includes(ttsProvider)) {
     const presetModels = TTS_MODEL_PRESETS[ttsProvider] ?? [];
     const model = config.tts_primary.model 
@@ -116,6 +183,10 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
         provider: ttsProvider,
         model,
       },
+      companion: {
+        ...config.companion,
+        tts_speech_mode: ttsSpeechMode,
+      },
     };
   }
 
@@ -124,6 +195,10 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
     tts_primary: {
       provider: config.tts_primary.provider,
       model: config.tts_primary.model,
+    },
+    companion: {
+      ...config.companion,
+      tts_speech_mode: ttsSpeechMode,
     },
   };
 }
