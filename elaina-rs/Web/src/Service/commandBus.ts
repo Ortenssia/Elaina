@@ -90,6 +90,12 @@ export interface LoreEntry {
 
 export type LoreUpsertPayload = LoreEntry;
 
+export interface DialogueTextOptions {
+  audioContext?: string;
+  sessionId?: string;
+  visionContext?: string;
+}
+
 export interface InteractiveVoiceResponse {
   wav_path: string;
   voice_key: string;
@@ -1251,10 +1257,18 @@ export const commandBus = {
   getGlobalCursorPosition: () =>
     dispatchProtocolPayload<[number, number]>("window.main", "pointer_position_read", {}),
 
-  sendDialogueText: (text: string) =>
-    dispatchProtocolCommand("engine.dialogue", "dialogue_send_text", { text }, "turn").then(
+  sendDialogueText: (text: string, options: DialogueTextOptions = {}) => {
+    const payload: Record<string, unknown> = { text };
+    const audioContext = options.audioContext?.trim();
+    const sessionId = options.sessionId?.trim();
+    const visionContext = options.visionContext?.trim();
+    if (audioContext) payload.audio_context = audioContext;
+    if (sessionId) payload.session_id = sessionId;
+    if (visionContext) payload.vision_context = visionContext;
+    return dispatchProtocolCommand("engine.dialogue", "dialogue_send_text", payload, "turn").then(
       () => undefined,
-    ),
+    );
+  },
 
   sendDialogueAudio: (audio: number[]) =>
     dispatchProtocolCommand("engine.dialogue", "dialogue_send_audio", { audio }, "turn").then(

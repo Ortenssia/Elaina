@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { commandBus } from "./commandBus";
+import { commandBus, type DialogueTextOptions } from "./commandBus";
 import { wireCompanionEventBus, type ObjectEventEnvelope } from "./eventBus";
 import { applyObjectRuntimeEvent, createObjectRuntimeState } from "./objectRuntimeState";
 import type { TtsServiceStatus } from "./tts";
@@ -48,7 +48,7 @@ interface CompanionEventBridgeOptions {
   showSystemNotice: (text: string, durationMs?: number) => void;
   statusText: string;
   setTtsServices?: (services: TtsServiceStatus[]) => void;
-  submitUserPrompt?: (text: string) => void;
+  submitUserPrompt?: (text: string, options?: DialogueTextOptions) => Promise<void> | void;
 }
 
 const VOICE_TEXT_READY_TIMEOUT_MS = 1800;
@@ -212,11 +212,15 @@ export const useCompanionEventBridge = ({
       }
     }
     if (effect.visionSummary !== undefined) {
-      if (effect.visionSummary) {
-        showSystemNotice(effect.visionSummary, 10000);
-        void commandBus.sendDialogueText(
-          `根据你刚才看到的画面，用伊蕾娜的口吻简短吐槽或回应：${effect.visionSummary}`,
-        );
+      const visionContext = effect.visionSummary.trim();
+      if (visionContext) {
+        const promptText = "回应你刚才看到的画面。";
+        showSystemNotice("我看到了，正在整理回应。", 2500);
+        if (submitUserPrompt) {
+          void submitUserPrompt(promptText, { visionContext });
+        } else {
+          void commandBus.sendDialogueText(promptText, { visionContext });
+        }
       }
       setMediaBusy(false);
     }

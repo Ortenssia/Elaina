@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::interface::event_types::{AppEvent, DialogueEvent, MultimodalEvent};
 use crate::interface::bus::EventBus;
+use crate::interface::event_types::{AppEvent, DialogueEvent, MultimodalEvent};
 use crate::interface::{
     new_protocol_id, AppCommand, AppObject, CommandHandler, CommandResult, CorrelationId,
     EventKind, ObjectEvent, ObjectMetadata, ObjectType, OperationStatus, ProtocolError,
@@ -15,6 +15,8 @@ pub enum DialogueCommand {
         causation_id: String,
         correlation_id: CorrelationId,
         user_input: String,
+        vision_context: String,
+        audio_context: String,
         session_id: String,
     },
     ProcessAudio {
@@ -54,6 +56,8 @@ impl DialogueEngine {
                         causation_id,
                         correlation_id,
                         user_input,
+                        vision_context,
+                        audio_context,
                         session_id: _,
                     } => {
                         tracing::info!("DialogueEngine: processing text input");
@@ -76,7 +80,12 @@ impl DialogueEngine {
                             text: "思考中...".into(),
                         }));
                         match service
-                            .reply_bilingual_stream(&user_input, "", "", op_bus.clone())
+                            .reply_bilingual_stream(
+                                &user_input,
+                                &vision_context,
+                                &audio_context,
+                                op_bus.clone(),
+                            )
                             .await
                         {
                             Ok(()) => emit_dialogue_lifecycle(
@@ -261,10 +270,24 @@ impl DialogueEngine {
         text: &str,
         session_id: &str,
     ) {
+        self.send_text_with_context_tracked(causation_id, correlation_id, text, session_id, "", "");
+    }
+
+    pub fn send_text_with_context_tracked(
+        &self,
+        causation_id: String,
+        correlation_id: CorrelationId,
+        text: &str,
+        session_id: &str,
+        vision_context: &str,
+        audio_context: &str,
+    ) {
         let _ = self.command_tx.send(DialogueCommand::ProcessText {
             causation_id,
             correlation_id,
             user_input: text.to_string(),
+            vision_context: vision_context.to_string(),
+            audio_context: audio_context.to_string(),
             session_id: session_id.to_string(),
         });
     }
@@ -332,7 +355,24 @@ impl CommandHandler for DialogueEngine {
                         .get("session_id")
                         .and_then(|v| v.as_str())
                         .unwrap_or("default");
-                    self.send_text_tracked(command.id.clone(), correlation_id, text, session_id);
+                    let vision_context = command
+                        .payload
+                        .get("vision_context")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let audio_context = command
+                        .payload
+                        .get("audio_context")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    self.send_text_with_context_tracked(
+                        command.id.clone(),
+                        correlation_id,
+                        text,
+                        session_id,
+                        vision_context,
+                        audio_context,
+                    );
                 }
                 crate::interface::CommandKind::DialogueSendAudio => {
                     let audio_val = command.payload.get("audio").ok_or_else(|| {

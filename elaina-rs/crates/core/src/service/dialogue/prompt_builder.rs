@@ -1,8 +1,8 @@
 use serde_json::Value;
 
-use crate::infra::loader::config::RuntimeConfig;
 use crate::domain::life::time_awareness::TimeContext;
 use crate::domain::memory::models::MemoryContext;
+use crate::infra::loader::config::RuntimeConfig;
 
 #[derive(Debug, Clone)]
 pub struct DialoguePrompt {
@@ -163,7 +163,10 @@ fn build_user_payload(user_prompt: &str, audio: &str, vision: &str) -> String {
     payload
 }
 
-fn format_user_facts(config: &RuntimeConfig, facts: &[crate::infra::database::models::UserFact]) -> String {
+fn format_user_facts(
+    config: &RuntimeConfig,
+    facts: &[crate::infra::database::models::UserFact],
+) -> String {
     let mut result = String::new();
     if !config.traveler.persona.is_empty() {
         result.push_str(&format!("  - 核心人设/档案: {}\n", config.traveler.persona));
@@ -184,7 +187,10 @@ fn format_user_facts(config: &RuntimeConfig, facts: &[crate::infra::database::mo
     result
 }
 
-fn format_relevant_history(config: &RuntimeConfig, turns: &[crate::infra::database::models::DialogueTurn]) -> String {
+fn format_relevant_history(
+    config: &RuntimeConfig,
+    turns: &[crate::infra::database::models::DialogueTurn],
+) -> String {
     if turns.is_empty() {
         return String::new();
     }
@@ -202,7 +208,10 @@ fn format_relevant_history(config: &RuntimeConfig, turns: &[crate::infra::databa
         .join("\n")
 }
 
-fn get_lore_by_position(entries: &[crate::infra::database::models::LoreEntry], pos: &str) -> String {
+fn get_lore_by_position(
+    entries: &[crate::infra::database::models::LoreEntry],
+    pos: &str,
+) -> String {
     let mut filtered: Vec<_> = entries
         .iter()
         .filter(|e| {
@@ -324,6 +333,25 @@ mod tests {
     }
 
     #[test]
+    fn prompt_keeps_vision_summary_as_context() {
+        let prompt = build_dialogue_prompt_with_time_context(
+            &RuntimeConfig::default(),
+            "Base persona",
+            &empty_memory_context(),
+            "回应你刚才看到的画面。",
+            "画面中有一个编辑器窗口和桌宠角色。",
+            "",
+            &TimeContext::default(),
+        );
+
+        assert!(prompt.user_payload.starts_with("回应你刚才看到的画面。"));
+        assert!(prompt
+            .user_payload
+            .contains("\n\n[視覚要約] 画面中有一个编辑器窗口和桌宠角色。"));
+        assert!(!prompt.user_payload.starts_with("画面中有一个编辑器窗口"));
+    }
+
+    #[test]
     fn prompt_injects_traveler_identity() {
         let mut config = RuntimeConfig::default();
         config.traveler.name = "星见旅人".into();
@@ -341,6 +369,8 @@ mod tests {
 
         assert!(prompt.system_prompt.contains("关于 星见旅人(用户)"));
         assert!(prompt.system_prompt.contains("核心人设/档案"));
-        assert!(prompt.system_prompt.contains("喜欢安静记录魔法旅行的普通人"));
+        assert!(prompt
+            .system_prompt
+            .contains("喜欢安静记录魔法旅行的普通人"));
     }
 }

@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { commandBus } from "./commandBus";
+import { commandBus, type DialogueTextOptions } from "./commandBus";
 
 interface CompanionChatAudio {
   stopAudio: () => void;
@@ -40,7 +40,7 @@ export const useCompanionChatController = ({
   setStatusText,
   showSystemNotice,
 }: UseCompanionChatControllerParams) => {
-  const submitUserPrompt = useCallback(async (promptText: string) => {
+  const submitUserPrompt = useCallback(async (promptText: string, options: DialogueTextOptions = {}) => {
     if (!promptText.trim()) return;
 
     setInputDisabled(true);
@@ -50,7 +50,7 @@ export const useCompanionChatController = ({
 
     try {
       bubbles.showUserBubble(promptText, 7000);
-      await commandBus.sendDialogueText(promptText);
+      await commandBus.sendDialogueText(promptText, options);
       scheduleDialogueIdleFinish(45000);
     } catch (err) {
       console.error("Chat error:", err);
