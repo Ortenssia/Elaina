@@ -34,7 +34,6 @@ export const objectOperationRole = (event: ObjectEventEnvelope): ObjectOperation
   if (event.source === "engine.dialogue" || domain === "dialogue") return "dialogue";
   if (capabilityId === "capability.vision_analysis") return "media";
   if (capabilityId === "capability.speech_synthesis") return "speech";
-  if (capabilityId === "capability.speech_recognition") return "dialogue";
   if (domain === "memory" || event.source === "service.memory") return "memory";
   if (event.source === "engine.multimodal" && domain === "multimodal") return "media";
   if (event.source.startsWith("renderer.") || kind.startsWith("render_")) return "renderer";

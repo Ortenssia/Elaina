@@ -1261,6 +1261,11 @@ export const commandBus = {
       () => undefined,
     ),
 
+  transcribeSpeech: (audio: number[]) =>
+    dispatchProtocolCommand("engine.multimodal", "speech_transcribe", { audio }, "task").then(
+      () => undefined,
+    ),
+
   getDialogueHistory: (limit: number) =>
     dispatchProtocolPayload<unknown[]>("runtime.elaina", "settings_read", {
       scope: "dialogue_history",

@@ -176,27 +176,157 @@ async fn transcribe_dashscope(
 }
 
 fn extract_text(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Array(items) => items
-            .iter()
-            .map(extract_text)
-            .find(|s| !s.is_empty())
-            .unwrap_or_default(),
-        serde_json::Value::Object(map) => {
-            for key in ["text", "transcript", "sentence"] {
-                if let Some(v) = map.get(key).and_then(|v| v.as_str()) {
-                    if !v.trim().is_empty() {
-                        return v.to_string();
+    // 1. If it's a string, return it.
+    if let Some(s) = value.as_str() {
+        return s.to_string();
+    }
+
+    // 2. If it's an array, look for strings or objects.
+    if let Some(arr) = value.as_array() {
+        for item in arr {
+            let res = extract_text(item);
+            if !res.is_empty() {
+                return res;
+            }
+        }
+        return String::new();
+    }
+
+    // 3. If it's an object, check structure.
+    if let Some(obj) = value.as_object() {
+        // First check choices under output or root
+        let choices = obj.get("output")
+            .and_then(|o| o.get("choices"))
+            .or_else(|| obj.get("choices"));
+
+        if let Some(choices_val) = choices {
+            if let Some(choices_arr) = choices_val.as_array() {
+                for choice in choices_arr {
+                    if let Some(choice_obj) = choice.as_object() {
+                        if let Some(message) = choice_obj.get("message") {
+                            if let Some(message_obj) = message.as_object() {
+                                if let Some(content) = message_obj.get("content") {
+                                    if let Some(s) = content.as_str() {
+                                        if !s.trim().is_empty() {
+                                            return s.to_string();
+                                        }
+                                    } else if let Some(content_arr) = content.as_array() {
+                                        for part in content_arr {
+                                            if let Some(part_obj) = part.as_object() {
+                                                for key in ["text", "transcript", "sentence"] {
+                                                    if let Some(v) = part_obj.get(key).and_then(|v| v.as_str()) {
+                                                        if !v.trim().is_empty() {
+                                                            return v.to_string();
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
-            map.values()
-                .map(extract_text)
-                .find(|s| !s.is_empty())
-                .unwrap_or_default()
         }
-        _ => String::new(),
+
+        // Also check "output" directly
+        if let Some(output) = obj.get("output") {
+            if let Some(output_obj) = output.as_object() {
+                for key in ["text", "transcript", "sentence"] {
+                    if let Some(v) = output_obj.get(key).and_then(|v| v.as_str()) {
+                        if !v.trim().is_empty() {
+                            return v.to_string();
+                        }
+                    }
+                }
+            } else if let Some(s) = output.as_str() {
+                if !s.trim().is_empty() {
+                    return s.to_string();
+                }
+            }
+        }
+
+        // Check root level keys
+        for key in ["text", "transcript", "sentence"] {
+            if let Some(v) = obj.get(key).and_then(|v| v.as_str()) {
+                if !v.trim().is_empty() {
+                    return v.to_string();
+                }
+            }
+        }
+    }
+
+    String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_extract_text_dashscope_multimodal() {
+        let response = json!({
+            "output": {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                { "text": "你好，这是一段测试音频。" }
+                            ]
+                        }
+                    }
+                ]
+            },
+            "usage": {
+                "duration": 2
+            },
+            "request_id": "test_request_123"
+        });
+
+        assert_eq!(extract_text(&response), "你好，这是一段测试音频。");
+    }
+
+    #[test]
+    fn test_extract_text_openai_compatible() {
+        let response = json!({
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": "Hello, this is a test."
+                    }
+                }
+            ]
+        });
+
+        assert_eq!(extract_text(&response), "Hello, this is a test.");
+    }
+
+    #[test]
+    fn test_extract_text_metadata_safety() {
+        let response = json!({
+            "finish_reason": "stop",
+            "message": {
+                "role": "assistant"
+            }
+        });
+
+        assert_eq!(extract_text(&response), "");
+    }
+
+    #[test]
+    fn test_extract_text_flat() {
+        let response = json!({
+            "text": "Hello world"
+        });
+
+        assert_eq!(extract_text(&response), "Hello world");
     }
 }
 

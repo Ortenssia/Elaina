@@ -48,6 +48,7 @@ interface CompanionEventBridgeOptions {
   showSystemNotice: (text: string, durationMs?: number) => void;
   statusText: string;
   setTtsServices?: (services: TtsServiceStatus[]) => void;
+  submitUserPrompt?: (text: string) => void;
 }
 
 const VOICE_TEXT_READY_TIMEOUT_MS = 1800;
@@ -68,6 +69,7 @@ export const useCompanionEventBridge = ({
   showSystemNotice,
   statusText,
   setTtsServices,
+  submitUserPrompt,
 }: CompanionEventBridgeOptions) => {
   const objectRuntimeStateRef = useRef(createObjectRuntimeState());
   const statusTextRef = useRef(statusText);
@@ -101,6 +103,40 @@ export const useCompanionEventBridge = ({
 
   const trackObjectEvent = (event: ObjectEventEnvelope) => {
     const payload = event.payload ?? {};
+
+    // Handle speech recognition capability lifecycle
+    if (payload.capability_id === "capability.speech_recognition") {
+      const status = event.status;
+      if (status === "finished") {
+        const text = typeof payload.text === "string" ? payload.text.trim() : "";
+        setMediaBusy(false);
+        if (text) {
+          if (submitUserPrompt) {
+            void submitUserPrompt(text);
+          }
+        } else {
+          setStatusText("ready");
+          setInputDisabled(false);
+          showSystemNotice("没有识别到清晰语音。", 2500);
+        }
+        return;
+      }
+      if (status === "failed" || status === "cancelled") {
+        setMediaBusy(false);
+        setStatusText("ready");
+        setInputDisabled(false);
+        const errMsg = event.error?.message || "未知错误";
+        showSystemNotice(`语音输入失败：${errMsg}`, 7000);
+        return;
+      }
+      if (status === "started") {
+        setStatusText("transcribing");
+        setInputDisabled(true);
+        setMediaBusy(true);
+        return;
+      }
+    }
+
     if (payload.event === "coding_agent_plan_pending") {
       const sessionId = typeof payload.session_id === "string" ? payload.session_id : "";
       showSystemNotice(

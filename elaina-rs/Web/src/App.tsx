@@ -189,6 +189,7 @@ export function MainWindow() {
     setStatusText,
     showSystemNotice,
   });
+  const { sendPrompt, submitUserPrompt } = companionChat;
 
   const { launchMode, loadingSteps, loadingVisible, setLoadingVisible } = useRuntimeBootstrap({
     setCharacterState,
@@ -216,6 +217,7 @@ export function MainWindow() {
     showSystemNotice,
     statusText,
     setTtsServices,
+    submitUserPrompt,
   });
 
   const companionInteractions = useCompanionInteractions({
@@ -277,7 +279,7 @@ export function MainWindow() {
     onMascotPartClick: companionInteractions.handlePartClick,
     onOpenHistory: windowShell.openPlatform,
     onPromptChange: setInputText,
-    onSendPrompt: companionChat.sendPrompt,
+    onSendPrompt: sendPrompt,
     onStartWindowDrag: windowShell.startWindowDrag,
     onToggleCamera: toggleCamera,
     onToggleKeyboard: toggleKeyboard,

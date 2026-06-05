@@ -40,19 +40,17 @@ export const useCompanionChatController = ({
   setStatusText,
   showSystemNotice,
 }: UseCompanionChatControllerParams) => {
-  const sendPrompt = useCallback(async () => {
-    if (!inputText.trim() || inputDisabled) return;
+  const submitUserPrompt = useCallback(async (promptText: string) => {
+    if (!promptText.trim()) return;
 
-    const userPrompt = inputText.trim();
-    setInputText("");
     setInputDisabled(true);
     dialogueStream.beginStream("Normal");
     audio.stopAudio();
     setStatusText("thinking");
 
     try {
-      bubbles.showUserBubble(userPrompt, 7000);
-      await commandBus.sendDialogueText(userPrompt);
+      bubbles.showUserBubble(promptText, 7000);
+      await commandBus.sendDialogueText(promptText);
       scheduleDialogueIdleFinish(45000);
     } catch (err) {
       console.error("Chat error:", err);
@@ -66,16 +64,22 @@ export const useCompanionChatController = ({
     audio,
     bubbles,
     dialogueStream,
-    inputDisabled,
-    inputText,
     scheduleDialogueIdleFinish,
     setInputDisabled,
-    setInputText,
     setStatusText,
     showSystemNotice,
   ]);
 
+  const sendPrompt = useCallback(async () => {
+    if (!inputText.trim() || inputDisabled) return;
+
+    const userPrompt = inputText.trim();
+    setInputText("");
+    await submitUserPrompt(userPrompt);
+  }, [inputText, inputDisabled, setInputText, submitUserPrompt]);
+
   return {
     sendPrompt,
+    submitUserPrompt,
   };
 };

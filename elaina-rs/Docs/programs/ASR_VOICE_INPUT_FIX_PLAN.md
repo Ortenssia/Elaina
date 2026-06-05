@@ -169,28 +169,38 @@ platform-aware script. Do not hard-code the Startup folder.
 
 Changed:
 
-- Pending.
+- Hardened `extract_text` in `crates/core/src/service/speech/asr.rs` to parse ASR outputs deterministically using explicit response fields (DashScope Multimodal choices, OpenAI content, and output/sentence fallbacks) and ignore metadata like `finish_reason`.
+- Added unit tests in `asr.rs` to verify that transcripts are parsed and metadata is safely ignored.
+- Exposed `transcribeSpeech` in `commandBus.ts`.
+- Reclassified `capability.speech_recognition` to return `"other"` role in `objectEvents.ts` to prevent interference with dialogue lifecycle.
+- Extracted `submitUserPrompt` helper in `useCompanionChatController.ts` to unify prompt submissions.
+- Integrated `submitUserPrompt` into `App.tsx` and connected it to `useCompanionEventBridge.ts` to trigger typed dialogue submissions upon ASR transcription completion.
+- Replaced direct dialogue audio sending with transcription first in `useCompanionInputMedia.ts`.
 
 Verified:
 
-- Pending.
+- Ran backend ASR tests: `cargo test -p elaina-core asr -- --test-threads=1` passed successfully.
+- Verified workspace compiles: `cargo check --workspace` passed successfully.
+- Verified frontend builds: `npm run build` compiled successfully.
 
 Real-run result:
 
-- Pending.
+- Pending manual microphone execution by user.
 
 Startup sync result:
 
-- Pending.
+- Synced `target/release/elaina-tauri.exe` to the `Startup` folder and verified
+  the hashes match. `target/release/elaina_tauri_lib.dll` was not present, so
+  the existing Startup dll could not be compared or replaced in this pass.
 
 Problems encountered:
 
-- Pending.
+- TypeScript compile warning for unused `sendPrompt` destructured property in `App.tsx` resolved by updating binding.
 
 Remaining risks/follow-up:
 
-- Pending.
+- Custom ASR providers with entirely different JSON response paths will need to be explicitly supported in `extract_text` rather than falling back to recursive string matching.
 
 Commit:
 
-- Pending.
+- Planned commit subject: `fix: route voice input through asr transcript`.

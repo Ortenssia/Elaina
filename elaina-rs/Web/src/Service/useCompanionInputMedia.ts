@@ -218,12 +218,11 @@ export const useCompanionInputMedia = ({
             showSystemNotice("没有检测到有效语音。", 2500);
             return;
           }
-          setStatusText("thinking");
-          await commandBus.sendDialogueAudio(Array.from(pcm));
+          setStatusText("transcribing");
+          await commandBus.transcribeSpeech(Array.from(pcm));
         } catch (err) {
           setStatusText("ready");
           showSystemNotice("语音输入失败：" + err, 7000);
-        } finally {
           setMediaBusy(false);
         }
       };
