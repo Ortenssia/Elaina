@@ -56,6 +56,19 @@ These rules apply before every code change.
    risks.
 9. Commit the completed small update before beginning the next one.
 
+## Local Planning Guard
+
+This repository includes a versioned pre-commit hook at `.githooks/pre-commit`.
+Enable it in a local checkout with:
+
+```text
+git config core.hooksPath .githooks
+```
+
+The hook rejects governed staged changes unless a planning record is staged in
+the same commit. It is commit-time enforcement; it complements the pre-edit
+requirement to read this guide and update the plan before implementation.
+
 ## When To Read More
 
 | Change area | Read in addition to this guide |

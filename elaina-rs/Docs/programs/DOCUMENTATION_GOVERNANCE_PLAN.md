@@ -15,6 +15,90 @@ Keep the engineering documentation usable as a daily work guide:
 - no top-level document unless it is an entry point, status file, or release
   checklist.
 
+## Update Record: Agent Docs And Planning Guard
+
+Scope:
+
+- Add repository-level instructions so coding agents must read the engineering
+  docs and update a planning record before editing governed files.
+- Add a local pre-commit guard that rejects governed changes unless a planning
+  record is staged in the same commit.
+
+Affected surfaces:
+
+- `AGENTS.md`
+- `.gitattributes`
+- `.githooks/pre-commit`
+- `elaina-rs/scripts/check-planning-record.mjs`
+- `Docs/ENGINEERING_GUIDE.md`
+- `Docs/programs/DOCUMENTATION_GOVERNANCE_PLAN.md`
+
+Path/OS compatibility check:
+
+- The guard derives the Git root through `git rev-parse --show-toplevel`.
+- The hook calls the script through a repository-relative path and uses `node`
+  from `PATH`.
+- No production app path handling or OS-specific runtime behavior changes.
+
+Implementation steps:
+
+1. Add a top-level `AGENTS.md` that requires docs-first and plan-first work for
+   future agent edits.
+2. Add a Node-based staged-file checker that detects governed changes and
+   requires a staged planning record.
+3. Add a versioned Git pre-commit hook that invokes the checker.
+4. Configure this local checkout to use the versioned hook path.
+
+Verification:
+
+- Run the planning-record checker directly.
+- Run the pre-commit hook directly.
+- Run a temporary-index negative check to verify governed changes without a
+  planning record fail.
+- Run `npm --prefix elaina-rs/Web run check:release-gate`.
+
+Real-run plan:
+
+- Not applicable; this is documentation/process tooling, not app runtime
+  behavior.
+
+Startup sync plan:
+
+- Not applicable; no Tauri build is planned for this process-tooling update.
+
+Rollback/follow-up risks:
+
+- The guard is commit-time enforcement; it cannot prove docs were read before
+  edits, so `AGENTS.md` remains the pre-edit instruction layer.
+- Very small commits will still need a concise planning/result record.
+- Contributors must have Node available for the local hook.
+
+Result:
+
+- Added top-level `AGENTS.md` with docs-first and plan-first instructions for
+  future coding agents.
+- Added `.gitattributes` entries to keep the versioned hook and local `.mjs`
+  process scripts on LF line endings.
+- Added `.githooks/pre-commit` and
+  `elaina-rs/scripts/check-planning-record.mjs`.
+- Updated `ENGINEERING_GUIDE.md` with the local planning guard instructions.
+- Configured this checkout with `git config core.hooksPath .githooks`.
+- `node elaina-rs/scripts/check-planning-record.mjs` passed with no staged
+  changes.
+- `sh .githooks/pre-commit` passed with no staged changes.
+- A temporary-index negative check with only `AGENTS.md` staged failed as
+  expected because no planning record was staged.
+- `git diff --cached --check` passed.
+- `node elaina-rs/scripts/check-planning-record.mjs` passed with the real
+  staged change set.
+- `sh .githooks/pre-commit` passed with the real staged change set.
+- `npm --prefix elaina-rs/Web run check:release-gate` passed.
+- Real-run result: not applicable; this was documentation/process tooling.
+- Startup sync result: not applicable; no Tauri build was produced.
+- Remaining risk: the hook enforces plan records at commit time; agents still
+  rely on `AGENTS.md` and the engineering guide for the pre-edit reading step.
+- Commit: `chore: enforce planning records for governed changes`.
+
 ## Update Record: Startup Build Sync Rule
 
 Scope:

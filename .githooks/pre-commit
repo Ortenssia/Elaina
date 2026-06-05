@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+repo_root="$(git rev-parse --show-toplevel)"
+script="$repo_root/elaina-rs/scripts/check-planning-record.mjs"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "Planning guard failed: node was not found on PATH." >&2
+  echo "Install Node.js or temporarily use --no-verify only for an approved emergency." >&2
+  exit 1
+fi
+
+node "$script"
