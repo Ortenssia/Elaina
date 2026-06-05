@@ -1,11 +1,13 @@
 from pathlib import Path
 import shutil
 
-PROJ = Path(r"F:\Elaina")
+import os
+
+PROJ = Path(__file__).resolve().parents[2]
 # NOTE: Training filelists are now in Voice\Data\DataSets\<name>\filelist.txt
 # This script only manages the Style-Bert-VITS2 engine workspace.
-CONFIG_JSON = Path(r"F:\Elaina\Voice\Engines\Style-Bert-VITS2\Data\Elaina\config.json")
-ESD_LIST = Path(r"F:\Elaina\Voice\Engines\Style-Bert-VITS2\Data\Elaina\esd.list")
+CONFIG_JSON = PROJ / "Voice" / "Engines" / "Style-Bert-VITS2" / "Data" / "Elaina" / "config.json"
+ESD_LIST = PROJ / "Voice" / "Engines" / "Style-Bert-VITS2" / "Data" / "Elaina" / "esd.list"
 
 print("=== REVERTING STYLE-BERT-VITS2 WORKSPACE ===")
 
@@ -34,7 +36,10 @@ if CONFIG_JSON.exists():
 print("Running prepare_style_bert_vits2.py to restore raw/ and esd.list...")
 # Import or run it via subprocess to ensure standard path translation fallback
 import subprocess
-python_exe = r"F:\Elaina\.conda\envs\GPTSoVITS\python.exe"
-subprocess.run([python_exe, r"F:\Elaina\Tool\voice\prepare_style_bert_vits2.py"], cwd=str(PROJ))
+python_exe = os.environ.get("ELAINA_PYTHON_EXE", str(PROJ / ".conda" / "envs" / "GPTSoVITS" / "python.exe"))
+if not os.path.exists(python_exe):
+    import sys
+    python_exe = sys.executable
+subprocess.run([python_exe, str(PROJ / "Tool" / "voice" / "prepare_style_bert_vits2.py")], cwd=str(PROJ))
 
 print("\n=== STYLE-BERT-VITS2 WORKSPACE REVERTED SUCCESSFULLY ===")

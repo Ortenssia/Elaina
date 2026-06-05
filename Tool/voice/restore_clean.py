@@ -4,17 +4,20 @@ from pathlib import Path
 import json
 import subprocess
 
-PROJ = Path(r"F:\Elaina")
+PROJ = Path(__file__).resolve().parents[2]
 # NOTE: Training filelists are now in Voice\Data\DataSets\<name>\filelist.txt
 # This script only manages the Style-Bert-VITS2 engine workspace.
-DATA_DIR = Path(r"F:\Elaina\Voice\Engines\Style-Bert-VITS2\Data\Elaina")
+DATA_DIR = PROJ / "Voice" / "Engines" / "Style-Bert-VITS2" / "Data" / "Elaina"
 CONFIG_JSON = DATA_DIR / "config.json"
 ESD_LIST = DATA_DIR / "esd.list"
 MODELS_DIR = DATA_DIR / "models"
 BACKUP_DIR = DATA_DIR / "models_backup"
 RAW_DIR = DATA_DIR / "raw"
 WAVS_DIR = DATA_DIR / "wavs"
-PYTHON_EXE = r"F:\Elaina\.conda\envs\GPTSoVITS\python.exe"
+PYTHON_EXE = os.environ.get("ELAINA_PYTHON_EXE", str(PROJ / ".conda" / "envs" / "GPTSoVITS" / "python.exe"))
+if not os.path.exists(PYTHON_EXE):
+    import sys
+    PYTHON_EXE = sys.executable
 
 print("=== STARTING STYLE-BERT-VITS2 WORKSPACE CLEANUP ===")
 
@@ -64,9 +67,10 @@ for f in extra_files:
 
 # 6. Run prepare_style_bert_vits2.py to copy the correct 808 wav files and build esd.list
 print("Syncing 808 drama CD wav files and creating clean esd.list...")
-prepare_script = Path(r"F:\Elaina\Tool\voice\prepare_style_bert_vits2.py")
+prepare_script = PROJ / "Tool" / "voice" / "prepare_style_bert_vits2.py"
+style_bert_root = PROJ / "Voice" / "Engines" / "Style-Bert-VITS2"
 if prepare_script.exists():
-    result = subprocess.run([PYTHON_EXE, str(prepare_script)], cwd=r"F:\Elaina\Voice\Engines\Style-Bert-VITS2", capture_output=True, text=True)
+    result = subprocess.run([PYTHON_EXE, str(prepare_script)], cwd=str(style_bert_root), capture_output=True, text=True)
     print(result.stdout)
     if result.returncode != 0:
         print("Error running prepare_style_bert_vits2.py:")
@@ -76,9 +80,9 @@ else:
 
 # 7. Run Style-Bert-VITS2 preprocessing steps to make the workspace 100% ready for clean training
 print("Running Style-Bert-VITS2 preprocessing (preprocess_all.py)...")
-preprocess_script = Path(r"F:\Elaina\Voice\Engines\Style-Bert-VITS2\preprocess_all.py")
+preprocess_script = style_bert_root / "preprocess_all.py"
 if preprocess_script.exists():
-    result = subprocess.run([PYTHON_EXE, str(preprocess_script), "--model_name", "Elaina"], cwd=r"F:\Elaina\Voice\Engines\Style-Bert-VITS2", capture_output=True, text=True)
+    result = subprocess.run([PYTHON_EXE, str(preprocess_script), "--model_name", "Elaina"], cwd=str(style_bert_root), capture_output=True, text=True)
     print(result.stdout)
     if result.returncode != 0:
         print("Error running preprocess_all.py:")
