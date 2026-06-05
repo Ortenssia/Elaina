@@ -72,7 +72,7 @@ impl super::super::AppRuntime {
         if cfg!(target_os = "windows") {
             capabilities.insert("volume_control".to_string(), CapabilitySupportStatus {
                 status: "supported".to_string(),
-                detail: "Windows Wscript.Shell SendKeys volume control is active.".to_string(),
+                detail: "Windows CoreAudio API volume control is active.".to_string(),
             });
         } else {
             let has_wpctl = find_command("wpctl").is_some();

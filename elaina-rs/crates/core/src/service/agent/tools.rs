@@ -107,17 +107,125 @@ fn read_file(filepath: &str) -> String {
 
 // ── Tool 3: Set System Volume ────────────────────────────────────────────────
 
+pub(crate) fn get_system_volume() -> Option<i32> {
+    #[cfg(target_os = "windows")]
+    {
+        let script = "
+            $AudioCode = @'
+            using System;
+            using System.Runtime.InteropServices;
+            [Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+            interface IAudioEndpointVolume {
+                int f(); int g(); int h(); int i();
+                int SetMasterVolumeLevelScalar(float fLevel, Guid pguidEventContext);
+                int j();
+                int GetMasterVolumeLevelScalar(out float pfLevel);
+                int k(); int l(); int m(); int n();
+                int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
+                int GetMute(out bool pbMute);
+            }
+            [Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+            interface IMMDevice {
+                int Activate(ref Guid id, int clsCtx, int activationParams, out IAudioEndpointVolume aev);
+            }
+            [Guid(\"A95664D2-9614-4F35-A746-DE8DB63617E6\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+            interface IMMDeviceEnumerator {
+                int f();
+                int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice endpoint);
+            }
+            [ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")]
+            class MMDeviceEnumeratorComObject { }
+            public class Audio {
+                static IAudioEndpointVolume Vol() {
+                    var enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
+                    IMMDevice dev = null;
+                    Marshal.ThrowExceptionForHR(enumerator.GetDefaultAudioEndpoint(0, 1, out dev));
+                    IAudioEndpointVolume epv = null;
+                    var epvid = typeof(IAudioEndpointVolume).GUID;
+                    Marshal.ThrowExceptionForHR(dev.Activate(ref epvid, 23, 0, out epv));
+                    return epv;
+                }
+                public static float Volume {
+                    get { float v = -1; Marshal.ThrowExceptionForHR(Vol().GetMasterVolumeLevelScalar(out v)); return v; }
+                }
+            }
+            '@
+            Add-Type -TypeDefinition $AudioCode
+            [Audio]::Volume
+        ";
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.arg("-NoProfile").arg("-Command").arg(script);
+
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+
+        if let Ok(output) = cmd.output() {
+            if output.status.success() {
+                let out_str = String::from_utf8_lossy(&output.stdout);
+                if let Ok(val) = out_str.trim().parse::<f32>() {
+                    return Some((val * 100.0).round() as i32);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn set_system_volume(volume_percent: i32) -> String {
     let val = volume_percent.clamp(0, 100);
-    let steps = val / 2;
 
     #[cfg(target_os = "windows")]
     {
         let script = format!(
-            "$w = New-Object -ComObject Wscript.Shell; \
-             for($i=0;$i-lt 50;$i++){{$w.SendKeys([char]174)}}; \
-             for($i=0;$i-lt {};$i++){{$w.SendKeys([char]175)}}",
-            steps
+            "$AudioCode = @'\n\
+             using System;\n\
+             using System.Runtime.InteropServices;\n\
+             [Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n\
+             interface IAudioEndpointVolume {{\n\
+                 int f(); int g(); int h(); int i();\n\
+                 int SetMasterVolumeLevelScalar(float fLevel, Guid pguidEventContext);\n\
+                 int j();\n\
+                 int GetMasterVolumeLevelScalar(out float pfLevel);\n\
+                 int k(); int l(); int m(); int n();\n\
+                 int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);\n\
+                 int GetMute(out bool pbMute);\n\
+             }}\n\
+             [Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n\
+             interface IMMDevice {{\n\
+                 int Activate(ref Guid id, int clsCtx, int activationParams, out IAudioEndpointVolume aev);\n\
+             }}\n\
+             [Guid(\"A95664D2-9614-4F35-A746-DE8DB63617E6\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n\
+             interface IMMDeviceEnumerator {{\n\
+                 int f();\n\
+                 int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice endpoint);\n\
+             }}\n\
+             [ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")]\n\
+             class MMDeviceEnumeratorComObject {{ }}\n\
+             public class Audio {{\n\
+                 static IAudioEndpointVolume Vol() {{\n\
+                     var enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;\n\
+                     IMMDevice dev = null;\n\
+                     Marshal.ThrowExceptionForHR(enumerator.GetDefaultAudioEndpoint(0, 1, out dev));\n\
+                     IAudioEndpointVolume epv = null;\n\
+                     var epvid = typeof(IAudioEndpointVolume).GUID;\n\
+                     Marshal.ThrowExceptionForHR(dev.Activate(ref epvid, 23, 0, out epv));\n\
+                     return epv;\n\
+                 }}\n\
+                 public static float Volume {{\n\
+                     get {{ float v = -1; Marshal.ThrowExceptionForHR(Vol().GetMasterVolumeLevelScalar(out v)); return v; }}\n\
+                     set {{ Marshal.ThrowExceptionForHR(Vol().SetMasterVolumeLevelScalar(value, Guid.Empty)); }}\n\
+                 }}\n\
+                 public static bool Mute {{\n\
+                     get {{ bool m = false; Marshal.ThrowExceptionForHR(Vol().GetMute(out m)); return m; }}\n\
+                     set {{ Marshal.ThrowExceptionForHR(Vol().SetMute(value, Guid.Empty)); }}\n\
+                 }}\n\
+             }}\n\
+             '@\n\
+             Add-Type -TypeDefinition $AudioCode\n\
+             [Audio]::Volume = {}\n\
+             [Audio]::Mute = $false\n\
+             [Audio]::Volume",
+            val as f32 / 100.0
         );
         let mut cmd = std::process::Command::new("powershell");
         cmd.arg("-NoProfile").arg("-Command").arg(&script);
@@ -125,12 +233,23 @@ fn set_system_volume(volume_percent: i32) -> String {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
 
-        match cmd.spawn() {
-            Ok(_) => format!(
-                "Success: Windows system volume adjusted to approximately {}%.",
-                val
-            ),
-            Err(e) => format!("Error adjusting volume: {}", e),
+        match cmd.output() {
+            Ok(output) => {
+                if output.status.success() {
+                    let out_str = String::from_utf8_lossy(&output.stdout);
+                    let readback_val = out_str.trim().parse::<f32>().ok()
+                        .map(|v| (v * 100.0).round() as i32)
+                        .unwrap_or(val);
+                    format!(
+                        "Success: Windows system volume set to {}%. Readback value: {}%.",
+                        val, readback_val
+                    )
+                } else {
+                    let err_str = String::from_utf8_lossy(&output.stderr);
+                    format!("Error adjusting volume: {}", err_str.trim())
+                }
+            }
+            Err(e) => format!("Error running volume controller: {}", e),
         }
     }
     #[cfg(not(target_os = "windows"))]

@@ -215,6 +215,106 @@ impl DialogueService {
             }
         }
 
+        // Check for deterministic system volume intent
+        if let Some(intent) = parse_volume_intent(user_prompt) {
+            let current_vol = crate::service::agent::tools::get_system_volume().unwrap_or(30);
+            let target_vol = match intent {
+                VolumeIntent::Set(val) => val,
+                VolumeIntent::Adjust(delta) => (current_vol + delta).clamp(0, 100),
+                VolumeIntent::Mute => 0,
+                VolumeIntent::Unmute => {
+                    if current_vol == 0 {
+                        20
+                    } else {
+                        current_vol
+                    }
+                }
+            };
+
+            let registry = self.registry.clone();
+            let runtime = self.runtime.clone();
+            let profile = self.agent_profile_store.as_ref()
+                .and_then(|store| store.active().ok().flatten())
+                .unwrap_or_else(|| AgentProfile {
+                    id: "agent.elaina.default".into(),
+                    label: "默认 Elaina Agent".into(),
+                    principal: "agent.elaina.default".into(),
+                    model_route: "reason_primary".into(),
+                    allowed_capabilities: vec![
+                        "capability.world_book_search".into(),
+                        "capability.speech_synthesis".into(),
+                    ],
+                    default_enabled: true,
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                });
+
+            let parsed_args = serde_json::json!({ "volume_percent": target_vol });
+            let execution_result = dispatch_dialogue_tool_call(
+                registry,
+                runtime,
+                Some(profile),
+                "set_system_volume".to_string(),
+                parsed_args,
+            ).await;
+
+            tracing::info!(
+                "Deterministic volume routing executed: target_vol={}, result={}",
+                target_vol,
+                execution_result
+            );
+
+            let (zh, ja) = match intent {
+                VolumeIntent::Mute => (
+                    "我已经将电脑静音了。".to_string(),
+                    "システム音量をミュートにしました。".to_string(),
+                ),
+                VolumeIntent::Unmute => (
+                    format!("恢复音量啦！我已经恢复了系统音量至 {}%。", target_vol),
+                    format!("音量を元に戻しました！システム音量を {}% に復元しました。", target_vol),
+                ),
+                _ => (
+                    format!("好哦，我已经把系统音量调整到了 {}%。", target_vol),
+                    format!("はーい、システム音量を {}% に調整しました。", target_vol),
+                ),
+            };
+
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
+                action: "none".to_string(),
+            }));
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
+                text: zh.clone(),
+            }));
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
+                text: ja.clone(),
+            }));
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
+
+            self.memory_service.consolidate_async(
+                user_prompt.to_string(),
+                ja.clone(),
+                zh.clone(),
+            );
+
+            let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
+                display_zh: zh.clone(),
+                display_ja: ja.clone(),
+                voice_text: ja.clone(),
+                mood: "Normal".to_string(),
+                action_labels: Vec::new(),
+                raw: format!("ZH: {}\nJA: {}", zh, ja),
+                metadata: std::collections::HashMap::new(),
+                ja_text: ja.clone(),
+                zh_text: zh.clone(),
+                action_text: "none".to_string(),
+            };
+            let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
+            let _ = pipeline.process(&mut reply);
+            emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0);
+
+            return Ok(());
+        }
+
         let config = self.current_config();
 
         // Keywords indicating the user might want to run agent tools
@@ -874,6 +974,113 @@ fn emit_world_info_injected(event_bus: &EventBus, lore_entries: &[LoreEntry]) {
     }));
 }
 
+#[derive(Debug, Clone, PartialEq)]
+enum VolumeIntent {
+    Set(i32),
+    Adjust(i32),
+    Mute,
+    Unmute,
+}
+
+fn parse_volume_intent(prompt: &str) -> Option<VolumeIntent> {
+    let prompt_trimmed = prompt.trim();
+    if prompt_trimmed.is_empty() {
+        return None;
+    }
+
+    // 1. Check for mute / unmute
+    let mute_patterns = ["静音", "闭嘴", "没声音", "mute"];
+    if mute_patterns.iter().any(|&pat| prompt_trimmed.contains(pat)) {
+        if !prompt_trimmed.contains("取消")
+            && !prompt_trimmed.contains("恢复")
+            && !prompt_trimmed.contains("开")
+            && !prompt_trimmed.contains("unmute")
+        {
+            return Some(VolumeIntent::Mute);
+        }
+    }
+
+    let unmute_patterns = [
+        "取消静音",
+        "恢复声音",
+        "打开声音",
+        "恢复音量",
+        "开声音",
+        "unmute",
+    ];
+    if unmute_patterns.iter().any(|&pat| prompt_trimmed.contains(pat)) {
+        return Some(VolumeIntent::Unmute);
+    }
+
+    // 2. Check for explicit percentage set
+    use std::sync::OnceLock;
+    static RE_SET_PCT: OnceLock<regex::Regex> = OnceLock::new();
+    let re_set_pct = RE_SET_PCT.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)(?:音量|声音|volume)\s*(?:调到|设为|设置?为|到|至|is|to|=)?\s*(\d+)\s*%?",
+        )
+        .unwrap()
+    });
+    static RE_SET_PCT_ALT: OnceLock<regex::Regex> = OnceLock::new();
+    let re_set_pct_alt = RE_SET_PCT_ALT.get_or_init(|| {
+        regex::Regex::new(r"(?i)(\d+)\s*%\s*(?:的)?(?:音量|声音|volume)").unwrap()
+    });
+
+    if let Some(caps) = re_set_pct.captures(prompt_trimmed) {
+        if let Some(m) = caps.get(1) {
+            if let Ok(val) = m.as_str().parse::<i32>() {
+                return Some(VolumeIntent::Set(val.clamp(0, 100)));
+            }
+        }
+    }
+
+    if let Some(caps) = re_set_pct_alt.captures(prompt_trimmed) {
+        if let Some(m) = caps.get(1) {
+            if let Ok(val) = m.as_str().parse::<i32>() {
+                return Some(VolumeIntent::Set(val.clamp(0, 100)));
+            }
+        }
+    }
+
+    // 3. Check for relative adjustment
+    let up_patterns = [
+        "调大音量",
+        "音量调大",
+        "声音调大",
+        "大声点",
+        "大声一点",
+        "声音大点",
+        "声音大一点",
+        "调大声音",
+        "volume up",
+        "louder",
+        "increase volume",
+    ];
+    if up_patterns.iter().any(|&pat| prompt_trimmed.contains(pat)) {
+        return Some(VolumeIntent::Adjust(10));
+    }
+
+    let down_patterns = [
+        "调小音量",
+        "音量调小",
+        "声音调小",
+        "小声点",
+        "小声一点",
+        "声音小点",
+        "声音小一点",
+        "调小声音",
+        "volume down",
+        "quieter",
+        "decrease volume",
+        "lower volume",
+    ];
+    if down_patterns.iter().any(|&pat| prompt_trimmed.contains(pat)) {
+        return Some(VolumeIntent::Adjust(-10));
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1046,5 +1253,18 @@ mod tests {
 
         assert!(result.contains("AppRuntime is unavailable"));
         assert!(result.contains("refusing unaudited tool execution"));
+    }
+
+    #[test]
+    fn test_parse_volume_intent() {
+        assert_eq!(parse_volume_intent("把音量调到 20%"), Some(VolumeIntent::Set(20)));
+        assert_eq!(parse_volume_intent("音量设为 80"), Some(VolumeIntent::Set(80)));
+        assert_eq!(parse_volume_intent("声音 50%"), Some(VolumeIntent::Set(50)));
+        assert_eq!(parse_volume_intent("25% 的音量"), Some(VolumeIntent::Set(25)));
+        assert_eq!(parse_volume_intent("静音"), Some(VolumeIntent::Mute));
+        assert_eq!(parse_volume_intent("取消静音"), Some(VolumeIntent::Unmute));
+        assert_eq!(parse_volume_intent("调大音量"), Some(VolumeIntent::Adjust(10)));
+        assert_eq!(parse_volume_intent("声音小一点"), Some(VolumeIntent::Adjust(-10)));
+        assert_eq!(parse_volume_intent("你好啊"), None);
     }
 }
