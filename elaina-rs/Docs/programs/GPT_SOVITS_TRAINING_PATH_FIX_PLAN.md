@@ -75,6 +75,7 @@ Problems encountered:
 - Silent preprocessing failure in `2-get-sv.py` due to missing `torchcodec` audio backend library. Fixed by installing `torchcodec` on the remote server.
 - Pickle loading error during S1 resuming due to PyTorch 2.6+ `weights_only` strict security default restricting `pathlib.PosixPath`. Solved by clearing the old checkpoint logs and training S1 freshly from scratch (quick 20 epochs).
 - Remote cloud server was rebooted during the download phase, but weights download successfully resumed and completed with fast SFTP prefetch.
+- Empty reference audio dropdown and custom audio upload not working in `test_inference_gui.py`. Fixed by adding `Voice/Data/Process/ref` fallback directory to scans, and passing `ref_upload` as an input to the `generate_voice` click event handler.
 
 Remaining risks/follow-up:
 - None. The workspace is fully portable and training runs efficiently on cloud Blackwell GPUs.
