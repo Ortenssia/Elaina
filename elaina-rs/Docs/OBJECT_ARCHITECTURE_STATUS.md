@@ -12,7 +12,7 @@ Technical implementation notes for the current Life OS are maintained in [LIFE_O
 
 Phases L0 through L6 of the [LINUX_COMPATIBILITY_PLAN.md](./LINUX_COMPATIBILITY_PLAN.md) are fully implemented, validated, and integrated, closing the linux_compatibility readiness gate. The Linux compatibility gates and release checks are verified.
 
-Current documentation entry point: [README.md](./README.md). Current core boundary standard: [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md). The root-module cleanup tracked in [archive/CORE_ORGANIZATION_REFACTOR_PLAN.md](./archive/CORE_ORGANIZATION_REFACTOR_PLAN.md) is complete: runtime, domain, infra, ops, and interface ownership are explicit, compatibility re-exports have been removed, and retired Main/Shared/UI layer notes are consolidated under [architecture_layers/README.md](./architecture_layers/README.md). Follow-up convergence has also moved `LifeEngine` into `engine/life`, Life persistence into `infra/life_persistence.rs`, provider clients into `infra/providers`, and repository/provider-backed memory workflows into `service/memory`. Remaining work is residual boundary maintenance, not a blocker for the root organization plan.
+Current documentation entry point: [README.md](./README.md). Current core boundary standard: [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md). The root-module cleanup tracked in [archive/CORE_ORGANIZATION_REFACTOR_PLAN.md](./archive/CORE_ORGANIZATION_REFACTOR_PLAN.md) is complete: runtime, domain, infra, ops, and interface ownership are explicit, compatibility re-exports have been removed, and retired Main/Shared/UI layer notes are consolidated under [architecture_layers/README.md](./architecture_layers/README.md). Follow-up convergence has also moved `LumosEngine` into `engine/life`, Life persistence into `infra/life_persistence.rs`, provider clients into `infra/providers`, and repository/provider-backed memory workflows into `service/memory`. Remaining work is residual boundary maintenance, not a blocker for the root organization plan.
 
 v5.8.0 foundation highlights:
 - Co-ticking integration: integrates needs, emotion, energy, monologue, time, relationship, intents, narrative, and environment to tick in harmony.
@@ -37,11 +37,11 @@ v5.6.0 foundation highlights:
 - OS Console displays a "Life Story" timeline and accumulated growth markers.
 
 v5.5.0 foundation highlights:
-- `LifeEngine` owns needs, emotion, energy, time context, tick count, and last interaction state.
-- The Tauri scheduler loop ticks LifeEngine every 60 seconds alongside scheduler ticks.
+- `LumosEngine` owns needs, emotion, energy, time context, tick count, and last interaction state.
+- The Tauri scheduler loop ticks LumosEngine every 60 seconds alongside scheduler ticks.
 - Successful text/audio dialogue commands record life interactions, satisfying connection/expression needs and perturbing emotion.
 - Dialogue text can trigger `UserCompliment` or `UserCriticism` emotion events.
-- Task completion/failure maps into `TaskCompleted` and `TaskFailed` LifeEngine events.
+- Task completion/failure maps into `TaskCompleted` and `TaskFailed` LumosEngine events.
 - `life_state.expression` provides Expression Advice: mood, expression id, motion group, voice tone, dialogue style, and trace.
 - OS Console displays Life OS emotion, needs, energy, time, and expression advice.
 - `InternalMonologue` stores up to 200 private typed thoughts with emotion/need/energy/time references.
@@ -50,7 +50,7 @@ v5.5.0 foundation highlights:
 - OS Console displays a read-only Internal Monologue viewer with recent thoughts and trigger context.
 - `TimeContext` derives phase from local offset, tracks local hour, day/week, season, days since interaction, and absence level.
 - `DailyRhythmProfile` defines morning/afternoon/evening/night mood baselines, energy multipliers, need weights, proactive weight, and greeting style.
-- LifeEngine uses rhythm baselines for emotion decay, rhythm multipliers for energy, and rhythm-weighted need priority for expression advice.
+- LumosEngine uses rhythm baselines for emotion decay, rhythm multipliers for energy, and rhythm-weighted need priority for expression advice.
 - Dialogue prompt building injects public time context without adding private monologue to the dialogue path.
 - Idle proactive greetings adapt to time phase, season, and whether the user has been away for minutes, hours, or multiple days.
 - OS Console exposes rhythm, local hour, absence, days away, proactive weight, and seasonal guidance.
@@ -61,7 +61,7 @@ v5.5.0 foundation highlights:
 - OS Console now displays Relationship OS phase, metrics, behavior profile, milestones, and key shared memories.
 - `LifeIntentState` persists active intents and bounded history.
 - Intent kinds cover `greet`, `ask_question`, `share_thought`, `suggest_activity`, `check_on_user`, `explore_interest`, and `rest`.
-- LifeEngine generates intents from idle time, curiosity, expression, connection, low energy, time phase, and relationship state.
+- LumosEngine generates intents from idle time, curiosity, expression, connection, low energy, time phase, and relationship state.
 - Intent TTL expiry moves unexecuted intents into history so Elaina can let impulses go.
 - Runtime bridges allowed pending intents into `runtime.life_intent` tasks/action plans; completed or failed tasks update intent history.
 - Focus/Quiet modes suppress non-critical intents, while multi-day check-ins remain critical.
@@ -527,27 +527,27 @@ The v4 companion platform push is closed at `object-architecture-v4.4.0`. Elaina
 The next line of work is tracked in [V5_ROADMAP.md](./V5_ROADMAP.md): v5.x gives Elaina a **mind and life** — internal state that evolves independently of user input, emotions with inertia, private thoughts, time awareness, relationship evolution, autonomous intentions, life narrative, and environmental awareness.
 
 The active v4 push is closed:
-- `settings_read { scope: "readiness_gate" }` now returns `object-architecture-v5.5.0` and includes life engine, internal monologue, daily rhythm, relationship model, and LifeIntent checks.
+- `settings_read { scope: "readiness_gate" }` now returns `object-architecture-v5.5.0` and includes Lumos engine, internal monologue, daily rhythm, relationship model, and LifeIntent checks.
 - `settings_read { scope: "v4_release_gate" }` returns `object-architecture-v4.4.0` with `ready == true`.
 - `settings_write { action: "write_v4_release_evidence" }` writes a final v4 evidence report.
 - `npm run smoke:v4-release` writes v4 release evidence and fails if the gate is not ready.
 - The semantic event surface is now schema-gated through `semantic_event_schema_manifest()` and covers the required v4 events: `MessageRawReceived`, `ReplyParsed`, `WorldInfoInjected`, `ActionExtracted`, and `VoiceTextReady`.
 
-### v5.0 Life Engine Foundation
+### v5.0 Lumos Engine Foundation
 
-The V5 line begins. The Life Engine adds a persistent internal state model that ticks alongside the scheduler:
+The V5 line begins. The Lumos Engine adds a persistent internal state model that ticks alongside the scheduler:
 
 - **LifeState**: needs (curiosity, expression, connection, rest), emotion vector (valence/arousal), energy level, time context, relationship snapshot.
-- **LifeEngine tick**: runs every 60s from the Tauri scheduler loop, evolves internal state, persists to `Characters/Elaina/World/Life/life_state.json`.
+- **LumosEngine tick**: runs every 60s from the Tauri scheduler loop, evolves internal state, persists to `Characters/Elaina/World/Life/life_state.json`.
 - **Dialogue interaction feedback**: successful text/audio dialogue commands call `record_life_interaction()`.
 
 ### v5.1.0 Emotion & Drive Maturity
 
 - **Emotion event trace**: LifeState records the latest event that perturbed emotion.
 - **Expression Advice**: `life_state.expression` exposes mood, expression id, motion group, voice tone, dialogue style, and trace metadata.
-- **Event wiring**: dialogue compliments/criticism and task completion/failure perturb LifeEngine.
+- **Event wiring**: dialogue compliments/criticism and task completion/failure perturb LumosEngine.
 - **OS Console dashboard**: needs, emotion, energy, time, and expression advice are visible in the Life OS panel.
-- **No new privilege**: the life engine produces intentions; the existing scheduler, task system, and security model execute them.
+- **No new privilege**: the Lumos engine produces intentions; the existing scheduler, task system, and security model execute them.
 - **Release hygiene**: all existing v4.4 gates must stay green. New gates cover life state persistence, emotion decay, need cycles, and energy model.
 
 ### v5.2 Internal Monologue
@@ -608,7 +608,7 @@ The V5 line begins. The Life Engine adds a persistent internal state model that 
 
 ### v5 runway
 
-- **v5.0 Life Engine Foundation**: core tick loop, LifeState schema, emotion/need/energy models, persistence.
+- **v5.0 Lumos Engine Foundation**: core tick loop, LifeState schema, emotion/need/energy models, persistence.
 - **v5.1 Emotion & Drive Maturity**: emotion blending, trigger rules, expression mapping, need priority resolution.
 - **v5.2 Internal Monologue**: private thought stream, threshold-triggered generation, ring buffer persistence.
 - **v5.3 Time Awareness & Daily Rhythm**: time phase detection, rhythm profiles, seasonal awareness, time-since-interaction.
@@ -624,7 +624,7 @@ The V5 line begins. The Life Engine adds a persistent internal state model that 
 - `cargo check --workspace`
 - `cargo test -p elaina-core`
 - `npm run build`
-- `npm run smoke:readiness` reports `ready == true` with life engine check.
+- `npm run smoke:readiness` reports `ready == true` with Lumos engine check.
 - Life state persists across restarts and evolves with idle time.
 - All v4.4 gates still pass.
 

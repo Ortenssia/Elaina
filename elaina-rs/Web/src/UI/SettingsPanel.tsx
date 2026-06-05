@@ -50,7 +50,7 @@ import { SettingsTabTraveler } from "./Settings/SettingsTabTraveler";
 import { SettingsTabCompanion } from "./Settings/SettingsTabCompanion";
 import { SettingsTabSecurity } from "./Settings/SettingsTabSecurity";
 import { SettingsTabCodingAgent } from "./Settings/SettingsTabCodingAgent";
-import { SettingsTabLifeEngine } from "./Settings/SettingsTabLifeEngine";
+import { SettingsTabLumos } from "./Settings/SettingsTabLumos";
 import { SettingsTabSystemCore } from "./Settings/SettingsTabSystemCore";
 import { SettingsTabExtensions } from "./Settings/SettingsTabExtensions";
 import { SettingsTabSocialAccounts } from "./Settings/SettingsTabSocialAccounts";
@@ -253,7 +253,7 @@ function renderTabContent(
 
     case "life":
       return (
-        <SettingsTabLifeEngine
+        <SettingsTabLumos
           settingsTab={settingsTab}
           developerMode={developerMode}
           environmentState={environmentState}

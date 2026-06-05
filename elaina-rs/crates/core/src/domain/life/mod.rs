@@ -4,7 +4,7 @@
 //   - state.rs       = LifeState, LifeConfig, LifeEventRecord
 //   - rules.rs       = pure functions (classification, mapping, weighting)
 //   - submodules     = emotion, energy, intent, internal_monologue, needs, relationship, time_awareness
-//   - LifeEngine     = moved to engine::life (behavior loop orchestration)
+//   - LumosEngine    = moved to engine::life (behavior loop orchestration)
 //   - persistence    = moved to infra::life_persistence (load/save JSON)
 
 pub mod emotion;

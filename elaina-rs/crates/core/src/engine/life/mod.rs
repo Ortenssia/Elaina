@@ -1,7 +1,7 @@
-// Life Simulation Engine — gives Elaina an evolving internal state.
+// Lumos Simulation Engine — gives Elaina an evolving internal state.
 //
 // Architecture:
-//   LifeEngine owns LifeState (needs, emotion, energy, time_context).
+//   LumosEngine owns LifeState (needs, emotion, energy, time_context).
 //   Each tick: update time → decay emotion → grow needs → update energy.
 //   External events (dialogue, tasks, observations) perturb the state.
 //   Persistence is delegated to infra::life_persistence.
@@ -28,8 +28,8 @@ use crate::domain::life::state::{LifeConfig, LifeEventRecord, LifeState};
 use crate::domain::life::time_awareness::{TimeContext, TimePhase};
 use crate::infra::life_persistence;
 
-/// The Life Engine: owns LifeState and processes ticks and events.
-pub struct LifeEngine {
+/// The Lumos Engine: owns LifeState and processes ticks and events.
+pub struct LumosEngine {
     pub state: LifeState,
     pub config: LifeConfig,
     pub state_path: PathBuf,
@@ -37,8 +37,8 @@ pub struct LifeEngine {
     need_satisfactions: Vec<NeedSatisfaction>,
 }
 
-impl LifeEngine {
-    /// Create a new LifeEngine, restoring state from disk if available.
+impl LumosEngine {
+    /// Create a new LumosEngine, restoring state from disk if available.
     pub fn new(world_dir: &Path, config: LifeConfig) -> Self {
         let life_dir = world_dir.join("Life");
         let state_path = life_dir.join("life_state.json");
@@ -661,9 +661,9 @@ mod tests {
     }
 
     #[test]
-    fn life_engine_starts_with_default_state() {
+    fn lumos_starts_with_default_state() {
         let world_dir = test_world_dir("start");
-        let engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let engine = LumosEngine::new(&world_dir, LifeConfig::default());
 
         assert_eq!(engine.state.version, "life-state-v1");
         assert_eq!(engine.state.tick_count, 0);
@@ -674,7 +674,7 @@ mod tests {
     #[test]
     fn tick_updates_state() {
         let world_dir = test_world_dir("tick");
-        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
         let initial_count = engine.state.tick_count;
 
         // Advance time by 120 seconds
@@ -688,7 +688,7 @@ mod tests {
     #[test]
     fn tick_skips_when_interval_not_met() {
         let world_dir = test_world_dir("skip");
-        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
 
         // Only 30 seconds elapsed, interval is 60
         let now = engine.state.last_tick_at + Duration::seconds(30);
@@ -700,7 +700,7 @@ mod tests {
     #[test]
     fn emotion_decays_during_idle_ticks() {
         let world_dir = test_world_dir("emotion_decay");
-        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
 
         // Set emotion high, then tick after a long idle
         engine.state.emotion.valence = 0.8;
@@ -718,7 +718,7 @@ mod tests {
     #[test]
     fn needs_grow_during_idle() {
         let world_dir = test_world_dir("needs_grow");
-        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
 
         let curiosity_before = engine.state.needs.curiosity;
         let connection_before = engine.state.needs.connection;
@@ -734,7 +734,7 @@ mod tests {
     #[test]
     fn interaction_satisfies_needs_and_perturbs_emotion() {
         let world_dir = test_world_dir("interaction");
-        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
 
         // Make needs high
         engine.state.needs.connection = 0.8;
@@ -753,7 +753,7 @@ mod tests {
     #[test]
     fn life_state_persists_across_engine_instances() {
         let world_dir = test_world_dir("persist");
-        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
 
         engine.state.emotion.valence = 0.5;
         engine.state.needs.curiosity = 0.7;
@@ -764,7 +764,7 @@ mod tests {
         engine.tick(now);
 
         // Create a new engine pointing at the same world dir
-        let restored = LifeEngine::new(&world_dir, LifeConfig::default());
+        let restored = LumosEngine::new(&world_dir, LifeConfig::default());
         assert!(restored.state.tick_count > 0);
         // The restored state should reflect persisted values
         assert!(restored.state.needs.curiosity > 0.0);
@@ -773,7 +773,7 @@ mod tests {
     #[test]
     fn snapshot_contains_all_dimensions() {
         let world_dir = test_world_dir("snapshot");
-        let engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let engine = LumosEngine::new(&world_dir, LifeConfig::default());
         let snapshot = engine.snapshot();
 
         assert!(snapshot["needs"]["curiosity"].is_number());
@@ -791,7 +791,7 @@ mod tests {
     #[test]
     fn seven_day_relationship_streak_persists() {
         let world_dir = test_world_dir("relationship_streak");
-        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
         let start = Utc::now();
 
         for day in 0..7 {
@@ -799,7 +799,7 @@ mod tests {
         }
 
         let intimacy_after = engine.state.relationship.intimacy;
-        let restored = LifeEngine::new(&world_dir, LifeConfig::default());
+        let restored = LumosEngine::new(&world_dir, LifeConfig::default());
 
         assert!(intimacy_after > 25.0);
         assert_eq!(restored.state.relationship.interaction_streak_days, 7);
@@ -817,7 +817,7 @@ mod tests {
     #[test]
     fn relationship_milestones_create_private_memory_triggers() {
         let world_dir = test_world_dir("relationship_milestone_monologue");
-        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
 
         engine.record_emotion_event(EmotionEventKind::UserCompliment);
         engine.record_emotion_event(EmotionEventKind::TaskCompleted);
@@ -834,7 +834,7 @@ mod tests {
     #[test]
     fn close_friend_relationship_changes_dialogue_style() {
         let world_dir = test_world_dir("relationship_style");
-        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
         engine
             .state
             .relationship
@@ -857,7 +857,7 @@ mod tests {
     #[test]
     fn record_emotion_event_perturbs_and_satisfies_needs() {
         let world_dir = test_world_dir("emotion_event");
-        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
         let valence_before = engine.state.emotion.valence;
 
         engine.record_emotion_event(EmotionEventKind::UserCompliment);
@@ -868,7 +868,7 @@ mod tests {
     #[test]
     fn compliment_creates_positive_private_reflection() {
         let world_dir = test_world_dir("compliment_monologue");
-        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
 
         engine.record_emotion_event(EmotionEventKind::UserCompliment);
         let snapshot = engine.internal_monologue_snapshot(10, Some(MonologueKind::Reflection));
@@ -885,7 +885,7 @@ mod tests {
     #[test]
     fn long_idle_tick_creates_observation_monologue() {
         let world_dir = test_world_dir("idle_monologue");
-        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
         let idle_start = engine.state.last_tick_at - Duration::minutes(180);
         engine.state.last_interaction_at = Some(idle_start);
         engine.state.tick_count = 29;
@@ -904,7 +904,7 @@ mod tests {
     #[test]
     fn internal_monologue_respects_capacity_and_persists() {
         let world_dir = test_world_dir("monologue_capacity");
-        let mut engine = LifeEngine::new(&world_dir, LifeConfig::default());
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
 
         for index in 0..205 {
             engine.push_monologue(
@@ -917,7 +917,7 @@ mod tests {
         life_persistence::save_life_state(&engine.state, &world_dir.join("Life").join("life_state.json"))
             .expect("persist monologue");
 
-        let restored = LifeEngine::new(&world_dir, LifeConfig::default());
+        let restored = LumosEngine::new(&world_dir, LifeConfig::default());
         assert_eq!(restored.state.internal_monologue.entries.len(), 200);
         assert!(restored.state.internal_monologue.entries[0]
             .thought
@@ -929,7 +929,7 @@ mod tests {
         let world_dir = test_world_dir("disabled");
         let mut config = LifeConfig::default();
         config.enabled = false;
-        let mut engine = LifeEngine::new(&world_dir, config);
+        let mut engine = LumosEngine::new(&world_dir, config);
 
         let now = engine.state.last_tick_at + Duration::seconds(120);
         let changed = engine.tick(now);

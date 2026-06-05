@@ -27,7 +27,7 @@ pub type ManagedAppState = Mutex<AppState>;
 
 fn start_scheduler_loop(runtime: Arc<AppRuntime>, app_handle: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
-        runtime.tick_life_engine();
+        runtime.tick_lumos();
 
         if let Err(error) = runtime.tick_scheduler_from_system("startup", None).await {
             tracing::warn!("Startup scheduler tick failed: {error}");
@@ -36,7 +36,7 @@ fn start_scheduler_loop(runtime: Arc<AppRuntime>, app_handle: tauri::AppHandle) 
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
 
-            runtime.tick_life_engine();
+            runtime.tick_lumos();
 
             if let Err(error) = runtime.tick_scheduler_from_system("interval", None).await {
                 tracing::warn!("Interval scheduler tick failed: {error}");

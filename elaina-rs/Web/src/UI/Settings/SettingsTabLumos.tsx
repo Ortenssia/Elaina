@@ -25,7 +25,7 @@ const PRESENCE_CONFIG: Record<string, PresenceInfo> = {
   returning: { label: "返回中", color: "text-emerald-400 border-emerald-400/35 bg-emerald-950/20", desc: "刚从暂离状态恢复输入，正在重新连接交互。", pulse: true },
 };
 
-interface SettingsTabLifeEngineProps {
+interface SettingsTabLumosProps {
   settingsTab: SettingsTab;
   developerMode: boolean;
   environmentState: EnvironmentStateSnapshot | null;
@@ -38,7 +38,7 @@ interface SettingsTabLifeEngineProps {
   onResetLifeState: () => void;
 }
 
-export const SettingsTabLifeEngine = ({
+export const SettingsTabLumos = ({
   settingsTab,
   developerMode,
   environmentState,
@@ -49,7 +49,7 @@ export const SettingsTabLifeEngine = ({
   onSetEnvironmentPermission,
   onForceLifeTick,
   onResetLifeState,
-}: SettingsTabLifeEngineProps) => {
+}: SettingsTabLumosProps) => {
   const [selectedDiaryPath, setSelectedDiaryPath] = useState<string | null>(null);
   const [diaryContent, setDiaryContent] = useState<string | null>(null);
   const [diaryLoading, setDiaryLoading] = useState(false);
@@ -86,7 +86,7 @@ export const SettingsTabLifeEngine = ({
   return (
     <div className="flex flex-col gap-4 text-xs text-[var(--elaina-text-main)]">
       <Panel
-        title="环境感知"
+        title="Environmental OS / 环境感知"
         actions={
           <button
             onClick={() => onSetEnvironmentPermission(!environmentState?.permission_granted)}
@@ -297,7 +297,7 @@ export const SettingsTabLifeEngine = ({
         </div>
       </Panel>
 
-      <Panel title="关系状态">
+      <Panel title="Relationship OS / 关系状态">
         <div className="grid gap-4 xl:grid-cols-[0.85fr_1.15fr]">
           <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -362,11 +362,11 @@ export const SettingsTabLifeEngine = ({
       </Panel>
       
       {developerMode && (
-        <Panel title="开发者工具：意图与独白">
+        <Panel title="Life Intents / Internal Monologue">
           <div className="grid gap-4 xl:grid-cols-2">
             <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
               <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)]">
-                Active Intents ({activeIntents.length})
+                Life Intents ({activeIntents.length})
               </div>
               <div className="grid max-h-44 mt-2 gap-2 overflow-auto">
                 {activeIntents.map((intent) => (
@@ -388,7 +388,7 @@ export const SettingsTabLifeEngine = ({
             
             <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
               <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)]">
-                内心独白 ({monologueEntries.length})
+                Internal Monologue / Private Thought Stream ({monologueEntries.length})
               </div>
               <div className="grid max-h-44 mt-2 gap-2 overflow-auto">
                 {monologueEntries.map((entry) => (
@@ -408,7 +408,7 @@ export const SettingsTabLifeEngine = ({
         </Panel>
       )}
 
-      <Panel title="生命叙事">
+      <Panel title="Life Story / 生命叙事">
         <div className="grid gap-4 xl:grid-cols-[1.15fr_0.85fr]">
           <div className="flex flex-col gap-3">
             {/* Self-Reflection Summary Section */}
@@ -455,7 +455,7 @@ export const SettingsTabLifeEngine = ({
           {/* Diary Timeline Section */}
           <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3 flex flex-col min-h-[340px]">
             <div className="mb-2 text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--elaina-text-muted)] flex items-center justify-between">
-              <span>独白手札</span>
+              <span>Diary Timeline / 独白手札</span>
             </div>
             <div className="grid gap-2 overflow-y-auto max-h-[360px] flex-1 pr-1">
               {lifeNarrative?.diaries && lifeNarrative.diaries.length > 0 ? (

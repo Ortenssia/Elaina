@@ -19,7 +19,7 @@ impl super::super::AppRuntime {
                 Some(self.internal_monologue_snapshot(limit, kind))
             }
             "life_narrative" => {
-                let narrative = self.life_engine.read().ok().map(|engine| engine.state.narrative.clone()).unwrap_or_default();
+                let narrative = self.lumos.read().ok().map(|engine| engine.state.narrative.clone()).unwrap_or_default();
                 let artifacts_res = crate::service::agent::world_artifacts::build_world_artifact_context(&serde_json::json!({
                     "kind": "diary",
                     "limit": 50
@@ -35,7 +35,7 @@ impl super::super::AppRuntime {
                 })))
             }
             "environment_awareness" => {
-                let env = self.life_engine.read().ok().map(|engine| engine.state.environment.clone()).unwrap_or_default();
+                let env = self.lumos.read().ok().map(|engine| engine.state.environment.clone()).unwrap_or_default();
                 Some(Ok(serde_json::json!({
                     "presence": env.presence,
                     "last_active_at": env.last_active_at,
@@ -58,7 +58,7 @@ impl super::super::AppRuntime {
             }
             "set_environment_permission" => {
                 let granted = command.payload.get("granted").and_then(serde_json::Value::as_bool).unwrap_or(false);
-                if let Ok(mut engine) = self.life_engine.write() {
+                if let Ok(mut engine) = self.lumos.write() {
                     engine.state.environment.permission_granted = granted;
                     if !granted {
                         engine.state.environment.screen_context = None;
@@ -67,7 +67,7 @@ impl super::super::AppRuntime {
                         tracing::warn!("Failed to persist life state when updating environment permission: {e}");
                     }
                 }
-                let env = self.life_engine.read().ok().map(|engine| engine.state.environment.clone()).unwrap_or_default();
+                let env = self.lumos.read().ok().map(|engine| engine.state.environment.clone()).unwrap_or_default();
                 Some(Ok(serde_json::json!({
                     "presence": env.presence,
                     "last_active_at": env.last_active_at,
@@ -77,14 +77,14 @@ impl super::super::AppRuntime {
                 })))
             }
             "force_life_tick" => {
-                let (pending, diary_due, today_str) = self.tick_life_engine_impl();
+                let (pending, diary_due, today_str) = self.tick_lumos_impl();
                 self.enqueue_life_intents(pending);
                 if diary_due {
                     if let Err(e) = self.generate_diary_async(today_str).await {
                         tracing::error!("Failed to generate daily diary on forced tick: {e}");
                     }
                 }
-                let env = self.life_engine.read().ok().map(|engine| engine.state.environment.clone()).unwrap_or_default();
+                let env = self.lumos.read().ok().map(|engine| engine.state.environment.clone()).unwrap_or_default();
                 Some(Ok(serde_json::json!({
                     "success": true,
                     "presence": env.presence,
@@ -95,7 +95,7 @@ impl super::super::AppRuntime {
                 })))
             }
             "reset_life_state" => {
-                if let Ok(mut engine) = self.life_engine.write() {
+                if let Ok(mut engine) = self.lumos.write() {
                     engine.state = crate::domain::life::state::LifeState::default();
                     if let Err(e) = crate::infra::life_persistence::save_life_state(&engine.state, &engine.state_path) {
                         tracing::warn!("Failed to persist reset life state: {e}");

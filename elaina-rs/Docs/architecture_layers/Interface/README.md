@@ -31,7 +31,7 @@ Current cleanup note:
 The runtime owns the bridge from domain state to executable work:
 
 ```text
-LifeEngine pending intents
+LumosEngine pending intents
   -> AppRuntime::enqueue_life_intents
   -> TaskRecord(source = "runtime.life_intent")
   -> ActionPlan
@@ -39,7 +39,7 @@ LifeEngine pending intents
   -> LifeIntent history update
 ```
 
-The interface layer policy boundary is important: `LifeEngine` can decide what Elaina wants, but `AppRuntime`, `ProactiveMode`, `SecurityGuard`, tasks, and action plans decide what is allowed to happen.
+The interface layer policy boundary is important: `LumosEngine` can decide what Elaina wants, but `AppRuntime`, `ProactiveMode`, `SecurityGuard`, tasks, and action plans decide what is allowed to happen.
 
 Migration rule:
 

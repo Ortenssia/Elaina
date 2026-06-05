@@ -32,7 +32,7 @@ service/
 
 The follow-up boundary convergence is also implemented for the high-risk areas that this plan called out:
 
-- Life OS is split by boundary: `domain/life` owns state and rules, `engine/life` owns `LifeEngine`, and `infra/life_persistence.rs` owns JSON persistence.
+- Life OS is split by boundary: `domain/life` owns state and rules, `engine/life` owns `LumosEngine`, and `infra/life_persistence.rs` owns JSON persistence.
 - Memory is split by boundary: `domain/memory` owns pure models/rules/profile/semantic scheduling, while repository-backed and provider-backed workflows live in `service/memory`.
 - Provider clients moved out of `service/providers` and now live under `infra/providers`.
 - Root compatibility re-exports were removed: use `crate::runtime`, `crate::domain::{life, task, memory}`, and current owner modules directly.
@@ -196,7 +196,7 @@ Execution status:
 - Phase 4 (infra consolidation) is implemented: `loader/`, `supervisor/`, `vfs/`, `scheduler`, provider clients, and Life persistence all moved into `infra/`. Bulk path updates via sed across workspace.
 - Phase 5 (ops extraction) is implemented: diagnostics, release_gate, v3_release, v4_release, soak_tests moved from `service/` to `ops/`.
 - Phase 6 (placeholder cleanup) is implemented: `mainlayer/`, `shared/`, `ui/` removed as dead code (zero importers).
-- Follow-up convergence is implemented: `LifeEngine` moved to `engine/life`, memory service operations moved to `service/memory`, concrete provider clients moved to `infra/providers`, and `npm run check:core-boundaries` guards the new dependency rules.
+- Follow-up convergence is implemented: `LumosEngine` moved to `engine/life`, memory service operations moved to `service/memory`, concrete provider clients moved to `infra/providers`, and `npm run check:core-boundaries` guards the new dependency rules.
 - Import policy enforcement: cross-cutting value types (`LoreEntry`, `ParsedReply`, `HitZone`, `HitRect`, `OutfitVoiceGroups`, `ExpressionMap`, `OutfitDescriptor`, `CharacterDescriptor`, `VoiceDescriptor` etc.) lifted into `interface/`. `interface/` layer now has zero imports from `service`, `database`, `infra`, `runtime`, or `domain`.
 
 ## Internal Folder Audit
@@ -211,7 +211,7 @@ Clean or acceptable:
 - `infra/`: persistence, loader, scheduler storage, supervisor, and VFS are consolidated under one root.
 - `infra/providers`: concrete LLM/TTS/ASR/provider clients are consolidated outside service.
 - `domain/life`: owns pure Life state, config, emotion, needs, energy, relationship, time awareness, monologue, intents, and deterministic rules.
-- `engine/life`: owns `LifeEngine` behavior-loop orchestration.
+- `engine/life`: owns `LumosEngine` behavior-loop orchestration.
 - `domain/task`: owns task/action state and deterministic defaults.
 - `domain/memory`: owns pure memory profile, models, rules, semantic scoring, and scheduler rules.
 - `service/memory`: owns repository-backed and provider-backed memory abilities.
@@ -283,7 +283,7 @@ repository/provider-backed memory operations                  -> service/memory/
 Notes:
 
 - `domain/life` owns `LifeState`, config, emotion, needs, energy, relationship, time awareness, monologue, intents, and deterministic rules.
-- `engine/life` owns `LifeEngine` behavior-loop orchestration.
+- `engine/life` owns `LumosEngine` behavior-loop orchestration.
 - `infra/life_persistence.rs` owns Life state JSON load/save.
 - `domain/task` should own `TaskRecord`, `ActionPlan`, stores, default action steps, and artifact references.
 - `domain/memory` should own memory profile/rules/models/semantic scheduling logic.

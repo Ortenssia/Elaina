@@ -62,7 +62,7 @@ runtime      = permission/proactive policy and intent -> task/action bridge
 Work:
 
 - Move pure state structs and deterministic rules into `domain/life`.
-- Move `LifeEngine` tick orchestration into an `engine/life` target.
+- Move `LumosEngine` tick orchestration into an `engine/life` target.
 - Move `life_state.json` load/save behind an infra-owned state store.
 - Keep `runtime` as the tick entrypoint and execution-policy boundary.
 - Preserve existing settings payloads.
@@ -76,7 +76,7 @@ domain/life/mod.rs → domain/life/rules.rs  [classify_dialogue_emotion_event, e
                                              rhythm_weighted_dominant_need, effect_label_for_emotion_event,
                                              monologue_for_emotion_event — lines 740-901]
 domain/life/mod.rs → domain/life/mod.rs     [keep: pub mod declarations + re-exports for state, rules, submodules]
-domain/life/mod.rs → engine/life/mod.rs     [LifeEngine struct + new(), tick(), record_interaction(),
+domain/life/mod.rs → engine/life/mod.rs     [LumosEngine struct + new(), tick(), record_interaction(),
                                              record_emotion_event(), snapshot methods, intent marking methods,
                                              apply_time_phase_emotion(), apply_emotion_event(),
                                              expression_advice(), relationship/rhythm snapshots,
@@ -85,18 +85,18 @@ domain/life/mod.rs → engine/life/mod.rs     [LifeEngine struct + new(), tick()
                                              — lines 106-719]
 domain/life/mod.rs → infra/life_persistence.rs [save_state(), load_state() — lines 721-737]
 domain/life/mod.rs → domain/life/tests.rs   [cfg(test) module — lines 903-1280; some tests are integration-shaped
-                                             and may stay alongside LifeEngine in engine/life/]
+                                             and may stay alongside LumosEngine in engine/life/]
 ```
 
 Key dependency rule enforced by this split:
 - `domain/life/state.rs` and `domain/life/rules.rs` import only `crate::interface` + submodules (emotion, energy, intent, etc.) — no `std::path`, `std::fs`, `infra`, `service`, or `runtime`
 - `engine/life/mod.rs` imports `domain/life` (state + rules), never calls `std::fs` directly — it calls `infra/life_persistence` for I/O
 - `infra/life_persistence.rs` imports `domain/life::state::LifeState`, uses `std::fs`, re-exposes `load()`/`save()` to engine
-- `runtime/mod.rs` changes from `use crate::domain::life::LifeEngine` to `use crate::engine::life::LifeEngine`
+- `runtime/mod.rs` changes from `use crate::domain::life::LumosEngine` to `use crate::engine::life::LumosEngine`
 
 Persistence store target:
 - `infra/life_persistence.rs` owns `life_state.json` path resolution, serialization, and filesystem I/O
-- `LifeEngine::new()` accepts `LifeState` directly (loaded by runtime or bootstrap via infra), breaking the hidden filesystem dependency in the constructor
+- `LumosEngine::new()` accepts `LifeState` directly (loaded by runtime or bootstrap via infra), breaking the hidden filesystem dependency in the constructor
 
 Code acceptance:
 
@@ -204,7 +204,7 @@ This phase does NOT create new engine submodules — `engine/life` was created i
 Target ownership (should already be true after Phases 2–4):
 
 ```text
-engine/life       = Life loop orchestration (LifeEngine tick + intent lifecycle)
+engine/life       = Life loop orchestration (LumosEngine tick + intent lifecycle)
 engine/dialogue   = dialogue behavior loop, state-machine progression
 engine/behavior   = proactive behavior and scheduling decisions if needed
 engine/expression = behavior/style resolution if it is not purely render state

@@ -22,6 +22,6 @@ Current rules:
 
 Planned migration:
 
-- Add `engine/life` when LifeEngine is split from pure `domain/life` state/rules.
+- Add `engine/life` when LumosEngine is split from pure `domain/life` state/rules.
 - Keep dialogue and multimodal engines focused on behavior orchestration, not provider clients.
 - Assign `expression_resolver.rs` to `renderer`, `domain/expression`, or keep it in `engine` based on whether it is render state, pure character state, or behavior/style resolution when next touched.

@@ -2,7 +2,7 @@
 
 ## Scope
 
-Life OS is the v5 internal-state system that gives Elaina persistent needs, emotion, time and relationship awareness, private thoughts, and autonomous intentions. It is currently implemented in `crates/core/src/domain/life/` and owned by `AppRuntime` through `LifeEngine`.
+Life OS is the v5 internal-state system that gives Elaina persistent needs, emotion, time and relationship awareness, private thoughts, and autonomous intentions. It is currently implemented in `crates/core/src/domain/life/` and owned by `AppRuntime` through `LumosEngine`.
 
 Target ownership under [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md):
 
@@ -17,7 +17,7 @@ Current release gate: `object-architecture-v5.8.0`.
 
 ```text
 crates/core/src/domain/life/
-├── mod.rs                  # current LifeEngine, LifeState, persistence, public snapshot APIs
+├── mod.rs                  # current LumosEngine, LifeState, persistence, public snapshot APIs
 ├── needs.rs                # curiosity, expression, connection, rest
 ├── emotion.rs              # valence/arousal, decay, event perturbation
 ├── energy.rs               # energy level, recharge/drain, labels
@@ -32,7 +32,7 @@ crates/core/src/domain/life/
 Runtime bridge files:
 
 ```text
-crates/core/src/runtime/mod.rs                   # owns LifeEngine and tick entrypoint
+crates/core/src/runtime/mod.rs                   # owns LumosEngine and tick entrypoint
 crates/core/src/runtime/settings/                # settings_read/settings_write surfaces
 crates/core/src/runtime/scheduler_bridge.rs      # LifeIntent -> TaskRecord/ActionPlan bridge
 crates/core/src/runtime/executor.rs              # action outcome -> LifeIntent history
@@ -69,9 +69,9 @@ Memora remains the long-term memory system. Life OS state is character-local run
 
 ## Tick Flow
 
-`AppRuntime::tick_life_engine()` runs beside the scheduler tick. The flow is:
+`AppRuntime::tick_lumos()` runs beside the scheduler tick. The flow is:
 
-1. `LifeEngine::tick(now)` checks the configured interval and returns early if the tick is too soon.
+1. `LumosEngine::tick(now)` checks the configured interval and returns early if the tick is too soon.
 2. Time context is rebuilt from the current time and last interaction.
 3. Emotion decays toward the current rhythm baseline.
 4. Needs grow with elapsed time; idle rest can satisfy the rest need.
@@ -81,7 +81,7 @@ Memora remains the long-term memory system. Life OS state is character-local run
 8. `LifeIntentState::tick()` expires old intents and generates new candidates.
 9. Runtime collects pending intents and sends them through `enqueue_life_intents()`.
 
-Dialogue interactions and task outcomes feed back into the same state via runtime helpers rather than bypassing `LifeEngine`.
+Dialogue interactions and task outcomes feed back into the same state via runtime helpers rather than bypassing `LumosEngine`.
 
 ## Autonomous Intent Lifecycle
 

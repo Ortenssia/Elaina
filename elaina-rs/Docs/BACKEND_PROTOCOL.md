@@ -345,9 +345,9 @@ Current important `settings_read` scopes:
 
 Life OS settings scopes are read-only today. State changes come from runtime events and existing command paths:
 
-- dialogue interactions call LifeEngine feedback helpers.
+- dialogue interactions call LumosEngine feedback helpers.
 - task/action outcomes update emotion, relationship, and LifeIntent history.
-- scheduler ticks call `tick_life_engine()`.
+- scheduler ticks call `tick_lumos()`.
 - LifeIntent winners become normal `TaskRecord` and `ActionPlan` records with `source = "runtime.life_intent"`.
 
 Example `life_intents` read:

@@ -87,7 +87,7 @@ The original 11-section proposal was revised after architectural review:
   reads provider list from `SettingsProvidersSection` via `registeredProviders`
   to build route dropdown options. `SettingsProvidersSection` does not depend
   on models internals.
-- **Life Engine renamed to Lumos** throughout the codebase.
+- **Lumos Engine renamed to Lumos** throughout the codebase.
 
 ### Section List (10 sections)
 

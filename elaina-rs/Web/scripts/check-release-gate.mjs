@@ -34,14 +34,14 @@ const files = {
   supervisor: read("crates", "core", "src", "infra", "supervisor", "mod.rs"),
   tauriLib: read("crates", "tauri", "src", "lib.rs"),
   tauriProtocol: read("crates", "tauri", "src", "commands", "protocol.rs"),
-  lifeEngine: read("crates", "core", "src", "engine", "life", "mod.rs"),
+  lumosEngine: read("crates", "core", "src", "engine", "life", "mod.rs"),
   lifeIntent: read("crates", "core", "src", "domain", "life", "intent.rs"),
   relationship: read("crates", "core", "src", "domain", "life", "relationship.rs"),
   timeAwareness: read("crates", "core", "src", "domain", "life", "time_awareness.rs"),
   internalMonologue: read("crates", "core", "src", "domain", "life", "internal_monologue.rs"),
   promptBuilder: read("crates", "core", "src", "service", "dialogue", "prompt_builder.rs"),
   runtimeScheduler: read("crates", "core", "src", "runtime", "scheduler_bridge.rs"),
-  settingsLifeEngine: read("Web", "src", "UI", "Settings", "SettingsTabLifeEngine.tsx"),
+  settingsLumos: read("Web", "src", "UI", "Settings", "SettingsTabLumos.tsx"),
   lifeSettings: read("crates", "core", "src", "runtime", "settings", "life.rs"),
   narrativeDomain: read("crates", "core", "src", "domain", "life", "narrative.rs"),
   environmentDomain: read("crates", "core", "src", "domain", "life", "environment.rs"),
@@ -231,20 +231,20 @@ if (!files.statusDoc.includes("V3_TRANSITION_FRAMEWORK.md")) {
   violations.push("architecture status must link to the v3 transition framework");
 }
 
-// V5 Life OS gate
-if (!files.runtime.includes('"life_state"') || !files.runtime.includes("life_engine")) {
-  violations.push("v5.0 runtime must expose life_state scope and life_engine field");
+// V5 Lumos gate
+if (!files.runtime.includes('"life_state"') || !files.runtime.includes("lumos")) {
+  violations.push("v5.0 runtime must expose life_state scope and lumos field");
 }
 
-if (!files.tauriLib.includes("tick_life_engine")) {
-  violations.push("v5.0 Tauri scheduler loop must tick LifeEngine");
+if (!files.tauriLib.includes("tick_lumos")) {
+  violations.push("v5.0 Tauri scheduler loop must tick Lumos");
 }
 
 if (!files.tauriProtocol.includes("record_life_dialogue_interaction")) {
-  violations.push("v5.0 dialogue protocol path must record LifeEngine interactions");
+  violations.push("v5.0 dialogue protocol path must record Lumos interactions");
 }
 
-if (!files.lifeEngine.includes('"expression"') || !files.lifeEngine.includes('"last_event"')) {
+if (!files.lumosEngine.includes('"expression"') || !files.lumosEngine.includes('"last_event"')) {
   violations.push("v5.1 life_state must expose expression advice and emotion event trace");
 }
 
@@ -262,11 +262,11 @@ if (!files.runtime.includes('"internal_monologue"') || !files.commandBus.include
   violations.push("v5.2 must expose settings_read internal_monologue through backend and frontend");
 }
 
-if (!files.lifeEngine.includes("internal_monologue_snapshot") || !files.lifeEngine.includes("monologue_for_emotion_event")) {
-  violations.push("v5.2 LifeEngine must generate and snapshot private monologue entries");
+if (!files.lumosEngine.includes("internal_monologue_snapshot") || !files.lumosEngine.includes("monologue_for_emotion_event")) {
+  violations.push("v5.2 Lumos must generate and snapshot private monologue entries");
 }
 
-if (!files.settingsLifeEngine.includes("Internal Monologue") || !files.settingsLifeEngine.includes("Private Thought Stream")) {
+if (!files.settingsLumos.includes("Internal Monologue") || !files.settingsLumos.includes("Private Thought Stream")) {
   violations.push("v5.2 OS Console must display the read-only Internal Monologue viewer");
 }
 
@@ -276,8 +276,8 @@ for (const marker of ["DailyRhythmProfile", "AbsenceLevel", "from_utc_local", "c
   }
 }
 
-if (!files.lifeEngine.includes('"rhythm"') || !files.lifeEngine.includes("rhythm_weighted_dominant_need")) {
-  violations.push("v5.3 LifeEngine must expose rhythm and use rhythm-weighted need priority");
+if (!files.lumosEngine.includes('"rhythm"') || !files.lumosEngine.includes("rhythm_weighted_dominant_need")) {
+  violations.push("v5.3 Lumos must expose rhythm and use rhythm-weighted need priority");
 }
 
 if (!files.promptBuilder.includes("build_dialogue_prompt_with_time_context") || !files.promptBuilder.includes("当前时间感知")) {
@@ -288,7 +288,7 @@ if (!files.runtimeScheduler.includes("idle_greeting_context") || !files.runtimeS
   violations.push("v5.3 idle greeting must adapt to rhythm and absence context");
 }
 
-if (!files.commandBus.includes("days_since_last_interaction") || !files.settingsLifeEngine.includes("Local Hour")) {
+if (!files.commandBus.includes("days_since_last_interaction") || !files.settingsLumos.includes("Local Hour")) {
   violations.push("v5.3 frontend must expose rhythm and absence context in OS Console");
 }
 
@@ -298,15 +298,15 @@ for (const marker of ["RelationshipModel", "RelationshipPhase", "RelationshipMil
   }
 }
 
-if (!files.lifeEngine.includes("relationship_snapshot") || !files.lifeEngine.includes("push_relationship_milestones")) {
-  violations.push("v5.4 LifeEngine must expose relationship snapshots and milestone monologues");
+if (!files.lumosEngine.includes("relationship_snapshot") || !files.lumosEngine.includes("push_relationship_milestones")) {
+  violations.push("v5.4 Lumos must expose relationship snapshots and milestone monologues");
 }
 
 if (!files.runtime.includes("relationship_model") || !files.runtime.includes("life_state.relationship")) {
   violations.push("v5.4 readiness gate must include relationship_model check");
 }
 
-if (!files.commandBus.includes("RelationshipBehaviorProfile") || !files.settingsLifeEngine.includes("Relationship OS")) {
+if (!files.commandBus.includes("RelationshipBehaviorProfile") || !files.settingsLumos.includes("Relationship OS")) {
   violations.push("v5.4 frontend must surface relationship state in OS Console");
 }
 
@@ -334,7 +334,7 @@ if (!files.runtimeScheduler.includes("enqueue_life_intents") || !files.runtimeSc
   violations.push("v5.5 runtime must bridge LifeIntent into task/action queues");
 }
 
-if (!files.commandBus.includes("LifeIntentSnapshot") || !files.settingsLifeEngine.includes("Life Intents")) {
+if (!files.commandBus.includes("LifeIntentSnapshot") || !files.settingsLumos.includes("Life Intents")) {
   violations.push("v5.5 frontend must surface Life Intents in OS Console");
 }
 
@@ -353,13 +353,13 @@ if (!files.lifeSettings.includes('"life_narrative"') || !files.commandBus.includ
   violations.push("v5.6 must expose settings_read life_narrative through backend and frontend");
 }
 
-if (!files.settingsLifeEngine.includes("Life Story") || !files.settingsLifeEngine.includes("Diary Timeline")) {
+if (!files.settingsLumos.includes("Life Story") || !files.settingsLumos.includes("Diary Timeline")) {
   violations.push("v5.6 OS Console must display the Life Story timeline and Diary Timeline");
 }
 
 const V5_ROADMAP = read("Docs", "V5_ROADMAP.md");
-if (!V5_ROADMAP.includes("Life Engine") || !V5_ROADMAP.includes("object-architecture-v5.8.0")) {
-  violations.push("V5 roadmap must define the Life Engine and v5.8.0 target");
+if (!V5_ROADMAP.includes("Lumos") || !V5_ROADMAP.includes("object-architecture-v5.8.0")) {
+  violations.push("V5 roadmap must define Lumos and the v5.8.0 target");
 }
 
 if (!files.readme.includes("V5_ROADMAP.md")) {
@@ -377,7 +377,7 @@ if (!files.runtime.includes('"environment_awareness"') || !files.commandBus.incl
   violations.push("v5.7 must expose settings_read environment_awareness through backend and frontend");
 }
 
-if (!files.settingsLifeEngine.includes("Environmental OS") || !files.settingsLifeEngine.includes("Hourly Active Routine")) {
+if (!files.settingsLumos.includes("Environmental OS") || !files.settingsLumos.includes("Hourly Active Routine")) {
   violations.push("v5.7 OS Console must display the Environmental OS and Hourly Active Routine");
 }
 
@@ -385,7 +385,7 @@ if (!files.settingsLifeEngine.includes("Environmental OS") || !files.settingsLif
 if (!files.lifeSettings.includes("force_life_tick") || !files.lifeSettings.includes("reset_life_state")) {
   violations.push("v5.8 must support force_life_tick and reset_life_state write actions");
 }
-if (!files.settingsLifeEngine.includes("onForceLifeTick") || !files.settingsLifeEngine.includes("onResetLifeState")) {
+if (!files.settingsLumos.includes("onForceLifeTick") || !files.settingsLumos.includes("onResetLifeState")) {
   violations.push("v5.8 OS Console must include ForceTick and ResetState UI buttons");
 }
 

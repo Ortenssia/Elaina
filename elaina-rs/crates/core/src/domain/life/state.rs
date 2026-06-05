@@ -64,13 +64,13 @@ impl Default for LifeState {
     }
 }
 
-/// Configuration for the Life Engine.
+/// Configuration for the Lumos Engine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LifeConfig {
     pub emotion: EmotionConfig,
     pub need: NeedConfig,
     pub energy: EnergyConfig,
-    /// Whether the life engine is active.
+    /// Whether the Lumos engine is active.
     pub enabled: bool,
     /// Minimum seconds between ticks.
     pub tick_interval_seconds: u64,

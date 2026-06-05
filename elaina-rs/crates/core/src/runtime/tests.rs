@@ -144,16 +144,16 @@ fn test_runtime() -> (Arc<AppRuntime>, tokio::sync::broadcast::Receiver<AppEvent
 }
 
 #[test]
-fn runtime_life_engine_tick_and_interaction_update_state() {
+fn runtime_lumos_tick_and_interaction_update_state() {
     let (runtime, _rx) = test_runtime();
     let tick_count_before;
     {
-        let mut engine = runtime.life_engine.write().unwrap();
+        let mut engine = runtime.lumos.write().unwrap();
         engine.state.last_tick_at = chrono::Utc::now() - chrono::Duration::seconds(120);
         tick_count_before = engine.state.tick_count;
     }
 
-    runtime.tick_life_engine();
+    runtime.tick_lumos();
     let after_tick = runtime.life_state_snapshot().unwrap();
     assert_eq!(after_tick["tick_count"], tick_count_before + 1);
 
@@ -240,13 +240,13 @@ async fn settings_read_life_intents_exposes_queue_and_history() {
     let (runtime, _rx) = test_runtime();
     {
         let now = chrono::Utc::now();
-        let mut engine = runtime.life_engine.write().unwrap();
+        let mut engine = runtime.lumos.write().unwrap();
         engine.state = crate::domain::life::LifeState::default();
         engine.state.last_tick_at = now - chrono::Duration::minutes(130);
         engine.state.last_interaction_at = Some(now - chrono::Duration::minutes(130));
     }
 
-    runtime.tick_life_engine();
+    runtime.tick_lumos();
 
     let result = runtime
         .handle_command(
@@ -286,13 +286,13 @@ fn focus_mode_suppresses_non_critical_life_intents() {
     }
     {
         let now = chrono::Utc::now();
-        let mut engine = runtime.life_engine.write().unwrap();
+        let mut engine = runtime.lumos.write().unwrap();
         engine.state = crate::domain::life::LifeState::default();
         engine.state.last_tick_at = now - chrono::Duration::minutes(130);
         engine.state.last_interaction_at = Some(now - chrono::Duration::minutes(130));
     }
 
-    runtime.tick_life_engine();
+    runtime.tick_lumos();
     let snapshot = runtime.life_intents_snapshot(5).unwrap();
 
     assert!(runtime
@@ -321,7 +321,7 @@ fn life_intents_queue_only_highest_priority_allowed_winner() {
     let intents = crate::domain::life::intent::evaluate_life_intents(&state, now);
     assert!(intents.len() > 1);
     {
-        let mut engine = runtime.life_engine.write().unwrap();
+        let mut engine = runtime.lumos.write().unwrap();
         engine.state = state;
         engine.state.intents.active = intents.clone();
     }

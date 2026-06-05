@@ -33,7 +33,7 @@ impl AppRuntime {
         }
 
         // Recent monologue thoughts
-        let monologue_entries = if let Ok(engine) = self.life_engine.read() {
+        let monologue_entries = if let Ok(engine) = self.lumos.read() {
             engine.state.internal_monologue.recent(50, None)
         } else {
             Vec::new()
@@ -157,7 +157,7 @@ impl AppRuntime {
         }
 
         // 7. Update LifeState
-        if let Ok(mut engine) = self.life_engine.write() {
+        if let Ok(mut engine) = self.lumos.write() {
             engine.state.narrative.last_diary_date = Some(today_str);
             engine.state.narrative.last_reflection_date = Some(Utc::now().format("%Y-%m-%d").to_string());
             engine.state.narrative.reflection_summary = Some(reflection_summary);

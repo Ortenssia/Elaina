@@ -136,7 +136,7 @@ async fn handle_mobile_command(
     // 4. Dispatch through the runtime (same path as Tauri IPC).
     match state.runtime.dispatch(command.clone()).await {
         Ok(result) => {
-            // Record dialogue interaction for life engine.
+            // Record dialogue interaction for Lumos engine.
             if result.ok && matches!(&command.kind, CommandKind::DialogueSendText) {
                 let text = command
                     .payload

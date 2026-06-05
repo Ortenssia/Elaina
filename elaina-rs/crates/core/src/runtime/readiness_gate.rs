@@ -260,7 +260,7 @@ impl super::AppRuntime {
                 }),
             ),
             readiness_check(
-                "life_engine",
+                "lumos",
                 self.life_state_snapshot().is_ok(),
                 serde_json::json!({
                     "scope": "life_state",

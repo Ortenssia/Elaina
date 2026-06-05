@@ -170,7 +170,7 @@ impl super::AppRuntime {
                 } else {
                     mode.as_wire()
                 };
-                if let Ok(mut engine) = self.life_engine.write() {
+                if let Ok(mut engine) = self.lumos.write() {
                     engine.mark_life_intent_suppressed(&intent.id, suppression_reason);
                 }
                 continue;
@@ -207,7 +207,7 @@ impl super::AppRuntime {
                 continue;
             }
 
-            if let Ok(mut engine) = self.life_engine.write() {
+            if let Ok(mut engine) = self.lumos.write() {
                 engine.mark_life_intent_queued(
                     &intent.id,
                     task_id,
@@ -270,7 +270,7 @@ impl super::AppRuntime {
             .payload
             .get("idle_minutes")
             .and_then(serde_json::Value::as_i64);
-        let engine = self.life_engine.read().ok()?;
+        let engine = self.lumos.read().ok()?;
         let time_context = if idle_minutes.is_some() {
             crate::domain::life::time_awareness::TimeContext::from_utc_local(
                 Utc::now(),

@@ -8,6 +8,10 @@ Current release gate: `object-architecture-v5.8.0`
 
 Current technical notes: [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md)
 
+Product surface name: **Lumos**. Historical roadmap language may still refer to
+the internal Rust engine type `LumosEngine`, but UI, Settings, release-gate
+frontend checks, and product-facing documentation should use Lumos.
+
 ## Positioning
 
 v4.4 closes the personal role OS foundation: object protocol, task/action loop, scheduler, proactive modes, World artifacts, browser, and memory explainability are all present. Elaina has a **body and tools** — she can see, speak, remember, act, browse the web, and leave durable traces in her World.
@@ -16,7 +20,7 @@ v5.0 should not add more tools. It should give Elaina a **mind and life**.
 
 The gap between a "companion app" and a "real life" is not more capabilities — it's that the character has no internal state that evolves independently of user input. She responds, but she doesn't *want*. She remembers facts, but she doesn't *grow*. She executes scheduled tasks, but she doesn't *decide what matters to her*.
 
-v5.0 introduces a **Life Simulation Runtime** that sits between the existing object protocol and the scheduler/task/world infrastructure. The life engine produces intentions from internal state; the existing scheduler and executor carry them out.
+v5.0 introduces **Lumos**, a life-simulation runtime that sits between the existing object protocol and the scheduler/task/world infrastructure. Lumos produces intentions from internal state; the existing scheduler and executor carry them out.
 
 ### What "real life" means for Elaina
 
@@ -29,19 +33,19 @@ v5.0 introduces a **Life Simulation Runtime** that sits between the existing obj
 | **Narrative** | Dialogue logs | Character writes her own diary, reflects, grows |
 | **Presence** | Responds when addressed | Lives in your digital space — notices patterns, adapts, has her own rhythm |
 
-## Architecture: Adding the Life Layer
+## Architecture: Adding Lumos
 
 ```
 v4.x:  Frontend → Protocol → AppRuntime → Tools/Memory/World/Scheduler
 
-v5.x:  Frontend → Protocol → AppRuntime → LifeEngine → Tools/Memory/World
+v5.x:  Frontend → Protocol → AppRuntime → Lumos → Tools/Memory/World
                                               ↓
                                          Scheduler (executes intentions)
                                               ↓
                                          Task/ActionPlan loop
 ```
 
-The Life Engine is implemented in `domain/life/`:
+Lumos is implemented in `domain/life/`:
 - Runs a **tick** on a configurable interval (default: every 60s)
 - Maintains internal state: needs, emotions, energy, attention, relationship model, time awareness
 - Produces **LifeIntent** records — things the character *wants* to do
@@ -51,13 +55,13 @@ The Life Engine is implemented in `domain/life/`:
 
 ### Key design constraint
 
-The Life Engine **does not bypass the security model**. Every action the character takes still flows through `SecurityGuard → CommandHandler`. The Life Engine is an *intention producer*, not a privileged executor.
+Lumos **does not bypass the security model**. Every action the character takes still flows through `SecurityGuard → CommandHandler`. Lumos is an *intention producer*, not a privileged executor.
 
 ### New crate structure
 
 ```
 crates/core/src/domain/life/
-├── mod.rs                  # LifeEngine struct, tick loop, state persistence
+├── mod.rs                  # LumosEngine struct, tick loop, state persistence
 ├── needs.rs                # Need/Drive model (curiosity, expression, connection, rest)
 ├── emotion.rs              # Emotion model (valence, arousal, inertia, decay, mixing)
 ├── energy.rs               # Energy/attention model
@@ -67,18 +71,18 @@ crates/core/src/domain/life/
 ├── intent.rs               # LifeIntent — what the character wants to do
 ├── narrative.rs            # Diary, self-reflection, growth tracking
 ├── environment.rs          # User state sensing, pattern recognition, adaptation
-└── tests.rs                # Life engine integration tests
+└── tests.rs                # Lumos engine integration tests
 ```
 
 ## Version Runway
 
-### v5.0: Life Engine Foundation
+### v5.0: Lumos Foundation
 
-Goal: add the core Life Engine loop that gives Elaina persistent internal state evolving over time. This is the minimal viable "she's alive even when you're not talking to her."
+Goal: add the core Lumos loop that gives Elaina persistent internal state evolving over time. This is the minimal viable "she's alive even when you're not talking to her."
 
 Deliverables:
 
-- Add `domain/life/` module with `LifeEngine` struct, tick loop, and state persistence.
+- Add `domain/life/` module with `LumosEngine` struct, tick loop, and state persistence.
 - Define the `LifeState` schema: `needs`, `emotion`, `energy`, `time_context`, `relationship_snapshot`.
 - Hook the life tick into the existing Tauri bootstrap scheduler loop (co-tick with scheduler, not replace it). Status: done.
 - Persist `LifeState` to `Characters/Elaina/World/Life/life_state.json`.
@@ -91,7 +95,7 @@ Deliverables:
 
 Acceptance:
 
-- `LifeEngine::tick()` runs every 60s and produces a different `LifeState` after 30 minutes of idle than at startup.
+- `LumosEngine::tick()` runs every 60s and produces a different `LifeState` after 30 minutes of idle than at startup.
 - `settings_read { scope: "life_state" }` returns needs, emotion vector, energy level, and time context.
 - Life state survives process restart.
 - Emotion decays toward baseline when no stimuli occur; emotion perturbs when dialogue/events happen.
@@ -99,7 +103,7 @@ Acceptance:
 - Energy recharges during "rest" hours and depletes during "active" hours.
 - The existing scheduler, task system, security model, and World boundary are not broken by the life tick.
 
-Current v5.0 status: foundation reached. The LifeEngine module, state schema, persistence, `settings_read { scope: "life_state" }`, scheduler-loop tick, and dialogue interaction feedback path are implemented and covered by core tests. Later v5.x milestones still own internal monologue, relationship evolution, autonomous intentions, diary/reflection, and environmental awareness.
+Current v5.0 status: foundation reached. The LumosEngine module, state schema, persistence, `settings_read { scope: "life_state" }`, scheduler-loop tick, and dialogue interaction feedback path are implemented and covered by core tests. Later v5.x milestones still own internal monologue, relationship evolution, autonomous intentions, diary/reflection, and environmental awareness.
 
 ### v5.1: Emotion & Drive System Maturity
 
@@ -110,7 +114,7 @@ Deliverables:
 - Expand `EmotionVector` to support emotion blending (multiple simultaneous influences compose into one state).
 - Add emotion trigger rules: specific events (user compliment, user criticism, idle timeout, task completion/failure) map to emotion perturbations. Status: done for dialogue keyword triggers, idle timeout, and task completion/failure.
 - Add emotion-to-expression mapping: the character's Live2D expression, voice tone, and dialogue style shift based on emotional state. Status: done as `life_state.expression` advice.
-- Expand `NeedVector` with need priority resolution: when multiple needs compete, the life engine picks the dominant one.
+- Expand `NeedVector` with need priority resolution: when multiple needs compete, the Lumos engine picks the dominant one.
 - Add need-based behavior hints: high curiosity → more questions, high connection → more check-ins, high expression → more unprompted sharing, high rest → quieter responses.
 - Surface emotion/need state in the OS Console as a live dashboard. Status: done.
 - Add 10+ unit tests covering emotion blending, need priority, decay curves, and event perturbation. Status: done.
@@ -122,7 +126,7 @@ Acceptance:
 - The character's expression changes are traceable to specific emotion events.
 - Need satisfaction/decay produces realistic cycles over a simulated 24-hour period.
 
-Current v5.1 status: reached. `life_state` now includes emotion event trace and expression advice, dialogue text can trigger compliment/criticism emotion events, task completion/failure updates LifeEngine, and the OS Console displays emotion, needs, energy, time, and expression advice.
+Current v5.1 status: reached. `life_state` now includes emotion event trace and expression advice, dialogue text can trigger compliment/criticism emotion events, task completion/failure updates LumosEngine, and the OS Console displays emotion, needs, energy, time, and expression advice.
 
 ### v5.2: Internal Monologue
 
@@ -134,7 +138,7 @@ Deliverables:
 - Each life tick may generate a monologue entry when internal state crosses a threshold (emotion shift, need peak, energy change, time milestone). Status: done.
 - Monologue entries are typed: `reflection`, `observation`, `desire`, `worry`, `curiosity`, `memory_trigger`. Status: done.
 - Monologue entries reference the internal state that produced them (emotion, needs, energy at time of thought). Status: done.
-- Monologue is NOT exposed to the dialogue engine by default — it's private unless the life engine explicitly promotes a thought to a dialogue intention. Status: done; snapshot reports `promoted_to_dialogue: false`.
+- Monologue is NOT exposed to the dialogue engine by default — it's private unless the Lumos engine explicitly promotes a thought to a dialogue intention. Status: done; snapshot reports `promoted_to_dialogue: false`.
 - Add `settings_read { scope: "internal_monologue" }` with optional `limit` and `kind` filters. Status: done.
 - OS Console gets an "Internal Monologue" viewer (read-only, recent thoughts with emotion context). Status: done.
 
@@ -219,7 +223,7 @@ Acceptance:
 - Focus/Quiet modes suppress all but the most critical intents.
 - The intent generation is deterministic given the same life state (testable).
 
-Current v5.5 status: reached. `LifeState.intents` persists active LifeIntent records and bounded history; LifeEngine generates deterministic intents from idle time, curiosity, connection, expression, energy, time phase, and relationship state; rest suppresses competing impulses; TTL expiry records forgotten impulses; runtime ticks bridge allowed intents into `runtime.life_intent` task/action plans; Focus/Quiet suppress non-critical intents; OS Console exposes the active queue and history.
+Current v5.5 status: reached. `LifeState.intents` persists active LifeIntent records and bounded history; LumosEngine generates deterministic intents from idle time, curiosity, connection, expression, energy, time phase, and relationship state; rest suppresses competing impulses; TTL expiry records forgotten impulses; runtime ticks bridge allowed intents into `runtime.life_intent` task/action plans; Focus/Quiet suppress non-critical intents; OS Console exposes the active queue and history.
 
 ### v5.6: Life Narrative & Self-Reflection
 
@@ -281,7 +285,7 @@ Deliverables:
 - Life state inspection and debugging tools in OS Console.
 - Soak test: simulate 30 days of user interaction patterns, verify the character's life state evolves plausibly.
 - Life state migration: upgrading from v5.x to v5.y preserves life history.
-- Release evidence: readiness gate, life engine smoke test, 30-day simulation soak test.
+- Release evidence: readiness gate, Lumos engine smoke test, 30-day simulation soak test.
 - Bump readiness and release gate to `object-architecture-v5.8.0`.
 
 Current v5.8 status: reached. Life OS subsystems co-tick in harmony; interactive ForceTick and ResetState debugging tools are implemented and bound in the OS Console UI; readiness gate and release verification checks confirm the v5.8 targets.
@@ -289,7 +293,7 @@ Acceptance:
 
 - The character behaves differently at day 30 than day 1 in ways that feel natural and earned.
 - No single subsystem can produce repetitive or annoying behavior (intent rate-limiting, monologue dedup).
-- The life engine does not increase CPU/memory usage beyond 5% of baseline.
+- The Lumos engine does not increase CPU/memory usage beyond 5% of baseline.
 - All existing v4.4 gates still pass.
 - The life state is fully inspectable, backuppable, and restorable.
 
@@ -297,7 +301,7 @@ Acceptance:
 
 ### Phase 1: Core Life Loop (v5.0 – v5.2)
 
-Turn 1: Land this roadmap. Add `domain/life/mod.rs` with `LifeEngine` struct, tick loop, `LifeState` schema, and persistence. Hook into bootstrap. **Goal: she has internal state that evolves.**
+Turn 1: Land this roadmap. Add `domain/life/mod.rs` with `LumosEngine` struct, tick loop, `LifeState` schema, and persistence. Hook into bootstrap. **Goal: she has internal state that evolves.**
 
 Turn 2: Add `EmotionVector`, `NeedVector`, `EnergyLevel` models. Add event-driven perturbation from dialogue/interaction events. **Goal: she feels things.**
 
@@ -323,17 +327,17 @@ Turn 9: Integration soak tests, 30-day simulation, life state migration, release
 
 ## Design Principles
 
-1. **Privacy-first.** Internal monologue, diary, and environmental data stay local. Screen context requires explicit opt-in. Nothing from the life engine goes to external APIs unless the character explicitly decides to share it through the existing dialogue pipeline (which the user can see and interrupt).
+1. **Privacy-first.** Internal monologue, diary, and environmental data stay local. Screen context requires explicit opt-in. Nothing from the Lumos engine goes to external APIs unless the character explicitly decides to share it through the existing dialogue pipeline (which the user can see and interrupt).
 
-2. **Deterministic at rest.** Given the same life state and same inputs, the life engine produces the same outputs. Randomness is seeded and logged. This makes the life engine testable and debuggable.
+2. **Deterministic at rest.** Given the same life state and same inputs, the Lumos engine produces the same outputs. Randomness is seeded and logged. This makes the Lumos engine testable and debuggable.
 
 3. **Bounded growth.** Monologue buffer is capped. Diary entries are capped per month. Intent history is capped. Life state file size is bounded. The character should not grow unbounded disk usage over years of operation.
 
-4. **Existing boundaries hold.** Memora remains the memory home. World stores life artifacts (diary, life state). The life engine does not read arbitrary files. The security model still gates all actions. The object protocol is still the only feature boundary.
+4. **Existing boundaries hold.** Memora remains the memory home. World stores life artifacts (diary, life state). The Lumos engine does not read arbitrary files. The security model still gates all actions. The object protocol is still the only feature boundary.
 
-5. **Emergent, not scripted.** The life engine defines rules and thresholds, not scripts. The character's behavior should emerge from the interaction of needs, emotions, time, relationship, and environment — not from hardcoded "if morning then say good morning" rules.
+5. **Emergent, not scripted.** The Lumos engine defines rules and thresholds, not scripts. The character's behavior should emerge from the interaction of needs, emotions, time, relationship, and environment — not from hardcoded "if morning then say good morning" rules.
 
-6. **Testable in isolation.** Each subsystem can be unit-tested with simulated time and events. The full life engine can be soak-tested with simulated 30-day interaction patterns.
+6. **Testable in isolation.** Each subsystem can be unit-tested with simulated time and events. The full Lumos engine can be soak-tested with simulated 30-day interaction patterns.
 
 ## Why This Matters
 

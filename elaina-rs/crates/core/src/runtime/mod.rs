@@ -31,7 +31,7 @@ use crate::domain::life::{
     classify_dialogue_emotion_event, emotion::EmotionEventKind, intent::LifeIntentStatus,
     internal_monologue::MonologueKind, LifeConfig,
 };
-use crate::engine::life::LifeEngine;
+use crate::engine::life::LumosEngine;
 use crate::service::coding_agent::adapter_registry::AdapterRegistry;
 use crate::service::proactive_os::ProactiveModeId;
 use crate::infra::scheduler::SchedulerStore;
@@ -57,7 +57,7 @@ pub struct AppRuntime {
     pub scheduler: SchedulerStore,
     pub scheduler_state_path: PathBuf,
     pub proactive_mode: RwLock<ProactiveModeId>,
-    pub life_engine: RwLock<LifeEngine>,
+    pub lumos: RwLock<LumosEngine>,
     pub adapter_registry: Arc<AdapterRegistry>,
 }
 
@@ -106,7 +106,7 @@ impl AppRuntime {
         if let Err(error) = scheduler.persist_to_file(&scheduler_state_path) {
             tracing::warn!("Failed to initialize scheduler state file: {error}");
         }
-        let life_engine = LifeEngine::new(&get_elaina_world_dir(), LifeConfig::default());
+        let lumos = LumosEngine::new(&get_elaina_world_dir(), LifeConfig::default());
         let agent_profile_store = Arc::new(JsonAgentProfileStore::new(
             &get_config_dir(),
         ));
@@ -128,7 +128,7 @@ impl AppRuntime {
             scheduler,
             scheduler_state_path,
             proactive_mode: RwLock::new(ProactiveModeId::default()),
-            life_engine: RwLock::new(life_engine),
+            lumos: RwLock::new(lumos),
             adapter_registry: Arc::new(AdapterRegistry::new()),
         }
     }
@@ -169,9 +169,9 @@ impl AppRuntime {
         self.tick_scheduler(&command).await
     }
 
-    /// Tick the life engine. Called from the system scheduler loop alongside scheduler ticks.
-    pub fn tick_life_engine(self: &Arc<Self>) {
-        let (pending, diary_due, today_str) = self.tick_life_engine_impl();
+    /// Tick the Lumos engine. Called from the system scheduler loop alongside scheduler ticks.
+    pub fn tick_lumos(self: &Arc<Self>) {
+        let (pending, diary_due, today_str) = self.tick_lumos_impl();
         self.enqueue_life_intents(pending);
 
         if diary_due {
@@ -188,9 +188,9 @@ impl AppRuntime {
         }
     }
 
-    /// Inner tick logic of the life engine (can be called synchronously from &self).
-    pub fn tick_life_engine_impl(&self) -> (Vec<crate::domain::life::intent::LifeIntent>, bool, String) {
-        if let Ok(mut engine) = self.life_engine.write() {
+    /// Inner tick logic of the Lumos engine (can be called synchronously from &self).
+    pub fn tick_lumos_impl(&self) -> (Vec<crate::domain::life::intent::LifeIntent>, bool, String) {
+        if let Ok(mut engine) = self.lumos.write() {
             // Update environment state
             let idle_ms = win_sensing::get_system_idle_ms();
             let prev_presence = engine.state.environment.presence;
@@ -276,16 +276,16 @@ impl AppRuntime {
         }
     }
 
-    /// Record a user interaction in the life engine (dialogue exchange, input, etc.).
+    /// Record a user interaction in the Lumos engine (dialogue exchange, input, etc.).
     pub fn record_life_interaction(&self) {
-        if let Ok(mut engine) = self.life_engine.write() {
+        if let Ok(mut engine) = self.lumos.write() {
             engine.record_interaction(chrono::Utc::now());
         }
     }
 
     /// Record a dialogue interaction and map explicit compliments/criticism into emotion events.
     pub fn record_life_dialogue_interaction(&self, text: Option<&str>) {
-        if let Ok(mut engine) = self.life_engine.write() {
+        if let Ok(mut engine) = self.lumos.write() {
             engine.record_interaction(chrono::Utc::now());
             if let Some(kind) = text.and_then(classify_dialogue_emotion_event) {
                 engine.record_emotion_event(kind);
@@ -294,17 +294,17 @@ impl AppRuntime {
     }
 
     pub fn record_life_emotion_event(&self, kind: EmotionEventKind) {
-        if let Ok(mut engine) = self.life_engine.write() {
+        if let Ok(mut engine) = self.lumos.write() {
             engine.record_emotion_event(kind);
         }
     }
 
     /// Get a snapshot of the current life state.
     pub fn life_state_snapshot(&self) -> Result<serde_json::Value> {
-        self.life_engine
+        self.lumos
             .read()
             .map(|engine| engine.snapshot())
-            .map_err(|_| AppError::Other("Failed to read life engine state".into()))
+            .map_err(|_| AppError::Other("Failed to read Lumos engine state".into()))
     }
 
     /// Read the private internal monologue stream. It is intentionally separate from dialogue.
@@ -313,21 +313,21 @@ impl AppRuntime {
         limit: usize,
         kind: Option<MonologueKind>,
     ) -> Result<serde_json::Value> {
-        self.life_engine
+        self.lumos
             .read()
             .map(|engine| engine.internal_monologue_snapshot(limit, kind))
             .map_err(|_| AppError::Other("Failed to read internal monologue".into()))
     }
 
     pub fn life_intents_snapshot(&self, limit: usize) -> Result<serde_json::Value> {
-        self.life_engine
+        self.lumos
             .read()
             .map(|engine| engine.life_intents_snapshot(limit))
             .map_err(|_| AppError::Other("Failed to read life intents".into()))
     }
 
     pub fn record_life_intent_task_outcome(&self, task_id: &str, status: LifeIntentStatus) {
-        if let Ok(mut engine) = self.life_engine.write() {
+        if let Ok(mut engine) = self.lumos.write() {
             engine.mark_life_intent_task_outcome(task_id, status);
         }
     }
