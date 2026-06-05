@@ -285,7 +285,7 @@ Web/src/Service/commandBus.ts
 Web/src/Service/runtimeSnapshot.ts
 Web/src/UI/Settings/SettingsTabOSConsole.tsx
 Web/src/UI/*
-Docs/BACKEND_PROTOCOL.md
+Docs/reference/BACKEND_PROTOCOL.md
 ```
 
 Acceptance evidence:
@@ -386,9 +386,9 @@ npm run build
 Documentation must stay synchronized across:
 
 ```text
-Docs/CODING_AGENT_ORCHESTRATION_PLAN.md
-Docs/CAPABILITY_INVENTORY.md
-Docs/BACKEND_PROTOCOL.md
+Docs/programs/CODING_AGENT_ORCHESTRATION_PLAN.md
+Docs/reference/CAPABILITY_INVENTORY.md
+Docs/reference/BACKEND_PROTOCOL.md
 Docs/OBJECT_ARCHITECTURE_STATUS.md
 ```
 
@@ -408,8 +408,8 @@ crates/core/src/service/coding_agent/capabilities.rs
 crates/core/src/service/coding_agent/runner.rs
 crates/core/src/service/coding_agent/events.rs
 crates/core/src/infra/loader/bootstrap.rs
-Docs/CAPABILITY_INVENTORY.md
-Docs/BACKEND_PROTOCOL.md
+Docs/reference/CAPABILITY_INVENTORY.md
+Docs/reference/BACKEND_PROTOCOL.md
 ```
 
 Register these descriptors:
@@ -1304,11 +1304,11 @@ Goal: make the future feature legible before code changes.
 Primary files:
 
 ```text
-Docs/CODING_AGENT_ORCHESTRATION_PLAN.md
-Docs/CAPABILITY_INVENTORY.md
+Docs/programs/CODING_AGENT_ORCHESTRATION_PLAN.md
+Docs/reference/CAPABILITY_INVENTORY.md
 Docs/archive/AGENT_CAPABILITY_GOVERNANCE_PLAN.md
 Docs/archive/AGENT_CAPABILITY_GOVERNANCE_AUDIT_AND_FIX.md
-Docs/BACKEND_PROTOCOL.md
+Docs/reference/BACKEND_PROTOCOL.md
 Docs/README.md
 ```
 
@@ -1336,7 +1336,7 @@ Exit criteria:
 Validation:
 
 ```powershell
-$doc = "Docs/CODING_AGENT_ORCHESTRATION_PLAN.md"
+$doc = "Docs/programs/CODING_AGENT_ORCHESTRATION_PLAN.md"
 Select-String -Path $doc -Pattern '"agent_usable"\s*:\s*true'
 Select-String -Path $doc -Pattern '\badapter\.coding\.'
 ```
@@ -1365,8 +1365,8 @@ crates/core/src/service/mod.rs
 crates/core/src/runtime/settings/mod.rs
 crates/core/src/runtime/settings/read.rs
 crates/core/src/infra/loader/bootstrap.rs
-Docs/BACKEND_PROTOCOL.md
-Docs/CAPABILITY_INVENTORY.md
+Docs/reference/BACKEND_PROTOCOL.md
+Docs/reference/CAPABILITY_INVENTORY.md
 ```
 
 Session DTOs:

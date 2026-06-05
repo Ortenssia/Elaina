@@ -31,6 +31,6 @@ Boundary rules:
 
 Cleanup status:
 
-- Phase 2 of [CORE_ORGANIZATION_REFACTOR_PLAN.md](../../archive/CORE_ORGANIZATION_REFACTOR_PLAN.md) moved Life OS, task/action kernels, and memory domain logic out of `service`.
+- Phase 2 of [CORE_ORGANIZATION_REFACTOR_PLAN.md](../../../archive/CORE_ORGANIZATION_REFACTOR_PLAN.md) moved Life OS, task/action kernels, and memory domain logic out of `service`.
 - The temporary `service::life`, `service::task`, and `service::memory` compatibility re-exports have been removed.
 - `domain/task` is domain-shaped. `domain/life` should split `LumosEngine` orchestration into `engine/life` when Life OS is next structurally touched. `domain/memory` is still a mixed boundary because it directly uses repository/config infrastructure and OpenAI-compatible provider clients; that should be split into pure memory rules plus service/infra adapters in a later pass.

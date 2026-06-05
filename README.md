@@ -196,21 +196,22 @@ npm run build                     # 生产构建
 cargo test --workspace && npm run check:release-gate && npm run build
 ```
 
-**Current version / 当前版本:** `object-architecture-v5.5.0`
+**Current version / 当前版本:** `object-architecture-v5.8.0`
 
 Key docs / 核心文档：
 
 | Document / 文档 | Content / 内容 |
 |---|---|
-| `Docs/OBJECT_ARCHITECTURE_ROADMAP.md` | 长期架构路线图 |
-| `Docs/OBJECT_ARCHITECTURE_STATUS.md` | 版本历史与完成状态 |
-| `Docs/V5_ROADMAP.md` | Life OS v5 生命模拟路线图 |
-| `Docs/LIFE_OS_TECHNICAL.md` | 生命引擎技术实现说明 |
-| `Docs/CODING_AGENT_ORCHESTRATION_PLAN.md` | 编程代理编排技术方案 |
-| `Docs/CAPABILITY_INVENTORY.md` | 能力清单 |
-| `Docs/BACKEND_PROTOCOL.md` | 后端协议格式 |
-| `Docs/CORE_INTERNAL_BOUNDARY_STANDARD.md` | 核心模块边界规范 |
-| `Docs/PRERELEASE_CHECKLIST.md` | 发布前检查清单 |
+| `elaina-rs/Docs/README.md` | 活跃文档索引 |
+| `elaina-rs/Docs/ENGINEERING_GUIDE.md` | 日常工程指导与专题文档阅读矩阵 |
+| `elaina-rs/Docs/OBJECT_ARCHITECTURE_STATUS.md` | 版本历史与完成状态 |
+| `elaina-rs/Docs/reference/CORE_INTERNAL_BOUNDARY_STANDARD.md` | 核心模块边界规范 |
+| `elaina-rs/Docs/reference/BACKEND_PROTOCOL.md` | 后端协议格式 |
+| `elaina-rs/Docs/programs/V5_ROADMAP.md` | Life OS v5 生命模拟路线图 |
+| `elaina-rs/Docs/reference/LIFE_OS_TECHNICAL.md` | 生命引擎技术实现说明 |
+| `elaina-rs/Docs/programs/CODING_AGENT_ORCHESTRATION_PLAN.md` | 编程代理编排技术方案 |
+| `elaina-rs/Docs/reference/LINUX_COMPATIBILITY_PLAN.md` | Linux 兼容路线与 WebKitGTK QA 参考 |
+| `elaina-rs/Docs/PRERELEASE_CHECKLIST.md` | 发布前检查清单 |
 
 ---
 

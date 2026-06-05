@@ -16,6 +16,7 @@ history, or why an older architectural choice was made.
 
 ## Release History
 
+- [OBJECT_ARCHITECTURE_ROADMAP.md](./OBJECT_ARCHITECTURE_ROADMAP.md)
 - [V3_TRANSITION_FRAMEWORK.md](./V3_TRANSITION_FRAMEWORK.md)
 - [V3_RELEASE_EVIDENCE.md](./V3_RELEASE_EVIDENCE.md)
 - [V4_ROADMAP.md](./V4_ROADMAP.md)

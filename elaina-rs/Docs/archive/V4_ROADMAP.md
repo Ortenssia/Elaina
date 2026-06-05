@@ -65,7 +65,7 @@ Deliverables:
 
 Acceptance:
 
-- `Docs/BACKEND_PROTOCOL.md` contains the v1.0 candidate contract.
+- `Docs/reference/BACKEND_PROTOCOL.md` contains the v1.0 candidate contract.
 - Protocol checks cover command routing, managed windows, and object event consumption.
 - Existing v0.3 transport remains compatible while v1.0 schemas are introduced.
 

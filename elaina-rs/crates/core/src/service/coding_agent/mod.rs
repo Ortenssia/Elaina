@@ -4,7 +4,7 @@
 //! read-only capability descriptors. No process execution, git mutation, or
 //! write paths are available yet.
 //!
-//! See `Docs/CODING_AGENT_ORCHESTRATION_PLAN.md` for the full roadmap.
+//! See `Docs/programs/CODING_AGENT_ORCHESTRATION_PLAN.md` for the full roadmap.
 
 pub mod adapter_registry;
 pub mod approval;

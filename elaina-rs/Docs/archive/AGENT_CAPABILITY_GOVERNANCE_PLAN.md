@@ -88,7 +88,7 @@ These risks are acknowledged upfront so each phase accounts for them:
 
 ### R1: Keyword-based tool intent gate
 
-**Current**: `has_tool_intent` in [`service.rs`](crates/core/src/service/dialogue/service.rs) uses a hard-coded Chinese/English keyword list to decide whether to send tools to the LLM. If keywords don't match, tools are never offered even when the model could handle them.
+**Current**: `has_tool_intent` in [`service.rs`](../../crates/core/src/service/dialogue/service.rs) uses a hard-coded Chinese/English keyword list to decide whether to send tools to the LLM. If keywords don't match, tools are never offered even when the model could handle them.
 
 **Mitigation**: Phase 4 must address this. Options:
 - (a) Always offer tools and let the model decide (`tool_choice: "auto"`) — increases token usage
@@ -133,7 +133,7 @@ Tasks:
 - Document every registered `capability.*` from bootstrap (7 capabilities as of 2026-06).
 - Mark each ability with owner, sensitivity, implementation path, and UI visibility.
 - Cross-reference: which LLM tools have no runtime capability counterpart, and vice versa.
-- Output: a single `Docs/CAPABILITY_INVENTORY.md` with a machine-parsable table.
+- Output: a single `Docs/reference/CAPABILITY_INVENTORY.md` with a machine-parsable table.
 
 Exit criteria:
 
@@ -249,7 +249,7 @@ Each LLM tool needs:
 4. Registration in `bootstrap.rs` via `registry.register_capability(Arc::new(xxx_capability))`
 5. The existing helper function becomes the implementation body of `execute()`
 
-Reference implementation: `VisionService` in [`service/vision/service.rs`](crates/core/src/service/vision/service.rs) already follows this exact pattern — use it as a template.
+Reference implementation: `VisionService` in [`service/vision/service.rs`](../../crates/core/src/service/vision/service.rs) already follows this exact pattern — use it as a template.
 
 ### Batches
 

@@ -1,9 +1,13 @@
-# Linux Compatibility Plan
+# Linux Compatibility Reference
 
 ## Purpose
 
-This document defines the route for making the Rust/Tauri rewrite usable on
-Linux without weakening the current Windows desktop experience.
+This document defines the platform contract for running the Rust/Tauri
+workspace on Linux without weakening the Windows desktop experience.
+
+The `linux_compatibility` readiness gate is closed for the current release
+line. The L0-L6 sections below are retained as implementation evidence and
+compatibility scope, not as an open checklist.
 
 Target statement:
 
@@ -36,9 +40,9 @@ References:
 - https://v2.tauri.app/distribute/appimage/
 - https://v2.tauri.app/distribute/rpm/
 
-## Current Audit
+## Compatibility Baseline
 
-### Already Mostly Portable
+### Platform-Neutral Surfaces
 
 - Core object protocol, command dispatch, event bus, runtime settings, Life OS,
   memory, scheduler, and social-account ledgers are platform-neutral Rust.
@@ -52,7 +56,7 @@ References:
 - Camera capture persists browser-provided data URLs and should remain
   platform-neutral.
 
-### Windows-Coupled Or Incomplete
+### Platform-Specific Surfaces
 
 | Area | Current state | Linux requirement |
 |---|---|---|
@@ -94,13 +98,13 @@ Required behavior:
 - Windows-only implementations may stay, but their fallback path must be
   deliberate and tested.
 
-## Implementation Route
+## Compatibility Dimensions
 
 ### L0: Platform Inventory And Gate Surface
 
-Goal: make platform support visible from code and docs.
+Purpose: make platform support visible from code and docs.
 
-Tasks:
+Controls:
 
 - Add a `settings_read { scope: "platform_compatibility" }` runtime scope.
 - Report OS, arch, Tauri shell support, WebView family, asset scope root,
@@ -111,7 +115,7 @@ Tasks:
 - Extend release-gate docs to include the Linux route without requiring Linux
   parity before L1.
 
-Acceptance:
+Verification:
 
 - Windows reports current supported features.
 - Linux builds can report degraded/unsupported features before they are fully
@@ -121,10 +125,10 @@ Acceptance:
 
 ### L1: Linux Compile Baseline
 
-Goal: `cargo check --workspace` and `npm run build` pass on a clean Linux
+Purpose: `cargo check --workspace` and `npm run build` pass on a clean Linux
 developer machine.
 
-Tasks:
+Controls:
 
 - Update `tauri.conf.json` asset protocol scope so Linux paths are not blocked
   by Windows-only allow entries.
@@ -136,7 +140,7 @@ Tasks:
 - Add `start_elaina.sh` as a Linux launcher that loads `.env` without printing
   secrets and starts the packaged binary or `cargo tauri dev`.
 
-Acceptance:
+Verification:
 
 - On Ubuntu 22.04 or Debian 12 baseline:
   - `npm --prefix Web install`
@@ -147,10 +151,10 @@ Acceptance:
 
 ### L2: Tauri Shell And Window Behavior
 
-Goal: the app can run as a usable Linux desktop app even if overlay behavior is
+Purpose: the app can run as a usable Linux desktop app even if overlay behavior is
 degraded.
 
-Tasks:
+Controls:
 
 - Set browser and managed-window `data_directory` for Linux, not only Windows.
 - Validate main transparent window and click-through loop under X11.
@@ -165,7 +169,7 @@ Tasks:
 - Document WebKitGTK CSS/runtime differences to QA: transparency,
   `backdrop-filter`, audio autoplay, scrollbars, multi-window behavior.
 
-Acceptance:
+Verification:
 
 - App opens on Linux and the user can reach settings without click-through
   trapping input.
@@ -174,10 +178,10 @@ Acceptance:
 
 ### L3: Platform Capability Backends
 
-Goal: replace Windows-only desktop integrations with Linux equivalents or
+Purpose: replace Windows-only desktop integrations with Linux equivalents or
 honest diagnostics.
 
-Tasks:
+Controls:
 
 - `get_system_stats`:
   - CPU/memory from `/proc` or a Rust system-info crate.
@@ -196,7 +200,7 @@ Tasks:
   - Wayland support only through portal/desktop-specific APIs when safe.
   - keep local-title permission gate unchanged.
 
-Acceptance:
+Verification:
 
 - Capability descriptors include platform support metadata.
 - SecurityGuard behavior and audit entries are unchanged.
@@ -204,9 +208,9 @@ Acceptance:
 
 ### L4: Process, Coding-Agent, And Plugin Reliability
 
-Goal: local agents and sidecars behave predictably on Linux.
+Purpose: local agents and sidecars behave predictably on Linux.
 
-Tasks:
+Controls:
 
 - Spawn coding-agent sessions in a process group/session on Unix so group kill is
   reliable.
@@ -216,7 +220,7 @@ Tasks:
   case-sensitive filesystems.
 - Add Linux plugin sidecar smoke using executable shell scripts and JSON stdin.
 
-Acceptance:
+Verification:
 
 - `cargo test -p elaina-core coding_agent -- --test-threads=1` passes on Linux.
 - Fake adapter worktree flow passes on Linux.
@@ -224,9 +228,9 @@ Acceptance:
 
 ### L5: TTS, Voice, And Media Runtime
 
-Goal: voice services can be started or diagnosed on Linux.
+Purpose: voice services can be started or diagnosed on Linux.
 
-Tasks:
+Controls:
 
 - Document Linux Python/conda layout for each voice engine.
 - Add a preflight command that checks engine directories, Python executables,
@@ -235,7 +239,7 @@ Tasks:
 - Make `start_elaina.sh` optionally start a configured default TTS service.
 - Verify browser audio output and microphone capture under WebKitGTK.
 
-Acceptance:
+Verification:
 
 - OS Console can start/stop/restart supported Linux TTS services.
 - Missing engines are reported as setup gaps, not runtime crashes.
@@ -243,9 +247,9 @@ Acceptance:
 
 ### L6: Packaging And CI
 
-Goal: produce a Linux artifact and keep it from regressing.
+Purpose: produce a Linux artifact and keep it from regressing.
 
-Tasks:
+Controls:
 
 - Add CI or documented local job for Ubuntu 22.04 or Debian 12.
 - Build AppImage/deb/rpm only on Linux.
@@ -255,15 +259,15 @@ Tasks:
 - Add release checklist items for Linux build, launch smoke, managed-window
   smoke, and degraded capability diagnostics.
 
-Acceptance:
+Verification:
 
 - Linux artifact launches on the supported baseline.
 - Release evidence records distro, desktop session (`X11`/`Wayland`), WebKitGTK
   version, and unsupported/degraded features.
 
-## Suggested First Implementation Turn
+## Historical First Implementation Slice
 
-The first code turn should be L0 + part of L1:
+The first code slice was scoped as L0 plus the cross-cutting parts of L1:
 
 1. Add `PlatformSupportSnapshot`.
 2. Add `settings_read { scope: "platform_compatibility" }`.
@@ -272,10 +276,44 @@ The first code turn should be L0 + part of L1:
 5. Update Tauri asset scope plan or config so Linux app assets can load.
 6. Add release-gate/doc check marker for `linux_compatibility`.
 
-This gives the project a truth surface before implementing backend-specific
-Linux features. It also keeps Windows behavior stable while Linux support grows.
+That slice established a truth surface before backend-specific Linux behavior
+was implemented. It also kept Windows behavior stable while Linux support grew.
 
-## Non-Goals For The First Linux Pass
+## Appendix: WebKitGTK QA Compatibility Checklist
+
+This checklist documents key rendering, multimedia, and windowing behavior
+differences between WebView2 on Windows and WebKitGTK on Linux.
+
+### Transparency And Compositing
+
+- **WebKitGTK on X11**: transparency is supported but requires an active
+  compositing manager, such as picom on i3/Xmonad or a built-in X11 compositor.
+  Without compositing, transparent areas can render black.
+- **WebKitGTK on Wayland**: standard Tauri transparency is active, but input
+  click-through is not natively supported through `set_ignore_cursor_events` in
+  standard Wayland windowing. Elaina degrades to a framed `normal_window` to
+  avoid mouse lockouts.
+
+### CSS And Layout Details
+
+- **Backdrop filter**: `backdrop-filter` overlays can be unreliable or ignored
+  in WebKitGTK unless hardware acceleration is enabled and supported by the GPU
+  driver. Overlay paths should keep solid translucent fallbacks for readability.
+- **Scrollbars**: custom `::-webkit-scrollbar` styles are supported but can
+  render differently depending on the GTK theme. Prefer standard CSS overflow
+  behavior when exact visuals are not required.
+
+### Media And Autoplay
+
+- **Autoplay policy**: WebKitGTK defaults to strict audio autoplay blocking
+  without prior user interaction. The Tauri startup config uses
+  `--autoplay-policy=no-user-gesture-required`, but manual QA should still
+  verify character voice playback.
+- **Formats**: audio assets should use broadly supported formats such as `.wav`
+  or `.ogg`. WebKitGTK uses GStreamer underneath, so target systems need the
+  required `gstreamer` plugin sets installed.
+
+## Compatibility Boundaries
 
 - Full Wayland click-through parity.
 - Guaranteed desktop capture on every compositor.
@@ -283,7 +321,7 @@ Linux features. It also keeps Windows behavior stable while Linux support grows.
 - Cross-compiling Linux artifacts from Windows.
 - Replacing Tauri/WebKitGTK with another shell.
 
-## Open Questions
+## Decisions To Revalidate Before Linux Release Evidence
 
 - First supported baseline: Ubuntu 22.04, Ubuntu 24.04, Debian 12, or Arch?
 - Should Linux default to `normal_window` instead of `desktop_overlay`?

@@ -1,5 +1,9 @@
 # Elaina Rust Object Architecture Roadmap
 
+Archived note: this is a historical object-architecture migration route. The
+current authority is [OBJECT_ARCHITECTURE_STATUS.md](../OBJECT_ARCHITECTURE_STATUS.md)
+and [CORE_INTERNAL_BOUNDARY_STANDARD.md](../reference/CORE_INTERNAL_BOUNDARY_STANDARD.md).
+
 ## 1. Goal
 
 This project is moving from a feature-stack architecture to an object-system architecture.
@@ -362,7 +366,7 @@ Already closed by the v2.3.0 hardening pass:
 
 Remaining priorities:
 
-- Maintain the Rust core organization cleanup tracked in [archive/CORE_ORGANIZATION_REFACTOR_PLAN.md](./archive/CORE_ORGANIZATION_REFACTOR_PLAN.md): the root-module cleanup, compatibility re-export removal, Life split, Memory split, and provider relocation are done; next work is only residual boundary drift control.
+- Maintain the Rust core organization cleanup tracked in [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md): the root-module cleanup, compatibility re-export removal, Life split, Memory split, and provider relocation are done; next work is only residual boundary drift control.
 - Audit large high-churn files when touched, but split them only when responsibilities are mixed or local reasoning has become difficult. File length alone is not a release blocker.
 - Keep managed-window and other frontend operations behind protocol/window-shell shims; route any new raw invoke surface through the established command boundary.
 - Execute the next productization loop: real QQ sandbox smoke, paired mobile-device identity, LAN/event streaming design, and outbound status reply hardening.

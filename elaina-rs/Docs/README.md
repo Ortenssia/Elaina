@@ -1,38 +1,50 @@
-# Elaina Documentation Index
+# Elaina Rust Documentation
 
-This directory is the active documentation surface. Historical plans, release
-evidence, and one-off fix notes live under [archive/README.md](./archive/README.md).
+The default engineering entry point is
+[ENGINEERING_GUIDE.md](./ENGINEERING_GUIDE.md). For any code change, start
+there first: it contains the mandatory change protocol for planning, portable
+paths, OS compatibility, verification, plan updates, and per-update commits.
+Then follow its "When To Read More" table instead of opening every roadmap.
 
-## Start Here
+This directory is organized to keep daily engineering guidance small:
 
-- [OBJECT_ARCHITECTURE_STATUS.md](./OBJECT_ARCHITECTURE_STATUS.md) — current version, verified gates, and implementation status.
-- [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md) — current `crates/core` ownership and dependency rules.
-- [BACKEND_PROTOCOL.md](./BACKEND_PROTOCOL.md) — backend command/settings protocol.
+| Area | Purpose |
+|---|---|
+| [ENGINEERING_GUIDE.md](./ENGINEERING_GUIDE.md) | Mandatory pre-change protocol and default rules for implementation work. |
+| [reference/](./reference/) | Stable contracts: protocol, capability, architecture boundaries, platform behavior, and subsystem references. |
+| [programs/](./programs/) | Active execution programs with remaining product or platform work. |
+| [OBJECT_ARCHITECTURE_STATUS.md](./OBJECT_ARCHITECTURE_STATUS.md) | Current version, verified gates, completed transitions, and release-relevant status. |
+| [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md) | Release preparation checklist. |
+| [archive/](./archive/) | Historical plans, release evidence, and obsolete migration notes. |
 
-## Architecture References
+## Reading Policy
 
-- [architecture_layers/README.md](./architecture_layers/README.md) — concise per-layer ownership notes.
-- [CAPABILITY_INVENTORY.md](./CAPABILITY_INVENTORY.md) — current capability governance and registered capability surface.
-- [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md) — Life OS technical behavior and runtime surfaces.
-- [ELAINA_BROWSER_DESIGN.md](./ELAINA_BROWSER_DESIGN.md) — two-layer browser design and World artifact behavior.
+Do not treat this folder as a mandatory reading list. A maintainer should need:
 
-## Active Roadmaps
+```text
+ENGINEERING_GUIDE.md
++ at most one specialized reference/program document
++ local code
+```
 
-- [OBJECT_ARCHITECTURE_ROADMAP.md](./OBJECT_ARCHITECTURE_ROADMAP.md) — long-running object architecture route.
-- [V5_ROADMAP.md](./V5_ROADMAP.md) — Life OS roadmap.
-- [CODING_AGENT_ORCHESTRATION_PLAN.md](./CODING_AGENT_ORCHESTRATION_PLAN.md) — Codex/Claude Code orchestration route.
-- [MOBILE_APP_CONTROL_PLANE_PLAN.md](./MOBILE_APP_CONTROL_PLANE_PLAN.md) — mobile app, pairing, event transport, and QQ connector plan.
-- [SOCIAL_ACCOUNT_AGENT_PLAN.md](./SOCIAL_ACCOUNT_AGENT_PLAN.md) — social account connector, QQ bot prototype, outbound approval, and agent-coding bridge route.
-- [LINUX_COMPATIBILITY_PLAN.md](./LINUX_COMPATIBILITY_PLAN.md) — Linux build, runtime, desktop integration, packaging, and degraded-capability route.
-- [SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) — Settings productization, section-model split, navigation, form feedback, and advanced-console containment route.
+Read broader history only when investigating a regression, release gate failure,
+or architectural decision that is not explained by the current guide.
 
-## Release
+## Document Classes
 
-- [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md) — version bump and release checklist.
+| Class | Location | Authority |
+|---|---|---|
+| Daily engineering rulebook | [ENGINEERING_GUIDE.md](./ENGINEERING_GUIDE.md) | First stop for code changes. |
+| Current status | [OBJECT_ARCHITECTURE_STATUS.md](./OBJECT_ARCHITECTURE_STATUS.md) | Current truth for version, gates, and completion. |
+| Stable reference | [reference/](./reference/) | Durable contracts for subsystems and boundaries. |
+| Active program | [programs/](./programs/) | Product/platform route with remaining work. |
+| Historical record | [archive/](./archive/) | Context only; not current requirements. |
 
-## Archive Rule
+## Lifecycle Rule
 
-Do not add a new top-level doc unless it is a current standard, protocol,
-active roadmap, technical reference, or release checklist. Completed migration
-plans, historical release evidence, incident reports, and exploratory notes
-belong under [archive/](./archive/).
+A top-level document must be an entry point, status file, or release checklist.
+Everything else belongs in `reference/`, `programs/`, or `archive/`.
+
+Move completed migration plans, obsolete roadmaps, exploratory notes, and
+incident reports into [archive/](./archive/). Delete only when the content has
+no remaining explanatory value and no inbound reference.

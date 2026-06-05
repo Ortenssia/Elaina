@@ -6,13 +6,13 @@
 
 v5.8.0 is the Life OS Release Candidate release. It integrates all life dimensions (needs, emotion, energy, monologue, time, relationship, intents, narrative, environment) to co-tick in harmony, adds ForceTick and ResetState debugging tools, exposes settings actions to force state updates and reset the engine, and bumps the readiness/release gates. Current validation target: `npm run build` from `Web/`, then `cargo check --workspace`, `cargo test -p elaina-core` (303 passed, 6 ignored), `npm run check:release-gate`, `npm run smoke:readiness`, and `npm run smoke:v4-release`. The workspace check expects `Web/dist` to exist because the Tauri crate embeds the frontend path during context generation.
 
-Technical implementation notes for the current Life OS are maintained in [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md).
+Technical implementation notes for the current Life OS are maintained in [LIFE_OS_TECHNICAL.md](./reference/LIFE_OS_TECHNICAL.md).
 
 ## Linux Compatibility
 
-Phases L0 through L6 of the [LINUX_COMPATIBILITY_PLAN.md](./LINUX_COMPATIBILITY_PLAN.md) are fully implemented, validated, and integrated, closing the linux_compatibility readiness gate. The Linux compatibility gates and release checks are verified.
+Phases L0 through L6 of the [LINUX_COMPATIBILITY_PLAN.md](./reference/LINUX_COMPATIBILITY_PLAN.md) are fully implemented, validated, and integrated, closing the linux_compatibility readiness gate. The Linux compatibility gates and release checks are verified.
 
-Current documentation entry point: [README.md](./README.md). Current core boundary standard: [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUNDARY_STANDARD.md). The root-module cleanup tracked in [archive/CORE_ORGANIZATION_REFACTOR_PLAN.md](./archive/CORE_ORGANIZATION_REFACTOR_PLAN.md) is complete: runtime, domain, infra, ops, and interface ownership are explicit, compatibility re-exports have been removed, and retired Main/Shared/UI layer notes are consolidated under [architecture_layers/README.md](./architecture_layers/README.md). Follow-up convergence has also moved `LumosEngine` into `engine/life`, Life persistence into `infra/life_persistence.rs`, provider clients into `infra/providers`, and repository/provider-backed memory workflows into `service/memory`. Remaining work is residual boundary maintenance, not a blocker for the root organization plan.
+Current documentation entry point: [README.md](./README.md). Current core boundary standard: [CORE_INTERNAL_BOUNDARY_STANDARD.md](./reference/CORE_INTERNAL_BOUNDARY_STANDARD.md). The root-module cleanup tracked in [archive/CORE_ORGANIZATION_REFACTOR_PLAN.md](./archive/CORE_ORGANIZATION_REFACTOR_PLAN.md) is complete: runtime, domain, infra, ops, and interface ownership are explicit, compatibility re-exports have been removed, and retired Main/Shared/UI layer notes are consolidated under [architecture_layers/README.md](./reference/architecture_layers/README.md). Follow-up convergence has also moved `LumosEngine` into `engine/life`, Life persistence into `infra/life_persistence.rs`, provider clients into `infra/providers`, and repository/provider-backed memory workflows into `service/memory`. Remaining work is residual boundary maintenance, not a blocker for the root organization plan.
 
 v5.8.0 foundation highlights:
 - Co-ticking integration: integrates needs, emotion, energy, monologue, time, relationship, intents, narrative, and environment to tick in harmony.
@@ -82,8 +82,8 @@ v5.5.0 foundation highlights:
 - Lightweight page-reader cache writes to `Characters/Elaina/World/Browser/page_cache`.
 - Elaina's self-managed TODO board writes to `Characters/Elaina/World/TODO.md`.
 - Scheduler state persists under `Characters/Elaina/World/Runtime/scheduler_state.json`, with legacy `Data/Runtime/scheduler_state.json` migration when needed.
-- coding-agent orchestration backend (all 9 capabilities, Slices A–E, Closure Loops 1–6) is complete: worktree-first session start with PID persistence, `CodingToolAdapter` trait with fake/Codex/Claude/MCP implementations, `collect_diff` covering staged+unstaged+untracked changes, `approve_step` executing typed actions (commit/merge/push/reset/delete+dep/danger command execution through `spawn_logged_command` when approval context carries a concrete command string), durable control daemon for same-runtime follow-up delivery with daemon→CLI follow-up→recorded-only fallback chain, restart recovery module producing `lost_process` terminal cause for dead-PID sessions, `settings_read { scope: "coding_agent_recovery_status" }`, MCP bridge with retry and standard error codes (`mcp_contract::error_codes`), mobile `dispatch_mobile_command` Tauri entrypoint plus optional localhost HTTP relay with shared-token auth, dialogue coding-intent planned-session approval flow, and OS Console coding-agent panel with full session/message/approval/diff/artifact/recovery/PlanCardPreview control surface. Remaining product-maturity work (dedicated mobile app, LAN/remote pairing and device registry, event streaming, real QQ/message-channel external smoke, MCP JSON-RPC server extraction, WSL/Sandbox isolation) is documented in [CODING_AGENT_ORCHESTRATION_PLAN.md](./CODING_AGENT_ORCHESTRATION_PLAN.md), [MOBILE_APP_CONTROL_PLANE_PLAN.md](./MOBILE_APP_CONTROL_PLANE_PLAN.md), and [SOCIAL_ACCOUNT_AGENT_PLAN.md](./SOCIAL_ACCOUNT_AGENT_PLAN.md).
-- social-account agent local foundation is complete: Rust DTO/storage/settings scopes, Web social-account settings surface, TypeScript `social-connector` sidecar, QQ sandbox webhook receiver, env secret loading, allowlist/rate/replay policy, health reporting, and mobile-compatible coding-agent command dispatch are implemented and documented in [SOCIAL_ACCOUNT_AGENT_PLAN.md](./SOCIAL_ACCOUNT_AGENT_PLAN.md). The remaining gap is external productization: real QQ sandbox credentials/webhook smoke, outbound status reply polish, production Ed25519 webhook verification, paired mobile-device identity, and mobile app control-plane rollout.
+- coding-agent orchestration backend (all 9 capabilities, Slices A–E, Closure Loops 1–6) is complete: worktree-first session start with PID persistence, `CodingToolAdapter` trait with fake/Codex/Claude/MCP implementations, `collect_diff` covering staged+unstaged+untracked changes, `approve_step` executing typed actions (commit/merge/push/reset/delete+dep/danger command execution through `spawn_logged_command` when approval context carries a concrete command string), durable control daemon for same-runtime follow-up delivery with daemon→CLI follow-up→recorded-only fallback chain, restart recovery module producing `lost_process` terminal cause for dead-PID sessions, `settings_read { scope: "coding_agent_recovery_status" }`, MCP bridge with retry and standard error codes (`mcp_contract::error_codes`), mobile `dispatch_mobile_command` Tauri entrypoint plus optional localhost HTTP relay with shared-token auth, dialogue coding-intent planned-session approval flow, and OS Console coding-agent panel with full session/message/approval/diff/artifact/recovery/PlanCardPreview control surface. Remaining product-maturity work (dedicated mobile app, LAN/remote pairing and device registry, event streaming, real QQ/message-channel external smoke, MCP JSON-RPC server extraction, WSL/Sandbox isolation) is documented in [CODING_AGENT_ORCHESTRATION_PLAN.md](./programs/CODING_AGENT_ORCHESTRATION_PLAN.md), [MOBILE_APP_CONTROL_PLANE_PLAN.md](./programs/MOBILE_APP_CONTROL_PLANE_PLAN.md), and [SOCIAL_ACCOUNT_AGENT_PLAN.md](./programs/SOCIAL_ACCOUNT_AGENT_PLAN.md).
+- social-account agent local foundation is complete: Rust DTO/storage/settings scopes, Web social-account settings surface, TypeScript `social-connector` sidecar, QQ sandbox webhook receiver, env secret loading, allowlist/rate/replay policy, health reporting, and mobile-compatible coding-agent command dispatch are implemented and documented in [SOCIAL_ACCOUNT_AGENT_PLAN.md](./programs/SOCIAL_ACCOUNT_AGENT_PLAN.md). The remaining gap is external productization: real QQ sandbox credentials/webhook smoke, outbound status reply polish, production Ed25519 webhook verification, paired mobile-device identity, and mobile app control-plane rollout.
 
 ## V3 Transition
 
@@ -334,7 +334,7 @@ Historical v3 transition notes are archived in [archive/V3_TRANSITION_FRAMEWORK.
 ## Completed
 
 - Added the formal roadmap:
-  - `Docs/OBJECT_ARCHITECTURE_ROADMAP.md`
+  - `Docs/archive/OBJECT_ARCHITECTURE_ROADMAP.md`
 - Added the core interface module:
   - `Src/Core/interface/mod.rs`
   - `Src/Core/interface/object.rs`
@@ -370,7 +370,7 @@ Historical v3 transition notes are archived in [archive/V3_TRANSITION_FRAMEWORK.
 - Added plugin manifest security metadata (`source_id`, `trusted`, `permissions`) and surfaced declared/missing plugin capability permissions in the Security settings tab.
 - Added runtime `SecurityGuard` authorization/audit events, persistent `security_audit_log` review data, and persistent scoped/expiring plugin `security_grants` with Security-tab grant/revoke controls.
 - Added backend protocol v0.3:
-  - `Docs/BACKEND_PROTOCOL.md`
+  - `Docs/reference/BACKEND_PROTOCOL.md`
   - versioned command/result/event envelopes
   - structured protocol errors
   - operation lifecycle statuses
@@ -524,7 +524,7 @@ Future features should attach to this object layer instead of being added direct
 
 The v4 companion platform push is closed at `object-architecture-v4.4.0`. Elaina has a body and tools: object protocol, task/action loop, scheduler, proactive modes, World artifacts, browser, memory explainability, and semantic event pipeline.
 
-The next line of work is tracked in [V5_ROADMAP.md](./V5_ROADMAP.md): v5.x gives Elaina a **mind and life** — internal state that evolves independently of user input, emotions with inertia, private thoughts, time awareness, relationship evolution, autonomous intentions, life narrative, and environmental awareness.
+The next line of work is tracked in [V5_ROADMAP.md](./programs/V5_ROADMAP.md): v5.x gives Elaina a **mind and life** — internal state that evolves independently of user input, emotions with inertia, private thoughts, time awareness, relationship evolution, autonomous intentions, life narrative, and environmental awareness.
 
 The active v4 push is closed:
 - `settings_read { scope: "readiness_gate" }` now returns `object-architecture-v5.5.0` and includes Lumos engine, internal monologue, daily rhythm, relationship model, and LifeIntent checks.
@@ -604,7 +604,7 @@ The V5 line begins. The Lumos Engine adds a persistent internal state model that
 - **Frontend operator surface**: `useSettingsController`, `useSettingsPanelBinding`, `SettingsPanel`, and `SettingsTabOSConsole` expose an OS Console Coding Agents panel with session counts/list/detail, log tail, diff/artifacts/control-result, diagnostics, start confirmation for non-fake adapters, inspect, message, cancel, structured PlanCardPreview pending approval approve/reject, and discard controls.
 - **Read-only capabilities**: `capability.coding_agent_read_status` + `capability.coding_agent_read_log_tail` are registered with `agent_usable: false`, `dialogue_routable: true`, and `mobile_requestable: true`.
 - **Protocol route**: `BACKEND_PROTOCOL.md` now records the coding-agent command targets, session settings scopes, event payload expectations, PC/mobile command parity, mobile command-envelope normalization, Tauri mobile dispatch entrypoint, approval rules, and MCP extraction boundary.
-- **Current gap**: the coding-agent backend is executable and verified. The QQ/message-channel connector now has a local TypeScript sidecar foundation, so productization moves to real QQ sandbox smoke, dedicated mobile app, LAN/remote pairing and device registry, WebSocket/SSE event streaming, MCP JSON-RPC/server extraction, and WSL/Sandbox isolation. The mobile product route is tracked in [MOBILE_APP_CONTROL_PLANE_PLAN.md](./MOBILE_APP_CONTROL_PLANE_PLAN.md), and the social connector route is tracked in [SOCIAL_ACCOUNT_AGENT_PLAN.md](./SOCIAL_ACCOUNT_AGENT_PLAN.md).
+- **Current gap**: the coding-agent backend is executable and verified. The QQ/message-channel connector now has a local TypeScript sidecar foundation, so productization moves to real QQ sandbox smoke, dedicated mobile app, LAN/remote pairing and device registry, WebSocket/SSE event streaming, MCP JSON-RPC/server extraction, and WSL/Sandbox isolation. The mobile product route is tracked in [MOBILE_APP_CONTROL_PLANE_PLAN.md](./programs/MOBILE_APP_CONTROL_PLANE_PLAN.md), and the social connector route is tracked in [SOCIAL_ACCOUNT_AGENT_PLAN.md](./programs/SOCIAL_ACCOUNT_AGENT_PLAN.md).
 
 ### v5 runway
 

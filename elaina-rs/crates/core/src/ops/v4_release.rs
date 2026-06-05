@@ -92,7 +92,7 @@ pub fn build_v4_release_gate_snapshot(
     let backend_protocol = V4BackendProtocolGate {
         current_protocol_version: current_protocol_version.clone(),
         target_protocol_version: "elaina.backend.v1.0",
-        candidate_contract_doc: "Docs/BACKEND_PROTOCOL.md#31-v10-candidate-contract",
+        candidate_contract_doc: "Docs/reference/BACKEND_PROTOCOL.md#31-v10-candidate-contract",
         envelope_fields: vec![
             "protocol_version",
             "id",

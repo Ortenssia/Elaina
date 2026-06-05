@@ -30,9 +30,9 @@ This file codifies what must be verified and updated before every version bump. 
 ### 3. Documentation (must be synchronized)
 
 - [ ] `Docs/OBJECT_ARCHITECTURE_STATUS.md` — version string updated to the new version
-- [ ] `Docs/V5_ROADMAP.md` — roadmap status updated if the release changes Life OS scope
-- [ ] `Docs/BACKEND_PROTOCOL.md` and `Docs/CAPABILITY_INVENTORY.md` — reviewed if protocol or capability surfaces changed
-- [ ] `Docs/CORE_INTERNAL_BOUNDARY_STANDARD.md` — review if core module ownership or dependency rules changed
+- [ ] `Docs/programs/V5_ROADMAP.md` — roadmap status updated if the release changes Life OS scope
+- [ ] `Docs/reference/BACKEND_PROTOCOL.md` and `Docs/reference/CAPABILITY_INVENTORY.md` — reviewed if protocol or capability surfaces changed
+- [ ] `Docs/reference/CORE_INTERNAL_BOUNDARY_STANDARD.md` — review if core module ownership or dependency rules changed
 - [ ] `Docs/PRERELEASE_CHECKLIST.md` — this file; review for any needed updates
 - [ ] `elaina-rs/README.md` — review for accuracy (dependencies, structure, commands)
 - [ ] `elaina-rs/crates/core/src/ops/release_gate.rs` — release-gate target and baseline strings updated if applicable
@@ -46,7 +46,7 @@ object-architecture-vX.Y.Z → object-architecture-v<NEXT>.<NEXT>.<NEXT>
 
 Files that typically contain version strings:
 - `Docs/OBJECT_ARCHITECTURE_STATUS.md`
-- `Docs/V5_ROADMAP.md`
+- `Docs/programs/V5_ROADMAP.md`
 - `crates/core/src/ops/release_gate.rs`
 - `crates/core/src/runtime/readiness_gate.rs` (readiness gate `version` field)
 

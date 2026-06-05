@@ -17,7 +17,7 @@ const files = {
   releaseGate: read("crates", "core", "src", "ops", "release_gate.rs"),
   proactiveOs: read("crates", "core", "src", "service", "proactive_os.rs"),
   diagnostics: read("crates", "core", "src", "ops", "diagnostics.rs"),
-  browserDesign: read("Docs", "ELAINA_BROWSER_DESIGN.md"),
+  browserDesign: read("Docs", "reference", "ELAINA_BROWSER_DESIGN.md"),
   webSearch: read("crates", "core", "src", "service", "agent", "web_search.rs"),
   worldArtifacts: read("crates", "core", "src", "service", "agent", "world_artifacts.rs"),
   agentCapabilities: read("crates", "core", "src", "service", "agent", "capabilities.rs"),
@@ -25,7 +25,7 @@ const files = {
   windowManager: read("crates", "tauri", "src", "window_manager.rs"),
   readme: read("README.md"),
   roadmapDoc: read("Docs", "archive", "V4_ROADMAP.md"),
-  v5RoadmapDoc: read("Docs", "V5_ROADMAP.md"),
+  v5RoadmapDoc: read("Docs", "programs", "V5_ROADMAP.md"),
   v3Release: read("crates", "core", "src", "ops", "v3_release.rs"),
   v4Release: read("crates", "core", "src", "ops", "v4_release.rs"),
   v4Smoke: read("crates", "core", "src", "bin", "v4_release_smoke.rs"),
@@ -357,7 +357,7 @@ if (!files.settingsLumos.includes("Life Story") || !files.settingsLumos.includes
   violations.push("v5.6 OS Console must display the Life Story timeline and Diary Timeline");
 }
 
-const V5_ROADMAP = read("Docs", "V5_ROADMAP.md");
+const V5_ROADMAP = read("Docs", "programs", "V5_ROADMAP.md");
 if (!V5_ROADMAP.includes("Lumos") || !V5_ROADMAP.includes("object-architecture-v5.8.0")) {
   violations.push("V5 roadmap must define Lumos and the v5.8.0 target");
 }

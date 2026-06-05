@@ -6,7 +6,7 @@ Baseline: `object-architecture-v4.4.0`
 
 Current release gate: `object-architecture-v5.8.0`
 
-Current technical notes: [LIFE_OS_TECHNICAL.md](./LIFE_OS_TECHNICAL.md)
+Current technical notes: [LIFE_OS_TECHNICAL.md](../reference/LIFE_OS_TECHNICAL.md)
 
 Product surface name: **Lumos**. Historical roadmap language may still refer to
 the internal Rust engine type `LumosEngine`, but UI, Settings, release-gate

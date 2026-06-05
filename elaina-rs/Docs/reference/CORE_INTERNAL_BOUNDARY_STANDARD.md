@@ -4,7 +4,7 @@ This document is the next-stage standard after the top-level `crates/core` clean
 
 The root module layout is now stable. New work should focus on keeping each internal folder honest: domain code describes the model, engine code advances agent behavior, service code exposes application abilities, runtime code hosts the process, and infra code connects external resources.
 
-Historical cleanup plan: [archive/CORE_ORGANIZATION_REFACTOR_PLAN.md](./archive/CORE_ORGANIZATION_REFACTOR_PLAN.md)
+Historical cleanup plan: [archive/CORE_ORGANIZATION_REFACTOR_PLAN.md](../archive/CORE_ORGANIZATION_REFACTOR_PLAN.md)
 
 ## Current Goal
 
@@ -608,7 +608,7 @@ When moving or renaming core modules, update:
 - this document
 - the affected `Docs/architecture_layers/*/README.md`
 - `Docs/PRERELEASE_CHECKLIST.md` if release-gate or readiness paths change
-- `Docs/LIFE_OS_TECHNICAL.md` or roadmap docs if Life OS paths change
+- `Docs/reference/LIFE_OS_TECHNICAL.md` or roadmap docs if Life OS paths change
 
 Avoid documenting temporary compatibility paths as if they are permanent. If a compatibility path is introduced, write:
 

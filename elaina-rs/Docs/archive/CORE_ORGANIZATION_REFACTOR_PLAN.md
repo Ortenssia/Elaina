@@ -11,7 +11,7 @@
 
 This document is the migration plan for turning the Rust core layout into a structure that matches how the system actually works today.
 
-Next-stage internal boundary rules live in [CORE_INTERNAL_BOUNDARY_STANDARD.md](../CORE_INTERNAL_BOUNDARY_STANDARD.md). The phased code-movement plan lives in [CORE_BOUNDARY_CONVERGENCE_PLAN.md](./CORE_BOUNDARY_CONVERGENCE_PLAN.md). These standards define the local-first rule for future changes: start in the owner folder, expand only when a boundary is crossed, and require wider review for interface, runtime policy, persistence, protocol, or bootstrap changes.
+Next-stage internal boundary rules live in [CORE_INTERNAL_BOUNDARY_STANDARD.md](../reference/CORE_INTERNAL_BOUNDARY_STANDARD.md). The phased code-movement plan lives in [CORE_BOUNDARY_CONVERGENCE_PLAN.md](./CORE_BOUNDARY_CONVERGENCE_PLAN.md). These standards define the local-first rule for future changes: start in the owner folder, expand only when a boundary is crossed, and require wider review for interface, runtime policy, persistence, protocol, or bootstrap changes.
 
 ## Current Completion Status
 
@@ -507,7 +507,7 @@ Known current formatting risk:
 ## Immediate Next Actions
 
 1. Treat this document as the completed historical root organization plan.
-2. Use [CORE_INTERNAL_BOUNDARY_STANDARD.md](../CORE_INTERNAL_BOUNDARY_STANDARD.md) as the active rulebook for new core movement.
+2. Use [CORE_INTERNAL_BOUNDARY_STANDARD.md](../reference/CORE_INTERNAL_BOUNDARY_STANDARD.md) as the active rulebook for new core movement.
 3. Use [CORE_BOUNDARY_CONVERGENCE_PLAN.md](./CORE_BOUNDARY_CONVERGENCE_PLAN.md) as the completed phase log and maintenance checklist for boundary drift.
 4. Keep `infra/loader/bootstrap.rs` as a thin composition root; move any new policy logic into runtime, domain, engine, or services instead of expanding bootstrap.
 5. If tightening further, address only the residual audit edges above: memory config ownership, Life persistence inversion, proactive OS placement, and bootstrap thinness.
