@@ -605,36 +605,31 @@ impl DialogueService {
             }
         }
 
-        // Recover from streaming parser punct-only JA by reparsing entire buffer
-        if ja_accum.trim().is_empty() || !crate::service::speech::tts::is_speakable_text(&ja_accum)
-        {
-            let fallback =
-                crate::service::dialogue::bilingual_parser::parse_bilingual(&parser.buffer());
-            if !fallback.ja_text.trim().is_empty()
-                && crate::service::speech::tts::is_speakable_text(&fallback.ja_text)
-            {
-                tracing::info!(
-                    "JA recovered from final bilingual parse (original JA was {:?})",
-                    ja_accum
-                );
-                let recovered = fallback.ja_text.trim().to_string();
-                if fallback.action_text != "none" {
-                    event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
-                        action: fallback.action_text.clone(),
-                    }));
-                }
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
-                    text: recovered.clone(),
-                }));
-                ja_accum = recovered;
-                if zh_accum.trim().is_empty() && !fallback.zh_text.trim().is_empty() {
-                    zh_accum = fallback.zh_text.trim().to_string();
-                    event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
-                        text: zh_accum.clone(),
-                    }));
-                }
-            }
+        let parsed = crate::service::dialogue::bilingual_parser::parse_bilingual(&parser.buffer());
+        let had_streaming_ja = !ja_accum.trim().is_empty();
+        let had_streaming_zh = !zh_accum.trim().is_empty();
+        let final_ja = select_final_stream_voice_text(&ja_accum, &parsed.ja_text);
+        let final_zh = select_more_complete_final_text(&zh_accum, &parsed.zh_text);
+
+        if final_ja != ja_accum.trim() {
+            tracing::info!(
+                "Final dialogue parse completed JA voice text: streaming_chars={}, final_chars={}",
+                compact_text_len(&ja_accum),
+                compact_text_len(&final_ja)
+            );
         }
+        if !had_streaming_ja && !final_ja.is_empty() {
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
+                text: final_ja.clone(),
+            }));
+        }
+        if !had_streaming_zh && !final_zh.is_empty() {
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
+                text: final_zh.clone(),
+            }));
+        }
+        ja_accum = final_ja;
+        zh_accum = final_zh;
 
         event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
 
@@ -642,18 +637,14 @@ impl DialogueService {
             display_zh: zh_accum.clone(),
             display_ja: ja_accum.clone(),
             voice_text: ja_accum.clone(),
-            mood: "Normal".to_string(),
-            action_labels: Vec::new(),
+            mood: parsed.mood,
+            action_labels: parsed.action_labels,
             raw: parser.buffer().clone(),
             metadata: std::collections::HashMap::new(),
             ja_text: ja_accum.clone(),
             zh_text: zh_accum.clone(),
-            action_text: "none".to_string(),
+            action_text: parsed.action_text,
         };
-        let parsed = crate::service::dialogue::bilingual_parser::parse_bilingual(&parser.buffer());
-        final_reply.mood = parsed.mood;
-        final_reply.action_labels = parsed.action_labels;
-        final_reply.action_text = parsed.action_text;
 
         let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
         let _ = pipeline.process(&mut final_reply);
@@ -714,6 +705,39 @@ impl AppObject for DialogueService {
     fn metadata(&self) -> &ObjectMetadata {
         &self.metadata
     }
+}
+
+fn select_final_stream_voice_text(streaming_ja: &str, parsed_ja: &str) -> String {
+    let streaming = streaming_ja.trim();
+    let parsed = parsed_ja.trim();
+    if parsed.is_empty() || !crate::service::speech::tts::is_speakable_text(parsed) {
+        return streaming.to_string();
+    }
+    if streaming.is_empty() || !crate::service::speech::tts::is_speakable_text(streaming) {
+        return parsed.to_string();
+    }
+    if compact_text_len(parsed) >= compact_text_len(streaming) {
+        parsed.to_string()
+    } else {
+        streaming.to_string()
+    }
+}
+
+fn select_more_complete_final_text(streaming_text: &str, parsed_text: &str) -> String {
+    let streaming = streaming_text.trim();
+    let parsed = parsed_text.trim();
+    if parsed.is_empty() {
+        return streaming.to_string();
+    }
+    if streaming.is_empty() || compact_text_len(parsed) >= compact_text_len(streaming) {
+        parsed.to_string()
+    } else {
+        streaming.to_string()
+    }
+}
+
+fn compact_text_len(text: &str) -> usize {
+    text.chars().filter(|ch| !ch.is_whitespace()).count()
 }
 
 async fn dispatch_dialogue_tool_call(
@@ -883,6 +907,25 @@ mod tests {
             match_mode: "substring".into(),
             case_sensitive: false,
         }
+    }
+
+    #[test]
+    fn final_stream_voice_text_prefers_complete_final_parse() {
+        let parsed = crate::service::dialogue::bilingual_parser::parse_bilingual(
+            "【MOOD】\nNormal\n【ZH】\n这是第一句。这是第二句。\n【JA】\n最初の文です。続きの文もあります",
+        );
+
+        let selected = select_final_stream_voice_text("最初の文です。", &parsed.ja_text);
+
+        assert_eq!(selected, "最初の文です。続きの文もあります");
+    }
+
+    #[test]
+    fn final_stream_voice_text_keeps_longer_streaming_text() {
+        let selected =
+            select_final_stream_voice_text("最初の文です。続きもあります。", "最初の文です。");
+
+        assert_eq!(selected, "最初の文です。続きもあります。");
     }
 
     #[tokio::test]
