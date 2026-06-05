@@ -21,6 +21,7 @@ export interface CompanionStageModel {
   isControlsVisible: boolean;
   keyboardOpen: boolean;
   mascotMood: string;
+  mascotOnlyCapture: boolean;
   mediaBusy: boolean;
   micActive: boolean;
   motionGroup: string;
@@ -389,6 +390,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     isControlsVisible,
     keyboardOpen,
     mascotMood,
+    mascotOnlyCapture,
     mediaBusy,
     micActive,
     motionGroup,
@@ -504,7 +506,7 @@ export default function CompanionStage(props: CompanionStageProps) {
 
   return (
     <>
-      {isLayoutEditable && (
+      {isLayoutEditable && !mascotOnlyCapture && (
         <div className="fixed top-4 right-4 z-[10000] flex gap-2 pointer-events-auto">
           <button
             onClick={handleResetLayout}
@@ -521,6 +523,7 @@ export default function CompanionStage(props: CompanionStageProps) {
         </div>
       )}
 
+      {!mascotOnlyCapture && (
       <DraggableWrapper
         id="badges"
         baseRect={baseRects.badges}
@@ -544,7 +547,9 @@ export default function CompanionStage(props: CompanionStageProps) {
           onResetLayout={handleResetLayout}
         />
       </DraggableWrapper>
+      )}
 
+      {!mascotOnlyCapture && (
       <DraggableWrapper
         id="bubble"
         baseRect={baseRects.bubble}
@@ -560,7 +565,9 @@ export default function CompanionStage(props: CompanionStageProps) {
           actionText={bubbleActionText}
         />
       </DraggableWrapper>
+      )}
 
+      {!mascotOnlyCapture && (
       <DraggableWrapper
         id="userBubble"
         baseRect={baseRects.userBubble}
@@ -575,8 +582,9 @@ export default function CompanionStage(props: CompanionStageProps) {
           bubbleText={userBubbleText || (isLayoutEditable ? "这是一条用户气泡示例，用于调整布局位置。" : "")}
         />
       </DraggableWrapper>
+      )}
 
-      {systemNotice ? (
+      {!mascotOnlyCapture && systemNotice ? (
         <div className="absolute right-[20px] top-[74px] max-w-[420px] px-3 py-2 text-xs font-semibold text-zinc-100 bg-black/70 border border-white/15 rounded-xl shadow-lg z-50 pointer-events-none">
           {systemNotice}
         </div>
@@ -585,7 +593,7 @@ export default function CompanionStage(props: CompanionStageProps) {
       <DraggableWrapper
         id="mascot"
         baseRect={baseRects.mascot}
-        isEditable={isLayoutEditable}
+        isEditable={isLayoutEditable && !mascotOnlyCapture}
         offset={layoutOffsets.mascot || { x: 0, y: 0 }}
         onOffsetChange={handleOffsetChange}
         onScaleChange={handleScaleChange}
@@ -602,6 +610,7 @@ export default function CompanionStage(props: CompanionStageProps) {
         />
       </DraggableWrapper>
 
+      {!mascotOnlyCapture && (
       <DraggableWrapper
         id="chatPanel"
         baseRect={baseRects.chatPanel}
@@ -624,7 +633,9 @@ export default function CompanionStage(props: CompanionStageProps) {
           onOpenHistory={onOpenHistory}
         />
       </DraggableWrapper>
+      )}
 
+      {!mascotOnlyCapture && (
       <CameraPreview
         panelRef={cameraPreviewRef}
         cameraOpen={cameraOpen}
@@ -633,7 +644,9 @@ export default function CompanionStage(props: CompanionStageProps) {
         cameraVideoRef={cameraVideoRef}
         onCapture={onCaptureCameraFrame}
       />
+      )}
 
+      {!mascotOnlyCapture && (
       <DraggableWrapper
         id="controlBar"
         baseRect={baseRects.controlBar}
@@ -665,6 +678,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           onHoverChange={onControlBarHoverChange}
         />
       </DraggableWrapper>
+      )}
     </>
   );
 }

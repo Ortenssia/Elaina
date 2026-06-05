@@ -15,6 +15,7 @@ export const useCompanionInputMedia = ({
 }: CompanionInputMediaOptions) => {
   const [micActive, setMicActive] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [mascotOnlyCapture, setMascotOnlyCapture] = useState(false);
   const [mediaBusy, setMediaBusy] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const micChunksRef = useRef<Blob[]>([]);
@@ -102,11 +103,22 @@ export const useCompanionInputMedia = ({
   };
 
   const handleDesktopVision = async (includeMascot: boolean) => {
+    let captureUiSuppressed = false;
     try {
       setMediaBusy(true);
       setStatusText("thinking");
       showSystemNotice(includeMascot ? "我会连同自己一起看一眼桌面。" : "我先藏起来看一眼你的桌面。", 3000);
+      if (includeMascot) {
+        captureUiSuppressed = true;
+        setMascotOnlyCapture(true);
+        await new Promise((resolve) => window.setTimeout(resolve, 180));
+      }
       const imagePath = await commandBus.captureDesktop({ include_mascot: includeMascot });
+      if (captureUiSuppressed) {
+        captureUiSuppressed = false;
+        setMascotOnlyCapture(false);
+        await new Promise((resolve) => window.setTimeout(resolve, 40));
+      }
       await commandBus.analyzeVision({
         instruction: includeMascot
           ? "请用中文简短描述这张桌面截图，注意其中包含桌宠角色本身。"
@@ -117,6 +129,10 @@ export const useCompanionInputMedia = ({
       setMediaBusy(false);
       setStatusText("ready");
       showSystemNotice("截屏或视觉分析失败：" + err, 8000);
+    } finally {
+      if (captureUiSuppressed) {
+        setMascotOnlyCapture(false);
+      }
     }
   };
 
@@ -250,6 +266,7 @@ export const useCompanionInputMedia = ({
     cameraVideoRef,
     captureCameraFrame,
     handleDesktopVision,
+    mascotOnlyCapture,
     mediaBusy,
     micActive,
     setMediaBusy,

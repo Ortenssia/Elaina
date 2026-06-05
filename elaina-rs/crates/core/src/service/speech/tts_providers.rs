@@ -112,12 +112,43 @@ pub async fn synthesize_style_bert(
             query.push(("speaker_name", "Elaina"));
         }
 
-        let resp = client
+        let mut resp = client
             .post("http://127.0.0.1:5000/voice")
             .query(&query)
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        if resp.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY && style != "Neutral" {
+            let body = resp.text().await.unwrap_or_default();
+            let body_lower = body.to_ascii_lowercase();
+            if body_lower.contains("style") && body_lower.contains("not found") {
+                tracing::warn!(
+                    "Style-Bert style={} is unavailable for this model; retrying with Neutral",
+                    style
+                );
+                let mut fallback_query = query.clone();
+                for (key, value) in fallback_query.iter_mut() {
+                    if *key == "style" {
+                        *value = "Neutral";
+                    }
+                }
+                resp = client
+                    .post("http://127.0.0.1:5000/voice")
+                    .query(&fallback_query)
+                    .send()
+                    .await?;
+            } else {
+                return Err(crate::AppError::Api(format!(
+                    "Style-Bert-VITS2 request failed with HTTP 422: {body}"
+                )));
+            }
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(crate::AppError::Api(format!(
+                "Style-Bert-VITS2 request failed with HTTP {status}: {body}"
+            )));
+        }
         let bytes = resp.bytes().await?.to_vec();
         if !looks_like_audio(&bytes, "wav") {
             return Err(crate::AppError::Api(

@@ -1,9 +1,12 @@
 #[cfg(test)]
 mod soak_tests {
+    use crate::infra::loader::bootstrap::bootstrap;
+    use crate::infra::loader::config::RuntimeConfig;
     use crate::interface::bus::EventBus;
     use crate::interface::command::{AppCommand, CommandHandler, CommandKind};
     use crate::interface::new_protocol_id;
-    use crate::infra::loader::bootstrap::bootstrap;
+    use crate::service::speech::tts_providers::synthesize_style_bert;
+    use crate::service::speech::tts_wav::looks_like_audio;
 
     #[tokio::test]
     #[ignore]
@@ -38,6 +41,21 @@ mod soak_tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn soak_tts_style_bert_happy_falls_back_to_neutral() {
+        let audio = synthesize_style_bert(
+            "これはハッピーな音声合成のフォールバック確認です。",
+            "Happy",
+            None,
+            &RuntimeConfig::default(),
+        )
+        .await
+        .expect("Style-Bert Happy fallback should synthesize through Neutral");
+
+        assert!(looks_like_audio(&audio, "wav"));
     }
 
     #[tokio::test]
