@@ -210,3 +210,53 @@ export function ttsServiceIdForProvider(provider: string) {
   if (normalized === "gpt-sovits-v4") return "gpt-sovits-v4";
   return "style-bert-vits2-jpextra";
 }
+
+// ── GPT-SoVITS model helpers ──
+
+export function isGptSovitsProvider(provider?: string): boolean {
+  const normalized = normalizeTtsProvider(provider ?? "").toLowerCase();
+  return normalized.startsWith("gpt-sovits");
+}
+
+export interface GptSovitsWeights {
+  gptWeight: string;
+  sovitsWeight: string;
+}
+
+export function parseGptSovitsModel(model: string): GptSovitsWeights {
+  if (!model || model === "default" || !model.includes("|")) {
+    return { gptWeight: "default", sovitsWeight: "default" };
+  }
+  const parts = model.split("|").map((s) => s.trim());
+  return {
+    gptWeight: parts[0] || "default",
+    sovitsWeight: parts[1] || "default",
+  };
+}
+
+export function joinGptSovitsModel(gptWeight: string, sovitsWeight: string): string {
+  if (gptWeight === "default" && sovitsWeight === "default") return "default";
+  if (!gptWeight || gptWeight === "default") return "default";
+  if (!sovitsWeight || sovitsWeight === "default") return "default";
+  return `${gptWeight} | ${sovitsWeight}`;
+}
+
+export function gptWeightOptions(modelOptions: string[]): string[] {
+  const set = new Set<string>();
+  for (const opt of modelOptions) {
+    if (opt === "default" || !opt.includes("|")) continue;
+    const gpt = opt.split("|")[0].trim();
+    if (gpt) set.add(gpt);
+  }
+  return Array.from(set);
+}
+
+export function sovitsWeightOptions(modelOptions: string[]): string[] {
+  const set = new Set<string>();
+  for (const opt of modelOptions) {
+    if (opt === "default" || !opt.includes("|")) continue;
+    const sovits = opt.split("|")[1]?.trim();
+    if (sovits) set.add(sovits);
+  }
+  return Array.from(set);
+}

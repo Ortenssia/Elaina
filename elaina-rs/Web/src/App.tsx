@@ -25,7 +25,7 @@ import { useWindowShell } from "./Service/useWindowShell";
 import { isManagedWindowId, type AppWindowTarget } from "./Service/managedWindows";
 import { useFirstRunWizard } from "./Service/useFirstRunWizard";
 import SetupWizard from "./UI/SetupWizard";
-import { normalizeTtsProvider, normalizeTtsSpeechModeForProvider } from "./Service/tts";
+import { normalizeTtsProvider, normalizeTtsSpeechModeForProvider, isGptSovitsProvider } from "./Service/tts";
 import { useConfirmable } from "./UI/Settings/useConfirmable";
 
 const BUILD_MARK = "rs-ui-2026-05-26-voice-interactive";
@@ -169,6 +169,17 @@ export function MainWindow() {
     const shouldUseBackendVoiceText = ttsSpeechMode === "ja_only";
     const backendVoiceText = voiceOverride?.text.trim() ?? "";
     const speech = shouldUseBackendVoiceText ? (backendVoiceText || result.speech) : (result.speech || backendVoiceText);
+
+    // For GPT-SoVITS in ja_only mode, skip TTS if speech has no Japanese kana
+    // to avoid sending Chinese text with text_lang="ja" which causes HTTP 400
+    if (
+      speech &&
+      isGptSovitsProvider(ttsProvider) &&
+      ttsSpeechMode === "ja_only" &&
+      !/[\u3040-\u309f\u30a0-\u30ff]/.test(speech)
+    ) {
+      return;
+    }
 
     if (speak && speech && voiceEnabled) {
       speechBubbles.clearBubbleTimer();

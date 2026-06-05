@@ -1,7 +1,12 @@
 import React from "react";
 import {
   INTERACTION_LANGUAGE_OPTIONS,
+  isGptSovitsProvider,
   normalizeTtsSpeechModeForProvider,
+  parseGptSovitsModel,
+  joinGptSovitsModel,
+  gptWeightOptions,
+  sovitsWeightOptions,
   ttsSpeechModeOptionsForProvider,
   type RuntimeConfig,
   type ModelRoute,
@@ -186,6 +191,110 @@ const RouteCard: React.FC<RouteCardProps> = ({
   </article>
 );
 
+interface GptSovitsRouteCardProps {
+  routeKey: RouteKey;
+  label: string;
+  description: string;
+  route: ModelRoute;
+  providerOptions: string[];
+  modelOptions: string[];
+  modelPresets: Record<string, string[]>;
+  onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
+}
+
+const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
+  routeKey,
+  label,
+  description,
+  route,
+  providerOptions,
+  modelOptions,
+  modelPresets,
+  onUpdateRoute,
+}) => {
+  const weights = parseGptSovitsModel(route.model);
+  const gptOpts = gptWeightOptions(modelOptions);
+  const sovitsOpts = sovitsWeightOptions(modelOptions);
+
+  return (
+    <article className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3.5">
+      <div className="mb-2.5 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-sm font-bold text-[var(--elaina-text-main)]">{label}</div>
+          <div className="mt-0.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">{description}</div>
+        </div>
+        <span className={`flex-shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${routeStatusClass(route)}`}>
+          {routeStatusLabel(route)}
+        </span>
+      </div>
+      <label className="mb-2.5 block min-w-0">
+        <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
+          提供商
+        </span>
+        <select
+          value={route.provider}
+          onChange={(e) => {
+            const provider = e.target.value;
+            const model = modelPresets[provider]?.[0] ?? route.model;
+            onUpdateRoute(routeKey, { provider, model });
+          }}
+          className={modelInputClass}
+        >
+          {providerOptions.map((provider) => (
+            <option key={provider} value={provider}>
+              {provider}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <label className="min-w-0">
+          <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
+            GPT 权重
+          </span>
+          <select
+            value={weights.gptWeight}
+            onChange={(e) =>
+              onUpdateRoute(routeKey, {
+                model: joinGptSovitsModel(e.target.value, weights.sovitsWeight),
+              })
+            }
+            className={modelInputClass}
+          >
+            <option value="default">default</option>
+            {gptOpts.map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="min-w-0">
+          <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
+            SoVITS 权重
+          </span>
+          <select
+            value={weights.sovitsWeight}
+            onChange={(e) =>
+              onUpdateRoute(routeKey, {
+                model: joinGptSovitsModel(weights.gptWeight, e.target.value),
+              })
+            }
+            className={modelInputClass}
+          >
+            <option value="default">default</option>
+            {sovitsOpts.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+    </article>
+  );
+};
+
 export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   settingsTab,
   runtimeConfig,
@@ -256,19 +365,38 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                     <div className="mt-0.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">{group.subtitle}</div>
                   </div>
                   <div className="grid gap-2.5 p-3">
-                    {group.routes.map(([key, label, description]) => (
-                      <RouteCard
-                        key={key}
-                        routeKey={key}
-                        label={label}
-                        description={description}
-                        route={runtimeConfig[key]}
-                        providerOptions={onRouteProviderOptions(key)}
-                        modelOptions={onRouteModelOptions(key)}
-                        modelPresets={modelPresets}
-                        onUpdateRoute={onUpdateRoute}
-                      />
-                    ))}
+                    {group.routes.map(([key, label, description]) => {
+                      const route = runtimeConfig[key];
+                      const isGptSovits = key === "tts_primary" && isGptSovitsProvider(route.provider);
+                      if (isGptSovits) {
+                        return (
+                          <GptSovitsRouteCard
+                            key={key}
+                            routeKey={key}
+                            label={label}
+                            description={description}
+                            route={route}
+                            providerOptions={onRouteProviderOptions(key)}
+                            modelOptions={onRouteModelOptions(key)}
+                            modelPresets={modelPresets}
+                            onUpdateRoute={onUpdateRoute}
+                          />
+                        );
+                      }
+                      return (
+                        <RouteCard
+                          key={key}
+                          routeKey={key}
+                          label={label}
+                          description={description}
+                          route={route}
+                          providerOptions={onRouteProviderOptions(key)}
+                          modelOptions={onRouteModelOptions(key)}
+                          modelPresets={modelPresets}
+                          onUpdateRoute={onUpdateRoute}
+                        />
+                      );
+                    })}
                   </div>
                 </section>
               ))}

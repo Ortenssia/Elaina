@@ -531,6 +531,10 @@ impl Capability for TtsService {
 #[cfg(test)]
 mod tests {
     use super::fnv1a_64;
+    use super::strip_inner_voice;
+    use super::super::tts_providers::{
+        has_japanese_kana, is_speakable_text, normalize_tts_provider,
+    };
 
     #[test]
     fn fnv1a_64_is_deterministic() {
@@ -555,5 +559,109 @@ mod tests {
     #[test]
     fn fnv1a_64_empty_vs_nonempty() {
         assert_ne!(fnv1a_64(b""), fnv1a_64(b"a"));
+    }
+
+    // ── GPT-SoVITS provider normalization tests ──
+
+    #[test]
+    fn normalize_tts_provider_gpt_sovits_v2proplus() {
+        let r = normalize_tts_provider("GPT-SoVITS-V2ProPlus").unwrap();
+        assert_eq!(r, "gpt-sovits-v2proplus");
+    }
+
+    #[test]
+    fn normalize_tts_provider_gpt_sovits_v2_pro_plus_alias() {
+        let r = normalize_tts_provider("gpt-sovits-v2-pro-plus").unwrap();
+        assert_eq!(r, "gpt-sovits-v2proplus");
+    }
+
+    #[test]
+    fn normalize_tts_provider_gpt_sovits_v4() {
+        let r = normalize_tts_provider("GPT-SoVITS-V4").unwrap();
+        assert_eq!(r, "gpt-sovits-v4");
+    }
+
+    #[test]
+    fn normalize_tts_provider_style_bert() {
+        let r = normalize_tts_provider("Style-Bert-VITS2-JPEXTRA").unwrap();
+        assert_eq!(r, "style-bert-vits2-jpextra");
+    }
+
+    #[test]
+    fn normalize_tts_provider_speechapi_legacy() {
+        let r = normalize_tts_provider("SpeechAPI").unwrap();
+        assert_eq!(r, "style-bert-vits2-jpextra");
+    }
+
+    #[test]
+    fn normalize_tts_provider_unknown_rejected() {
+        assert!(normalize_tts_provider("unknown-provider").is_err());
+    }
+
+    // ── GPT-SoVITS text validation tests ──
+
+    #[test]
+    fn is_speakable_text_valid() {
+        assert!(is_speakable_text("hello"));
+        assert!(is_speakable_text("こんにちは"));
+        assert!(is_speakable_text("你好世界"));
+    }
+
+    #[test]
+    fn is_speakable_text_too_short() {
+        assert!(!is_speakable_text("a"));
+        assert!(!is_speakable_text(""));
+        assert!(!is_speakable_text("！"));
+    }
+
+    #[test]
+    fn has_japanese_kana_hiragana() {
+        assert!(has_japanese_kana("こんにちは"));
+        assert!(has_japanese_kana("hello こんにちは"));
+    }
+
+    #[test]
+    fn has_japanese_kana_katakana() {
+        assert!(has_japanese_kana("カタカナ"));
+    }
+
+    #[test]
+    fn has_japanese_kana_chinese_only_is_false() {
+        assert!(!has_japanese_kana("你好世界"));
+        assert!(!has_japanese_kana("hello world"));
+    }
+
+    // ── Strip inner voice tests ──
+
+    #[test]
+    fn strip_inner_voice_removes_parentheses() {
+        assert_eq!(strip_inner_voice("hello (whisper) world"), "hello  world");
+    }
+
+    #[test]
+    fn strip_inner_voice_removes_cn_brackets() {
+        assert_eq!(strip_inner_voice("你好（内心话）世界"), "你好世界");
+    }
+
+    #[test]
+    fn strip_inner_voice_preserves_clean_text() {
+        assert_eq!(strip_inner_voice("hello world"), "hello world");
+    }
+
+    // ── GPT-SoVITS model string tests ──
+
+    #[test]
+    fn gpt_sovits_model_split_validation() {
+        let model = "gpt_weight.ckpt | sovits_weight.pth";
+        let parts: Vec<&str> = model.split('|').map(|s| s.trim()).collect();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0], "gpt_weight.ckpt");
+        assert_eq!(parts[1], "sovits_weight.pth");
+    }
+
+    #[test]
+    fn gpt_sovits_model_default_no_pipe() {
+        let model = "default";
+        assert!(!model.contains('|'));
     }
 }

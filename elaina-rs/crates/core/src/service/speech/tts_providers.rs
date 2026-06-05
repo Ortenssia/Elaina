@@ -166,6 +166,15 @@ pub async fn synthesize_gpt_sovits(
     ref_audio: &Path,
     config: &RuntimeConfig,
 ) -> Result<Vec<u8>> {
+    // Reject empty or non-speakable text before calling the external service
+    let clean_text = text.trim();
+    if !is_speakable_text(clean_text) {
+        return Err(crate::AppError::Api(format!(
+            "GPT-SoVITS synthesis rejected: text is empty or has no speakable content (len={})",
+            text.len()
+        )));
+    }
+
     let model_str = &config.tts_primary.model;
     if model_str.contains('|') {
         let cache_map = CURRENT_GPT_SOVITS_WEIGHTS
@@ -196,29 +205,15 @@ pub async fn synthesize_gpt_sovits(
                 let gpt_rel_path = format!("{}/{}", gpt_folder, gpt_name);
                 let sovits_rel_path = format!("{}/{}", sovits_folder, sovits_name);
 
-                let set_gpt_url = if provider == "gpt-sovits-v4" {
-                    format!(
-                        "http://127.0.0.1:9881/set_gpt_weights?weights_path={}",
-                        gpt_rel_path
-                    )
-                } else {
-                    format!(
-                        "http://127.0.0.1:9880/set_gpt_weights?weights_path={}",
-                        gpt_rel_path
-                    )
-                };
-
-                let set_sovits_url = if provider == "gpt-sovits-v4" {
-                    format!(
-                        "http://127.0.0.1:9881/set_sovits_weights?weights_path={}",
-                        sovits_rel_path
-                    )
-                } else {
-                    format!(
-                        "http://127.0.0.1:9880/set_sovits_weights?weights_path={}",
-                        sovits_rel_path
-                    )
-                };
+                let port: u16 = if provider == "gpt-sovits-v4" { 9881 } else { 9880 };
+                let set_gpt_url = format!(
+                    "http://127.0.0.1:{}/set_gpt_weights?weights_path={}",
+                    port, gpt_rel_path
+                );
+                let set_sovits_url = format!(
+                    "http://127.0.0.1:{}/set_sovits_weights?weights_path={}",
+                    port, sovits_rel_path
+                );
 
                 tracing::info!(
                     "Setting GPT-SoVITS weights for {}: gpt={}, sovits={}",
@@ -227,8 +222,34 @@ pub async fn synthesize_gpt_sovits(
                     sovits_rel_path
                 );
                 let set_client = reqwest::Client::new();
-                let _ = set_client.get(&set_gpt_url).send().await;
-                let _ = set_client.get(&set_sovits_url).send().await;
+
+                let gpt_resp = set_client.get(&set_gpt_url).send().await;
+                if let Ok(resp) = gpt_resp {
+                    if !resp.status().is_success() {
+                        let status = resp.status();
+                        let body = resp.text().await.unwrap_or_default();
+                        tracing::warn!(
+                            "GPT-SoVITS set_gpt_weights failed ({}): status={}, body={}",
+                            provider,
+                            status,
+                            body
+                        );
+                    }
+                }
+
+                let sovits_resp = set_client.get(&set_sovits_url).send().await;
+                if let Ok(resp) = sovits_resp {
+                    if !resp.status().is_success() {
+                        let status = resp.status();
+                        let body = resp.text().await.unwrap_or_default();
+                        tracing::warn!(
+                            "GPT-SoVITS set_sovits_weights failed ({}): status={}, body={}",
+                            provider,
+                            status,
+                            body
+                        );
+                    }
+                }
             }
         }
     }
@@ -238,13 +259,22 @@ pub async fn synthesize_gpt_sovits(
         "bilingual" => "auto",
         _ => "ja",
     };
+
+    tracing::info!(
+        "GPT-SoVITS /tts request: provider={}, lang={}, text_len={}, weights={}",
+        provider,
+        lang,
+        clean_text.chars().count(),
+        model_str
+    );
+
     let url = if provider == "gpt-sovits-v4" {
         "http://127.0.0.1:9881/tts"
     } else {
         "http://127.0.0.1:9880/tts"
     };
     let body = serde_json::json!({
-        "text": text,
+        "text": clean_text,
         "text_lang": lang,
         "ref_audio_path": ref_audio.to_string_lossy(),
         "prompt_text": reference_prompt(ref_audio),
@@ -264,8 +294,22 @@ pub async fn synthesize_gpt_sovits(
         .post(url)
         .json(&body)
         .send()
-        .await?
-        .error_for_status()?;
+        .await?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body_text = resp.text().await.unwrap_or_default();
+        let bounded = if body_text.len() > 500 {
+            format!("{}...(truncated)", &body_text[..500])
+        } else {
+            body_text
+        };
+        return Err(crate::AppError::Api(format!(
+            "GPT-SoVITS /tts failed for provider {}: HTTP {} — {}",
+            provider, status, bounded
+        )));
+    }
+
     Ok(resp.bytes().await?.to_vec())
 }
 
