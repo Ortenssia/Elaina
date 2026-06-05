@@ -40,19 +40,50 @@ const normalizeApprovalKind = (value: string): CodingAgentApprovalKind =>
     ? value as CodingAgentApprovalKind
     : "dangerous_command";
 
+// ── Form state types ──────────────────────────────────────────────
+
+export interface StartSessionForm {
+  goal: string;
+  workspaceRoot: string;
+  adapter: string;
+}
+
+export interface SendMessageForm {
+  session: CodingAgentSession;
+  text: string;
+}
+
+export interface ApproveStepForm {
+  session: CodingAgentSession;
+  approvalId: string;
+  actionKind: CodingAgentApprovalKind;
+  granted: boolean;
+  note: string;
+}
+
+// ── Hook ───────────────────────────────────────────────────────────
+
 interface UseCodingAgentSettingsParams {
   platformCompatibility: PlatformSupportSnapshot | null;
   showSystemNotice: NoticeFn;
+  confirmAction: (message: string, options?: { confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
 
 export function useCodingAgentSettings({
   platformCompatibility,
   showSystemNotice,
+  confirmAction,
 }: UseCodingAgentSettingsParams) {
   const [codingAgentSessions, setCodingAgentSessions] = useState<CodingAgentSessionList | null>(null);
   const [codingAgentSessionDetail, setCodingAgentSessionDetail] = useState<CodingAgentSessionDetail | null>(null);
   const [codingAgentDiff, setCodingAgentDiff] = useState<CodingAgentDiffSummary | null>(null);
   const [codingAgentArtifacts, setCodingAgentArtifacts] = useState<CodingAgentArtifactsResult | null>(null);
+
+  // ── Form states ──────────────────────────────────────────────────
+
+  const [startSessionForm, setStartSessionForm] = useState<StartSessionForm | null>(null);
+  const [sendMessageForm, setSendMessageForm] = useState<SendMessageForm | null>(null);
+  const [approveStepForm, setApproveStepForm] = useState<ApproveStepForm | null>(null);
 
   const refreshCodingAgentSessions = async () => {
     try {
@@ -80,25 +111,36 @@ export function useCodingAgentSettings({
     }
   };
 
-  const startCodingAgentSession = async () => {
-    const goal = window.prompt("Coding agent goal", "Inspect the workspace and report status.");
-    if (!goal?.trim()) return;
+  // ── Start session form ───────────────────────────────────────────
+
+  const openStartSessionForm = () => {
     const defaultRoot = platformCompatibility?.asset_scope_root ||
       (platformCompatibility?.os === "linux" ? "~/Elaina" : "F:/Elaina");
-    const workspaceRoot = window.prompt("Workspace root", defaultRoot) ?? defaultRoot;
-    const adapterInput = window.prompt("Adapter", "fake") ?? "fake";
-    const adapter = adapterInput.trim() || "fake";
+    setStartSessionForm({
+      goal: "Inspect the workspace and report status.",
+      workspaceRoot: defaultRoot,
+      adapter: "fake",
+    });
+  };
+
+  const submitStartSession = async (form: StartSessionForm) => {
+    setStartSessionForm(null);
+    if (!form.goal.trim()) return;
+    const adapter = form.adapter.trim() || "fake";
+    const defaultRoot = platformCompatibility?.asset_scope_root ||
+      (platformCompatibility?.os === "linux" ? "~/Elaina" : "F:/Elaina");
     if (adapter !== "fake") {
-      const approved = window.confirm(
-        `Start ${adapter} from a dedicated coding-agent worktree? Mutation still uses ask_before_mutation.`,
+      const approved = await confirmAction(
+        `启动 ${adapter} 将从专属 worktree 运行。变更操作仍会先请求确认。`,
+        { confirmLabel: "启动" },
       );
       if (!approved) return;
     }
     try {
       await commandBus.startCodingAgentSession({
         adapter,
-        goal: goal.trim(),
-        workspaceRoot: workspaceRoot.trim() || defaultRoot,
+        goal: form.goal.trim(),
+        workspaceRoot: form.workspaceRoot.trim() || defaultRoot,
         approvalPolicy: "ask_before_mutation",
       });
       const sessions = await commandBus.readCodingAgentSessions({ limit: 20, includeArchived: true });
@@ -109,8 +151,11 @@ export function useCodingAgentSettings({
     }
   };
 
+  // ── Cancel / Discard (confirmAction) ─────────────────────────────
+
   const cancelCodingAgentSession = async (session: CodingAgentSession) => {
-    if (!window.confirm(`Cancel coding session ${session.session_id}?`)) return;
+    const approved = await confirmAction(`确定取消 coding session ${session.session_id}？`, { confirmLabel: "取消会话", danger: true });
+    if (!approved) return;
     try {
       await commandBus.cancelCodingAgentSession(session.session_id, session.adapter);
       await refreshCodingAgentSessions();
@@ -121,7 +166,8 @@ export function useCodingAgentSettings({
   };
 
   const discardCodingAgentSession = async (session: CodingAgentSession) => {
-    if (!window.confirm(`Discard coding session ${session.session_id}?`)) return;
+    const approved = await confirmAction(`确定归档 coding session ${session.session_id}？此操作无法撤销。`, { confirmLabel: "归档", danger: true });
+    if (!approved) return;
     try {
       await commandBus.discardCodingAgentSession(
         session.session_id,
@@ -135,51 +181,69 @@ export function useCodingAgentSettings({
     }
   };
 
-  const sendCodingAgentMessage = async (session: CodingAgentSession) => {
-    const text = window.prompt("Message for coding agent", "");
-    if (!text?.trim()) return;
+  // ── Send message form ────────────────────────────────────────────
+
+  const openSendMessageForm = (session: CodingAgentSession) => {
+    setSendMessageForm({ session, text: "" });
+  };
+
+  const submitSendMessage = async (form: SendMessageForm) => {
+    setSendMessageForm(null);
+    if (!form.text.trim()) return;
     try {
-      await commandBus.sendCodingAgentMessage(session.session_id, session.adapter, text.trim());
-      await inspectCodingAgentSession(session.session_id);
-      showSystemNotice(`已发送消息到 ${session.session_id}。`, 3000);
+      await commandBus.sendCodingAgentMessage(form.session.session_id, form.session.adapter, form.text.trim());
+      await inspectCodingAgentSession(form.session.session_id);
+      showSystemNotice(`已发送消息到 ${form.session.session_id}。`, 3000);
     } catch (err) {
       showSystemNotice(`发送 coding-agent 消息失败: ${err}`, 6000);
     }
   };
 
-  const approveCodingAgentStep = async (session: CodingAgentSession, granted: boolean) => {
+  // ── Approve step form ────────────────────────────────────────────
+
+  const openApproveStepForm = (session: CodingAgentSession, granted: boolean) => {
     if (!session.pending_approval) {
       showSystemNotice("当前 session 没有 pending approval。", 4000);
       return;
     }
-
     const inferredApprovalId = stringField(session.pending_approval, ["approval_id", "id"]);
-    const approvalId = inferredApprovalId || window.prompt("Approval ID", "")?.trim() || "";
-    if (!approvalId) return;
-
     const inferredKind = normalizeApprovalKind(stringField(session.pending_approval, ["action_kind", "kind"]));
-    const kindInput = window.prompt("Approval action kind", inferredKind) ?? inferredKind;
-    const actionKind = normalizeApprovalKind(kindInput.trim());
+    setApproveStepForm({
+      session,
+      approvalId: inferredApprovalId,
+      actionKind: inferredKind,
+      granted,
+      note: granted ? "Approved from Settings." : "Rejected from Settings.",
+    });
+  };
+
+  const submitApproveStep = async (form: ApproveStepForm) => {
+    setApproveStepForm(null);
+    if (!form.approvalId.trim()) return;
+    const actionKind = normalizeApprovalKind(form.actionKind);
     const targetRoot = actionKind === "merge_to_base"
-      ? session.workspace_root
-      : session.worktree_path ?? session.workspace_root;
-    const decisionLabel = granted ? "approve" : "reject";
-    if (!window.confirm(`${decisionLabel} ${actionKind} for ${session.session_id}?`)) return;
-    const note = window.prompt("Approval note", granted ? "Approved from OS Console." : "Rejected from OS Console.") ?? undefined;
+      ? form.session.workspace_root
+      : form.session.worktree_path ?? form.session.workspace_root;
+
+    const approved = await confirmAction(
+      `确定${form.granted ? "批准" : "拒绝"} ${actionKind} 操作？\nSession: ${form.session.session_id}\nWorkspace: ${targetRoot}`,
+      { confirmLabel: form.granted ? "批准" : "拒绝", danger: !form.granted },
+    );
+    if (!approved) return;
 
     try {
       await commandBus.approveCodingAgentStep({
-        sessionId: session.session_id,
-        adapter: session.adapter,
-        approvalId,
-        granted,
+        sessionId: form.session.session_id,
+        adapter: form.session.adapter,
+        approvalId: form.approvalId.trim(),
+        granted: form.granted,
         actionKind,
         workspaceRoot: targetRoot,
-        note: note?.trim() || undefined,
-        context: session.pending_approval,
+        note: form.note.trim() || undefined,
+        context: form.session.pending_approval,
       });
-      await inspectCodingAgentSession(session.session_id);
-      showSystemNotice(`已${granted ? "批准" : "拒绝"} ${approvalId}。`, 3500);
+      await inspectCodingAgentSession(form.session.session_id);
+      showSystemNotice(`已${form.granted ? "批准" : "拒绝"} ${form.approvalId.trim()}。`, 3500);
     } catch (err) {
       showSystemNotice(`处理 coding-agent approval 失败: ${err}`, 7000);
     }
@@ -193,10 +257,25 @@ export function useCodingAgentSettings({
     setCodingAgentSessions,
     refreshCodingAgentSessions,
     inspectCodingAgentSession,
-    startCodingAgentSession,
     cancelCodingAgentSession,
     discardCodingAgentSession,
-    sendCodingAgentMessage,
-    approveCodingAgentStep,
+
+    // Start session form
+    startSessionForm,
+    openStartSessionForm,
+    submitStartSession,
+    closeStartSessionForm: () => setStartSessionForm(null),
+
+    // Send message form
+    sendMessageForm,
+    openSendMessageForm,
+    submitSendMessage,
+    closeSendMessageForm: () => setSendMessageForm(null),
+
+    // Approve step form
+    approveStepForm,
+    openApproveStepForm,
+    submitApproveStep,
+    closeApproveStepForm: () => setApproveStepForm(null),
   };
 }

@@ -9,6 +9,11 @@ import type {
 } from "../Service/tts";
 import type { ClearScopes, NewLoreDraft, RouteKey, SettingsTab } from "../Service/settingsTypes";
 import type {
+  StartSessionForm,
+  SendMessageForm,
+  ApproveStepForm,
+} from "../Service/settings/codingAgentSettings";
+import type {
   ActionPlan,
   ProviderDescriptor,
   CapabilityDescriptor,
@@ -120,6 +125,9 @@ export interface SettingsPanelModel {
   codingAgentSessionDetail: CodingAgentSessionDetail | null;
   codingAgentDiff: CodingAgentDiffSummary | null;
   codingAgentArtifacts: CodingAgentArtifactsResult | null;
+  startSessionForm: StartSessionForm | null;
+  sendMessageForm: SendMessageForm | null;
+  approveStepForm: ApproveStepForm | null;
   tasks: TaskRecord[];
   actionPlans: ActionPlan[];
   memoryProfile: MemoryProfile | null;
@@ -160,6 +168,12 @@ export interface SettingsPanelActions {
   onDiscardCodingAgentSession: (session: CodingAgentSession) => void;
   onSendCodingAgentMessage: (session: CodingAgentSession) => void;
   onApproveCodingAgentStep: (session: CodingAgentSession, granted: boolean) => void;
+  onSubmitStartSession: (form: StartSessionForm) => void;
+  onCloseStartSessionForm: () => void;
+  onSubmitSendMessage: (form: SendMessageForm) => void;
+  onCloseSendMessageForm: () => void;
+  onSubmitApproveStep: (form: ApproveStepForm) => void;
+  onCloseApproveStepForm: () => void;
   onRunSchedulerJob: (id: string) => void;
   onEnableSchedulerJob: (id: string) => void;
   onDisableSchedulerJob: (id: string) => void;
@@ -218,6 +232,9 @@ function renderTabContent(
           codingAgentSessionDetail={codingAgentSessionDetail}
           codingAgentDiff={codingAgentDiff}
           codingAgentArtifacts={codingAgentArtifacts}
+          startSessionForm={model.startSessionForm}
+          sendMessageForm={model.sendMessageForm}
+          approveStepForm={model.approveStepForm}
           onRefreshCodingAgentSessions={actions.onRefreshCodingAgentSessions}
           onInspectCodingAgentSession={actions.onInspectCodingAgentSession}
           onStartCodingAgentSession={actions.onStartCodingAgentSession}
@@ -225,6 +242,12 @@ function renderTabContent(
           onDiscardCodingAgentSession={actions.onDiscardCodingAgentSession}
           onSendCodingAgentMessage={actions.onSendCodingAgentMessage}
           onApproveCodingAgentStep={actions.onApproveCodingAgentStep}
+          onSubmitStartSession={actions.onSubmitStartSession}
+          onCloseStartSessionForm={actions.onCloseStartSessionForm}
+          onSubmitSendMessage={actions.onSubmitSendMessage}
+          onCloseSendMessageForm={actions.onCloseSendMessageForm}
+          onSubmitApproveStep={actions.onSubmitApproveStep}
+          onCloseApproveStepForm={actions.onCloseApproveStepForm}
         />
       );
 

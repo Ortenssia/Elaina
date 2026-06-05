@@ -104,6 +104,7 @@ export const useSettingsController = ({
   const codingAgent = useCodingAgentSettings({
     platformCompatibility,
     showSystemNotice,
+    confirmAction,
   });
 
   const system = useSystemSettings({
@@ -176,6 +177,8 @@ export const useSettingsController = ({
   // ── Cross-domain actions ──────────────────────────────────────────
 
   const handleForceLifeTick = async () => {
+    const approved = await confirmAction("强制触发一次 Lumos 状态演化与事件处理？", { confirmLabel: "强制 Tick" });
+    if (!approved) return;
     try {
       const updated = await commandBus.forceLifeTick();
       lumos.setEnvironmentState(updated);
@@ -188,6 +191,8 @@ export const useSettingsController = ({
   };
 
   const handleResetLifeState = async () => {
+    const approved = await confirmAction("确定将 Lumos 状态重置为出厂设定？所有生命状态数据将被清除。", { confirmLabel: "重置", danger: true });
+    if (!approved) return;
     try {
       const res = await commandBus.resetLifeState();
       if (res.success) {
