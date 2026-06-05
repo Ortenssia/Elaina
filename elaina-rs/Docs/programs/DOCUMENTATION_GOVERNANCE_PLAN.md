@@ -15,6 +15,63 @@ Keep the engineering documentation usable as a daily work guide:
 - no top-level document unless it is an entry point, status file, or release
   checklist.
 
+## Update Record: Startup Build Sync Rule
+
+Scope:
+
+- Add a mandatory post-build rule so verified Windows Tauri `.exe` artifacts are
+  synchronized to the configured Startup launch location.
+
+Affected surfaces:
+
+- `Docs/ENGINEERING_GUIDE.md`
+
+Path/OS compatibility check:
+
+- The rule explicitly forbids hard-coded user profile paths.
+- The rule requires platform path helpers or a documented deployment script for
+  Windows Startup resolution.
+- Linux and macOS must use equivalent autostart/launch entries or record the
+  feature as `unsupported` or `degraded`.
+
+Implementation steps:
+
+1. Add the Startup sync rule to the mandatory change protocol.
+2. Add Startup sync to the default workflow and functional verification gate.
+3. Add `Startup sync plan` and `Startup sync result` to planning/result
+   templates.
+
+Verification:
+
+- `npm --prefix Web run check:release-gate`.
+
+Real-run plan:
+
+- Not applicable; this is a documentation-only update.
+
+Startup sync plan:
+
+- Not applicable; this update does not produce a new application build.
+
+Rollback/follow-up risks:
+
+- Future build scripts must implement the rule through platform-aware helpers
+  rather than copying to a hard-coded Windows path.
+- The current rule records the requirement; script automation may still need a
+  separate implementation pass if no existing deployment script covers Startup
+  synchronization.
+
+Result:
+
+- `ENGINEERING_GUIDE.md` now requires successful Windows Tauri builds to sync
+  the verified `.exe` to the configured Startup launch location through
+  platform-aware path resolution.
+- Planning/result templates now include Startup sync plan/result fields.
+- `npm --prefix Web run check:release-gate` passed.
+- Real-run result: not applicable; this was a documentation-only update.
+- Startup sync result: not applicable; this update did not produce a new
+  application build.
+
 ## Update Record: Mandatory Change Protocol Audit
 
 Scope:

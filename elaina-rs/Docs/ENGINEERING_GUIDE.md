@@ -33,6 +33,12 @@ These rules apply before every code change.
    observed result. If the app cannot be run, stop and record the blocker rather
    than treating automated checks as sufficient. Document-only updates may use
    documentation link checks and release gates instead.
+7. **Sync built startup executable**: after a successful Windows Tauri build,
+   copy or replace the built `.exe` in the configured Startup launch location so
+   the next user session runs the verified build. Resolve the Startup location
+   through platform path helpers or a documented deployment script; never hard
+   code a user profile path. On Linux or macOS, use the platform's equivalent
+   autostart/launch entry or record the feature as `unsupported` or `degraded`.
 
 ## Default Workflow
 
@@ -44,8 +50,11 @@ These rules apply before every code change.
 5. Run the smallest automated gate that covers the touched surface.
 6. For functional changes, rebuild and run the app to verify the behavior in
    practice.
-7. Update the plan with results, problems, and remaining risks.
-8. Commit the completed small update before beginning the next one.
+7. For successful Windows Tauri builds, sync the verified `.exe` to the Startup
+   launch location through a platform-aware path or script.
+8. Update the plan with results, problems, Startup sync status, and remaining
+   risks.
+9. Commit the completed small update before beginning the next one.
 
 ## When To Read More
 
@@ -105,7 +114,7 @@ actually touch.
 | Frontend only | `npm --prefix Web run build` or the narrower check that covers the edited surface |
 | Protocol/settings/capability/release marker | `npm --prefix Web run check:release-gate` |
 | Tauri shell/window/platform behavior | `cargo check --workspace` plus the relevant manual or smoke path |
-| Functional behavior | Automated gate plus real app rebuild and local run verification |
+| Functional behavior | Automated gate plus real app rebuild, Startup sync where applicable, and local run verification |
 | Documentation only | Maintained Markdown link check and any affected release gate |
 | Release preparation | [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md) |
 
@@ -132,6 +141,7 @@ Path/OS compatibility check:
 Implementation steps:
 Verification:
 Real-run plan:
+Startup sync plan:
 Rollback/follow-up risks:
 ```
 
@@ -141,13 +151,15 @@ Minimum result record:
 Changed:
 Verified:
 Real-run result:
+Startup sync result:
 Problems encountered:
 Remaining risks/follow-up:
 Commit:
 ```
 
-For document-only updates, `Real-run result` may be `not applicable`; include
-the documentation checks and release gates that were run.
+For document-only updates, `Real-run result` and `Startup sync result` may be
+`not applicable`; include the documentation checks and release gates that were
+run.
 
 ## Documentation Policy
 
