@@ -3324,6 +3324,9 @@ Changed:
 - Replaced forced `.to("cuda")` placement with `device_map=auto`.
 - Added explicit local-asset preflight, HTTP 503 asset errors, and detailed
   `/model_status` diagnostics.
+- Bound the official weight load to the compatibility repository's explicit
+  dynamic model-class reference so Transformers does not search the weight
+  repository for conversion code.
 - Added the previously ignored Higgs adapter script to version control so the
   service implementation is reproducible.
 
@@ -3343,15 +3346,25 @@ Verified:
 - Started an isolated adapter verification process and confirmed `/tts`
   returns HTTP 503 with actionable `hf download` commands instead of the stale
   repository's HTTP 500 missing-weight error.
+- Downloaded the official model to
+  `D:\XAnyLabeling\cache\huggingface\hub\models--bosonai--higgs-audio-v3-tts-4b`
+  and the audio tokenizer to
+  `D:\XAnyLabeling\cache\huggingface\hub\models--bosonai--higgs-audio-v2-tokenizer`.
+- Confirmed the post-download asset preflight returns an empty missing list.
+- Completed live direct zero-shot Higgs synthesis and generated a valid
+  `134444`-byte WAV at
+  `Data/Runtime/release_evidence/higgs_audio_v3_live.wav`.
+- Confirmed the loaded service reports `model_loaded=true`,
+  `device_map=auto`, and no last error.
 - `git diff --check`
 - `node elaina-rs\scripts\check-planning-record.mjs`
 
 Real-run result:
 
-- The adapter repair is active and correctly diagnoses the remaining external
-  asset requirement.
-- Live synthesis remains blocked until the official 9.32 GB TTS weights and
-  806 MB audio-tokenizer weights are installed.
+- The adapter repair and official assets complete live direct zero-shot
+  synthesis successfully.
+- Rust selected-provider synthesis with reference audio remains blocked by the
+  existing 90-second client timeout, addressed next in Step 27B.
 
 Problems encountered:
 
@@ -3364,8 +3377,9 @@ Problems encountered:
 
 Remaining risks/follow-up:
 
-- The compatibility model class plus official Boson AI weights cannot be
-  proven end to end until the external assets are downloaded.
+- The compatibility model class plus official Boson AI weights are proven for
+  direct zero-shot synthesis; reference-audio synthesis through the Rust
+  provider still requires the Step 27B timeout repair.
 - The RTX 4070 Laptop GPU has 8 GB VRAM and had less than 1 GB free during
   verification, so automatic CPU offload may be slow. The live Higgs smoke
   must confirm that automatic placement is sufficient.
@@ -3380,3 +3394,4 @@ Remaining risks/follow-up:
 Commit:
 
 - `step-27a-repair-higgs-official-model-source`
+- `step-27a-bind-official-higgs-weights`

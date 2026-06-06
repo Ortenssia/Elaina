@@ -114,6 +114,11 @@ def load_model():
                 trust_remote_code=True,
                 local_files_only=LOCAL_FILES_ONLY,
             )
+            model_class_ref = compat_config.auto_map.get("AutoModelForCausalLM")
+            if model_class_ref and "--" not in model_class_ref:
+                compat_config.auto_map["AutoModelForCausalLM"] = (
+                    f"{COMPAT_REPO}--{model_class_ref}"
+                )
             compat_config.audio_tokenizer_id = AUDIO_TOKENIZER_REPO
             tokenizer = AutoTokenizer.from_pretrained(
                 MODEL_REPO,
