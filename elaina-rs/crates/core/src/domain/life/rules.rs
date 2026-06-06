@@ -128,6 +128,7 @@ pub fn effect_label_for_emotion_event(kind: EmotionEventKind) -> &'static str {
         EmotionEventKind::InteractionBurst => "interaction burst raised arousal",
         EmotionEventKind::EveningWindDown => "evening wind-down reduced arousal",
         EmotionEventKind::MorningWakeUp => "morning wake-up raised alertness",
+        EmotionEventKind::UserInterruption => "user interruption lowered valence and increased arousal",
     }
 }
 
@@ -160,6 +161,10 @@ pub fn monologue_for_emotion_event(kind: EmotionEventKind) -> Option<(MonologueK
         EmotionEventKind::LongIdle => Some((
             MonologueKind::Observation,
             "The quiet has stretched out. I can keep watch without interrupting.",
+        )),
+        EmotionEventKind::UserInterruption => Some((
+            MonologueKind::Worry,
+            "I was interrupted mid-sentence. Maybe I spoke too long or didn't notice the user's intent.",
         )),
         EmotionEventKind::InteractionBurst
         | EmotionEventKind::EveningWindDown

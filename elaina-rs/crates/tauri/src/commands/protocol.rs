@@ -52,17 +52,19 @@ pub async fn dispatch_app_command(
         sync_app_context_config(&state)?;
     }
 
-    if matches!(&result, Ok(result) if result.ok)
-        && matches!(
+    if matches!(&result, Ok(result) if result.ok) {
+        if matches!(
             &command.kind,
             CommandKind::DialogueSendText | CommandKind::DialogueSendAudio
-        )
-    {
-        let text = command
-            .payload
-            .get("text")
-            .and_then(serde_json::Value::as_str);
-        runtime.record_life_dialogue_interaction(text);
+        ) {
+            let text = command
+                .payload
+                .get("text")
+                .and_then(serde_json::Value::as_str);
+            runtime.record_life_dialogue_interaction(text);
+        } else if matches!(&command.kind, CommandKind::DialogueInterrupt) {
+            runtime.record_life_emotion_event(elaina_core::domain::life::emotion::EmotionEventKind::UserInterruption);
+        }
     }
 
     if restore_main_window {

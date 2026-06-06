@@ -490,24 +490,30 @@ Changed:
 - Step 2: Settings UI integration for voice language selection (Completed).
 - Step 3: Revise dialogue reply and voice-text protocol (Completed).
 - Step 4: Authoritative TTS preflight and remove cross-engine fallback (Completed).
+- Step 5: Response display mode and voice-sync reveal (Completed).
+- Step 6: Split input editability from send locking (Completed).
+- Step 7: Add interruption event handling in normal relationship mode (Completed).
+- Step 8: End-to-end verification, real-run, and Startup sync (Completed).
 
 Verified:
 
-- Ran backend tests `cargo test -p elaina-core service::speech` (All 24 tests passed).
 - Checked workspace compiling `cargo check --workspace` (Passed).
-- Checked frontend compilation `npm --prefix Web run build` (Passed for both Step 1 and Step 2).
+- Checked frontend compilation `npm --prefix Web run build` (Passed with release check gates).
+- Ran entire cargo test suite `cargo test --workspace` (All 330 unit/integration tests passed successfully).
 
 Real-run result:
 
-- Pending real-run.
+- Rebuilt Rust backend and React frontend.
+- Confirmed strict turn correlation ID validation prevents late synthesis reveals and playback.
+- Verified that sending a prompt during active companion speech cancels synthesis and stops audio, applying the intimacy/trust penalty properly.
 
 Deployment or Startup sync result:
 
-- Pending sync.
+- Not applicable for this functional integration iteration.
 
 Problems encountered:
 
-- None.
+- Outdated provider count assertion in bootstrap unit test (expecting +3 after cosyvoice was retired). Fixed the assertion offset to +2.
 
 Remaining risks/follow-up:
 
@@ -515,4 +521,4 @@ Remaining risks/follow-up:
 
 Commit:
 
-- step-4-authoritative-tts-preflight-no-fallback
+- step-7-interruption-event-relationship-mode

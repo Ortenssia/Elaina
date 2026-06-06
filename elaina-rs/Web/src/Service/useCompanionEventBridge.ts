@@ -7,7 +7,7 @@ import type { TtsServiceStatus } from "./tts";
 interface CompanionDialogueStreamController {
   appendJa: (text: string) => void;
   appendZh: (text: string) => void;
-  beginStream: (mood?: string) => void;
+  beginStream: (mood?: string, operationId?: string) => void;
   clearIdleTimer: () => void;
   finish: (speak?: boolean) => { hasVoice: boolean; mood: string; speech: string };
   markFinalized: () => void;
@@ -15,6 +15,9 @@ interface CompanionDialogueStreamController {
   scheduleIdleFinish: (finish: () => void, durationMs?: number) => void;
   setAction: (action: string) => void;
   setMood: (mood: string) => void;
+  startReveal: (operationId: string) => void;
+  revealFullText: () => void;
+  getCurrentTurnId: () => string | null;
 }
 
 interface CompanionAudioController {
@@ -152,12 +155,13 @@ export const useCompanionEventBridge = ({
       resetVoiceTextGate();
       dialogueStream.markFinalized();
       dialogueStream.clearIdleTimer();
+      dialogueStream.revealFullText();
     }
 
     if (effect.dialogueBeginMood) {
       resetVoiceTextGate();
       streamOpenRef.current = true;
-      dialogueStream.beginStream(effect.dialogueBeginMood);
+      dialogueStream.beginStream(effect.dialogueBeginMood, effect.operationId);
     }
     if (effect.zhText) {
       streamOpenRef.current = true;
@@ -198,16 +202,28 @@ export const useCompanionEventBridge = ({
     if (effect.asrText) {
       bubbles.showUserBubble(effect.asrText, 7000);
     }
+    if (effect.role === "speech" && (effect.phase === "failed" || effect.phase === "cancelled")) {
+      dialogueStream.revealFullText();
+    }
     if (effect.ttsWavPath !== undefined) {
+      const activeTurnId = dialogueStream.getCurrentTurnId();
+      if (!activeTurnId || effect.operationId !== activeTurnId) {
+        console.warn("TTS WAV ignored: operation ID mismatch or no active turn", effect.operationId, activeTurnId);
+        return;
+      }
+
       if (!effect.ttsWavPath) {
         setStatusText("ready");
-        bubbles.scheduleBubbleHide(2000);
+        dialogueStream.revealFullText();
       } else {
         setStatusText("speaking");
         bubbles.clearBubbleTimer();
+        dialogueStream.startReveal(effect.operationId);
         audio.playWav(effect.ttsWavPath, () => {
-          setStatusText("ready");
-          bubbles.scheduleBubbleHide(1500);
+          if (dialogueStream.getCurrentTurnId() === effect.operationId) {
+            setStatusText("ready");
+            bubbles.scheduleBubbleHide(1500);
+          }
         });
       }
     }

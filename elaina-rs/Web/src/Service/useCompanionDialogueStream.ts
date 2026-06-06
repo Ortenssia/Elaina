@@ -17,6 +17,7 @@ interface CompanionDialogueStreamOptions {
   ttsProvider?: string;
   ttsSpeechMode: string;
   voiceEnabled: boolean;
+  responseDisplayMode?: string;
 }
 
 interface FinishDialogueResult {
@@ -26,6 +27,13 @@ interface FinishDialogueResult {
   speech: string;
 }
 
+const splitIntoSegments = (text: string): string[] => {
+  const regex = /[^。！？!?\n\r]+[。！？!?\n\r]*/g;
+  const matches = text.match(regex);
+  if (!matches) return [text];
+  return matches.map((m) => m.trim()).filter(Boolean);
+};
+
 export const useCompanionDialogueStream = ({
   bubbles,
   interactionLanguage,
@@ -34,6 +42,7 @@ export const useCompanionDialogueStream = ({
   ttsProvider,
   ttsSpeechMode,
   voiceEnabled,
+  responseDisplayMode = "instant",
 }: CompanionDialogueStreamOptions) => {
   const idleTimerRef = useRef<number | null>(null);
   const finalizedRef = useRef(true);
@@ -41,11 +50,19 @@ export const useCompanionDialogueStream = ({
   const jaRef = useRef("");
   const moodRef = useRef("Normal");
   const actionRef = useRef("none");
+  const currentTurnIdRef = useRef<string | null>(null);
+
+  const pendingBubbleTextRef = useRef("");
+  const pendingSegmentsRef = useRef<string[]>([]);
+  const revealedSegmentsRef = useRef<string[]>([]);
+  const revealTimerRef = useRef<number | null>(null);
+
   const optionsRef = useRef({
     interactionLanguage,
     ttsProvider,
     ttsSpeechMode,
     voiceEnabled,
+    responseDisplayMode,
   });
 
   useEffect(() => {
@@ -54,8 +71,9 @@ export const useCompanionDialogueStream = ({
       ttsProvider,
       ttsSpeechMode,
       voiceEnabled,
+      responseDisplayMode,
     };
-  }, [interactionLanguage, ttsProvider, ttsSpeechMode, voiceEnabled]);
+  }, [interactionLanguage, ttsProvider, ttsSpeechMode, voiceEnabled, responseDisplayMode]);
 
   const clearIdleTimer = useCallback(() => {
     if (idleTimerRef.current) {
@@ -64,20 +82,35 @@ export const useCompanionDialogueStream = ({
     }
   }, []);
 
+  const clearReveal = useCallback(() => {
+    if (revealTimerRef.current) {
+      clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = null;
+    }
+    pendingBubbleTextRef.current = "";
+    pendingSegmentsRef.current = [];
+    revealedSegmentsRef.current = [];
+  }, []);
+
   const beginStream = useCallback(
-    (mood: string = "Normal") => {
+    (mood: string = "Normal", operationId?: string) => {
       finalizedRef.current = false;
       clearIdleTimer();
+      clearReveal();
       zhRef.current = "";
       jaRef.current = "";
       moodRef.current = mood;
       actionRef.current = "none";
+      currentTurnIdRef.current = operationId || null;
       bubbles.resetBubble();
     },
-    [bubbles, clearIdleTimer],
+    [bubbles, clearIdleTimer, clearReveal],
   );
 
   const renderCurrentBubble = useCallback(() => {
+    if (optionsRef.current.responseDisplayMode === "voice_sync") {
+      return;
+    }
     const text = renderInteractionText(
       optionsRef.current.interactionLanguage,
       zhRef.current,
@@ -157,10 +190,17 @@ export const useCompanionDialogueStream = ({
       const hasVoice = Boolean(speak && speech && optionsRef.current.voiceEnabled);
 
       if (finalBubbleText) {
-        bubbles.setBubbleText(finalBubbleText);
-        bubbles.setBubbleVisible(true);
-        if (!hasVoice) {
-          bubbles.scheduleBubbleHide(bubbleDurationForText(finalBubbleText), finalBubbleText);
+        const isVoiceSync = optionsRef.current.responseDisplayMode === "voice_sync" && hasVoice;
+        if (isVoiceSync) {
+          pendingBubbleTextRef.current = finalBubbleText;
+          pendingSegmentsRef.current = splitIntoSegments(finalBubbleText);
+          revealedSegmentsRef.current = [];
+        } else {
+          bubbles.setBubbleText(finalBubbleText);
+          bubbles.setBubbleVisible(true);
+          if (!hasVoice) {
+            bubbles.scheduleBubbleHide(bubbleDurationForText(finalBubbleText), finalBubbleText);
+          }
         }
       }
 
@@ -173,6 +213,68 @@ export const useCompanionDialogueStream = ({
       setStatusText,
     ],
   );
+
+  const revealFullText = useCallback(() => {
+    clearReveal();
+    const finalBubbleText = renderInteractionText(
+      optionsRef.current.interactionLanguage,
+      zhRef.current,
+      jaRef.current,
+    );
+    if (finalBubbleText) {
+      bubbles.setBubbleText(finalBubbleText);
+      bubbles.setBubbleVisible(true);
+      bubbles.scheduleBubbleHide(bubbleDurationForText(finalBubbleText), finalBubbleText);
+    }
+  }, [bubbles, clearReveal]);
+
+  const startReveal = useCallback((operationId: string) => {
+    if (!currentTurnIdRef.current || operationId !== currentTurnIdRef.current) {
+      console.warn("Reveal ignored: operation ID mismatch", operationId, currentTurnIdRef.current);
+      return;
+    }
+
+    clearReveal();
+
+    const finalBubbleText = renderInteractionText(
+      optionsRef.current.interactionLanguage,
+      zhRef.current,
+      jaRef.current,
+    );
+    if (!finalBubbleText) return;
+
+    pendingBubbleTextRef.current = finalBubbleText;
+    pendingSegmentsRef.current = splitIntoSegments(finalBubbleText);
+    revealedSegmentsRef.current = [];
+
+    const revealNext = () => {
+      if (pendingSegmentsRef.current.length === 0) {
+        revealTimerRef.current = null;
+        return;
+      }
+
+      const segment = pendingSegmentsRef.current.shift()!;
+      revealedSegmentsRef.current.push(segment);
+      const currentShowText = revealedSegmentsRef.current.join("");
+
+      bubbles.setBubbleText(currentShowText);
+      bubbles.setBubbleVisible(true);
+
+      const charCount = segment.length;
+      const isLatin = /^[a-zA-Z0-9\s,.'"-]+$/.test(segment);
+      let delay = 1200;
+      if (isLatin) {
+        const wordCount = segment.split(/\s+/).filter(Boolean).length;
+        delay = Math.max(1200, wordCount * 300);
+      } else {
+        delay = Math.max(1200, charCount * 220);
+      }
+
+      revealTimerRef.current = window.setTimeout(revealNext, delay);
+    };
+
+    revealNext();
+  }, [bubbles, clearReveal]);
 
   const markFinalized = useCallback(() => {
     finalizedRef.current = true;
@@ -194,5 +296,9 @@ export const useCompanionDialogueStream = ({
     scheduleIdleFinish,
     setAction,
     setMood,
+    revealFullText,
+    startReveal,
+    clearReveal,
+    getCurrentTurnId: () => currentTurnIdRef.current,
   };
 };

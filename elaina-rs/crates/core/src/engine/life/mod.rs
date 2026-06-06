@@ -247,6 +247,10 @@ impl LumosEngine {
                 self.state.relationship.record_task_failure();
                 Vec::new()
             }
+            EmotionEventKind::UserInterruption => {
+                self.state.relationship.record_user_interruption();
+                Vec::new()
+            }
             _ => Vec::new(),
         };
         self.push_relationship_milestones(relationship_milestones, now);

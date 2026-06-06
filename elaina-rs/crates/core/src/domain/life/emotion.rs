@@ -70,6 +70,7 @@ pub enum EmotionEventKind {
     InteractionBurst,
     EveningWindDown,
     MorningWakeUp,
+    UserInterruption,
 }
 
 impl EmotionVector {
@@ -196,6 +197,11 @@ pub fn standard_emotion_events() -> Vec<EmotionEvent> {
         EmotionEvent {
             kind: EmotionEventKind::MorningWakeUp,
             valence_delta: 0.05,
+            arousal_delta: 0.15,
+        },
+        EmotionEvent {
+            kind: EmotionEventKind::UserInterruption,
+            valence_delta: -0.10,
             arousal_delta: 0.15,
         },
     ]

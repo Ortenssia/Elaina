@@ -1,7 +1,5 @@
 import { commandBus } from "./commandBus";
 
-const LEGACY_BACKEND_URL = "http://127.0.0.1:8000";
-
 interface CompanionVoiceAudio {
   playWav: (wavPath: string, onEnded?: () => void) => void;
   stopAudio: () => void;

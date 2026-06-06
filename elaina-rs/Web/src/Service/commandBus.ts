@@ -908,6 +908,7 @@ export interface HitRegion {
 export type CommandKind =
   | "dialogue_send_text"
   | "dialogue_send_audio"
+  | "dialogue_interrupt"
   | "camera_capture"
   | "desktop_capture"
   | "dialogue_custom_agent"
@@ -1276,6 +1277,11 @@ export const commandBus = {
 
   sendDialogueAudio: (audio: number[]) =>
     dispatchProtocolCommand("engine.dialogue", "dialogue_send_audio", { audio }, "turn").then(
+      () => undefined,
+    ),
+
+  interruptDialogue: () =>
+    dispatchProtocolCommand("engine.dialogue", "dialogue_interrupt", {}, "turn").then(
       () => undefined,
     ),
 

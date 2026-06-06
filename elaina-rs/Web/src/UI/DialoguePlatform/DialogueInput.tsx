@@ -24,12 +24,13 @@ export const DialogueInput: React.FC<DialogueInputProps> = ({
         value={inputValue}
         onChange={(e) => setInputValue(e.target.value)}
         placeholder={placeholder}
-        disabled={disabled}
         className="flex-1 bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-purple-500/50 text-zinc-100 placeholder-zinc-500 resize-none h-[48px]"
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
-            handleSendMessage();
+            if (!disabled) {
+              handleSendMessage();
+            }
           }
         }}
       />

@@ -26,6 +26,7 @@ interface UseCompanionChatControllerParams {
   setInputText: (text: string) => void;
   setStatusText: (statusText: string) => void;
   showSystemNotice: (text: string, durationMs?: number) => void;
+  statusText: string;
 }
 
 export const useCompanionChatController = ({
@@ -39,9 +40,16 @@ export const useCompanionChatController = ({
   setInputText,
   setStatusText,
   showSystemNotice,
+  statusText,
 }: UseCompanionChatControllerParams) => {
   const submitUserPrompt = useCallback(async (promptText: string, options: DialogueTextOptions = {}) => {
     if (!promptText.trim()) return;
+
+    let nextOptions = { ...options };
+    if (statusText === "speaking") {
+      void commandBus.interruptDialogue();
+      nextOptions.audioContext = "User interrupted Elaina mid-sentence while she was speaking.";
+    }
 
     setInputDisabled(true);
     dialogueStream.beginStream("Normal");
@@ -50,7 +58,7 @@ export const useCompanionChatController = ({
 
     try {
       bubbles.showUserBubble(promptText, 7000);
-      await commandBus.sendDialogueText(promptText, options);
+      await commandBus.sendDialogueText(promptText, nextOptions);
       scheduleDialogueIdleFinish(45000);
     } catch (err) {
       console.error("Chat error:", err);
@@ -68,6 +76,7 @@ export const useCompanionChatController = ({
     setInputDisabled,
     setStatusText,
     showSystemNotice,
+    statusText,
   ]);
 
   const sendPrompt = useCallback(async () => {

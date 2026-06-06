@@ -151,6 +151,7 @@ export function MainWindow() {
     ttsProvider: runtimeConfig?.tts_primary.provider,
     ttsSpeechMode: runtimeConfig?.companion.tts_speech_mode ?? "ja_only",
     voiceEnabled,
+    responseDisplayMode: runtimeConfig?.companion.response_display_mode ?? "instant",
   });
 
   const scheduleBubbleHide = (durationMs?: number) => {
@@ -178,12 +179,15 @@ export function MainWindow() {
       ttsSpeechMode === "ja_only" &&
       !/[\u3040-\u309f\u30a0-\u30ff]/.test(speech)
     ) {
+      dialogueStream.revealFullText();
       return;
     }
 
     if (speak && speech && voiceEnabled) {
       speechBubbles.clearBubbleTimer();
       void companionVoice.speakText(speech, voiceOverride?.mood ?? result.mood);
+    } else {
+      dialogueStream.revealFullText();
     }
   };
 
@@ -202,6 +206,7 @@ export function MainWindow() {
     setInputText,
     setStatusText,
     showSystemNotice,
+    statusText,
   });
   const { sendPrompt, submitUserPrompt } = companionChat;
 
