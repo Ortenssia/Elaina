@@ -45,6 +45,12 @@ const files = {
   lifeSettings: read("crates", "core", "src", "runtime", "settings", "life.rs"),
   narrativeDomain: read("crates", "core", "src", "domain", "life", "narrative.rs"),
   environmentDomain: read("crates", "core", "src", "domain", "life", "environment.rs"),
+  // TTS Pipeline Repair regression files (Step 9)
+  companionEventBridge: read("Web", "src", "Service", "useCompanionEventBridge.ts"),
+  dialogueTs: read("Web", "src", "Service", "dialogue.ts"),
+  ttsProvidersRs: read("crates", "core", "src", "service", "speech", "tts_providers.rs"),
+  ttsRs: read("crates", "core", "src", "service", "speech", "tts.rs"),
+  multimodalEngine: read("crates", "core", "src", "engine", "multimodal_engine.rs"),
 };
 // Combined runtime surface �?was runtime.rs before v3.2 modularization
 files.runtime = files.runtimeSettings + files.runtimeGate;
@@ -387,6 +393,39 @@ if (!files.lifeSettings.includes("force_life_tick") || !files.lifeSettings.inclu
 }
 if (!files.settingsLumos.includes("onForceLifeTick") || !files.settingsLumos.includes("onResetLifeState")) {
   violations.push("v5.8 OS Console must include ForceTick and ResetState UI buttons");
+}
+
+// TTS Pipeline Repair regression assertions (Step 9)
+if (!files.companionEventBridge.includes("activeSpeechOperationIdRef")) {
+  violations.push("TTS pipeline: useCompanionEventBridge must use activeSpeechOperationIdRef for two-key matching");
+}
+
+if (/speech_id\s*===\s*turn_id|turn_id\s*===\s*speech_id/.test(files.companionEventBridge)) {
+  violations.push("TTS pipeline: useCompanionEventBridge must not use direct speech_id === turn_id comparison");
+}
+
+if (files.dialogueTs.includes("tts_speech_mode")) {
+  violations.push("TTS pipeline: dialogue.ts must not have operational reads of tts_speech_mode");
+}
+
+if (!files.ttsProvidersRs.includes("AppError::Api")) {
+  violations.push("TTS pipeline: tts_providers.rs must use AppError::Api for transactional weight updates");
+}
+
+if (!files.ttsRs.includes('with_extension("tmp")')) {
+  violations.push("TTS pipeline: tts.rs must use atomic cache publication via .tmp extension");
+}
+
+if (!files.multimodalEngine.includes("SpeechCancel") && !files.multimodalEngine.includes("cancel_speech")) {
+  violations.push("TTS pipeline: multimodal_engine.rs must support speech cancellation (SpeechCancel/cancel_speech)");
+}
+
+if (!files.promptBuilder.includes("INTERRUPTION_CUE")) {
+  violations.push("TTS pipeline: prompt_builder.rs must include INTERRUPTION_CUE for interruption awareness");
+}
+
+if (!files.ttsRs.includes('model_status = "unknown".to_string()')) {
+  violations.push('TTS pipeline: tts.rs model_status for non-Higgs providers must report "unknown" not just "ready"');
 }
 
 if (violations.length > 0) {

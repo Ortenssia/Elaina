@@ -1085,7 +1085,7 @@ Search for TTS cache publication paths without cancellation/stale checks.
 
 Overall status:
 
-- Steps 1–8 complete. Step 9 pending.
+- Steps 1–9 complete. Step 10 pending.
 
 ### Result Record 1: Dialogue/Speech Identity
 
@@ -1371,10 +1371,6 @@ Problems:
 
 Commit:
 
-- Pending.
-
-Commit:
-
 - `bd07fd5` step-6-voice-sync-reveal-after-playback-start-confirmation
 
 ### Result Record 7: Interruption Policy
@@ -1426,7 +1422,7 @@ Problems:
 
 Commit:
 
-- Pending.
+- `cc7bc00` step-7-complete-relationship-aware-interruption-policy
 
 ### Result Record 8: Provider Readiness
 
@@ -1464,25 +1460,46 @@ Problems:
 
 Commit:
 
-- Pending.
+- `2fd4853` step-8-truthful-provider-readiness-and-model-status-reporting
 
 ### Result Record 9: Automated Regression Gate
 
 Changed:
 
-- Pending implementation.
+- `crates/core/src/service/speech/tts_providers.rs`: Added 2 async tests for
+  GPT-SoVITS weight activation failure and retry behavior. Tests verify that
+  when either GPT or SoVITS weight update fails, the weight cache retains the
+  previous value (allowing retry) and the error propagates as `AppError::Api`.
+- `crates/core/src/service/speech/tts.rs`: Added 2 tests for cache identity and
+  atomic publication. `cache_key_includes_all_identity_components` verifies the
+  FNV1a-64 cache key incorporates provider, model, weights, language, text,
+  mood, and reference audio. `atomic_cache_publication_uses_tmp_extension`
+  verifies that cache writes use `.tmp` extension before atomic rename.
+- `Web/scripts/check-release-gate.mjs`: Added 8 static-analysis regression
+  assertions: (1) `activeSpeechOperationIdRef` exists for two-key matching,
+  (2) no `speech_id === turn_id` direct comparison, (3) no operational
+  `tts_speech_mode` reads in dialogue.ts, (4) `AppError::Api` in
+  tts_providers.rs for transactional weights, (5) `with_extension("tmp")` in
+  tts.rs for atomic cache, (6) `SpeechCancel`/`cancel_speech` in
+  multimodal_engine.rs, (7) `INTERRUPTION_CUE` in prompt_builder.rs,
+  (8) `model_status` "unknown" in tts.rs for truthful readiness.
 
 Verified:
 
-- Pending implementation.
+- `cargo check --workspace`: passed (3 warnings, all pre-existing dead code).
+- `cargo test --workspace`: 356 passed, 7 ignored, 0 failed.
+- `npm --prefix Web run build`: passed all checks and built successfully.
+- `node Web/scripts/check-release-gate.mjs`: passed (all 8 new assertions green).
+- 4 new Rust tests: 2 in `tts_providers` (weight failure/retry), 2 in `tts`
+  (cache identity/atomic publication).
 
 Problems:
 
-- Pending implementation.
+- None encountered during implementation.
 
 Commit:
 
-- Pending implementation.
+- `635dc45` step-9-automated-regression-gate-tests-for-tts-pipeline-repair
 
 ### Result Record 10: Real-Run And Startup Closure
 

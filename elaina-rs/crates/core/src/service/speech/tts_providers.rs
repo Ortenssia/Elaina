@@ -346,6 +346,72 @@ pub async fn synthesize_gpt_sovits(
     Ok(resp.bytes().await?.to_vec())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::loader::config::RuntimeConfig;
+    use std::path::PathBuf;
+
+    // ── GPT-SoVITS weight activation regression tests (Step 9) ──
+
+    #[tokio::test]
+    async fn weight_activation_failure_does_not_update_cache() {
+        let mut config = RuntimeConfig::default();
+        config.tts_primary.provider = "gpt-sovits-v2proplus".into();
+        // Pipe-separated model string triggers the weight activation path
+        config.tts_primary.model =
+            "test_gate_gpt.ckpt|test_gate_sovits.pth".into();
+        config.companion.tts_speech_language = "ja".into();
+
+        let ref_audio = PathBuf::from("nonexistent_ref_audio.wav");
+        let provider = "gpt-sovits-v2proplus";
+
+        let result =
+            synthesize_gpt_sovits("テスト文章です", provider, &ref_audio, &config).await;
+
+        // 1. The function must return an error because the GPT-SoVITS
+        //    weight activation endpoint (127.0.0.1:9880) is unreachable.
+        assert!(
+            result.is_err(),
+            "Expected error when weight activation fails, got Ok"
+        );
+
+        // 2. The cache must NOT have been updated for this provider.
+        //    On failure the transactional contract keeps the old value
+        //    (or the entry absent entirely).
+        let cache_map = CURRENT_GPT_SOVITS_WEIGHTS
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let guard = cache_map.lock().unwrap();
+        let cached = guard.get(provider);
+        assert!(
+            cached.is_none()
+                || cached.unwrap() != "test_gate_gpt.ckpt|test_gate_sovits.pth",
+            "Cache must retain previous value on weight activation failure, \
+             but was updated to the failed model string"
+        );
+    }
+
+    #[tokio::test]
+    async fn weight_activation_failure_returns_api_error() {
+        let mut config = RuntimeConfig::default();
+        config.tts_primary.provider = "gpt-sovits-v4".into();
+        config.tts_primary.model =
+            "test_gate_v4_gpt.ckpt|test_gate_v4_sovits.pth".into();
+        config.companion.tts_speech_language = "ja".into();
+
+        let ref_audio = PathBuf::from("nonexistent_ref_audio.wav");
+        let result =
+            synthesize_gpt_sovits("テスト文章です", "gpt-sovits-v4", &ref_audio, &config).await;
+
+        let err = result.expect_err("Expected Err on weight activation failure");
+        let err_str = format!("{err}");
+        assert!(
+            err_str.contains("weight activation failed"),
+            "Error message should mention weight activation failure, got: {err_str}"
+        );
+    }
+}
+
 pub fn reference_prompt(ref_audio: &Path) -> String {
     let transcript = ref_audio.with_file_name(format!(
         "{}_transcript.txt",

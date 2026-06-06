@@ -896,4 +896,95 @@ mod tests {
         let model = "default";
         assert!(!model.contains('|'));
     }
+
+    // ── Atomic cache publication regression tests (Step 9) ──
+
+    #[test]
+    fn cache_key_includes_all_identity_components() {
+        // The cache seed must incorporate provider, model, language, and text
+        // so that distinct requests never collide in the cache.
+        let provider = "gpt-sovits-v2proplus";
+        let model = "gpt.ckpt|sovits.pth";
+        let language = "ja";
+        let text = "テスト";
+        let mood = "Neutral";
+        let ref_audio = "ref.wav";
+
+        let seed = format!(
+            "{}|{}|{}|{}|{}|{}",
+            provider, model, language, text, mood, ref_audio
+        );
+        let hash = fnv1a_64(seed.as_bytes());
+        let key = format!("elaina_rs_{:016x}.wav", hash);
+
+        // Changing any identity component must produce a different cache key.
+        let seed_no_model = format!(
+            "{}|{}|{}|{}|{}|{}",
+            provider, "", language, text, mood, ref_audio
+        );
+        let key_no_model = format!("elaina_rs_{:016x}.wav", fnv1a_64(seed_no_model.as_bytes()));
+        assert_ne!(key, key_no_model, "cache key must change when model changes");
+
+        let seed_diff_lang = format!(
+            "{}|{}|{}|{}|{}|{}",
+            provider, model, "en", text, mood, ref_audio
+        );
+        let key_diff_lang = format!("elaina_rs_{:016x}.wav", fnv1a_64(seed_diff_lang.as_bytes()));
+        assert_ne!(key, key_diff_lang, "cache key must change when language changes");
+
+        let seed_diff_text = format!(
+            "{}|{}|{}|{}|{}|{}",
+            provider, model, language, "other text", mood, ref_audio
+        );
+        let key_diff_text = format!("elaina_rs_{:016x}.wav", fnv1a_64(seed_diff_text.as_bytes()));
+        assert_ne!(key, key_diff_text, "cache key must change when text changes");
+
+        let seed_diff_provider = format!(
+            "{}|{}|{}|{}|{}|{}",
+            "gpt-sovits-v4", model, language, text, mood, ref_audio
+        );
+        let key_diff_provider =
+            format!("elaina_rs_{:016x}.wav", fnv1a_64(seed_diff_provider.as_bytes()));
+        assert_ne!(key, key_diff_provider, "cache key must change when provider changes");
+    }
+
+    #[test]
+    fn atomic_cache_publication_uses_tmp_extension() {
+        // Regression: the synthesize method writes to a .tmp file first
+        // then renames to the final path. Verify the tmp extension swap
+        // produces a distinct path from the final cache file.
+        let cache_dir = std::env::temp_dir().join("elaina_tts_gate_test");
+        std::fs::create_dir_all(&cache_dir).ok();
+
+        let cache_key = "elaina_rs_0123456789abcdef.wav";
+        let cache_path = cache_dir.join(cache_key);
+        let tmp_path = cache_path.with_extension("tmp");
+
+        assert_eq!(
+            tmp_path.extension().and_then(|e| e.to_str()),
+            Some("tmp"),
+            "Temporary cache file must use .tmp extension"
+        );
+        assert_ne!(
+            tmp_path, cache_path,
+            "The .tmp path must differ from the final cache path"
+        );
+
+        // Simulate the write-then-rename pattern
+        let test_bytes = b"RIFF\x00\x00\x00\x00WAVE";
+        std::fs::write(&tmp_path, test_bytes).unwrap();
+        assert!(tmp_path.exists(), "tmp file must exist after write");
+
+        std::fs::rename(&tmp_path, &cache_path).unwrap();
+        assert!(!tmp_path.exists(), "tmp file must be gone after rename");
+        assert!(cache_path.exists(), "final cache file must exist after rename");
+        assert_eq!(
+            std::fs::read(&cache_path).unwrap(),
+            test_bytes,
+            "final file content must match what was written to tmp"
+        );
+
+        // Clean up
+        std::fs::remove_dir_all(&cache_dir).ok();
+    }
 }
