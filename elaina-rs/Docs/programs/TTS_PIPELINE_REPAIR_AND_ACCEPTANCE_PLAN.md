@@ -1858,6 +1858,34 @@ Closure and commit checkpoint:
   provider live synthesis pass.
 - Keep Step 27 blocked on the remaining interactive live UI matrix.
 
+### Step 27F: Project Direct-Interruption Impact Into Visible Affection
+
+Implementation/verification:
+
+- Keep Lumos relationship state as the owner of mood-, phase-, playback-, and
+  repetition-aware interruption policy.
+- After a direct interruption, apply the Lumos-computed intimacy loss to the
+  legacy character-state intimacy value used by the header and interaction
+  dialogue compatibility path.
+- Return the updated visible intimacy from the interruption command so the
+  frontend can update the header immediately without a polling loop.
+- Do not change visible intimacy for `polite_stop` or `synthesis_replaced`.
+- Add backend tests proving one direct interruption changes both Lumos
+  relationship intimacy and the visible compatibility projection exactly once,
+  while polite stop and replacement change neither.
+- Add frontend regression coverage proving direct-send interruption applies the
+  returned visible intimacy before the replacement prompt is sent.
+- Replay a real desktop direct interruption and confirm the header decreases,
+  the next reply acknowledges the interruption, and polite stop/replacement
+  remain penalty-free.
+
+Closure and commit checkpoint:
+
+- Commit the visible-affection projection repair separately after backend,
+  frontend, and real desktop verification.
+- Keep Step 27 blocked on any remaining interactive display-mode or replacement
+  scenario.
+
 ## Verification Plan
 
 Planned automated commands:
