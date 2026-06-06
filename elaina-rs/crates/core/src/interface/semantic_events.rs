@@ -38,6 +38,8 @@ pub enum SemanticEvent {
         mood: String,
         #[serde(default)]
         language: String,
+        #[serde(default)]
+        turn_id: String,
         correlation_id: String,
     },
     ExpressionChanged {
@@ -112,7 +114,7 @@ pub fn semantic_event_schema_manifest() -> Vec<SemanticEventSchema> {
             event_type: "VoiceTextReady",
             schema_id: "elaina.semantic.voice_text_ready",
             schema_version: SEMANTIC_EVENT_SCHEMA_VERSION,
-            required_fields: vec!["text", "mood", "correlation_id"],
+            required_fields: vec!["text", "mood", "language", "correlation_id"],
         },
         SemanticEventSchema {
             event_type: "ExpressionChanged",
@@ -173,6 +175,7 @@ mod tests {
             text: "もちろんです。".to_string(),
             mood: "Proud".to_string(),
             language: "ja".to_string(),
+            turn_id: "turn_schema".to_string(),
             correlation_id: "turn_schema".to_string(),
         };
         let schema = event.schema_ref();

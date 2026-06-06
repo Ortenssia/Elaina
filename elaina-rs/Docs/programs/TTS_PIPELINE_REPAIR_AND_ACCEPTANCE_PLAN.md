@@ -1085,7 +1085,7 @@ Search for TTS cache publication paths without cancellation/stale checks.
 
 Overall status:
 
-- Steps 1–3 complete. Step 4 pending.
+- Steps 1–4 complete. Step 5 pending.
 
 ### Result Record 1: Dialogue/Speech Identity
 
@@ -1241,25 +1241,50 @@ Problems:
 
 Commit:
 
-- Pending.
+- `0799c48` step-3-complete-explicit-language-configuration-migration
 
 ### Result Record 4: Independent Voice Text
 
 Changed:
 
-- Pending implementation.
+- `crates/core/src/service/dialogue/prompt_builder.rs`: Added `【VOICE】`
+  segment to both `en` and `ja/default` prompt branches. The LLM is now
+  instructed to produce a dedicated voice-optimized text region that is
+  suitable for reading aloud, free of Markdown/emoji/parenthetical notes,
+  and semantically consistent with display text but independently worded.
+  Segment order updated to `【MOOD】→【ACTION】→【ZH】→【JA】→【VOICE】`
+  (with `【EN】` before `【VOICE】` for English voice).
+- `crates/core/src/service/dialogue/bilingual_parser.rs`: Added `【VOICE】`,
+  `[VOICE]`, and `VOICE:` tag recognition in `parse_bilingual()`. Added
+  `voice` region variable alongside `ja`/`zh`/`en`. Voice text derivation
+  now prefers the explicit `【VOICE】` region when present and speakable,
+  falling back to display-region selection otherwise. Added 2 new parser
+  tests: explicit voice tag priority and display-region fallback.
+- `crates/core/src/interface/semantic_events.rs`: Added `turn_id` field
+  (with `#[serde(default)]`) to `VoiceTextReady` variant. Added `"language"`
+  to the required_fields in the schema manifest.
+- `crates/core/src/service/dialogue/service.rs`: Populated `turn_id` field
+  in `VoiceTextReady` semantic event emission using the correlation_id.
+- `Web/src/App.tsx`: `finishDialogueTurn` now always prefers backend
+  voice_text (`voiceOverride.text`) over the display-text fallback,
+  regardless of voice language. Removed the `shouldUseBackendVoiceText =
+  voiceLanguage === "ja"` condition.
 
 Verified:
 
-- Pending implementation.
+- `cargo check --workspace`: passed (3 warnings, all pre-existing).
+- `cargo test --workspace`: 344 running, 337 passed, 7 ignored, 0 failed.
+- `npm --prefix Web run build`: passed all checks and built successfully.
+- 2 new parser tests prove: explicit VOICE tag takes priority, fallback
+  to display region when VOICE is absent.
 
 Problems:
 
-- Pending implementation.
+- None encountered during implementation.
 
 Commit:
 
-- Pending implementation.
+- Pending.
 
 ### Result Record 5: Preflight And Provider Hardening
 

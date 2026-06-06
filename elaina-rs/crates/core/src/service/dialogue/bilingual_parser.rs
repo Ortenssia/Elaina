@@ -41,6 +41,7 @@ pub fn parse_bilingual(raw: &str, target_voice_lang: &str) -> ParsedReply {
     let mut ja = String::new();
     let mut zh = String::new();
     let mut en = String::new();
+    let mut voice = String::new();
 
     // Layer 1: structural tag matching. Accept both legacy JA→ZH and
     // display-first ZH→JA order; streaming now prefers ZH first for Chinese UI.
@@ -63,6 +64,9 @@ pub fn parse_bilingual(raw: &str, target_voice_lang: &str) -> ParsedReply {
         ("US:", "en"),
         ("英文:", "en"),
         ("英语:", "en"),
+        ("【VOICE】", "voice"),
+        ("[VOICE]", "voice"),
+        ("VOICE:", "voice"),
     ];
     let mut positions: Vec<(usize, &str, &str)> = Vec::new();
     for (tag, region) in &language_tags {
@@ -83,6 +87,7 @@ pub fn parse_bilingual(raw: &str, target_voice_lang: &str) -> ParsedReply {
             "ja" => ja.push_str(text),
             "zh" => zh.push_str(text),
             "en" => en.push_str(text),
+            "voice" => voice.push_str(text),
             _ => {}
         }
         current_region = region;
@@ -93,11 +98,13 @@ pub fn parse_bilingual(raw: &str, target_voice_lang: &str) -> ParsedReply {
         "ja" => ja.push_str(remaining),
         "zh" => zh.push_str(remaining),
         "en" => en.push_str(remaining),
+        "voice" => voice.push_str(remaining),
         _ => {}
     }
     ja = ja.trim().to_string();
     zh = zh.trim().to_string();
     en = en.trim().to_string();
+    voice = voice.trim().to_string();
 
     // Layer 2: two-paragraph heuristic
     if ja.is_empty() && zh.is_empty() && en.is_empty() {
@@ -148,7 +155,11 @@ pub fn parse_bilingual(raw: &str, target_voice_lang: &str) -> ParsedReply {
     }
 
     let voice_language = target_voice_lang.trim().to_lowercase();
-    let voice_text = match voice_language.as_str() {
+    // Prefer explicit 【VOICE】 region when present and speakable.
+    let voice_text = if is_speakable_text(&voice) {
+        voice.clone()
+    } else {
+        match voice_language.as_str() {
         "zh" => {
             if zh.is_empty() {
                 ja.clone()
@@ -174,8 +185,8 @@ pub fn parse_bilingual(raw: &str, target_voice_lang: &str) -> ParsedReply {
                 ja.clone()
             }
         }
+    }
     };
-
     let action_labels = action_text
         .split(',')
         .map(|s| s.trim().to_string())
@@ -545,5 +556,29 @@ mod tests {
         let result = parse_bilingual(raw, "ja");
 
         assert_eq!(result.action_text, "raise_chinrm-rf,smileproud");
+    }
+
+    #[test]
+    fn explicit_voice_tag_takes_priority_over_display_region() {
+        let raw = "【MOOD】\nHappy\n【ZH】\n你好，旅行者！🎉\n【JA】\nこんにちは、旅人さん！\n【VOICE】\nこんにちは、旅人さん";
+        let result = parse_bilingual(raw, "ja");
+
+        assert_eq!(
+            result.voice_text, "こんにちは、旅人さん",
+            "VOICE region must take priority over display regions"
+        );
+        assert_eq!(result.display_zh, "你好，旅行者！🎉");
+        assert_eq!(result.display_ja, "こんにちは、旅人さん！");
+    }
+
+    #[test]
+    fn voice_region_falls_back_to_display_when_missing() {
+        let raw = "【MOOD】\nNormal\n【ZH】\n你好\n【JA】\nこんにちは";
+        let result = parse_bilingual(raw, "ja");
+
+        assert_eq!(
+            result.voice_text, "こんにちは",
+            "Without VOICE region, voice_text derives from display region"
+        );
     }
 }

@@ -927,6 +927,7 @@ fn emit_semantic_events(
         text: reply.voice_text.clone(),
         mood: reply.mood.clone(),
         language: reply.voice_language.clone(),
+        turn_id: correlation_id.clone(),
         correlation_id: correlation_id.clone(),
     }));
     let actions = if !reply.action_labels.is_empty() {
