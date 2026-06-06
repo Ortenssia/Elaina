@@ -8,8 +8,14 @@ import {
   transitionSpeechPlaybackPhase,
   type SpeechPlaybackEvent,
 } from "./speechPlaybackLifecycle";
+import type {
+  DialogueInterruptionKind,
+  DialogueInterruptionRequest,
+} from "./commandBus";
 
 export interface CompanionAudioPlaybackCallbacks {
+  turnId?: string;
+  speechId?: string;
   onCompleted?: () => void;
   onStarted?: () => void;
   onTimeUpdate?: (currentTime: number, duration: number) => void;
@@ -19,6 +25,12 @@ export interface CompanionAudioPlaybackCallbacks {
 
 export const useCompanionAudio = () => {
   const activeAudioRef = useRef<AudioPlaybackHandle | null>(null);
+  const activePlaybackRef = useRef<{
+    turnId?: string;
+    speechId?: string;
+    elapsedSeconds: number;
+    durationSeconds: number;
+  } | null>(null);
   const queueRef = useRef<
     { wavPath: string; callbacks: CompanionAudioPlaybackCallbacks }[]
   >([]);
@@ -41,11 +53,18 @@ export const useCompanionAudio = () => {
 
     transitionSpeechPlayback("audio_buffering");
     setAudioActive(true);
+    activePlaybackRef.current = {
+      turnId: next.callbacks.turnId,
+      speechId: next.callbacks.speechId,
+      elapsedSeconds: 0,
+      durationSeconds: 0,
+    };
     activeAudioRef.current = playAudioWithLipSync(
       next.wavPath,
       (volume) => setMouthOpen(volume),
       (result) => {
         activeAudioRef.current = null;
+        activePlaybackRef.current = null;
         setAudioActive(false);
         setMouthOpen(0);
         if (result.status === "completed") {
@@ -64,7 +83,13 @@ export const useCompanionAudio = () => {
         transitionSpeechPlayback("audio_started");
         next.callbacks.onStarted?.();
       },
-      next.callbacks.onTimeUpdate,
+      (currentTime, duration) => {
+        if (activePlaybackRef.current) {
+          activePlaybackRef.current.elapsedSeconds = currentTime;
+          activePlaybackRef.current.durationSeconds = duration;
+        }
+        next.callbacks.onTimeUpdate?.(currentTime, duration);
+      },
     );
   }, [transitionSpeechPlayback]);
 
@@ -75,6 +100,7 @@ export const useCompanionAudio = () => {
       activeAudioRef.current.stop(reason);
       activeAudioRef.current = null;
     }
+    activePlaybackRef.current = null;
     setAudioActive(false);
     setMouthOpen(0);
   }, [transitionSpeechPlayback]);
@@ -89,6 +115,26 @@ export const useCompanionAudio = () => {
 
   const hasActiveAudio = useCallback(() => activeAudioRef.current !== null, []);
 
+  const getInterruptionRequest = useCallback(
+    (kind: DialogueInterruptionKind): DialogueInterruptionRequest => {
+      const playback = activePlaybackRef.current;
+      const resolvedKind =
+        kind === "direct_send" && !playback ? "synthesis_replaced" : kind;
+      const duration = playback?.durationSeconds ?? 0;
+      const elapsed = playback?.elapsedSeconds ?? 0;
+      return {
+        kind: resolvedKind,
+        ...(playback?.turnId ? { turn_id: playback.turnId } : {}),
+        ...(playback?.speechId ? { speech_id: playback.speechId } : {}),
+        ...(elapsed > 0 ? { elapsed_seconds: elapsed } : {}),
+        ...(duration > 0 ? { duration_seconds: duration } : {}),
+        ...(duration > 0 ? { played_ratio: Math.min(1, elapsed / duration) } : {}),
+        requested_at: new Date().toISOString(),
+      };
+    },
+    [],
+  );
+
   useEffect(() => () => stopAudio("unmount"), [stopAudio]);
 
   return {
@@ -98,6 +144,7 @@ export const useCompanionAudio = () => {
     speechPhase,
     stopAudio,
     hasActiveAudio,
+    getInterruptionRequest,
     transitionSpeechPlayback,
   };
 };

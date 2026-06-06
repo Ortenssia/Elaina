@@ -98,9 +98,9 @@ impl RelationshipModel {
         self.refresh_phase();
     }
 
-    pub fn record_user_interruption(&mut self) {
-        self.intimacy = (self.intimacy - 0.5).max(0.0);
-        self.trust = (self.trust - 0.2).max(0.0);
+    pub fn apply_interruption_impact(&mut self, intimacy_loss: f64, trust_loss: f64) {
+        self.intimacy = (self.intimacy - intimacy_loss.max(0.0)).max(0.0);
+        self.trust = (self.trust - trust_loss.max(0.0)).max(0.0);
         self.refresh_phase();
     }
 
@@ -464,14 +464,14 @@ mod tests {
     }
 
     #[test]
-    fn user_interruption_penalizes_intimacy_and_trust() {
+    fn interruption_impact_penalizes_intimacy_and_trust() {
         let mut model = RelationshipModel::default();
         let initial_intimacy = model.intimacy;
         let initial_trust = model.trust;
 
-        model.record_user_interruption();
+        model.apply_interruption_impact(0.3, 0.1);
 
-        assert!(model.intimacy < initial_intimacy);
-        assert!(model.trust < initial_trust);
+        assert_eq!(model.intimacy, initial_intimacy - 0.3);
+        assert_eq!(model.trust, initial_trust - 0.1);
     }
 }

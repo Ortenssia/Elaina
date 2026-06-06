@@ -10,6 +10,7 @@
 pub mod emotion;
 pub mod energy;
 pub mod intent;
+pub mod interruption;
 pub mod internal_monologue;
 pub mod needs;
 pub mod relationship;

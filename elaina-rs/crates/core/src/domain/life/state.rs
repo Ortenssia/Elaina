@@ -46,6 +46,10 @@ pub struct LifeState {
     /// Expired after use.
     #[serde(default)]
     pub interruption_cue: Option<InterruptionCue>,
+    /// Persistent recent direct-interruption history used for policy escalation.
+    /// This is separate from the one-shot cue, which is consumed by dialogue.
+    #[serde(default)]
+    pub recent_interruption: Option<RecentInterruption>,
 }
 
 impl Default for LifeState {
@@ -66,6 +70,7 @@ impl Default for LifeState {
             narrative: LifeNarrativeState::default(),
             environment: EnvironmentState::default(),
             interruption_cue: None,
+            recent_interruption: None,
         }
     }
 }
@@ -82,6 +87,23 @@ pub struct InterruptionCue {
     /// The relationship phase at the time of interruption.
     pub relationship_phase: String,
     /// Running count of interruptions within the last 60 seconds (for escalation).
+    #[serde(default)]
+    pub consecutive_count: u32,
+    #[serde(default)]
+    pub played_ratio: f64,
+    #[serde(default)]
+    pub intimacy_loss: f64,
+    #[serde(default)]
+    pub trust_loss: f64,
+    #[serde(default)]
+    pub turn_id: Option<String>,
+    #[serde(default)]
+    pub speech_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecentInterruption {
+    pub timestamp: DateTime<Utc>,
     #[serde(default)]
     pub consecutive_count: u32,
 }

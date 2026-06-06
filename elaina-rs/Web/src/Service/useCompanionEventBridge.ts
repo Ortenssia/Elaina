@@ -178,7 +178,14 @@ export const useCompanionEventBridge = ({
       // that is still in progress. This is NOT a relationship interruption;
       // it is simply discarding stale work.
       if (activeSpeechOperationIdRef.current) {
-        void commandBus.cancelSpeech(activeSpeechOperationIdRef.current);
+        void commandBus.interruptDialogue({
+          kind: "synthesis_replaced",
+          speech_id: activeSpeechOperationIdRef.current,
+          ...(dialogueStream.getCurrentTurnId()
+            ? { turn_id: dialogueStream.getCurrentTurnId()! }
+            : {}),
+          requested_at: new Date().toISOString(),
+        });
         activeSpeechOperationIdRef.current = null;
       }
       resetVoiceTextGate();
@@ -265,6 +272,8 @@ export const useCompanionEventBridge = ({
         // Voice-sync reveal starts only after audio playback actually
         // begins (via the onStart callback), not when the WAV arrives.
         const callbacks: CompanionAudioPlaybackCallbacks = {
+          speechId: effect.operationId,
+          turnId: activeTurnId,
           onCompleted: finishPlayback,
           onStarted: () => {
             audio.transitionSpeechPlayback("reveal_started");

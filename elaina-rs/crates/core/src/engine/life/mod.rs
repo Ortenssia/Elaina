@@ -13,6 +13,10 @@ use crate::domain::life::emotion::{
     standard_emotion_events, EmotionEvent, EmotionEventKind,
 };
 use crate::domain::life::intent::{LifeIntent, LifeIntentStatus};
+use crate::domain::life::interruption::{
+    evaluate_interruption, InterruptionImpact, InterruptionPolicyContext, InterruptionPolicyMode,
+    InterruptionRequest,
+};
 use crate::domain::life::internal_monologue::{
     MonologueEntry, MonologueKind, MonologueStateRef,
 };
@@ -24,7 +28,9 @@ use crate::domain::life::rules::{
     dialogue_style_for_state, effect_label_for_emotion_event, expression_id_for_mood,
     monologue_for_emotion_event, need_value, rhythm_weighted_dominant_need, voice_tone_for_mood,
 };
-use crate::domain::life::state::{InterruptionCue, LifeConfig, LifeEventRecord, LifeState};
+use crate::domain::life::state::{
+    InterruptionCue, LifeConfig, LifeEventRecord, LifeState, RecentInterruption,
+};
 use crate::domain::life::time_awareness::{TimeContext, TimePhase};
 use crate::infra::life_persistence;
 
@@ -203,6 +209,11 @@ impl LumosEngine {
 
     /// Record a specific emotion event (compliment, criticism, task completion, etc.).
     pub fn record_emotion_event(&mut self, kind: EmotionEventKind) {
+        if kind == EmotionEventKind::UserInterruption {
+            self.record_interruption(InterruptionRequest::default());
+            return;
+        }
+
         let now = Utc::now();
         if let Some(event) = self.emotion_events.iter().find(|e| e.kind == kind).cloned() {
             self.apply_emotion_event(&event, now, effect_label_for_emotion_event(kind));
@@ -247,30 +258,7 @@ impl LumosEngine {
                 self.state.relationship.record_task_failure();
                 Vec::new()
             }
-            EmotionEventKind::UserInterruption => {
-                self.state.relationship.record_user_interruption();
-                // Set one-shot interruption cue for the next dialogue prompt
-                let consecutive = self
-                    .state
-                    .interruption_cue
-                    .as_ref()
-                    .map(|prev| {
-                        let elapsed = (now - prev.timestamp).num_seconds();
-                        if elapsed <= 60 {
-                            prev.consecutive_count + 1
-                        } else {
-                            1
-                        }
-                    })
-                    .unwrap_or(1);
-                self.state.interruption_cue = Some(InterruptionCue {
-                    timestamp: now,
-                    mood_at_interruption: self.state.emotion.mood_label().to_string(),
-                    relationship_phase: self.state.relationship.phase.as_str().to_string(),
-                    consecutive_count: consecutive,
-                });
-                Vec::new()
-            }
+            EmotionEventKind::UserInterruption => Vec::new(),
             _ => Vec::new(),
         };
         self.push_relationship_milestones(relationship_milestones, now);
@@ -278,6 +266,92 @@ impl LumosEngine {
         if let Err(error) = life_persistence::save_life_state(&self.state, &self.state_path) {
             tracing::warn!("Failed to persist life state after emotion event: {error}");
         }
+    }
+
+    pub fn record_interruption(&mut self, request: InterruptionRequest) -> InterruptionImpact {
+        let now = Utc::now();
+        if request.kind
+            != crate::domain::life::interruption::InterruptionKind::DirectSend
+        {
+            return evaluate_interruption(&InterruptionPolicyContext {
+                request: &request,
+                mood: self.state.emotion.mood_label(),
+                relationship_phase: self.state.relationship.phase,
+                consecutive_count: 0,
+                mode: InterruptionPolicyMode::Normal,
+            });
+        }
+
+        let mood = self.state.emotion.mood_label().to_string();
+        let relationship_phase = self.state.relationship.phase;
+        if let Some(event) = self
+            .emotion_events
+            .iter()
+            .find(|event| event.kind == EmotionEventKind::UserInterruption)
+            .cloned()
+        {
+            self.apply_emotion_event(
+                &event,
+                now,
+                effect_label_for_emotion_event(EmotionEventKind::UserInterruption),
+            );
+        }
+        if let Some((entry_kind, thought)) =
+            monologue_for_emotion_event(EmotionEventKind::UserInterruption)
+        {
+            self.push_monologue(
+                entry_kind,
+                thought,
+                now,
+                effect_label_for_emotion_event(EmotionEventKind::UserInterruption),
+            );
+        }
+
+        let consecutive_count = self
+            .state
+            .recent_interruption
+            .as_ref()
+            .map(|recent| {
+                if (now - recent.timestamp).num_seconds() <= 60 {
+                    recent.consecutive_count.saturating_add(1)
+                } else {
+                    1
+                }
+            })
+            .unwrap_or(1);
+        let impact = evaluate_interruption(&InterruptionPolicyContext {
+            request: &request,
+            mood: &mood,
+            relationship_phase,
+            consecutive_count,
+            mode: InterruptionPolicyMode::Normal,
+        });
+        self.state
+            .relationship
+            .apply_interruption_impact(impact.intimacy_loss, impact.trust_loss);
+        self.state.recent_interruption = Some(RecentInterruption {
+            timestamp: now,
+            consecutive_count,
+        });
+
+        if impact.cue_required {
+            self.state.interruption_cue = Some(InterruptionCue {
+                timestamp: now,
+                mood_at_interruption: mood,
+                relationship_phase: relationship_phase.as_str().to_string(),
+                consecutive_count,
+                played_ratio: request.resolved_played_ratio(),
+                intimacy_loss: impact.intimacy_loss,
+                trust_loss: impact.trust_loss,
+                turn_id: request.turn_id,
+                speech_id: request.speech_id,
+            });
+        }
+
+        if let Err(error) = life_persistence::save_life_state(&self.state, &self.state_path) {
+            tracing::warn!("Failed to persist life state after interruption: {error}");
+        }
+        impact
     }
 
     /// Take and clear the one-shot interruption cue, if present.
@@ -295,8 +369,13 @@ impl LumosEngine {
             String::new()
         };
         Some(format!(
-            "user interrupted during playback (mood: {}, phase: {}{})",
-            cue.mood_at_interruption, cue.relationship_phase, consecutive_note,
+            "user interrupted during playback (mood: {}, phase: {}, played: {:.0}%, intimacy impact: -{:.2}, trust impact: -{:.2}{})",
+            cue.mood_at_interruption,
+            cue.relationship_phase,
+            cue.played_ratio * 100.0,
+            cue.intimacy_loss,
+            cue.trust_loss,
+            consecutive_note,
         ))
     }
 
@@ -1033,6 +1112,21 @@ mod tests {
     }
 
     #[test]
+    fn consuming_cue_does_not_reset_recent_interruption_history() {
+        let world_dir = test_world_dir("consecutive_after_cue");
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
+
+        engine.record_emotion_event(EmotionEventKind::UserInterruption);
+        assert!(engine.take_interruption_cue().is_some());
+        engine.record_emotion_event(EmotionEventKind::UserInterruption);
+
+        assert_eq!(
+            engine.state.interruption_cue.as_ref().unwrap().consecutive_count,
+            2
+        );
+    }
+
+    #[test]
     fn interruption_after_60s_resets_consecutive_count() {
         let world_dir = test_world_dir("interruption_reset");
         let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
@@ -1040,9 +1134,9 @@ mod tests {
         engine.record_emotion_event(EmotionEventKind::UserInterruption);
         assert_eq!(engine.state.interruption_cue.as_ref().unwrap().consecutive_count, 1);
 
-        // Manually age the cue timestamp to 120 seconds ago
-        if let Some(cue) = engine.state.interruption_cue.as_mut() {
-            cue.timestamp = cue.timestamp - Duration::seconds(120);
+        // Manually age the persistent recent-interruption timestamp.
+        if let Some(recent) = engine.state.recent_interruption.as_mut() {
+            recent.timestamp = recent.timestamp - Duration::seconds(120);
         }
 
         engine.record_emotion_event(EmotionEventKind::UserInterruption);

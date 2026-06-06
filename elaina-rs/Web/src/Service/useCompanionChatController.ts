@@ -1,8 +1,14 @@
 import { useCallback } from "react";
-import { commandBus, type DialogueTextOptions } from "./commandBus";
+import {
+  commandBus,
+  type DialogueInterruptionKind,
+  type DialogueInterruptionRequest,
+  type DialogueTextOptions,
+} from "./commandBus";
 import type { AudioStopReason } from "./audio";
 
 interface CompanionChatAudio {
+  getInterruptionRequest: (kind: DialogueInterruptionKind) => DialogueInterruptionRequest;
   stopAudio: (reason?: AudioStopReason) => void;
 }
 
@@ -48,7 +54,7 @@ export const useCompanionChatController = ({
 
     const nextOptions = { ...options };
     if (statusText === "speaking") {
-      await commandBus.interruptDialogue();
+      await commandBus.interruptDialogue(audio.getInterruptionRequest("direct_send"));
     }
 
     setSubmissionLocked(true);

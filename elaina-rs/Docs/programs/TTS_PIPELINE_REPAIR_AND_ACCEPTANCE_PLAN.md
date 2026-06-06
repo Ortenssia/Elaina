@@ -2936,27 +2936,66 @@ Commit:
 
 Changed:
 
-- Pending implementation.
+- Added governed interruption kinds `direct_send`, `polite_stop`, and
+  `synthesis_replaced` across the frontend command payload and backend domain.
+- The frontend now carries `turn_id`, `speech_id`, elapsed seconds, duration,
+  played ratio, and request timestamp from the active playback identity.
+- The backend independently resolves mood, relationship phase, and recent
+  consecutive count. Frontend mood and relationship labels are not accepted.
+- Replaced the fixed relationship penalty with the normal policy:
+  - early playback increases the small base impact;
+  - near-complete playback reduces it;
+  - angry/sulking mood increases it while happy/proud mood reduces it;
+  - closer relationship phases are more forgiving;
+  - up to three recent repeats escalate conservatively;
+  - intimacy loss is capped at `0.75` and trust loss at `0.30`.
+- Added a stable `normal`/`tame` policy enum. `tame` is an inert zero-impact
+  hook and is not exposed in product UI.
+- Split persistent recent-interruption history from the one-shot dialogue cue,
+  so consuming the next-reply cue no longer resets consecutive-count policy.
+- Direct send records one cue and relationship impact. Polite stop and
+  synthesis replacement cancel speech without dialogue interruption,
+  relationship impact, emotion mutation, or cue creation.
 
 Verified:
 
-- Pending implementation.
+- Default direct interruption in the default acquaintance/normal context
+  changed intimacy by approximately `-0.198` and trust by `-0.055`.
+- The policy-table tests prove an early repeated angry interruption is stronger
+  than a near-complete happy intimate interruption while staying under caps.
+- `cargo test -p elaina-core domain::life::interruption`: passed 3 tests.
+- `cargo test -p elaina-core engine::life::tests`: passed 21 tests, including
+  cue consumption without consecutive-history reset.
+- Runtime direct-interruption and zero-impact polite/replacement tests passed.
+- `cargo test -p elaina-core service::dialogue::prompt_builder::tests`: passed
+  7 tests, including one-shot cue injection/omission.
+- `cargo check --workspace`, `npm run build`, `cargo build -p elaina-tauri`,
+  and `git diff --check`: passed.
 
 Real-run result:
 
-- Pending implementation.
+- Launched `target/debug/elaina-tauri.exe --dev-mode`; process 25788 remained
+  alive through the five-second startup observation and was stopped
+  deliberately.
 
 Problems encountered:
 
-- Pending implementation.
+- An initial scoped `cargo fmt` invocation formatted unrelated workspace files.
+  Those changes were removed and the functional edits were reapplied in the
+  existing file style before verification.
+- Existing Rust incremental-cache/unused-helper warnings and Vite chunk warnings
+  remain unchanged.
 
 Remaining risks/follow-up:
 
-- Pending implementation.
+- Live direct-send, polite-stop, and synthesis-replacement observation with an
+  online TTS service remains part of Step 27.
+- The `tame` hook is intentionally inert and unavailable; implementing the
+  larger mode remains future work.
 
 Commit:
 
-- Pending implementation.
+- `step-23-relationship-interruption-policy`
 
 ### Result Record 24: Legacy Speech-Mode Removal
 

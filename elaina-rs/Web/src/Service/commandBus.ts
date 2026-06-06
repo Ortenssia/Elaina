@@ -96,6 +96,21 @@ export interface DialogueTextOptions {
   visionContext?: string;
 }
 
+export type DialogueInterruptionKind =
+  | "direct_send"
+  | "polite_stop"
+  | "synthesis_replaced";
+
+export interface DialogueInterruptionRequest {
+  kind: DialogueInterruptionKind;
+  turn_id?: string;
+  speech_id?: string;
+  elapsed_seconds?: number;
+  duration_seconds?: number;
+  played_ratio?: number;
+  requested_at?: string;
+}
+
 export interface InteractiveVoiceResponse {
   wav_path: string;
   voice_key: string;
@@ -1281,8 +1296,8 @@ export const commandBus = {
       () => undefined,
     ),
 
-  interruptDialogue: () =>
-    dispatchProtocolCommand("engine.dialogue", "dialogue_interrupt", {}, "turn").then(
+  interruptDialogue: (request: DialogueInterruptionRequest = { kind: "direct_send" }) =>
+    dispatchProtocolCommand("engine.dialogue", "dialogue_interrupt", { ...request }, "turn").then(
       () => undefined,
     ),
 

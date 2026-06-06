@@ -28,6 +28,7 @@ import SetupWizard from "./UI/SetupWizard";
 import { normalizeTtsProvider, isGptSovitsProvider } from "./Service/tts";
 import { useConfirmable } from "./UI/Settings/useConfirmable";
 import type { CompanionSpeechStopAction } from "./UI/SpeechBubble";
+import { commandBus } from "./Service/commandBus";
 
 const BUILD_MARK = "rs-ui-2026-05-26-voice-interactive";
 
@@ -272,7 +273,10 @@ export function MainWindow() {
   }, []);
 
   const handleSpeechStop = (action: CompanionSpeechStopAction) => {
+    const request = companionAudio.getInterruptionRequest(action.kind);
+    request.requested_at = new Date(action.requestedAt).toISOString();
     companionAudio.stopAudio(action.kind);
+    void commandBus.interruptDialogue(request);
   };
 
   const companionStage = useCompanionStageBinding({

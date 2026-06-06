@@ -29,7 +29,9 @@ use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::loader::paths::{get_characters_dir, get_config_dir, get_elaina_world_dir, get_project_root};
 use crate::domain::life::{
     classify_dialogue_emotion_event, emotion::EmotionEventKind, intent::LifeIntentStatus,
-    internal_monologue::MonologueKind, LifeConfig,
+    internal_monologue::MonologueKind,
+    interruption::{InterruptionImpact, InterruptionKind, InterruptionRequest},
+    LifeConfig,
 };
 use crate::engine::life::LumosEngine;
 use crate::service::coding_agent::adapter_registry::AdapterRegistry;
@@ -299,6 +301,13 @@ impl AppRuntime {
         }
     }
 
+    pub fn record_life_interruption(&self, request: InterruptionRequest) -> InterruptionImpact {
+        self.lumos
+            .write()
+            .map(|mut engine| engine.record_interruption(request))
+            .unwrap_or_default()
+    }
+
     /// Take and clear the one-shot interruption cue from the Lumos engine.
     /// Returns a context string for the dialogue prompt, or `None` if no cue is pending.
     pub fn take_interruption_cue(&self) -> Option<String> {
@@ -466,19 +475,40 @@ impl AppRuntime {
         decision: SecurityDecision,
     ) -> Result<CommandResult> {
         if command.kind == CommandKind::DialogueInterrupt {
-            self.record_life_emotion_event(EmotionEventKind::UserInterruption);
-            
+            let request = if command.payload.is_null() {
+                InterruptionRequest::default()
+            } else {
+                serde_json::from_value::<InterruptionRequest>(command.payload.clone())?
+            };
+            let impact = self.record_life_interruption(request.clone());
+
             if let Ok(Some(obj)) = self.registry.get_object("engine.multimodal") {
                 if let Some(handler) = obj.as_command_handler() {
+                    let speech_id = request.speech_id.as_deref().unwrap_or("all");
                     let cancel_cmd = AppCommand::new(
                         crate::interface::new_protocol_id("cmd"),
                         "runtime.elaina",
                         "engine.multimodal",
                         CommandKind::SpeechCancel,
-                    ).with_payload(serde_json::json!({"speech_id": "all"}));
-                    
+                    )
+                    .with_payload(serde_json::json!({
+                        "speech_id": speech_id,
+                        "turn_id": request.turn_id,
+                        "reason": request.kind,
+                    }));
+
                     let _ = handler.handle_command(cancel_cmd).await;
                 }
+            }
+
+            if request.kind != InterruptionKind::DirectSend {
+                return Ok(CommandResult::finished(
+                    &command,
+                    serde_json::json!({
+                        "interruption_kind": request.kind,
+                        "relationship_impact": impact,
+                    }),
+                ));
             }
         }
 

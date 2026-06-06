@@ -233,13 +233,62 @@ async fn dialogue_interrupt_records_relationship_once_and_creates_one_cue() {
     let after = runtime.life_state_snapshot().unwrap();
     let after_intimacy = after["relationship"]["intimacy"].as_f64().unwrap();
     let after_trust = after["relationship"]["trust"].as_f64().unwrap();
-    assert!((after_intimacy - (before_intimacy - 0.5)).abs() < f64::EPSILON);
-    assert!((after_trust - (before_trust - 0.2)).abs() < f64::EPSILON);
+    assert!((after_intimacy - (before_intimacy - 0.198)).abs() < 0.000_001);
+    assert!((after_trust - (before_trust - 0.055)).abs() < 0.000_001);
 
     let cue = runtime
         .take_interruption_cue()
         .expect("one interruption cue");
     assert!(!cue.contains("consecutive 2"));
+    assert!(runtime.take_interruption_cue().is_none());
+
+    let _ = std::fs::remove_dir_all(test_world);
+}
+
+#[tokio::test]
+async fn polite_stop_and_synthesis_replacement_have_zero_relationship_impact() {
+    let (runtime, _rx) = test_runtime();
+    let test_world = std::env::temp_dir().join(format!(
+        "elaina-runtime-non-relationship-interrupt-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    *runtime.lumos.write().unwrap() =
+        crate::engine::life::LumosEngine::new(&test_world, LifeConfig::default());
+    let before = runtime.life_state_snapshot().unwrap();
+
+    for (index, kind) in ["polite_stop", "synthesis_replaced"].into_iter().enumerate() {
+        let command = AppCommand::new(
+            format!("cmd_non_relationship_interrupt_{index}"),
+            "ui.frontend",
+            "engine.dialogue",
+            CommandKind::DialogueInterrupt,
+        )
+        .with_payload(serde_json::json!({
+            "kind": kind,
+            "speech_id": "speech-test",
+            "turn_id": "turn-test",
+            "played_ratio": 0.1,
+        }));
+        let decision = runtime.authorize_command_with_audit(&command);
+        let result = runtime
+            .dispatch_authorized(command, decision)
+            .await
+            .unwrap();
+        assert!(result.ok);
+    }
+
+    let after = runtime.life_state_snapshot().unwrap();
+    assert_eq!(
+        after["relationship"]["intimacy"],
+        before["relationship"]["intimacy"]
+    );
+    assert_eq!(
+        after["relationship"]["trust"],
+        before["relationship"]["trust"]
+    );
     assert!(runtime.take_interruption_cue().is_none());
 
     let _ = std::fs::remove_dir_all(test_world);
