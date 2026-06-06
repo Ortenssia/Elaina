@@ -25,7 +25,7 @@ import { useWindowShell } from "./Service/useWindowShell";
 import { isManagedWindowId, type AppWindowTarget } from "./Service/managedWindows";
 import { useFirstRunWizard } from "./Service/useFirstRunWizard";
 import SetupWizard from "./UI/SetupWizard";
-import { normalizeTtsProvider, normalizeTtsSpeechModeForProvider, isGptSovitsProvider } from "./Service/tts";
+import { normalizeTtsProvider, isGptSovitsProvider } from "./Service/tts";
 import { useConfirmable } from "./UI/Settings/useConfirmable";
 
 const BUILD_MARK = "rs-ui-2026-05-26-voice-interactive";
@@ -149,7 +149,7 @@ export function MainWindow() {
     setInputDisabled,
     setStatusText,
     ttsProvider: runtimeConfig?.tts_primary.provider,
-    ttsSpeechMode: runtimeConfig?.companion.tts_speech_mode ?? "ja_only",
+    ttsSpeechLanguage: runtimeConfig?.companion.tts_speech_language ?? "ja",
     voiceEnabled,
     responseDisplayMode: runtimeConfig?.companion.response_display_mode ?? "instant",
   });
@@ -163,20 +163,18 @@ export function MainWindow() {
     if (!result.didFinish) return;
 
     const ttsProvider = normalizeTtsProvider(runtimeConfig?.tts_primary.provider ?? "");
-    const ttsSpeechMode = normalizeTtsSpeechModeForProvider(
-      ttsProvider,
-      runtimeConfig?.companion.tts_speech_mode,
-    );
-    const shouldUseBackendVoiceText = ttsSpeechMode === "ja_only";
+    const voiceLanguage = runtimeConfig?.companion.tts_speech_language ?? "ja";
+    const shouldUseBackendVoiceText = voiceLanguage === "ja";
     const backendVoiceText = voiceOverride?.text.trim() ?? "";
     const speech = shouldUseBackendVoiceText ? (backendVoiceText || result.speech) : (result.speech || backendVoiceText);
 
-    // For GPT-SoVITS in ja_only mode, skip TTS if speech has no Japanese kana
-    // to avoid sending Chinese text with text_lang="ja" which causes HTTP 400
+    // For GPT-SoVITS with Japanese voice language, skip TTS if speech has no
+    // Japanese kana to avoid sending Chinese text with text_lang="ja" which
+    // causes HTTP 400.
     if (
       speech &&
       isGptSovitsProvider(ttsProvider) &&
-      ttsSpeechMode === "ja_only" &&
+      voiceLanguage === "ja" &&
       !/[\u3040-\u309f\u30a0-\u30ff]/.test(speech)
     ) {
       dialogueStream.revealFullText();
@@ -186,7 +184,6 @@ export function MainWindow() {
     if (speak && speech && voiceEnabled) {
       speechBubbles.clearBubbleTimer();
       const currentTurnId = dialogueStream.getCurrentTurnId() ?? undefined;
-      const voiceLanguage = runtimeConfig?.companion.tts_speech_language ?? undefined;
       void companionVoice.speakText(speech, voiceOverride?.mood ?? result.mood, currentTurnId, voiceLanguage);
     } else {
       dialogueStream.revealFullText();

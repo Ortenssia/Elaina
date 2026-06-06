@@ -8,7 +8,6 @@ import {
   LOCAL_TTS_PROVIDERS,
   TTS_MODEL_PRESETS,
   normalizeTtsProvider,
-  normalizeTtsSpeechModeForProvider,
   type ModelRoute,
   type RuntimeConfig,
 } from "../tts";
@@ -64,16 +63,10 @@ export function useModelSettings({
       const nextRoute = { ...current[key], ...patch };
       const nextConfig = { ...current, [key]: nextRoute };
       if (key !== "tts_primary" || !patch.provider) return nextConfig;
-      return {
-        ...nextConfig,
-        companion: {
-          ...current.companion,
-          tts_speech_mode: normalizeTtsSpeechModeForProvider(
-            patch.provider,
-            current.companion.tts_speech_mode,
-          ),
-        },
-      };
+      // Provider switch: language preferences are managed per-provider via
+      // tts_provider_language_preferences in SettingsTabGeneral.
+      // No tts_speech_mode normalization needed here.
+      return nextConfig;
     });
   };
 

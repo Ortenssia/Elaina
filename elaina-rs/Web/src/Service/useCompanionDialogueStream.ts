@@ -15,7 +15,7 @@ interface CompanionDialogueStreamOptions {
   setInputDisabled: (disabled: boolean) => void;
   setStatusText: (statusText: string) => void;
   ttsProvider?: string;
-  ttsSpeechMode: string;
+  ttsSpeechLanguage: string;
   voiceEnabled: boolean;
   responseDisplayMode?: string;
 }
@@ -40,7 +40,7 @@ export const useCompanionDialogueStream = ({
   setInputDisabled,
   setStatusText,
   ttsProvider,
-  ttsSpeechMode,
+  ttsSpeechLanguage,
   voiceEnabled,
   responseDisplayMode = "instant",
 }: CompanionDialogueStreamOptions) => {
@@ -60,7 +60,7 @@ export const useCompanionDialogueStream = ({
   const optionsRef = useRef({
     interactionLanguage,
     ttsProvider,
-    ttsSpeechMode,
+    ttsSpeechLanguage,
     voiceEnabled,
     responseDisplayMode,
   });
@@ -69,11 +69,11 @@ export const useCompanionDialogueStream = ({
     optionsRef.current = {
       interactionLanguage,
       ttsProvider,
-      ttsSpeechMode,
+      ttsSpeechLanguage,
       voiceEnabled,
       responseDisplayMode,
     };
-  }, [interactionLanguage, ttsProvider, ttsSpeechMode, voiceEnabled, responseDisplayMode]);
+  }, [interactionLanguage, ttsProvider, ttsSpeechLanguage, voiceEnabled, responseDisplayMode]);
 
   const clearIdleTimer = useCallback(() => {
     if (idleTimerRef.current) {
@@ -182,7 +182,7 @@ export const useCompanionDialogueStream = ({
         jaRef.current,
       );
       const speech = currentSpeechText(
-        optionsRef.current.ttsSpeechMode,
+        optionsRef.current.ttsSpeechLanguage,
         zhRef.current,
         jaRef.current,
         optionsRef.current.ttsProvider,

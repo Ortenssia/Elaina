@@ -259,14 +259,11 @@ pub async fn synthesize_gpt_sovits(
         }
     }
 
-    let mut lang = config.companion.tts_speech_language.as_str();
-    if lang.is_empty() {
-        lang = match config.companion.tts_speech_mode.as_str() {
-            "zh_only" => "zh",
-            "bilingual" => "ja",
-            _ => "ja",
-        };
-    }
+    let lang = if config.companion.tts_speech_language.is_empty() {
+        "ja"
+    } else {
+        config.companion.tts_speech_language.as_str()
+    };
 
     tracing::info!(
         "GPT-SoVITS /tts request: provider={}, lang={}, text_len={}, weights={}",

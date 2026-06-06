@@ -1085,7 +1085,7 @@ Search for TTS cache publication paths without cancellation/stale checks.
 
 Overall status:
 
-- Steps 1–2 complete. Step 3 in progress.
+- Steps 1–3 complete. Step 4 pending.
 
 ### Result Record 1: Dialogue/Speech Identity
 
@@ -1194,25 +1194,54 @@ Problems:
 
 Commit:
 
-- Pending.
+- `0499b2c` step-2-add-speech-cancellation-and-stale-guards
 
 ### Result Record 3: Language Configuration Migration
 
 Changed:
 
-- Pending implementation.
+- `crates/core/src/service/speech/tts_providers.rs`: Removed `tts_speech_mode`
+  fallback in GPT-SoVITS provider. When `tts_speech_language` is empty,
+  defaults to `"ja"` directly instead of consulting `tts_speech_mode`.
+- `Web/src/Service/dialogue.ts`: Rewrote `currentSpeechText()` to accept a
+  language code (`"ja"`, `"zh"`, `"en"`) instead of a mode string. Removed
+  import of `normalizeTtsSpeechModeForProvider`. Language-based selection:
+  `"zh"` prefers Chinese, `"en"` and default `"ja"` prefer Japanese.
+- `Web/src/Service/useCompanionDialogueStream.ts`: Renamed `ttsSpeechMode`
+  to `ttsSpeechLanguage` throughout the interface, destructured options,
+  optionsRef, and useEffect dependency array.
+- `Web/src/App.tsx`: Replaced all `tts_speech_mode` reads with
+  `tts_speech_language`. Removed `normalizeTtsSpeechModeForProvider` import.
+  `finishDialogueTurn` now uses `voiceLanguage` for backend voice text
+  preference and kana-skip guard. Eliminated redundant inner `voiceLanguage`
+  declaration.
+- `Web/src/Service/settings/modelSettings.ts`: Removed `tts_speech_mode`
+  normalization on provider switch. Removed `normalizeTtsSpeechModeForProvider`
+  import. Provider language preferences are managed via
+  `tts_provider_language_preferences` in SettingsTabGeneral.
+- `Web/src/Service/tts.ts`: Added `ttsSpeechLanguageLabel()` function.
+  `normalizeRuntimeConfig()` no longer writes `tts_speech_mode`. Retained
+  legacy `TtsSpeechMode` type, labels, and normalization for backward
+  compatibility only.
+- `Web/src/Service/settings/ttsServiceSettings.ts`: Toast notification now
+  uses `ttsSpeechLanguageLabel(tts_speech_language)` instead of
+  `ttsSpeechModeLabel(tts_speech_mode)`.
 
 Verified:
 
-- Pending implementation.
+- `cargo check --workspace`: passed (3 warnings, all pre-existing dead code).
+- `cargo test --workspace`: 342 running, 335 passed, 7 ignored, 0 failed.
+- `npm --prefix Web run build`: passed all checks and built successfully.
+- Repository search finds no operational `tts_speech_mode` reads outside
+  the config struct definition, migration boundary, and legacy type defs.
 
 Problems:
 
-- Pending implementation.
+- None encountered during implementation.
 
 Commit:
 
-- Pending implementation.
+- Pending.
 
 ### Result Record 4: Independent Voice Text
 

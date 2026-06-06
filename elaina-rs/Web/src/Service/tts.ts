@@ -146,6 +146,19 @@ export function ttsSpeechModeLabel(mode?: string) {
   return "日语";
 }
 
+const TTS_SPEECH_LANGUAGE_LABELS: Record<string, string> = {
+  zh: "中文",
+  en: "英语",
+  ja: "日语",
+};
+
+export function ttsSpeechLanguageLabel(language?: string) {
+  if (language && language in TTS_SPEECH_LANGUAGE_LABELS) {
+    return TTS_SPEECH_LANGUAGE_LABELS[language];
+  }
+  return "日语";
+}
+
 export function interactionLanguageLabel(language?: string) {
   const option = INTERACTION_LANGUAGE_OPTIONS.find((item) => item.value === language);
   return option?.label ?? "中文";
@@ -176,14 +189,9 @@ export function normalizeTtsSpeechModeForProvider(
 
 export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
   const ttsProvider = normalizeTtsProvider(config.tts_primary.provider);
-  const ttsSpeechMode = normalizeTtsSpeechModeForProvider(
-    ttsProvider,
-    config.companion.tts_speech_mode,
-  );
 
   const companion = {
     ...config.companion,
-    tts_speech_mode: ttsSpeechMode,
     tts_speech_language: config.companion.tts_speech_language || "ja",
     tts_provider_language_preferences: config.companion.tts_provider_language_preferences || {},
     response_display_mode: config.companion.response_display_mode || "instant",
