@@ -6,6 +6,7 @@ import type {
   RuntimeConfig,
   TtsServiceStatus,
   TravelerConfig,
+  TtsProviderMatrixEntry,
 } from "../Service/tts";
 import type { ClearScopes, NewLoreDraft, RouteKey, SettingsTab } from "../Service/settingsTypes";
 import type {
@@ -132,6 +133,7 @@ export interface SettingsPanelModel {
   actionPlans: ActionPlan[];
   memoryProfile: MemoryProfile | null;
   serviceLogTail: ServiceLogTail | null;
+  ttsProviderMatrix: TtsProviderMatrixEntry[];
 }
 
 export interface SettingsPanelActions {
@@ -317,6 +319,7 @@ function renderTabContent(
           modelPresets={modelPresets}
           registeredProviders={registeredProviders}
           registeredCapabilities={registeredCapabilities}
+          ttsProviderMatrix={model.ttsProviderMatrix || []}
           onUpdateRoute={actions.onUpdateRoute}
           onRouteProviderOptions={actions.onRouteProviderOptions}
           onRouteModelOptions={actions.onRouteModelOptions}

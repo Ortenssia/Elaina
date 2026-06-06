@@ -2,16 +2,16 @@ import React from "react";
 import {
   INTERACTION_LANGUAGE_OPTIONS,
   isGptSovitsProvider,
-  normalizeTtsSpeechModeForProvider,
   parseGptSovitsModel,
   joinGptSovitsModel,
   gptWeightOptions,
   sovitsWeightOptions,
-  ttsSpeechModeOptionsForProvider,
+  normalizeTtsProvider,
   type RuntimeConfig,
   type ModelRoute,
   type ProviderConfig,
   type CompanionConfig,
+  type TtsProviderMatrixEntry,
 } from "../../Service/tts";
 import type { RouteKey, SettingsTab } from "../../Service/settingsTypes";
 import type { ProviderDescriptor, CapabilityDescriptor } from "../../Service/commandBus";
@@ -23,6 +23,7 @@ interface SettingsTabGeneralProps {
   registeredProviders: ProviderDescriptor[];
   registeredCapabilities: CapabilityDescriptor[];
   fetchingState: Record<string, boolean>;
+  ttsProviderMatrix: TtsProviderMatrixEntry[];
   onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
   onRouteProviderOptions: (key: RouteKey) => string[];
   onRouteModelOptions: (key: RouteKey) => string[];
@@ -128,7 +129,16 @@ interface RouteCardProps {
   modelOptions: string[];
   modelPresets: Record<string, string[]>;
   onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
+  runtimeConfig: RuntimeConfig | null;
+  ttsProviderMatrix: TtsProviderMatrixEntry[];
+  onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
 }
+
+const LANGUAGE_LABELS: Record<string, string> = {
+  zh: "中文",
+  en: "英语",
+  ja: "日语",
+};
 
 const RouteCard: React.FC<RouteCardProps> = ({
   routeKey,
@@ -139,57 +149,110 @@ const RouteCard: React.FC<RouteCardProps> = ({
   modelOptions,
   modelPresets,
   onUpdateRoute,
-}) => (
-  <article className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3.5">
-    <div className="mb-2.5 flex items-start justify-between gap-3">
-      <div className="min-w-0">
-        <div className="text-sm font-bold text-[var(--elaina-text-main)]">{label}</div>
-        <div className="mt-0.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">{description}</div>
+  runtimeConfig,
+  ttsProviderMatrix,
+  onUpdateCompanion,
+}) => {
+  const providerCap = ttsProviderMatrix.find(
+    (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(route.provider)
+  )?.capability;
+
+  return (
+    <article className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3.5">
+      <div className="mb-2.5 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-sm font-bold text-[var(--elaina-text-main)]">{label}</div>
+          <div className="mt-0.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">{description}</div>
+        </div>
+        <span className={`flex-shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${routeStatusClass(route)}`}>
+          {routeStatusLabel(route)}
+        </span>
       </div>
-      <span className={`flex-shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${routeStatusClass(route)}`}>
-        {routeStatusLabel(route)}
-      </span>
-    </div>
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-      <label className="min-w-0">
-        <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
-          提供商
-        </span>
-        <select
-          value={route.provider}
-          onChange={(e) => {
-            const provider = e.target.value;
-            const model = modelPresets[provider]?.[0] ?? route.model;
-            onUpdateRoute(routeKey, { provider, model });
-          }}
-          className={modelInputClass}
-        >
-          {providerOptions.map((provider) => (
-            <option key={provider} value={provider}>
-              {provider}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="min-w-0">
-        <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
-          模型名称
-        </span>
-        <select
-          value={route.model}
-          onChange={(e) => onUpdateRoute(routeKey, { model: e.target.value })}
-          className={modelInputClass}
-        >
-          {modelOptions.map((model) => (
-            <option key={model} value={model}>
-              {model}
-            </option>
-          ))}
-        </select>
-      </label>
-    </div>
-  </article>
-);
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <label className="min-w-0">
+          <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
+            提供商
+          </span>
+          <select
+            value={route.provider}
+            onChange={(e) => {
+              const provider = e.target.value;
+              const model = modelPresets[provider]?.[0] ?? route.model;
+              onUpdateRoute(routeKey, { provider, model });
+              
+              if (routeKey === "tts_primary" && runtimeConfig) {
+                const rememberedLanguage = runtimeConfig.companion.tts_provider_language_preferences?.[provider];
+                const cap = ttsProviderMatrix.find(
+                  (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(provider)
+                )?.capability;
+                const tts_speech_language = rememberedLanguage || cap?.default_language || "ja";
+                onUpdateCompanion({
+                  tts_speech_language,
+                  tts_provider_language_preferences: {
+                    ...runtimeConfig.companion.tts_provider_language_preferences,
+                    [route.provider]: runtimeConfig.companion.tts_speech_language,
+                  }
+                });
+              }
+            }}
+            className={modelInputClass}
+          >
+            {providerOptions.map((provider) => (
+              <option key={provider} value={provider}>
+                {provider}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="min-w-0">
+          <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
+            模型名称
+          </span>
+          <select
+            value={route.model}
+            onChange={(e) => onUpdateRoute(routeKey, { model: e.target.value })}
+            className={modelInputClass}
+          >
+            {modelOptions.map((model) => (
+              <option key={model} value={model}>
+                {model}
+              </option>
+            ))}
+          </select>
+        </label>
+        {routeKey === "tts_primary" && providerCap && (
+          <label className="col-span-full min-w-0 mt-1 block">
+            <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
+              语音语言
+            </span>
+            <select
+              value={runtimeConfig?.companion.tts_speech_language || "ja"}
+              onChange={(e) => {
+                const lang = e.target.value;
+                if (runtimeConfig) {
+                  onUpdateCompanion({
+                    tts_speech_language: lang,
+                    tts_provider_language_preferences: {
+                      ...runtimeConfig.companion.tts_provider_language_preferences,
+                      [route.provider]: lang,
+                    }
+                  });
+                }
+              }}
+              className={modelInputClass}
+            >
+              {providerCap.normal_ui_languages.map((lang) => (
+                <option key={lang} value={lang}>
+                  {LANGUAGE_LABELS[lang] || lang}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+    </article>
+  );
+};
 
 interface GptSovitsRouteCardProps {
   routeKey: RouteKey;
@@ -200,6 +263,9 @@ interface GptSovitsRouteCardProps {
   modelOptions: string[];
   modelPresets: Record<string, string[]>;
   onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
+  runtimeConfig: RuntimeConfig | null;
+  ttsProviderMatrix: TtsProviderMatrixEntry[];
+  onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
 }
 
 const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
@@ -211,10 +277,17 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
   modelOptions,
   modelPresets,
   onUpdateRoute,
+  runtimeConfig,
+  ttsProviderMatrix,
+  onUpdateCompanion,
 }) => {
   const weights = parseGptSovitsModel(route.model);
   const gptOpts = gptWeightOptions(modelOptions);
   const sovitsOpts = sovitsWeightOptions(modelOptions);
+
+  const providerCap = ttsProviderMatrix.find(
+    (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(route.provider)
+  )?.capability;
 
   return (
     <article className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3.5">
@@ -237,6 +310,21 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
             const provider = e.target.value;
             const model = modelPresets[provider]?.[0] ?? route.model;
             onUpdateRoute(routeKey, { provider, model });
+            
+            if (routeKey === "tts_primary" && runtimeConfig) {
+              const rememberedLanguage = runtimeConfig.companion.tts_provider_language_preferences?.[provider];
+              const cap = ttsProviderMatrix.find(
+                (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(provider)
+              )?.capability;
+              const tts_speech_language = rememberedLanguage || cap?.default_language || "ja";
+              onUpdateCompanion({
+                tts_speech_language,
+                tts_provider_language_preferences: {
+                  ...runtimeConfig.companion.tts_provider_language_preferences,
+                  [route.provider]: runtimeConfig.companion.tts_speech_language,
+                }
+              });
+            }
           }}
           className={modelInputClass}
         >
@@ -290,6 +378,35 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
             ))}
           </select>
         </label>
+        {routeKey === "tts_primary" && providerCap && (
+          <label className="col-span-full min-w-0 mt-1 block">
+            <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
+              语音语言
+            </span>
+            <select
+              value={runtimeConfig?.companion.tts_speech_language || "ja"}
+              onChange={(e) => {
+                const lang = e.target.value;
+                if (runtimeConfig) {
+                  onUpdateCompanion({
+                    tts_speech_language: lang,
+                    tts_provider_language_preferences: {
+                      ...runtimeConfig.companion.tts_provider_language_preferences,
+                      [route.provider]: lang,
+                    }
+                  });
+                }
+              }}
+              className={modelInputClass}
+            >
+              {providerCap.normal_ui_languages.map((lang) => (
+                <option key={lang} value={lang}>
+                  {LANGUAGE_LABELS[lang] || lang}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
     </article>
   );
@@ -301,6 +418,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   modelPresets,
   registeredProviders,
   registeredCapabilities,
+  ttsProviderMatrix,
   fetchingState,
   onUpdateRoute,
   onRouteProviderOptions,
@@ -314,15 +432,6 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
 }) => {
   const [showAddProviderForm, setShowAddProviderForm] = React.useState(false);
   const [newProviderName, setNewProviderName] = React.useState("");
-  const ttsSpeechModeOptions = runtimeConfig
-    ? ttsSpeechModeOptionsForProvider(runtimeConfig.tts_primary.provider)
-    : [];
-  const currentTtsSpeechMode = runtimeConfig
-    ? normalizeTtsSpeechModeForProvider(
-      runtimeConfig.tts_primary.provider,
-      runtimeConfig.companion.tts_speech_mode,
-    )
-    : "ja_only";
 
   if (settingsTab !== "models" && settingsTab !== "providers" && settingsTab !== "preferences") {
     return null;
@@ -380,6 +489,9 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                             modelOptions={onRouteModelOptions(key)}
                             modelPresets={modelPresets}
                             onUpdateRoute={onUpdateRoute}
+                            runtimeConfig={runtimeConfig}
+                            ttsProviderMatrix={ttsProviderMatrix}
+                            onUpdateCompanion={onUpdateCompanion}
                           />
                         );
                       }
@@ -394,6 +506,9 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                           modelOptions={onRouteModelOptions(key)}
                           modelPresets={modelPresets}
                           onUpdateRoute={onUpdateRoute}
+                          runtimeConfig={runtimeConfig}
+                          ttsProviderMatrix={ttsProviderMatrix}
+                          onUpdateCompanion={onUpdateCompanion}
                         />
                       );
                     })}
@@ -636,16 +751,14 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 <option value="push_to_talk">push_to_talk</option>
                 <option value="continuous">continuous</option>
               </select>
-              <div className="text-[var(--elaina-text-muted)]">语音语言</div>
+              <div className="text-[var(--elaina-text-muted)]">显示模式</div>
               <select
-                value={currentTtsSpeechMode}
-                onChange={(e) => onUpdateCompanion({ tts_speech_mode: e.target.value })}
+                value={runtimeConfig.companion.response_display_mode || "instant"}
+                onChange={(e) => onUpdateCompanion({ response_display_mode: e.target.value })}
                 className={modelInputClass}
-                disabled={ttsSpeechModeOptions.length <= 1}
               >
-                {ttsSpeechModeOptions.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
+                <option value="instant">立刻显示气泡</option>
+                <option value="voice_sync">声音启动时 reveal 气泡</option>
               </select>
               <div className="text-[var(--elaina-text-muted)]">交互语言</div>
               <select value={runtimeConfig.companion.interaction_language} onChange={(e) => onUpdateCompanion({ interaction_language: e.target.value })} className={modelInputClass} title="控制气泡优先显示中文、日语或中日双语">

@@ -6,7 +6,7 @@ import {
   type ProviderDescriptor,
 } from "./commandBus";
 import type { SettingsTab } from "./settingsTypes";
-import { normalizeRuntimeConfig } from "./tts";
+import { normalizeRuntimeConfig, type TtsProviderMatrixEntry } from "./tts";
 import { useAppearanceSettings } from "./settings/appearanceSettings";
 import { useCodingAgentSettings } from "./settings/codingAgentSettings";
 import { useLumosSettings } from "./settings/lumosSettings";
@@ -45,6 +45,7 @@ export const useSettingsController = ({
   const [registeredProviders, setRegisteredProviders] = useState<ProviderDescriptor[]>([]);
   const [registeredCapabilities, setRegisteredCapabilities] = useState<CapabilityDescriptor[]>([]);
   const [platformCompatibility, setPlatformCompatibility] = useState<PlatformSupportSnapshot | null>(null);
+  const [ttsProviderMatrix, setTtsProviderMatrix] = useState<TtsProviderMatrixEntry[]>([]);
   const loadedSettingsSlicesRef = useRef<Record<string, boolean>>({});
 
   // ── Domain hooks ──────────────────────────────────────────────────
@@ -236,6 +237,7 @@ export const useSettingsController = ({
           providersData,
           capabilitiesData,
           charactersData,
+          matrixData,
         ] = await Promise.all([
           commandBus.getRuntimeConfig(),
           commandBus.getSkins(),
@@ -244,6 +246,10 @@ export const useSettingsController = ({
           commandBus.getRegisteredProviders(),
           commandBus.getRegisteredCapabilities(),
           commandBus.listCharacters(),
+          commandBus.getTtsProviderMatrix().catch((err) => {
+            console.error("Failed to load tts provider matrix:", err);
+            return [] as TtsProviderMatrixEntry[];
+          }),
         ]);
         setRuntimeConfig(normalizeRuntimeConfig(runtimeData));
         setSkins(skinsData.skins);
@@ -253,6 +259,7 @@ export const useSettingsController = ({
         setTtsServices(ttsServiceData);
         setRegisteredProviders(providersData);
         setRegisteredCapabilities(capabilitiesData);
+        setTtsProviderMatrix(matrixData);
         appearance.setCharacters(charactersData.characters);
         appearance.setActiveCharacterId(charactersData.active_character_id);
 
@@ -341,5 +348,6 @@ export const useSettingsController = ({
     registeredProviders,
     registeredCapabilities,
     platformCompatibility,
+    ttsProviderMatrix,
   };
 };

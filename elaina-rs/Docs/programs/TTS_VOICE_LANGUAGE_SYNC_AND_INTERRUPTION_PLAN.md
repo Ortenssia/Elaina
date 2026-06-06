@@ -487,13 +487,14 @@ Real-run plan:
 Changed:
 
 - Step 1: Config migration and backend TTS capability/status matrix (Completed).
-- Step 2: Settings UI integration for voice language selection (In progress).
+- Step 2: Settings UI integration for voice language selection (Completed).
+- Step 3: Revise dialogue reply and voice-text protocol (In progress).
 
 Verified:
 
 - Ran backend tests `cargo test -p elaina-core service::speech` (All 24 tests passed).
 - Checked workspace compiling `cargo check --workspace` (Passed).
-- Checked frontend compilation `npm --prefix Web run build` (Passed).
+- Checked frontend compilation `npm --prefix Web run build` (Passed for both Step 1 and Step 2).
 
 Real-run result:
 
@@ -513,4 +514,4 @@ Remaining risks/follow-up:
 
 Commit:
 
-- step-1-backend-capabilities-matrix
+- step-2-settings-ui-voice-language
