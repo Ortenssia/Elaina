@@ -51,7 +51,8 @@ export async function blobTo16kPcm(blob: Blob): Promise<Uint8Array> {
 export const playAudioWithLipSync = (
   wavPath: string,
   onVolumeChange: (vol: number) => void,
-  onEnded: () => void
+  onEnded: () => void,
+  onStart?: () => void,
 ): AudioPlaybackHandle => {
   const audio = new Audio();
   audio.crossOrigin = "anonymous";
@@ -102,6 +103,7 @@ export const playAudioWithLipSync = (
     if (audioContext.state === "suspended") {
       void audioContext.resume();
     }
+    onStart?.();
     checkVolume();
   };
   audio.onended = finalize;

@@ -21,7 +21,7 @@ interface CompanionDialogueStreamController {
 }
 
 interface CompanionAudioController {
-  playWav: (wavPath: string, onDone?: () => void) => void;
+  playWav: (wavPath: string, onDone?: () => void, onStart?: () => void) => void;
 }
 
 interface CompanionBubbleController {
@@ -253,13 +253,22 @@ export const useCompanionEventBridge = ({
       } else {
         setStatusText("speaking");
         bubbles.clearBubbleTimer();
-        dialogueStream.startReveal(activeTurnId);
-        audio.playWav(effect.ttsWavPath, () => {
-          if (dialogueStream.getCurrentTurnId() === activeTurnId) {
-            setStatusText("ready");
-            bubbles.scheduleBubbleHide(1500);
-          }
-        });
+        // Voice-sync reveal starts only after audio playback actually
+        // begins (via the onStart callback), not when the WAV arrives.
+        audio.playWav(
+          effect.ttsWavPath,
+          () => {
+            // onDone: audio playback finished
+            if (dialogueStream.getCurrentTurnId() === activeTurnId) {
+              setStatusText("ready");
+              bubbles.scheduleBubbleHide(1500);
+            }
+          },
+          () => {
+            // onStart: audio playback confirmed — begin reveal
+            dialogueStream.startReveal(activeTurnId);
+          },
+        );
       }
     }
     if (effect.visionSummary !== undefined) {

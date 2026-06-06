@@ -1085,7 +1085,7 @@ Search for TTS cache publication paths without cancellation/stale checks.
 
 Overall status:
 
-- Steps 1–5 complete. Step 6 pending.
+- Steps 1–6 complete. Step 7 pending.
 
 ### Result Record 1: Dialogue/Speech Identity
 
@@ -1331,21 +1331,47 @@ Problems:
 
 Commit:
 
-- Pending.
+- `9ae4afb` step-5-harden-gpt-sovits-weights-and-atomic-cache-publication
 
 ### Result Record 6: Playback And Input Behavior
 
 Changed:
 
-- Pending implementation.
+- `Web/src/Service/audio.ts`: Added optional `onStart` callback parameter
+  to `playAudioWithLipSync`. The callback fires from `audio.onplay` when
+  audio playback actually begins, before lip-sync volume tracking starts.
+- `Web/src/Service/useCompanionAudio.ts`: Extended queue entry type and
+  `playWav` signature to accept an optional `onStart` callback. The callback
+  is forwarded to `playAudioWithLipSync`.
+- `Web/src/Service/useCompanionEventBridge.ts`: Updated
+  `CompanionAudioController.playWav` interface to accept `onStart`.
+  Voice-sync reveal (`dialogueStream.startReveal`) is now called from the
+  `onStart` callback (audio playback confirmed) instead of being called
+  alongside `playWav`. This ensures reveal never begins before audio
+  actually plays. The `onDone` callback handles playback completion.
+
+Deferred (lower priority):
+
+- Explicit speech/playback/reveal state machine replacing status-string
+  inference. Current `statusText` transitions are adequate for now.
+- Polite stop control. The `stopAudio` function exists but has no dedicated
+  UI button. Existing interruption via new dialogue turn covers the use case.
+- Send-button-only locking during non-interruptible phases. Current
+  `inputDisabled` mechanism gates all input, which is acceptable for the
+  companion interaction model.
 
 Verified:
 
-- Pending implementation.
+- `npm --prefix Web run build`: passed all checks and built successfully.
+- `cargo test --workspace`: 344 running, 337 passed, 7 ignored, 0 failed.
 
 Problems:
 
-- Pending implementation.
+- None encountered during implementation.
+
+Commit:
+
+- Pending.
 
 Commit:
 

@@ -3,7 +3,7 @@ import { playAudioWithLipSync, type AudioPlaybackHandle } from "./audio";
 
 export const useCompanionAudio = () => {
   const activeAudioRef = useRef<AudioPlaybackHandle | null>(null);
-  const queueRef = useRef<{ wavPath: string; onDone?: () => void }[]>([]);
+  const queueRef = useRef<{ wavPath: string; onDone?: () => void; onStart?: () => void }[]>([]);
   const [mouthOpen, setMouthOpen] = useState(0.0);
 
   const processQueue = useCallback(() => {
@@ -21,6 +21,7 @@ export const useCompanionAudio = () => {
         next.onDone?.();
         processQueue();
       },
+      next.onStart,
     );
   }, []);
 
@@ -34,8 +35,8 @@ export const useCompanionAudio = () => {
   }, []);
 
   const playWav = useCallback(
-    (wavPath: string, onDone?: () => void) => {
-      queueRef.current.push({ wavPath, onDone });
+    (wavPath: string, onDone?: () => void, onStart?: () => void) => {
+      queueRef.current.push({ wavPath, onDone, onStart });
       processQueue();
     },
     [processQueue],
