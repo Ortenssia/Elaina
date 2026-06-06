@@ -3292,3 +3292,69 @@ Commit:
 - Blocked; no `step-27-live-tts-startup-closure` commit was created. The
   partial live matrix and blocker evidence are recorded separately in
   `step-27-record-live-tts-blocker`.
+
+### Result Record 27A: Higgs V3 Official Model Source Repair
+
+Changed:
+
+- Updated `Voice/Engines/Higgs-Audio/api_higgs.py` to separate the official
+  `bosonai/higgs-audio-v3-tts-4b` weight source from the
+  `multimodalart/higgs-audio-v3-tts-4b-transformers` compatibility source.
+- Added environment-configurable model, compatibility, audio-tokenizer,
+  download-policy, proxy, and device-placement settings.
+- Defaulted to local-assets-only loading so the first synthesis request cannot
+  silently begin an approximately 10.1 GB combined model and codec download.
+- Replaced forced `.to("cuda")` placement with `device_map=auto`.
+- Added explicit local-asset preflight, HTTP 503 asset errors, and detailed
+  `/model_status` diagnostics.
+- Added the previously ignored Higgs adapter script to version control so the
+  service implementation is reproducible.
+
+Verified:
+
+- `E:\Elaina\.conda\envs\HiggsAudio\python.exe -m py_compile
+  E:\Elaina\Voice\Engines\Higgs-Audio\api_higgs.py`
+- Imported the adapter and confirmed:
+  - official weight source `bosonai/higgs-audio-v3-tts-4b`,
+  - compatibility source
+    `multimodalart/higgs-audio-v3-tts-4b-transformers`,
+  - `device_map=auto`,
+  - `HIGGS_LOCAL_FILES_ONLY=true`,
+  - exact missing official weight, tokenizer, and codec assets.
+- Restarted the service through the managed lifecycle test and confirmed the
+  updated `/model_status` response from port `9882`.
+- Started an isolated adapter verification process and confirmed `/tts`
+  returns HTTP 503 with actionable `hf download` commands instead of the stale
+  repository's HTTP 500 missing-weight error.
+- `git diff --check`
+- `node elaina-rs\scripts\check-planning-record.mjs`
+
+Real-run result:
+
+- The adapter repair is active and correctly diagnoses the remaining external
+  asset requirement.
+- Live synthesis remains blocked until the official 9.32 GB TTS weights and
+  806 MB audio-tokenizer weights are installed.
+
+Problems encountered:
+
+- `Voice/` is ignored by the repository's root `.gitignore`; the adapter had
+  not previously been versioned. The repaired script is intentionally staged
+  with `git add -f` without exposing the rest of the runtime asset directory.
+- The managed lifecycle soak test still fails during its stop iteration, even
+  though it starts the updated Higgs service and permits a successful status
+  query. This remains a separate lifecycle-test defect.
+
+Remaining risks/follow-up:
+
+- The compatibility model class plus official Boson AI weights cannot be
+  proven end to end until the external assets are downloaded.
+- The RTX 4070 Laptop GPU has 8 GB VRAM and had less than 1 GB free during
+  verification, so automatic CPU offload may be slow. The live Higgs smoke
+  must confirm that automatic placement is sufficient.
+- Step 27 remains blocked until the Higgs selected-provider smoke and remaining
+  live UI matrix pass.
+
+Commit:
+
+- `step-27a-repair-higgs-official-model-source`
