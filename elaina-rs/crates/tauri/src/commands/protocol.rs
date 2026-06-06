@@ -42,7 +42,10 @@ pub async fn dispatch_app_command(
 
     // Before dispatching a dialogue send, inject any pending interruption cue
     // into the audio_context so the dialogue prompt can acknowledge it.
-    let command = if matches!(&command.kind, CommandKind::DialogueSendText | CommandKind::DialogueSendAudio) {
+    let command = if matches!(
+        &command.kind,
+        CommandKind::DialogueSendText | CommandKind::DialogueSendAudio
+    ) {
         if let Some(cue) = runtime.take_interruption_cue() {
             let mut enriched = command.clone();
             if let Some(payload) = enriched.payload.as_object_mut() {
@@ -91,8 +94,6 @@ pub async fn dispatch_app_command(
                 .get("text")
                 .and_then(serde_json::Value::as_str);
             runtime.record_life_dialogue_interaction(text);
-        } else if matches!(&command.kind, CommandKind::DialogueInterrupt) {
-            runtime.record_life_emotion_event(elaina_core::domain::life::emotion::EmotionEventKind::UserInterruption);
         }
     }
 

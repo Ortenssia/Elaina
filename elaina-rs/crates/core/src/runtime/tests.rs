@@ -1,14 +1,14 @@
 use super::*;
+use crate::domain::task::TaskStatus;
 use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
-use crate::interface::event_types::AppEvent;
+use crate::infra::loader::config::RuntimeConfig;
 use crate::interface::command::{AppCommand, CommandKind, CommandResult};
+use crate::interface::event_types::AppEvent;
 use crate::interface::OperationStatus;
 use crate::interface::{
     Capability, CapabilityDescriptor, CapabilityKind, CapabilityOutput, ProtocolErrorKind,
 };
-use crate::infra::loader::config::RuntimeConfig;
 use crate::service::memory::profile_builder::build_memory_profile;
-use crate::domain::task::TaskStatus;
 use futures::future::BoxFuture;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -74,6 +74,39 @@ impl Capability for SecurityContextProbe {
 struct AsyncAcceptedHandler {
     metadata: ObjectMetadata,
     event_bus: EventBus,
+}
+
+struct ImmediateCommandHandler {
+    metadata: ObjectMetadata,
+}
+
+impl ImmediateCommandHandler {
+    fn new(id: &str) -> Self {
+        Self {
+            metadata: ObjectMetadata::new(id, ObjectType::Engine, "Immediate Test Engine"),
+        }
+    }
+}
+
+impl AppObject for ImmediateCommandHandler {
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
+
+    fn as_command_handler(&self) -> Option<&dyn CommandHandler> {
+        Some(self)
+    }
+}
+
+impl CommandHandler for ImmediateCommandHandler {
+    fn handle_command<'a>(&'a self, command: AppCommand) -> BoxFuture<'a, Result<CommandResult>> {
+        Box::pin(async move {
+            Ok(CommandResult::finished(
+                &command,
+                serde_json::json!({"handled": true}),
+            ))
+        })
+    }
 }
 
 impl AsyncAcceptedHandler {
@@ -160,6 +193,56 @@ fn runtime_lumos_tick_and_interaction_update_state() {
     runtime.record_life_interaction();
     let after_interaction = runtime.life_state_snapshot().unwrap();
     assert!(after_interaction["last_interaction_at"].is_string());
+}
+
+#[tokio::test]
+async fn dialogue_interrupt_records_relationship_once_and_creates_one_cue() {
+    let (runtime, _rx) = test_runtime();
+    let test_world = std::env::temp_dir().join(format!(
+        "elaina-runtime-interrupt-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    *runtime.lumos.write().unwrap() =
+        crate::engine::life::LumosEngine::new(&test_world, LifeConfig::default());
+    runtime
+        .registry
+        .register_object(Arc::new(ImmediateCommandHandler::new("engine.dialogue")))
+        .unwrap();
+
+    let before = runtime.life_state_snapshot().unwrap();
+    let before_intimacy = before["relationship"]["intimacy"].as_f64().unwrap();
+    let before_trust = before["relationship"]["trust"].as_f64().unwrap();
+    let command = AppCommand::new(
+        "cmd_interrupt_once",
+        "ui.frontend",
+        "engine.dialogue",
+        CommandKind::DialogueInterrupt,
+    );
+    let decision = runtime.authorize_command_with_audit(&command);
+    assert!(decision.allowed);
+
+    let result = runtime
+        .dispatch_authorized(command, decision)
+        .await
+        .unwrap();
+    assert!(result.ok);
+
+    let after = runtime.life_state_snapshot().unwrap();
+    let after_intimacy = after["relationship"]["intimacy"].as_f64().unwrap();
+    let after_trust = after["relationship"]["trust"].as_f64().unwrap();
+    assert!((after_intimacy - (before_intimacy - 0.5)).abs() < f64::EPSILON);
+    assert!((after_trust - (before_trust - 0.2)).abs() < f64::EPSILON);
+
+    let cue = runtime
+        .take_interruption_cue()
+        .expect("one interruption cue");
+    assert!(!cue.contains("consecutive 2"));
+    assert!(runtime.take_interruption_cue().is_none());
+
+    let _ = std::fs::remove_dir_all(test_world);
 }
 
 #[tokio::test]

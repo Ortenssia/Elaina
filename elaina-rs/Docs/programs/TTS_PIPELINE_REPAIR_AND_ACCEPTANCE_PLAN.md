@@ -13,24 +13,27 @@ verification.
 
 Current status:
 
-- **Reopened / partially complete as of 2026-06-06.**
+- **Reopened / partially complete as of the third 2026-06-06 audit.**
 - Steps 1-10 contain useful implementation history and several verified
   repairs, but the Step 10 closure decision was invalid because mandatory
   acceptance items were deferred or not run.
-- Steps 11-17 below are the active implementation route.
+- Steps 11-17 contain partially implemented work and remain useful as design
+  context, but their result records do not match the current source.
+- Steps 18-27 below are the active recovery route and supersede any earlier
+  unchecked closure claim.
 - The plan must not return to `closed` while any mandatory real-run scenario is
   blocked, skipped, inferred from old logs, or replaced by a static string
   assertion.
 
 ### Final Integration & Acceptance Criteria
 
-- [x] **14. Engine State Reset & Penalty on Hard Interruption (Core)**
+- [ ] **14. Engine State Reset & Penalty on Hard Interruption (Core)**
   - Identify core dialogue engine. Distinguish active synthesis override vs. active speech interruption.
   - If interrupted during speech, immediately cancel active tts_task.
   - Trigger relationship engine penalty for "Interrupting Elaina". Save to DB.
   - Ensure clean slate for incoming dialogue text.
 
-- [x] **15. Style-Bert-VITS2 Support (TTS Integration)**
+- [ ] **15. Style-Bert-VITS2 Support (TTS Integration)**
   - Confirm that the current TTS provider architecture (GPT-SoVITS, Style-Bert) safely respects the `cancel_current_stream` flags without locking up audio resources.
 
 The intended product behavior is:
@@ -303,6 +306,69 @@ Audit verification:
   cover the behavior gaps above.
 - Ports 5000, 9880, 9881, and 9882 were all offline during the re-audit.
 - These automated results prove build health, not product completion.
+
+## 2026-06-06 Third Re-Audit And Recovery Baseline
+
+The third read-only audit reviewed commits `6cc2740` and `cbc78ba`, reran the
+workspace tests and frontend build, inspected the active source, checked all
+configured TTS ports, and compared the release and Startup executables.
+
+New or still-unresolved blockers:
+
+1. **One direct interruption is recorded twice.**
+   - `AppRuntime::dispatch_authorized()` records `UserInterruption`.
+   - The Tauri protocol command handler records the same event again after the
+     command succeeds.
+   - One user action can therefore apply two relationship penalties and advance
+     the consecutive-interruption counter twice.
+2. **The direct-interruption cue has an ordering race.**
+   - The frontend starts `interruptDialogue()` without awaiting it, then can
+     immediately submit the replacement dialogue.
+   - The next prompt may be assembled before the backend cue exists.
+3. **Cancellation can lose its terminal event.**
+   - The actor aborts the worker task that is also responsible for sending
+     `SpeechCompletion::Cancelled`.
+   - The existing test constructs the enum variant but does not execute actor
+     cancellation, so it cannot prove exactly-one-terminal behavior.
+4. **Target-language validation is permissive and split across paths.**
+   - One kana, one Han character, or one ASCII letter is enough to classify an
+     otherwise mixed candidate as acceptable in several cases.
+   - Standalone TTS still uses older provider-specific checks rather than the
+     shared validator.
+   - Rewrite success, rewrite failure, mixed-language dominance, names,
+     acronyms, emoji, and kaomoji do not have table-driven coverage.
+5. **GPT-SoVITS weight transitions are not serialized as one transaction.**
+   - The current mutex protects cache inspection/update but is released before
+     the two remote weight-setting calls.
+   - Concurrent requests can interleave GPT and SoVITS model pairs.
+6. **Playback and interruption UI work is only partial.**
+   - Input editability and a polite-stop control are present.
+   - Error handling can invoke both the error callback and the normal completion
+     callback.
+   - Structured lifecycle and interruption-kind evidence are still absent.
+7. **Relationship policy remains a fixed penalty.**
+   - Played ratio, elapsed/duration, mood, relationship phase, interruption
+     kind, and repeated-interruption caps are not part of the calculation.
+8. **Legacy and repository cleanup remain open.**
+   - `tts_speech_mode` still exists in Rust and TypeScript runtime config.
+   - Nine temporary `patch_*` or `redo_steps` mutation scripts are committed at
+     repository root and have no runtime ownership.
+9. **The running artifact is stale and all TTS services are offline.**
+   - `target/release/elaina-tauri.exe` and `Startup/elaina-tauri.exe` both have
+     the 15:12 build hash, predating the 20:59 and 22:47 repair commits.
+   - Ports 5000, 9880, 9881, and 9882 were all offline.
+   - No `elaina-tauri` process was running.
+
+Third-audit verification:
+
+- `cargo test --workspace`: 353 passed, 7 ignored, 0 failed.
+- `npm --prefix Web run build`: passed all configured checks and Vite build.
+- `node Web/scripts/check-release-gate.mjs`: passed, but remains primarily a
+  source-shape gate.
+- Git worktree was clean before this planning update.
+
+These results establish a compilable baseline only. They do not satisfy live
+TTS, interruption, cancellation, weight-switching, or Startup acceptance.
 
 ## Completion Definition
 
@@ -1450,6 +1516,238 @@ Commit checkpoint:
 - Commit the closure record as a standalone final commit only after every
   mandatory scenario passes.
 
+### Step 18: Establish One Interruption Owner And Deterministic Ordering
+
+Implementation:
+
+- Make one backend boundary the sole owner of recording a direct interruption.
+- Remove the duplicate relationship/emotion mutation from the other boundary.
+- Keep command dispatch and cue creation in one ordered operation.
+- Await the direct-interruption command before submitting the replacement
+  dialogue.
+- Preserve synthesis replacement as cancellation without relationship penalty.
+- Add tests that dispatch through the real command path and prove:
+  - one direct send records exactly one interruption,
+  - one cue is created,
+  - the immediately following dialogue consumes that cue,
+  - polite stop and synthesis replacement record zero direct interruptions.
+
+Commit checkpoint:
+
+- Run focused runtime, Tauri protocol, Life OS, and frontend controller checks.
+- Update Result Record 18 with before/after relationship values and cue count.
+- Commit as `step-18-single-owner-interruption-ordering` before Step 19.
+
+### Step 19: Give Cancellation Exactly-One Terminal Ownership
+
+Implementation:
+
+- Separate worker execution from terminal-event ownership.
+- Ensure cancellation can stop or invalidate provider work without aborting the
+  only code path capable of emitting `cancelled`.
+- Use one completion guard/finalizer per `speech_id` so success, failure, and
+  cancellation compete for one terminal outcome.
+- Make late provider results unable to emit a second terminal event, play
+  audio, or publish cache output.
+- Replace the enum-construction test with actor-level cancellation tests for:
+  - cancel during synthesis,
+  - cancel immediately after start,
+  - repeated cancel,
+  - late worker completion after cancel.
+
+Commit checkpoint:
+
+- Run `cargo test -p elaina-core engine::multimodal_engine`.
+- Update Result Record 19 with emitted lifecycle sequences.
+- Commit as `step-19-exactly-one-speech-terminal` before Step 20.
+
+### Step 20: Centralize Strict Target-Language Preflight And Rewrite
+
+Implementation:
+
+- Replace single-character presence checks with deterministic script counts and
+  meaningful-content classification.
+- Define target-language acceptance tables for `zh`, `en`, and `ja`, including
+  punctuation, numbers, names, acronyms, emoji, kaomoji, and dominant mixed
+  content.
+- Permit incidental foreign tokens only where explicitly listed; reject or
+  rewrite meaningfully mixed candidates.
+- Route dialogue voice text and standalone TTS through the same validator.
+- Attempt at most one LLM rewrite, revalidate the rewritten candidate, then
+  emit a structured skip when it still fails.
+- Keep display text unchanged and independent from the rewritten voice text.
+
+Commit checkpoint:
+
+- Run focused `tts_preflight`, dialogue semantic-event, and standalone speech
+  tests plus the frontend build.
+- Update Result Record 20 with the complete vector table and rewrite outcomes.
+- Commit as `step-20-strict-shared-language-preflight` before Step 21.
+
+### Step 21: Serialize GPT-SoVITS Dual-Weight Transitions
+
+Implementation:
+
+- Introduce a provider-local asynchronous transition lock keyed by canonical
+  GPT-SoVITS provider identity.
+- Hold the lock across:
+  - applied-pair comparison,
+  - `set_gpt_weights`,
+  - `set_sovits_weights`,
+  - successful applied-pair cache update.
+- Never hold a synchronous mutex across an await.
+- Keep V2ProPlus and V4 transition state independent.
+- On either remote failure, do not update applied state and do not call `/tts`.
+- Add concurrent fake-server tests that prove two requested pairs cannot
+  interleave.
+
+Commit checkpoint:
+
+- Run provider concurrency, retry, routing, and cache tests.
+- Update Result Record 21 with the observed request order for concurrent pairs.
+- Commit as `step-21-serialize-gpt-sovits-weight-pairs` before Step 22.
+
+### Step 22: Finish Playback Lifecycle, Error Semantics, And Polite Stop
+
+Implementation:
+
+- Consolidate frontend speech state into explicit synthesizing, buffering,
+  playing, revealing, stopping, completed, and failed transitions.
+- Keep textarea editing independent from submission locking.
+- Make audio error choose the failure path only; do not also invoke normal
+  completion.
+- On normal completion, polite stop, skip, or failure, reveal the full bubble
+  exactly once before hide scheduling.
+- Make polite stop emit a structured `polite_stop` action and no relationship
+  penalty.
+- Preserve direct send during active playback/reveal as the only UI path that
+  requests a relationship-aware interruption.
+- Use the existing icon library and tooltip contract for the stop control.
+
+Commit checkpoint:
+
+- Run focused frontend lifecycle tests and `npm --prefix Web run build`.
+- Update Result Record 22 with state-transition tables and real UI observations.
+- Commit as `step-22-finish-playback-and-polite-stop` before Step 23.
+
+### Step 23: Implement The Backend Relationship Interruption Policy
+
+Implementation:
+
+- Define governed interruption kinds:
+  - `direct_send`,
+  - `polite_stop`,
+  - `synthesis_replaced`.
+- Carry `turn_id`, `speech_id`, elapsed, duration, played ratio, and timestamp
+  without trusting frontend mood or relationship labels.
+- Resolve mood, relationship phase, and recent consecutive count in the backend.
+- Replace the fixed penalty with a small capped normal-policy table.
+- Apply no penalty to polite stop or synthesis replacement.
+- Persist one cue for direct interruption and consume it once in the next reply.
+- Add a stable `normal`/`tame` policy enum; keep `tame` inert and unavailable in
+  product UI during this repair.
+
+Commit checkpoint:
+
+- Run Life OS, persistence, command, prompt, and policy table tests.
+- Update Result Record 23 with penalty examples and cap behavior.
+- Commit as `step-23-relationship-interruption-policy` before Step 24.
+
+### Step 24: Remove Legacy `tts_speech_mode`
+
+Implementation:
+
+- Remove the field from active Rust and TypeScript runtime shapes, defaults,
+  labels, helpers, and settings code.
+- Accept the old YAML key only as ignored legacy input at deserialization.
+- Ensure the governed writer no longer writes it back.
+- Retain `tts_speech_language`, provider language preferences, display mode,
+  and interaction language as the only active controls.
+- Strengthen the repository gate so operational occurrences outside archived
+  history fail with an actionable message.
+
+Commit checkpoint:
+
+- Run config migration/restart tests, static searches, release gate, Rust
+  checks, and frontend build.
+- Update Result Record 24 with legacy-load and clean-save evidence.
+- Commit as `step-24-remove-legacy-tts-speech-mode` before Step 25.
+
+### Step 25: Remove Temporary Mutation Scripts And Repair Plan History
+
+Implementation:
+
+- Delete the committed root-level `patch_*` and `redo_steps` scripts after
+  confirming no product code, maintained tooling, or documentation references
+  them.
+- Correct Result Records 11-17 so commit IDs, partial implementation, remaining
+  risks, and superseded claims match repository history.
+- Keep historical evidence, but remove any checked closure item contradicted by
+  the third audit.
+- Do not mix unrelated source cleanup into this step.
+
+Commit checkpoint:
+
+- Run repository searches and the planning-record guard.
+- Update Result Record 25 with the exact removed files and corrected records.
+- Commit as `step-25-remove-temporary-patch-scripts` before Step 26.
+
+### Step 26: Replace Source-Shape Claims With Behavioral Regression Tests
+
+Implementation:
+
+- Add executable coverage for all repaired contracts:
+  - single interruption mutation and ordered cue consumption,
+  - exactly-one speech terminal event,
+  - strict shared language vectors and bounded rewrite,
+  - concurrent dual-weight serialization,
+  - stale cancellation before cache publication,
+  - playback error vs completion,
+  - editable input with independent submission lock,
+  - polite stop, replacement, and direct interruption distinctions,
+  - relationship policy inputs and caps,
+  - legacy config load-and-clean-save behavior.
+- Keep string-presence checks only as supplemental repository guards.
+- Add a selected-provider live smoke entry that never falls back to another
+  engine.
+
+Commit checkpoint:
+
+- Run the full workspace suite, frontend build, and release gate.
+- Update Result Record 26 with exact test names and counts.
+- Commit as `step-26-behavioral-tts-regression-gate` before Step 27.
+
+### Step 27: Run The Live Matrix, Build, Sync Startup, And Close
+
+Implementation/verification:
+
+- Start Style-Bert, GPT-SoVITS V2ProPlus, GPT-SoVITS V4, and Higgs only through
+  their maintained service-management paths.
+- Record command, PID, port, model/weight state, and log location.
+- Run the complete Step 17 matrix from the application, including:
+  - Style-Bert Japanese,
+  - GPT V2ProPlus Chinese, English, and Japanese,
+  - GPT V4 Chinese, English, and Japanese,
+  - independent GPT-only and SoVITS-only changes,
+  - wrong/mixed-language rewrite or skip,
+  - instant and voice-sync display,
+  - polite stop, replacement, and direct interruption.
+- Build the Windows Tauri release only after the matrix passes from the current
+  source.
+- Sync the verified executable and required runtime artifacts through the
+  documented Startup deployment path.
+- Compare hashes, launch from Startup, and repeat one scenario for each engine
+  plus one interruption/reveal scenario.
+
+Closure and commit checkpoint:
+
+- An offline mandatory service, stale Startup executable, inferred audio result,
+  or old log is a blocker.
+- Update Result Record 27 with the complete matrix, hashes, logs, process paths,
+  blockers, and remaining risks.
+- Commit as `step-27-live-tts-startup-closure` only when every mandatory
+  scenario passes.
+
 ## Verification Plan
 
 Planned automated commands:
@@ -2354,6 +2652,295 @@ Deployment or Startup sync result:
 - Pending implementation.
 
 Problems:
+
+- Pending implementation.
+
+Remaining risks/follow-up:
+
+- Pending implementation.
+
+Commit:
+
+- Pending implementation.
+
+### Result Record 18: Single Interruption Owner And Ordering
+
+Changed:
+
+- `crates/tauri/src/commands/protocol.rs`: Removed the transport-layer
+  `UserInterruption` mutation. `AppRuntime::dispatch_authorized()` is now the
+  sole relationship/emotion owner for `DialogueInterrupt` across desktop,
+  mobile, and internal dispatch.
+- `Web/src/Service/useCompanionChatController.ts`: Awaited
+  `interruptDialogue()` before stopping local playback and submitting the
+  replacement dialogue, so the backend cue exists before prompt enrichment.
+- `crates/core/src/runtime/tests.rs`: Added a real runtime-dispatch regression
+  test with isolated Life state and a registered dialogue command handler.
+
+Verified:
+
+- `cargo test -p elaina-core
+  runtime::tests::dialogue_interrupt_records_relationship_once_and_creates_one_cue`:
+  passed.
+- The runtime test proves one command changes intimacy by exactly `-0.5`, trust
+  by exactly `-0.2`, creates one cue, and leaves no second cue after
+  consumption.
+- `cargo check --workspace`: passed with existing dead-code and incremental
+  hard-link warnings.
+- `npm --prefix Web run build`: passed TypeScript, protocol, window-shell,
+  release-gate, Linux compatibility, core-boundary, and Vite build checks.
+- `git diff --check`: passed.
+
+Real-run result:
+
+- Built with `cargo build -p elaina-tauri`.
+- Launched the current Debug executable with `--dev-mode` on Windows.
+- Process PID 37172 remained running after the startup wait and resolved to
+  `target/debug/elaina-tauri.exe`; it was stopped after the smoke check.
+
+Problems encountered:
+
+- Global `cargo fmt --all -- --check` still reports extensive pre-existing
+  formatting drift outside this step. Only the two touched Rust files were
+  formatted with `rustfmt`.
+
+Remaining risks/follow-up:
+
+- Relationship penalties remain the fixed legacy values until Step 23.
+- The command-order regression is typechecked by the frontend build; executable
+  frontend lifecycle coverage is scheduled for Step 26.
+
+Commit:
+
+- `step-18-single-owner-interruption-ordering`
+
+### Result Record 19: Exactly-One Speech Terminal
+
+Changed:
+
+- Pending implementation.
+
+Verified:
+
+- Pending implementation.
+
+Real-run result:
+
+- Pending implementation.
+
+Problems encountered:
+
+- Pending implementation.
+
+Remaining risks/follow-up:
+
+- Pending implementation.
+
+Commit:
+
+- Pending implementation.
+
+### Result Record 20: Strict Shared Language Preflight
+
+Changed:
+
+- Pending implementation.
+
+Verified:
+
+- Pending implementation.
+
+Real-run result:
+
+- Pending implementation.
+
+Problems encountered:
+
+- Pending implementation.
+
+Remaining risks/follow-up:
+
+- Pending implementation.
+
+Commit:
+
+- Pending implementation.
+
+### Result Record 21: Serialized GPT-SoVITS Weight Pairs
+
+Changed:
+
+- Pending implementation.
+
+Verified:
+
+- Pending implementation.
+
+Real-run result:
+
+- Pending implementation.
+
+Problems encountered:
+
+- Pending implementation.
+
+Remaining risks/follow-up:
+
+- Pending implementation.
+
+Commit:
+
+- Pending implementation.
+
+### Result Record 22: Playback Lifecycle And Polite Stop
+
+Changed:
+
+- Pending implementation.
+
+Verified:
+
+- Pending implementation.
+
+Real-run result:
+
+- Pending implementation.
+
+Problems encountered:
+
+- Pending implementation.
+
+Remaining risks/follow-up:
+
+- Pending implementation.
+
+Commit:
+
+- Pending implementation.
+
+### Result Record 23: Relationship Interruption Policy
+
+Changed:
+
+- Pending implementation.
+
+Verified:
+
+- Pending implementation.
+
+Real-run result:
+
+- Pending implementation.
+
+Problems encountered:
+
+- Pending implementation.
+
+Remaining risks/follow-up:
+
+- Pending implementation.
+
+Commit:
+
+- Pending implementation.
+
+### Result Record 24: Legacy Speech-Mode Removal
+
+Changed:
+
+- Pending implementation.
+
+Verified:
+
+- Pending implementation.
+
+Real-run result:
+
+- Pending implementation.
+
+Problems encountered:
+
+- Pending implementation.
+
+Remaining risks/follow-up:
+
+- Pending implementation.
+
+Commit:
+
+- Pending implementation.
+
+### Result Record 25: Temporary Script And Plan Cleanup
+
+Changed:
+
+- Pending implementation.
+
+Verified:
+
+- Pending implementation.
+
+Real-run result:
+
+- Not applicable for repository-only cleanup.
+
+Problems encountered:
+
+- Pending implementation.
+
+Remaining risks/follow-up:
+
+- Pending implementation.
+
+Commit:
+
+- Pending implementation.
+
+### Result Record 26: Behavioral Regression Gate
+
+Changed:
+
+- Pending implementation.
+
+Verified:
+
+- Pending implementation.
+
+Real-run result:
+
+- Pending implementation.
+
+Problems encountered:
+
+- Pending implementation.
+
+Remaining risks/follow-up:
+
+- Pending implementation.
+
+Commit:
+
+- Pending implementation.
+
+### Result Record 27: Live TTS Matrix And Startup Closure
+
+Changed:
+
+- Pending implementation.
+
+Verified:
+
+- Pending implementation.
+
+Real-run result:
+
+- Pending implementation.
+
+Deployment or Startup sync result:
+
+- Pending implementation.
+
+Problems encountered:
 
 - Pending implementation.
 

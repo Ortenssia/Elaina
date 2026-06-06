@@ -45,9 +45,9 @@ export const useCompanionChatController = ({
   const submitUserPrompt = useCallback(async (promptText: string, options: DialogueTextOptions = {}) => {
     if (!promptText.trim()) return;
 
-    let nextOptions = { ...options };
+    const nextOptions = { ...options };
     if (statusText === "speaking") {
-      void commandBus.interruptDialogue();
+      await commandBus.interruptDialogue();
     }
 
     setSubmissionLocked(true);
