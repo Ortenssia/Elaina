@@ -3161,28 +3161,93 @@ Commit:
 
 Changed:
 
-- Pending implementation.
+- Ran the managed TTS service lifecycle entry and the selected-provider smoke
+  binary against the live local services.
+- Collected provider-specific evidence under
+  `Data/Runtime/release_evidence/tts_provider_smoke_*.json`.
+- Audited the local Higgs Audio Hugging Face cache after its live request
+  failed.
 
 Verified:
 
-- Pending implementation.
+- The managed services were online on the expected ports:
+  - Style-Bert-VITS2-JP-Extra: `0.0.0.0:5000`, PID `25776`.
+  - GPT-SoVITS V2ProPlus: `127.0.0.1:9880`, PID `38784`,
+    `E:\Elaina\.conda\envs\GPTSoVITS\python.exe`.
+  - GPT-SoVITS V4: `127.0.0.1:9881`, PID `36408`,
+    `E:\Elaina\.conda\envs\GPTSoVITS\python.exe`.
+  - Higgs Audio V3: `127.0.0.1:9882`, PID `37000`,
+    `E:\Elaina\.conda\envs\HiggsAudio\python.exe`.
+- Style-Bert-VITS2-JP-Extra passed a selected-provider Japanese synthesis with
+  `fallback_used=false`; evidence:
+  `tts_provider_smoke_20260606_172925.json`.
+- GPT-SoVITS V2ProPlus passed selected-provider Chinese, English, and Japanese
+  synthesis with `fallback_used=false`; evidence:
+  `tts_provider_smoke_20260606_172956.json`,
+  `tts_provider_smoke_20260606_173012.json`, and
+  `tts_provider_smoke_20260606_173018.json`.
+- GPT-SoVITS V4 passed selected-provider Chinese, English, and Japanese
+  synthesis with `fallback_used=false`; evidence:
+  `tts_provider_smoke_20260606_173048.json`,
+  `tts_provider_smoke_20260606_173102.json`, and
+  `tts_provider_smoke_20260606_173107.json`.
+- Independent GPT and SoVITS weight changes passed for both GPT-SoVITS
+  versions without an HTTP 400 or cross-engine fallback; evidence:
+  `tts_provider_smoke_20260606_173136.json`,
+  `tts_provider_smoke_20260606_173202.json`,
+  `tts_provider_smoke_20260606_173207.json`, and
+  `tts_provider_smoke_20260606_173213.json`.
+- Strict mixed-language preflight rejected a Japanese Style-Bert request
+  containing Latin model-name text and a Japanese GPT-SoVITS request
+  containing Latin `SoVITS` text before either request reached an engine.
 
 Real-run result:
 
-- Pending implementation.
+- Partially passed. Style-Bert-VITS2-JP-Extra and both GPT-SoVITS versions
+  completed live selected-provider synthesis with no fallback.
+- Higgs Audio V3 started and accepted the request, but returned HTTP 500 while
+  lazily loading its model:
+  `multimodalart/higgs-audio-v3-tts-4b-transformers does not appear to have a
+  file named pytorch_model.bin or model.safetensors`.
+- The local Higgs snapshot contains configuration, tokenizer, and Python model
+  code only. It contains neither `pytorch_model.bin` nor `model.safetensors`;
+  therefore the current machine cannot complete Higgs synthesis without the
+  external model-weight asset.
+- Live UI verification for instant text, voice-synchronized text, polite stop,
+  replacement, direct interruption, and interruption-aware relationship
+  effects remains incomplete. Step 26's behavioral regression gate covers
+  these contracts in automation, but it does not replace the required live UI
+  matrix.
 
 Deployment or Startup sync result:
 
-- Pending implementation.
+- Not performed. Step 27 requires the complete live matrix to pass before a
+  Windows release build and Startup synchronization. Preserving the existing
+  Startup executable avoids publishing a package that still fails Higgs
+  synthesis and lacks the required live UI acceptance.
 
 Problems encountered:
 
-- Pending implementation.
+- The ignored managed-service lifecycle test exited with code `1` without
+  diagnostic output after starting the missing services. The services remained
+  online and were tested directly through the selected-provider smoke binary.
+- Higgs Audio's local Hugging Face cache is incomplete. The snapshot at
+  `D:\XAnyLabeling\cache\huggingface\hub\models--multimodalart--higgs-audio-v3-tts-4b-transformers\snapshots\30f01593ee6a12efa586c92455afe4b76e45095d`
+  contains no model weight file, and the corresponding `.no_exist` record
+  confirms several absent tokenizer support files.
 
 Remaining risks/follow-up:
 
-- Pending implementation.
+- Install the complete Higgs Audio V3 model weights, then rerun its
+  selected-provider smoke request and confirm `fallback_used=false`.
+- Run the remaining live UI mode and interruption scenarios with the managed
+  services online.
+- Only after every mandatory scenario passes, build the Windows release,
+  synchronize Startup, verify hashes and process paths, and create the
+  `step-27-live-tts-startup-closure` commit.
 
 Commit:
 
-- Pending implementation.
+- Blocked; no `step-27-live-tts-startup-closure` commit was created. The
+  partial live matrix and blocker evidence are recorded separately in
+  `step-27-record-live-tts-blocker`.
