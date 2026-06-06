@@ -1800,6 +1800,10 @@ Implementation/verification:
 
 - Give the configured main Tauri window an explicit profile-specific
   `dataDirectory`.
+- If the Tauri configuration field does not isolate the main environment on
+  Windows, set `WEBVIEW2_USER_DATA_FOLDER` to an Elaina-owned runtime profile
+  before the Tauri builder initializes, and remove the ineffective config-only
+  change.
 - Keep the existing `additionalBrowserArgs` behavior unchanged.
 - Build and launch the current debug desktop executable, then require a
   sustained process with a successfully created WebView and no
@@ -3328,6 +3332,12 @@ Problems encountered:
   identifiable stale WebView2 processes did not resolve it. The Tauri schema
   notes that Windows WebViews using different `additionalBrowserArgs` settings
   require distinct data directories.
+- Adding a main-window `dataDirectory` in `tauri.conf.json` did not resolve the
+  error on this machine. Launching the same current executable with
+  `WEBVIEW2_USER_DATA_FOLDER=E:\Elaina\Data\Runtime\webview2-debug-isolated`
+  created the main window successfully with title
+  `Elaina - イレイナ (Rust)` and no WebView error. Step 27C must make that
+  pre-builder isolation deterministic in the application.
 
 Remaining risks/follow-up:
 
