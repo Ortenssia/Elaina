@@ -488,7 +488,7 @@ Changed:
 
 - Step 1: Config migration and backend TTS capability/status matrix (Completed).
 - Step 2: Settings UI integration for voice language selection (Completed).
-- Step 3: Revise dialogue reply and voice-text protocol (In progress).
+- Step 3: Revise dialogue reply and voice-text protocol (In progress - implementing ParsedReply updates, bilingual_parser additions, prompt_builder instruction updates, and semantic event integration).
 
 Verified:
 
@@ -514,4 +514,4 @@ Remaining risks/follow-up:
 
 Commit:
 
-- step-2-settings-ui-voice-language
+- step-3-dialogue-reply-voice-text-protocol

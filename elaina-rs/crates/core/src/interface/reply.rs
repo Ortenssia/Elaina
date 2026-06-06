@@ -7,7 +7,11 @@ use std::collections::HashMap;
 pub struct ParsedReply {
     pub display_zh: String,
     pub display_ja: String,
+    #[serde(default)]
+    pub display_en: String,
     pub voice_text: String,
+    #[serde(default)]
+    pub voice_language: String,
     pub mood: String,
     pub action_labels: Vec<String>,
     pub raw: String,

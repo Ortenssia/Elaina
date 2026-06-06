@@ -50,6 +50,9 @@ export interface ProviderConfig {
 export interface CompanionConfig {
   mic_mode: string;
   tts_speech_mode: string;
+  tts_speech_language: string;
+  tts_provider_language_preferences: Record<string, string>;
+  response_display_mode: string;
   interaction_language: string;
   voice_thoughts: boolean;
   interactive_mode: boolean;
@@ -177,6 +180,15 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
     ttsProvider,
     config.companion.tts_speech_mode,
   );
+
+  const companion = {
+    ...config.companion,
+    tts_speech_mode: ttsSpeechMode,
+    tts_speech_language: config.companion.tts_speech_language || "ja",
+    tts_provider_language_preferences: config.companion.tts_provider_language_preferences || {},
+    response_display_mode: config.companion.response_display_mode || "instant",
+  };
+
   if (LOCAL_TTS_PROVIDERS.includes(ttsProvider)) {
     const presetModels = TTS_MODEL_PRESETS[ttsProvider] ?? [];
     const model = config.tts_primary.model 
@@ -188,10 +200,7 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
         provider: ttsProvider,
         model,
       },
-      companion: {
-        ...config.companion,
-        tts_speech_mode: ttsSpeechMode,
-      },
+      companion,
     };
   }
 
@@ -201,10 +210,7 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
       provider: config.tts_primary.provider,
       model: config.tts_primary.model,
     },
-    companion: {
-      ...config.companion,
-      tts_speech_mode: ttsSpeechMode,
-    },
+    companion,
   };
 }
 

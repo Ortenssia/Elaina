@@ -8,7 +8,7 @@ pub type BilingualReply = ParsedReply;
 
 /// Parse a complete LLM response into its JA/ZH/MOOD components.
 /// Port of Python's parse_bilingual with 4-layer fallback strategy.
-pub fn parse_bilingual(raw: &str) -> ParsedReply {
+pub fn parse_bilingual(raw: &str, target_voice_lang: &str) -> ParsedReply {
     // Extract MOOD
     let mood_re = LazyLock::new(|| Regex::new(r"【MOOD】\s*\n?([a-zA-Z\s]+)(【|\[|$)").unwrap());
     let mut mood = "Normal".to_string();
@@ -29,7 +29,7 @@ pub fn parse_bilingual(raw: &str) -> ParsedReply {
     }
 
     let action_re = LazyLock::new(|| {
-        Regex::new(r"【ACTION】\s*\n?([\s\S]*?)(【JA】|\[JA\]|JA:|JP:|【ZH】|\[ZH\]|ZH:|CN:|$)")
+        Regex::new(r"【ACTION】\s*\n?([\s\S]*?)(【JA】|\[JA\]|JA:|JP:|【ZH】|\[ZH\]|ZH:|CN:|【EN】|\[EN\]|EN:|US:|$)")
             .unwrap()
     });
     let mut action_text = "none".to_string();
@@ -40,6 +40,7 @@ pub fn parse_bilingual(raw: &str) -> ParsedReply {
 
     let mut ja = String::new();
     let mut zh = String::new();
+    let mut en = String::new();
 
     // Layer 1: structural tag matching. Accept both legacy JA→ZH and
     // display-first ZH→JA order; streaming now prefers ZH first for Chinese UI.
@@ -56,6 +57,12 @@ pub fn parse_bilingual(raw: &str) -> ParsedReply {
         ("CN:", "zh"),
         ("中文:", "zh"),
         ("国语:", "zh"),
+        ("【EN】", "en"),
+        ("[EN]", "en"),
+        ("EN:", "en"),
+        ("US:", "en"),
+        ("英文:", "en"),
+        ("英语:", "en"),
     ];
     let mut positions: Vec<(usize, &str, &str)> = Vec::new();
     for (tag, region) in &language_tags {
@@ -75,6 +82,7 @@ pub fn parse_bilingual(raw: &str) -> ParsedReply {
         match current_region {
             "ja" => ja.push_str(text),
             "zh" => zh.push_str(text),
+            "en" => en.push_str(text),
             _ => {}
         }
         current_region = region;
@@ -84,13 +92,15 @@ pub fn parse_bilingual(raw: &str) -> ParsedReply {
     match current_region {
         "ja" => ja.push_str(remaining),
         "zh" => zh.push_str(remaining),
+        "en" => en.push_str(remaining),
         _ => {}
     }
     ja = ja.trim().to_string();
     zh = zh.trim().to_string();
+    en = en.trim().to_string();
 
     // Layer 2: two-paragraph heuristic
-    if ja.is_empty() && zh.is_empty() {
+    if ja.is_empty() && zh.is_empty() && en.is_empty() {
         let paragraphs: Vec<&str> = stripped.split("\n\n").collect();
         if paragraphs.len() == 2 {
             let has_kana = |s: &str| s.chars().any(|c| ('\u{3040}'..='\u{309F}').contains(&c));
@@ -105,7 +115,7 @@ pub fn parse_bilingual(raw: &str) -> ParsedReply {
     }
 
     // Layer 3: raw text
-    if ja.is_empty() && zh.is_empty() {
+    if ja.is_empty() && zh.is_empty() && en.is_empty() {
         let has_kana = stripped
             .chars()
             .any(|c| ('\u{3040}'..='\u{309F}').contains(&c));
@@ -123,6 +133,9 @@ pub fn parse_bilingual(raw: &str) -> ParsedReply {
     if !is_speakable_text(&zh) {
         zh.clear();
     }
+    if !is_speakable_text(&en) {
+        en.clear();
+    }
 
     // Layer 4: single-field missing
     if zh.is_empty() && !ja.is_empty() {
@@ -134,6 +147,35 @@ pub fn parse_bilingual(raw: &str) -> ParsedReply {
         }
     }
 
+    let voice_language = target_voice_lang.trim().to_lowercase();
+    let voice_text = match voice_language.as_str() {
+        "zh" => {
+            if zh.is_empty() {
+                ja.clone()
+            } else {
+                zh.clone()
+            }
+        }
+        "en" => {
+            if en.is_empty() {
+                if !zh.is_empty() {
+                    zh.clone()
+                } else {
+                    ja.clone()
+                }
+            } else {
+                en.clone()
+            }
+        }
+        _ => {
+            if ja.is_empty() {
+                zh.clone()
+            } else {
+                ja.clone()
+            }
+        }
+    };
+
     let action_labels = action_text
         .split(',')
         .map(|s| s.trim().to_string())
@@ -143,7 +185,9 @@ pub fn parse_bilingual(raw: &str) -> ParsedReply {
     ParsedReply {
         display_zh: zh.clone(),
         display_ja: ja.clone(),
-        voice_text: ja.clone(),
+        display_en: en.clone(),
+        voice_text,
+        voice_language,
         mood,
         action_labels,
         raw: raw.to_string(),
@@ -156,18 +200,18 @@ pub fn parse_bilingual(raw: &str) -> ParsedReply {
 
 // ── Streaming parser ───────────────────────────────────────────
 
-/// Incremental, chunk-by-chunk bilingual parser for streaming LLM output.
-/// Port of Python's BilingualStreamParser.
 pub struct BilingualStreamParser {
     buffer: String,
     ja_text: String,
     zh_text: String,
+    en_text: String,
     action_text: String,
     mood_text: String,
     emitted_mood: Option<String>,
     emitted_action: Option<String>,
     last_zh_idx: usize,
     last_ja_idx: usize,
+    last_en_idx: usize,
 }
 
 impl BilingualStreamParser {
@@ -176,12 +220,14 @@ impl BilingualStreamParser {
             buffer: String::new(),
             ja_text: String::new(),
             zh_text: String::new(),
+            en_text: String::new(),
             action_text: String::new(),
             mood_text: String::new(),
             emitted_mood: None,
             emitted_action: None,
             last_zh_idx: 0,
             last_ja_idx: 0,
+            last_en_idx: 0,
         }
     }
 
@@ -212,6 +258,16 @@ impl BilingualStreamParser {
             self.last_zh_idx = zh_chars.len();
             if !new_zh.is_empty() {
                 events.push(("zh_token".into(), new_zh));
+            }
+        }
+
+        // Emit new English text
+        let en_chars: Vec<char> = self.en_text.chars().collect();
+        if en_chars.len() > self.last_en_idx {
+            let new_en: String = en_chars[self.last_en_idx..].iter().collect();
+            self.last_en_idx = en_chars.len();
+            if !new_en.is_empty() {
+                events.push(("en_token".into(), new_en));
             }
         }
 
@@ -264,6 +320,14 @@ impl BilingualStreamParser {
             }
         }
 
+        let en_chars: Vec<char> = self.en_text.chars().collect();
+        if en_chars.len() > self.last_en_idx {
+            let new_en: String = en_chars[self.last_en_idx..].iter().collect();
+            if !new_en.is_empty() {
+                events.push(("en_token".into(), new_en));
+            }
+        }
+
         events
     }
 
@@ -283,10 +347,14 @@ impl BilingualStreamParser {
             ("[JA]", "ja"),
             ("【ZH】", "zh"),
             ("[ZH]", "zh"),
+            ("【EN】", "en"),
+            ("[EN]", "en"),
             ("JA:", "ja"),
             ("JP:", "ja"),
             ("ZH:", "zh"),
             ("CN:", "zh"),
+            ("EN:", "en"),
+            ("US:", "en"),
         ];
 
         // Find all tag positions
@@ -307,6 +375,7 @@ impl BilingualStreamParser {
 
         let mut ja = String::new();
         let mut zh = String::new();
+        let mut en = String::new();
         let mut action = String::new();
         let mut mood = String::new();
         let mut current_region = "";
@@ -317,6 +386,7 @@ impl BilingualStreamParser {
             match current_region {
                 "ja" => ja.push_str(text),
                 "zh" => zh.push_str(text),
+                "en" => en.push_str(text),
                 "action" => action.push_str(text),
                 "mood" => mood.push_str(text),
                 _ => {}
@@ -335,6 +405,7 @@ impl BilingualStreamParser {
         match current_region {
             "ja" => ja.push_str(&cleaned),
             "zh" => zh.push_str(&cleaned),
+            "en" => en.push_str(&cleaned),
             "action" => action.push_str(&cleaned),
             "mood" => mood.push_str(&cleaned),
             _ => {}
@@ -342,6 +413,7 @@ impl BilingualStreamParser {
 
         self.ja_text = ja;
         self.zh_text = zh;
+        self.en_text = en;
         self.action_text = sanitize_action_text(&action);
         self.mood_text = mood.trim().to_string();
     }
@@ -349,8 +421,8 @@ impl BilingualStreamParser {
 
 fn strip_partial_tag(s: &str) -> String {
     let possible_prefixes = [
-        "【MOOD", "【JA", "【ZH", "[MOOD", "[JA", "[ZH", "JA:", "JP:", "ZH:", "CN:", "日文:",
-        "日语:", "中文:", "国语:",
+        "【MOOD", "【JA", "【ZH", "【EN", "[MOOD", "[JA", "[ZH", "[EN", "JA:", "JP:", "ZH:", "CN:", "EN:", "US:", "日文:",
+        "日语:", "中文:", "国语:", "英文:", "英语:",
     ];
     for prefix in &possible_prefixes {
         if s.ends_with(prefix) {
@@ -374,7 +446,7 @@ mod tests {
     #[test]
     fn test_parse_standard_format() {
         let raw = "【MOOD】\nHappy\n【JA】\nこんにちは、旅人さん。\n【ZH】\n你好，旅行者。";
-        let result = parse_bilingual(raw);
+        let result = parse_bilingual(raw, "ja");
         assert_eq!(result.mood, "Happy");
         assert!(result.ja_text.contains("こんにちは"));
         assert!(result.zh_text.contains("你好"));
@@ -383,12 +455,22 @@ mod tests {
     #[test]
     fn test_parse_display_first_format() {
         let raw = "【MOOD】\nHappy\n【ACTION】\nsmile\n【ZH】\n你好，旅行者。\n【JA】\nこんにちは、旅人さん。";
-        let result = parse_bilingual(raw);
+        let result = parse_bilingual(raw, "ja");
 
         assert_eq!(result.mood, "Happy");
         assert_eq!(result.action_text, "smile");
         assert!(result.zh_text.contains("你好"));
         assert!(result.ja_text.contains("こんにちは"));
+    }
+
+    #[test]
+    fn test_parse_english_format() {
+        let raw = "【MOOD】\nHappy\n【ZH】\n你好，旅行者。\n【JA】\nこんにちは。\n【EN】\nHello, traveler.";
+        let result = parse_bilingual(raw, "en");
+        assert_eq!(result.mood, "Happy");
+        assert_eq!(result.display_en, "Hello, traveler.");
+        assert_eq!(result.voice_language, "en");
+        assert_eq!(result.voice_text, "Hello, traveler.");
     }
 
     #[test]
@@ -402,7 +484,7 @@ mod tests {
     #[test]
     fn test_punctuation_only_ja_is_rejected() {
         let raw = "【MOOD】\nNormal\n【JA】\n。。。！\n【ZH】\n你好，旅行者。";
-        let result = parse_bilingual(raw);
+        let result = parse_bilingual(raw, "ja");
         assert!(result.ja_text.is_empty());
         assert!(result.zh_text.contains("你好"));
     }
@@ -418,7 +500,7 @@ mod tests {
     #[test]
     fn test_parse_action_block() {
         let raw = "【MOOD】\nProud\n【ACTION】\nraise_chin, smile_proud\n【JA】\nもちろんです。\n【ZH】\n当然。";
-        let result = parse_bilingual(raw);
+        let result = parse_bilingual(raw, "ja");
         assert_eq!(result.action_text, "raise_chin,smile_proud");
         assert!(result.ja_text.contains("もちろん"));
     }
@@ -436,7 +518,7 @@ mod tests {
     #[test]
     fn missing_ja_block_keeps_chinese_display_out_of_voice_text() {
         let raw = "【MOOD】\nNormal\n【ZH】\n你好，旅行者。";
-        let mut result = parse_bilingual(raw);
+        let mut result = parse_bilingual(raw, "ja");
         crate::service::dialogue::reply_pipeline::ReplyPipeline::new()
             .process(&mut result)
             .unwrap();
@@ -448,7 +530,7 @@ mod tests {
     #[test]
     fn chinese_inside_ja_block_is_not_sent_to_voice_text() {
         let raw = "【MOOD】\nNormal\n【JA】\n你好，旅行者。\n【ZH】\n你好，旅行者。";
-        let mut result = parse_bilingual(raw);
+        let mut result = parse_bilingual(raw, "ja");
         crate::service::dialogue::reply_pipeline::ReplyPipeline::new()
             .process(&mut result)
             .unwrap();
@@ -460,7 +542,7 @@ mod tests {
     fn unsafe_action_ids_are_sanitized() {
         let raw =
             "【ACTION】\nraise_chin; rm -rf /, smile/proud\n【JA】\nもちろんです。\n【ZH】\n当然。";
-        let result = parse_bilingual(raw);
+        let result = parse_bilingual(raw, "ja");
 
         assert_eq!(result.action_text, "raise_chinrm-rf,smileproud");
     }

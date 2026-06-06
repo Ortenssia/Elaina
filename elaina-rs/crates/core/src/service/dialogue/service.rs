@@ -144,7 +144,7 @@ impl DialogueService {
             )
             .await?;
 
-        let mut reply = crate::service::dialogue::bilingual_parser::parse_bilingual(&raw);
+        let mut reply = crate::service::dialogue::bilingual_parser::parse_bilingual(&raw, &config.companion.tts_speech_language);
         if !prompt.mood.is_empty() && reply.mood == "Normal" {
             reply.mood = prompt.mood;
         }
@@ -172,6 +172,7 @@ impl DialogueService {
         audio_context: &str,
         event_bus: EventBus,
     ) -> Result<()> {
+        let config = self.current_config();
         // Reset cancellation flag for this new operation
         self.reset_cancel_flag();
 
@@ -199,7 +200,12 @@ impl DialogueService {
                 let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
                     display_zh: zh.clone(),
                     display_ja: ja.clone(),
-                    voice_text: ja.clone(),
+                    display_en: "".to_string(),
+                    voice_text: match config.companion.tts_speech_language.as_str() {
+                        "zh" => zh.clone(),
+                        _ => ja.clone(),
+                    },
+                    voice_language: config.companion.tts_speech_language.clone(),
                     mood: "Normal".to_string(),
                     action_labels: Vec::new(),
                     raw: format!("ZH: {}\nJA: {}", zh, ja),
@@ -299,7 +305,12 @@ impl DialogueService {
             let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
                 display_zh: zh.clone(),
                 display_ja: ja.clone(),
-                voice_text: ja.clone(),
+                display_en: "".to_string(),
+                voice_text: match config.companion.tts_speech_language.as_str() {
+                    "zh" => zh.clone(),
+                    _ => ja.clone(),
+                },
+                voice_language: config.companion.tts_speech_language.clone(),
                 mood: "Normal".to_string(),
                 action_labels: Vec::new(),
                 raw: format!("ZH: {}\nJA: {}", zh, ja),
@@ -315,7 +326,6 @@ impl DialogueService {
             return Ok(());
         }
 
-        let config = self.current_config();
 
         // Keywords indicating the user might want to run agent tools
         let tool_keywords = vec![
@@ -573,7 +583,7 @@ impl DialogueService {
                 .await?;
 
             let content = response_msg["content"].as_str().unwrap_or("");
-            let mut reply = crate::service::dialogue::bilingual_parser::parse_bilingual(content);
+            let mut reply = crate::service::dialogue::bilingual_parser::parse_bilingual(content, &config.companion.tts_speech_language);
             if !prompt.mood.is_empty() && reply.mood == "Normal" {
                 reply.mood = prompt.mood;
             }
@@ -705,7 +715,7 @@ impl DialogueService {
             }
         }
 
-        let parsed = crate::service::dialogue::bilingual_parser::parse_bilingual(&parser.buffer());
+        let parsed = crate::service::dialogue::bilingual_parser::parse_bilingual(&parser.buffer(), &config.companion.tts_speech_language);
         let had_streaming_ja = !ja_accum.trim().is_empty();
         let had_streaming_zh = !zh_accum.trim().is_empty();
         let final_ja = select_final_stream_voice_text(&ja_accum, &parsed.ja_text);
@@ -736,7 +746,13 @@ impl DialogueService {
         let mut final_reply = crate::service::dialogue::reply_pipeline::ParsedReply {
             display_zh: zh_accum.clone(),
             display_ja: ja_accum.clone(),
-            voice_text: ja_accum.clone(),
+            display_en: parsed.display_en.clone(),
+            voice_text: match config.companion.tts_speech_language.as_str() {
+                "zh" => zh_accum.clone(),
+                "en" => parsed.display_en.clone(),
+                _ => ja_accum.clone(),
+            },
+            voice_language: config.companion.tts_speech_language.clone(),
             mood: parsed.mood,
             action_labels: parsed.action_labels,
             raw: parser.buffer().clone(),
@@ -910,6 +926,7 @@ fn emit_semantic_events(
     event_bus.emit(AppEvent::Semantic(SemanticEvent::VoiceTextReady {
         text: reply.voice_text.clone(),
         mood: reply.mood.clone(),
+        language: reply.voice_language.clone(),
         correlation_id: correlation_id.clone(),
     }));
     let actions = if !reply.action_labels.is_empty() {
@@ -1120,6 +1137,7 @@ mod tests {
     fn final_stream_voice_text_prefers_complete_final_parse() {
         let parsed = crate::service::dialogue::bilingual_parser::parse_bilingual(
             "【MOOD】\nNormal\n【ZH】\n这是第一句。这是第二句。\n【JA】\n最初の文です。続きの文もあります",
+            "ja",
         );
 
         let selected = select_final_stream_voice_text("最初の文です。", &parsed.ja_text);
@@ -1147,7 +1165,9 @@ mod tests {
         let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
             display_zh: "当然。".into(),
             display_ja: "もちろんです。".into(),
+            display_en: "".into(),
             voice_text: "もちろんです。".into(),
+            voice_language: "ja".into(),
             mood: "Proud".into(),
             action_labels: vec!["raise_chin".into()],
             raw: "raw model output".into(),

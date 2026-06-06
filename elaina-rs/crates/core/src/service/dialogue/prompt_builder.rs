@@ -119,20 +119,36 @@ pub fn build_dialogue_prompt_with_time_context(
 
     system_prompt.push_str("----------------------------------------\n");
     system_prompt.push_str(base_system_prompt);
+    let voice_lang = &config.companion.tts_speech_language;
     system_prompt.push_str(&format!(
         "\n\n## 交互语言\n\
         - 当前界面交互语言偏好: {}\n\
-        - 无论界面显示哪种语言，你仍必须输出 JA 与 ZH 两段，供语音和字幕分别使用。",
-        interaction_language_label(&config.companion.interaction_language)
+        - 当前语音输出语言: {}\n\
+        - 无论界面显示哪种语言，你仍必须同时输出 【ZH】 与 【JA】 两段（分别作为中文与日语的备选显示/语音来源）。\
+        如果当前语音输出语言是 en，你还必须输出 【EN】 段用于英语语音和显示。",
+        interaction_language_label(&config.companion.interaction_language),
+        voice_language_label(voice_lang)
     ));
-    system_prompt.push_str("\n\n## 核心响应约束\n\
-        1. 格式严格：【MOOD】→【ACTION】→【ZH】→【JA】；先输出中文显示文本，再输出日语语音文本，避免中文界面等待日语段生成完才开始流式显示\n\
-        2. 【ACTION】只能输出英文动作ID，多个用逗号分隔，例如 raise_chin, smile_proud；不能写中文动作描写\n\
-        3. 【ZH】必须使用简体中文，字数60-120，1-3段，无空行；动作、心理、旁白不能混入【ZH】\n\
-        4. 【JA】和【ZH】必须表达同一份回复内容：同样的事实、情绪、称呼、承诺、提问和关键信息都要保留，不能把【JA】写成【ZH】的短摘要\n\
-        5. 【JA】必须是一句或多句完整日语，至少包含2个日文假名或日文汉字，不允许只输出标点、拟声省略号或空白\n\
-        6. 表情符号基于好感度\n\
-        7. 如果你无法组织日语，也必须在【JA】中输出可朗读、且与【ZH】语义一致的日语，不能用“。。。！”、“……”之类占位");
+
+    if voice_lang == "en" {
+        system_prompt.push_str("\n\n## 核心响应约束\n\
+            1. 格式严格：【MOOD】→【ACTION】→【ZH】→【JA】→【EN】；必须依次输出所有段。\n\
+            2. 【ACTION】只能输出英文动作ID，多个用逗号分隔，例如 raise_chin, smile_proud；不能写中文动作描写\n\
+            3. 【ZH】必须使用简体中文，字数60-120，1-3段，无空行；动作、心理、旁白不能混入【ZH】\n\
+            4. 【JA】必须是一句或多句完整日语，至少包含2个日文假名或日文汉字\n\
+            5. 【EN】必须是一句或多句完整英语，字数60-120，字词和语义与【ZH】/【JA】保持完全一致\n\
+            6. 表情符号基于好感度\n\
+            7. 如果你无法组织日语或英语，也必须输出可朗读、语义一致的内容，不能用占位符");
+    } else {
+        system_prompt.push_str("\n\n## 核心响应约束\n\
+            1. 格式严格：【MOOD】→【ACTION】→【ZH】→【JA】；先输出中文显示文本，再输出日语语音文本，避免中文界面等待日语段生成完才开始流式显示\n\
+            2. 【ACTION】只能输出英文动作ID，多个用逗号分隔，例如 raise_chin, smile_proud；不能写中文动作描写\n\
+            3. 【ZH】必须使用简体中文，字数60-120，1-3段，无空行；动作、心理、旁白不能混入【ZH】\n\
+            4. 【JA】和【ZH】必须表达同一份回复内容：同样的事实、情绪、称呼、承诺、提问和关键信息都要保留，不能把【JA】写成【ZH】的短摘要\n\
+            5. 【JA】必须是一句或多句完整日语，至少包含2个日文假名或日文汉字，不允许只输出标点、拟声省略号或空白\n\
+            6. 表情符号基于好感度\n\
+            7. 如果你无法组织日语，也必须在【JA】中输出可朗读、且与【ZH】语义一致的日语，不能用“。。。！”、“……”之类占位");
+    }
 
     let messages = build_messages(memory_context, &user_payload);
 
@@ -149,6 +165,14 @@ fn interaction_language_label(value: &str) -> &'static str {
         "ja" => "日语",
         "bilingual" => "中日双语",
         _ => "中文",
+    }
+}
+
+fn voice_language_label(value: &str) -> &'static str {
+    match value {
+        "zh" => "中文 (Chinese)",
+        "en" => "英文 (English)",
+        _ => "日语 (Japanese)",
     }
 }
 

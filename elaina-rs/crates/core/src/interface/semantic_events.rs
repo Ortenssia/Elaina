@@ -36,6 +36,8 @@ pub enum SemanticEvent {
     VoiceTextReady {
         text: String,
         mood: String,
+        #[serde(default)]
+        language: String,
         correlation_id: String,
     },
     ExpressionChanged {
@@ -170,6 +172,7 @@ mod tests {
         let event = SemanticEvent::VoiceTextReady {
             text: "もちろんです。".to_string(),
             mood: "Proud".to_string(),
+            language: "ja".to_string(),
             correlation_id: "turn_schema".to_string(),
         };
         let schema = event.schema_ref();
