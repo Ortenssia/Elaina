@@ -7,6 +7,9 @@ use std::sync::OnceLock;
 static CURRENT_GPT_SOVITS_WEIGHTS: OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, String>>,
 > = OnceLock::new();
+static GPT_SOVITS_TRANSITION_LOCKS: OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+> = OnceLock::new();
 
 pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
     let normalized = provider.trim().to_lowercase().replace('_', "-");
@@ -76,7 +79,9 @@ pub async fn synthesize_style_bert(
     for chunk in chunks {
         if let Some(flag) = cancellation_flag {
             if flag.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(crate::AppError::Api("Style-Bert synthesis cancelled".into()));
+                return Err(crate::AppError::Api(
+                    "Style-Bert synthesis cancelled".into(),
+                ));
             }
         }
         let lang = style_bert_language_for_chunk(&chunk);
@@ -187,117 +192,14 @@ pub async fn synthesize_gpt_sovits(
         )));
     }
 
-    if model_identity.contains('|') {
-        let cache_map = CURRENT_GPT_SOVITS_WEIGHTS
-            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-        let should_set = {
-            let guard = cache_map.lock().unwrap();
-            let current = guard.get(provider).map(|s| s.as_str());
-            current != Some(model_identity)
-        };
-
-        if should_set {
-            let parts: Vec<&str> = model_identity.split('|').map(|s| s.trim()).collect();
-            if parts.len() == 2 {
-                let gpt_name = parts[0];
-                let sovits_name = parts[1];
-
-                let (gpt_folder, sovits_folder) = if provider == "gpt-sovits-v4" {
-                    ("GPT_weights_v4", "SoVITS_weights_v4")
-                } else {
-                    ("GPT_weights_v2ProPlus", "SoVITS_weights_v2ProPlus")
-                };
-
-                let gpt_rel_path = format!("{}/{}", gpt_folder, gpt_name);
-                let sovits_rel_path = format!("{}/{}", sovits_folder, sovits_name);
-
-                let port: u16 = if provider == "gpt-sovits-v4" { 9881 } else { 9880 };
-                let set_gpt_url = format!(
-                    "http://127.0.0.1:{}/set_gpt_weights?weights_path={}",
-                    port, gpt_rel_path
-                );
-                let set_sovits_url = format!(
-                    "http://127.0.0.1:{}/set_sovits_weights?weights_path={}",
-                    port, sovits_rel_path
-                );
-
-                tracing::info!(
-                    "Setting GPT-SoVITS weights for {}: gpt={}, sovits={}",
-                    provider,
-                    gpt_rel_path,
-                    sovits_rel_path
-                );
-                let set_client = reqwest::Client::new();
-
-                // Transactional: both weight updates must succeed before
-                // updating the cache. On any failure, the cache retains
-                // the previous value so the next call retries.
-                let gpt_ok = match set_client.get(&set_gpt_url).send().await {
-                    Ok(resp) if resp.status().is_success() => true,
-                    Ok(resp) => {
-                        let status = resp.status();
-                        let body = resp.text().await.unwrap_or_default();
-                        tracing::error!(
-                            "GPT-SoVITS set_gpt_weights failed ({}): status={}, body={}",
-                            provider, status, body
-                        );
-                        false
-                    }
-                    Err(e) => {
-                        tracing::error!(
-                            "GPT-SoVITS set_gpt_weights request error ({}): {}",
-                            provider, e
-                        );
-                        false
-                    }
-                };
-
-                let sovits_ok = if gpt_ok {
-                    match set_client.get(&set_sovits_url).send().await {
-                        Ok(resp) if resp.status().is_success() => true,
-                        Ok(resp) => {
-                            let status = resp.status();
-                            let body = resp.text().await.unwrap_or_default();
-                            tracing::error!(
-                                "GPT-SoVITS set_sovits_weights failed ({}): status={}, body={}",
-                                provider, status, body
-                            );
-                            false
-                        }
-                        Err(e) => {
-                            tracing::error!(
-                                "GPT-SoVITS set_sovits_weights request error ({}): {}",
-                                provider, e
-                            );
-                            false
-                        }
-                    }
-                } else {
-                    false
-                };
-
-                if gpt_ok && sovits_ok {
-                    // Both succeeded — commit to cache.
-                    let mut guard = cache_map.lock().unwrap();
-                    guard.insert(provider.to_string(), model_identity.to_string());
-                } else {
-                    return Err(crate::AppError::Api(format!(
-                        "GPT-SoVITS weight activation failed for {} (gpt={}, sovits={}). \
-                         Cache not updated; next call will retry.",
-                        provider,
-                        if gpt_ok { "ok" } else { "FAILED" },
-                        if sovits_ok { "ok" } else { "FAILED" },
-                    )));
-                }
-            }
-        }
-    }
-
-    let lang = if language.is_empty() {
-        "ja"
+    let base_url = if provider == "gpt-sovits-v4" {
+        "http://127.0.0.1:9881"
     } else {
-        language
+        "http://127.0.0.1:9880"
     };
+    ensure_gpt_sovits_weights(provider, model_identity, base_url).await?;
+
+    let lang = if language.is_empty() { "ja" } else { language };
 
     tracing::info!(
         "GPT-SoVITS /tts request: provider={}, lang={}, text_len={}, weights={}",
@@ -307,11 +209,7 @@ pub async fn synthesize_gpt_sovits(
         model_identity
     );
 
-    let url = if provider == "gpt-sovits-v4" {
-        "http://127.0.0.1:9881/tts"
-    } else {
-        "http://127.0.0.1:9880/tts"
-    };
+    let url = format!("{base_url}/tts");
     let body = serde_json::json!({
         "text": clean_text,
         "text_lang": lang,
@@ -329,22 +227,22 @@ pub async fn synthesize_gpt_sovits(
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(90))
         .build()?;
-        
-    if let Some(flag) = cancellation_flag {
-        if flag.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(crate::AppError::Api("GPT-SoVITS synthesis cancelled before request".into()));
-        }
-    }
-        
-    let resp = client
-        .post(url)
-        .json(&body)
-        .send()
-        .await?;
 
     if let Some(flag) = cancellation_flag {
         if flag.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(crate::AppError::Api("GPT-SoVITS synthesis cancelled after response".into()));
+            return Err(crate::AppError::Api(
+                "GPT-SoVITS synthesis cancelled before request".into(),
+            ));
+        }
+    }
+
+    let resp = client.post(&url).json(&body).send().await?;
+
+    if let Some(flag) = cancellation_flag {
+        if flag.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(crate::AppError::Api(
+                "GPT-SoVITS synthesis cancelled after response".into(),
+            ));
         }
     }
 
@@ -365,46 +263,148 @@ pub async fn synthesize_gpt_sovits(
     Ok(resp.bytes().await?.to_vec())
 }
 
+fn gpt_sovits_transition_lock(provider: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let locks = GPT_SOVITS_TRANSITION_LOCKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = locks.lock().unwrap();
+    guard
+        .entry(provider.to_string())
+        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+async fn ensure_gpt_sovits_weights(
+    provider: &str,
+    model_identity: &str,
+    base_url: &str,
+) -> Result<()> {
+    if !model_identity.contains('|') {
+        return Ok(());
+    }
+
+    let transition_lock = gpt_sovits_transition_lock(provider);
+    let _transition_guard = transition_lock.lock().await;
+    let cache_map = CURRENT_GPT_SOVITS_WEIGHTS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if cache_map
+        .lock()
+        .unwrap()
+        .get(provider)
+        .is_some_and(|current| current == model_identity)
+    {
+        return Ok(());
+    }
+
+    let parts: Vec<&str> = model_identity.split('|').map(str::trim).collect();
+    if parts.len() != 2 || parts.iter().any(|part| part.is_empty()) {
+        return Err(crate::AppError::Config(format!(
+            "GPT-SoVITS model identity for '{provider}' must contain one GPT and one SoVITS weight"
+        )));
+    }
+
+    let (gpt_folder, sovits_folder) = if provider == "gpt-sovits-v4" {
+        ("GPT_weights_v4", "SoVITS_weights_v4")
+    } else {
+        ("GPT_weights_v2ProPlus", "SoVITS_weights_v2ProPlus")
+    };
+    let gpt_rel_path = format!("{}/{}", gpt_folder, parts[0]);
+    let sovits_rel_path = format!("{}/{}", sovits_folder, parts[1]);
+    let base_url = base_url.trim_end_matches('/');
+    let set_gpt_url = format!("{base_url}/set_gpt_weights?weights_path={gpt_rel_path}");
+    let set_sovits_url = format!("{base_url}/set_sovits_weights?weights_path={sovits_rel_path}");
+
+    tracing::info!(
+        "Setting GPT-SoVITS weights for {}: gpt={}, sovits={}",
+        provider,
+        gpt_rel_path,
+        sovits_rel_path
+    );
+    let client = reqwest::Client::new();
+    let gpt_ok = weight_update_succeeded(&client, provider, "gpt", &set_gpt_url).await;
+    let sovits_ok = if gpt_ok {
+        weight_update_succeeded(&client, provider, "sovits", &set_sovits_url).await
+    } else {
+        false
+    };
+
+    if !gpt_ok || !sovits_ok {
+        return Err(crate::AppError::Api(format!(
+            "GPT-SoVITS weight activation failed for {} (gpt={}, sovits={}). \
+             Cache not updated; next call will retry.",
+            provider,
+            if gpt_ok { "ok" } else { "FAILED" },
+            if sovits_ok { "ok" } else { "FAILED" },
+        )));
+    }
+
+    cache_map
+        .lock()
+        .unwrap()
+        .insert(provider.to_string(), model_identity.to_string());
+    Ok(())
+}
+
+async fn weight_update_succeeded(
+    client: &reqwest::Client,
+    provider: &str,
+    weight_kind: &str,
+    url: &str,
+) -> bool {
+    match client.get(url).send().await {
+        Ok(response) if response.status().is_success() => true,
+        Ok(response) => {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            tracing::error!(
+                "GPT-SoVITS set_{}_weights failed ({}): status={}, body={}",
+                weight_kind,
+                provider,
+                status,
+                body
+            );
+            false
+        }
+        Err(error) => {
+            tracing::error!(
+                "GPT-SoVITS set_{}_weights request error ({}): {}",
+                weight_kind,
+                provider,
+                error
+            );
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::loader::config::RuntimeConfig;
-    use std::path::PathBuf;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     // ── GPT-SoVITS weight activation regression tests (Step 9) ──
 
     #[tokio::test]
     async fn weight_activation_failure_does_not_update_cache() {
-        let mut config = RuntimeConfig::default();
-        config.tts_primary.provider = "gpt-sovits-v2proplus".into();
-        // Pipe-separated model string triggers the weight activation path
-        config.tts_primary.model =
-            "test_gate_gpt.ckpt|test_gate_sovits.pth".into();
-        config.companion.tts_speech_language = "ja".into();
-
-        let ref_audio = PathBuf::from("nonexistent_ref_audio.wav");
-        let provider = "gpt-sovits-v2proplus";
-
+        let provider = "test-weight-failure-v2";
+        let model_identity = "test_gate_gpt.ckpt|test_gate_sovits.pth";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
         let result =
-            synthesize_gpt_sovits("テスト文章です", provider, &ref_audio, "test_gate_gpt.ckpt|test_gate_sovits.pth", "ja", None).await;
+            ensure_gpt_sovits_weights(provider, model_identity, &format!("http://{address}")).await;
 
-        // 1. The function must return an error because the GPT-SoVITS
-        //    weight activation endpoint (127.0.0.1:9880) is unreachable.
         assert!(
             result.is_err(),
             "Expected error when weight activation fails, got Ok"
         );
 
-        // 2. The cache must NOT have been updated for this provider.
-        //    On failure the transactional contract keeps the old value
-        //    (or the entry absent entirely).
         let cache_map = CURRENT_GPT_SOVITS_WEIGHTS
             .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
         let guard = cache_map.lock().unwrap();
         let cached = guard.get(provider);
         assert!(
-            cached.is_none()
-                || cached.unwrap() != "test_gate_gpt.ckpt|test_gate_sovits.pth",
+            cached.is_none() || cached.unwrap() != model_identity,
             "Cache must retain previous value on weight activation failure, \
              but was updated to the failed model string"
         );
@@ -412,15 +412,15 @@ mod tests {
 
     #[tokio::test]
     async fn weight_activation_failure_returns_api_error() {
-        let mut config = RuntimeConfig::default();
-        config.tts_primary.provider = "gpt-sovits-v4".into();
-        config.tts_primary.model =
-            "test_gate_v4_gpt.ckpt|test_gate_v4_sovits.pth".into();
-        config.companion.tts_speech_language = "ja".into();
-
-        let ref_audio = PathBuf::from("nonexistent_ref_audio.wav");
-        let result =
-            synthesize_gpt_sovits("テスト文章です", "gpt-sovits-v4", &ref_audio, "test_gate_v4_gpt.ckpt|test_gate_v4_sovits.pth", "ja", None).await;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let result = ensure_gpt_sovits_weights(
+            "test-weight-failure-v4",
+            "test_gate_v4_gpt.ckpt|test_gate_v4_sovits.pth",
+            &format!("http://{address}"),
+        )
+        .await;
 
         let err = result.expect_err("Expected Err on weight activation failure");
         let err_str = format!("{err}");
@@ -428,6 +428,68 @@ mod tests {
             err_str.contains("weight activation failed"),
             "Error message should mention weight activation failure, got: {err_str}"
         );
+    }
+
+    #[tokio::test]
+    async fn concurrent_weight_pairs_are_serialized_per_provider() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let server_requests = requests.clone();
+        let server = tokio::spawn(async move {
+            let mut handlers = Vec::new();
+            for _ in 0..4 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let requests = server_requests.clone();
+                handlers.push(tokio::spawn(async move {
+                    let mut buffer = vec![0_u8; 4096];
+                    let read = socket.read(&mut buffer).await.unwrap();
+                    let request = String::from_utf8_lossy(&buffer[..read]);
+                    let request_line = request.lines().next().unwrap_or_default().to_string();
+                    requests.lock().await.push(request_line.clone());
+                    if request_line.contains("/set_gpt_weights") {
+                        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                    }
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await
+                        .unwrap();
+                }));
+            }
+            for handler in handlers {
+                handler.await.unwrap();
+            }
+        });
+
+        let provider = format!("test-serialized-{}", address.port());
+        let base_url = format!("http://{address}");
+        let first = ensure_gpt_sovits_weights(&provider, "a_gpt.ckpt|a_sovits.pth", &base_url);
+        let second = ensure_gpt_sovits_weights(&provider, "b_gpt.ckpt|b_sovits.pth", &base_url);
+        let (first_result, second_result) = tokio::join!(first, second);
+        first_result.unwrap();
+        second_result.unwrap();
+        server.await.unwrap();
+
+        let requests = requests.lock().await;
+        assert_eq!(requests.len(), 4);
+        let pair = |request: &str| {
+            if request.contains("a_gpt") || request.contains("a_sovits") {
+                'a'
+            } else if request.contains("b_gpt") || request.contains("b_sovits") {
+                'b'
+            } else {
+                '?'
+            }
+        };
+        assert_eq!(pair(&requests[0]), pair(&requests[1]));
+        assert_eq!(pair(&requests[2]), pair(&requests[3]));
+        assert_ne!(pair(&requests[0]), pair(&requests[2]));
+        assert!(requests[0].contains("/set_gpt_weights"));
+        assert!(requests[1].contains("/set_sovits_weights"));
+        assert!(requests[2].contains("/set_gpt_weights"));
+        assert!(requests[3].contains("/set_sovits_weights"));
     }
 }
 
@@ -581,11 +643,7 @@ pub async fn synthesize_higgs_audio(
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(90))
         .build()?;
-    let resp = client
-        .post(url)
-        .json(&body)
-        .send()
-        .await?;
+    let resp = client.post(url).json(&body).send().await?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -603,4 +661,3 @@ pub async fn synthesize_higgs_audio(
 
     Ok(resp.bytes().await?.to_vec())
 }
-

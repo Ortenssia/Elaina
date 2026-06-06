@@ -2830,27 +2830,48 @@ Commit:
 
 Changed:
 
-- Pending implementation.
+- Added a canonical provider-local asynchronous transition lock for each
+  GPT-SoVITS base URL.
+- Serialized the complete applied-pair comparison, GPT weight update, SoVITS
+  weight update, and successful cache update transaction without holding a
+  synchronous mutex across an await.
+- Kept V2ProPlus and V4 lock/cache identities independent.
+- A failed weight update now leaves the applied-pair cache unchanged and
+  prevents the `/tts` request.
+- Reworked the provider failure tests to use guaranteed closed ephemeral ports
+  instead of assuming local service ports are unavailable.
 
 Verified:
 
-- Pending implementation.
+- `cargo test -p elaina-core service::speech::tts_providers`: passed 3 tests.
+- The concurrent fake-server test observed one complete pair
+  (`set_gpt_weights` then `set_sovits_weights`) before the other pair began;
+  no cross-pair interleaving occurred.
+- `cargo test -p elaina-core service::speech::tts::tests`: passed 17 tests.
+- `cargo check --workspace`: passed.
+- `cargo build -p elaina-tauri`: passed.
+- `git diff --check`: passed.
 
 Real-run result:
 
-- Pending implementation.
+- Launched `target/debug/elaina-tauri.exe --dev-mode` after the build. Process
+  37224 remained alive through the five-second startup observation and was then
+  stopped deliberately.
 
 Problems encountered:
 
-- Pending implementation.
+- The build retained existing warnings about incremental-cache hard linking and
+  unused tool-discovery helpers; neither warning is caused by this step.
 
 Remaining risks/follow-up:
 
-- Pending implementation.
+- The concurrency proof uses a controlled fake server. Switching real local
+  V2ProPlus and V4 model pairs and producing playable audio remains part of the
+  Step 27 live acceptance matrix.
 
 Commit:
 
-- Pending implementation.
+- `step-21-serialize-gpt-sovits-weight-pairs`
 
 ### Result Record 22: Playback Lifecycle And Polite Stop
 
