@@ -166,8 +166,12 @@ export function MainWindow() {
     const voiceLanguage = runtimeConfig?.companion.tts_speech_language ?? "ja";
     // Always prefer the backend voice_text (from 【VOICE】 region or
     // language-specific derivation) over the display-text fallback.
-    const backendVoiceText = voiceOverride?.text.trim() ?? "";
-    const speech = backendVoiceText || result.speech;
+    let speech: string;
+    if (voiceOverride !== undefined) {
+      speech = voiceOverride.text.trim();
+    } else {
+      speech = result.speech;
+    }
 
     // For GPT-SoVITS with Japanese voice language, skip TTS if speech has no
     // Japanese kana to avoid sending Chinese text with text_lang="ja" which

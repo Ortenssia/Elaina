@@ -321,7 +321,7 @@ export const useCompanionEventBridge = ({
         if (event.event_type === "voice_text_ready") {
           const p = event.payload;
           const text = typeof p?.text === "string" ? p.text.trim() : "";
-          if (text && (streamOpenRef.current || awaitingVoiceTextRef.current)) {
+          if (streamOpenRef.current || awaitingVoiceTextRef.current) {
             const voiceOverride: VoiceTextOverride = { text };
             if (typeof p?.mood === "string") voiceOverride.mood = p.mood;
             latestVoiceTextRef.current = voiceOverride;

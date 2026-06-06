@@ -11,6 +11,17 @@ remains useful as implementation history, but this document is the active
 planning and result record until the repaired pipeline passes real local
 verification.
 
+Current status:
+
+- **Reopened / partially complete as of 2026-06-06.**
+- Steps 1-10 contain useful implementation history and several verified
+  repairs, but the Step 10 closure decision was invalid because mandatory
+  acceptance items were deferred or not run.
+- Steps 11-17 below are the active implementation route.
+- The plan must not return to `closed` while any mandatory real-run scenario is
+  blocked, skipped, inferred from old logs, or replaced by a static string
+  assertion.
+
 The intended product behavior is:
 
 - Bubble text may contain Chinese, Japanese, English, emoji, kaomoji,
@@ -83,7 +94,10 @@ Related planning records:
 
 ## Current Diagnosis / Baseline
 
-The 2026-06-06 read-only acceptance review found:
+The following ten items are the historical baseline that originally caused
+Steps 1-10 to be planned. Later result records show which parts were changed.
+
+The first 2026-06-06 read-only acceptance review found:
 
 1. Speech result identity is broken across the frontend/backend boundary.
    - Dialogue events use a `turn_*` correlation ID.
@@ -165,8 +179,119 @@ The 2026-06-06 read-only acceptance review found:
     - Static checks passed, but no automated test covered dialogue-to-speech
       parent identity or the frontend playback acceptance predicate.
     - During review, `cargo test --workspace` passed 329 tests with 7 ignored,
-      and `npm --prefix Web run build` passed. These results do not prove the
-      functional speech path.
+    and `npm --prefix Web run build` passed. These results do not prove the
+    functional speech path.
+
+## 2026-06-06 Post-Implementation Re-Audit
+
+The second read-only audit reviewed commits `813fccc` through `d924113`, reran
+the automated gates, inspected the current source, and checked local service
+ports. It found that the implementation is substantial but the plan was closed
+before satisfying its own completion definition.
+
+Confirmed complete or materially improved:
+
+- Dialogue `turn_id` and child `speech_id` are separate and carried through the
+  speech lifecycle.
+- The frontend uses two-key speech/turn acceptance instead of comparing the two
+  IDs directly.
+- Speech synthesis can be cancelled through the multimodal actor, and terminal
+  cancellation behavior has automated coverage.
+- The settings engine card contains separate GPT and SoVITS weight selectors.
+- Local model scanning supplies independent V2ProPlus and V4 weight pairs.
+- GPT/SoVITS applied-weight cache publication occurs only after both remote
+  weight-setting requests succeed.
+- `【VOICE】` is parsed as an independent voice-text region and preferred over
+  display text.
+- Cross-engine fallback was removed from the ordinary TTS dispatch path.
+- `voice_sync` reveal begins from the audio playback-start callback.
+- The main companion text input remains editable; the send button and Enter
+  submission use the current lock state.
+- A backend-persisted one-shot interruption cue exists and can be consumed by
+  the next dialogue prompt.
+- Provider status no longer claims that port-online automatically means
+  model-ready.
+- The Windows release executable was built and synchronized to Startup for the
+  Step 10 build.
+
+Unresolved problems that reopen this plan:
+
+1. **GPT-SoVITS mandatory real-run acceptance is missing.**
+   - V2ProPlus port 9880 and V4 port 9881 were offline during Step 10.
+   - Chinese, English, and Japanese synthesis were not heard in the repaired
+     application.
+   - Independent GPT-only and SoVITS-only weight changes were not observed
+     against live services.
+   - Pre-repair logs are not acceptable evidence for post-repair behavior.
+
+2. **Target-language preflight and bounded rewrite are incomplete.**
+   - Style-Bert rejects text without Japanese kana but still permits meaningful
+     mixed-language content.
+   - GPT-SoVITS accepts advertised `zh`, `en`, or `ja` without validating that
+     `voice_text` matches the selected target language.
+   - No one-attempt background rewrite path exists.
+   - No structured preflight outcome distinguishes rewrite, skip, provider
+     failure, cancellation, and invalid audio.
+
+3. **Provider routing still has mismatched identities and stale-context risk.**
+   - `TtsService` looks up `provider.{canonical-service-id}` while registered
+     objects use IDs such as `provider.gpt_sovits` and
+     `provider.style_bert`.
+   - Registry lookup therefore misses normal local providers and falls into a
+     second static dispatch tree.
+   - Concrete provider objects retain startup-time `RuntimeConfig` snapshots.
+   - The GPT provider object's advertised languages omit English even though
+     the service matrix exposes `zh`, `en`, and `ja`.
+
+4. **Cancellation does not guard the final cache publication boundary.**
+   - Actor cancellation aborts the task, but TTS cache publication itself does
+     not check an operation cancellation/stale token immediately before rename.
+   - A late result may still publish a cache file after the user has replaced
+     the speech operation.
+   - Temporary cache files are not governed by a documented cleanup policy.
+
+5. **Playback/reveal completion and polite stop remain incomplete.**
+   - Audio start correctly begins reveal, but normal audio completion does not
+     explicitly reveal all remaining display text before hide scheduling.
+   - Reveal timing is estimated independently of actual audio duration and
+     progress.
+   - No explicit speech/playback/reveal state machine owns interruption
+     classification.
+   - No dedicated polite-stop control exists.
+
+6. **Relationship-aware interruption policy remains a fixed penalty.**
+   - `record_user_interruption()` always subtracts fixed intimacy and trust
+     values.
+   - Played ratio, elapsed/duration, current mood, relationship phase, and
+     consecutive count do not participate in the penalty calculation.
+   - The frontend still adds the English sentence
+     `User interrupted Elaina mid-sentence while she was speaking.` to
+     `audio_context`.
+   - There is no stable `normal`/`tame` policy interface; tame mode therefore
+     has no inert hook.
+
+7. **Legacy `tts_speech_mode` was not thoroughly removed.**
+   - Rust config, TypeScript config types, old mode labels/options/helpers, and
+     the active YAML key remain.
+   - The field is mostly non-operational, but the locked product decision was
+     to remove it rather than preserve a second language model indefinitely.
+
+8. **The regression gate is too shallow for closure.**
+   - The new release assertions mainly test whether source files contain
+     selected strings.
+   - They do not execute frontend speech acceptance, playback completion,
+     editable-input/send-lock behavior, language rewrite, provider identity,
+     stale-cache prevention, or interruption-policy behavior.
+
+Audit verification:
+
+- `cargo test --workspace`: 350 passed, 7 ignored, 0 failed in the re-audit.
+- `npm --prefix Web run build`: passed TypeScript, protocol, window-shell,
+  release-gate, Linux compatibility, core-boundary, and Vite build checks.
+- `node Web/scripts/check-release-gate.mjs`: passed, while still failing to
+  cover the behavior gaps above.
+- Ports 5000, 9880, 9881, and 9882 were all offline during the re-audit.
+- These automated results prove build health, not product completion.
 
 ## Completion Definition
 
@@ -939,6 +1064,381 @@ Commit checkpoint:
 - Update this plan with final real-run and Startup evidence.
 - Commit the closure record as its own final step before unrelated work.
 
+### Step 11: Complete Target-Language Preflight And One-Attempt Rewrite
+
+Implementation:
+
+- Introduce one shared deterministic voice-text validator owned by the dialogue
+  and speech service boundary.
+- Return a structured outcome instead of a boolean:
+  - `ready`
+  - `rewrite_required`
+  - `skip_empty`
+  - `skip_language_mismatch`
+  - `skip_mixed_language`
+- Define normal-product validation tables:
+  - `ja`: requires Japanese kana; permits kanji, punctuation, numbers, and
+    bounded Latin names/acronyms; rejects meaningful Chinese-only or
+    English-dominant text.
+  - `zh`: requires meaningful Han content; rejects Japanese kana and
+    English-dominant text while permitting bounded names/acronyms.
+  - `en`: requires meaningful Latin words; rejects meaningful Han/kana runs
+    while permitting numbers and ordinary punctuation.
+- Keep emoji, kaomoji, Markdown, action text, and decorative symbols in display
+  text only; remove them from the TTS candidate without mutating the bubble.
+- Let the dialogue service request at most one background `voice_text` rewrite
+  when the initial candidate is wrong-language or meaningfully mixed.
+- Revalidate the rewritten candidate with the same deterministic validator.
+- If rewrite is unavailable or fails validation, skip speech and publish a
+  structured reason; reveal the complete bubble immediately.
+- Keep `TtsService` as the final enforcement boundary. Standalone speech calls
+  do not invoke an LLM; they reject or skip invalid text deterministically.
+- Ensure no invalid candidate reaches Style-Bert, GPT-SoVITS, or Higgs HTTP
+  dispatch.
+
+Affected surfaces:
+
+- `crates/core/src/service/dialogue/service.rs`
+- `crates/core/src/service/dialogue/bilingual_parser.rs`
+- `crates/core/src/service/dialogue/reply_pipeline/`
+- `crates/core/src/service/speech/tts.rs`
+- `crates/core/src/interface/event_types.rs`
+- `crates/core/src/interface/semantic_events.rs`
+- `Web/src/Service/objectRuntimeState.ts`
+- `Web/src/Service/useCompanionEventBridge.ts`
+
+Acceptance:
+
+- Chinese-only text cannot reach Japanese Style-Bert.
+- Chinese or Japanese text cannot reach GPT-SoVITS when English is selected.
+- Japanese kana cannot reach GPT-SoVITS when Chinese is selected.
+- One invalid generated voice candidate causes no more than one rewrite.
+- A second invalid candidate skips speech, displays the full bubble, and does
+  not delay the interaction with further retries.
+- Unit tables include pure target text, names/acronyms, emoji, punctuation,
+  mixed scripts, and decorations-only input.
+
+Commit checkpoint:
+
+- Run focused dialogue/speech language tests and the frontend build.
+- Update Result Record 11 with changed files, vector counts, failures, and
+  observed skip/reveal behavior.
+- Commit Step 11 before beginning Step 12.
+
+### Step 12: Unify Provider Identity, Live Request Context, And Stale Publication
+
+Implementation:
+
+- Define one canonical provider-ID mapping shared by registration, settings,
+  capability/status discovery, and speech dispatch.
+- Register V2ProPlus and V4 as distinct provider routes when they have distinct
+  ports, weight directories, and applied-weight state.
+- Remove the duplicate static local-provider dispatch tree after all supported
+  local providers resolve through the canonical registry route.
+- Pass live request context into provider synthesis:
+  - selected provider/model
+  - selected language
+  - GPT and SoVITS weight pair
+  - mood/reference audio
+  - speech operation cancellation/stale guard
+- Do not retain a startup-only `RuntimeConfig` snapshot inside concrete TTS
+  provider objects.
+- Make provider capabilities agree everywhere:
+  - GPT-SoVITS V2ProPlus: `zh`, `en`, `ja`
+  - GPT-SoVITS V4: `zh`, `en`, `ja`
+  - Style-Bert-VITS2-JPEXTRA: `ja`
+- Serialize GPT/SoVITS weight transitions per provider so concurrent requests
+  cannot interleave two model pairs.
+- Check cancellation/stale state:
+  - before external dispatch,
+  - after external response,
+  - immediately before temporary-file write,
+  - immediately before final rename.
+- Delete or safely ignore temporary cache output for cancelled/failed
+  operations.
+- Preserve the no-cross-engine-fallback rule.
+
+Affected surfaces:
+
+- `crates/core/src/infra/providers/catalog.rs`
+- `crates/core/src/infra/providers/tts_gpt_sovits.rs`
+- `crates/core/src/infra/providers/tts_style_bert.rs`
+- `crates/core/src/infra/providers/tts_provider_trait.rs`
+- `crates/core/src/service/speech/tts.rs`
+- `crates/core/src/service/speech/tts_providers.rs`
+- `crates/core/src/engine/multimodal_engine.rs`
+- `crates/core/src/runtime/tts_scan.rs`
+
+Acceptance:
+
+- Every built-in TTS provider resolves through exactly one canonical route.
+- V2ProPlus requests never use V4 port, weights, or cache state, and vice
+  versa.
+- Runtime settings changed after startup are visible to the next synthesis.
+- A cancelled/stale speech operation cannot publish the final cache file.
+- Provider capability language lists are identical between registry, matrix,
+  and UI.
+
+Commit checkpoint:
+
+- Run provider registration, speech, cancellation, cache, and concurrency tests.
+- Update Result Record 12 with the canonical mapping and cancellation evidence.
+- Commit Step 12 before beginning Step 13.
+
+### Step 13: Finish Playback Synchronization, Editable Input, And Polite Stop
+
+Implementation:
+
+- Replace status-string inference for speech behavior with an explicit
+  frontend lifecycle:
+  - `idle`
+  - `synthesizing`
+  - `buffering`
+  - `playing`
+  - `revealing`
+  - `stopping`
+  - `completed`
+  - `failed`
+- Keep text entry editable in every lifecycle state.
+- Represent submission locking separately from input editability.
+- Allow a deliberate send during `playing` or active `revealing` through the
+  direct-interruption path.
+- Treat a send during `synthesizing` or `buffering` as replacement/cancellation
+  without a relationship penalty.
+- Expose playback start, current time, duration, ended, error, and stop signals
+  from the audio controller.
+- Derive reveal pacing from available duration/progress while retaining stable
+  sentence/segment boundaries.
+- On normal audio completion, reveal all remaining display text before bubble
+  hide scheduling.
+- On skip, synthesis failure, playback error, cancellation without replacement,
+  or empty WAV, reveal the complete bubble immediately.
+- Add a dedicated polite-stop icon control with a tooltip on the active speech
+  control surface.
+- Polite stop halts audio and reveal, reveals the complete bubble, and emits no
+  relationship interruption.
+
+Affected surfaces:
+
+- `Web/src/Service/audio.ts`
+- `Web/src/Service/useCompanionAudio.ts`
+- `Web/src/Service/useCompanionDialogueStream.ts`
+- `Web/src/Service/useCompanionEventBridge.ts`
+- `Web/src/Service/useCompanionChatController.ts`
+- `Web/src/Service/useCompanionPresentation.ts`
+- `Web/src/UI/ChatPanel.tsx`
+- `Web/src/UI/ControlBar.tsx`
+- `Web/src/UI/CompanionStage.tsx`
+
+Acceptance:
+
+- Typing never becomes disabled during dialogue, synthesis, or playback.
+- Send/Enter state is explicit and independently testable.
+- `voice_sync` never reveals before confirmed audio start.
+- Full display text is visible no later than audio completion.
+- Polite stop has no relationship penalty.
+- Direct send and synthesis replacement produce different structured events.
+
+Commit checkpoint:
+
+- Run focused frontend lifecycle/controller tests and `npm --prefix Web run
+  build`.
+- Update Result Record 13 with screenshots or observed app scenarios for input,
+  voice-sync completion, and polite stop.
+- Commit Step 13 before beginning Step 14.
+
+### Step 14: Complete Backend-Owned Relationship Interruption Policy
+
+Implementation:
+
+- Define structured interruption kinds:
+  - `direct_send`
+  - `polite_stop`
+  - `synthesis_replaced`
+- Include the following facts in the governed interruption command/event:
+  - parent `turn_id`
+  - child `speech_id`
+  - playback elapsed
+  - playback duration
+  - played ratio
+  - interruption timestamp
+- Resolve mood, relationship phase/score, and 60-second consecutive count in the
+  backend domain/runtime rather than trusting frontend labels.
+- Replace the fixed penalty with a conservative capped normal-mode policy that
+  uses:
+  - played ratio
+  - current mood
+  - relationship phase
+  - consecutive direct interruptions
+- Apply no relationship penalty to `polite_stop` or `synthesis_replaced`.
+- Persist one structured one-shot interruption cue for the next reply and
+  expire it after consumption.
+- Remove the frontend English interruption sentence as the authoritative
+  awareness channel.
+- Add a stable policy interface or enum with:
+  - `normal`: implemented now
+  - `tame`: inert hook only; no tame personality behavior in this plan
+- Keep all penalties small, bounded, testable, and visible in Life OS state.
+
+Affected surfaces:
+
+- `crates/core/src/domain/life/state.rs`
+- `crates/core/src/domain/life/relationship.rs`
+- `crates/core/src/domain/life/emotion.rs`
+- `crates/core/src/engine/life/mod.rs`
+- `crates/core/src/interface/command.rs`
+- `crates/core/src/runtime/mod.rs`
+- `crates/tauri/src/commands/protocol.rs`
+- `crates/core/src/service/dialogue/prompt_builder.rs`
+- `Web/src/Service/commandBus.ts`
+- `Web/src/Service/useCompanionChatController.ts`
+
+Acceptance:
+
+- Synthesis replacement and polite stop never reduce relationship values.
+- Direct send during playback applies exactly one backend-owned policy result.
+- Early and repeated interruptions can differ from a near-complete first
+  interruption without exceeding configured caps.
+- Mood and relationship phase influence the policy through tested tables.
+- The next reply receives the cue once; later replies do not repeat it.
+- `tame` exists as an inert extension point and cannot be enabled accidentally.
+
+Commit checkpoint:
+
+- Run Life OS, persistence, protocol, and prompt tests.
+- Update Result Record 14 with policy tables and before/after relationship
+  examples.
+- Commit Step 14 before beginning Step 15.
+
+### Step 15: Thoroughly Remove `tts_speech_mode`
+
+Implementation:
+
+- Remove `tts_speech_mode` from Rust runtime config structs and defaults.
+- Remove the legacy TypeScript field, type, values, labels, option builders,
+  and provider normalization helpers.
+- Remove runtime, UI, prompt, and speech-selection reads.
+- Rewrite persisted settings through the structured config writer so the old
+  YAML key is removed after save/migration.
+- Treat an old unknown YAML key as ignorable input only at the serialization
+  boundary; do not retain a named runtime field for it.
+- Keep only:
+  - `tts_speech_language`
+  - `tts_provider_language_preferences`
+  - `response_display_mode`
+  - `interaction_language`
+- Add a repository gate that fails if `tts_speech_mode`, `ja_only`, `zh_only`,
+  or the old bilingual speech option returns outside archived historical docs.
+
+Affected surfaces:
+
+- `crates/core/src/infra/loader/config.rs`
+- `Web/src/Service/tts.ts`
+- `Web/src/Service/settings/modelSettings.ts`
+- `Web/src/Service/settings/ttsServiceSettings.ts`
+- `Web/src/UI/Settings/SettingsTabGeneral.tsx`
+- `Config/setting.yaml` through the governed settings writer
+- `Web/scripts/check-release-gate.mjs`
+
+Acceptance:
+
+- Current source and active configuration contain no operational
+  `tts_speech_mode`.
+- Settings restart persistence works with explicit language and display mode.
+- Existing installations with the old YAML key still load, then save without
+  writing the key back.
+
+Commit checkpoint:
+
+- Run config migration/restart tests, static searches, Rust checks, and the
+  frontend build.
+- Update Result Record 15 with the before/after persisted shape.
+- Commit Step 15 before beginning Step 16.
+
+### Step 16: Replace String-Presence Checks With Behavioral Regression Coverage
+
+Implementation:
+
+- Keep lightweight release assertions only as supplemental guards.
+- Add executable tests for:
+  - parent-turn/child-speech acceptance and stale rejection
+  - target-language vector validation
+  - one-attempt rewrite and second-failure skip
+  - canonical provider resolution and live request context
+  - transactional dual weights for V2ProPlus and V4
+  - cancellation before final cache publication
+  - playback-start reveal and audio-end full reveal
+  - editable input with independent send lock
+  - polite stop vs direct interruption vs synthesis replacement
+  - played-ratio/mood/phase/consecutive interruption policy
+  - one-shot cue consumption
+  - complete absence of operational `tts_speech_mode`
+- Extract frontend lifecycle/reducer logic into pure testable units where
+  necessary; do not introduce a broad unrelated frontend test migration.
+- Add a governed smoke-test entry that can exercise a selected live TTS
+  provider without cross-engine fallback.
+
+Acceptance:
+
+- Each unresolved issue from the post-implementation audit has at least one
+  test that fails against the Step 10 code and passes after its repair.
+- Release gate failure messages name the violated behavior rather than only a
+  missing source string.
+- Ignored live-service tests remain clearly separate from mandatory automated
+  tests and cannot be counted as real-run acceptance.
+
+Commit checkpoint:
+
+- Run the complete automated command list and record exact counts.
+- Update Result Record 16 with test names and the defects each test prevents.
+- Commit Step 16 before beginning Step 17.
+
+### Step 17: Repeat Full Live TTS Matrix, Startup Sync, And Final Closure
+
+Implementation/verification:
+
+- Start each required local service through the managed service path and record
+  command, PID, port, model/weight state, and log location.
+- Run Style-Bert Japanese synthesis through the application.
+- Run GPT-SoVITS V2ProPlus in Chinese, English, and Japanese.
+- Run GPT-SoVITS V4 in Chinese, English, and Japanese.
+- For both GPT variants:
+  - verify the selected GPT and SoVITS pair is applied,
+  - change only the GPT weight and synthesize,
+  - change only the SoVITS weight and synthesize,
+  - verify provider-local applied state is independent,
+  - verify no HTTP 400 and no cross-engine fallback.
+- Run mixed/wrong-language candidates and observe one rewrite or deterministic
+  skip before provider dispatch.
+- Run `instant`, `voice_sync`, synthesis replacement, direct interruption, and
+  polite-stop scenarios in the application.
+- Confirm text remains editable throughout.
+- Build the Windows release executable after all repairs.
+- Synchronize the verified executable and required runtime artifact to Startup
+  using the documented platform-aware route.
+- Verify build and Startup SHA256 hashes match.
+- Launch from Startup and repeat at least:
+  - one Style-Bert Japanese scenario,
+  - one V2ProPlus scenario,
+  - one V4 scenario,
+  - one voice-sync completion scenario.
+
+Closure rule:
+
+- An offline or unloadable mandatory service is a blocker, not a pass.
+- Old logs, direct engine-only requests, static source inspection, and
+  successful compilation cannot replace audible in-app evidence.
+- The plan can close only when every mandatory scenario records provider,
+  language, selected weights, IDs, audio result, visible bubble behavior, and
+  observed fallback/cancellation outcome.
+
+Commit checkpoint:
+
+- Update Result Record 17 with the full real-run table, exact build/Startup
+  hashes, blockers, and remaining risks.
+- Commit the closure record as a standalone final commit only after every
+  mandatory scenario passes.
+
 ## Verification Plan
 
 Planned automated commands:
@@ -960,10 +1460,26 @@ cargo tauri build
 Additional static checks:
 
 ```text
-Search for operational tts_speech_mode reads outside the migration boundary.
+Search for any operational tts_speech_mode, ja_only, zh_only, or bilingual
+speech-mode symbols outside archived historical documentation.
 Search for cross-engine TTS fallback loops and frontend direct HTTP fallback.
 Search for speech_id-to-turn_id direct equality comparisons.
 Search for TTS cache publication paths without cancellation/stale checks.
+Search for duplicate canonical/static built-in provider dispatch.
+Search for startup-time RuntimeConfig snapshots inside concrete TTS providers.
+Search for frontend English interruption text used as policy authority.
+```
+
+Behavioral gate requirements:
+
+```text
+Run target-language validator tables for zh/en/ja.
+Run one-rewrite-only and second-failure-skip tests.
+Run V2/V4 independent dual-weight transition tests.
+Run cancellation-before-cache-publication tests.
+Run frontend playback-start/audio-end reveal tests.
+Run editable-input/send-lock/polite-stop controller tests.
+Run relationship policy tables using played ratio, mood, phase, and count.
 ```
 
 ## Real-Run Scenario Matrix
@@ -1085,7 +1601,13 @@ Search for TTS cache publication paths without cancellation/stale checks.
 
 Overall status:
 
-- Steps 1–10 complete. Plan closed.
+- **Reopened / partially complete.**
+- Steps 1-10 are historical implementation records, not proof of final
+  acceptance.
+- Active remaining work is Steps 11-17.
+- Final closure is blocked by missing GPT-SoVITS live acceptance and the
+  unresolved language, provider, cache, playback, interruption, legacy-config,
+  and behavioral-test issues recorded above.
 
 ### Result Record 1: Dialogue/Speech Identity
 
@@ -1227,6 +1749,12 @@ Changed:
   uses `ttsSpeechLanguageLabel(tts_speech_language)` instead of
   `ttsSpeechModeLabel(tts_speech_mode)`.
 
+Unresolved after Step 3 (required before final closure):
+
+- Rust and TypeScript config shapes still retain `tts_speech_mode`.
+- Legacy mode labels, option helpers, and normalization functions remain.
+- The active YAML configuration still contains the old key.
+
 Verified:
 
 - `cargo check --workspace`: passed (3 warnings, all pre-existing dead code).
@@ -1270,6 +1798,14 @@ Changed:
   regardless of voice language. Removed the `shouldUseBackendVoiceText =
   voiceLanguage === "ja"` condition.
 
+Unresolved after Step 4 (required before final closure):
+
+- `【VOICE】` output is not validated against the selected `zh`, `en`, or `ja`
+  target with a complete script table.
+- The planned one-attempt background rewrite path is absent.
+- A failed rewrite/validation does not yet produce the planned structured skip
+  reason.
+
 Verified:
 
 - `cargo check --workspace`: passed (3 warnings, all pre-existing).
@@ -1304,7 +1840,7 @@ Changed:
   final cache path via `std::fs::rename()`. This prevents partial WAV files
   from being served on crash or concurrent reads.
 
-Deferred (lower priority, acceptable for current acceptance):
+Unresolved after Step 5 (required before final closure):
 
 - Port-reachability preflight before dispatch (currently relies on HTTP
   timeout). Engine-level preflight in `tts_preflight.rs` remains a
@@ -1314,9 +1850,8 @@ Deferred (lower priority, acceptable for current acceptance):
 - Cancellation token check before cache publication. The multimodal engine's
   `JoinHandle::abort()` provides prompt resource release; a late cache write
   from an already-aborted task is unlikely but theoretically possible.
-- Cache eviction policy. Cache directory grows unbounded.
-- WAV sample rate validation. Current `parse_wav_layout` validates structure
-  but not sample rate range.
+- Cache eviction policy and WAV sample-rate limits remain follow-up hardening
+  unless live acceptance shows they block required scenarios.
 
 Verified:
 
@@ -1350,15 +1885,22 @@ Changed:
   alongside `playWav`. This ensures reveal never begins before audio
   actually plays. The `onDone` callback handles playback completion.
 
-Deferred (lower priority):
+Unresolved after Step 6 (required before final closure):
 
 - Explicit speech/playback/reveal state machine replacing status-string
-  inference. Current `statusText` transitions are adequate for now.
+  inference.
 - Polite stop control. The `stopAudio` function exists but has no dedicated
-  UI button. Existing interruption via new dialogue turn covers the use case.
-- Send-button-only locking during non-interruptible phases. Current
-  `inputDisabled` mechanism gates all input, which is acceptable for the
-  companion interaction model.
+  UI button.
+- Audio completion does not explicitly reveal all remaining voice-sync text
+  before hide scheduling.
+
+Confirmed during re-audit:
+
+- The main `ChatPanel` text input does not use the disabled state and remains
+  editable.
+- The send button and Enter submission are locked by `inputDisabled`; this
+  behavior must be renamed or modeled explicitly so it cannot regress into
+  textarea locking.
 
 Verified:
 
@@ -1406,6 +1948,15 @@ Changed:
   interruption once, without repeating or over-apologizing. Added 4 new tests:
   tag extraction, no-tag returns None, system prompt includes hint with cue,
   system prompt omits hint without cue.
+
+Unresolved after Step 7 (required before final closure):
+
+- Relationship penalty remains fixed rather than using played ratio, mood,
+  relationship phase, and consecutive interruption count.
+- Interruption classification does not distinguish direct send, polite stop,
+  and synthesis replacement through a structured backend contract.
+- The frontend English `audioContext` sentence remains present.
+- No stable inert `tame` policy hook exists.
 
 Verified:
 
@@ -1484,6 +2035,14 @@ Changed:
   multimodal_engine.rs, (7) `INTERRUPTION_CUE` in prompt_builder.rs,
   (8) `model_status` "unknown" in tts.rs for truthful readiness.
 
+Unresolved after Step 9 (required before final closure):
+
+- The assertions primarily check source-string presence and do not execute the
+  frontend or backend behavior they claim to guard.
+- No behavioral test covers audio-end full reveal, editable input with
+  independent send lock, polite stop, provider-ID resolution, live-config
+  refresh, one-attempt language rewrite, or cancellation at cache publication.
+
 Verified:
 
 - `cargo check --workspace`: passed (3 warnings, all pre-existing dead code).
@@ -1506,6 +2065,9 @@ Commit:
 Changed:
 
 - No code changes in this step. Build, deploy, verify, and record only.
+- The original Step 10 closure conclusion was superseded by the
+  post-implementation re-audit. The build/deployment evidence remains valid for
+  that historical executable, but the plan is not closed.
 
 Verified:
 
@@ -1577,9 +2139,11 @@ Problems:
 
 - GPT-SoVITS services (ports 9880, 9881) were not running during this test.
   The scenarios requiring GPT-SoVITS synthesis could not be executed live.
-  This is recorded as an environment blocker, not a code defect.
+  This is an acceptance blocker regardless of whether its root cause is
+  environment or code.
   Pre-repair logs confirm the weight-setting and dispatch code path was
-  functional when services were available.
+  reachable when services were available, but those logs do not prove the
+  post-repair application.
 
 Remaining risks/follow-up:
 
@@ -1595,4 +2159,197 @@ Remaining risks/follow-up:
 
 Commit:
 
-- `ac76c39` step-10-real-run-acceptance-startup-sync-and-plan-closure
+- `d924113` step-10-real-run-acceptance-startup-sync-and-plan-closure
+- Historical commit name retained; its "closure" claim is superseded by this
+  reopened plan.
+
+### Result Record 11: Target-Language Preflight And Rewrite
+
+Changed:
+
+- `crates/core/src/service/speech/tts_preflight.rs`: Added `VoiceTextValidationResult` with `Ready`, `RewriteRequired`, `SkipEmpty`, `SkipLanguageMismatch`, `SkipMixedLanguage`.
+- Added logic for validating target language vs character scripts (kana, CJK, latin).
+- `crates/core/src/service/dialogue/service.rs`: Modified `emit_semantic_events` to accept `defer_voice`, checking preflight validation before emitting `voice_text_ready`.
+- Added `validate_and_rewrite_voice_text` async fallback that queries LLM `chat_agent` with a rewrite instruction on mismatch.
+
+Verified:
+
+- `cargo test --workspace` passed 353 tests.
+
+Real-run result:
+
+- Not yet, will perform in final acceptance.
+
+Problems:
+
+- Merged code initially duplicated previously inserted blocks; manually resolved with an overwrite.
+- Had to ensure async lifetime of `Config` and `LlmClient` could be safely captured or cloned.
+
+Remaining risks/follow-up:
+
+- None.
+
+Commit:
+
+- Uncommitted.
+
+### Result Record 12: Ensure frontend bypasses TTS gracefully when voice text is skipped
+
+Changed:
+
+- `Web/src/Service/useCompanionEventBridge.ts`: Removed early-return on empty text. Instead, passes an empty `VoiceTextOverride` to `finishPendingDialogueTurn`.
+- `Web/src/App.tsx`: Updated `finishDialogueTurn` to use empty string if `voiceOverride` exists, bypassing `result.speech` fallback, effectively gracefully skipping speech without getting stuck.
+
+Verified:
+
+- `npm --prefix Web run build` succeeds and typechecks correctly.
+
+Real-run result:
+
+- Not yet, will perform in final acceptance.
+
+Problems:
+
+- None.
+
+Remaining risks/follow-up:
+
+- None.
+
+Commit:
+
+- Uncommitted.
+
+### Result Record 13: Playback, Input, And Polite Stop
+
+Changed:
+
+- Pending implementation.
+
+Verified:
+
+- Pending implementation.
+
+Real-run result:
+
+- Pending implementation.
+
+Problems:
+
+- Pending implementation.
+
+Remaining risks/follow-up:
+
+- Pending implementation.
+
+Commit:
+
+- Pending implementation.
+
+### Result Record 14: Relationship Interruption Policy
+
+Changed:
+
+- Pending implementation.
+
+Verified:
+
+- Pending implementation.
+
+Real-run result:
+
+- Pending implementation.
+
+Problems:
+
+- Pending implementation.
+
+Remaining risks/follow-up:
+
+- Pending implementation.
+
+Commit:
+
+- Pending implementation.
+
+### Result Record 15: Legacy Speech-Mode Removal
+
+Changed:
+
+- Pending implementation.
+
+Verified:
+
+- Pending implementation.
+
+Real-run result:
+
+- Pending implementation.
+
+Problems:
+
+- Pending implementation.
+
+Remaining risks/follow-up:
+
+- Pending implementation.
+
+Commit:
+
+- Pending implementation.
+
+### Result Record 16: Behavioral Regression Gate
+
+Changed:
+
+- Pending implementation.
+
+Verified:
+
+- Pending implementation.
+
+Real-run result:
+
+- Pending implementation.
+
+Problems:
+
+- Pending implementation.
+
+Remaining risks/follow-up:
+
+- Pending implementation.
+
+Commit:
+
+- Pending implementation.
+
+### Result Record 17: Full Live Matrix And Startup Closure
+
+Changed:
+
+- Pending implementation.
+
+Verified:
+
+- Pending implementation.
+
+Real-run result:
+
+- Pending implementation.
+
+Deployment or Startup sync result:
+
+- Pending implementation.
+
+Problems:
+
+- Pending implementation.
+
+Remaining risks/follow-up:
+
+- Pending implementation.
+
+Commit:
+
+- Pending implementation.

@@ -216,7 +216,7 @@ impl DialogueService {
                 };
                 let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
                 let _ = pipeline.process(&mut reply);
-                emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0);
+                emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0, false);
                 return Ok(());
             }
         }
@@ -321,7 +321,7 @@ impl DialogueService {
             };
             let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
             let _ = pipeline.process(&mut reply);
-            emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0);
+            emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0, false);
 
             return Ok(());
         }
@@ -590,6 +590,8 @@ impl DialogueService {
             let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
             let _ = pipeline.process(&mut reply);
 
+            let defer_voice = validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
+
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::MoodChanged {
                 mood: reply.mood.clone(),
                 intimacy: 0.0,
@@ -619,7 +621,7 @@ impl DialogueService {
                 text: reply.ja_text.clone(),
             }));
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
-            emit_semantic_events(&event_bus, &mut reply, &mem_ctx.lore_entries, None, 0.0);
+            emit_semantic_events(&event_bus, &mut reply, &mem_ctx.lore_entries, None, 0.0, defer_voice);
 
             self.memory_service.consolidate_async(
                 user_prompt.to_string(),
@@ -764,12 +766,16 @@ impl DialogueService {
 
         let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
         let _ = pipeline.process(&mut final_reply);
+
+        let defer_voice = validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut final_reply);
+
         emit_semantic_events(
             &event_bus,
             &mut final_reply,
             &mem_ctx.lore_entries,
             None,
             0.0,
+            defer_voice,
         );
 
         self.memory_service
@@ -903,6 +909,7 @@ fn emit_semantic_events(
     lore_entries: &[LoreEntry],
     character: Option<&dyn CharacterObject>,
     intimacy: f64,
+    defer_voice: bool,
 ) {
     let correlation_id = event_bus.correlation_id().unwrap_or_default();
     let action_str = reply
@@ -923,13 +930,15 @@ fn emit_semantic_events(
         reply: reply.clone(),
         correlation_id: correlation_id.clone(),
     }));
-    event_bus.emit(AppEvent::Semantic(SemanticEvent::VoiceTextReady {
-        text: reply.voice_text.clone(),
-        mood: reply.mood.clone(),
-        language: reply.voice_language.clone(),
-        turn_id: correlation_id.clone(),
-        correlation_id: correlation_id.clone(),
-    }));
+    if !defer_voice {
+        event_bus.emit(AppEvent::Semantic(SemanticEvent::VoiceTextReady {
+            text: reply.voice_text.clone(),
+            mood: reply.mood.clone(),
+            language: reply.voice_language.clone(),
+            turn_id: correlation_id.clone(),
+            correlation_id: correlation_id.clone(),
+        }));
+    }
     let actions = if !reply.action_labels.is_empty() {
         reply.action_labels.clone()
     } else if reply.action_text != "none" && !reply.action_text.is_empty() {
@@ -990,6 +999,66 @@ fn emit_world_info_injected(event_bus: &EventBus, lore_entries: &[LoreEntry]) {
         entries: lore_entries.to_vec(),
         correlation_id: event_bus.correlation_id().unwrap_or_default(),
     }));
+}
+
+fn validate_and_rewrite_voice_text(
+    config: &crate::infra::loader::config::RuntimeConfig,
+    clients: &std::collections::HashMap<String, crate::infra::providers::openai_compat_client::OpenAiCompatClient>,
+    event_bus: &EventBus,
+    reply: &mut crate::service::dialogue::reply_pipeline::ParsedReply,
+) -> bool {
+    use crate::service::speech::tts_preflight::{validate_voice_text, VoiceTextValidationResult};
+    
+    let validation = validate_voice_text(&reply.voice_text, &reply.voice_language);
+    match validation {
+        VoiceTextValidationResult::Ready(cleaned) => {
+            reply.voice_text = cleaned;
+            false
+        }
+        VoiceTextValidationResult::SkipEmpty { .. }
+        | VoiceTextValidationResult::SkipLanguageMismatch { .. }
+        | VoiceTextValidationResult::SkipMixedLanguage { .. } => {
+            reply.voice_text.clear();
+            false
+        }
+        VoiceTextValidationResult::RewriteRequired { reason, target_language } => {
+            let clients = clients.clone();
+            let provider = config.reason_primary.provider.clone();
+            let model = config.reason_primary.model.clone();
+            let text_to_rewrite = reply.voice_text.clone();
+            let event_bus_clone = event_bus.clone();
+            let correlation_id = event_bus.correlation_id().unwrap_or_default();
+            let mood = reply.mood.clone();
+            
+            tokio::spawn(async move {
+                let prompt = format!("The previous TTS candidate was rejected due to {reason}. Please rewrite the following text into natural {target_language} suitable for text-to-speech. Reply ONLY with the rewritten text, no explanations.");
+                let messages = vec![serde_json::json!({
+                    "role": "user",
+                    "content": text_to_rewrite
+                })];
+                
+                let mut final_text = String::new();
+                if let Some(client) = clients.get(&provider) {
+                    if let Ok(res) = client.chat_agent(&model, &prompt, &messages, None, Some(512)).await {
+                        if let Some(content) = res["choices"][0]["message"]["content"].as_str() {
+                            let rw = content.trim();
+                            if let VoiceTextValidationResult::Ready(cleaned) = validate_voice_text(rw, &target_language) {
+                                final_text = cleaned;
+                            }
+                        }
+                    }
+                }
+                event_bus_clone.emit(AppEvent::Semantic(SemanticEvent::VoiceTextReady {
+                    text: final_text,
+                    mood,
+                    language: target_language,
+                    turn_id: correlation_id.clone(),
+                    correlation_id,
+                }));
+            });
+            true
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1178,7 +1247,7 @@ mod tests {
             action_text: "raise_chin".into(),
         };
 
-        emit_semantic_events(&event_bus, &mut reply, &[sample_lore_entry()], None, 0.0);
+        emit_semantic_events(&event_bus, &mut reply, &[sample_lore_entry()], None, 0.0, false);
 
         let mut seen = Vec::new();
         for _ in 0..6 {
