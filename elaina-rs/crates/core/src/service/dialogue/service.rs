@@ -144,7 +144,10 @@ impl DialogueService {
             )
             .await?;
 
-        let mut reply = crate::service::dialogue::bilingual_parser::parse_bilingual(&raw, &config.companion.tts_speech_language);
+        let mut reply = crate::service::dialogue::bilingual_parser::parse_bilingual(
+            &raw,
+            &config.companion.tts_speech_language,
+        );
         if !prompt.mood.is_empty() && reply.mood == "Normal" {
             reply.mood = prompt.mood;
         }
@@ -216,7 +219,9 @@ impl DialogueService {
                 };
                 let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
                 let _ = pipeline.process(&mut reply);
-                emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0, false);
+                let defer_voice =
+                    validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
+                emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0, defer_voice);
                 return Ok(());
             }
         }
@@ -239,7 +244,9 @@ impl DialogueService {
 
             let registry = self.registry.clone();
             let runtime = self.runtime.clone();
-            let profile = self.agent_profile_store.as_ref()
+            let profile = self
+                .agent_profile_store
+                .as_ref()
                 .and_then(|store| store.active().ok().flatten())
                 .unwrap_or_else(|| AgentProfile {
                     id: "agent.elaina.default".into(),
@@ -262,7 +269,8 @@ impl DialogueService {
                 Some(profile),
                 "set_system_volume".to_string(),
                 parsed_args,
-            ).await;
+            )
+            .await;
 
             tracing::info!(
                 "Deterministic volume routing executed: target_vol={}, result={}",
@@ -277,7 +285,10 @@ impl DialogueService {
                 ),
                 VolumeIntent::Unmute => (
                     format!("恢复音量啦！我已经恢复了系统音量至 {}%。", target_vol),
-                    format!("音量を元に戻しました！システム音量を {}% に復元しました。", target_vol),
+                    format!(
+                        "音量を元に戻しました！システム音量を {}% に復元しました。",
+                        target_vol
+                    ),
                 ),
                 _ => (
                     format!("好哦，我已经把系统音量调整到了 {}%。", target_vol),
@@ -296,11 +307,8 @@ impl DialogueService {
             }));
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
 
-            self.memory_service.consolidate_async(
-                user_prompt.to_string(),
-                ja.clone(),
-                zh.clone(),
-            );
+            self.memory_service
+                .consolidate_async(user_prompt.to_string(), ja.clone(), zh.clone());
 
             let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
                 display_zh: zh.clone(),
@@ -321,11 +329,12 @@ impl DialogueService {
             };
             let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
             let _ = pipeline.process(&mut reply);
-            emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0, false);
+            let defer_voice =
+                validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
+            emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0, defer_voice);
 
             return Ok(());
         }
-
 
         // Keywords indicating the user might want to run agent tools
         let tool_keywords = vec![
@@ -397,7 +406,10 @@ impl DialogueService {
             let goal = &plan.goal;
             let session_id = format!("cp_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S"));
             let correlation_id = event_bus.correlation_id();
-            let card_json = plan.card.as_ref().map(|c| serde_json::to_value(c).unwrap_or_default());
+            let card_json = plan
+                .card
+                .as_ref()
+                .map(|c| serde_json::to_value(c).unwrap_or_default());
             let approval = crate::service::coding_agent::store::create_planned_start_session(
                 &session_id,
                 preferred,
@@ -583,14 +595,18 @@ impl DialogueService {
                 .await?;
 
             let content = response_msg["content"].as_str().unwrap_or("");
-            let mut reply = crate::service::dialogue::bilingual_parser::parse_bilingual(content, &config.companion.tts_speech_language);
+            let mut reply = crate::service::dialogue::bilingual_parser::parse_bilingual(
+                content,
+                &config.companion.tts_speech_language,
+            );
             if !prompt.mood.is_empty() && reply.mood == "Normal" {
                 reply.mood = prompt.mood;
             }
             let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
             let _ = pipeline.process(&mut reply);
 
-            let defer_voice = validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
+            let defer_voice =
+                validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
 
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::MoodChanged {
                 mood: reply.mood.clone(),
@@ -621,7 +637,14 @@ impl DialogueService {
                 text: reply.ja_text.clone(),
             }));
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
-            emit_semantic_events(&event_bus, &mut reply, &mem_ctx.lore_entries, None, 0.0, defer_voice);
+            emit_semantic_events(
+                &event_bus,
+                &mut reply,
+                &mem_ctx.lore_entries,
+                None,
+                0.0,
+                defer_voice,
+            );
 
             self.memory_service.consolidate_async(
                 user_prompt.to_string(),
@@ -717,7 +740,10 @@ impl DialogueService {
             }
         }
 
-        let parsed = crate::service::dialogue::bilingual_parser::parse_bilingual(&parser.buffer(), &config.companion.tts_speech_language);
+        let parsed = crate::service::dialogue::bilingual_parser::parse_bilingual(
+            &parser.buffer(),
+            &config.companion.tts_speech_language,
+        );
         let had_streaming_ja = !ja_accum.trim().is_empty();
         let had_streaming_zh = !zh_accum.trim().is_empty();
         let final_ja = select_final_stream_voice_text(&ja_accum, &parsed.ja_text);
@@ -767,7 +793,8 @@ impl DialogueService {
         let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
         let _ = pipeline.process(&mut final_reply);
 
-        let defer_voice = validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut final_reply);
+        let defer_voice =
+            validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut final_reply);
 
         emit_semantic_events(
             &event_bus,
@@ -1003,12 +1030,17 @@ fn emit_world_info_injected(event_bus: &EventBus, lore_entries: &[LoreEntry]) {
 
 fn validate_and_rewrite_voice_text(
     config: &crate::infra::loader::config::RuntimeConfig,
-    clients: &std::collections::HashMap<String, crate::infra::providers::openai_compat_client::OpenAiCompatClient>,
+    clients: &std::collections::HashMap<
+        String,
+        crate::infra::providers::openai_compat_client::OpenAiCompatClient,
+    >,
     event_bus: &EventBus,
     reply: &mut crate::service::dialogue::reply_pipeline::ParsedReply,
 ) -> bool {
-    use crate::service::speech::tts_preflight::{validate_voice_text, VoiceTextValidationResult};
-    
+    use crate::service::speech::tts_preflight::{
+        validate_rewritten_voice_text, validate_voice_text, VoiceTextValidationResult,
+    };
+
     let validation = validate_voice_text(&reply.voice_text, &reply.voice_language);
     match validation {
         VoiceTextValidationResult::Ready(cleaned) => {
@@ -1021,7 +1053,10 @@ fn validate_and_rewrite_voice_text(
             reply.voice_text.clear();
             false
         }
-        VoiceTextValidationResult::RewriteRequired { reason, target_language } => {
+        VoiceTextValidationResult::RewriteRequired {
+            reason,
+            target_language,
+        } => {
             let clients = clients.clone();
             let provider = config.reason_primary.provider.clone();
             let model = config.reason_primary.model.clone();
@@ -1029,20 +1064,25 @@ fn validate_and_rewrite_voice_text(
             let event_bus_clone = event_bus.clone();
             let correlation_id = event_bus.correlation_id().unwrap_or_default();
             let mood = reply.mood.clone();
-            
+
             tokio::spawn(async move {
                 let prompt = format!("The previous TTS candidate was rejected due to {reason}. Please rewrite the following text into natural {target_language} suitable for text-to-speech. Reply ONLY with the rewritten text, no explanations.");
                 let messages = vec![serde_json::json!({
                     "role": "user",
                     "content": text_to_rewrite
                 })];
-                
+
                 let mut final_text = String::new();
                 if let Some(client) = clients.get(&provider) {
-                    if let Ok(res) = client.chat_agent(&model, &prompt, &messages, None, Some(512)).await {
+                    if let Ok(res) = client
+                        .chat_agent(&model, &prompt, &messages, None, Some(512))
+                        .await
+                    {
                         if let Some(content) = res["choices"][0]["message"]["content"].as_str() {
                             let rw = content.trim();
-                            if let VoiceTextValidationResult::Ready(cleaned) = validate_voice_text(rw, &target_language) {
+                            if let VoiceTextValidationResult::Ready(cleaned) =
+                                validate_rewritten_voice_text(rw, &target_language)
+                            {
                                 final_text = cleaned;
                             }
                         }
@@ -1077,7 +1117,10 @@ fn parse_volume_intent(prompt: &str) -> Option<VolumeIntent> {
 
     // 1. Check for mute / unmute
     let mute_patterns = ["静音", "闭嘴", "没声音", "mute"];
-    if mute_patterns.iter().any(|&pat| prompt_trimmed.contains(pat)) {
+    if mute_patterns
+        .iter()
+        .any(|&pat| prompt_trimmed.contains(pat))
+    {
         if !prompt_trimmed.contains("取消")
             && !prompt_trimmed.contains("恢复")
             && !prompt_trimmed.contains("开")
@@ -1095,7 +1138,10 @@ fn parse_volume_intent(prompt: &str) -> Option<VolumeIntent> {
         "开声音",
         "unmute",
     ];
-    if unmute_patterns.iter().any(|&pat| prompt_trimmed.contains(pat)) {
+    if unmute_patterns
+        .iter()
+        .any(|&pat| prompt_trimmed.contains(pat))
+    {
         return Some(VolumeIntent::Unmute);
     }
 
@@ -1109,9 +1155,8 @@ fn parse_volume_intent(prompt: &str) -> Option<VolumeIntent> {
         .unwrap()
     });
     static RE_SET_PCT_ALT: OnceLock<regex::Regex> = OnceLock::new();
-    let re_set_pct_alt = RE_SET_PCT_ALT.get_or_init(|| {
-        regex::Regex::new(r"(?i)(\d+)\s*%\s*(?:的)?(?:音量|声音|volume)").unwrap()
-    });
+    let re_set_pct_alt = RE_SET_PCT_ALT
+        .get_or_init(|| regex::Regex::new(r"(?i)(\d+)\s*%\s*(?:的)?(?:音量|声音|volume)").unwrap());
 
     if let Some(caps) = re_set_pct.captures(prompt_trimmed) {
         if let Some(m) = caps.get(1) {
@@ -1161,7 +1206,10 @@ fn parse_volume_intent(prompt: &str) -> Option<VolumeIntent> {
         "decrease volume",
         "lower volume",
     ];
-    if down_patterns.iter().any(|&pat| prompt_trimmed.contains(pat)) {
+    if down_patterns
+        .iter()
+        .any(|&pat| prompt_trimmed.contains(pat))
+    {
         return Some(VolumeIntent::Adjust(-10));
     }
 
@@ -1247,7 +1295,14 @@ mod tests {
             action_text: "raise_chin".into(),
         };
 
-        emit_semantic_events(&event_bus, &mut reply, &[sample_lore_entry()], None, 0.0, false);
+        emit_semantic_events(
+            &event_bus,
+            &mut reply,
+            &[sample_lore_entry()],
+            None,
+            0.0,
+            false,
+        );
 
         let mut seen = Vec::new();
         for _ in 0..6 {
@@ -1347,14 +1402,29 @@ mod tests {
 
     #[test]
     fn test_parse_volume_intent() {
-        assert_eq!(parse_volume_intent("把音量调到 20%"), Some(VolumeIntent::Set(20)));
-        assert_eq!(parse_volume_intent("音量设为 80"), Some(VolumeIntent::Set(80)));
+        assert_eq!(
+            parse_volume_intent("把音量调到 20%"),
+            Some(VolumeIntent::Set(20))
+        );
+        assert_eq!(
+            parse_volume_intent("音量设为 80"),
+            Some(VolumeIntent::Set(80))
+        );
         assert_eq!(parse_volume_intent("声音 50%"), Some(VolumeIntent::Set(50)));
-        assert_eq!(parse_volume_intent("25% 的音量"), Some(VolumeIntent::Set(25)));
+        assert_eq!(
+            parse_volume_intent("25% 的音量"),
+            Some(VolumeIntent::Set(25))
+        );
         assert_eq!(parse_volume_intent("静音"), Some(VolumeIntent::Mute));
         assert_eq!(parse_volume_intent("取消静音"), Some(VolumeIntent::Unmute));
-        assert_eq!(parse_volume_intent("调大音量"), Some(VolumeIntent::Adjust(10)));
-        assert_eq!(parse_volume_intent("声音小一点"), Some(VolumeIntent::Adjust(-10)));
+        assert_eq!(
+            parse_volume_intent("调大音量"),
+            Some(VolumeIntent::Adjust(10))
+        );
+        assert_eq!(
+            parse_volume_intent("声音小一点"),
+            Some(VolumeIntent::Adjust(-10))
+        );
         assert_eq!(parse_volume_intent("你好啊"), None);
     }
 }

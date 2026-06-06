@@ -2768,27 +2768,63 @@ Commit:
 
 Changed:
 
-- Pending implementation.
+- `crates/core/src/service/speech/tts_preflight.rs`: Replaced single-character
+  presence checks with a script profile that counts Han, kana, Latin letters,
+  and Latin word shape.
+- Chinese requires Han content, rejects kana, and permits only bounded uppercase
+  acronyms such as `AI`; Japanese requires kana, rejects Han-dominant candidates,
+  and permits bounded uppercase acronyms; English requires Latin content and
+  rejects Han/kana.
+- Added support for extended Han and kana ranges and kept emoji, kaomoji,
+  bracketed stage directions, and decorations out of voice text only.
+- Added `validate_rewritten_voice_text()` so a failed second validation becomes
+  a deterministic mixed-language or language-mismatch skip rather than another
+  rewrite.
+- `crates/core/src/service/speech/tts.rs`: Routed standalone/capability speech
+  through the same validator before reference-audio, model, cache, or provider
+  work. Removed the duplicate local cleaner and Style-Bert-only language check.
+- `crates/core/src/service/dialogue/service.rs`: Applied validation/rewrite to
+  fast replies and deterministic tool replies as well as normal streamed
+  dialogue. Rewrite output is revalidated through the second-attempt skip path.
 
 Verified:
 
-- Pending implementation.
+- `cargo test -p elaina-core service::speech`: 27 passed.
+- `cargo test -p elaina-core service::dialogue`: 37 passed.
+- `cargo check --workspace`: passed with existing warnings.
+- `npm --prefix Web run build`: passed all configured checks and Vite build.
+- Table coverage includes pure zh/en/ja, `AI` acronyms, emoji, kaomoji,
+  Han-dominant Japanese candidates, ordinary English mixed into zh/ja,
+  wrong-language candidates, unsupported languages, and second-failure skip.
+- `standalone_synthesis_preflight_uses_shared_language_validator` proves invalid
+  standalone text fails before provider dispatch and decoration-only text skips.
+- `git diff --check`: passed.
 
 Real-run result:
 
-- Pending implementation.
+- Built with `cargo build -p elaina-tauri`.
+- Launched the current Debug executable with `--dev-mode`; PID 8784 remained
+  alive after the startup wait and resolved to the current build path.
+- The process was stopped after the smoke check.
 
 Problems encountered:
 
-- Pending implementation.
+- No implementation blocker. Full LLM rewrite observation requires an online
+  dialogue provider and remains in the final live matrix.
 
 Remaining risks/follow-up:
 
-- Pending implementation.
+- The deterministic classifier deliberately supports Chinese, English, and
+  Japanese only. Additional languages require explicit rules and product
+  enablement.
+- Proper names written as ordinary foreign words trigger rewrite; only bounded
+  uppercase acronyms are accepted as incidental mixed script.
+- Live one-attempt rewrite success/failure and audible provider rejection remain
+  Step 27 scenarios.
 
 Commit:
 
-- Pending implementation.
+- `step-20-strict-shared-language-preflight`
 
 ### Result Record 21: Serialized GPT-SoVITS Weight Pairs
 

@@ -3,18 +3,17 @@ use std::path::PathBuf;
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
 
-use super::tts_providers::{
-    has_japanese_kana, normalize_tts_provider, resolve_ref_audio,
-};
+use super::tts_preflight::{validate_voice_text, VoiceTextValidationResult};
+use super::tts_providers::{normalize_tts_provider, resolve_ref_audio};
 
 use super::tts_service_manager::{get_manifest, is_port_online, TTS_SERVICES};
 use super::tts_wav::looks_like_audio;
 
+use crate::infra::loader::config::RuntimeConfig;
 use crate::interface::{
     AppCommand, AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind,
     CapabilityOutput, CommandHandler, CommandKind, CommandResult, ObjectMetadata, ObjectType,
 };
-use crate::infra::loader::config::RuntimeConfig;
 use crate::Result;
 
 use crate::interface::ObjectRegistry;
@@ -44,8 +43,10 @@ impl TtsService {
         let voice_path = root.join("Characters").join("Elaina").join("voice.yaml");
         let voice_desc = if voice_path.exists() {
             if let Ok(content) = std::fs::read_to_string(&voice_path) {
-                serde_yaml::from_str::<crate::infra::loader::voice_descriptor::VoiceDescriptor>(&content)
-                    .ok()
+                serde_yaml::from_str::<crate::infra::loader::voice_descriptor::VoiceDescriptor>(
+                    &content,
+                )
+                .ok()
             } else {
                 None
             }
@@ -111,12 +112,6 @@ impl TtsService {
         params: Option<serde_json::Value>,
         cancellation_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<String> {
-        let clean = clean_voice_text(text);
-        if !is_speakable_text(&clean) {
-            tracing::info!("Preflight skip: text '{text}' has no speakable content after cleaning");
-            return Ok(String::new());
-        }
-
         let mut config = self.config.read().unwrap().clone();
         if let Some(ref params_val) = params {
             if let Some(prov_override) = params_val.get("provider").and_then(Value::as_str) {
@@ -153,14 +148,10 @@ impl TtsService {
             )));
         }
 
-        // Preflight validation 2: Reject mixed-language for style-bert (which only supports Japanese)
-        if provider == "style-bert-vits2-jpextra" {
-            if !has_japanese_kana(&clean) {
-                return Err(crate::AppError::Api(format!(
-                    "Style-Bert JP-Extra requires Japanese text; rejected: {clean:?}"
-                )));
-            }
-        }
+        let clean = match preflight_voice_text_for_synthesis(text, &voice_lang)? {
+            Some(cleaned) => cleaned,
+            None => return Ok(String::new()),
+        };
 
         let root = crate::infra::loader::paths::get_project_root();
         let ref_audio = if let Some(ref desc) = self.voice_desc {
@@ -185,7 +176,8 @@ impl TtsService {
         // Preflight validation 3: required inputs check
         if !ref_audio.exists() {
             return Err(crate::AppError::Api(format!(
-                "Reference audio file not found at {}", ref_audio.display()
+                "Reference audio file not found at {}",
+                ref_audio.display()
             )));
         }
         if provider == "gpt-sovits-v2proplus" || provider == "gpt-sovits-v4" {
@@ -271,20 +263,24 @@ impl TtsService {
         // concurrent reader hits the file during write.
         if let Some(ref flag) = cancellation_flag {
             if flag.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(crate::AppError::Api("TTS synthesis cancelled before writing cache".into()));
+                return Err(crate::AppError::Api(
+                    "TTS synthesis cancelled before writing cache".into(),
+                ));
             }
         }
-        
+
         let tmp_path = cache_path.with_extension("tmp");
         std::fs::write(&tmp_path, &bytes)?;
-        
+
         if let Some(ref flag) = cancellation_flag {
             if flag.load(std::sync::atomic::Ordering::Relaxed) {
                 let _ = std::fs::remove_file(&tmp_path);
-                return Err(crate::AppError::Api("TTS synthesis cancelled before final rename".into()));
+                return Err(crate::AppError::Api(
+                    "TTS synthesis cancelled before final rename".into(),
+                ));
             }
         }
-        
+
         std::fs::rename(&tmp_path, &cache_path)?;
         Ok(cache_path.to_string_lossy().to_string())
     }
@@ -316,7 +312,9 @@ impl TtsService {
                     if let Ok(c) = client {
                         if let Ok(resp) = c.get("http://127.0.0.1:9882/model_status").send().await {
                             if let Ok(status_json) = resp.json::<serde_json::Value>().await {
-                                if status_json.get("model_loaded").and_then(|v| v.as_bool()) == Some(true) {
+                                if status_json.get("model_loaded").and_then(|v| v.as_bool())
+                                    == Some(true)
+                                {
                                     model_status = "ready".to_string();
                                 } else {
                                     model_status = "loading".to_string();
@@ -339,7 +337,9 @@ impl TtsService {
                 model_status = "failed".to_string();
             }
 
-            let last_error = supervised.as_ref().and_then(|status| status.last_error.clone());
+            let last_error = supervised
+                .as_ref()
+                .and_then(|status| status.last_error.clone());
 
             let status = TtsProviderRuntimeStatus {
                 id: spec.id.to_string(),
@@ -406,7 +406,6 @@ impl TtsService {
         entries
     }
 
-
     pub fn get_tts_service_status(&self) -> Vec<TtsServiceStatus> {
         TTS_SERVICES
             .iter()
@@ -437,7 +436,9 @@ impl TtsService {
                     "unloaded".to_string()
                 };
 
-                let last_error = supervised.as_ref().and_then(|status| status.last_error.clone());
+                let last_error = supervised
+                    .as_ref()
+                    .and_then(|status| status.last_error.clone());
 
                 TtsServiceStatus {
                     service: spec.id.into(),
@@ -542,54 +543,19 @@ fn fnv1a_64(data: &[u8]) -> u64 {
     hash
 }
 
-fn clean_voice_text(text: &str) -> String {
-    let stripped = strip_inner_voice(text);
-    let mut cleaned = String::with_capacity(stripped.len());
-    for ch in stripped.chars() {
-        if is_speakable_char(ch) {
-            cleaned.push(ch);
+fn preflight_voice_text_for_synthesis(text: &str, voice_language: &str) -> Result<Option<String>> {
+    match validate_voice_text(text, voice_language) {
+        VoiceTextValidationResult::Ready(cleaned) => Ok(Some(cleaned)),
+        VoiceTextValidationResult::SkipEmpty { reason } => {
+            tracing::info!(reason, "TTS preflight skipped empty voice text");
+            Ok(None)
         }
+        VoiceTextValidationResult::RewriteRequired { reason, .. }
+        | VoiceTextValidationResult::SkipLanguageMismatch { reason }
+        | VoiceTextValidationResult::SkipMixedLanguage { reason } => Err(crate::AppError::Api(
+            format!("{reason}: rejected voice text for language '{voice_language}'"),
+        )),
     }
-    cleaned.trim().to_string()
-}
-
-fn is_speakable_char(c: char) -> bool {
-    let val = c as u32;
-    if (0x1F300..=0x1F9FF).contains(&val)
-        || (0x1F600..=0x1F64F).contains(&val)
-        || (0x2600..=0x27BF).contains(&val)
-        || (0x1F900..=0x1F9FF).contains(&val)
-        || (0x1FA00..=0x1FAFF).contains(&val)
-        || (0xFE00..=0xFE0F).contains(&val)
-        || (0x200D..=0x200D).contains(&val)
-    {
-        return false;
-    }
-    if matches!(c, '☆' | '★' | '♪' | '↙' | '↖' | '↘' | '↗' | '❖' | '❤' | '♥' | '✿' | '❀' | '❁' | '❂' | '❃' | '❄' | '☕' | '⚡' | '⚠' | '⚽' | '⚾' | '⚓' | '⚔' | '⚕' | '⚖' | '⚙' | '⚛' | '⚜' | '☄' | '☁' | '☂' | '☃' | '⌇' | '﹌' | '﹋' | '‿' | '⁀' | '⁐' | '⎴' | '⎵' | '⎶' | '⎷' | '⎸' | '⎹') {
-        return false;
-    }
-    true
-}
-
-fn strip_inner_voice(text: &str) -> String {
-    let mut output = String::with_capacity(text.len());
-    let mut skip_until: Option<char> = None;
-
-    for ch in text.chars() {
-        match skip_until {
-            Some(end) if ch == end => skip_until = None,
-            Some(_) => {}
-            None => match ch {
-                '(' => skip_until = Some(')'),
-                '（' => skip_until = Some('）'),
-                '[' => skip_until = Some(']'),
-                '【' => skip_until = Some('】'),
-                _ => output.push(ch),
-            },
-        }
-    }
-
-    output.trim().to_string()
 }
 
 pub fn is_speakable_text(text: &str) -> bool {
@@ -776,11 +742,9 @@ impl Capability for TtsService {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tts_providers::{is_speakable_text, normalize_tts_provider};
     use super::fnv1a_64;
-    use super::strip_inner_voice;
-    use super::super::tts_providers::{
-        has_japanese_kana, is_speakable_text, normalize_tts_provider,
-    };
+    use super::preflight_voice_text_for_synthesis;
 
     #[test]
     fn fnv1a_64_is_deterministic() {
@@ -861,37 +825,15 @@ mod tests {
     }
 
     #[test]
-    fn has_japanese_kana_hiragana() {
-        assert!(has_japanese_kana("こんにちは"));
-        assert!(has_japanese_kana("hello こんにちは"));
-    }
+    fn standalone_synthesis_preflight_uses_shared_language_validator() {
+        let ready = preflight_voice_text_for_synthesis("你好，今天聊聊AI。", "zh").unwrap();
+        assert_eq!(ready.as_deref(), Some("你好，今天聊聊AI。"));
 
-    #[test]
-    fn has_japanese_kana_katakana() {
-        assert!(has_japanese_kana("カタカナ"));
-    }
+        let error = preflight_voice_text_for_synthesis("Hello 你好", "zh").unwrap_err();
+        assert!(error.to_string().contains("tts.voice_text.mixed_language"));
 
-    #[test]
-    fn has_japanese_kana_chinese_only_is_false() {
-        assert!(!has_japanese_kana("你好世界"));
-        assert!(!has_japanese_kana("hello world"));
-    }
-
-    // ── Strip inner voice tests ──
-
-    #[test]
-    fn strip_inner_voice_removes_parentheses() {
-        assert_eq!(strip_inner_voice("hello (whisper) world"), "hello  world");
-    }
-
-    #[test]
-    fn strip_inner_voice_removes_cn_brackets() {
-        assert_eq!(strip_inner_voice("你好（内心话）世界"), "你好世界");
-    }
-
-    #[test]
-    fn strip_inner_voice_preserves_clean_text() {
-        assert_eq!(strip_inner_voice("hello world"), "hello world");
+        let empty = preflight_voice_text_for_synthesis("😊 (^_^)", "ja").unwrap();
+        assert!(empty.is_none());
     }
 
     // ── GPT-SoVITS model string tests ──
@@ -937,29 +879,43 @@ mod tests {
             provider, "", language, text, mood, ref_audio
         );
         let key_no_model = format!("elaina_rs_{:016x}.wav", fnv1a_64(seed_no_model.as_bytes()));
-        assert_ne!(key, key_no_model, "cache key must change when model changes");
+        assert_ne!(
+            key, key_no_model,
+            "cache key must change when model changes"
+        );
 
         let seed_diff_lang = format!(
             "{}|{}|{}|{}|{}|{}",
             provider, model, "en", text, mood, ref_audio
         );
         let key_diff_lang = format!("elaina_rs_{:016x}.wav", fnv1a_64(seed_diff_lang.as_bytes()));
-        assert_ne!(key, key_diff_lang, "cache key must change when language changes");
+        assert_ne!(
+            key, key_diff_lang,
+            "cache key must change when language changes"
+        );
 
         let seed_diff_text = format!(
             "{}|{}|{}|{}|{}|{}",
             provider, model, language, "other text", mood, ref_audio
         );
         let key_diff_text = format!("elaina_rs_{:016x}.wav", fnv1a_64(seed_diff_text.as_bytes()));
-        assert_ne!(key, key_diff_text, "cache key must change when text changes");
+        assert_ne!(
+            key, key_diff_text,
+            "cache key must change when text changes"
+        );
 
         let seed_diff_provider = format!(
             "{}|{}|{}|{}|{}|{}",
             "gpt-sovits-v4", model, language, text, mood, ref_audio
         );
-        let key_diff_provider =
-            format!("elaina_rs_{:016x}.wav", fnv1a_64(seed_diff_provider.as_bytes()));
-        assert_ne!(key, key_diff_provider, "cache key must change when provider changes");
+        let key_diff_provider = format!(
+            "elaina_rs_{:016x}.wav",
+            fnv1a_64(seed_diff_provider.as_bytes())
+        );
+        assert_ne!(
+            key, key_diff_provider,
+            "cache key must change when provider changes"
+        );
     }
 
     #[test]
@@ -991,7 +947,10 @@ mod tests {
 
         std::fs::rename(&tmp_path, &cache_path).unwrap();
         assert!(!tmp_path.exists(), "tmp file must be gone after rename");
-        assert!(cache_path.exists(), "final cache file must exist after rename");
+        assert!(
+            cache_path.exists(),
+            "final cache file must exist after rename"
+        );
         assert_eq!(
             std::fs::read(&cache_path).unwrap(),
             test_bytes,
