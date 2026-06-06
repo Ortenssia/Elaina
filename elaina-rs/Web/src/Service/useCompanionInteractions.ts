@@ -2,10 +2,12 @@ import { useEffect } from "react";
 import { getRandomDialogue, getRandomHoverGreeting, getRandomLongHoverGreeting } from "../dialogues";
 import { commandBus } from "./commandBus";
 import type { RuntimeConfig } from "./tts";
+import type { AudioStopReason } from "./audio";
+import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 
 interface CompanionInteractionAudio {
-  playWav: (wavPath: string, onEnded?: () => void) => void;
-  stopAudio: () => void;
+  playWav: (wavPath: string, callbacks?: CompanionAudioPlaybackCallbacks) => void;
+  stopAudio: (reason?: AudioStopReason) => void;
 }
 
 interface CompanionInteractionBubbles {
@@ -60,9 +62,19 @@ export const useCompanionInteractions = ({
     if (!voiceEnabled) return;
     setStatusText("speaking");
     bubbles.clearBubbleTimer();
-    audio.playWav(wavPath, () => {
-      setStatusText("ready");
-      scheduleBubbleHide(1500);
+    audio.playWav(wavPath, {
+      onCompleted: () => {
+        setStatusText("ready");
+        scheduleBubbleHide(1500);
+      },
+      onFailed: () => {
+        setStatusText("ready");
+        scheduleBubbleHide(1500);
+      },
+      onStopped: () => {
+        setStatusText("ready");
+        scheduleBubbleHide(1500);
+      },
     });
   };
 
@@ -77,7 +89,7 @@ export const useCompanionInteractions = ({
   };
 
   const handlePartClick = async (partName: string) => {
-    audio.stopAudio();
+    audio.stopAudio("replacement");
 
     const dialogue = getRandomDialogue(partName, intimacy);
 

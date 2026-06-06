@@ -5,6 +5,7 @@ import ChatPanel from "./ChatPanel";
 import ControlBar from "./ControlBar";
 import HeaderBadges from "./HeaderBadges";
 import SpeechBubble from "./SpeechBubble";
+import type { CompanionSpeechStopAction } from "./SpeechBubble";
 import UserSpeechBubble from "./UserSpeechBubble";
 import type { TtsServiceStatus } from "../Service/tts";
 import { useRegisterHitRegion } from "../Renderer/HitRegionRegistry";
@@ -46,7 +47,7 @@ export interface CompanionStageRefs {
 }
 
 export interface CompanionStageActions {
-  onStopAudio: () => void;
+  onStopAudio: (action: CompanionSpeechStopAction) => void;
   onCaptureCameraFrame: () => void;
   onDesktopVision: (withMascot: boolean) => void;
   onMascotHoverChange: (hovered: boolean) => void;

@@ -27,6 +27,7 @@ import { useFirstRunWizard } from "./Service/useFirstRunWizard";
 import SetupWizard from "./UI/SetupWizard";
 import { normalizeTtsProvider, isGptSovitsProvider } from "./Service/tts";
 import { useConfirmable } from "./UI/Settings/useConfirmable";
+import type { CompanionSpeechStopAction } from "./UI/SpeechBubble";
 
 const BUILD_MARK = "rs-ui-2026-05-26-voice-interactive";
 
@@ -48,7 +49,7 @@ export function MainWindow() {
 
   const companionAudio = useCompanionAudio();
   const presentation = useCompanionPresentation({
-    onVoiceDisabled: companionAudio.stopAudio,
+    onVoiceDisabled: () => companionAudio.stopAudio("voice_disabled"),
   });
   const {
     submissionLocked,
@@ -111,7 +112,7 @@ export function MainWindow() {
   }, []);
 
   const inputMedia = useCompanionInputMedia({
-    onStopAudio: companionAudio.stopAudio,
+    onStopAudio: () => companionAudio.stopAudio("input_media"),
     setStatusText,
     showSystemNotice,
   });
@@ -270,9 +271,13 @@ export function MainWindow() {
     };
   }, []);
 
+  const handleSpeechStop = (action: CompanionSpeechStopAction) => {
+    companionAudio.stopAudio(action.kind);
+  };
+
   const companionStage = useCompanionStageBinding({
-      onStopAudio: companionAudio.stopAudio,
-      hasActiveAudio: companionAudio.hasActiveAudio(),
+    onStopAudio: handleSpeechStop,
+    hasActiveAudio: companionAudio.audioActive,
     baseControlsVisible,
     buildMark: BUILD_MARK,
     bubbleActionText,

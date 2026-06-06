@@ -7,6 +7,7 @@ import type {
   CompanionStageModel,
   CompanionStageRefs,
 } from "../UI/CompanionStage";
+import type { CompanionSpeechStopAction } from "../UI/SpeechBubble";
 
 interface UseCompanionStageBindingParams {
   baseControlsVisible: boolean;
@@ -51,7 +52,7 @@ interface UseCompanionStageBindingParams {
   ttsServices: TtsServiceStatus[];
   activeTtsProvider?: string;
   onSelectTtsProvider: (provider: string) => void;
-  onStopAudio: () => void;
+  onStopAudio: (action: CompanionSpeechStopAction) => void;
   hasActiveAudio: boolean;
 }
 

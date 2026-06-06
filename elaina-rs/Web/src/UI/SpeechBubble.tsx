@@ -1,8 +1,13 @@
 import { useEffect, useRef } from "react";
 import { syncRenderObject } from "../Renderer/RenderObjectSync";
 
+export interface CompanionSpeechStopAction {
+  kind: "polite_stop";
+  requestedAt: number;
+}
+
 interface SpeechBubbleProps {
-  onStopAudio?: () => void;
+  onStopAudio?: (action: CompanionSpeechStopAction) => void;
   hasActiveAudio?: boolean;
   bubbleVisible: boolean;
   bubbleText: string;
@@ -71,8 +76,12 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
       )}
       {(hasActiveAudio || onStopAudio) && (
         <button
-          onClick={(e) => { e.stopPropagation(); onStopAudio?.(); }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onStopAudio?.({ kind: "polite_stop", requestedAt: Date.now() });
+          }}
           title="婉拒 (停止当前语音及动画)"
+          aria-label="婉拒并停止当前语音"
           className={`absolute -top-3 -right-3 p-1.5 rounded-full bg-[var(--elaina-bg-deep)] border border-[var(--elaina-border-glass)] text-[var(--elaina-text-muted)] hover:text-white hover:bg-red-500/80 transition-all shadow-md ${!hasActiveAudio ? "opacity-0 pointer-events-none" : "opacity-100 pointer-events-auto"}`}
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" /></svg>

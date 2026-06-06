@@ -1,8 +1,21 @@
 import { convertFileSrc as tauriConvertFileSrc } from "@tauri-apps/api/core";
 
 export interface AudioPlaybackHandle {
-  stop: () => void;
+  stop: (reason?: AudioStopReason) => void;
 }
+
+export type AudioStopReason =
+  | "polite_stop"
+  | "replacement"
+  | "voice_disabled"
+  | "window_change"
+  | "input_media"
+  | "unmount";
+
+export type AudioPlaybackResult =
+  | { status: "completed" }
+  | { status: "stopped"; reason: AudioStopReason }
+  | { status: "failed"; error: unknown };
 
 let sharedAudioContext: AudioContext | null = null;
 
@@ -51,10 +64,9 @@ export async function blobTo16kPcm(blob: Blob): Promise<Uint8Array> {
 export const playAudioWithLipSync = (
   wavPath: string,
   onVolumeChange: (vol: number) => void,
-  onEnded: () => void,
+  onSettled: (result: AudioPlaybackResult) => void,
   onStart?: () => void,
   onTimeUpdate?: (currentTime: number, duration: number) => void,
-  onErrorCallback?: () => void,
 ): AudioPlaybackHandle => {
   const audio = new Audio();
   audio.crossOrigin = "anonymous";
@@ -76,14 +88,18 @@ export const playAudioWithLipSync = (
   let animId = 0;
   let finalized = false;
 
-  const finalize = () => {
+  const settle = (result: AudioPlaybackResult) => {
     if (finalized) return;
     finalized = true;
     cancelAnimationFrame(animId);
+    audio.onplay = null;
+    audio.ontimeupdate = null;
+    audio.onended = null;
+    audio.onerror = null;
     source.disconnect();
     analyser.disconnect();
     onVolumeChange(0);
-    onEnded();
+    onSettled(result);
   };
 
   const checkVolume = () => {
@@ -113,21 +129,22 @@ export const playAudioWithLipSync = (
       onTimeUpdate(audio.currentTime, audio.duration);
     }
   };
-  audio.onended = finalize;
+  audio.onended = () => settle({ status: "completed" });
   audio.onerror = () => {
-    onErrorCallback?.();
-    finalize();
+    settle({
+      status: "failed",
+      error: new Error(`Audio element failed to play ${wavPath}`),
+    });
   };
   audio.play().catch((e) => {
     console.error("Audio playback error:", e);
-    onErrorCallback?.();
-    finalize();
+    settle({ status: "failed", error: e });
   });
 
   return {
-    stop: () => {
+    stop: (reason = "replacement") => {
       audio.pause();
-      finalize();
+      settle({ status: "stopped", reason });
     },
   };
 };

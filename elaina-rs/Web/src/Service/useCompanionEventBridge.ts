@@ -3,6 +3,7 @@ import { commandBus, type DialogueTextOptions } from "./commandBus";
 import { wireCompanionEventBus, type ObjectEventEnvelope } from "./eventBus";
 import { applyObjectRuntimeEvent, createObjectRuntimeState } from "./objectRuntimeState";
 import type { TtsServiceStatus } from "./tts";
+import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 
 interface CompanionDialogueStreamController {
   appendJa: (text: string) => void;
@@ -22,7 +23,8 @@ interface CompanionDialogueStreamController {
 }
 
 interface CompanionAudioController {
-  playWav: (wavPath: string, onDone?: () => void, onStart?: () => void, onTimeUpdate?: (currentTime: number, duration: number) => void, onError?: () => void) => void;
+  playWav: (wavPath: string, callbacks?: CompanionAudioPlaybackCallbacks) => void;
+  transitionSpeechPlayback: (event: "reveal_started") => void;
 }
 
 interface CompanionBubbleController {
@@ -254,31 +256,27 @@ export const useCompanionEventBridge = ({
       } else {
         setStatusText("speaking");
         bubbles.clearBubbleTimer();
+        const finishPlayback = () => {
+          if (dialogueStream.getCurrentTurnId() !== activeTurnId) return;
+          dialogueStream.revealFullText();
+          setStatusText("ready");
+          bubbles.scheduleBubbleHide(1500);
+        };
         // Voice-sync reveal starts only after audio playback actually
         // begins (via the onStart callback), not when the WAV arrives.
-        audio.playWav(
-          effect.ttsWavPath,
-          () => {
-            if (dialogueStream.getCurrentTurnId() === activeTurnId) {
-              dialogueStream.revealFullText();
-              setStatusText("ready");
-              bubbles.scheduleBubbleHide(1500);
-            }
-          },
-          () => {
+        const callbacks: CompanionAudioPlaybackCallbacks = {
+          onCompleted: finishPlayback,
+          onStarted: () => {
+            audio.transitionSpeechPlayback("reveal_started");
             dialogueStream.startReveal(activeTurnId);
           },
-          (currentTime, duration) => {
+          onTimeUpdate: (currentTime, duration) => {
             dialogueStream.updateRevealPacing(activeTurnId, currentTime, duration);
           },
-          () => {
-            if (dialogueStream.getCurrentTurnId() === activeTurnId) {
-              dialogueStream.revealFullText();
-              setStatusText("ready");
-              bubbles.scheduleBubbleHide(1500);
-            }
-          }
-        );
+          onFailed: finishPlayback,
+          onStopped: finishPlayback,
+        };
+        audio.playWav(effect.ttsWavPath, callbacks);
       }
     }
     if (effect.visionSummary !== undefined) {

@@ -3,12 +3,13 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { LogicalSize, currentMonitor, primaryMonitor } from "@tauri-apps/api/window";
 import { commandBus } from "./commandBus";
 import { useManagedWindowController } from "./useManagedWindowController";
+import type { AudioStopReason } from "./audio";
 
 const appWindow = getCurrentWebviewWindow();
 
 interface WindowShellAudio {
   hasActiveAudio: () => boolean;
-  stopAudio: () => void;
+  stopAudio: (reason?: AudioStopReason) => void;
 }
 
 interface UseWindowShellParams {
@@ -68,7 +69,7 @@ export const useWindowShell = ({
         await appWindow.setAlwaysOnTop(alwaysOnTop);
 
         if (audio.hasActiveAudio()) {
-          audio.stopAudio();
+          audio.stopAudio("window_change");
           setStatusText("ready");
         }
       } catch (err) {

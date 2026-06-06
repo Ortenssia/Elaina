@@ -1,8 +1,9 @@
 import { useCallback } from "react";
 import { commandBus, type DialogueTextOptions } from "./commandBus";
+import type { AudioStopReason } from "./audio";
 
 interface CompanionChatAudio {
-  stopAudio: () => void;
+  stopAudio: (reason?: AudioStopReason) => void;
 }
 
 interface CompanionChatBubbles {
@@ -52,7 +53,7 @@ export const useCompanionChatController = ({
 
     setSubmissionLocked(true);
     dialogueStream.beginStream("Normal");
-    audio.stopAudio();
+    audio.stopAudio("replacement");
     setStatusText("thinking");
 
     try {

@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && npm run check:protocol && npm run check:window-shell && npm run check:release-gate && npm run check:linux-compat && npm run check:core-boundaries && vite build",
+    "build": "tsc && npm run check:protocol && npm run check:window-shell && npm run check:speech-lifecycle && npm run check:release-gate && npm run check:linux-compat && npm run check:core-boundaries && vite build",
     "check:protocol": "node scripts/check-protocol-boundary.mjs",
     "check:window-shell": "node scripts/check-window-shell.mjs",
+    "check:speech-lifecycle": "node scripts/check-speech-playback-lifecycle.mjs",
     "check:release-gate": "node scripts/check-release-gate.mjs",
     "check:linux-compat": "node scripts/check-linux-compatibility.mjs",
     "check:core-boundaries": "node scripts/check-core-boundaries.mjs",

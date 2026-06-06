@@ -2877,27 +2877,60 @@ Commit:
 
 Changed:
 
-- Pending implementation.
+- Added an explicit frontend speech lifecycle with idle, synthesizing,
+  buffering, playing, revealing, stopping, completed, and failed phases.
+- Replaced the positional audio callbacks with one settled result:
+  `completed`, `stopped(reason)`, or `failed(error)`. Audio error and rejected
+  `play()` paths no longer invoke the normal-completion callback.
+- Added structured stop reasons. The bubble stop control emits
+  `{ kind: "polite_stop", requestedAt }`; replacement, voice-disable,
+  input-media, window-change, and unmount stops remain distinguishable.
+- Normal completion, polite stop, replacement stop, and playback failure each
+  reveal the full bubble at most once when the stopped speech still belongs to
+  the active turn.
+- Kept the input element editable while submission is locked; the Enter send
+  path and send button remain locked.
+- Added `check:speech-lifecycle` to the frontend build gate.
 
 Verified:
 
-- Pending implementation.
+- State transitions:
+  - synthesize -> buffer -> play -> reveal -> complete = `completed`;
+  - synthesize -> buffer -> play -> reveal -> stop -> stopped = `completed`;
+  - synthesize -> buffer -> failed -> late complete remains `failed`.
+- `npm run check:speech-lifecycle`: passed, including the source contract that
+  submission lock does not disable the input and still disables send.
+- `npm run build`: passed twice with protocol, window-shell, speech-lifecycle,
+  release-gate, Linux-compatibility, and core-boundary checks.
+- `cargo build -p elaina-tauri`: passed.
+- `git diff --check`: passed.
 
 Real-run result:
 
-- Pending implementation.
+- Launched the rebuilt desktop binary without DevTools and observed it remain
+  alive through a twenty-second startup window. The main companion UI, Elaina
+  render, and speech bubble all reached the desktop.
+- The local TTS services were offline during the observation, so no active
+  speech existed and the polite-stop control correctly remained hidden.
 
 Problems encountered:
 
-- Pending implementation.
+- The in-app browser connection failed twice during Windows sandbox setup, so
+  it was not counted as UI verification. Real desktop launches and screenshots
+  were used instead.
+- Existing Vite chunk-size/dynamic-import warnings and Rust incremental-cache
+  warnings remain unchanged.
 
 Remaining risks/follow-up:
 
-- Pending implementation.
+- A real polite-stop click during active generated speech remains part of the
+  Step 27 live TTS matrix.
+- Step 23 will carry the structured interruption kind into the backend policy;
+  this step only establishes the frontend action and stop-reason boundary.
 
 Commit:
 
-- Pending implementation.
+- `step-22-finish-playback-and-polite-stop`
 
 ### Result Record 23: Relationship Interruption Policy
 

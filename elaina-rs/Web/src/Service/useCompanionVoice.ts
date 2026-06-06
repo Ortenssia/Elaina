@@ -1,8 +1,10 @@
 import { commandBus } from "./commandBus";
+import type { AudioStopReason } from "./audio";
+import type { SpeechPlaybackEvent } from "./speechPlaybackLifecycle";
 
 interface CompanionVoiceAudio {
-  playWav: (wavPath: string, onEnded?: () => void) => void;
-  stopAudio: () => void;
+  stopAudio: (reason?: AudioStopReason) => void;
+  transitionSpeechPlayback: (event: SpeechPlaybackEvent) => void;
 }
 
 interface UseCompanionVoiceParams {
@@ -23,13 +25,15 @@ export const useCompanionVoice = ({
   const speakText = async (text: string, moodName: string, turnId?: string, voiceLanguage?: string) => {
     if (!voiceEnabled) return;
 
-    audio.stopAudio();
+    audio.stopAudio("replacement");
 
     try {
+      audio.transitionSpeechPlayback("synthesis_started");
       setStatusText("synthesizing");
       await ensureCurrentTtsServiceReady();
       await commandBus.synthesizeSpeech(text, moodName, turnId, voiceLanguage);
     } catch (err) {
+      audio.transitionSpeechPlayback("playback_failed");
       console.error("TTS synthesis failed:", err);
       showSystemNotice(`语音合成失败：${String(err)}`, 8000);
       setStatusText("ready");
