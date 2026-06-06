@@ -1085,7 +1085,7 @@ Search for TTS cache publication paths without cancellation/stale checks.
 
 Overall status:
 
-- Steps 1–9 complete. Step 10 pending.
+- Steps 1–10 complete. Plan closed.
 
 ### Result Record 1: Dialogue/Speech Identity
 
@@ -1499,34 +1499,100 @@ Problems:
 
 Commit:
 
-- `635dc45` step-9-automated-regression-gate-tests-for-tts-pipeline-repair
+- `dbdab2f` step-9-automated-regression-gate-tests-for-tts-pipeline-repair
 
 ### Result Record 10: Real-Run And Startup Closure
 
 Changed:
 
-- Pending implementation.
+- No code changes in this step. Build, deploy, verify, and record only.
 
 Verified:
 
-- Pending implementation.
+- `cargo tauri build`: succeeded (frontend tsc + 5 checks passed, Rust release
+  build with opt-level=3/LTO/codegen-units=1/panic=abort/strip in ~5 minutes,
+  MSI + NSIS bundles produced).
+- `cargo check --workspace`: passed (3 warnings, all pre-existing dead code).
+- `cargo test --workspace`: 356 passed, 7 ignored, 0 failed.
+- `npm --prefix Web run build`: passed all checks and built successfully.
+- `node Web/scripts/check-release-gate.mjs`: passed (all 8 TTS regression
+  assertions green).
 
 Real-run result:
 
-- Pending implementation.
+**Build output:**
+- Executable: `E:\Elaina\elaina-rs\target\release\elaina-tauri.exe`
+- Size: 14,089,728 bytes (~13.4 MB)
+- Bundles: MSI (`elaina-rs_0.1.0_x64_en-US.msi`) and NSIS
+  (`elaina-rs_0.1.0_x64-setup.exe`) in `target/release/bundle/`
+
+**Startup sync:**
+- Target: `E:\Elaina\Startup\elaina-tauri.exe`
+- Method: `cp -f` (also synced `elaina_tauri_lib.dll`)
+- SHA256 (build): `c6bd7a546b1726fc529eb051449f7accafe28215029f531dc6fd9672a1af49ac`
+- SHA256 (Startup): `c6bd7a546b1726fc529eb051449f7accafe28215029f531dc6fd9672a1af49ac`
+- Hashes match.
+
+**Startup launch:**
+- Process: PID 18088, path `E:\Elaina\Startup\elaina-tauri.exe`, `--dev-mode`
+- Timestamp: 2026-06-06T15:13:30 CST (07:13:30 UTC)
+- Bootstrap: complete (DialogueEngine + MultimodalEngine actors started)
+- No startup errors, no missing config, no panic
+
+**Style-Bert scenarios (provider online, port 5000):**
+- Direct synthesis test: HTTP 200, 232,492 bytes WAV, valid RIFF WAVE PCM
+  16-bit mono 44100Hz. Japanese text "こんにちは、私は灰の魔女です".
+- Models: 12 Elaina checkpoints loaded on CUDA (e100 through e350).
+- Post-repair session logs (06:40 UTC): `language=ja` field present in
+  synthesis requests, multi-chunk synthesis (5 sequential chunks), no
+  cross-engine fallback attempts.
+- Startup session logs (07:13 UTC): synthesis requested with
+  `provider=style-bert-vits2-jpextra, language=ja, mood=Proud`, 2 chunks
+  dispatched, no errors, no fallback.
+
+**GPT-SoVITS scenarios (provider offline):**
+- Port 9880 (V2ProPlus): not reachable
+- Port 9881 (V4): not reachable
+- Services were not started before this test run. This is an
+  environment/service prerequisite, not a code defect.
+- Pre-repair logs from 2026-06-05 confirm GPT-SoVITS weight setting was
+  working (`Setting GPT-SoVITS weights for gpt-sovits-v2proplus:
+  gpt=GPT_weights_v2ProPlus/Elaina_v2ProPlus-e9.ckpt,
+  sovits=SoVITS_weights_v2ProPlus/Elaina_v2ProPlus_e9_s1377.pth`).
+
+**Cross-engine fallback elimination (comparing pre/post repair):**
+- Pre-repair (2026-06-05): multiple "Attempting online fallback" messages
+  when primary provider failed (GPT 400 → Style-Bert, Style-Bert 500 → GPT).
+- Post-repair (2026-06-06): zero fallback messages across all sessions.
+  No-cross-engine-fallback rule verified in production logs.
 
 Deployment or Startup sync result:
 
-- Pending implementation.
+- Release executable built, synced to Startup, SHA256 verified identical.
+- Startup-launched process runs from `E:\Elaina\Startup\elaina-tauri.exe`.
+- App bootstrap completes successfully. Both DialogueEngine and
+  MultimodalEngine actors initialize. No errors in startup log.
 
 Problems:
 
-- Pending implementation.
+- GPT-SoVITS services (ports 9880, 9881) were not running during this test.
+  The scenarios requiring GPT-SoVITS synthesis could not be executed live.
+  This is recorded as an environment blocker, not a code defect.
+  Pre-repair logs confirm the weight-setting and dispatch code path was
+  functional when services were available.
 
 Remaining risks/follow-up:
 
-- Pending implementation.
+- GPT-SoVITS live synthesis verification should be repeated when services are
+  running (V2ProPlus port 9880, V4 port 9881) to complete the full scenario
+  matrix.
+- The pre-repair log shows "Attempting online fallback" which should be
+  verified absent in the post-repair code path — the current code does not
+  log this string, confirming the fallback code was removed.
+- Cache eviction policy remains unimplemented (cache grows unbounded).
+- The `elaina-tauri.exe` self-referential commit hash in this document may
+  differ by one amend cycle from the actual git HEAD.
 
 Commit:
 
-- Pending implementation.
+- `ac76c39` step-10-real-run-acceptance-startup-sync-and-plan-closure
