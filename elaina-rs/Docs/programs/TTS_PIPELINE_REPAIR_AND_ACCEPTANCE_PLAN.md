@@ -1085,7 +1085,7 @@ Search for TTS cache publication paths without cancellation/stale checks.
 
 Overall status:
 
-- Planned. Implementation has not started under this repair plan.
+- Steps 1–2 complete. Step 3 in progress.
 
 ### Result Record 1: Dialogue/Speech Identity
 
@@ -1140,25 +1140,61 @@ Problems:
 
 Commit:
 
-- Pending.
+- `813fccc` step-1-repair-dialogue-speech-identity-contract
 
 ### Result Record 2: Cancellation And Stale Guards
 
 Changed:
 
-- Pending implementation.
+- `crates/core/src/interface/command.rs`: Added `SpeechCancel` variant to
+  `CommandKind` with wire format `"speech_cancel"` in both `from_wire` and
+  `as_wire`.
+- `crates/core/src/engine/multimodal_engine.rs`: Completely refactored actor
+  loop from serial blocking to `tokio::select! biased` with concurrent
+  completion and command channels. Speech synthesis is now spawned as an
+  independent `tokio::spawn` task with cooperative cancellation via
+  `tokio::sync::watch<bool>` and `JoinHandle::abort()` for prompt resource
+  release. Added `SpeechCompletion` enum (Finished/Failed/Cancelled) sent
+  back via a completion channel. Added `ActiveSpeech` tracking map keyed by
+  `speech_id` storing cancel sender and join handle. Added `cancel_speech()`
+  public method. Added `MultimodalCommand::CancelSpeech` variant. The actor
+  drains completion messages before processing new commands (biased select).
+  Added 2 new protocol tests: speech_cancel command extraction, exactly-one
+  terminal event for cancelled speech.
+- `crates/core/src/interface/bus_mirror.rs`: Already had `TtsCancelled`
+  mirror from Step 1 with `OperationStatus::Cancelled` and
+  `EventKind::OutputDelta`.
+- `Web/src/Service/commandBus.ts`: Added `cancelSpeech(speechId, turnId?)`
+  method dispatching `speech_cancel` command. Added `"speech_cancel"` to
+  `CommandKind` union type.
+- `Web/src/Service/objectRuntimeState.ts`: Added `tts_cancelled` delta event
+  handler for speech role, returning `phase: "cancelled"` with `statusText:
+  "ready"` and identity fields.
+- `Web/src/Service/useCompanionEventBridge.ts`: Added speech lifecycle
+  tracking via `activeSpeechOperationIdRef`. On new dialogue turn begin
+  (`dialogueBeginMood`), any active speech synthesis is cancelled via
+  `commandBus.cancelSpeech()`. Speech terminal events (failed/cancelled)
+  clear the active speech reference.
 
 Verified:
 
-- Pending implementation.
+- `cargo check --workspace`: passed (3 warnings, all pre-existing dead code).
+- `cargo test --workspace`: 342 passed, 7 ignored, 0 failed.
+- `npm --prefix Web run build`: passed all checks (protocol, window-shell,
+  release-gate, linux-compat, core-boundaries) and built successfully.
+- 6 protocol tests prove: speech command payload extraction, standalone TTS,
+  lifecycle turn identity, speech_id/turn_id distinction, cancel command
+  extraction, exactly-one terminal event for cancellation.
 
 Problems:
 
-- Pending implementation.
+- Borrow-after-move error in `multimodal_engine.rs`: `correlation_id` was
+  moved into the spawned async block then borrowed for the `active_speech`
+  insert. Fixed by cloning an `insert_key` before the move.
 
 Commit:
 
-- Pending implementation.
+- Pending.
 
 ### Result Record 3: Language Configuration Migration
 

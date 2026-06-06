@@ -131,6 +131,12 @@ export const applyObjectRuntimeEvent = (
       return { operationId, role, phase: "delta", ttsWavPath: wavPath, turnId, voiceLanguage };
     }
 
+    if (role === "speech" && eventName === "tts_cancelled") {
+      const turnId = typeof payload.turn_id === "string" ? payload.turn_id : undefined;
+      const voiceLanguage = typeof payload.voice_language === "string" ? payload.voice_language : undefined;
+      return { operationId, role, phase: "cancelled", statusText: "ready", turnId, voiceLanguage };
+    }
+
     if (role === "media" && eventName === "vision_result") {
       const summary = typeof payload.summary === "string" ? payload.summary : "";
       return { operationId, role, phase: "delta", visionSummary: summary };

@@ -171,6 +171,13 @@ export const useCompanionEventBridge = ({
     }
 
     if (effect.dialogueBeginMood) {
+      // A new dialogue turn begins — cancel any obsolete speech synthesis
+      // that is still in progress. This is NOT a relationship interruption;
+      // it is simply discarding stale work.
+      if (activeSpeechOperationIdRef.current) {
+        void commandBus.cancelSpeech(activeSpeechOperationIdRef.current);
+        activeSpeechOperationIdRef.current = null;
+      }
       resetVoiceTextGate();
       streamOpenRef.current = true;
       dialogueStream.beginStream(effect.dialogueBeginMood, effect.operationId);

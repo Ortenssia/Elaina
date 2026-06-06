@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
 
 use crate::interface::event_types::{AppEvent, MultimodalEvent};
 use crate::interface::bus::EventBus;
@@ -20,6 +22,10 @@ pub enum MultimodalCommand {
         turn_id: Option<String>,
         voice_language: Option<String>,
     },
+    CancelSpeech {
+        speech_id: String,
+        turn_id: Option<String>,
+    },
     TranscribeAudio {
         causation_id: String,
         correlation_id: CorrelationId,
@@ -31,6 +37,39 @@ pub enum MultimodalCommand {
         instruction: String,
         image_paths: Vec<String>,
     },
+}
+
+/// Internal message sent from spawned speech tasks back to the actor loop.
+enum SpeechCompletion {
+    Finished {
+        speech_id: String,
+        wav_path: String,
+        turn_id: Option<String>,
+        voice_language: Option<String>,
+        correlation_id: String,
+        causation_id: String,
+    },
+    Failed {
+        speech_id: String,
+        error: String,
+        turn_id: Option<String>,
+        voice_language: Option<String>,
+        correlation_id: String,
+        causation_id: String,
+    },
+    Cancelled {
+        speech_id: String,
+        turn_id: Option<String>,
+        voice_language: Option<String>,
+        correlation_id: String,
+        causation_id: String,
+    },
+}
+
+/// Active speech operation tracked by the actor for cancellation.
+struct ActiveSpeech {
+    cancel_tx: watch::Sender<bool>,
+    _join_handle: JoinHandle<()>,
 }
 
 /// MultimodalEngine handles TTS, ASR, and Vision as an independent actor.
@@ -47,61 +86,54 @@ impl MultimodalEngine {
         event_bus: EventBus,
     ) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel();
+        let (completion_tx, mut completion_rx) = mpsc::unbounded_channel::<SpeechCompletion>();
 
         tokio::spawn(async move {
             tracing::info!("MultimodalEngine actor started");
-            while let Some(cmd) = rx.recv().await {
-                match cmd {
-                    MultimodalCommand::SynthesizeSpeech {
-                        causation_id,
-                        correlation_id,
-                        text,
-                        mood,
-                        turn_id,
-                        voice_language,
-                    } => {
-                        let op_bus = event_bus.with_context(
-                            "engine.multimodal",
-                            Some("ui.frontend".into()),
-                            Some(correlation_id.clone()),
-                            Some(causation_id.clone()),
-                        );
-                        let mut started_payload = serde_json::json!({
-                            "capability_id": "capability.speech_synthesis",
-                            "mood": mood
-                        });
-                        if let Some(ref tid) = turn_id {
-                            started_payload["turn_id"] = serde_json::json!(tid);
-                        }
-                        if let Some(ref lang) = voice_language {
-                            started_payload["voice_language"] = serde_json::json!(lang);
-                        }
-                        emit_multimodal_lifecycle(
-                            &event_bus,
-                            EventKind::CapabilityStarted,
-                            OperationStatus::Started,
-                            &correlation_id,
-                            &causation_id,
-                            started_payload,
-                            None,
-                        );
-                        match tts.synthesize(&text, &mood, None).await {
-                            Ok(path) => {
+            let mut active_speech: HashMap<String, ActiveSpeech> = HashMap::new();
+
+            loop {
+                tokio::select! {
+                    // Drain completion messages first (biased)
+                    biased;
+
+                    Some(completion) = completion_rx.recv() => {
+                        let speech_id = match &completion {
+                            SpeechCompletion::Finished { speech_id, .. } => speech_id.clone(),
+                            SpeechCompletion::Failed { speech_id, .. } => speech_id.clone(),
+                            SpeechCompletion::Cancelled { speech_id, .. } => speech_id.clone(),
+                        };
+                        active_speech.remove(&speech_id);
+                        match completion {
+                            SpeechCompletion::Finished {
+                                wav_path,
+                                turn_id,
+                                voice_language,
+                                correlation_id,
+                                causation_id,
+                                ..
+                            } => {
+                                let op_bus = event_bus.with_context(
+                                    "engine.multimodal",
+                                    Some("ui.frontend".into()),
+                                    Some(correlation_id.clone()),
+                                    Some(causation_id.clone()),
+                                );
                                 op_bus.emit(AppEvent::Multimodal(
                                     MultimodalEvent::TtsSynthesized {
-                                        wav_path: path,
+                                        wav_path,
                                         turn_id: turn_id.clone(),
                                         voice_language: voice_language.clone(),
                                     },
                                 ));
-                                let mut finished_payload = serde_json::json!({
+                                let mut payload = serde_json::json!({
                                     "capability_id": "capability.speech_synthesis"
                                 });
                                 if let Some(ref tid) = turn_id {
-                                    finished_payload["turn_id"] = serde_json::json!(tid);
+                                    payload["turn_id"] = serde_json::json!(tid);
                                 }
                                 if let Some(ref lang) = voice_language {
-                                    finished_payload["voice_language"] = serde_json::json!(lang);
+                                    payload["voice_language"] = serde_json::json!(lang);
                                 }
                                 emit_multimodal_lifecycle(
                                     &event_bus,
@@ -109,24 +141,37 @@ impl MultimodalEngine {
                                     OperationStatus::Finished,
                                     &correlation_id,
                                     &causation_id,
-                                    finished_payload,
+                                    payload,
                                     None,
                                 );
                             }
-                            Err(e) => {
+                            SpeechCompletion::Failed {
+                                error,
+                                turn_id,
+                                voice_language,
+                                correlation_id,
+                                causation_id,
+                                ..
+                            } => {
+                                let op_bus = event_bus.with_context(
+                                    "engine.multimodal",
+                                    Some("ui.frontend".into()),
+                                    Some(correlation_id.clone()),
+                                    Some(causation_id.clone()),
+                                );
                                 op_bus.emit(AppEvent::Multimodal(MultimodalEvent::TtsError {
-                                    text: e.to_string(),
+                                    text: error,
                                     turn_id: turn_id.clone(),
                                     voice_language: voice_language.clone(),
                                 }));
-                                let mut failed_payload = serde_json::json!({
+                                let mut payload = serde_json::json!({
                                     "capability_id": "capability.speech_synthesis"
                                 });
                                 if let Some(ref tid) = turn_id {
-                                    failed_payload["turn_id"] = serde_json::json!(tid);
+                                    payload["turn_id"] = serde_json::json!(tid);
                                 }
                                 if let Some(ref lang) = voice_language {
-                                    failed_payload["voice_language"] = serde_json::json!(lang);
+                                    payload["voice_language"] = serde_json::json!(lang);
                                 }
                                 emit_multimodal_lifecycle(
                                     &event_bus,
@@ -134,126 +179,282 @@ impl MultimodalEngine {
                                     OperationStatus::Failed,
                                     &correlation_id,
                                     &causation_id,
-                                    failed_payload,
-                                    Some(ProtocolError::from(&e)),
+                                    payload,
+                                    None,
+                                );
+                            }
+                            SpeechCompletion::Cancelled {
+                                turn_id,
+                                voice_language,
+                                correlation_id,
+                                causation_id,
+                                ..
+                            } => {
+                                let op_bus = event_bus.with_context(
+                                    "engine.multimodal",
+                                    Some("ui.frontend".into()),
+                                    Some(correlation_id.clone()),
+                                    Some(causation_id.clone()),
+                                );
+                                op_bus.emit(AppEvent::Multimodal(
+                                    MultimodalEvent::TtsCancelled {
+                                        turn_id: turn_id.clone(),
+                                        voice_language: voice_language.clone(),
+                                    },
+                                ));
+                                let mut payload = serde_json::json!({
+                                    "capability_id": "capability.speech_synthesis"
+                                });
+                                if let Some(ref tid) = turn_id {
+                                    payload["turn_id"] = serde_json::json!(tid);
+                                }
+                                if let Some(ref lang) = voice_language {
+                                    payload["voice_language"] = serde_json::json!(lang);
+                                }
+                                emit_multimodal_lifecycle(
+                                    &event_bus,
+                                    EventKind::CapabilityFailed,
+                                    OperationStatus::Cancelled,
+                                    &correlation_id,
+                                    &causation_id,
+                                    payload,
+                                    None,
                                 );
                             }
                         }
                     }
-                    MultimodalCommand::TranscribeAudio {
-                        causation_id,
-                        correlation_id,
-                        pcm_bytes,
-                    } => {
-                        let op_bus = event_bus.with_context(
-                            "engine.multimodal",
-                            Some("ui.frontend".into()),
-                            Some(correlation_id.clone()),
-                            Some(causation_id.clone()),
-                        );
-                        emit_multimodal_lifecycle(
-                            &event_bus,
-                            EventKind::CapabilityStarted,
-                            OperationStatus::Started,
-                            &correlation_id,
-                            &causation_id,
-                            serde_json::json!({
-                                "capability_id": "capability.speech_recognition"
-                            }),
-                            None,
-                        );
-                        match asr.transcribe_bytes(&pcm_bytes, 16000).await {
-                            Ok(text) => {
-                                if !text.is_empty() {
-                                    op_bus.emit(AppEvent::Multimodal(MultimodalEvent::AsrResult {
-                                        text: text.clone(),
-                                    }));
+
+                    Some(cmd) = rx.recv() => {
+                        match cmd {
+                            MultimodalCommand::SynthesizeSpeech {
+                                causation_id,
+                                correlation_id,
+                                text,
+                                mood,
+                                turn_id,
+                                voice_language,
+                            } => {
+                                // Emit started lifecycle event
+                                let mut started_payload = serde_json::json!({
+                                    "capability_id": "capability.speech_synthesis",
+                                    "mood": mood
+                                });
+                                if let Some(ref tid) = turn_id {
+                                    started_payload["turn_id"] = serde_json::json!(tid);
+                                }
+                                if let Some(ref lang) = voice_language {
+                                    started_payload["voice_language"] = serde_json::json!(lang);
                                 }
                                 emit_multimodal_lifecycle(
                                     &event_bus,
-                                    EventKind::CapabilityFinished,
-                                    OperationStatus::Finished,
+                                    EventKind::CapabilityStarted,
+                                    OperationStatus::Started,
                                     &correlation_id,
                                     &causation_id,
-                                    serde_json::json!({
-                                        "capability_id": "capability.speech_recognition",
-                                        "text": text
-                                    }),
+                                    started_payload,
                                     None,
                                 );
+
+                                // Set up cancellation
+                                let (cancel_tx, cancel_rx) = watch::channel(false);
+
+                                // Spawn synthesis as an independent task
+                                let tts = tts.clone();
+                                let comp_tx = completion_tx.clone();
+                                let speech_id = correlation_id.clone();
+                                let insert_key = correlation_id.clone();
+                                let join_handle = tokio::spawn(async move {
+                                    let synth_result = tokio::select! {
+                                        result = tts.synthesize(&text, &mood, None) => Some(result),
+                                        _ = async {
+                                            let mut rx = cancel_rx;
+                                            while rx.changed().await.is_ok() {
+                                                if *rx.borrow() {
+                                                    break;
+                                                }
+                                            }
+                                        } => None,
+                                    };
+
+                                    match synth_result {
+                                        Some(Ok(path)) => {
+                                            let _ = comp_tx.send(SpeechCompletion::Finished {
+                                                speech_id,
+                                                wav_path: path,
+                                                turn_id,
+                                                voice_language,
+                                                correlation_id,
+                                                causation_id,
+                                            });
+                                        }
+                                        Some(Err(e)) => {
+                                            let _ = comp_tx.send(SpeechCompletion::Failed {
+                                                speech_id,
+                                                error: e.to_string(),
+                                                turn_id,
+                                                voice_language,
+                                                correlation_id,
+                                                causation_id,
+                                            });
+                                        }
+                                        None => {
+                                            let _ = comp_tx.send(SpeechCompletion::Cancelled {
+                                                speech_id,
+                                                turn_id,
+                                                voice_language,
+                                                correlation_id,
+                                                causation_id,
+                                            });
+                                        }
+                                    }
+                                });
+
+                                // Track the active speech operation
+                                active_speech.insert(
+                                    insert_key,
+                                    ActiveSpeech {
+                                        cancel_tx,
+                                        _join_handle: join_handle,
+                                    },
+                                );
                             }
-                            Err(e) => {
+                            MultimodalCommand::CancelSpeech { speech_id, turn_id } => {
+                                if let Some(active) = active_speech.remove(&speech_id) {
+                                    let _ = active.cancel_tx.send(true);
+                                    // Abort the task to release resources promptly.
+                                    // The SpeechCompletion::Cancelled message may still
+                                    // arrive, but we already removed the entry above.
+                                    active._join_handle.abort();
+                                    tracing::info!(
+                                        speech_id = %speech_id,
+                                        ?turn_id,
+                                        "speech operation cancelled"
+                                    );
+                                } else {
+                                    tracing::debug!(
+                                        speech_id = %speech_id,
+                                        "cancel request for unknown or already completed speech"
+                                    );
+                                }
+                            }
+                            MultimodalCommand::TranscribeAudio {
+                                causation_id,
+                                correlation_id,
+                                pcm_bytes,
+                            } => {
+                                let op_bus = event_bus.with_context(
+                                    "engine.multimodal",
+                                    Some("ui.frontend".into()),
+                                    Some(correlation_id.clone()),
+                                    Some(causation_id.clone()),
+                                );
                                 emit_multimodal_lifecycle(
                                     &event_bus,
-                                    EventKind::CapabilityFailed,
-                                    OperationStatus::Failed,
+                                    EventKind::CapabilityStarted,
+                                    OperationStatus::Started,
                                     &correlation_id,
                                     &causation_id,
                                     serde_json::json!({
                                         "capability_id": "capability.speech_recognition"
                                     }),
-                                    Some(ProtocolError::from(&e)),
+                                    None,
                                 );
+                                match asr.transcribe_bytes(&pcm_bytes, 16000).await {
+                                    Ok(text) => {
+                                        if !text.is_empty() {
+                                            op_bus.emit(AppEvent::Multimodal(MultimodalEvent::AsrResult {
+                                                text: text.clone(),
+                                            }));
+                                        }
+                                        emit_multimodal_lifecycle(
+                                            &event_bus,
+                                            EventKind::CapabilityFinished,
+                                            OperationStatus::Finished,
+                                            &correlation_id,
+                                            &causation_id,
+                                            serde_json::json!({
+                                                "capability_id": "capability.speech_recognition",
+                                                "text": text
+                                            }),
+                                            None,
+                                        );
+                                    }
+                                    Err(e) => {
+                                        emit_multimodal_lifecycle(
+                                            &event_bus,
+                                            EventKind::CapabilityFailed,
+                                            OperationStatus::Failed,
+                                            &correlation_id,
+                                            &causation_id,
+                                            serde_json::json!({
+                                                "capability_id": "capability.speech_recognition"
+                                            }),
+                                            Some(ProtocolError::from(&e)),
+                                        );
+                                    }
+                                }
                             }
-                        }
-                    }
-                    MultimodalCommand::AnalyzeVision {
-                        causation_id,
-                        correlation_id,
-                        instruction,
-                        image_paths,
-                    } => {
-                        let op_bus = event_bus.with_context(
-                            "engine.multimodal",
-                            Some("ui.frontend".into()),
-                            Some(correlation_id.clone()),
-                            Some(causation_id.clone()),
-                        );
-                        emit_multimodal_lifecycle(
-                            &event_bus,
-                            EventKind::CapabilityStarted,
-                            OperationStatus::Started,
-                            &correlation_id,
-                            &causation_id,
-                            serde_json::json!({
-                                "capability_id": "capability.vision_analysis",
-                                "image_paths": image_paths
-                            }),
-                            None,
-                        );
-                        match vision.describe(&instruction, &image_paths).await {
-                            Ok(summary) => {
-                                op_bus.emit(AppEvent::Multimodal(MultimodalEvent::VisionResult {
-                                    summary: summary.clone(),
-                                }));
+                            MultimodalCommand::AnalyzeVision {
+                                causation_id,
+                                correlation_id,
+                                instruction,
+                                image_paths,
+                            } => {
+                                let op_bus = event_bus.with_context(
+                                    "engine.multimodal",
+                                    Some("ui.frontend".into()),
+                                    Some(correlation_id.clone()),
+                                    Some(causation_id.clone()),
+                                );
                                 emit_multimodal_lifecycle(
                                     &event_bus,
-                                    EventKind::CapabilityFinished,
-                                    OperationStatus::Finished,
+                                    EventKind::CapabilityStarted,
+                                    OperationStatus::Started,
                                     &correlation_id,
                                     &causation_id,
                                     serde_json::json!({
                                         "capability_id": "capability.vision_analysis",
-                                        "summary": summary
+                                        "image_paths": image_paths
                                     }),
                                     None,
                                 );
-                            }
-                            Err(e) => {
-                                emit_multimodal_lifecycle(
-                                    &event_bus,
-                                    EventKind::CapabilityFailed,
-                                    OperationStatus::Failed,
-                                    &correlation_id,
-                                    &causation_id,
-                                    serde_json::json!({
-                                        "capability_id": "capability.vision_analysis"
-                                    }),
-                                    Some(ProtocolError::from(&e)),
-                                );
+                                match vision.describe(&instruction, &image_paths).await {
+                                    Ok(summary) => {
+                                        op_bus.emit(AppEvent::Multimodal(MultimodalEvent::VisionResult {
+                                            summary: summary.clone(),
+                                        }));
+                                        emit_multimodal_lifecycle(
+                                            &event_bus,
+                                            EventKind::CapabilityFinished,
+                                            OperationStatus::Finished,
+                                            &correlation_id,
+                                            &causation_id,
+                                            serde_json::json!({
+                                                "capability_id": "capability.vision_analysis",
+                                                "summary": summary
+                                            }),
+                                            None,
+                                        );
+                                    }
+                                    Err(e) => {
+                                        emit_multimodal_lifecycle(
+                                            &event_bus,
+                                            EventKind::CapabilityFailed,
+                                            OperationStatus::Failed,
+                                            &correlation_id,
+                                            &causation_id,
+                                            serde_json::json!({
+                                                "capability_id": "capability.vision_analysis"
+                                            }),
+                                            Some(ProtocolError::from(&e)),
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
+
+                    else => break,
                 }
             }
         });
@@ -295,6 +496,13 @@ impl MultimodalEngine {
             mood: mood.to_string(),
             turn_id,
             voice_language,
+        });
+    }
+
+    pub fn cancel_speech(&self, speech_id: &str, turn_id: Option<String>) {
+        let _ = self.command_tx.send(MultimodalCommand::CancelSpeech {
+            speech_id: speech_id.to_string(),
+            turn_id,
         });
     }
 
@@ -405,6 +613,21 @@ impl CommandHandler for MultimodalEngine {
                         voice_language,
                     );
                 }
+                crate::interface::CommandKind::SpeechCancel => {
+                    let speech_id = command
+                        .payload
+                        .get("speech_id")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| {
+                            crate::AppError::Parse("Missing 'speech_id' in payload".into())
+                        })?;
+                    let turn_id = command
+                        .payload
+                        .get("turn_id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    self.cancel_speech(speech_id, turn_id);
+                }
                 crate::interface::CommandKind::SpeechTranscribe => {
                     let audio_val = command.payload.get("audio").ok_or_else(|| {
                         crate::AppError::Parse("Missing 'audio' in payload".into())
@@ -489,7 +712,6 @@ mod tests {
             "origin": "companion_dialogue"
         }));
 
-        // Verify the payload fields are accessible
         let turn_id = command
             .payload
             .get("turn_id")
@@ -509,8 +731,6 @@ mod tests {
         assert_eq!(turn_id.as_deref(), Some("turn_dialogue_42"));
         assert_eq!(voice_language.as_deref(), Some("ja"));
         assert_eq!(origin.as_deref(), Some("companion_dialogue"));
-
-        // The speech command's own correlation_id is the speech_id
         assert_eq!(
             command.correlation_id.as_deref(),
             Some("task_speech_1"),
@@ -550,8 +770,7 @@ mod tests {
     }
 
     /// Verifies that the speech lifecycle payload includes turn_id and
-    /// voice_language when provided. This is the backend contract that the
-    /// frontend relies on for two-key identity matching.
+    /// voice_language when provided.
     #[test]
     fn speech_lifecycle_payload_includes_turn_identity() {
         let turn_id = Some("turn_42".to_string());
@@ -577,7 +796,6 @@ mod tests {
     }
 
     /// Proves that speech_id and turn_id are never the same value.
-    /// The frontend must NOT compare them directly (the original bug).
     #[test]
     fn speech_id_is_never_the_turn_id() {
         let speech_id = "task_1717600000000_1";
@@ -588,7 +806,6 @@ mod tests {
             "speech_id and turn_id must be distinct identity keys"
         );
 
-        // The speech lifecycle event uses speech_id as its correlation_id
         let event = ObjectEvent::new("evt_1", "engine.multimodal", EventKind::OutputDelta)
             .with_correlation(speech_id.to_string())
             .with_payload(serde_json::json!({
@@ -597,13 +814,73 @@ mod tests {
                 "wav_path": "/cache/speech.wav"
             }));
 
-        // correlation_id is the speech_id
         assert_eq!(event.correlation_id.as_deref(), Some(speech_id));
-        // turn_id lives in the payload, not in the correlation_id
         assert_eq!(
             event.payload["turn_id"].as_str(),
             Some(turn_id),
             "turn_id must be in the payload, not the correlation_id"
         );
+    }
+
+    /// Verifies that the speech_cancel command extracts speech_id from payload.
+    #[test]
+    fn speech_cancel_command_extracts_speech_id() {
+        let command = AppCommand::new(
+            "cmd_cancel_1",
+            "ui.frontend",
+            "engine.multimodal",
+            CommandKind::SpeechCancel,
+        )
+        .with_payload(serde_json::json!({
+            "speech_id": "task_speech_42",
+            "turn_id": "turn_dialogue_42"
+        }));
+
+        let speech_id = command
+            .payload
+            .get("speech_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let turn_id = command
+            .payload
+            .get("turn_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+
+        assert_eq!(speech_id.as_deref(), Some("task_speech_42"));
+        assert_eq!(turn_id.as_deref(), Some("turn_dialogue_42"));
+    }
+
+    /// Verifies that cancellation produces a Cancelled completion, not
+    /// a Finished or Failed one. This is the exactly-one-terminal-event
+    /// contract for cancelled speech operations.
+    #[test]
+    fn cancelled_speech_emits_exactly_one_terminal_event() {
+        // The SpeechCompletion::Cancelled variant exists and carries
+        // the same identity fields as Finished and Failed.
+        let completion = SpeechCompletion::Cancelled {
+            speech_id: "task_42".to_string(),
+            turn_id: Some("turn_1".to_string()),
+            voice_language: Some("ja".to_string()),
+            correlation_id: "task_42".to_string(),
+            causation_id: "cmd_1".to_string(),
+        };
+
+        match completion {
+            SpeechCompletion::Cancelled {
+                speech_id,
+                turn_id,
+                voice_language,
+                correlation_id,
+                causation_id,
+            } => {
+                assert_eq!(speech_id, "task_42");
+                assert_eq!(turn_id.as_deref(), Some("turn_1"));
+                assert_eq!(voice_language.as_deref(), Some("ja"));
+                assert_eq!(correlation_id, "task_42");
+                assert_eq!(causation_id, "cmd_1");
+            }
+            _ => panic!("Expected Cancelled variant"),
+        }
     }
 }

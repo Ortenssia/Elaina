@@ -927,6 +927,7 @@ export type CommandKind =
   | "speech_provider_matrix"
   | "speech_transcribe"
   | "speech_synthesize"
+  | "speech_cancel"
   | "state_update"
   | "vision_analyze"
   | "window_launch_mode_read"
@@ -1635,6 +1636,14 @@ export const commandBus = {
       ...(turnId ? { turn_id: turnId } : {}),
       ...(voiceLanguage ? { voice_language: voiceLanguage } : {}),
       ...(turnId ? { origin: "companion_dialogue" } : {}),
+    }, "task").then(
+      () => undefined,
+    ),
+
+  cancelSpeech: (speechId: string, turnId?: string) =>
+    dispatchProtocolCommand("engine.multimodal", "speech_cancel", {
+      speech_id: speechId,
+      ...(turnId ? { turn_id: turnId } : {}),
     }, "task").then(
       () => undefined,
     ),
