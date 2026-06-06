@@ -52,12 +52,17 @@ assert.equal(
   acceptsSpeechPlayback("speech-1", "turn-1", "speech-1", "turn-1"),
   true,
 );
+assert.equal(
+  acceptsSpeechPlayback("speech-standalone", undefined, "speech-standalone", null),
+  true,
+);
 for (const staleIdentity of [
   ["speech-old", "turn-1", "speech-1", "turn-1"],
   ["speech-1", "turn-old", "speech-1", "turn-1"],
   ["speech-1", undefined, "speech-1", "turn-1"],
   ["speech-1", "turn-1", null, "turn-1"],
   ["speech-1", "turn-1", "speech-1", null],
+  ["speech-old", undefined, "speech-1", null],
 ]) {
   assert.equal(acceptsSpeechPlayback(...staleIdentity), false);
 }
