@@ -295,7 +295,7 @@ impl TtsService {
             let mut model_status = "unloaded".to_string();
             if online {
                 if spec.id == "higgs-audio-v3" {
-                    // Query Higgs model status
+                    // Query Higgs model status via dedicated endpoint
                     let client = reqwest::Client::builder()
                         .timeout(std::time::Duration::from_millis(500))
                         .build();
@@ -305,13 +305,21 @@ impl TtsService {
                                 if status_json.get("model_loaded").and_then(|v| v.as_bool()) == Some(true) {
                                     model_status = "ready".to_string();
                                 } else {
-                                    model_status = "unloaded".to_string();
+                                    model_status = "loading".to_string();
                                 }
+                            } else {
+                                model_status = "unknown".to_string();
                             }
+                        } else {
+                            model_status = "unknown".to_string();
                         }
+                    } else {
+                        model_status = "unknown".to_string();
                     }
                 } else {
-                    model_status = "ready".to_string();
+                    // Style-Bert and GPT-SoVITS: port online but no model-ready endpoint.
+                    // Report "unknown" rather than "ready" to be truthful.
+                    model_status = "unknown".to_string();
                 }
             } else if process_status == "failed" {
                 model_status = "failed".to_string();
@@ -390,15 +398,41 @@ impl TtsService {
             .iter()
             .map(|spec| {
                 let supervised = self.supervisor.status(spec.id).ok();
+                let online = is_port_online(spec.port);
+                let supervisor_status = supervised
+                    .as_ref()
+                    .map(|status| format!("{:?}", status.status).to_ascii_lowercase())
+                    .unwrap_or_else(|| "unregistered".into());
+
+                // Derive model_status truthfully:
+                // - Higgs has a dedicated /model_status endpoint (checked async elsewhere)
+                // - Style-Bert and GPT-SoVITS: port online but no model probe → "unknown"
+                // - Port offline + process failed → "failed"
+                // - Port offline otherwise → "unloaded"
+                let model_status = if online {
+                    if spec.id == "higgs-audio-v3" {
+                        // Cannot do async HTTP in sync fn; report "unknown" for Higgs here.
+                        // The provider matrix does the real async check.
+                        "unknown".to_string()
+                    } else {
+                        "unknown".to_string()
+                    }
+                } else if supervisor_status == "failed" {
+                    "failed".to_string()
+                } else {
+                    "unloaded".to_string()
+                };
+
+                let last_error = supervised.as_ref().and_then(|status| status.last_error.clone());
+
                 TtsServiceStatus {
                     service: spec.id.into(),
                     label: spec.label.into(),
                     port: spec.port,
-                    online: is_port_online(spec.port),
-                    supervisor_status: supervised
-                        .as_ref()
-                        .map(|status| format!("{:?}", status.status).to_ascii_lowercase())
-                        .unwrap_or_else(|| "unregistered".into()),
+                    online,
+                    supervisor_status,
+                    model_status,
+                    last_error,
                     managed_pid: supervised.as_ref().and_then(|status| status.pid),
                     restart_attempts: supervised.as_ref().map(|status| status.restart_attempts),
                     max_restart_attempts: supervised
@@ -555,6 +589,13 @@ pub struct TtsServiceStatus {
     pub port: u16,
     pub online: bool,
     pub supervisor_status: String,
+    /// Model readiness: "unloaded", "loading", "ready", "unknown", or "failed".
+    /// "unknown" means the port is online but no model-ready probe is available.
+    #[serde(default)]
+    pub model_status: String,
+    /// Sanitized last error from the supervisor, if any.
+    #[serde(default)]
+    pub last_error: Option<String>,
     pub managed_pid: Option<u32>,
     pub restart_attempts: Option<u32>,
     pub max_restart_attempts: Option<u32>,

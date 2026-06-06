@@ -106,6 +106,10 @@ export interface TtsServiceStatus {
   port: number;
   online: boolean;
   supervisor_status?: string;
+  /** Model readiness: "unloaded" | "loading" | "ready" | "unknown" | "failed" */
+  model_status?: string;
+  /** Sanitized last error from supervisor */
+  last_error?: string | null;
   managed_pid?: number | null;
   restart_attempts?: number;
   max_restart_attempts?: number;

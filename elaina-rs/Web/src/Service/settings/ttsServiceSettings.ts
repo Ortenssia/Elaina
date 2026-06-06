@@ -134,7 +134,17 @@ export function useTtsServiceSettings({
     const services = await commandBus.getTtsServiceStatus();
     setTtsServices(services);
     const current = services.find((item) => item.service === serviceId);
-    if (current?.online) return current;
+    if (current?.online) {
+      // Port is online. For providers without a model-ready probe, model_status
+      // will be "unknown" — synthesis will succeed once the model finishes loading,
+      // but we cannot verify that before dispatching.
+      if (current.model_status === "failed") {
+        throw new Error(
+          `${current.label} 端口 ${current.port} 在线但模型加载失败。请检查服务日志。`,
+        );
+      }
+      return current;
+    }
 
     await commandBus.startTtsService(serviceId);
     showSystemNotice(`正在启动 ${current?.label ?? normalizeTtsProvider(provider)} 语音服务，请稍等模型加载...`, 7000);
@@ -142,6 +152,11 @@ export function useTtsServiceSettings({
     if (!online) {
       throw new Error(
         `${current?.label ?? normalizeTtsProvider(provider)} 没有在端口 ${current?.port ?? "?"} 监听。请看刚打开的服务窗口错误日志。`,
+      );
+    }
+    if (online.model_status === "failed") {
+      throw new Error(
+        `${online.label} 端口 ${online.port} 已在线但模型加载失败。请检查服务日志。`,
       );
     }
     return online;

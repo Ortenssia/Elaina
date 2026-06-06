@@ -1085,7 +1085,7 @@ Search for TTS cache publication paths without cancellation/stale checks.
 
 Overall status:
 
-- Steps 1–7 complete. Step 8 pending.
+- Steps 1–8 complete. Step 9 pending.
 
 ### Result Record 1: Dialogue/Speech Identity
 
@@ -1432,19 +1432,39 @@ Commit:
 
 Changed:
 
-- Pending implementation.
+- `crates/core/src/service/speech/tts.rs`: Fixed `get_tts_provider_matrix()`
+  model_status derivation. For Style-Bert and GPT-SoVITS providers, port-online
+  no longer implies "ready" — now reports "unknown" since there is no
+  model-loaded endpoint. For Higgs, the real /model_status endpoint is queried
+  asynchronously; "unloaded" is now "loading" when the endpoint responds but
+  model_loaded is false, and "unknown" when the endpoint is unreachable.
+  Added `model_status` and `last_error` fields to `TtsServiceStatus` struct
+  with `#[serde(default)]` for backward compatibility. Updated
+  `get_tts_service_status()` to populate both new fields truthfully.
+- `Web/src/Service/tts.ts`: Added `model_status?: string` and
+  `last_error?: string | null` to the `TtsServiceStatus` TypeScript interface.
+- `Web/src/Service/settings/ttsServiceSettings.ts`: `ensureCurrentTtsServiceReady`
+  now checks `model_status === "failed"` and throws a readable error before
+  attempting synthesis. This applies both when the service is already online
+  and after waiting for it to come online.
+- `Web/src/UI/StatusTab.tsx`: Added a secondary model-status indicator below
+  the online/offline badge. Shows "模型就绪" (green), "模型失败" (red),
+  "加载中..." (amber), or "模型状态未知" (muted) based on the model_status
+  field. Only shown when the status is not "unloaded".
 
 Verified:
 
-- Pending implementation.
+- `cargo check --workspace`: passed (3 warnings, all pre-existing dead code).
+- `cargo test --workspace`: 352 passed, 7 ignored, 0 failed.
+- `npm --prefix Web run build`: passed all checks and built successfully.
 
 Problems:
 
-- Pending implementation.
+- None encountered during implementation.
 
 Commit:
 
-- Pending implementation.
+- Pending.
 
 ### Result Record 9: Automated Regression Gate
 

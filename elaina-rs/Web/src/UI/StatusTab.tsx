@@ -76,7 +76,22 @@ export default function StatusTab(props: StatusTabProps) {
                   <span className="text-[10px] text-[var(--elaina-text-muted)] mt-0.5">127.0.0.1:{service.port}</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className={`text-[10px] font-bold tracking-wider ${service.online ? "text-emerald-400 drop-shadow-[0_0_4px_rgba(52,211,153,0.3)]" : "text-rose-400/90"}`}>{service.online ? "● 运行中" : "○ 未监听"}</span>
+                  <div className="flex flex-col items-end">
+                    <span className={`text-[10px] font-bold tracking-wider ${service.online ? "text-emerald-400 drop-shadow-[0_0_4px_rgba(52,211,153,0.3)]" : "text-rose-400/90"}`}>{service.online ? "● 运行中" : "○ 未监听"}</span>
+                    {service.model_status && service.model_status !== "unloaded" && (
+                      <span className={`text-[9px] ${
+                        service.model_status === "ready" ? "text-emerald-400/70" :
+                        service.model_status === "failed" ? "text-rose-400/70" :
+                        service.model_status === "loading" ? "text-amber-400/70" :
+                        "text-[var(--elaina-text-muted)]/60"
+                      }`}>
+                        {service.model_status === "ready" ? "模型就绪" :
+                         service.model_status === "failed" ? "模型失败" :
+                         service.model_status === "loading" ? "加载中..." :
+                         "模型状态未知"}
+                      </span>
+                    )}
+                  </div>
                   <button
                     onClick={() => onStartTtsService(service.service)}
                     disabled={service.online || ttsServiceBusy !== null}
