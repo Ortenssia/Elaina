@@ -3001,27 +3001,48 @@ Commit:
 
 Changed:
 
-- Pending implementation.
+- Removed the legacy `tts_speech_mode` type, labels, provider normalizer, and
+  companion settings surface from the frontend.
+- Removed `tts_speech_mode` from the Rust companion configuration and default
+  YAML while preserving a `ja` default for missing `tts_speech_language`.
+- Added a legacy-load/clean-save regression test and expanded the release gate
+  to reject the legacy key anywhere in operational source, scripts, or root
+  configuration files.
+- Removed the legacy key from the active `Config/setting.yaml` and Startup
+  `config/setting.yaml` deployment copies. These deployment files are ignored
+  by Git and are therefore not part of this commit.
 
 Verified:
 
-- Pending implementation.
+- `cargo test -p elaina-core infra::loader::config::tests` passed (3 tests).
+- `npm run check:release-gate`, `npm run build`, `cargo check --workspace`,
+  `cargo run -p elaina-core --bin readiness_smoke`, and
+  `cargo build -p elaina-tauri` passed.
+- Exact static searches found no legacy field or frontend type/helper names in
+  operational source and no legacy key in active or Startup configuration.
+- `git diff --check` passed.
 
 Real-run result:
 
-- Pending implementation.
+- `target/debug/elaina-tauri.exe --dev-mode` started successfully on
+  2026-06-07 (PID 32268), remained alive through the smoke interval, and was
+  then stopped by the verification command.
 
 Problems encountered:
 
-- Pending implementation.
+- Existing Rust incremental hard-link warnings, unused tool-discovery helper
+  warnings, and Vite dynamic-import/chunk-size warnings remain unrelated.
 
 Remaining risks/follow-up:
 
-- Pending implementation.
+- Historical planning documents intentionally retain legacy terminology as
+  audit evidence.
+- Step 27 must confirm the final synchronized Startup package also omits the
+  removed key.
 
 Commit:
 
-- Pending implementation.
+- `step-24-remove-legacy-tts-speech-mode`
 
 ### Result Record 25: Temporary Script And Plan Cleanup
 

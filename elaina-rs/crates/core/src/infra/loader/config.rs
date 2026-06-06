@@ -64,9 +64,7 @@ impl Default for RoastConfig {
 pub struct CompanionConfig {
     #[serde(default = "default_mic_mode")]
     pub mic_mode: String,
-    #[serde(default = "default_tts_mode")]
-    pub tts_speech_mode: String,
-    #[serde(default)]
+    #[serde(default = "default_tts_speech_language")]
     pub tts_speech_language: String,
     #[serde(default)]
     pub tts_provider_language_preferences: HashMap<String, String>,
@@ -99,8 +97,8 @@ pub struct CompanionConfig {
 fn default_mic_mode() -> String {
     "quick".into()
 }
-fn default_tts_mode() -> String {
-    "ja_only".into()
+fn default_tts_speech_language() -> String {
+    "ja".into()
 }
 fn default_response_display_mode() -> String {
     "instant".into()
@@ -258,7 +256,7 @@ impl RuntimeConfig {
 }
 
 impl ConfigFile {
-    fn into_runtime_config(mut self) -> Result<RuntimeConfig> {
+    fn into_runtime_config(self) -> Result<RuntimeConfig> {
         let models = self.runtime.models;
         let providers = if self.runtime.providers.is_empty() {
             self.providers
@@ -266,15 +264,6 @@ impl ConfigFile {
             self.runtime.providers
         };
         let memory = self.runtime.memory.or(self.memory).unwrap_or_default();
-
-        if self.companion.tts_speech_language.is_empty() {
-            self.companion.tts_speech_language = match self.companion.tts_speech_mode.as_str() {
-                "ja_only" => "ja".to_string(),
-                "zh_only" => "zh".to_string(),
-                "bilingual" => "ja".to_string(),
-                _ => "ja".to_string(),
-            };
-        }
 
         Ok(RuntimeConfig {
             reason_primary: route_or_err(
@@ -381,7 +370,6 @@ companion:
     style: sarcastic
   session_id: default
   skin: ""
-  tts_speech_mode: ja_only
   tts_speech_language: ja
   tts_provider_language_preferences: {}
   response_display_mode: instant
@@ -531,5 +519,16 @@ mod tests {
     fn test_env_expand_inline_key() {
         let result = env_expand("${sk-abc123}");
         assert_eq!(result, "sk-abc123");
+    }
+
+    #[test]
+    fn legacy_tts_mode_is_ignored_and_not_written_back() {
+        let legacy_key = ["tts_speech_", "mode"].concat();
+        let yaml = format!("{legacy_key}: zh_only\nmic_mode: quick\n");
+        let config: CompanionConfig = serde_yaml::from_str(&yaml).unwrap();
+
+        assert_eq!(config.tts_speech_language, "ja");
+        let saved = serde_yaml::to_string(&config).unwrap();
+        assert!(!saved.contains(&legacy_key));
     }
 }

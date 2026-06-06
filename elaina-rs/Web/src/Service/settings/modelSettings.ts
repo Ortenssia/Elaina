@@ -65,7 +65,6 @@ export function useModelSettings({
       if (key !== "tts_primary" || !patch.provider) return nextConfig;
       // Provider switch: language preferences are managed per-provider via
       // tts_provider_language_preferences in SettingsTabGeneral.
-      // No tts_speech_mode normalization needed here.
       return nextConfig;
     });
   };

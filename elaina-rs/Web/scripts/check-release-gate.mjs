@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const webRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -56,6 +56,36 @@ const files = {
 files.runtime = files.runtimeSettings + files.runtimeGate;
 
 const violations = [];
+const legacySpeechModeKey = ["tts_speech_", "mode"].join("");
+
+const operationalFiles = [];
+const collectOperationalFiles = (directory) => {
+  for (const entry of readdirSync(directory)) {
+    const path = join(directory, entry);
+    if (statSync(path).isDirectory()) {
+      collectOperationalFiles(path);
+    } else if (/\.(rs|ts|tsx|js|mjs|py|yaml|yml|json)$/.test(entry)) {
+      operationalFiles.push(path);
+    }
+  }
+};
+for (const directory of ["Web/src", "Web/scripts", "crates", "scripts"]) {
+  collectOperationalFiles(join(repoRoot, directory));
+}
+for (const entry of readdirSync(repoRoot)) {
+  const path = join(repoRoot, entry);
+  if (statSync(path).isFile() && /\.(js|mjs|py|yaml|yml|json)$/.test(entry)) {
+    operationalFiles.push(path);
+  }
+}
+
+for (const path of operationalFiles) {
+  if (readFileSync(path, "utf8").includes(legacySpeechModeKey)) {
+    violations.push(
+      `TTS pipeline: remove legacy ${legacySpeechModeKey} from operational file ${relative(repoRoot, path)}`,
+    );
+  }
+}
 
 const hasAgentCapability = (marker) =>
   files.agentCapabilities.includes(`capability.${marker}`) ||
@@ -402,10 +432,6 @@ if (!files.companionEventBridge.includes("activeSpeechOperationIdRef")) {
 
 if (/speech_id\s*===\s*turn_id|turn_id\s*===\s*speech_id/.test(files.companionEventBridge)) {
   violations.push("TTS pipeline: useCompanionEventBridge must not use direct speech_id === turn_id comparison");
-}
-
-if (files.dialogueTs.includes("tts_speech_mode")) {
-  violations.push("TTS pipeline: dialogue.ts must not have operational reads of tts_speech_mode");
 }
 
 if (!files.ttsProvidersRs.includes("AppError::Api")) {
