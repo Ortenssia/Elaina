@@ -10,6 +10,7 @@ static CURRENT_GPT_SOVITS_WEIGHTS: OnceLock<
 static GPT_SOVITS_TRANSITION_LOCKS: OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 > = OnceLock::new();
+const HIGGS_AUDIO_REQUEST_TIMEOUT_SECS: u64 = 300;
 
 pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
     let normalized = provider.trim().to_lowercase().replace('_', "-");
@@ -641,7 +642,9 @@ pub async fn synthesize_higgs_audio(
     });
 
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(90))
+        .timeout(std::time::Duration::from_secs(
+            HIGGS_AUDIO_REQUEST_TIMEOUT_SECS,
+        ))
         .build()?;
     let resp = client.post(url).json(&body).send().await?;
 

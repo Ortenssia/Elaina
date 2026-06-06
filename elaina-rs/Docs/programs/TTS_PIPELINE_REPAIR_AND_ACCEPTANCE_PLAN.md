@@ -3265,6 +3265,10 @@ Real-run result:
   weight repository is `bosonai/higgs-audio-v3-tts-4b`, currently published as
   a 9.32 GB Safetensors model. Step 27A must separate these two responsibilities
   before a model download is attempted.
+- Steps 27A and 27B subsequently repaired the Higgs adapter, installed the
+  official assets, and passed selected-provider synthesis with
+  `fallback_used=false`; evidence:
+  `tts_provider_smoke_20260606_184053.json`.
 - Live UI verification for instant text, voice-synchronized text, polite stop,
   replacement, direct interruption, and interruption-aware relationship
   effects remains incomplete. Step 26's behavioral regression gate covers
@@ -3293,11 +3297,8 @@ Problems encountered:
 
 Remaining risks/follow-up:
 
-- Install the complete Higgs Audio V3 model weights, then rerun its
-  selected-provider smoke request and confirm `fallback_used=false`.
-- Complete Step 27A before installing the weights so the download targets the
-  official repository and the runtime does not immediately fail from forced
-  GPU-only placement.
+- Higgs asset installation and selected-provider synthesis are complete in
+  Steps 27A and 27B.
 - Run the remaining live UI mode and interruption scenarios with the managed
   services online.
 - Only after every mandatory scenario passes, build the Windows release,
@@ -3395,3 +3396,53 @@ Commit:
 
 - `step-27a-repair-higgs-official-model-source`
 - `step-27a-bind-official-higgs-weights`
+
+### Result Record 27B: Higgs Cold-Start Voice-Cloning Timeout
+
+Changed:
+
+- Added a provider-specific bounded `300`-second Higgs Audio request timeout.
+- Kept GPT-SoVITS and other provider timeout behavior unchanged.
+
+Verified:
+
+- Direct zero-shot Higgs synthesis completed before the timeout repair.
+- Rust selected-provider Higgs synthesis with Elaina's Neutral reference audio
+  completed in approximately 128 seconds with `fallback_used=false`; evidence:
+  `Data/Runtime/release_evidence/tts_provider_smoke_20260606_184053.json`.
+- The live service reported `model_loaded=true`, `device_map=auto`, no missing
+  local assets, and no last error after the selected-provider request.
+- `cargo test -p elaina-core`: 356 passed, 1 unrelated coding-agent worktree
+  test failed once, and 7 were ignored.
+- The unrelated failed worktree test passed immediately when rerun alone.
+- `cargo check --workspace`
+- `npm run check:tts-regression` from `elaina-rs\Web`
+- `git diff --check`
+- `node elaina-rs\scripts\check-planning-record.mjs`
+
+Real-run result:
+
+- Higgs now passes both direct zero-shot synthesis and the actual Rust
+  selected-provider reference-audio path without fallback.
+- The local 8 GB GPU reached approximately 7.8 GB used during synthesis, so the
+  automatic placement path is necessary on this machine.
+
+Problems encountered:
+
+- `cargo fmt --all -- --check` reports extensive pre-existing formatting
+  differences across unrelated files. No repo-wide formatting rewrite was
+  performed.
+- Running `npm run check:tts-regression` from `elaina-rs` failed because the
+  package is under `elaina-rs\Web`; rerunning from the correct directory passed.
+
+Remaining risks/follow-up:
+
+- Higgs cold-start reference-audio synthesis takes roughly two minutes on this
+  machine. The UI must continue showing an active synthesis state and permit
+  interruption during that interval.
+- Step 27 remains blocked only on the remaining live UI mode/interruption
+  matrix and the resulting release/Startup synchronization.
+
+Commit:
+
+- `step-27b-allow-higgs-cold-start-synthesis`
