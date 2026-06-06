@@ -1815,6 +1815,26 @@ Closure and commit checkpoint:
   creates the WebView successfully.
 - Resume the Step 27 live UI matrix only after the window is usable.
 
+### Step 27D: Preserve Strict Identity For Standalone Speech
+
+Implementation/verification:
+
+- Keep dialogue speech playback strict: speech ID and turn ID must both match
+  the active dialogue identities.
+- Permit standalone speech only when the speech ID matches and both the event
+  and active playback state have no turn ID.
+- Reject every mixed state where only one side has a turn ID.
+- Extend the frontend speech lifecycle checks with accepted standalone and
+  rejected mixed-identity cases.
+- Rerun the real desktop UI and confirm a matching standalone WAV is no longer
+  logged as stale.
+
+Closure and commit checkpoint:
+
+- Commit the standalone identity repair separately after frontend regression
+  checks pass.
+- Keep Step 27 blocked on the remaining interactive live UI matrix.
+
 ## Verification Plan
 
 Planned automated commands:
@@ -3341,12 +3361,19 @@ Problems encountered:
   created the main window successfully with title
   `Elaina - イレイナ (Rust)` and no WebView error. Step 27C must make that
   pre-builder isolation deterministic in the application.
+- A post-Step-27C real UI screenshot exposed
+  `TTS WAV ignored: stale speech or turn identity` for a matching speech ID
+  where both the event and current state lacked a turn ID. The backend
+  explicitly supports standalone speech without a turn, so Step 27D must keep
+  strict dialogue identity while permitting the all-no-turn standalone case.
 
 Remaining risks/follow-up:
 
 - Higgs asset installation and selected-provider synthesis are complete in
   Steps 27A and 27B.
 - Main desktop WebView creation is repaired in Step 27C.
+- Complete Step 27D so valid standalone speech is not discarded by the
+  frontend identity gate.
 - Run the remaining live UI mode and interruption scenarios with the managed
   services online.
 - Only after every mandatory scenario passes, build the Windows release,
