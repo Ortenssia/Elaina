@@ -266,3 +266,30 @@ export function sovitsWeightOptions(modelOptions: string[]): string[] {
   }
   return Array.from(set);
 }
+
+export interface TtsProviderCapability {
+  id: string;
+  label: string;
+  supported_languages: string[];
+  default_language: string;
+  normal_ui_languages: string[];
+  supports_mixed_voice_output: boolean;
+  required_inputs: string[];
+  output_audio_contract: string;
+  load_policy: string;
+  supports_cancellation: boolean;
+}
+
+export interface TtsProviderRuntimeStatus {
+  id: string;
+  online: boolean;
+  process_status: string;
+  model_status: string;
+  last_error?: string | null;
+}
+
+export interface TtsProviderMatrixEntry {
+  capability: TtsProviderCapability;
+  status: TtsProviderRuntimeStatus;
+}
+

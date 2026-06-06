@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
-import type { RuntimeConfig, TtsServiceStatus } from "./tts";
+import type { RuntimeConfig, TtsServiceStatus, TtsProviderMatrixEntry } from "./tts";
 
 export interface RuntimeStatus {
   intimacy: number;
@@ -923,6 +923,7 @@ export type CommandKind =
   | "speech_service_logs"
   | "speech_service_recover"
   | "speech_service_status"
+  | "speech_provider_matrix"
   | "speech_transcribe"
   | "speech_synthesize"
   | "state_update"
@@ -1208,6 +1209,9 @@ export const commandBus = {
 
   getTtsServiceStatus: () =>
     dispatchProtocolPayload<TtsServiceStatus[]>("service.tts", "speech_service_status", {}),
+
+  getTtsProviderMatrix: () =>
+    dispatchProtocolPayload<TtsProviderMatrixEntry[]>("service.tts", "speech_provider_matrix", {}),
 
   startTtsService: (service: string) =>
     dispatchProtocolCommand("service.tts", "speech_service_start", { service }).then(

@@ -259,6 +259,111 @@ impl TtsService {
         true
     }
 
+    pub async fn get_tts_provider_matrix(&self) -> Vec<TtsProviderMatrixEntry> {
+        let mut entries = Vec::new();
+
+        for spec in TTS_SERVICES {
+            let online = is_port_online(spec.port);
+            let supervised = self.supervisor.status(spec.id).ok();
+
+            let process_status = supervised
+                .as_ref()
+                .map(|status| format!("{:?}", status.status).to_ascii_lowercase())
+                .unwrap_or_else(|| "unregistered".into());
+
+            let mut model_status = "unloaded".to_string();
+            if online {
+                if spec.id == "higgs-audio-v3" {
+                    // Query Higgs model status
+                    let client = reqwest::Client::builder()
+                        .timeout(std::time::Duration::from_millis(500))
+                        .build();
+                    if let Ok(c) = client {
+                        if let Ok(resp) = c.get("http://127.0.0.1:9882/model_status").send().await {
+                            if let Ok(status_json) = resp.json::<serde_json::Value>().await {
+                                if status_json.get("model_loaded").and_then(|v| v.as_bool()) == Some(true) {
+                                    model_status = "ready".to_string();
+                                } else {
+                                    model_status = "unloaded".to_string();
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    model_status = "ready".to_string();
+                }
+            } else if process_status == "failed" {
+                model_status = "failed".to_string();
+            }
+
+            let last_error = supervised.as_ref().and_then(|status| status.last_error.clone());
+
+            let status = TtsProviderRuntimeStatus {
+                id: spec.id.to_string(),
+                online,
+                process_status,
+                model_status,
+                last_error,
+            };
+
+            let capability = match spec.id {
+                "style-bert-vits2-jpextra" => TtsProviderCapability {
+                    id: spec.id.to_string(),
+                    label: spec.label.to_string(),
+                    supported_languages: vec!["ja".to_string()],
+                    default_language: "ja".to_string(),
+                    normal_ui_languages: vec!["ja".to_string()],
+                    supports_mixed_voice_output: false,
+                    required_inputs: vec![],
+                    output_audio_contract: "wav".to_string(),
+                    load_policy: "eager".to_string(),
+                    supports_cancellation: false,
+                },
+                "gpt-sovits-v2proplus" | "gpt-sovits-v4" => TtsProviderCapability {
+                    id: spec.id.to_string(),
+                    label: spec.label.to_string(),
+                    supported_languages: vec!["zh".to_string(), "en".to_string(), "ja".to_string()],
+                    default_language: "ja".to_string(),
+                    normal_ui_languages: vec!["zh".to_string(), "en".to_string(), "ja".to_string()],
+                    supports_mixed_voice_output: false,
+                    required_inputs: vec!["ref_audio".to_string(), "model_weights".to_string()],
+                    output_audio_contract: "wav".to_string(),
+                    load_policy: "eager".to_string(),
+                    supports_cancellation: false,
+                },
+                "higgs-audio-v3" => TtsProviderCapability {
+                    id: spec.id.to_string(),
+                    label: spec.label.to_string(),
+                    supported_languages: vec!["zh".to_string(), "en".to_string(), "ja".to_string()],
+                    default_language: "zh".to_string(),
+                    normal_ui_languages: vec!["zh".to_string(), "en".to_string(), "ja".to_string()],
+                    supports_mixed_voice_output: false,
+                    required_inputs: vec!["ref_audio".to_string()],
+                    output_audio_contract: "wav".to_string(),
+                    load_policy: "lazy".to_string(),
+                    supports_cancellation: false,
+                },
+                _ => TtsProviderCapability {
+                    id: spec.id.to_string(),
+                    label: spec.label.to_string(),
+                    supported_languages: vec![],
+                    default_language: String::new(),
+                    normal_ui_languages: vec![],
+                    supports_mixed_voice_output: false,
+                    required_inputs: vec![],
+                    output_audio_contract: "wav".to_string(),
+                    load_policy: "lazy".to_string(),
+                    supports_cancellation: false,
+                },
+            };
+
+            entries.push(TtsProviderMatrixEntry { capability, status });
+        }
+
+        entries
+    }
+
+
     pub fn get_tts_service_status(&self) -> Vec<TtsServiceStatus> {
         TTS_SERVICES
             .iter()
@@ -407,6 +512,35 @@ pub struct TtsServiceStatus {
     pub log_path: Option<String>,
 }
 
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
+pub struct TtsProviderCapability {
+    pub id: String,
+    pub label: String,
+    pub supported_languages: Vec<String>,
+    pub default_language: String,
+    pub normal_ui_languages: Vec<String>,
+    pub supports_mixed_voice_output: bool,
+    pub required_inputs: Vec<String>,
+    pub output_audio_contract: String,
+    pub load_policy: String,
+    pub supports_cancellation: bool,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
+pub struct TtsProviderRuntimeStatus {
+    pub id: String,
+    pub online: bool,
+    pub process_status: String,
+    pub model_status: String,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
+pub struct TtsProviderMatrixEntry {
+    pub capability: TtsProviderCapability,
+    pub status: TtsProviderRuntimeStatus,
+}
+
 impl AppObject for TtsService {
     fn metadata(&self) -> &ObjectMetadata {
         &self.metadata
@@ -423,6 +557,9 @@ impl CommandHandler for TtsService {
             let payload = match command.kind {
                 CommandKind::SpeechServiceStatus => {
                     serde_json::to_value(self.get_tts_service_status())?
+                }
+                CommandKind::SpeechProviderMatrix => {
+                    serde_json::to_value(self.get_tts_provider_matrix().await)?
                 }
                 CommandKind::SpeechServiceStart => {
                     let service = command

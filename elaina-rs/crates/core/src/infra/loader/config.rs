@@ -66,6 +66,12 @@ pub struct CompanionConfig {
     pub mic_mode: String,
     #[serde(default = "default_tts_mode")]
     pub tts_speech_mode: String,
+    #[serde(default)]
+    pub tts_speech_language: String,
+    #[serde(default)]
+    pub tts_provider_language_preferences: HashMap<String, String>,
+    #[serde(default = "default_response_display_mode")]
+    pub response_display_mode: String,
     #[serde(default = "default_interaction_language")]
     pub interaction_language: String,
     #[serde(default)]
@@ -95,6 +101,9 @@ fn default_mic_mode() -> String {
 }
 fn default_tts_mode() -> String {
     "ja_only".into()
+}
+fn default_response_display_mode() -> String {
+    "instant".into()
 }
 fn default_interaction_language() -> String {
     "zh".into()
@@ -249,7 +258,7 @@ impl RuntimeConfig {
 }
 
 impl ConfigFile {
-    fn into_runtime_config(self) -> Result<RuntimeConfig> {
+    fn into_runtime_config(mut self) -> Result<RuntimeConfig> {
         let models = self.runtime.models;
         let providers = if self.runtime.providers.is_empty() {
             self.providers
@@ -257,6 +266,15 @@ impl ConfigFile {
             self.runtime.providers
         };
         let memory = self.runtime.memory.or(self.memory).unwrap_or_default();
+
+        if self.companion.tts_speech_language.is_empty() {
+            self.companion.tts_speech_language = match self.companion.tts_speech_mode.as_str() {
+                "ja_only" => "ja".to_string(),
+                "zh_only" => "zh".to_string(),
+                "bilingual" => "ja".to_string(),
+                _ => "ja".to_string(),
+            };
+        }
 
         Ok(RuntimeConfig {
             reason_primary: route_or_err(
@@ -364,6 +382,9 @@ companion:
   session_id: default
   skin: ""
   tts_speech_mode: ja_only
+  tts_speech_language: ja
+  tts_provider_language_preferences: {}
+  response_display_mode: instant
   voice_thoughts: false
   window_size: 850x650
   linux_window_mode: desktop_overlay
