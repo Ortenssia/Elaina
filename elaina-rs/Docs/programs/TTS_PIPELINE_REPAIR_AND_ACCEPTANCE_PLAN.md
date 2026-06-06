@@ -1777,6 +1777,23 @@ Closure and commit checkpoint:
 - Keep Step 27 blocked until Higgs completes live synthesis and the remaining
   UI scenarios pass.
 
+### Step 27B: Allow Higgs Cold-Start Voice-Cloning Completion
+
+Implementation/verification:
+
+- Increase the Higgs provider HTTP timeout from the shared 90-second
+  assumption to a provider-specific cold-start allowance.
+- Keep the timeout bounded so a dead service still terminates predictably.
+- Verify direct zero-shot synthesis, then rerun the Rust selected-provider
+  smoke with Elaina's reference audio and `fallback_used=false`.
+
+Closure and commit checkpoint:
+
+- Commit the provider timeout repair separately after the selected-provider
+  smoke completes.
+- Keep Step 27 blocked if the bounded timeout still expires or the engine
+  process fails.
+
 ## Verification Plan
 
 Planned automated commands:
@@ -3352,6 +3369,11 @@ Remaining risks/follow-up:
 - The RTX 4070 Laptop GPU has 8 GB VRAM and had less than 1 GB free during
   verification, so automatic CPU offload may be slow. The live Higgs smoke
   must confirm that automatic placement is sufficient.
+- After the official assets were installed, direct zero-shot synthesis
+  completed successfully, but the Rust selected-provider request with
+  reference audio exceeded the existing 90-second Higgs HTTP timeout while the
+  service remained in synthesis. Step 27B must provide a bounded
+  provider-specific cold-start allowance.
 - Step 27 remains blocked until the Higgs selected-provider smoke and remaining
   live UI matrix pass.
 
