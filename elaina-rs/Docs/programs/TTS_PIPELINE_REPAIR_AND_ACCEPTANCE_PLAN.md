@@ -2718,27 +2718,51 @@ Commit:
 
 Changed:
 
-- Pending implementation.
+- `crates/core/src/engine/multimodal_engine.rs`: Moved cancellation terminal
+  ownership into the actor command path. `ActiveSpeech` now retains lifecycle
+  identity, cancellation removes and owns the active entry, emits `cancelled`,
+  then aborts the worker.
+- Late worker completions are accepted only while their `speech_id` remains in
+  the active map; completions after cancellation or another terminal outcome
+  are discarded.
+- Replaced the previous enum-construction assertion with an asynchronous
+  behavior test covering first cancel, repeated cancel, and late success.
+- `crates/core/src/interface/bus_mirror.rs`: Changed the legacy
+  `tts_cancelled` mirror to a delta event so the canonical lifecycle event is
+  the sole terminal object event.
 
 Verified:
 
-- Pending implementation.
+- `cargo test -p elaina-core engine::multimodal_engine`: 6 passed.
+- `cargo test -p elaina-core interface::bus::tests`: 4 passed.
+- `cargo check --workspace`: passed with existing warnings.
+- The cancellation test observed three emitted compatibility/canonical events
+  but exactly one terminal object event for correlation `task_42`, with status
+  `cancelled`.
+- `git diff --check`: passed.
 
 Real-run result:
 
-- Pending implementation.
+- Built with `cargo build -p elaina-tauri`.
+- Launched the new Debug executable with `--dev-mode`; PID 38640 remained
+  running after the startup wait and resolved to the current build path.
+- The process was stopped after the smoke check.
 
 Problems encountered:
 
-- Pending implementation.
+- The first test compile used `ObjectEvent.status` as a required value; the
+  assertion was corrected to handle its optional protocol shape.
 
 Remaining risks/follow-up:
 
-- Pending implementation.
+- Provider cancellation remains cooperative only where provider clients inspect
+  the cancellation flag. Actor terminal ownership is now deterministic even
+  when provider work cannot stop immediately.
+- Live cancellation during an online engine request remains part of Step 27.
 
 Commit:
 
-- Pending implementation.
+- `step-19-exactly-one-speech-terminal`
 
 ### Result Record 20: Strict Shared Language Preflight
 

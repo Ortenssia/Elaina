@@ -3,8 +3,8 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use crate::interface::event_types::{AppEvent, MultimodalEvent};
 use crate::interface::bus::EventBus;
+use crate::interface::event_types::{AppEvent, MultimodalEvent};
 use crate::interface::{
     new_protocol_id, AppCommand, AppObject, CommandHandler, CommandResult, CorrelationId,
     EventKind, ObjectEvent, ObjectMetadata, ObjectType, OperationStatus, ProtocolError,
@@ -70,7 +70,25 @@ enum SpeechCompletion {
 /// Active speech operation tracked by the actor for cancellation.
 struct ActiveSpeech {
     cancel_tx: watch::Sender<bool>,
-    _join_handle: JoinHandle<()>,
+    join_handle: JoinHandle<()>,
+    turn_id: Option<String>,
+    voice_language: Option<String>,
+    correlation_id: String,
+    causation_id: String,
+}
+
+impl ActiveSpeech {
+    fn cancel(self, speech_id: String) -> SpeechCompletion {
+        let _ = self.cancel_tx.send(true);
+        self.join_handle.abort();
+        SpeechCompletion::Cancelled {
+            speech_id,
+            turn_id: self.turn_id,
+            voice_language: self.voice_language,
+            correlation_id: self.correlation_id,
+            causation_id: self.causation_id,
+        }
+    }
 }
 
 /// MultimodalEngine handles TTS, ASR, and Vision as an independent actor.
@@ -104,7 +122,13 @@ impl MultimodalEngine {
                             SpeechCompletion::Failed { speech_id, .. } => speech_id.clone(),
                             SpeechCompletion::Cancelled { speech_id, .. } => speech_id.clone(),
                         };
-                        active_speech.remove(&speech_id);
+                        if !claim_speech_completion(&mut active_speech, &completion) {
+                            tracing::debug!(
+                                speech_id = %speech_id,
+                                "discarding late speech completion after terminal outcome"
+                            );
+                            continue;
+                        }
                         match completion {
                             SpeechCompletion::Finished {
                                 wav_path,
@@ -184,43 +208,8 @@ impl MultimodalEngine {
                                     None,
                                 );
                             }
-                            SpeechCompletion::Cancelled {
-                                turn_id,
-                                voice_language,
-                                correlation_id,
-                                causation_id,
-                                ..
-                            } => {
-                                let op_bus = event_bus.with_context(
-                                    "engine.multimodal",
-                                    Some("ui.frontend".into()),
-                                    Some(correlation_id.clone()),
-                                    Some(causation_id.clone()),
-                                );
-                                op_bus.emit(AppEvent::Multimodal(
-                                    MultimodalEvent::TtsCancelled {
-                                        turn_id: turn_id.clone(),
-                                        voice_language: voice_language.clone(),
-                                    },
-                                ));
-                                let mut payload = serde_json::json!({
-                                    "capability_id": "capability.speech_synthesis"
-                                });
-                                if let Some(ref tid) = turn_id {
-                                    payload["turn_id"] = serde_json::json!(tid);
-                                }
-                                if let Some(ref lang) = voice_language {
-                                    payload["voice_language"] = serde_json::json!(lang);
-                                }
-                                emit_multimodal_lifecycle(
-                                    &event_bus,
-                                    EventKind::CapabilityFailed,
-                                    OperationStatus::Cancelled,
-                                    &correlation_id,
-                                    &causation_id,
-                                    payload,
-                                    None,
-                                );
+                            completion @ SpeechCompletion::Cancelled { .. } => {
+                                emit_speech_completion(&event_bus, completion);
                             }
                         }
                     }
@@ -265,7 +254,7 @@ impl MultimodalEngine {
                                 let comp_tx = completion_tx.clone();
                                 let speech_id = correlation_id.clone();
                                 let insert_key = correlation_id.clone();
-                                
+
                                 let cancel_flag_clone = cancel_flag.clone();
                                 let mut watch_rx = cancel_rx.clone();
                                 tokio::spawn(async move {
@@ -278,6 +267,10 @@ impl MultimodalEngine {
                                 });
 
                                 let cancel_flag_pass = cancel_flag.clone();
+                                let active_turn_id = turn_id.clone();
+                                let active_voice_language = voice_language.clone();
+                                let active_correlation_id = correlation_id.clone();
+                                let active_causation_id = causation_id.clone();
                                 let join_handle = tokio::spawn(async move {
                                     let synth_result = tokio::select! {
                                         result = tts.synthesize(&text, &mood, None, Some(cancel_flag_pass)) => Some(result),
@@ -329,17 +322,18 @@ impl MultimodalEngine {
                                     insert_key,
                                     ActiveSpeech {
                                         cancel_tx,
-                                        _join_handle: join_handle,
+                                        join_handle,
+                                        turn_id: active_turn_id,
+                                        voice_language: active_voice_language,
+                                        correlation_id: active_correlation_id,
+                                        causation_id: active_causation_id,
                                     },
                                 );
                             }
                             MultimodalCommand::CancelSpeech { speech_id, turn_id } => {
                                 if let Some(active) = active_speech.remove(&speech_id) {
-                                    let _ = active.cancel_tx.send(true);
-                                    // Abort the task to release resources promptly.
-                                    // The SpeechCompletion::Cancelled message may still
-                                    // arrive, but we already removed the entry above.
-                                    active._join_handle.abort();
+                                    let completion = active.cancel(speech_id.clone());
+                                    emit_speech_completion(&event_bus, completion);
                                     tracing::info!(
                                         speech_id = %speech_id,
                                         ?turn_id,
@@ -354,8 +348,8 @@ impl MultimodalEngine {
                             }
                             MultimodalCommand::CancelAllSpeech => {
                                 for (speech_id, active) in active_speech.drain() {
-                                    let _ = active.cancel_tx.send(true);
-                                    active._join_handle.abort();
+                                    let completion = active.cancel(speech_id.clone());
+                                    emit_speech_completion(&event_bus, completion);
                                     tracing::info!(
                                         speech_id = %speech_id,
                                         "speech operation cancelled (cancel all)"
@@ -629,9 +623,7 @@ impl CommandHandler for MultimodalEngine {
                     // For companion_dialogue origin, turn_id is required by the
                     // identity contract. Standalone/manual TTS may omit it.
                     if origin.as_deref() == Some("companion_dialogue") && turn_id.is_none() {
-                        tracing::warn!(
-                            "speech_synthesize from companion_dialogue missing turn_id"
-                        );
+                        tracing::warn!("speech_synthesize from companion_dialogue missing turn_id");
                     }
                     self.synthesize_tracked(
                         command.id.clone(),
@@ -718,6 +710,62 @@ fn emit_multimodal_lifecycle(
         event = event.with_error(error);
     }
     event_bus.emit_object(event);
+}
+
+fn claim_speech_completion(
+    active_speech: &mut HashMap<String, ActiveSpeech>,
+    completion: &SpeechCompletion,
+) -> bool {
+    let speech_id = match completion {
+        SpeechCompletion::Finished { speech_id, .. }
+        | SpeechCompletion::Failed { speech_id, .. }
+        | SpeechCompletion::Cancelled { speech_id, .. } => speech_id,
+    };
+    active_speech.remove(speech_id).is_some()
+}
+
+fn emit_speech_completion(event_bus: &EventBus, completion: SpeechCompletion) {
+    match completion {
+        SpeechCompletion::Cancelled {
+            turn_id,
+            voice_language,
+            correlation_id,
+            causation_id,
+            ..
+        } => {
+            let op_bus = event_bus.with_context(
+                "engine.multimodal",
+                Some("ui.frontend".into()),
+                Some(correlation_id.clone()),
+                Some(causation_id.clone()),
+            );
+            op_bus.emit(AppEvent::Multimodal(MultimodalEvent::TtsCancelled {
+                turn_id: turn_id.clone(),
+                voice_language: voice_language.clone(),
+            }));
+            let mut payload = serde_json::json!({
+                "capability_id": "capability.speech_synthesis"
+            });
+            if let Some(ref tid) = turn_id {
+                payload["turn_id"] = serde_json::json!(tid);
+            }
+            if let Some(ref lang) = voice_language {
+                payload["voice_language"] = serde_json::json!(lang);
+            }
+            emit_multimodal_lifecycle(
+                event_bus,
+                EventKind::CapabilityFailed,
+                OperationStatus::Cancelled,
+                &correlation_id,
+                &causation_id,
+                payload,
+                None,
+            );
+        }
+        SpeechCompletion::Finished { .. } | SpeechCompletion::Failed { .. } => {
+            unreachable!("only actor-owned cancellation is emitted directly")
+        }
+    }
 }
 
 #[cfg(test)]
@@ -884,36 +932,68 @@ mod tests {
         assert_eq!(turn_id.as_deref(), Some("turn_dialogue_42"));
     }
 
-    /// Verifies that cancellation produces a Cancelled completion, not
-    /// a Finished or Failed one. This is the exactly-one-terminal-event
-    /// contract for cancelled speech operations.
-    #[test]
-    fn cancelled_speech_emits_exactly_one_terminal_event() {
-        // The SpeechCompletion::Cancelled variant exists and carries
-        // the same identity fields as Finished and Failed.
-        let completion = SpeechCompletion::Cancelled {
+    #[tokio::test]
+    async fn cancelled_speech_emits_exactly_one_terminal_event() {
+        let (event_bus, mut events) = EventBus::new(16);
+        let (cancel_tx, _cancel_rx) = watch::channel(false);
+        let worker = tokio::spawn(async {
+            std::future::pending::<()>().await;
+        });
+        let mut active_speech = HashMap::new();
+        active_speech.insert(
+            "task_42".to_string(),
+            ActiveSpeech {
+                cancel_tx,
+                join_handle: worker,
+                turn_id: Some("turn_1".to_string()),
+                voice_language: Some("ja".to_string()),
+                correlation_id: "task_42".to_string(),
+                causation_id: "cmd_1".to_string(),
+            },
+        );
+
+        let active = active_speech
+            .remove("task_42")
+            .expect("speech must be active before cancellation");
+        let cancelled = active.cancel("task_42".to_string());
+        emit_speech_completion(&event_bus, cancelled);
+
+        assert!(
+            active_speech.remove("task_42").is_none(),
+            "repeated cancellation must not claim the operation again"
+        );
+
+        let late_finished = SpeechCompletion::Finished {
             speech_id: "task_42".to_string(),
+            wav_path: "late.wav".to_string(),
             turn_id: Some("turn_1".to_string()),
             voice_language: Some("ja".to_string()),
             correlation_id: "task_42".to_string(),
             causation_id: "cmd_1".to_string(),
         };
+        assert!(
+            !claim_speech_completion(&mut active_speech, &late_finished),
+            "late worker completion must lose the terminal race"
+        );
 
-        match completion {
-            SpeechCompletion::Cancelled {
-                speech_id,
-                turn_id,
-                voice_language,
-                correlation_id,
-                causation_id,
-            } => {
-                assert_eq!(speech_id, "task_42");
-                assert_eq!(turn_id.as_deref(), Some("turn_1"));
-                assert_eq!(voice_language.as_deref(), Some("ja"));
-                assert_eq!(correlation_id, "task_42");
-                assert_eq!(causation_id, "cmd_1");
+        let mut terminal_count = 0;
+        for _ in 0..3 {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(1), events.recv())
+                .await
+                .expect("cancellation event timeout")
+                .expect("event bus closed");
+            if let AppEvent::Object(event) = event {
+                if event.correlation_id.as_deref() == Some("task_42")
+                    && event
+                        .status
+                        .as_ref()
+                        .is_some_and(OperationStatus::is_terminal)
+                {
+                    terminal_count += 1;
+                    assert_eq!(event.status, Some(OperationStatus::Cancelled));
+                }
             }
-            _ => panic!("Expected Cancelled variant"),
         }
+        assert_eq!(terminal_count, 1);
     }
 }

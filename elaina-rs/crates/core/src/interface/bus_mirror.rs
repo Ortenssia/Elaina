@@ -110,7 +110,11 @@ pub(crate) fn mirror_multimodal_event(
     Option<ProtocolError>,
 ) {
     match event {
-        MultimodalEvent::TtsSynthesized { wav_path, turn_id, voice_language } => {
+        MultimodalEvent::TtsSynthesized {
+            wav_path,
+            turn_id,
+            voice_language,
+        } => {
             let mut payload = serde_json::json!({
                 "domain": "multimodal",
                 "event": "tts_synthesized",
@@ -130,8 +134,12 @@ pub(crate) fn mirror_multimodal_event(
                 payload,
                 None,
             )
-        },
-        MultimodalEvent::TtsError { text, turn_id, voice_language } => {
+        }
+        MultimodalEvent::TtsError {
+            text,
+            turn_id,
+            voice_language,
+        } => {
             let mut payload = serde_json::json!({
                 "domain": "multimodal",
                 "event": "tts_error",
@@ -154,8 +162,11 @@ pub(crate) fn mirror_multimodal_event(
                     text,
                 )),
             )
-        },
-        MultimodalEvent::TtsCancelled { turn_id, voice_language } => {
+        }
+        MultimodalEvent::TtsCancelled {
+            turn_id,
+            voice_language,
+        } => {
             let mut payload = serde_json::json!({
                 "domain": "multimodal",
                 "event": "tts_cancelled",
@@ -170,11 +181,11 @@ pub(crate) fn mirror_multimodal_event(
             (
                 "engine.multimodal",
                 EventKind::OutputDelta,
-                OperationStatus::Cancelled,
+                OperationStatus::Delta,
                 payload,
                 None,
             )
-        },
+        }
         MultimodalEvent::AsrResult { text } => (
             "engine.multimodal",
             EventKind::OutputDelta,
