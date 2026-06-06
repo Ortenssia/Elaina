@@ -185,14 +185,9 @@ pub async fn synthesize_gpt_sovits(
         let cache_map = CURRENT_GPT_SOVITS_WEIGHTS
             .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
         let should_set = {
-            let mut guard = cache_map.lock().unwrap();
+            let guard = cache_map.lock().unwrap();
             let current = guard.get(provider).map(|s| s.as_str());
-            if current == Some(model_str) {
-                false
-            } else {
-                guard.insert(provider.to_string(), model_str.to_string());
-                true
-            }
+            current != Some(model_str)
         };
 
         if should_set {
@@ -228,32 +223,65 @@ pub async fn synthesize_gpt_sovits(
                 );
                 let set_client = reqwest::Client::new();
 
-                let gpt_resp = set_client.get(&set_gpt_url).send().await;
-                if let Ok(resp) = gpt_resp {
-                    if !resp.status().is_success() {
+                // Transactional: both weight updates must succeed before
+                // updating the cache. On any failure, the cache retains
+                // the previous value so the next call retries.
+                let gpt_ok = match set_client.get(&set_gpt_url).send().await {
+                    Ok(resp) if resp.status().is_success() => true,
+                    Ok(resp) => {
                         let status = resp.status();
                         let body = resp.text().await.unwrap_or_default();
-                        tracing::warn!(
+                        tracing::error!(
                             "GPT-SoVITS set_gpt_weights failed ({}): status={}, body={}",
-                            provider,
-                            status,
-                            body
+                            provider, status, body
                         );
+                        false
                     }
-                }
+                    Err(e) => {
+                        tracing::error!(
+                            "GPT-SoVITS set_gpt_weights request error ({}): {}",
+                            provider, e
+                        );
+                        false
+                    }
+                };
 
-                let sovits_resp = set_client.get(&set_sovits_url).send().await;
-                if let Ok(resp) = sovits_resp {
-                    if !resp.status().is_success() {
-                        let status = resp.status();
-                        let body = resp.text().await.unwrap_or_default();
-                        tracing::warn!(
-                            "GPT-SoVITS set_sovits_weights failed ({}): status={}, body={}",
-                            provider,
-                            status,
-                            body
-                        );
+                let sovits_ok = if gpt_ok {
+                    match set_client.get(&set_sovits_url).send().await {
+                        Ok(resp) if resp.status().is_success() => true,
+                        Ok(resp) => {
+                            let status = resp.status();
+                            let body = resp.text().await.unwrap_or_default();
+                            tracing::error!(
+                                "GPT-SoVITS set_sovits_weights failed ({}): status={}, body={}",
+                                provider, status, body
+                            );
+                            false
+                        }
+                        Err(e) => {
+                            tracing::error!(
+                                "GPT-SoVITS set_sovits_weights request error ({}): {}",
+                                provider, e
+                            );
+                            false
+                        }
                     }
+                } else {
+                    false
+                };
+
+                if gpt_ok && sovits_ok {
+                    // Both succeeded — commit to cache.
+                    let mut guard = cache_map.lock().unwrap();
+                    guard.insert(provider.to_string(), model_str.to_string());
+                } else {
+                    return Err(crate::AppError::Api(format!(
+                        "GPT-SoVITS weight activation failed for {} (gpt={}, sovits={}). \
+                         Cache not updated; next call will retry.",
+                        provider,
+                        if gpt_ok { "ok" } else { "FAILED" },
+                        if sovits_ok { "ok" } else { "FAILED" },
+                    )));
                 }
             }
         }

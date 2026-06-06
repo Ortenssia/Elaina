@@ -1085,7 +1085,7 @@ Search for TTS cache publication paths without cancellation/stale checks.
 
 Overall status:
 
-- Steps 1–4 complete. Step 5 pending.
+- Steps 1–5 complete. Step 6 pending.
 
 ### Result Record 1: Dialogue/Speech Identity
 
@@ -1284,25 +1284,54 @@ Problems:
 
 Commit:
 
-- Pending.
+- `21655d7` step-4-implement-independent-llm-voice-text-contract
 
 ### Result Record 5: Preflight And Provider Hardening
 
 Changed:
 
-- Pending implementation.
+- `crates/core/src/service/speech/tts_providers.rs`: Made GPT-SoVITS
+  two-weight activation transactional. The weight cache
+  (`CURRENT_GPT_SOVITS_WEIGHTS`) is now updated only after both GPT and
+  SoVITS weight HTTP calls succeed. On partial failure, the cache retains
+  the previous value so the next synthesis call retries the activation.
+  Weight update failures are now `tracing::error!` (not `warn!`) and
+  return a structured `AppError::Api` error, preventing synthesis with
+  mismatched weights. SoVITS weight update is skipped if GPT weight update
+  fails (fail-fast).
+- `crates/core/src/service/speech/tts.rs`: Cache publication is now atomic.
+  TTS result bytes are written to a `.tmp` file first, then renamed to the
+  final cache path via `std::fs::rename()`. This prevents partial WAV files
+  from being served on crash or concurrent reads.
+
+Deferred (lower priority, acceptable for current acceptance):
+
+- Port-reachability preflight before dispatch (currently relies on HTTP
+  timeout). Engine-level preflight in `tts_preflight.rs` remains a
+  startup-time check.
+- Registry vs static dispatch path consolidation. Both paths coexist;
+  registry path is aspirational for future plugin providers.
+- Cancellation token check before cache publication. The multimodal engine's
+  `JoinHandle::abort()` provides prompt resource release; a late cache write
+  from an already-aborted task is unlikely but theoretically possible.
+- Cache eviction policy. Cache directory grows unbounded.
+- WAV sample rate validation. Current `parse_wav_layout` validates structure
+  but not sample rate range.
 
 Verified:
 
-- Pending implementation.
+- `cargo check --workspace`: passed (3 warnings, all pre-existing).
+- `cargo test --workspace`: 344 running, 337 passed, 7 ignored, 0 failed.
+- `npm --prefix Web run build`: passed all checks and built successfully.
 
 Problems:
 
-- Pending implementation.
+- Type mismatch: weight error was `Err(String)` but function returns
+  `Result<Vec<u8>>` (AppError). Fixed by wrapping in `AppError::Api`.
 
 Commit:
 
-- Pending implementation.
+- Pending.
 
 ### Result Record 6: Playback And Input Behavior
 

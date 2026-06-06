@@ -265,7 +265,13 @@ impl TtsService {
             }
         }
 
-        std::fs::write(&cache_path, bytes)?;
+        // Atomic cache publication: write to a temporary file first,
+        // then rename to the final path. This prevents partial WAV files
+        // from being served if the process crashes mid-write or a
+        // concurrent reader hits the file during write.
+        let tmp_path = cache_path.with_extension("tmp");
+        std::fs::write(&tmp_path, &bytes)?;
+        std::fs::rename(&tmp_path, &cache_path)?;
         Ok(cache_path.to_string_lossy().to_string())
     }
 
