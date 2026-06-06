@@ -3307,6 +3307,9 @@ Real-run result:
 - The live UI matrix cannot begin because the current debug process remains
   alive without a usable main WebView. Step 27C must isolate the main WebView2
   profile first.
+- Step 27C subsequently isolated the main WebView2 profile. The current debug
+  executable sustained a real launch with window title
+  `Elaina - イレイナ (Rust)` and no WebView creation error.
 
 Deployment or Startup sync result:
 
@@ -3343,7 +3346,7 @@ Remaining risks/follow-up:
 
 - Higgs asset installation and selected-provider synthesis are complete in
   Steps 27A and 27B.
-- Complete Step 27C so the main desktop WebView can be created reliably.
+- Main desktop WebView creation is repaired in Step 27C.
 - Run the remaining live UI mode and interruption scenarios with the managed
   services online.
 - Only after every mandatory scenario passes, build the Windows release,
@@ -3491,3 +3494,57 @@ Remaining risks/follow-up:
 Commit:
 
 - `step-27b-allow-higgs-cold-start-synthesis`
+
+### Result Record 27C: Main WebView2 Profile Isolation
+
+Changed:
+
+- Added a Windows startup guard before `tauri::Builder` initialization.
+- When no explicit `WEBVIEW2_USER_DATA_FOLDER` is supplied, the desktop app now
+  creates and uses the Elaina-owned profile at
+  `Data/Runtime/WebView2/main`.
+- Removed the ineffective `tauri.conf.json` `dataDirectory` experiment.
+
+Verified:
+
+- A control launch with an externally supplied isolated WebView2 folder created
+  the main window successfully, proving the resource-in-use failure was profile
+  related.
+- `cargo check --workspace`
+- `cargo build -p elaina-tauri`
+- Real launch of the current debug executable with no externally supplied
+  WebView2 environment override:
+  - process sustained for 25 seconds,
+  - main window title was `Elaina - イレイナ (Rust)`,
+  - log reported
+    `Using isolated WebView2 user data folder "E:\Elaina\Data\Runtime\WebView2\main"`,
+  - no `failed to create webview` or `HRESULT(0x800700AA)` error.
+- `cargo test -p elaina-tauri`: 1 passed.
+- `npm run build` from `elaina-rs\Web`
+- `git diff --check`
+- `node elaina-rs\scripts\check-planning-record.mjs`
+
+Real-run result:
+
+- The current debug desktop app can create its main WebView reliably without
+  manual environment setup.
+- The remaining live UI TTS mode/interruption matrix can now be performed.
+
+Problems encountered:
+
+- A main-window `dataDirectory` entry in `tauri.conf.json` did not resolve the
+  Windows WebView2 resource-in-use error on this machine.
+- Stopping identifiable old WebView2 processes also did not resolve the error;
+  deterministic pre-builder environment isolation was required.
+
+Remaining risks/follow-up:
+
+- Perform the remaining live UI mode/interruption matrix before release build
+  and Startup synchronization.
+- The stable profile directory preserves future WebView state; any future
+  profile migration must avoid deleting user state without an explicit
+  migration path.
+
+Commit:
+
+- `step-27c-isolate-main-webview-profile`

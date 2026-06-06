@@ -404,6 +404,9 @@ async fn close_window_cmd(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    configure_webview2_user_data_folder();
+
     let (event_bus, _rx) = EventBus::new(1024);
 
     let bootstrap_bus = event_bus.clone();
@@ -668,6 +671,29 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(target_os = "windows")]
+fn configure_webview2_user_data_folder() {
+    if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_some() {
+        return;
+    }
+
+    let profile_dir = elaina_core::infra::loader::paths::get_project_root()
+        .join("Data")
+        .join("Runtime")
+        .join("WebView2")
+        .join("main");
+    if let Err(error) = std::fs::create_dir_all(&profile_dir) {
+        tracing::warn!(
+            "Failed to prepare isolated WebView2 user data folder {:?}: {error}",
+            profile_dir
+        );
+        return;
+    }
+
+    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &profile_dir);
+    tracing::info!("Using isolated WebView2 user data folder {:?}", profile_dir);
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
