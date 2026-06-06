@@ -3631,8 +3631,11 @@ Real-run result:
   being logged as stale because the old identity gate required every speech
   event to have an active turn ID.
 - The repaired identity behavior is covered by the frontend regression check.
-- A post-fix real desktop replay is still required before this live finding is
-  considered closed.
+- A later Step 27E desktop launch completed its standalone Style-Bert startup
+  synthesis without a visible failure, but the frontend DevTools console was
+  not exposed during that replay, so the console-level stale-identity
+  assertion was not directly observed and this exact live finding remains
+  open.
 
 Problems encountered:
 
@@ -3652,3 +3655,76 @@ Remaining risks/follow-up:
 Commit:
 
 - `step-27d-preserve-standalone-speech-identity`
+
+### Result Record 27E: Recover A Stale Style-Bert PyOpenJTalk Worker
+
+Changed:
+
+- Added one bounded reconnect-and-retry path around PyOpenJTalk worker
+  dispatch.
+- On a closed, aborted, reset, or timed-out worker socket, the Style-Bert
+  process now closes and clears the stale global client, reconnects to or
+  restarts the worker, and retries the same PyOpenJTalk operation once.
+- Kept the retry scoped to worker transport failures. Model inference errors,
+  malformed requests, and second-attempt failures still propagate without
+  fallback.
+- Committed the patched worker module in the nested Style-Bert-VITS2 engine
+  repository so the runtime repair is reproducible. The outer workspace
+  intentionally ignores the complete `Voice/` runtime tree.
+
+Verified:
+
+- Compiled the patched worker module with the Style-Bert venv Python.
+- Ran a deterministic mocked stale-connection dispatch check; the first client
+  raised `ConnectionClosedException`, one reinitialization occurred, and the
+  retry succeeded.
+- Started the patched Style-Bert service and completed a direct Japanese
+  synthesis with HTTP 200 and a valid `363564`-byte WAV.
+- Terminated the confirmed PyOpenJTalk worker listening on port `7861`.
+- Sent a second direct Japanese synthesis through the still-running FastAPI
+  process. The log recorded one reconnect warning, a new worker started, and
+  the request returned HTTP 200 with a valid `312364`-byte WAV.
+- Rust selected-provider Style-Bert synthesis passed with
+  `fallback_used=false`; evidence:
+  `Data/Runtime/release_evidence/tts_provider_smoke_20260606_200410.json`.
+- A real debug desktop launch issued two startup Style-Bert chunks after the
+  recovery test. Both generated and returned successfully without HTTP 500 or
+  a visible TTS failure; screenshot:
+  `Data/Runtime/elaina-ui-step27e-after-45s.png`.
+
+Real-run result:
+
+- Style-Bert no longer becomes permanently unusable when its PyOpenJTalk
+  worker connection dies while the FastAPI process and port `5000` remain
+  online.
+- The repair preserves the selected provider and completes the actual desktop
+  startup speech path after worker recovery.
+
+Problems encountered:
+
+- The Style-Bert venv launcher creates child Python processes whose executable
+  path resolves to the GPT-SoVITS Conda environment. Process identity was
+  confirmed by command line and parent relationship before any test process
+  was stopped.
+- `Voice/Engines/Style-Bert-VITS2` is an independent nested Git repository
+  containing pre-existing user changes, including other edits in the same
+  worker module. Only the Step 27E reconnect hunks were staged in that nested
+  repository; all pre-existing changes remain unstaged.
+- Port-only health still cannot distinguish a currently stale worker before
+  the next request. The bounded request-time reconnect now repairs that state
+  when it is encountered.
+
+Remaining risks/follow-up:
+
+- The frontend DevTools console was not visible during the post-fix desktop
+  replay, so Step 27D's exact live console assertion remains unobserved even
+  though automated identity checks pass and no visible TTS failure occurred.
+- Keep Step 27 blocked on the remaining interactive instant, voice-sync,
+  polite-stop, replacement, and direct-interruption live UI matrix.
+
+Commit:
+
+- Nested Style-Bert-VITS2 repository:
+  `step-27e-recover-style-bert-worker`
+- Outer Elaina workspace:
+  `step-27e-record-style-bert-worker-recovery`
