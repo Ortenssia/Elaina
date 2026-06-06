@@ -111,8 +111,9 @@ impl TtsService {
         mood: &str,
         params: Option<serde_json::Value>,
     ) -> Result<String> {
-        let clean = strip_inner_voice(text);
-        if clean.trim().is_empty() {
+        let clean = clean_voice_text(text);
+        if !is_speakable_text(&clean) {
+            tracing::info!("Preflight skip: text '{text}' has no speakable content after cleaning");
             return Ok(String::new());
         }
 
@@ -125,19 +126,40 @@ impl TtsService {
                 config.tts_primary.model = model_override.to_string();
             }
             if let Some(lang_override) = params_val.get("language").and_then(Value::as_str) {
-                config.companion.tts_speech_mode = match lang_override {
-                    "zh" | "zh_only" => "zh_only".to_string(),
-                    "ja" | "ja_only" => "ja_only".to_string(),
-                    "auto" | "bilingual" => "bilingual".to_string(),
+                config.companion.tts_speech_language = match lang_override {
+                    "zh" | "zh_only" => "zh".to_string(),
+                    "ja" | "ja_only" => "ja".to_string(),
+                    "en" => "en".to_string(),
                     other => other.to_string(),
                 };
             }
         }
         let provider = normalize_tts_provider(&config.tts_primary.provider)?;
-        if is_style_bert_provider(provider) && !has_japanese_kana(&clean) {
+
+        // Preflight validation 1: Language support
+        let voice_lang = if config.companion.tts_speech_language.is_empty() {
+            "ja".to_string()
+        } else {
+            config.companion.tts_speech_language.clone()
+        };
+        let supported_langs = match provider {
+            "style-bert-vits2-jpextra" => vec!["ja"],
+            "gpt-sovits-v2proplus" | "gpt-sovits-v4" | "higgs-audio-v3" => vec!["zh", "en", "ja"],
+            _ => vec![],
+        };
+        if !supported_langs.contains(&voice_lang.as_str()) {
             return Err(crate::AppError::Api(format!(
-                "Style-Bert JP-Extra requires Japanese kana text; rejected non-Japanese voice text: {clean:?}"
+                "Provider '{provider}' does not support voice language '{voice_lang}' (supported: {supported_langs:?})"
             )));
+        }
+
+        // Preflight validation 2: Reject mixed-language for style-bert (which only supports Japanese)
+        if provider == "style-bert-vits2-jpextra" {
+            if !has_japanese_kana(&clean) {
+                return Err(crate::AppError::Api(format!(
+                    "Style-Bert JP-Extra requires Japanese text; rejected: {clean:?}"
+                )));
+            }
         }
 
         let root = crate::infra::loader::paths::get_project_root();
@@ -159,9 +181,32 @@ impl TtsService {
         } else {
             resolve_ref_audio(mood)
         };
-        let ext = "wav";
 
-        let cache_seed = format!("{}|{}|{}|{}", provider, clean, mood, ref_audio.display());
+        // Preflight validation 3: required inputs check
+        if !ref_audio.exists() {
+            return Err(crate::AppError::Api(format!(
+                "Reference audio file not found at {}", ref_audio.display()
+            )));
+        }
+        if provider == "gpt-sovits-v2proplus" || provider == "gpt-sovits-v4" {
+            if config.tts_primary.model.is_empty() {
+                return Err(crate::AppError::Api(format!(
+                    "Model weights not configured for provider '{provider}'"
+                )));
+            }
+        }
+
+        let ext = "wav";
+        let model_identity = config.tts_primary.model.clone();
+        let cache_seed = format!(
+            "{}|{}|{}|{}|{}|{}",
+            provider,
+            model_identity,
+            voice_lang,
+            clean,
+            mood,
+            ref_audio.to_string_lossy()
+        );
         let cache_hash = fnv1a_64(cache_seed.as_bytes());
         let cache_key = format!("elaina_rs_{:016x}.{ext}", cache_hash);
         let cache_path = self.cache_dir.join(&cache_key);
@@ -171,8 +216,9 @@ impl TtsService {
         }
 
         tracing::info!(
-            "TTS synthesis requested: provider={}, mood={}, text_len={}",
+            "TTS synthesis requested: provider={}, language={}, mood={}, text_len={}",
             provider,
+            voice_lang,
             mood,
             clean.len()
         );
@@ -202,52 +248,21 @@ impl TtsService {
             }
         };
 
-        let bytes = match primary_result {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::warn!(
-                    "Primary TTS provider {} failed: {}. Attempting online fallback...",
-                    provider,
-                    e
-                );
-                let mut fallback_bytes = None;
-                for spec in TTS_SERVICES {
-                    if spec.id != provider && is_port_online(spec.port) {
-                        tracing::info!("Attempting fallback to TTS provider: {}", spec.id);
-                        let fallback_res = if spec.id == "style-bert-vits2-jpextra" {
-                            synthesize_style_bert(&clean, mood, self.voice_desc.as_ref(), &config)
-                                .await
-                        } else if spec.id == "gpt-sovits-v2proplus" || spec.id == "gpt-sovits-v4" {
-                            synthesize_gpt_sovits(&clean, spec.id, &ref_audio, &config).await
-                        } else if spec.id == "higgs-audio-v3" {
-                            synthesize_higgs_audio(&clean, &ref_audio, &config).await
-                        } else {
-                            Err(crate::AppError::Config(format!(
-                                "Unsupported provider: {}",
-                                spec.id
-                            )))
-                        };
+        // Remove cross-engine fallback loop, return primary result directly
+        let bytes = primary_result?;
 
-                        if let Ok(b) = fallback_res {
-                            tracing::info!("Fallback to {} succeeded!", spec.id);
-                            fallback_bytes = Some(b);
-                            break;
-                        }
-                    }
-                }
-
-                if let Some(b) = fallback_bytes {
-                    b
-                } else {
-                    return Err(e); // If all fallbacks fail, return original error
-                }
-            }
-        };
-
+        // Audio format contract check
         if !looks_like_audio(&bytes, ext) {
             return Err(crate::AppError::Api(format!(
                 "TTS provider {provider} returned non-audio payload"
             )));
+        }
+        if ext == "wav" {
+            if let Err(e) = super::tts_wav::parse_wav_layout(&bytes) {
+                return Err(crate::AppError::Api(format!(
+                    "TTS provider {provider} returned invalid WAV payload: {e}"
+                )));
+            }
         }
 
         std::fs::write(&cache_path, bytes)?;
@@ -471,6 +486,35 @@ fn fnv1a_64(data: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     hash
+}
+
+fn clean_voice_text(text: &str) -> String {
+    let stripped = strip_inner_voice(text);
+    let mut cleaned = String::with_capacity(stripped.len());
+    for ch in stripped.chars() {
+        if is_speakable_char(ch) {
+            cleaned.push(ch);
+        }
+    }
+    cleaned.trim().to_string()
+}
+
+fn is_speakable_char(c: char) -> bool {
+    let val = c as u32;
+    if (0x1F300..=0x1F9FF).contains(&val)
+        || (0x1F600..=0x1F64F).contains(&val)
+        || (0x2600..=0x27BF).contains(&val)
+        || (0x1F900..=0x1F9FF).contains(&val)
+        || (0x1FA00..=0x1FAFF).contains(&val)
+        || (0xFE00..=0xFE0F).contains(&val)
+        || (0x200D..=0x200D).contains(&val)
+    {
+        return false;
+    }
+    if matches!(c, '☆' | '★' | '♪' | '↙' | '↖' | '↘' | '↗' | '❖' | '❤' | '♥' | '✿' | '❀' | '❁' | '❂' | '❃' | '❄' | '☕' | '⚡' | '⚠' | '⚽' | '⚾' | '⚓' | '⚔' | '⚕' | '⚖' | '⚙' | '⚛' | '⚜' | '☄' | '☁' | '☂' | '☃' | '⌇' | '﹌' | '﹋' | '‿' | '⁀' | '⁐' | '⎴' | '⎵' | '⎶' | '⎷' | '⎸' | '⎹') {
+        return false;
+    }
+    true
 }
 
 fn strip_inner_voice(text: &str) -> String {

@@ -32,28 +32,9 @@ export const useCompanionVoice = ({
       await ensureCurrentTtsServiceReady();
       await commandBus.synthesizeSpeech(text, moodName);
     } catch (err) {
-      console.error("Rust TTS invoke failed, trying legacy server:", err);
-      showSystemNotice(`语音合成服务不可用：${String(err)}`, 8000);
-      try {
-        const res = await fetch(`${LEGACY_BACKEND_URL}/api/tts`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, mood: moodName }),
-        });
-
-        if (!res.ok) throw new Error("TTS endpoint error");
-        const data = await res.json();
-
-        if (data.wav_path) {
-          setStatusText("speaking");
-          audio.playWav(data.wav_path, () => setStatusText("ready"));
-        } else {
-          setStatusText("ready");
-        }
-      } catch (fallbackErr) {
-        console.error("TTS failed:", fallbackErr);
-        setStatusText("ready");
-      }
+      console.error("TTS synthesis failed:", err);
+      showSystemNotice(`语音合成失败：${String(err)}`, 8000);
+      setStatusText("ready");
     }
   };
 
