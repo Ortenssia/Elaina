@@ -2,12 +2,14 @@ export const LOCAL_TTS_PROVIDERS = [
   "GPT-SoVITS-V2ProPlus",
   "GPT-SoVITS-V4",
   "Style-Bert-VITS2-JPEXTRA",
+  "Higgs-Audio-V3",
 ];
 
 export const TTS_MODEL_PRESETS: Record<string, string[]> = {
   "GPT-SoVITS-V2ProPlus": ["default"],
   "GPT-SoVITS-V4": ["default"],
   "Style-Bert-VITS2-JPEXTRA": ["Elaina/Elaina_e100_s41000", "default"],
+  "Higgs-Audio-V3": ["default"],
 };
 
 export type TtsSpeechMode = "ja_only" | "zh_only" | "bilingual";
@@ -114,6 +116,9 @@ export function normalizeTtsProvider(provider: string) {
   if (normalized === "gpt-sovits-v2proplus" || normalized === "gpt-sovits-v2-pro-plus") {
     return "GPT-SoVITS-V2ProPlus";
   }
+  if (normalized === "higgs-audio-v3" || normalized === "higgs-audio") {
+    return "Higgs-Audio-V3";
+  }
   if (
     normalized === "style-bert-vits2-jpextra" ||
     normalized === "style-bert-vits2-extra" ||
@@ -208,6 +213,7 @@ export function ttsServiceIdForProvider(provider: string) {
   if (normalized === "style-bert-vits2-jpextra") return "style-bert-vits2-jpextra";
   if (normalized === "gpt-sovits-v2proplus") return "gpt-sovits-v2proplus";
   if (normalized === "gpt-sovits-v4") return "gpt-sovits-v4";
+  if (normalized === "higgs-audio-v3") return "higgs-audio-v3";
   return "style-bert-vits2-jpextra";
 }
 

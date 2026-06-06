@@ -4,8 +4,8 @@ use futures::future::BoxFuture;
 use serde_json::{json, Value};
 
 use super::tts_providers::{
-    has_japanese_kana, is_style_bert_provider, normalize_tts_provider, resolve_ref_audio,
-    synthesize_gpt_sovits, synthesize_style_bert,
+    has_japanese_kana, is_style_bert_provider, is_higgs_audio_provider, normalize_tts_provider, resolve_ref_audio,
+    synthesize_gpt_sovits, synthesize_style_bert, synthesize_higgs_audio,
 };
 
 use super::tts_service_manager::{get_manifest, is_port_online, TTS_SERVICES};
@@ -193,9 +193,11 @@ impl TtsService {
                 synthesize_style_bert(&clean, mood, self.voice_desc.as_ref(), &config).await
             } else if provider == "gpt-sovits-v2proplus" || provider == "gpt-sovits-v4" {
                 synthesize_gpt_sovits(&clean, provider, &ref_audio, &config).await
+            } else if is_higgs_audio_provider(provider) {
+                synthesize_higgs_audio(&clean, &ref_audio, &config).await
             } else {
                 Err(crate::AppError::Config(format!(
-                    "Unsupported TTS provider '{provider}'. Allowed: GPT-SoVITS-V2ProPlus, GPT-SoVITS-V4, Style-Bert-VITS2-JPEXTRA"
+                    "Unsupported TTS provider '{provider}'. Allowed: GPT-SoVITS-V2ProPlus, GPT-SoVITS-V4, Style-Bert-VITS2-JPEXTRA, Higgs-Audio-V3"
                 )))
             }
         };
@@ -217,6 +219,8 @@ impl TtsService {
                                 .await
                         } else if spec.id == "gpt-sovits-v2proplus" || spec.id == "gpt-sovits-v4" {
                             synthesize_gpt_sovits(&clean, spec.id, &ref_audio, &config).await
+                        } else if spec.id == "higgs-audio-v3" {
+                            synthesize_higgs_audio(&clean, &ref_audio, &config).await
                         } else {
                             Err(crate::AppError::Config(format!(
                                 "Unsupported provider: {}",
