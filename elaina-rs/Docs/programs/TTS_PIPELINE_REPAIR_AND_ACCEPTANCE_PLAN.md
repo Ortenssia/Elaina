@@ -2476,192 +2476,212 @@ Commit:
 
 Changed:
 
-- `crates/core/src/service/speech/tts_preflight.rs`: Added `VoiceTextValidationResult` with `Ready`, `RewriteRequired`, `SkipEmpty`, `SkipLanguageMismatch`, `SkipMixedLanguage`.
-- Added logic for validating target language vs character scripts (kana, CJK, latin).
-- `crates/core/src/service/dialogue/service.rs`: Modified `emit_semantic_events` to accept `defer_voice`, checking preflight validation before emitting `voice_text_ready`.
-- Added `validate_and_rewrite_voice_text` async fallback that queries LLM `chat_agent` with a rewrite instruction on mismatch.
+- Added the first structured target-language preflight and one-attempt dialogue
+  rewrite path in `tts_preflight.rs` and `dialogue/service.rs`.
+- This was a partial implementation of Step 11. The later audit found that its
+  mixed-language rules and shared enforcement boundary were not strict enough.
 
 Verified:
 
-- `cargo test --workspace` passed 353 tests.
+- The historical commit reported `cargo test --workspace` passing 353 tests.
+- It did not include a live wrong-language provider-dispatch check.
 
 Real-run result:
 
-- Not yet, will perform in final acceptance.
+- Not performed for this step.
 
 Problems:
 
-- Merged code initially duplicated previously inserted blocks; manually resolved with an overwrite.
-- Had to ensure async lifetime of `Config` and `LlmClient` could be safely captured or cloned.
+- Implementation and planning changes were combined with Step 12 frontend
+  behavior in one commit, so the original checkpoint boundary was not kept.
 
 Remaining risks/follow-up:
 
-- None.
+- The original "None" claim was incorrect. Strict shared-language vectors,
+  bounded mixed-script handling, and final speech-boundary enforcement remained
+  unresolved and were repaired by Step 20.
 
 Commit:
 
-- Uncommitted.
+- `6cc2740` `step-11-and-12-target-language-preflight-and-frontend-skip-tts`
+  (partial Step 11; superseded by `7759405` for the reopened acceptance work).
 
-### Result Record 12: Ensure frontend bypasses TTS gracefully when voice text is skipped
+### Result Record 12: Provider Identity, Live Context, And Stale Publication
 
 Changed:
 
-- `Web/src/Service/useCompanionEventBridge.ts`: Removed early-return on empty text. Instead, passes an empty `VoiceTextOverride` to `finishPendingDialogueTurn`.
-- `Web/src/App.tsx`: Updated `finishDialogueTurn` to use empty string if `voiceOverride` exists, bypassing `result.speech` fallback, effectively gracefully skipping speech without getting stuck.
+- `6cc2740` only added the frontend empty-voice override needed to skip speech
+  without falling back to display text.
+- `cbc78ba` later changed provider/runtime/cancellation surfaces, but did not
+  constitute a verified, dedicated Step 12 implementation.
 
 Verified:
 
-- `npm --prefix Web run build` succeeds and typechecks correctly.
+- The historical frontend build passed for `6cc2740`.
+- No complete canonical-provider, concurrent-weight, or stale-cache publication
+  matrix was recorded for the original step.
 
 Real-run result:
 
-- Not yet, will perform in final acceptance.
+- Not performed as a dedicated Step 12 run.
 
 Problems:
 
-- None.
+- The work crossed step boundaries and `cbc78ba` committed temporary mutation
+  scripts alongside product changes.
 
 Remaining risks/follow-up:
 
-- None.
+- The original "None" claim was incorrect. Speech identity, exactly-one
+  terminal behavior, and dual-weight serialization remained unresolved and
+  were repaired by Steps 18, 19, and 21.
 
 Commit:
 
-- Uncommitted.
+- `6cc2740` (frontend skip only) and `cbc78ba` (partial provider/runtime work);
+  no dedicated complete Step 12 commit exists.
 
 ### Result Record 13: Playback, Input, And Polite Stop
 
 Changed:
 
-- Pending implementation.
+- Partially changed in `cbc78ba`, but the original Step 13 was not completed or
+  committed as a dedicated checkpoint.
 
 Verified:
 
-- Pending implementation.
+- No dedicated Step 13 behavioral verification was recorded.
 
 Real-run result:
 
-- Pending implementation.
+- Not performed.
 
 Problems:
 
-- Pending implementation.
+- Playback completion/error semantics and polite-stop ownership remained
+  incomplete after the partial work.
 
 Remaining risks/follow-up:
 
-- Pending implementation.
+- Superseded and repaired by Step 22 (`bef1408`).
 
 Commit:
 
-- Pending implementation.
+- No dedicated original Step 13 commit.
 
 ### Result Record 14: Relationship Interruption Policy
 
 Changed:
 
-- Pending implementation.
+- `cbc78ba` introduced a partial hard-interruption reset/penalty path, but did
+  not implement the complete backend-owned structured policy required by Step
+  14.
 
 Verified:
 
-- Pending implementation.
+- No dedicated Step 14 policy-table or one-shot-cue verification was recorded.
 
 Real-run result:
 
-- Pending implementation.
+- Not performed.
 
 Problems:
 
-- Pending implementation.
+- The partial path did not fully distinguish direct send, polite stop, and
+  synthesis replacement using backend-owned policy inputs.
 
 Remaining risks/follow-up:
 
-- Pending implementation.
+- Superseded and repaired by Step 23 (`61e2256`).
 
 Commit:
 
-- Pending implementation.
+- `cbc78ba` (partial only); no dedicated complete original Step 14 commit.
 
 ### Result Record 15: Legacy Speech-Mode Removal
 
 Changed:
 
-- Pending implementation.
+- The original Step 15 was not executed before the third audit reopened the
+  work.
 
 Verified:
 
-- Pending implementation.
+- Not verified in the original sequence.
 
 Real-run result:
 
-- Pending implementation.
+- Not performed in the original sequence.
 
 Problems:
 
-- Pending implementation.
+- The legacy operational surface remained until the later repair sequence.
 
 Remaining risks/follow-up:
 
-- Pending implementation.
+- Superseded and completed by Step 24 (`2d60757`); see Result Record 24.
 
 Commit:
 
-- Pending implementation.
+- No original Step 15 commit.
 
 ### Result Record 16: Behavioral Regression Gate
 
 Changed:
 
-- Pending implementation.
+- Not executed in the original reopened sequence.
 
 Verified:
 
-- Pending implementation.
+- Not yet verified.
 
 Real-run result:
 
-- Pending implementation.
+- Not applicable; this is an automated regression step.
 
 Problems:
 
-- Pending implementation.
+- Existing coverage still includes supplemental source-shape checks and needs
+  the consolidated behavioral matrix defined by Step 26.
 
 Remaining risks/follow-up:
 
-- Pending implementation.
+- Still required as Step 26.
 
 Commit:
 
-- Pending implementation.
+- No original Step 16 commit.
 
 ### Result Record 17: Full Live Matrix And Startup Closure
 
 Changed:
 
-- Pending implementation.
+- Not executed in the original reopened sequence.
 
 Verified:
 
-- Pending implementation.
+- Not yet verified.
 
 Real-run result:
 
-- Pending implementation.
+- Not performed.
 
 Deployment or Startup sync result:
 
-- Pending implementation.
+- Not performed for the repaired implementation.
 
 Problems:
 
-- Pending implementation.
+- GPT-SoVITS live service availability and the full Startup-launched matrix
+  remain acceptance blockers until Step 27 is executed.
 
 Remaining risks/follow-up:
 
-- Pending implementation.
+- Still required as Step 27.
 
 Commit:
 
-- Pending implementation.
+- No original Step 17 commit.
 
 ### Result Record 18: Single Interruption Owner And Ordering
 
@@ -3048,11 +3068,19 @@ Commit:
 
 Changed:
 
-- Pending implementation.
+- Removed the committed one-use mutation scripts:
+  `patch_all.js`, `patch_all_2.js`, `patch_bridge.js`, `patch_bridge.py`,
+  `patch_companion.js`, `patch_dialogue.js`, `patch_dialogue.py`,
+  `patch_types.js`, and `redo_steps.js`.
+- Corrected Result Records 11-17 to distinguish partial historical work,
+  missing dedicated checkpoints, later superseding repairs, and still-open
+  Steps 26-27.
 
 Verified:
 
-- Pending implementation.
+- Repository search found no maintained references to any removed script.
+- `npm run check:release-gate`, `npm run build`,
+  `node scripts/check-planning-record.mjs`, and `git diff --check` passed.
 
 Real-run result:
 
@@ -3060,15 +3088,18 @@ Real-run result:
 
 Problems encountered:
 
-- Pending implementation.
+- CodeGraph is initialized for `elaina-rs` but intentionally indexes product
+  source rather than the root-level one-use mutation scripts; literal
+  repository search was used to prove zero references.
 
 Remaining risks/follow-up:
 
-- Pending implementation.
+- Result Records 16-17 remain open because their behavioral gate and live
+  Startup matrix are Steps 26-27.
 
 Commit:
 
-- Pending implementation.
+- `step-25-remove-temporary-patch-scripts`
 
 ### Result Record 26: Behavioral Regression Gate
 
