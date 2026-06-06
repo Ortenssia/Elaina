@@ -12,7 +12,7 @@ interface CompanionDialogueBubbles {
 interface CompanionDialogueStreamOptions {
   bubbles: CompanionDialogueBubbles;
   interactionLanguage: string;
-  setInputDisabled: (disabled: boolean) => void;
+  setSubmissionLocked: (disabled: boolean) => void;
   setStatusText: (statusText: string) => void;
   ttsProvider?: string;
   ttsSpeechLanguage: string;
@@ -37,7 +37,7 @@ const splitIntoSegments = (text: string): string[] => {
 export const useCompanionDialogueStream = ({
   bubbles,
   interactionLanguage,
-  setInputDisabled,
+  setSubmissionLocked,
   setStatusText,
   ttsProvider,
   ttsSpeechLanguage,
@@ -173,7 +173,7 @@ export const useCompanionDialogueStream = ({
 
       finalizedRef.current = true;
       clearIdleTimer();
-      setInputDisabled(false);
+      setSubmissionLocked(false);
       setStatusText("ready");
 
       const finalBubbleText = renderInteractionText(
@@ -209,7 +209,7 @@ export const useCompanionDialogueStream = ({
     [
       bubbles,
       clearIdleTimer,
-      setInputDisabled,
+      setSubmissionLocked,
       setStatusText,
     ],
   );
@@ -247,34 +247,41 @@ export const useCompanionDialogueStream = ({
     pendingSegmentsRef.current = splitIntoSegments(finalBubbleText);
     revealedSegmentsRef.current = [];
 
-    const revealNext = () => {
-      if (pendingSegmentsRef.current.length === 0) {
-        revealTimerRef.current = null;
-        return;
-      }
-
-      const segment = pendingSegmentsRef.current.shift()!;
-      revealedSegmentsRef.current.push(segment);
-      const currentShowText = revealedSegmentsRef.current.join("");
-
-      bubbles.setBubbleText(currentShowText);
+    if (pendingSegmentsRef.current.length > 0) {
+      revealedSegmentsRef.current.push(pendingSegmentsRef.current.shift()!);
+      bubbles.setBubbleText(revealedSegmentsRef.current.join(""));
       bubbles.setBubbleVisible(true);
-
-      const charCount = segment.length;
-      const isLatin = /^[a-zA-Z0-9\s,.'"-]+$/.test(segment);
-      let delay = 1200;
-      if (isLatin) {
-        const wordCount = segment.split(/\s+/).filter(Boolean).length;
-        delay = Math.max(1200, wordCount * 300);
-      } else {
-        delay = Math.max(1200, charCount * 220);
-      }
-
-      revealTimerRef.current = window.setTimeout(revealNext, delay);
-    };
-
-    revealNext();
+    }
   }, [bubbles, clearReveal]);
+
+  const updateRevealPacing = useCallback((operationId: string, currentTime: number, duration: number) => {
+    if (!currentTurnIdRef.current || operationId !== currentTurnIdRef.current) return;
+    if (pendingSegmentsRef.current.length === 0) return;
+
+    const totalText = pendingBubbleTextRef.current;
+    if (!totalText) return;
+
+    const ratio = Math.min(1.0, currentTime / duration);
+    const targetLength = Math.floor(totalText.length * ratio);
+
+    let currentLength = revealedSegmentsRef.current.join("").length;
+
+    let updated = false;
+    while (pendingSegmentsRef.current.length > 0) {
+      const nextSegmentLength = pendingSegmentsRef.current[0].length;
+      if (currentLength + (nextSegmentLength / 2) <= targetLength || ratio > 0.95) {
+        revealedSegmentsRef.current.push(pendingSegmentsRef.current.shift()!);
+        currentLength += nextSegmentLength;
+        updated = true;
+      } else {
+        break;
+      }
+    }
+
+    if (updated) {
+      bubbles.setBubbleText(revealedSegmentsRef.current.join(""));
+    }
+  }, [bubbles]);
 
   const markFinalized = useCallback(() => {
     finalizedRef.current = true;
@@ -298,6 +305,7 @@ export const useCompanionDialogueStream = ({
     setMood,
     revealFullText,
     startReveal,
+    updateRevealPacing,
     clearReveal,
     getCurrentTurnId: () => currentTurnIdRef.current,
   };

@@ -18,7 +18,7 @@ export const useCompanionPresentation = ({
   const [controlBarHovered, setControlBarHovered] = useState(false);
   const [delayedHovered, setDelayedHovered] = useState(false);
   const [inputText, setInputText] = useState("");
-  const [inputDisabled, setInputDisabled] = useState(false);
+  const [submissionLocked, setSubmissionLocked] = useState(false);
   const systemNoticeTimerRef = useRef<number | null>(null);
 
   const clearSystemNoticeTimer = () => {
@@ -90,8 +90,8 @@ export const useCompanionPresentation = ({
     setControlBarHovered,
     inputText,
     setInputText,
-    inputDisabled,
-    setInputDisabled,
+    submissionLocked,
+    setSubmissionLocked,
     isControlsVisible: delayedHovered || keyboardOpen || showSettings,
   };
 };

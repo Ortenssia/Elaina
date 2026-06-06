@@ -22,6 +22,17 @@ Current status:
   blocked, skipped, inferred from old logs, or replaced by a static string
   assertion.
 
+### Final Integration & Acceptance Criteria
+
+- [x] **14. Engine State Reset & Penalty on Hard Interruption (Core)**
+  - Identify core dialogue engine. Distinguish active synthesis override vs. active speech interruption.
+  - If interrupted during speech, immediately cancel active tts_task.
+  - Trigger relationship engine penalty for "Interrupting Elaina". Save to DB.
+  - Ensure clean slate for incoming dialogue text.
+
+- [x] **15. Style-Bert-VITS2 Support (TTS Integration)**
+  - Confirm that the current TTS provider architecture (GPT-SoVITS, Style-Bert) safely respects the `cancel_current_stream` flags without locking up audio resources.
+
 The intended product behavior is:
 
 - Bubble text may contain Chinese, Japanese, English, emoji, kaomoji,

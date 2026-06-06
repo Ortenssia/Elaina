@@ -56,7 +56,7 @@ impl super::AppRuntime {
         // Add default fallback
         sb_models.push("default".to_string());
 
-        map.insert("Style-Bert-VITS2-JPEXTRA".to_string(), sb_models);
+        map.insert("style-bert-vits2-jpextra".to_string(), sb_models);
 
         // Helper to scan combinations for GPT-SoVITS
         let scan_gpt_sovits = |gpt_dir: std::path::PathBuf,
@@ -120,7 +120,7 @@ impl super::AppRuntime {
         let v2_gpt = root.join("Voice/Engines/GPT-SoVITS/GPT_weights_v2ProPlus");
         let v2_sovits = root.join("Voice/Engines/GPT-SoVITS/SoVITS_weights_v2ProPlus");
         map.insert(
-            "GPT-SoVITS-V2ProPlus".to_string(),
+            "gpt-sovits-v2proplus".to_string(),
             scan_gpt_sovits(v2_gpt, v2_sovits),
         );
 
@@ -128,7 +128,7 @@ impl super::AppRuntime {
         let v4_gpt = root.join("Voice/Engines/GPT-SoVITS/GPT_weights_v4");
         let v4_sovits = root.join("Voice/Engines/GPT-SoVITS/SoVITS_weights_v4");
         map.insert(
-            "GPT-SoVITS-V4".to_string(),
+            "gpt-sovits-v4".to_string(),
             scan_gpt_sovits(v4_gpt, v4_sovits),
         );
 

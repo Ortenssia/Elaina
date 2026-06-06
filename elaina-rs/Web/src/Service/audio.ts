@@ -53,6 +53,8 @@ export const playAudioWithLipSync = (
   onVolumeChange: (vol: number) => void,
   onEnded: () => void,
   onStart?: () => void,
+  onTimeUpdate?: (currentTime: number, duration: number) => void,
+  onErrorCallback?: () => void,
 ): AudioPlaybackHandle => {
   const audio = new Audio();
   audio.crossOrigin = "anonymous";
@@ -106,9 +108,21 @@ export const playAudioWithLipSync = (
     onStart?.();
     checkVolume();
   };
+  audio.ontimeupdate = () => {
+    if (onTimeUpdate && audio.duration) {
+      onTimeUpdate(audio.currentTime, audio.duration);
+    }
+  };
   audio.onended = finalize;
-  audio.onerror = () => finalize();
-  audio.play().catch(() => finalize());
+  audio.onerror = () => {
+    onErrorCallback?.();
+    finalize();
+  };
+  audio.play().catch((e) => {
+    console.error("Audio playback error:", e);
+    onErrorCallback?.();
+    finalize();
+  });
 
   return {
     stop: () => {

@@ -26,6 +26,7 @@ pub enum MultimodalCommand {
         speech_id: String,
         turn_id: Option<String>,
     },
+    CancelAllSpeech,
     TranscribeAudio {
         causation_id: String,
         correlation_id: CorrelationId,
@@ -257,15 +258,29 @@ impl MultimodalEngine {
 
                                 // Set up cancellation
                                 let (cancel_tx, cancel_rx) = watch::channel(false);
+                                let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 
                                 // Spawn synthesis as an independent task
                                 let tts = tts.clone();
                                 let comp_tx = completion_tx.clone();
                                 let speech_id = correlation_id.clone();
                                 let insert_key = correlation_id.clone();
+                                
+                                let cancel_flag_clone = cancel_flag.clone();
+                                let mut watch_rx = cancel_rx.clone();
+                                tokio::spawn(async move {
+                                    while watch_rx.changed().await.is_ok() {
+                                        if *watch_rx.borrow() {
+                                            cancel_flag_clone.store(true, std::sync::atomic::Ordering::Relaxed);
+                                            break;
+                                        }
+                                    }
+                                });
+
+                                let cancel_flag_pass = cancel_flag.clone();
                                 let join_handle = tokio::spawn(async move {
                                     let synth_result = tokio::select! {
-                                        result = tts.synthesize(&text, &mood, None) => Some(result),
+                                        result = tts.synthesize(&text, &mood, None, Some(cancel_flag_pass)) => Some(result),
                                         _ = async {
                                             let mut rx = cancel_rx;
                                             while rx.changed().await.is_ok() {
@@ -334,6 +349,16 @@ impl MultimodalEngine {
                                     tracing::debug!(
                                         speech_id = %speech_id,
                                         "cancel request for unknown or already completed speech"
+                                    );
+                                }
+                            }
+                            MultimodalCommand::CancelAllSpeech => {
+                                for (speech_id, active) in active_speech.drain() {
+                                    let _ = active.cancel_tx.send(true);
+                                    active._join_handle.abort();
+                                    tracing::info!(
+                                        speech_id = %speech_id,
+                                        "speech operation cancelled (cancel all)"
                                     );
                                 }
                             }
@@ -506,6 +531,10 @@ impl MultimodalEngine {
         });
     }
 
+    pub fn cancel_all_speech(&self) {
+        let _ = self.command_tx.send(MultimodalCommand::CancelAllSpeech);
+    }
+
     pub fn transcribe(&self, pcm: Vec<u8>) {
         self.transcribe_tracked(new_protocol_id("cmd"), new_protocol_id("task"), pcm);
     }
@@ -621,12 +650,16 @@ impl CommandHandler for MultimodalEngine {
                         .ok_or_else(|| {
                             crate::AppError::Parse("Missing 'speech_id' in payload".into())
                         })?;
-                    let turn_id = command
-                        .payload
-                        .get("turn_id")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string());
-                    self.cancel_speech(speech_id, turn_id);
+                    if speech_id == "all" {
+                        self.cancel_all_speech();
+                    } else {
+                        let turn_id = command
+                            .payload
+                            .get("turn_id")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                        self.cancel_speech(speech_id, turn_id);
+                    }
                 }
                 crate::interface::CommandKind::SpeechTranscribe => {
                     let audio_val = command.payload.get("audio").ok_or_else(|| {

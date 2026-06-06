@@ -21,7 +21,7 @@ interface UseCompanionInteractionsParams {
   audio: CompanionInteractionAudio;
   bubbles: CompanionInteractionBubbles;
   dialogueStream: CompanionInteractionStream;
-  inputDisabled: boolean;
+  submissionLocked: boolean;
   intimacy: number;
   runtimeConfig: RuntimeConfig | null;
   showPlatform: boolean;
@@ -41,7 +41,7 @@ export const useCompanionInteractions = ({
   audio,
   bubbles,
   dialogueStream,
-  inputDisabled,
+  submissionLocked,
   intimacy,
   runtimeConfig,
   showPlatform,
@@ -179,7 +179,7 @@ export const useCompanionInteractions = ({
     const intervalMinutes = runtimeConfig?.companion.roast.interval_minutes ?? 0;
     if (!runtimeConfig?.companion.proactive_companion || intervalMinutes <= 0 || showPlatform) return;
     const timer = window.setInterval(() => {
-      if (inputDisabled || statusText !== "ready") return;
+      if (submissionLocked || statusText !== "ready") return;
       dialogueStream.beginStream("Teasing");
       setStatusText("thinking");
       void commandBus
@@ -192,13 +192,13 @@ export const useCompanionInteractions = ({
         });
     }, intervalMinutes * 60_000);
     return () => window.clearInterval(timer);
-  }, [runtimeConfig, inputDisabled, statusText, showPlatform]);
+  }, [runtimeConfig, submissionLocked, statusText, showPlatform]);
 
   useEffect(() => {
     if (!windowHovered || showPlatform) return;
 
     const timer = window.setTimeout(() => {
-      if (statusText === "ready" && !inputDisabled) {
+      if (statusText === "ready" && !submissionLocked) {
         const greeting = getRandomLongHoverGreeting();
         setMascotMood(greeting.mood);
         setCurrentMood(greeting.mood);
@@ -209,7 +209,7 @@ export const useCompanionInteractions = ({
     }, 3500);
 
     return () => window.clearTimeout(timer);
-  }, [windowHovered, statusText, inputDisabled, showPlatform]);
+  }, [windowHovered, statusText, submissionLocked, showPlatform]);
 
   return {
     handlePartClick,

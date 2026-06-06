@@ -26,7 +26,7 @@ impl TaskRouter {
         let reply = self.reasoner.reply_bilingual(user_text, "", "").await?;
         let wav = self
             .tts
-            .synthesize(&reply.ja_text, &reply.mood, None)
+            .synthesize(&reply.ja_text, &reply.mood, None, None)
             .await
             .ok()
             .unwrap_or_default();
@@ -51,7 +51,7 @@ impl TaskRouter {
             .await?;
         let wav = self
             .tts
-            .synthesize(&reply.ja_text, &reply.mood, None)
+            .synthesize(&reply.ja_text, &reply.mood, None, None)
             .await
             .ok()
             .unwrap_or_default();
@@ -71,7 +71,7 @@ impl TaskRouter {
             .await?;
         let wav = self
             .tts
-            .synthesize(&reply.ja_text, &reply.mood, None)
+            .synthesize(&reply.ja_text, &reply.mood, None, None)
             .await
             .ok()
             .unwrap_or_default();

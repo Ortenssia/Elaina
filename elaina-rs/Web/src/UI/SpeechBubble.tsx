@@ -2,13 +2,15 @@ import { useEffect, useRef } from "react";
 import { syncRenderObject } from "../Renderer/RenderObjectSync";
 
 interface SpeechBubbleProps {
+  onStopAudio?: () => void;
+  hasActiveAudio?: boolean;
   bubbleVisible: boolean;
   bubbleText: string;
   actionText?: string;
 }
 
 export default function SpeechBubble(props: SpeechBubbleProps) {
-  const { bubbleVisible, bubbleText, actionText } = props;
+  const { bubbleVisible, bubbleText, actionText, onStopAudio, hasActiveAudio } = props;
   const actionLabel = labelForAction(actionText ?? "none");
   const bubbleRef = useRef<HTMLDivElement | null>(null);
 
@@ -66,6 +68,15 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
         <div className="mt-3 inline-flex max-w-full rounded-full border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/80 px-3 py-1 text-[11px] font-semibold text-[var(--elaina-gold)] shadow-[0_0_8px_var(--elaina-gold-glow)]">
           {actionLabel}
         </div>
+      )}
+      {(hasActiveAudio || onStopAudio) && (
+        <button
+          onClick={(e) => { e.stopPropagation(); onStopAudio?.(); }}
+          title="婉拒 (停止当前语音及动画)"
+          className={`absolute -top-3 -right-3 p-1.5 rounded-full bg-[var(--elaina-bg-deep)] border border-[var(--elaina-border-glass)] text-[var(--elaina-text-muted)] hover:text-white hover:bg-red-500/80 transition-all shadow-md ${!hasActiveAudio ? "opacity-0 pointer-events-none" : "opacity-100 pointer-events-auto"}`}
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" /></svg>
+        </button>
       )}
       {/* Small tail pointing to Elaina */}
       <div className="absolute top-[40px] -right-[6px] w-3 h-3 bg-[var(--elaina-bg-glass)] border-t border-r border-[var(--elaina-border-glass)] transform rotate-45 backdrop-blur-2xl"></div>

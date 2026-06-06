@@ -16,7 +16,7 @@ interface UseCompanionStageBindingParams {
   bubbleVisible: boolean;
   cameraOpen: boolean;
   cameraVideoRef: RefObject<HTMLVideoElement | null>;
-  inputDisabled: boolean;
+  submissionLocked: boolean;
   inputText: string;
   intimacy: number;
   keyboardOpen: boolean;
@@ -51,6 +51,8 @@ interface UseCompanionStageBindingParams {
   ttsServices: TtsServiceStatus[];
   activeTtsProvider?: string;
   onSelectTtsProvider: (provider: string) => void;
+  onStopAudio: () => void;
+  hasActiveAudio: boolean;
 }
 
 export const useCompanionStageBinding = ({
@@ -61,7 +63,7 @@ export const useCompanionStageBinding = ({
   bubbleVisible,
   cameraOpen,
   cameraVideoRef,
-  inputDisabled,
+  submissionLocked,
   inputText,
   intimacy,
   keyboardOpen,
@@ -96,6 +98,8 @@ export const useCompanionStageBinding = ({
   ttsServices,
   activeTtsProvider,
   onSelectTtsProvider,
+  onStopAudio,
+  hasActiveAudio,
 }: UseCompanionStageBindingParams) => {
   const controlBarRef = useRef<HTMLDivElement | null>(null);
   const chatPanelRef = useRef<HTMLDivElement | null>(null);
@@ -111,7 +115,7 @@ export const useCompanionStageBinding = ({
     bubbleText,
     bubbleVisible,
     cameraOpen,
-    inputDisabled,
+    submissionLocked,
     inputText,
     intimacy,
     isControlsVisible,
@@ -130,7 +134,9 @@ export const useCompanionStageBinding = ({
     voiceEnabled,
     ttsServices,
     activeTtsProvider,
+    hasActiveAudio,
   };
+
 
   const refs: CompanionStageRefs = {
     cameraPreviewRef,
@@ -157,7 +163,9 @@ export const useCompanionStageBinding = ({
     onToggleSettings,
     onToggleVoice,
     onSelectTtsProvider,
+    onStopAudio,
   };
+
 
   return {
     actions,

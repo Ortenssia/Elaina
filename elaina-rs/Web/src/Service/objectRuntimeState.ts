@@ -28,7 +28,7 @@ export interface ObjectRuntimeEffect {
   operationId: string;
   role: ObjectOperationRole;
   phase: ObjectRuntimeEventPhase;
-  inputDisabled?: boolean;
+  submissionLocked?: boolean;
   mediaBusy?: boolean;
   renderObjectId?: string;
   statusText?: string;
@@ -71,7 +71,7 @@ export const applyObjectRuntimeEvent = (
         operationId,
         role,
         phase: "started",
-        inputDisabled: true,
+        submissionLocked: true,
         statusText: "thinking",
       };
     }
@@ -161,13 +161,13 @@ export const applyObjectRuntimeEvent = (
         operationId,
         role,
         phase,
-        inputDisabled: false,
+        submissionLocked: false,
         statusText: phase === "cancelled" ? "ready" : "error",
         message: objectEventMessage(event),
       };
     }
     if (state.activeDialogueOperationIds.size === 0) {
-      return { operationId, role, phase, inputDisabled: false };
+      return { operationId, role, phase, submissionLocked: false };
     }
     return { operationId, role, phase };
   }

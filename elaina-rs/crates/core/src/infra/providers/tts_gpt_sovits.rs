@@ -1,7 +1,6 @@
-use super::tts_provider_trait::TtsProvider;
+use super::tts_provider_trait::{TtsProvider, TtsSynthesisContext};
 use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
 use crate::interface::provider::{Provider, ProviderDescriptor, ProviderKind};
-use crate::infra::loader::voice_descriptor::VoiceDescriptor;
 use crate::Result;
 use futures::future::BoxFuture;
 use serde_json::json;
@@ -9,29 +8,27 @@ use serde_json::json;
 pub struct TtsGptSovits {
     metadata: ObjectMetadata,
     descriptor: ProviderDescriptor,
-    config: crate::infra::loader::config::RuntimeConfig,
 }
 
 impl TtsGptSovits {
-    pub fn new(config: crate::infra::loader::config::RuntimeConfig) -> Self {
+    pub fn new(provider_id: &str) -> Self {
         let descriptor = ProviderDescriptor {
-            id: "provider.gpt_sovits".into(),
+            id: format!("provider.{}", provider_id),
             kind: ProviderKind::Tts,
-            name: "gpt-sovits-v2proplus".into(),
+            name: provider_id.to_string(),
             vendor: None,
             kinds: vec![],
             supported_capabilities: vec!["capability.speech_synthesis".into()],
             config_schema: json!({}),
-            description: "GPT-SoVITS TTS Provider".into(),
+            description: format!("{} TTS Provider", provider_id),
         };
         Self {
             metadata: ObjectMetadata::new(
-                "provider.gpt_sovits",
+                format!("provider.{}", provider_id),
                 ObjectType::Provider,
-                "GPT-SoVITS",
+                provider_id,
             ),
             descriptor,
-            config,
         }
     }
 }
@@ -55,34 +52,33 @@ impl Provider for TtsGptSovits {
 impl TtsProvider for TtsGptSovits {
     fn synthesize<'a>(
         &'a self,
-        text: &'a str,
-        mood: &'a str,
-        voice: &'a VoiceDescriptor,
+        ctx: TtsSynthesisContext<'a>,
     ) -> BoxFuture<'a, Result<Vec<u8>>> {
         Box::pin(async move {
             let root = crate::infra::loader::paths::get_project_root();
-            let ref_audio = if let Some(path) = voice.ref_audio_map.get(mood) {
+            let ref_audio = if let Some(path) = ctx.voice_descriptor.and_then(|vd| vd.ref_audio_map.get(ctx.mood)) {
                 if path.is_relative() {
                     root.join(path)
                 } else {
                     path.clone()
                 }
             } else {
-                crate::service::speech::tts_providers::resolve_ref_audio(mood)
+                crate::service::speech::tts_providers::resolve_ref_audio(ctx.mood)
             };
 
-            let provider_name = "gpt-sovits-v2proplus";
             crate::service::speech::tts_providers::synthesize_gpt_sovits(
-                text,
-                provider_name,
+                ctx.text,
+                ctx.provider_id,
                 &ref_audio,
-                &self.config,
+                ctx.model_identity,
+                ctx.language,
+                ctx.cancellation_flag.as_ref(),
             )
             .await
         })
     }
 
     fn supported_languages(&self) -> Vec<String> {
-        vec!["zh".to_string(), "ja".to_string()]
+        vec!["zh".to_string(), "en".to_string(), "ja".to_string()]
     }
 }

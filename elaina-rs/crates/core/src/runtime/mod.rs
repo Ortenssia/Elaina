@@ -465,6 +465,23 @@ impl AppRuntime {
         command: AppCommand,
         decision: SecurityDecision,
     ) -> Result<CommandResult> {
+        if command.kind == CommandKind::DialogueInterrupt {
+            self.record_life_emotion_event(EmotionEventKind::UserInterruption);
+            
+            if let Ok(Some(obj)) = self.registry.get_object("engine.multimodal") {
+                if let Some(handler) = obj.as_command_handler() {
+                    let cancel_cmd = AppCommand::new(
+                        crate::interface::new_protocol_id("cmd"),
+                        "runtime.elaina",
+                        "engine.multimodal",
+                        CommandKind::SpeechCancel,
+                    ).with_payload(serde_json::json!({"speech_id": "all"}));
+                    
+                    let _ = handler.handle_command(cancel_cmd).await;
+                }
+            }
+        }
+
         let target_id = &command.target;
         if target_id == &self.metadata.id {
             return self.handle_command(command).await;

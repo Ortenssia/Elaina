@@ -531,7 +531,7 @@ mod tests {
         let provider_count = ctx.object_registry.list_providers().unwrap().len();
         assert_eq!(
             provider_count,
-            ctx.config.read().unwrap().providers.len() + 2
+            ctx.config.read().unwrap().providers.len() + 4
         );
 
         let object_ids: Vec<String> = ctx

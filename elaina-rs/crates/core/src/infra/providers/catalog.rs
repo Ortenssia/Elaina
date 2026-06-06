@@ -37,12 +37,10 @@ impl Provider for ConfiguredProvider {
 pub fn build_provider_catalog(config: &RuntimeConfig) -> Vec<Arc<dyn Provider>> {
     let mut providers: Vec<Arc<dyn Provider>> = Vec::new();
 
-    providers.push(Arc::new(super::tts_style_bert::TtsStyleBert::new(
-        config.clone(),
-    )));
-    providers.push(Arc::new(super::tts_gpt_sovits::TtsGptSovits::new(
-        config.clone(),
-    )));
+    providers.push(Arc::new(super::tts_style_bert::TtsStyleBert::new()));
+    providers.push(Arc::new(super::tts_gpt_sovits::TtsGptSovits::new("gpt-sovits-v2proplus")));
+    providers.push(Arc::new(super::tts_gpt_sovits::TtsGptSovits::new("gpt-sovits-v4")));
+    providers.push(Arc::new(super::tts_higgs_audio::TtsHiggsAudio::new()));
 
     for name in config.providers.keys() {
         let provider_config = config.providers.get(name);
@@ -60,7 +58,7 @@ pub fn build_provider_catalog(config: &RuntimeConfig) -> Vec<Arc<dyn Provider>> 
             id.clone(),
             ProviderDescriptor {
                 id,
-                kind: kind.clone(),
+                kind,
                 name: name.clone(),
                 vendor,
                 kinds,
@@ -183,15 +181,14 @@ mod tests {
 
         let style_bert = catalog
             .iter()
-            .find(|p| p.descriptor().id == "provider.style_bert")
+            .find(|p| p.descriptor().id == "provider.style-bert-vits2-jpextra")
             .unwrap();
         assert!(style_bert.as_tts_provider().is_some());
 
         let gpt_sovits = catalog
             .iter()
-            .find(|p| p.descriptor().id == "provider.gpt_sovits")
+            .find(|p| p.descriptor().id == "provider.gpt-sovits-v2proplus")
             .unwrap();
         assert!(gpt_sovits.as_tts_provider().is_some());
-
     }
 }

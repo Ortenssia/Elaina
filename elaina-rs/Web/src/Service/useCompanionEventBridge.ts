@@ -16,12 +16,13 @@ interface CompanionDialogueStreamController {
   setAction: (action: string) => void;
   setMood: (mood: string) => void;
   startReveal: (operationId: string) => void;
+  updateRevealPacing: (operationId: string, currentTime: number, duration: number) => void;
   revealFullText: () => void;
   getCurrentTurnId: () => string | null;
 }
 
 interface CompanionAudioController {
-  playWav: (wavPath: string, onDone?: () => void, onStart?: () => void) => void;
+  playWav: (wavPath: string, onDone?: () => void, onStart?: () => void, onTimeUpdate?: (currentTime: number, duration: number) => void, onError?: () => void) => void;
 }
 
 interface CompanionBubbleController {
@@ -43,7 +44,7 @@ interface CompanionEventBridgeOptions {
   scheduleDialogueIdleFinish: (durationMs?: number) => void;
   setCharacterState: (intimacy?: number | null, mood?: string | null) => void;
   setCurrentMood: (mood: string) => void;
-  setInputDisabled: (disabled: boolean) => void;
+  setSubmissionLocked: (disabled: boolean) => void;
   setMascotMood: (mood: string) => void;
   setMascotMotionGroup: (motionGroup: string) => void;
   setMediaBusy: (busy: boolean) => void;
@@ -64,7 +65,7 @@ export const useCompanionEventBridge = ({
   scheduleDialogueIdleFinish,
   setCharacterState,
   setCurrentMood,
-  setInputDisabled,
+  setSubmissionLocked,
   setMascotMood,
   setMascotMotionGroup,
   setMediaBusy,
@@ -121,7 +122,7 @@ export const useCompanionEventBridge = ({
           }
         } else {
           setStatusText("ready");
-          setInputDisabled(false);
+          setSubmissionLocked(false);
           showSystemNotice("没有识别到清晰语音。", 2500);
         }
         return;
@@ -129,14 +130,14 @@ export const useCompanionEventBridge = ({
       if (status === "failed" || status === "cancelled") {
         setMediaBusy(false);
         setStatusText("ready");
-        setInputDisabled(false);
+        setSubmissionLocked(false);
         const errMsg = event.error?.message || "未知错误";
         showSystemNotice(`语音输入失败：${errMsg}`, 7000);
         return;
       }
       if (status === "started") {
         setStatusText("transcribing");
-        setInputDisabled(true);
+        setSubmissionLocked(true);
         setMediaBusy(true);
         return;
       }
@@ -258,16 +259,25 @@ export const useCompanionEventBridge = ({
         audio.playWav(
           effect.ttsWavPath,
           () => {
-            // onDone: audio playback finished
             if (dialogueStream.getCurrentTurnId() === activeTurnId) {
+              dialogueStream.revealFullText();
               setStatusText("ready");
               bubbles.scheduleBubbleHide(1500);
             }
           },
           () => {
-            // onStart: audio playback confirmed — begin reveal
             dialogueStream.startReveal(activeTurnId);
           },
+          (currentTime, duration) => {
+            dialogueStream.updateRevealPacing(activeTurnId, currentTime, duration);
+          },
+          () => {
+            if (dialogueStream.getCurrentTurnId() === activeTurnId) {
+              dialogueStream.revealFullText();
+              setStatusText("ready");
+              bubbles.scheduleBubbleHide(1500);
+            }
+          }
         );
       }
     }
@@ -285,7 +295,7 @@ export const useCompanionEventBridge = ({
       setMediaBusy(false);
     }
 
-    if (typeof effect.inputDisabled === "boolean") setInputDisabled(effect.inputDisabled);
+    if (typeof effect.submissionLocked === "boolean") setSubmissionLocked(effect.submissionLocked);
     if (typeof effect.mediaBusy === "boolean") setMediaBusy(effect.mediaBusy);
     if (effect.statusText) setStatusText(effect.statusText);
     if (effect.resetThinkingStatus && statusTextRef.current === "thinking") setStatusText("ready");

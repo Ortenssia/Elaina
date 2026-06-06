@@ -1,7 +1,6 @@
-use super::tts_provider_trait::TtsProvider;
+use super::tts_provider_trait::{TtsProvider, TtsSynthesisContext};
 use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
 use crate::interface::provider::{Provider, ProviderDescriptor, ProviderKind};
-use crate::infra::loader::voice_descriptor::VoiceDescriptor;
 use crate::Result;
 use futures::future::BoxFuture;
 use serde_json::json;
@@ -9,13 +8,12 @@ use serde_json::json;
 pub struct TtsStyleBert {
     metadata: ObjectMetadata,
     descriptor: ProviderDescriptor,
-    config: crate::infra::loader::config::RuntimeConfig,
 }
 
 impl TtsStyleBert {
-    pub fn new(config: crate::infra::loader::config::RuntimeConfig) -> Self {
+    pub fn new() -> Self {
         let descriptor = ProviderDescriptor {
-            id: "provider.style_bert".into(),
+            id: "provider.style-bert-vits2-jpextra".into(),
             kind: ProviderKind::Tts,
             name: "style-bert-vits2-jpextra".into(),
             vendor: None,
@@ -26,12 +24,11 @@ impl TtsStyleBert {
         };
         Self {
             metadata: ObjectMetadata::new(
-                "provider.style_bert",
+                "provider.style-bert-vits2-jpextra",
                 ObjectType::Provider,
                 "Style-Bert-VITS2",
             ),
             descriptor,
-            config,
         }
     }
 }
@@ -55,16 +52,15 @@ impl Provider for TtsStyleBert {
 impl TtsProvider for TtsStyleBert {
     fn synthesize<'a>(
         &'a self,
-        text: &'a str,
-        mood: &'a str,
-        voice: &'a VoiceDescriptor,
+        ctx: TtsSynthesisContext<'a>,
     ) -> BoxFuture<'a, Result<Vec<u8>>> {
         Box::pin(async move {
             crate::service::speech::tts_providers::synthesize_style_bert(
-                text,
-                mood,
-                Some(voice),
-                &self.config,
+                ctx.text,
+                ctx.mood,
+                ctx.voice_descriptor,
+                ctx.model_identity,
+                ctx.cancellation_flag.as_ref(),
             )
             .await
         })

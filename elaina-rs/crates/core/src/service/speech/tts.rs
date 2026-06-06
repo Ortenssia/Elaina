@@ -4,8 +4,7 @@ use futures::future::BoxFuture;
 use serde_json::{json, Value};
 
 use super::tts_providers::{
-    has_japanese_kana, is_style_bert_provider, is_higgs_audio_provider, normalize_tts_provider, resolve_ref_audio,
-    synthesize_gpt_sovits, synthesize_style_bert, synthesize_higgs_audio,
+    has_japanese_kana, normalize_tts_provider, resolve_ref_audio,
 };
 
 use super::tts_service_manager::{get_manifest, is_port_online, TTS_SERVICES};
@@ -110,6 +109,7 @@ impl TtsService {
         text: &str,
         mood: &str,
         params: Option<serde_json::Value>,
+        cancellation_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<String> {
         let clean = clean_voice_text(text);
         if !is_speakable_text(&clean) {
@@ -226,26 +226,26 @@ impl TtsService {
         let provider_id = format!("provider.{provider}");
         let primary_result = if let Ok(Some(obj)) = self.registry.get_object(&provider_id) {
             if let Some(tts_prov) = obj.as_tts_provider() {
-                let voice_desc = self.voice_desc.clone().unwrap_or_default();
-                tts_prov.synthesize(&clean, mood, &voice_desc).await
+                let ctx = crate::infra::providers::tts_provider_trait::TtsSynthesisContext {
+                    text: &clean,
+                    mood,
+                    language: &voice_lang,
+                    provider_id: provider,
+                    model_identity: &model_identity,
+                    ref_audio_path: &ref_audio,
+                    voice_descriptor: self.voice_desc.as_ref(),
+                    cancellation_flag: cancellation_flag.clone(),
+                };
+                tts_prov.synthesize(ctx).await
             } else {
                 Err(crate::AppError::Config(format!(
                     "Object {provider_id} is registered but does not implement TtsProvider"
                 )))
             }
         } else {
-            // Fallback for custom configured providers that aren't registered yet or are loaded dynamically
-            if is_style_bert_provider(provider) {
-                synthesize_style_bert(&clean, mood, self.voice_desc.as_ref(), &config).await
-            } else if provider == "gpt-sovits-v2proplus" || provider == "gpt-sovits-v4" {
-                synthesize_gpt_sovits(&clean, provider, &ref_audio, &config).await
-            } else if is_higgs_audio_provider(provider) {
-                synthesize_higgs_audio(&clean, &ref_audio, &config).await
-            } else {
-                Err(crate::AppError::Config(format!(
-                    "Unsupported TTS provider '{provider}'. Allowed: GPT-SoVITS-V2ProPlus, GPT-SoVITS-V4, Style-Bert-VITS2-JPEXTRA, Higgs-Audio-V3"
-                )))
-            }
+            Err(crate::AppError::Config(format!(
+                "TTS provider '{provider_id}' is not registered in the catalog."
+            )))
         };
 
         // Remove cross-engine fallback loop, return primary result directly
@@ -269,8 +269,22 @@ impl TtsService {
         // then rename to the final path. This prevents partial WAV files
         // from being served if the process crashes mid-write or a
         // concurrent reader hits the file during write.
+        if let Some(ref flag) = cancellation_flag {
+            if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(crate::AppError::Api("TTS synthesis cancelled before writing cache".into()));
+            }
+        }
+        
         let tmp_path = cache_path.with_extension("tmp");
         std::fs::write(&tmp_path, &bytes)?;
+        
+        if let Some(ref flag) = cancellation_flag {
+            if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(crate::AppError::Api("TTS synthesis cancelled before final rename".into()));
+            }
+        }
+        
         std::fs::rename(&tmp_path, &cache_path)?;
         Ok(cache_path.to_string_lossy().to_string())
     }
@@ -746,7 +760,7 @@ impl Capability for TtsService {
                 .and_then(Value::as_str)
                 .unwrap_or("Normal");
             let wav_path = self
-                .synthesize(text, mood, Some(input.payload.clone()))
+                .synthesize(text, mood, Some(input.payload.clone()), None)
                 .await?;
             Ok(CapabilityOutput {
                 payload: json!({ "wav_path": wav_path }),

@@ -19,10 +19,10 @@ interface UseCompanionChatControllerParams {
   audio: CompanionChatAudio;
   bubbles: CompanionChatBubbles;
   dialogueStream: CompanionChatDialogueStream;
-  inputDisabled: boolean;
+  submissionLocked: boolean;
   inputText: string;
   scheduleDialogueIdleFinish: (durationMs?: number) => void;
-  setInputDisabled: (disabled: boolean) => void;
+  setSubmissionLocked: (disabled: boolean) => void;
   setInputText: (text: string) => void;
   setStatusText: (statusText: string) => void;
   showSystemNotice: (text: string, durationMs?: number) => void;
@@ -33,10 +33,10 @@ export const useCompanionChatController = ({
   audio,
   bubbles,
   dialogueStream,
-  inputDisabled,
+  submissionLocked,
   inputText,
   scheduleDialogueIdleFinish,
-  setInputDisabled,
+  setSubmissionLocked,
   setInputText,
   setStatusText,
   showSystemNotice,
@@ -48,10 +48,9 @@ export const useCompanionChatController = ({
     let nextOptions = { ...options };
     if (statusText === "speaking") {
       void commandBus.interruptDialogue();
-      nextOptions.audioContext = "User interrupted Elaina mid-sentence while she was speaking.";
     }
 
-    setInputDisabled(true);
+    setSubmissionLocked(true);
     dialogueStream.beginStream("Normal");
     audio.stopAudio();
     setStatusText("thinking");
@@ -66,26 +65,26 @@ export const useCompanionChatController = ({
       dialogueStream.clearIdleTimer();
       showSystemNotice(`对话发生错误：${String(err)}`, 9000);
       setStatusText("ready");
-      setInputDisabled(false);
+      setSubmissionLocked(false);
     }
   }, [
     audio,
     bubbles,
     dialogueStream,
     scheduleDialogueIdleFinish,
-    setInputDisabled,
+    setSubmissionLocked,
     setStatusText,
     showSystemNotice,
     statusText,
   ]);
 
   const sendPrompt = useCallback(async () => {
-    if (!inputText.trim() || inputDisabled) return;
+    if (!inputText.trim() || submissionLocked) return;
 
     const userPrompt = inputText.trim();
     setInputText("");
     await submitUserPrompt(userPrompt);
-  }, [inputText, inputDisabled, setInputText, submitUserPrompt]);
+  }, [inputText, submissionLocked, setInputText, submitUserPrompt]);
 
   return {
     sendPrompt,

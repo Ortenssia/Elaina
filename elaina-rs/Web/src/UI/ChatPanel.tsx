@@ -2,7 +2,7 @@ interface ChatPanelProps {
   panelRef?: React.RefObject<HTMLDivElement | null>;
   keyboardOpen: boolean;
   inputText: string;
-  inputDisabled: boolean;
+  submissionLocked: boolean;
   mediaBusy: boolean;
   onInputChange: (value: string) => void;
   onSend: () => void;
@@ -11,7 +11,7 @@ interface ChatPanelProps {
 }
 
 export default function ChatPanel(props: ChatPanelProps) {
-  const { panelRef, keyboardOpen, inputText, inputDisabled, mediaBusy, onInputChange, onSend, onDesktopVision, onOpenHistory } = props;
+  const { panelRef, keyboardOpen, inputText, submissionLocked, mediaBusy, onInputChange, onSend, onDesktopVision, onOpenHistory } = props;
 
   return (
     <div
@@ -27,11 +27,11 @@ export default function ChatPanel(props: ChatPanelProps) {
           placeholder="和灰之魔女搭话吧..."
           value={inputText}
           onChange={(e) => onInputChange(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && !inputDisabled && onSend()}
+          onKeyDown={(e) => e.key === "Enter" && !submissionLocked && onSend()}
         />
         <button
           className="px-4 py-2 text-[13px] font-bold text-white bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] hover:opacity-90 active:scale-95 disabled:opacity-50 disabled:scale-100 rounded-2xl shadow-[0_4px_12px_rgba(124,92,191,0.4)] hover:shadow-[0_4px_16px_var(--elaina-purple-glow)] transition-all font-serif tracking-widest hover:scale-105"
-          disabled={inputDisabled}
+          disabled={submissionLocked}
           onClick={onSend}
         >
           诉说

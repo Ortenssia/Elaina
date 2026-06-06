@@ -50,7 +50,8 @@ mod soak_tests {
             "これはハッピーな音声合成のフォールバック確認です。",
             "Happy",
             None,
-            &RuntimeConfig::default(),
+            "default",
+            None,
         )
         .await
         .expect("Style-Bert Happy fallback should synthesize through Neutral");

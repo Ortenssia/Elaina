@@ -41,7 +41,8 @@ pub async fn synthesize_style_bert(
     text: &str,
     mood: &str,
     voice_desc: Option<&crate::infra::loader::voice_descriptor::VoiceDescriptor>,
-    config: &RuntimeConfig,
+    model_identity: &str,
+    cancellation_flag: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<Vec<u8>> {
     let mut style = style_from_mood(mood).to_string();
     let mut speed = speed_from_mood(mood).to_string();
@@ -73,7 +74,12 @@ pub async fn synthesize_style_bert(
 
     let mut audio_chunks = Vec::with_capacity(chunks.len());
     for chunk in chunks {
-        let lang = style_bert_language_for_chunk(&chunk, config);
+        if let Some(flag) = cancellation_flag {
+            if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(crate::AppError::Api("Style-Bert synthesis cancelled".into()));
+            }
+        }
+        let lang = style_bert_language_for_chunk(&chunk);
         tracing::info!(
             "Style-Bert request: lang={}, style={}, chars={}, preview={:?}",
             lang,
@@ -92,22 +98,21 @@ pub async fn synthesize_style_bert(
             ("split_interval", "0.18"),
         ];
 
-        let model_val = &config.tts_primary.model;
         let model_name_str: String;
         let speaker_name_str: String;
-        if !model_val.is_empty() && model_val != "default" {
-            if model_val.contains('/') {
-                let parts: Vec<&str> = model_val.split('/').collect();
+        if !model_identity.is_empty() && model_identity != "default" {
+            if model_identity.contains('/') {
+                let parts: Vec<&str> = model_identity.split('/').collect();
                 if parts.len() == 2 {
                     model_name_str = parts[1].to_string();
                     speaker_name_str = parts[0].to_string();
                 } else {
-                    model_name_str = model_val.clone();
-                    speaker_name_str = model_val.clone();
+                    model_name_str = model_identity.to_string();
+                    speaker_name_str = model_identity.to_string();
                 }
             } else {
-                model_name_str = model_val.clone();
-                speaker_name_str = model_val.clone();
+                model_name_str = model_identity.to_string();
+                speaker_name_str = model_identity.to_string();
             }
             query.push(("model_name", &model_name_str));
             query.push(("speaker_name", &speaker_name_str));
@@ -169,7 +174,9 @@ pub async fn synthesize_gpt_sovits(
     text: &str,
     provider: &str,
     ref_audio: &Path,
-    config: &RuntimeConfig,
+    model_identity: &str,
+    language: &str,
+    cancellation_flag: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<Vec<u8>> {
     // Reject empty or non-speakable text before calling the external service
     let clean_text = text.trim();
@@ -180,18 +187,17 @@ pub async fn synthesize_gpt_sovits(
         )));
     }
 
-    let model_str = &config.tts_primary.model;
-    if model_str.contains('|') {
+    if model_identity.contains('|') {
         let cache_map = CURRENT_GPT_SOVITS_WEIGHTS
             .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
         let should_set = {
             let guard = cache_map.lock().unwrap();
             let current = guard.get(provider).map(|s| s.as_str());
-            current != Some(model_str)
+            current != Some(model_identity)
         };
 
         if should_set {
-            let parts: Vec<&str> = model_str.split('|').map(|s| s.trim()).collect();
+            let parts: Vec<&str> = model_identity.split('|').map(|s| s.trim()).collect();
             if parts.len() == 2 {
                 let gpt_name = parts[0];
                 let sovits_name = parts[1];
@@ -273,7 +279,7 @@ pub async fn synthesize_gpt_sovits(
                 if gpt_ok && sovits_ok {
                     // Both succeeded — commit to cache.
                     let mut guard = cache_map.lock().unwrap();
-                    guard.insert(provider.to_string(), model_str.to_string());
+                    guard.insert(provider.to_string(), model_identity.to_string());
                 } else {
                     return Err(crate::AppError::Api(format!(
                         "GPT-SoVITS weight activation failed for {} (gpt={}, sovits={}). \
@@ -287,10 +293,10 @@ pub async fn synthesize_gpt_sovits(
         }
     }
 
-    let lang = if config.companion.tts_speech_language.is_empty() {
+    let lang = if language.is_empty() {
         "ja"
     } else {
-        config.companion.tts_speech_language.as_str()
+        language
     };
 
     tracing::info!(
@@ -298,7 +304,7 @@ pub async fn synthesize_gpt_sovits(
         provider,
         lang,
         clean_text.chars().count(),
-        model_str
+        model_identity
     );
 
     let url = if provider == "gpt-sovits-v4" {
@@ -323,11 +329,24 @@ pub async fn synthesize_gpt_sovits(
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(90))
         .build()?;
+        
+    if let Some(flag) = cancellation_flag {
+        if flag.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(crate::AppError::Api("GPT-SoVITS synthesis cancelled before request".into()));
+        }
+    }
+        
     let resp = client
         .post(url)
         .json(&body)
         .send()
         .await?;
+
+    if let Some(flag) = cancellation_flag {
+        if flag.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(crate::AppError::Api("GPT-SoVITS synthesis cancelled after response".into()));
+        }
+    }
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -367,7 +386,7 @@ mod tests {
         let provider = "gpt-sovits-v2proplus";
 
         let result =
-            synthesize_gpt_sovits("テスト文章です", provider, &ref_audio, &config).await;
+            synthesize_gpt_sovits("テスト文章です", provider, &ref_audio, "test_gate_gpt.ckpt|test_gate_sovits.pth", "ja", None).await;
 
         // 1. The function must return an error because the GPT-SoVITS
         //    weight activation endpoint (127.0.0.1:9880) is unreachable.
@@ -401,7 +420,7 @@ mod tests {
 
         let ref_audio = PathBuf::from("nonexistent_ref_audio.wav");
         let result =
-            synthesize_gpt_sovits("テスト文章です", "gpt-sovits-v4", &ref_audio, &config).await;
+            synthesize_gpt_sovits("テスト文章です", "gpt-sovits-v4", &ref_audio, "test_gate_v4_gpt.ckpt|test_gate_v4_sovits.pth", "ja", None).await;
 
         let err = result.expect_err("Expected Err on weight activation failure");
         let err_str = format!("{err}");
@@ -426,7 +445,7 @@ pub fn reference_prompt(ref_audio: &Path) -> String {
     "他の受験生があまり幸いにも弱かったので".into()
 }
 
-fn style_bert_language_for_chunk(_chunk: &str, _config: &RuntimeConfig) -> &'static str {
+fn style_bert_language_for_chunk(_chunk: &str) -> &'static str {
     "JP"
 }
 

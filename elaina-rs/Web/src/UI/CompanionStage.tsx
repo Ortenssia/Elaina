@@ -10,12 +10,13 @@ import type { TtsServiceStatus } from "../Service/tts";
 import { useRegisterHitRegion } from "../Renderer/HitRegionRegistry";
 
 export interface CompanionStageModel {
+  hasActiveAudio: boolean;
   buildMark: string;
   bubbleActionText: string;
   bubbleText: string;
   bubbleVisible: boolean;
   cameraOpen: boolean;
-  inputDisabled: boolean;
+  submissionLocked: boolean;
   inputText: string;
   intimacy: number;
   isControlsVisible: boolean;
@@ -45,6 +46,7 @@ export interface CompanionStageRefs {
 }
 
 export interface CompanionStageActions {
+  onStopAudio: () => void;
   onCaptureCameraFrame: () => void;
   onDesktopVision: (withMascot: boolean) => void;
   onMascotHoverChange: (hovered: boolean) => void;
@@ -384,7 +386,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     bubbleText,
     bubbleVisible,
     cameraOpen,
-    inputDisabled,
+    submissionLocked,
     inputText,
     intimacy,
     isControlsVisible,
@@ -427,8 +429,8 @@ export default function CompanionStage(props: CompanionStageProps) {
     onToggleVoice,
     onControlBarHoverChange,
     onQuit,
-    onSelectTtsProvider,
-  } = actions;
+    onSelectTtsProvider
+    } = actions;
 
   const [layoutOffsets, setLayoutOffsets] = useState<LayoutOffsets>(() => {
     try {
@@ -560,10 +562,12 @@ export default function CompanionStage(props: CompanionStageProps) {
         label="魔女气泡"
       >
         <SpeechBubble
-          bubbleVisible={bubbleVisible || isLayoutEditable}
-          bubbleText={bubbleText || (isLayoutEditable ? "这是一条魔女气泡示例，用于调整布局位置。" : "")}
-          actionText={bubbleActionText}
-        />
+            bubbleVisible={bubbleVisible || isLayoutEditable}
+            bubbleText={bubbleText || (isLayoutEditable ? "这是一条魔女气泡示例，用于调整布局位置。" : "")}
+            actionText={bubbleActionText}
+            onStopAudio={actions.onStopAudio}
+            hasActiveAudio={model.hasActiveAudio}
+          />
       </DraggableWrapper>
       )}
 
@@ -625,7 +629,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           panelRef={chatPanelRef}
           keyboardOpen={keyboardOpen || isLayoutEditable}
           inputText={inputText}
-          inputDisabled={inputDisabled}
+          submissionLocked={submissionLocked}
           mediaBusy={mediaBusy}
           onInputChange={onPromptChange}
           onSend={onSendPrompt}
