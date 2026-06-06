@@ -12,6 +12,7 @@ import {
 export interface ObjectRuntimeState {
   activeDialogueOperationIds: Set<string>;
   activeMediaOperationIds: Set<string>;
+  activeSpeechOperationIds: Set<string>;
   renderObjects: Map<string, Record<string, unknown>>;
 }
 
@@ -41,6 +42,8 @@ export interface ObjectRuntimeEffect {
   intimacy?: number | null;
   streamFinished?: boolean;
   ttsWavPath?: string;
+  turnId?: string;
+  voiceLanguage?: string;
   visionSummary?: string;
   asrText?: string;
 }
@@ -48,6 +51,7 @@ export interface ObjectRuntimeEffect {
 export const createObjectRuntimeState = (): ObjectRuntimeState => ({
   activeDialogueOperationIds: new Set(),
   activeMediaOperationIds: new Set(),
+  activeSpeechOperationIds: new Set(),
   renderObjects: new Map(),
 });
 
@@ -82,7 +86,10 @@ export const applyObjectRuntimeEvent = (
       };
     }
     if (role === "speech") {
-      return { operationId, role, phase: "started", statusText: "synthesizing" };
+      state.activeSpeechOperationIds.add(operationId);
+      const turnId = typeof payload.turn_id === "string" ? payload.turn_id : undefined;
+      const voiceLanguage = typeof payload.voice_language === "string" ? payload.voice_language : undefined;
+      return { operationId, role, phase: "started", statusText: "synthesizing", turnId, voiceLanguage };
     }
   }
 
@@ -119,7 +126,9 @@ export const applyObjectRuntimeEvent = (
 
     if (role === "speech" && eventName === "tts_synthesized") {
       const wavPath = typeof payload.wav_path === "string" ? payload.wav_path : "";
-      return { operationId, role, phase: "delta", ttsWavPath: wavPath };
+      const turnId = typeof payload.turn_id === "string" ? payload.turn_id : undefined;
+      const voiceLanguage = typeof payload.voice_language === "string" ? payload.voice_language : undefined;
+      return { operationId, role, phase: "delta", ttsWavPath: wavPath, turnId, voiceLanguage };
     }
 
     if (role === "media" && eventName === "vision_result") {
@@ -169,14 +178,18 @@ export const applyObjectRuntimeEvent = (
     };
   }
 
-  if (role === "speech" && phase === "failed") {
-    return {
-      operationId,
-      role,
-      phase,
-      statusText: "ready",
-      message: objectEventMessage(event),
-    };
+  if (role === "speech") {
+    state.activeSpeechOperationIds.delete(operationId);
+    if (phase === "failed" || phase === "cancelled") {
+      return {
+        operationId,
+        role,
+        phase,
+        statusText: "ready",
+        message: objectEventMessage(event),
+      };
+    }
+    return { operationId, role, phase };
   }
 
   if (role === "renderer") {

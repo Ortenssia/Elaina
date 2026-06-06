@@ -80,6 +80,7 @@ export const useCompanionEventBridge = ({
   const awaitingVoiceTextRef = useRef(false);
   const streamOpenRef = useRef(false);
   const latestVoiceTextRef = useRef<VoiceTextOverride | null>(null);
+  const activeSpeechOperationIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     statusTextRef.current = statusText;
@@ -97,6 +98,7 @@ export const useCompanionEventBridge = ({
     awaitingVoiceTextRef.current = false;
     streamOpenRef.current = false;
     latestVoiceTextRef.current = null;
+    activeSpeechOperationIdRef.current = null;
   };
 
   const finishPendingDialogueTurn = (voiceOverride?: VoiceTextOverride) => {
@@ -150,6 +152,16 @@ export const useCompanionEventBridge = ({
 
     const effect = applyObjectRuntimeEvent(objectRuntimeStateRef.current, event);
     if (effect.phase === "ignored") return;
+
+    // Track active speech operation lifecycle
+    if (effect.role === "speech" && effect.phase === "started") {
+      activeSpeechOperationIdRef.current = effect.operationId;
+    }
+    if (effect.role === "speech" && (effect.phase === "failed" || effect.phase === "cancelled")) {
+      if (activeSpeechOperationIdRef.current === effect.operationId) {
+        activeSpeechOperationIdRef.current = null;
+      }
+    }
 
     if (effect.role === "dialogue" && (effect.phase === "failed" || effect.phase === "cancelled")) {
       resetVoiceTextGate();
@@ -207,8 +219,24 @@ export const useCompanionEventBridge = ({
     }
     if (effect.ttsWavPath !== undefined) {
       const activeTurnId = dialogueStream.getCurrentTurnId();
-      if (!activeTurnId || effect.operationId !== activeTurnId) {
-        console.warn("TTS WAV ignored: operation ID mismatch or no active turn", effect.operationId, activeTurnId);
+      const activeSpeechId = activeSpeechOperationIdRef.current;
+
+      // Two-key identity check: speech_id must match the active speech operation,
+      // and turn_id must match the active dialogue turn.
+      if (activeSpeechId && effect.operationId !== activeSpeechId) {
+        console.warn(
+          "TTS WAV ignored: speech_id mismatch",
+          effect.operationId,
+          activeSpeechId,
+        );
+        return;
+      }
+      if (!activeTurnId || (effect.turnId && effect.turnId !== activeTurnId)) {
+        console.warn(
+          "TTS WAV ignored: turn_id mismatch or no active turn",
+          effect.turnId,
+          activeTurnId,
+        );
         return;
       }
 
@@ -218,9 +246,9 @@ export const useCompanionEventBridge = ({
       } else {
         setStatusText("speaking");
         bubbles.clearBubbleTimer();
-        dialogueStream.startReveal(effect.operationId);
+        dialogueStream.startReveal(activeTurnId);
         audio.playWav(effect.ttsWavPath, () => {
-          if (dialogueStream.getCurrentTurnId() === effect.operationId) {
+          if (dialogueStream.getCurrentTurnId() === activeTurnId) {
             setStatusText("ready");
             bubbles.scheduleBubbleHide(1500);
           }

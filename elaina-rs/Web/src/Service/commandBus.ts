@@ -1628,8 +1628,14 @@ export const commandBus = {
       ...request,
     }),
 
-  synthesizeSpeech: (text: string, mood: string) =>
-    dispatchProtocolCommand("engine.multimodal", "speech_synthesize", { text, mood }, "task").then(
+  synthesizeSpeech: (text: string, mood: string, turnId?: string, voiceLanguage?: string) =>
+    dispatchProtocolCommand("engine.multimodal", "speech_synthesize", {
+      text,
+      mood,
+      ...(turnId ? { turn_id: turnId } : {}),
+      ...(voiceLanguage ? { voice_language: voiceLanguage } : {}),
+      ...(turnId ? { origin: "companion_dialogue" } : {}),
+    }, "task").then(
       () => undefined,
     ),
 

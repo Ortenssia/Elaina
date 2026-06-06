@@ -185,7 +185,9 @@ export function MainWindow() {
 
     if (speak && speech && voiceEnabled) {
       speechBubbles.clearBubbleTimer();
-      void companionVoice.speakText(speech, voiceOverride?.mood ?? result.mood);
+      const currentTurnId = dialogueStream.getCurrentTurnId() ?? undefined;
+      const voiceLanguage = runtimeConfig?.companion.tts_speech_language ?? undefined;
+      void companionVoice.speakText(speech, voiceOverride?.mood ?? result.mood, currentTurnId, voiceLanguage);
     } else {
       dialogueStream.revealFullText();
     }

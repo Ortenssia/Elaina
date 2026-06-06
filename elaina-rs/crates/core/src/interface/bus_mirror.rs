@@ -110,33 +110,71 @@ pub(crate) fn mirror_multimodal_event(
     Option<ProtocolError>,
 ) {
     match event {
-        MultimodalEvent::TtsSynthesized { wav_path } => (
-            "engine.multimodal",
-            EventKind::OutputDelta,
-            OperationStatus::Delta,
-            serde_json::json!({
+        MultimodalEvent::TtsSynthesized { wav_path, turn_id, voice_language } => {
+            let mut payload = serde_json::json!({
                 "domain": "multimodal",
                 "event": "tts_synthesized",
                 "capability_id": "capability.speech_synthesis",
                 "wav_path": wav_path
-            }),
-            None,
-        ),
-        MultimodalEvent::TtsError { text } => (
-            "engine.multimodal",
-            EventKind::OutputDelta,
-            OperationStatus::Delta,
-            serde_json::json!({
+            });
+            if let Some(ref tid) = turn_id {
+                payload["turn_id"] = serde_json::json!(tid);
+            }
+            if let Some(ref lang) = voice_language {
+                payload["voice_language"] = serde_json::json!(lang);
+            }
+            (
+                "engine.multimodal",
+                EventKind::OutputDelta,
+                OperationStatus::Delta,
+                payload,
+                None,
+            )
+        },
+        MultimodalEvent::TtsError { text, turn_id, voice_language } => {
+            let mut payload = serde_json::json!({
                 "domain": "multimodal",
                 "event": "tts_error",
                 "capability_id": "capability.speech_synthesis"
-            }),
-            Some(ProtocolError::new(
-                ProtocolErrorKind::ProviderUnavailable,
-                "tts.legacy_error",
-                text,
-            )),
-        ),
+            });
+            if let Some(ref tid) = turn_id {
+                payload["turn_id"] = serde_json::json!(tid);
+            }
+            if let Some(ref lang) = voice_language {
+                payload["voice_language"] = serde_json::json!(lang);
+            }
+            (
+                "engine.multimodal",
+                EventKind::OutputDelta,
+                OperationStatus::Delta,
+                payload,
+                Some(ProtocolError::new(
+                    ProtocolErrorKind::ProviderUnavailable,
+                    "tts.legacy_error",
+                    text,
+                )),
+            )
+        },
+        MultimodalEvent::TtsCancelled { turn_id, voice_language } => {
+            let mut payload = serde_json::json!({
+                "domain": "multimodal",
+                "event": "tts_cancelled",
+                "capability_id": "capability.speech_synthesis"
+            });
+            if let Some(ref tid) = turn_id {
+                payload["turn_id"] = serde_json::json!(tid);
+            }
+            if let Some(ref lang) = voice_language {
+                payload["voice_language"] = serde_json::json!(lang);
+            }
+            (
+                "engine.multimodal",
+                EventKind::OutputDelta,
+                OperationStatus::Cancelled,
+                payload,
+                None,
+            )
+        },
         MultimodalEvent::AsrResult { text } => (
             "engine.multimodal",
             EventKind::OutputDelta,

@@ -40,8 +40,26 @@ pub enum DialogueEvent {
 
 #[derive(Clone, Debug, Serialize)]
 pub enum MultimodalEvent {
-    TtsSynthesized { wav_path: String },
-    TtsError { text: String },
+    TtsSynthesized {
+        wav_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice_language: Option<String>,
+    },
+    TtsError {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice_language: Option<String>,
+    },
+    TtsCancelled {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice_language: Option<String>,
+    },
     AsrResult { text: String },
     VisionResult { summary: String },
     LipSync { mouth_open: f64 },
