@@ -1794,6 +1794,23 @@ Closure and commit checkpoint:
 - Keep Step 27 blocked if the bounded timeout still expires or the engine
   process fails.
 
+### Step 27C: Isolate The Main WebView2 Profile
+
+Implementation/verification:
+
+- Give the configured main Tauri window an explicit profile-specific
+  `dataDirectory`.
+- Keep the existing `additionalBrowserArgs` behavior unchanged.
+- Build and launch the current debug desktop executable, then require a
+  sustained process with a successfully created WebView and no
+  `HRESULT(0x800700AA)` resource-in-use error.
+
+Closure and commit checkpoint:
+
+- Commit the main-profile isolation separately after a real debug launch
+  creates the WebView successfully.
+- Resume the Step 27 live UI matrix only after the window is usable.
+
 ## Verification Plan
 
 Planned automated commands:
@@ -3246,11 +3263,20 @@ Verified:
 - Strict mixed-language preflight rejected a Japanese Style-Bert request
   containing Latin model-name text and a Japanese GPT-SoVITS request
   containing Latin `SoVITS` text before either request reached an engine.
+- Higgs Audio V3 passed selected-provider English synthesis with Elaina's
+  Neutral reference audio and `fallback_used=false`; evidence:
+  `tts_provider_smoke_20260606_184053.json`.
+- Built the current debug desktop application with
+  `cargo build -p elaina-tauri`.
+- The current debug executable reached backend bootstrap, but repeated real
+  launches failed to create the main WebView with
+  `HRESULT(0x800700AA): requested resource is in use`.
 
 Real-run result:
 
-- Partially passed. Style-Bert-VITS2-JP-Extra and both GPT-SoVITS versions
-  completed live selected-provider synthesis with no fallback.
+- Provider matrix passed. Style-Bert-VITS2-JP-Extra, both GPT-SoVITS versions,
+  and Higgs Audio V3 completed live selected-provider synthesis with no
+  fallback.
 - Higgs Audio V3 started and accepted the request, but returned HTTP 500 while
   lazily loading its model:
   `multimodalart/higgs-audio-v3-tts-4b-transformers does not appear to have a
@@ -3274,6 +3300,9 @@ Real-run result:
   effects remains incomplete. Step 26's behavioral regression gate covers
   these contracts in automation, but it does not replace the required live UI
   matrix.
+- The live UI matrix cannot begin because the current debug process remains
+  alive without a usable main WebView. Step 27C must isolate the main WebView2
+  profile first.
 
 Deployment or Startup sync result:
 
@@ -3294,11 +3323,17 @@ Problems encountered:
 - The existing Higgs adapter hardcodes the compatibility repository as if it
   also owned the weights and forces `.to("cuda")`; both assumptions must be
   repaired before live synthesis can be considered valid.
+- Repeated debug desktop launches reached backend bootstrap but logged
+  `failed to create webview: WebView2 error: HRESULT(0x800700AA)`. Stopping
+  identifiable stale WebView2 processes did not resolve it. The Tauri schema
+  notes that Windows WebViews using different `additionalBrowserArgs` settings
+  require distinct data directories.
 
 Remaining risks/follow-up:
 
 - Higgs asset installation and selected-provider synthesis are complete in
   Steps 27A and 27B.
+- Complete Step 27C so the main desktop WebView can be created reliably.
 - Run the remaining live UI mode and interruption scenarios with the managed
   services online.
 - Only after every mandatory scenario passes, build the Windows release,
