@@ -1835,6 +1835,29 @@ Closure and commit checkpoint:
   checks pass.
 - Keep Step 27 blocked on the remaining interactive live UI matrix.
 
+### Step 27E: Recover A Stale Style-Bert PyOpenJTalk Worker
+
+Implementation/verification:
+
+- Treat the Style-Bert FastAPI process and its PyOpenJTalk worker connection as
+  separate runtime-health boundaries. A listening port `5000` alone does not
+  prove that Japanese text preprocessing is usable.
+- Add one bounded reconnect-and-retry path around PyOpenJTalk worker dispatch
+  when the existing worker socket is closed, aborted, reset, or timed out.
+- Close and clear the stale global worker client before reinitializing it.
+- Do not retry model inference errors, malformed requests, or arbitrary engine
+  failures, and do not fall back to a different TTS provider.
+- Verify the reconnect path directly by invalidating the worker connection and
+  confirming a later Japanese preprocessing request succeeds.
+- Restart the managed Style-Bert service, run a selected-provider synthesis,
+  and repeat the real desktop startup speech path.
+
+Closure and commit checkpoint:
+
+- Commit the worker-recovery repair separately after direct and selected-
+  provider live synthesis pass.
+- Keep Step 27 blocked on the remaining interactive live UI matrix.
+
 ## Verification Plan
 
 Planned automated commands:
@@ -3366,6 +3389,11 @@ Problems encountered:
   where both the event and current state lacked a turn ID. The backend
   explicitly supports standalone speech without a turn, so Step 27D must keep
   strict dialogue identity while permitting the all-no-turn standalone case.
+- A post-Step-27D real desktop launch reached a Style-Bert startup synthesis,
+  but the request returned HTTP 500 after the PyOpenJTalk worker connection
+  failed with `WinError 10053`. Port `5000` remained online, proving the
+  existing port-only health view can report a false healthy state. Step 27E
+  must recover the stale worker connection without changing providers.
 
 Remaining risks/follow-up:
 
@@ -3375,6 +3403,8 @@ Remaining risks/follow-up:
 - Rebuild and replay the real desktop UI after Step 27D to confirm a valid
   standalone speech event is no longer discarded by the frontend identity
   gate.
+- Complete Step 27E so Style-Bert remains usable after its PyOpenJTalk worker
+  connection becomes stale.
 - Run the remaining live UI mode and interruption scenarios with the managed
   services online.
 - Only after every mandatory scenario passes, build the Windows release,
