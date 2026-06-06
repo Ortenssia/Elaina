@@ -1748,6 +1748,35 @@ Closure and commit checkpoint:
 - Commit as `step-27-live-tts-startup-closure` only when every mandatory
   scenario passes.
 
+### Step 27A: Repair The Discovered Higgs V3 Model Source
+
+Implementation/verification:
+
+- Replace the stale single-repository assumption in
+  `Voice/Engines/Higgs-Audio/api_higgs.py`.
+- Use `bosonai/higgs-audio-v3-tts-4b` as the official weight source. Preserve
+  the Transformers compatibility implementation from
+  `multimodalart/higgs-audio-v3-tts-4b-transformers` only where the installed
+  runtime still requires its custom `generate_speech` model class.
+- Make the weight source, compatibility source, cache behavior, and device
+  placement explicit and environment-configurable.
+- Do not force the complete BF16 model onto the laptop GPU. Use automatic
+  placement/offload or fail with an actionable capacity error.
+- Return an actionable service error when required model assets are absent
+  instead of presenting the condition as an opaque synthesis failure.
+- Verify Python syntax and service startup before permitting the approximately
+  9.32 GB official weight download.
+- After the official assets are installed, rerun the Higgs selected-provider
+  smoke request with `fallback_used=false`, then resume the Step 27 live UI
+  matrix.
+
+Closure and commit checkpoint:
+
+- Commit the adapter repair separately before downloading external model
+  assets.
+- Keep Step 27 blocked until Higgs completes live synthesis and the remaining
+  UI scenarios pass.
+
 ## Verification Plan
 
 Planned automated commands:
@@ -3213,6 +3242,12 @@ Real-run result:
   code only. It contains neither `pytorch_model.bin` nor `model.safetensors`;
   therefore the current machine cannot complete Higgs synthesis without the
   external model-weight asset.
+- Follow-up inspection found that the configured
+  `multimodalart/higgs-audio-v3-tts-4b-transformers` repository is a
+  Transformers compatibility source without weights. The official Boson AI
+  weight repository is `bosonai/higgs-audio-v3-tts-4b`, currently published as
+  a 9.32 GB Safetensors model. Step 27A must separate these two responsibilities
+  before a model download is attempted.
 - Live UI verification for instant text, voice-synchronized text, polite stop,
   replacement, direct interruption, and interruption-aware relationship
   effects remains incomplete. Step 26's behavioral regression gate covers
@@ -3235,11 +3270,17 @@ Problems encountered:
   `D:\XAnyLabeling\cache\huggingface\hub\models--multimodalart--higgs-audio-v3-tts-4b-transformers\snapshots\30f01593ee6a12efa586c92455afe4b76e45095d`
   contains no model weight file, and the corresponding `.no_exist` record
   confirms several absent tokenizer support files.
+- The existing Higgs adapter hardcodes the compatibility repository as if it
+  also owned the weights and forces `.to("cuda")`; both assumptions must be
+  repaired before live synthesis can be considered valid.
 
 Remaining risks/follow-up:
 
 - Install the complete Higgs Audio V3 model weights, then rerun its
   selected-provider smoke request and confirm `fallback_used=false`.
+- Complete Step 27A before installing the weights so the download targets the
+  official repository and the runtime does not immediately fail from forced
+  GPU-only placement.
 - Run the remaining live UI mode and interruption scenarios with the managed
   services online.
 - Only after every mandatory scenario passes, build the Windows release,
