@@ -3105,27 +3105,57 @@ Commit:
 
 Changed:
 
-- Pending implementation.
+- Added `npm run check:tts-regression`, a named behavioral matrix that executes
+  ten focused Rust contracts plus the frontend speech lifecycle checks.
+- Replaced frontend JSX string inspection with pure behavior checks for
+  editable input/independent submission lock, playback completion vs failure,
+  and strict parent-turn/child-speech acceptance with stale rejection.
+- Extracted atomic cache publication into a testable transaction and added
+  executable tests proving cancellation before write or rename exposes neither
+  a temporary nor final cache file.
+- Removed the old TTS source-shape assertions from the release gate. The gate
+  now only ensures the behavioral matrix and selected-provider smoke entries
+  remain available.
+- Added `npm run smoke:tts-provider` / `tts_provider_smoke`, which dispatches a
+  unique request through exactly the selected `TtsService` provider and writes
+  evidence without cross-engine fallback.
 
 Verified:
 
-- Pending implementation.
+- `npm run check:tts-regression` passed all ten named Rust behaviors and the
+  frontend lifecycle/identity/submission policy checks.
+- `cargo test --workspace` passed: `elaina-core` 357 passed / 7 ignored and
+  `elaina-tauri` 1 passed.
+- `cargo check --workspace`, `cargo check -p elaina-core --bin
+  tts_provider_smoke`, `cargo test -p elaina-core
+  service::speech::tts::tests`, `npm run build`, `npm run
+  check:release-gate`, `cargo build -p elaina-tauri`,
+  `node scripts/check-planning-record.mjs`, and `git diff --check` passed.
 
 Real-run result:
 
-- Pending implementation.
+- `target/debug/elaina-tauri.exe --dev-mode` started successfully on
+  2026-06-07 (PID 13896), remained alive through the smoke interval, and was
+  then stopped by the verification command.
 
 Problems encountered:
 
-- Pending implementation.
+- The first frontend build correctly found that TypeScript could not infer a
+  non-null active turn from the pure identity predicate. The accepted turn ID
+  is now explicitly retained after validation; the repeated build passed.
+- Existing Rust incremental hard-link, unused helper/import, and Vite
+  dynamic-import/chunk-size warnings remain unrelated.
 
 Remaining risks/follow-up:
 
-- Pending implementation.
+- The selected-provider smoke command is compiled and governed but intentionally
+  awaits the live managed-service matrix in Step 27.
+- Real application playback/reveal, interruption, and Startup-launched provider
+  scenarios remain Step 27 acceptance work.
 
 Commit:
 
-- Pending implementation.
+- `step-26-behavioral-tts-regression-gate`
 
 ### Result Record 27: Live TTS Matrix And Startup Closure
 

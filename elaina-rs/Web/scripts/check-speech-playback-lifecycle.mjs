@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { resolveChatSubmissionPolicy } from "../src/Service/chatSubmissionPolicy.ts";
+import { acceptsSpeechPlayback } from "../src/Service/speechPlaybackIdentity.ts";
 import { transitionSpeechPlaybackPhase } from "../src/Service/speechPlaybackLifecycle.ts";
 
 const run = (...events) =>
@@ -38,21 +39,27 @@ assert.equal(
   "buffering",
 );
 
-const chatPanelSource = await readFile(
-  new URL("../src/UI/ChatPanel.tsx", import.meta.url),
-  "utf8",
-);
-const inputElement = chatPanelSource.match(/<input[\s\S]*?\/>/)?.[0] ?? "";
-assert.ok(inputElement, "ChatPanel input element must exist");
+assert.deepEqual(resolveChatSubmissionPolicy(true), {
+  inputEditable: true,
+  submitEnabled: false,
+});
+assert.deepEqual(resolveChatSubmissionPolicy(false), {
+  inputEditable: true,
+  submitEnabled: true,
+});
+
 assert.equal(
-  inputElement.includes("disabled={submissionLocked}"),
-  false,
-  "submission lock must not disable typing",
+  acceptsSpeechPlayback("speech-1", "turn-1", "speech-1", "turn-1"),
+  true,
 );
-assert.match(
-  chatPanelSource,
-  /<button[\s\S]*?disabled=\{submissionLocked\}[\s\S]*?>[\s\S]*?诉说/,
-  "submission lock must continue disabling the send button",
-);
+for (const staleIdentity of [
+  ["speech-old", "turn-1", "speech-1", "turn-1"],
+  ["speech-1", "turn-old", "speech-1", "turn-1"],
+  ["speech-1", undefined, "speech-1", "turn-1"],
+  ["speech-1", "turn-1", null, "turn-1"],
+  ["speech-1", "turn-1", "speech-1", null],
+]) {
+  assert.equal(acceptsSpeechPlayback(...staleIdentity), false);
+}
 
 console.log("speech playback lifecycle checks passed");

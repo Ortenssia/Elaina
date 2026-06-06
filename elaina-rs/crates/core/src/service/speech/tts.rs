@@ -257,31 +257,11 @@ impl TtsService {
             }
         }
 
-        // Atomic cache publication: write to a temporary file first,
-        // then rename to the final path. This prevents partial WAV files
-        // from being served if the process crashes mid-write or a
-        // concurrent reader hits the file during write.
-        if let Some(ref flag) = cancellation_flag {
-            if flag.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(crate::AppError::Api(
-                    "TTS synthesis cancelled before writing cache".into(),
-                ));
-            }
-        }
-
-        let tmp_path = cache_path.with_extension("tmp");
-        std::fs::write(&tmp_path, &bytes)?;
-
-        if let Some(ref flag) = cancellation_flag {
-            if flag.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(crate::AppError::Api(
-                    "TTS synthesis cancelled before final rename".into(),
-                ));
-            }
-        }
-
-        std::fs::rename(&tmp_path, &cache_path)?;
+        publish_cache_atomically(&cache_path, &bytes, || {
+            cancellation_flag
+                .as_ref()
+                .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        })?;
         Ok(cache_path.to_string_lossy().to_string())
     }
 
@@ -543,6 +523,31 @@ fn fnv1a_64(data: &[u8]) -> u64 {
     hash
 }
 
+fn publish_cache_atomically(
+    cache_path: &std::path::Path,
+    bytes: &[u8],
+    mut is_cancelled: impl FnMut() -> bool,
+) -> Result<()> {
+    if is_cancelled() {
+        return Err(crate::AppError::Api(
+            "TTS synthesis cancelled before writing cache".into(),
+        ));
+    }
+
+    let tmp_path = cache_path.with_extension("tmp");
+    std::fs::write(&tmp_path, bytes)?;
+
+    if is_cancelled() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(crate::AppError::Api(
+            "TTS synthesis cancelled before final rename".into(),
+        ));
+    }
+
+    std::fs::rename(&tmp_path, cache_path)?;
+    Ok(())
+}
+
 fn preflight_voice_text_for_synthesis(text: &str, voice_language: &str) -> Result<Option<String>> {
     match validate_voice_text(text, voice_language) {
         VoiceTextValidationResult::Ready(cleaned) => Ok(Some(cleaned)),
@@ -745,6 +750,8 @@ mod tests {
     use super::super::tts_providers::{is_speakable_text, normalize_tts_provider};
     use super::fnv1a_64;
     use super::preflight_voice_text_for_synthesis;
+    use super::publish_cache_atomically;
+    use std::cell::Cell;
 
     #[test]
     fn fnv1a_64_is_deterministic() {
@@ -919,45 +926,43 @@ mod tests {
     }
 
     #[test]
-    fn atomic_cache_publication_uses_tmp_extension() {
-        // Regression: the synthesize method writes to a .tmp file first
-        // then renames to the final path. Verify the tmp extension swap
-        // produces a distinct path from the final cache file.
-        let cache_dir = std::env::temp_dir().join("elaina_tts_gate_test");
-        std::fs::create_dir_all(&cache_dir).ok();
+    fn cancelled_cache_publication_never_exposes_final_or_temporary_file() {
+        let cache_dir =
+            std::env::temp_dir().join(format!("elaina_tts_cancel_gate_{}", std::process::id()));
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let bytes = b"RIFF\x00\x00\x00\x00WAVE";
 
-        let cache_key = "elaina_rs_0123456789abcdef.wav";
-        let cache_path = cache_dir.join(cache_key);
-        let tmp_path = cache_path.with_extension("tmp");
+        let before_write = cache_dir.join("before_write.wav");
+        assert!(publish_cache_atomically(&before_write, bytes, || true).is_err());
+        assert!(!before_write.exists());
+        assert!(!before_write.with_extension("tmp").exists());
 
-        assert_eq!(
-            tmp_path.extension().and_then(|e| e.to_str()),
-            Some("tmp"),
-            "Temporary cache file must use .tmp extension"
-        );
-        assert_ne!(
-            tmp_path, cache_path,
-            "The .tmp path must differ from the final cache path"
-        );
+        let before_rename = cache_dir.join("before_rename.wav");
+        let checks = Cell::new(0);
+        assert!(publish_cache_atomically(&before_rename, bytes, || {
+            checks.set(checks.get() + 1);
+            checks.get() == 2
+        })
+        .is_err());
+        assert!(!before_rename.exists());
+        assert!(!before_rename.with_extension("tmp").exists());
 
-        // Simulate the write-then-rename pattern
-        let test_bytes = b"RIFF\x00\x00\x00\x00WAVE";
-        std::fs::write(&tmp_path, test_bytes).unwrap();
-        assert!(tmp_path.exists(), "tmp file must exist after write");
+        std::fs::remove_dir_all(cache_dir).ok();
+    }
 
-        std::fs::rename(&tmp_path, &cache_path).unwrap();
-        assert!(!tmp_path.exists(), "tmp file must be gone after rename");
-        assert!(
-            cache_path.exists(),
-            "final cache file must exist after rename"
-        );
-        assert_eq!(
-            std::fs::read(&cache_path).unwrap(),
-            test_bytes,
-            "final file content must match what was written to tmp"
-        );
+    #[test]
+    fn successful_cache_publication_atomically_exposes_complete_file() {
+        let cache_dir =
+            std::env::temp_dir().join(format!("elaina_tts_publish_gate_{}", std::process::id()));
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let cache_path = cache_dir.join("complete.wav");
+        let bytes = b"RIFF\x00\x00\x00\x00WAVE";
 
-        // Clean up
-        std::fs::remove_dir_all(&cache_dir).ok();
+        publish_cache_atomically(&cache_path, bytes, || false).unwrap();
+
+        assert!(!cache_path.with_extension("tmp").exists());
+        assert_eq!(std::fs::read(&cache_path).unwrap(), bytes);
+
+        std::fs::remove_dir_all(cache_dir).ok();
     }
 }

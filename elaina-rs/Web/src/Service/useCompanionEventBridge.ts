@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { commandBus, type DialogueTextOptions } from "./commandBus";
 import { wireCompanionEventBus, type ObjectEventEnvelope } from "./eventBus";
 import { applyObjectRuntimeEvent, createObjectRuntimeState } from "./objectRuntimeState";
+import { acceptsSpeechPlayback } from "./speechPlaybackIdentity";
 import type { TtsServiceStatus } from "./tts";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 
@@ -238,24 +239,17 @@ export const useCompanionEventBridge = ({
       const activeTurnId = dialogueStream.getCurrentTurnId();
       const activeSpeechId = activeSpeechOperationIdRef.current;
 
-      // Two-key identity check: speech_id must match the active speech operation,
-      // and turn_id must match the active dialogue turn.
-      if (activeSpeechId && effect.operationId !== activeSpeechId) {
+      if (!acceptsSpeechPlayback(effect.operationId, effect.turnId, activeSpeechId, activeTurnId)) {
         console.warn(
-          "TTS WAV ignored: speech_id mismatch",
+          "TTS WAV ignored: stale speech or turn identity",
           effect.operationId,
-          activeSpeechId,
-        );
-        return;
-      }
-      if (!activeTurnId || (effect.turnId && effect.turnId !== activeTurnId)) {
-        console.warn(
-          "TTS WAV ignored: turn_id mismatch or no active turn",
           effect.turnId,
+          activeSpeechId,
           activeTurnId,
         );
         return;
       }
+      const playbackTurnId = activeTurnId as string;
 
       if (!effect.ttsWavPath) {
         setStatusText("ready");
@@ -264,7 +258,7 @@ export const useCompanionEventBridge = ({
         setStatusText("speaking");
         bubbles.clearBubbleTimer();
         const finishPlayback = () => {
-          if (dialogueStream.getCurrentTurnId() !== activeTurnId) return;
+          if (dialogueStream.getCurrentTurnId() !== playbackTurnId) return;
           dialogueStream.revealFullText();
           setStatusText("ready");
           bubbles.scheduleBubbleHide(1500);
@@ -273,14 +267,14 @@ export const useCompanionEventBridge = ({
         // begins (via the onStart callback), not when the WAV arrives.
         const callbacks: CompanionAudioPlaybackCallbacks = {
           speechId: effect.operationId,
-          turnId: activeTurnId,
+          turnId: playbackTurnId,
           onCompleted: finishPlayback,
           onStarted: () => {
             audio.transitionSpeechPlayback("reveal_started");
-            dialogueStream.startReveal(activeTurnId);
+            dialogueStream.startReveal(playbackTurnId);
           },
           onTimeUpdate: (currentTime, duration) => {
-            dialogueStream.updateRevealPacing(activeTurnId, currentTime, duration);
+            dialogueStream.updateRevealPacing(playbackTurnId, currentTime, duration);
           },
           onFailed: finishPlayback,
           onStopped: finishPlayback,
