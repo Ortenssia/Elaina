@@ -299,6 +299,12 @@ impl AppRuntime {
         }
     }
 
+    /// Take and clear the one-shot interruption cue from the Lumos engine.
+    /// Returns a context string for the dialogue prompt, or `None` if no cue is pending.
+    pub fn take_interruption_cue(&self) -> Option<String> {
+        self.lumos.write().ok()?.take_interruption_cue()
+    }
+
     /// Get a snapshot of the current life state.
     pub fn life_state_snapshot(&self) -> Result<serde_json::Value> {
         self.lumos

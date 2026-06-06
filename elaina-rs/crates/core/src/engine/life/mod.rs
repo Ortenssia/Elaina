@@ -24,7 +24,7 @@ use crate::domain::life::rules::{
     dialogue_style_for_state, effect_label_for_emotion_event, expression_id_for_mood,
     monologue_for_emotion_event, need_value, rhythm_weighted_dominant_need, voice_tone_for_mood,
 };
-use crate::domain::life::state::{LifeConfig, LifeEventRecord, LifeState};
+use crate::domain::life::state::{InterruptionCue, LifeConfig, LifeEventRecord, LifeState};
 use crate::domain::life::time_awareness::{TimeContext, TimePhase};
 use crate::infra::life_persistence;
 
@@ -249,6 +249,26 @@ impl LumosEngine {
             }
             EmotionEventKind::UserInterruption => {
                 self.state.relationship.record_user_interruption();
+                // Set one-shot interruption cue for the next dialogue prompt
+                let consecutive = self
+                    .state
+                    .interruption_cue
+                    .as_ref()
+                    .map(|prev| {
+                        let elapsed = (now - prev.timestamp).num_seconds();
+                        if elapsed <= 60 {
+                            prev.consecutive_count + 1
+                        } else {
+                            1
+                        }
+                    })
+                    .unwrap_or(1);
+                self.state.interruption_cue = Some(InterruptionCue {
+                    timestamp: now,
+                    mood_at_interruption: self.state.emotion.mood_label().to_string(),
+                    relationship_phase: self.state.relationship.phase.as_str().to_string(),
+                    consecutive_count: consecutive,
+                });
                 Vec::new()
             }
             _ => Vec::new(),
@@ -258,6 +278,26 @@ impl LumosEngine {
         if let Err(error) = life_persistence::save_life_state(&self.state, &self.state_path) {
             tracing::warn!("Failed to persist life state after emotion event: {error}");
         }
+    }
+
+    /// Take and clear the one-shot interruption cue, if present.
+    /// Returns a human-readable context string suitable for the dialogue prompt,
+    /// or `None` if no cue is pending.
+    pub fn take_interruption_cue(&mut self) -> Option<String> {
+        let cue = self.state.interruption_cue.take()?;
+        // Persist the cleared state
+        if let Err(error) = life_persistence::save_life_state(&self.state, &self.state_path) {
+            tracing::warn!("Failed to persist life state after consuming interruption cue: {error}");
+        }
+        let consecutive_note = if cue.consecutive_count > 1 {
+            format!(", consecutive {}", cue.consecutive_count)
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "user interrupted during playback (mood: {}, phase: {}{})",
+            cue.mood_at_interruption, cue.relationship_phase, consecutive_note,
+        ))
     }
 
     /// Get a snapshot of current life state as a JSON value.
@@ -939,5 +979,73 @@ mod tests {
         let changed = engine.tick(now);
 
         assert!(!changed);
+    }
+
+    #[test]
+    fn user_interruption_sets_cue_with_mood_and_phase() {
+        let world_dir = test_world_dir("interruption_cue");
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
+
+        engine.record_emotion_event(EmotionEventKind::UserInterruption);
+
+        assert!(engine.state.interruption_cue.is_some());
+        let cue = engine.state.interruption_cue.as_ref().unwrap();
+        assert_eq!(cue.consecutive_count, 1);
+        assert!(!cue.mood_at_interruption.is_empty());
+        assert!(!cue.relationship_phase.is_empty());
+    }
+
+    #[test]
+    fn take_interruption_cue_clears_state_and_returns_context() {
+        let world_dir = test_world_dir("take_cue");
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
+
+        engine.record_emotion_event(EmotionEventKind::UserInterruption);
+        assert!(engine.state.interruption_cue.is_some());
+
+        let context = engine.take_interruption_cue();
+        assert!(context.is_some());
+        let text = context.unwrap();
+        assert!(text.contains("interrupted during playback"));
+
+        // Cue should be cleared now
+        assert!(engine.state.interruption_cue.is_none());
+
+        // Second take returns None
+        assert!(engine.take_interruption_cue().is_none());
+    }
+
+    #[test]
+    fn consecutive_interruptions_within_60s_escalate_count() {
+        let world_dir = test_world_dir("consecutive_interruption");
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
+
+        engine.record_emotion_event(EmotionEventKind::UserInterruption);
+        assert_eq!(engine.state.interruption_cue.as_ref().unwrap().consecutive_count, 1);
+
+        // Second interruption within 30 seconds
+        engine.record_emotion_event(EmotionEventKind::UserInterruption);
+        assert_eq!(engine.state.interruption_cue.as_ref().unwrap().consecutive_count, 2);
+
+        // Third interruption within 30 seconds
+        engine.record_emotion_event(EmotionEventKind::UserInterruption);
+        assert_eq!(engine.state.interruption_cue.as_ref().unwrap().consecutive_count, 3);
+    }
+
+    #[test]
+    fn interruption_after_60s_resets_consecutive_count() {
+        let world_dir = test_world_dir("interruption_reset");
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
+
+        engine.record_emotion_event(EmotionEventKind::UserInterruption);
+        assert_eq!(engine.state.interruption_cue.as_ref().unwrap().consecutive_count, 1);
+
+        // Manually age the cue timestamp to 120 seconds ago
+        if let Some(cue) = engine.state.interruption_cue.as_mut() {
+            cue.timestamp = cue.timestamp - Duration::seconds(120);
+        }
+
+        engine.record_emotion_event(EmotionEventKind::UserInterruption);
+        assert_eq!(engine.state.interruption_cue.as_ref().unwrap().consecutive_count, 1);
     }
 }

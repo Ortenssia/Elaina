@@ -1085,7 +1085,7 @@ Search for TTS cache publication paths without cancellation/stale checks.
 
 Overall status:
 
-- Steps 1–6 complete. Step 7 pending.
+- Steps 1–7 complete. Step 8 pending.
 
 ### Result Record 1: Dialogue/Speech Identity
 
@@ -1375,25 +1375,58 @@ Commit:
 
 Commit:
 
-- Pending implementation.
+- `bd07fd5` step-6-voice-sync-reveal-after-playback-start-confirmation
 
 ### Result Record 7: Interruption Policy
 
 Changed:
 
-- Pending implementation.
+- `crates/core/src/domain/life/state.rs`: Added `InterruptionCue` struct with
+  `timestamp`, `mood_at_interruption`, `relationship_phase`, and
+  `consecutive_count` fields. The struct is `Serialize`/`Deserialize` and
+  stored as `Option<InterruptionCue>` on `LifeState` (already added in prior
+  session).
+- `crates/core/src/engine/life/mod.rs`: In `record_emotion_event(UserInterruption)`,
+  the engine now sets `state.interruption_cue = Some(InterruptionCue { ... })`
+  with current mood, relationship phase, and a consecutive count that
+  increments when interruptions are within 60 seconds and resets otherwise.
+  Added `take_interruption_cue()` method that returns a human-readable context
+  string and clears the cue (with persistence). Added 4 new tests: cue
+  creation with mood/phase, take-and-clear semantics, consecutive escalation
+  within 60s, and reset after 60s gap.
+- `crates/core/src/runtime/mod.rs`: Added `take_interruption_cue()` on
+  `AppRuntime` that delegates to `LumosEngine.take_interruption_cue()` through
+  the `RwLock`.
+- `crates/tauri/src/commands/protocol.rs`: Before dispatching `DialogueSendText`
+  or `DialogueSendAudio`, the handler now calls `runtime.take_interruption_cue()`
+  and, if a cue is pending, injects `[INTERRUPTION_CUE: <context>]` into the
+  command payload's `audio_context` field. This threads the cue through the
+  existing dialogue pipeline without any signature changes.
+- `crates/core/src/service/dialogue/prompt_builder.rs`: Added
+  `extract_interruption_cue()` helper that parses the `[INTERRUPTION_CUE: ...]`
+  tag from the audio context. In `build_dialogue_prompt_with_time_context`,
+  when a cue is detected, a `# 中断提示 (Interruption Cue)` section is injected
+  into the system prompt instructing the LLM to naturally acknowledge the
+  interruption once, without repeating or over-apologizing. Added 4 new tests:
+  tag extraction, no-tag returns None, system prompt includes hint with cue,
+  system prompt omits hint without cue.
 
 Verified:
 
-- Pending implementation.
+- `cargo check --workspace`: passed (3 warnings, all pre-existing dead code).
+- `cargo test --workspace`: 352 passed, 7 ignored, 0 failed.
+- `npm --prefix Web run build`: passed all checks and built successfully.
+- 8 new tests: 4 in `engine::life` (cue creation, take-and-clear, consecutive
+  escalation, 60s reset) and 4 in `service::dialogue::prompt_builder` (tag
+  extraction, no-tag, prompt injection with cue, prompt omission without cue).
 
 Problems:
 
-- Pending implementation.
+- None encountered during implementation.
 
 Commit:
 
-- Pending implementation.
+- Pending.
 
 ### Result Record 8: Provider Readiness
 

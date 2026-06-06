@@ -41,6 +41,11 @@ pub struct LifeState {
     pub narrative: LifeNarrativeState,
     #[serde(default)]
     pub environment: EnvironmentState,
+    /// One-shot cue set when the user interrupts during playback/reveal.
+    /// Consumed by the next dialogue prompt to allow natural acknowledgment.
+    /// Expired after use.
+    #[serde(default)]
+    pub interruption_cue: Option<InterruptionCue>,
 }
 
 impl Default for LifeState {
@@ -60,8 +65,25 @@ impl Default for LifeState {
             intents: LifeIntentState::default(),
             narrative: LifeNarrativeState::default(),
             environment: EnvironmentState::default(),
+            interruption_cue: None,
         }
     }
+}
+
+/// One-shot cue set when the user interrupts during playback/reveal.
+/// Consumed by the next dialogue prompt to allow natural acknowledgment.
+/// Expired after use.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InterruptionCue {
+    /// When the interruption happened.
+    pub timestamp: DateTime<Utc>,
+    /// The character's mood at the time of interruption.
+    pub mood_at_interruption: String,
+    /// The relationship phase at the time of interruption.
+    pub relationship_phase: String,
+    /// Running count of interruptions within the last 60 seconds (for escalation).
+    #[serde(default)]
+    pub consecutive_count: u32,
 }
 
 /// Configuration for the Lumos Engine.

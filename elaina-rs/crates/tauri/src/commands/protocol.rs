@@ -40,6 +40,35 @@ pub async fn dispatch_app_command(
     let restore_main_window = prepare_transport_side_effects(&app, &command).await;
     let should_sync_runtime_config = matches!(&command.kind, CommandKind::SettingsWrite);
 
+    // Before dispatching a dialogue send, inject any pending interruption cue
+    // into the audio_context so the dialogue prompt can acknowledge it.
+    let command = if matches!(&command.kind, CommandKind::DialogueSendText | CommandKind::DialogueSendAudio) {
+        if let Some(cue) = runtime.take_interruption_cue() {
+            let mut enriched = command.clone();
+            if let Some(payload) = enriched.payload.as_object_mut() {
+                let existing = payload
+                    .get("audio_context")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let tag = format!("[INTERRUPTION_CUE: {}]", cue);
+                let augmented = if existing.is_empty() {
+                    tag
+                } else {
+                    format!("{}\n{}", existing, tag)
+                };
+                payload.insert(
+                    "audio_context".to_string(),
+                    serde_json::Value::String(augmented),
+                );
+            }
+            enriched
+        } else {
+            command
+        }
+    } else {
+        command
+    };
+
     let result = match runtime
         .dispatch_authorized(command.clone(), security_decision)
         .await

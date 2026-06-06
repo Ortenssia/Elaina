@@ -117,6 +117,17 @@ pub fn build_dialogue_prompt_with_time_context(
         ));
     }
 
+    // Interruption cue: if the user interrupted during playback/reveal,
+    // inject a hint so the LLM can naturally acknowledge it once.
+    if let Some(cue_text) = extract_interruption_cue(audio_context) {
+        system_prompt.push_str(&format!(
+            "# 中断提示 (Interruption Cue)\n\
+             用户刚才在你说话时中断了播放（{}）。你可以在回复开头自然地、简短地注意到这一点，\
+             但不要重复提及、不要抱怨、不要过度道歉。语气取决于当前心情和亲密度。\n\n",
+            cue_text
+        ));
+    }
+
     system_prompt.push_str("----------------------------------------\n");
     system_prompt.push_str(base_system_prompt);
     let voice_lang = &config.companion.tts_speech_language;
@@ -286,6 +297,16 @@ fn intimacy_level_zh(score: f64, traveler_name: &str) -> String {
     }
 }
 
+/// Extract the interruption cue text from an audio context string, if present.
+/// The cue is injected by the protocol handler as `[INTERRUPTION_CUE: ...]`.
+fn extract_interruption_cue(audio_context: &str) -> Option<String> {
+    let marker = "[INTERRUPTION_CUE: ";
+    let start = audio_context.find(marker)?;
+    let rest = &audio_context[start + marker.len()..];
+    let end = rest.find(']')?;
+    Some(rest[..end].to_string())
+}
+
 fn build_messages(memory_context: &MemoryContext, user_payload: &str) -> Vec<Value> {
     let mut messages = Vec::new();
 
@@ -400,5 +421,51 @@ mod tests {
         assert!(prompt
             .system_prompt
             .contains("喜欢安静记录魔法旅行的普通人"));
+    }
+
+    #[test]
+    fn extract_interruption_cue_from_tagged_audio_context() {
+        let ctx = "[INTERRUPTION_CUE: user interrupted during playback (mood: Happy, phase: acquaintance)]";
+        let cue = extract_interruption_cue(ctx);
+        assert!(cue.is_some());
+        assert!(cue.unwrap().contains("mood: Happy"));
+    }
+
+    #[test]
+    fn extract_interruption_cue_returns_none_without_tag() {
+        assert!(extract_interruption_cue("some normal audio").is_none());
+        assert!(extract_interruption_cue("").is_none());
+    }
+
+    #[test]
+    fn prompt_injects_interruption_hint_when_cue_present() {
+        let audio = "[INTERRUPTION_CUE: user interrupted during playback (mood: Happy, phase: acquaintance)]";
+        let prompt = build_dialogue_prompt_with_time_context(
+            &RuntimeConfig::default(),
+            "Base persona",
+            &empty_memory_context(),
+            "你好",
+            "",
+            audio,
+            &TimeContext::default(),
+        );
+
+        assert!(prompt.system_prompt.contains("中断提示"));
+        assert!(prompt.system_prompt.contains("mood: Happy"));
+    }
+
+    #[test]
+    fn prompt_omits_interruption_hint_without_cue() {
+        let prompt = build_dialogue_prompt_with_time_context(
+            &RuntimeConfig::default(),
+            "Base persona",
+            &empty_memory_context(),
+            "你好",
+            "",
+            "",
+            &TimeContext::default(),
+        );
+
+        assert!(!prompt.system_prompt.contains("中断提示"));
     }
 }
