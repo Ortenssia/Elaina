@@ -21,7 +21,7 @@ def test_load_persona_system_prompt_uses_default_when_persona_missing(tmp_path):
     prompt = load_persona_system_prompt(
         _runtime_config(),
         project_root=tmp_path,
-        elaina_dir=tmp_path / "Models" / "Elaina",
+        elaina_dir=tmp_path / "Characters" / "Elaina",
         persona_path=tmp_path / "missing.yaml",
     )
 
@@ -35,7 +35,7 @@ def test_load_persona_system_prompt_merges_skin_extension(tmp_path):
         "persona:\n  system_prompt: BASE PERSONA\n",
         encoding="utf-8",
     )
-    skin_file = tmp_path / "Models" / "Elaina" / "skins" / "haru" / "model.json"
+    skin_file = tmp_path / "Characters" / "Elaina" / "skins" / "haru" / "model.json"
     skin_file.parent.mkdir(parents=True)
     skin_file.write_text("{}", encoding="utf-8")
     (skin_file.parent / "skin_lore.yaml").write_text(
@@ -46,7 +46,7 @@ def test_load_persona_system_prompt_merges_skin_extension(tmp_path):
     prompt = load_persona_system_prompt(
         _runtime_config(skin="skins/haru/model.json"),
         project_root=tmp_path,
-        elaina_dir=tmp_path / "Models" / "Elaina",
+        elaina_dir=tmp_path / "Characters" / "Elaina",
         persona_path=persona_path,
     )
 

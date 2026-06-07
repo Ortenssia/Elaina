@@ -292,7 +292,7 @@ def change_avatar_skin(skin_name: str) -> str:
         if not companion:
             return "Error: Elaina desktop pet instance not found in running application."
 
-        models_dir = PROJECT_ROOT / "Models" / "Elaina"
+        models_dir = PROJECT_ROOT / "Characters" / "Elaina"
         if not models_dir.exists():
             return "Error: Models directory not found."
 
@@ -331,7 +331,7 @@ def change_avatar_skin(skin_name: str) -> str:
             available_names = [c.parent.name for c in candidates]
             return f"Error: No matching skin found for '{skin_name}'. Available skins: {available_names}"
 
-        # Get relative path under Models/Elaina
+        # Get relative path under Characters/Elaina
         rel_path = selected_path.relative_to(models_dir).as_posix()
 
         # Update dynamic settings and persist to disk

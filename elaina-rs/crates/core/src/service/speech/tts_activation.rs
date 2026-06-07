@@ -153,7 +153,14 @@ pub async fn run_activation_transaction(
             );
             ctx.supervisor.stop(&previous.provider).await?;
             if let Some(spec) = previous_spec {
-                wait_for_port_state(spec.port, false, Duration::from_secs(10)).await?;
+                if let Err(_) = wait_for_port_state(spec.port, false, Duration::from_secs(20)).await {
+                    tracing::warn!(
+                        "Previous TTS service port {} did not go offline in time; \
+                         proceeding with engine switch (process was already killed, \
+                         port may be in TIME_WAIT state)",
+                        spec.port
+                    );
+                }
             }
             previous_stopped = true;
         }

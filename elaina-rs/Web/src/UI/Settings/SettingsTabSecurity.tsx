@@ -120,6 +120,28 @@ export const SettingsTabSecurity: React.FC<SettingsTabSecurityProps> = ({
         </div>
       </div>
 
+      {/* Explanation Banner to answer user's question about read-only audit log */}
+      <div className="rounded-xl border border-purple-500/20 bg-purple-950/20 p-3.5 leading-relaxed text-[11px] text-zinc-300 flex flex-col gap-1.5 shadow-[inset_0_0_12px_rgba(168,85,247,0.05)]">
+        <div className="font-bold text-xs text-[var(--elaina-gold)] flex items-center gap-1.5">
+          <span>🛡️</span>
+          <span>安全审计账本说明 / Security Audit Ledger Guide</span>
+        </div>
+        <div className="flex flex-col gap-1.5 text-zinc-400">
+          <p>
+            <strong className="text-zinc-200">1. 为什么审计记录无法开关？</strong><br />
+            此列表为「历史审计账本」（只读操作日志），记录 Elaina 运行时核心 API 及内部调用的调用记录以供安全追溯。由于是历史发生的事实记录，因此不可篡改或关闭。
+          </p>
+          <p>
+            <strong className="text-zinc-200">2. 如何管理主动授权开关？</strong><br />
+            如需配置 Agent 的核心能力权限，请前往左侧的 <strong className="text-[var(--elaina-gold)]">「扩展能力」</strong> 章节，选择相应的 Agent Profile 进行启用或禁用配置。
+          </p>
+          <p>
+            <strong className="text-zinc-200">3. 第三方插件权限控制</strong><br />
+            当加载了第三方插件并请求能力时，下方会自动呈现 <strong className="text-sky-300">「插件授权管理」</strong> 卡片，届时您可以通过其右侧的 <strong className="text-sky-300">GRANT / REVOKE</strong> 按钮动态开启或撤销对该插件的授权。
+          </p>
+        </div>
+      </div>
+
       <button
         onClick={onRefresh}
         className="self-start px-4 py-2 rounded-xl bg-[var(--elaina-primary)]/85 hover:bg-[var(--elaina-primary)] border border-[var(--elaina-primary-light)]/20 text-white font-bold transition-all shadow-[0_2px_8px_rgba(124,92,191,0.25)]"

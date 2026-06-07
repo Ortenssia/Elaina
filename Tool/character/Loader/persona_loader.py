@@ -58,7 +58,7 @@ def _load_base_prompt(persona_path: Path) -> str:
 def _resolve_skin_config_path(skin: str, project_root: Path, elaina_dir: Path) -> Path | None:
     skin_file = elaina_dir / skin
     if not skin_file.exists():
-        skin_file = project_root / "Models" / skin
+        skin_file = project_root / "Characters" / skin
 
     if not skin_file.exists():
         return None

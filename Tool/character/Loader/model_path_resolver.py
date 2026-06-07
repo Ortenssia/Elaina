@@ -9,7 +9,7 @@ class ModelPathResolver:
 
     def __init__(self, project_root: Path) -> None:
         self.project_root = project_root
-        self.elaina_dir = project_root / "Models" / "Elaina"
+        self.elaina_dir = project_root / "Characters" / "Elaina"
 
     def resolve(self, runtime=None) -> Path:
         skin_path = self._resolve_configured_skin(runtime)
@@ -20,7 +20,7 @@ class ModelPathResolver:
         if fallback:
             return fallback
 
-        return self.project_root / "Models" / "Haru" / "Haru.model3.json"
+        return self.project_root / "Characters" / "Haru" / "Haru.model3.json"
 
     def _resolve_configured_skin(self, runtime) -> Path | None:
         if not runtime or not hasattr(runtime, "config") or not runtime.config:
@@ -38,7 +38,7 @@ class ModelPathResolver:
             if model:
                 return model
 
-        alt_path = self.project_root / "Models" / skin
+        alt_path = self.project_root / "Characters" / skin
         if alt_path.is_file() and self._is_renderable_model(alt_path):
             return alt_path
         if alt_path.is_dir():

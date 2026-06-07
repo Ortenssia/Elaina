@@ -18,7 +18,7 @@ COSYVOICE_SERVER_URL = os.getenv("COSYVOICE_SERVER_URL", "http://127.0.0.1:5001"
 GPT_SOVITS_V2PROPLUS_SERVER_URL = os.getenv("GPT_SOVITS_SERVER_URL", "http://127.0.0.1:9880")
 GPT_SOVITS_V4_SERVER_URL = os.getenv("GPT_SOVITS_V4_SERVER_URL", "http://127.0.0.1:9881")
 STYLE_BERT_VITS2_EXTRA_SERVER_URL = os.getenv("STYLE_BERT_VITS2_SERVER_URL", "http://127.0.0.1:5000")
-ELAINA_REF_AUDIO = Path(os.getenv("ELAINA_REF_AUDIO", "F:/Elaina/Models/Elaina/Voice/ref/Neutral/Neutral_Soft_01.wav"))
+ELAINA_REF_AUDIO = Path(os.getenv("ELAINA_REF_AUDIO", "F:/Elaina/Characters/Elaina/Voice/ref/Neutral/Neutral_Soft_01.wav"))
 DEFAULT_GPT_SOVITS_PROMPT = "他の受験生があまり幸いにも弱かったので"
 
 
@@ -77,7 +77,7 @@ class TTSService:
 
     def _resolve_ref_audio(self, mood: str) -> Path:
         """Dynamically resolve the best reference WAV file for GPT-SoVITS based on companion mood."""
-        base_ref_dir = Path("F:/Elaina/Models/Elaina/Voice/ref")
+        base_ref_dir = Path("F:/Elaina/Characters/Elaina/Voice/ref")
         if not base_ref_dir.exists():
             return ELAINA_REF_AUDIO
 

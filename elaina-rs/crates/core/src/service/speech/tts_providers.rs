@@ -330,10 +330,12 @@ pub async fn synthesize_gpt_sovits(
             }
         }
 
+        let chunk_lang = detect_chunk_language(&chunk, lang);
         tracing::info!(
-            "GPT-SoVITS /tts request: provider={}, lang={}, text_len={}, weights={}, preview={:?}",
+            "GPT-SoVITS /tts request: provider={}, configured_lang={}, chunk_lang={}, text_len={}, weights={}, preview={:?}",
             provider,
             lang,
+            chunk_lang,
             chunk.chars().count(),
             model_identity,
             chunk.chars().take(24).collect::<String>()
@@ -341,7 +343,7 @@ pub async fn synthesize_gpt_sovits(
 
         let body = serde_json::json!({
             "text": chunk,
-            "text_lang": lang,
+            "text_lang": chunk_lang,
             "ref_audio_path": ref_audio.to_string_lossy(),
             "prompt_text": reference_prompt(ref_audio),
             "prompt_lang": "ja",
@@ -695,6 +697,56 @@ mod tests {
         assert!(normalize_tts_provider("GPT-SoVITS-V4").is_err());
         assert!(normalize_tts_provider("unknown-provider").is_err());
     }
+
+    // ── detect_chunk_language tests ──
+
+    #[test]
+    fn chunk_language_pure_japanese_with_kana() {
+        assert_eq!(detect_chunk_language("こんにちは、旅人さん。", "ja"), "ja");
+    }
+
+    #[test]
+    fn chunk_language_japanese_with_kanji_and_kana() {
+        assert_eq!(detect_chunk_language("今日はAIについて話します。", "ja"), "ja");
+    }
+
+    #[test]
+    fn chunk_language_pure_chinese_no_kana() {
+        assert_eq!(detect_chunk_language("你好，旅行者。", "ja"), "zh");
+    }
+
+    #[test]
+    fn chunk_language_pure_chinese_configured_ja_still_detects_zh() {
+        // This is the critical bug case: text is Chinese but config says "ja"
+        assert_eq!(detect_chunk_language("这是语音引擎启动验证。", "ja"), "zh");
+    }
+
+    #[test]
+    fn chunk_language_pure_english() {
+        assert_eq!(detect_chunk_language("Hello, how are you today?", "ja"), "en");
+    }
+
+    #[test]
+    fn chunk_language_katakana_is_japanese() {
+        assert_eq!(detect_chunk_language("エレイナ", "zh"), "ja");
+    }
+
+    #[test]
+    fn chunk_language_punctuation_only_falls_back() {
+        assert_eq!(detect_chunk_language("。！？", "ja"), "ja");
+        assert_eq!(detect_chunk_language("。！？", "zh"), "zh");
+    }
+
+    #[test]
+    fn chunk_language_empty_falls_back() {
+        assert_eq!(detect_chunk_language("", "en"), "en");
+    }
+
+    #[test]
+    fn chunk_language_mixed_kanji_kana_is_japanese() {
+        // Kanji + kana = Japanese (not Chinese)
+        assert_eq!(detect_chunk_language("魔女の旅々", "zh"), "ja");
+    }
 }
 
 pub fn reference_prompt(ref_audio: &Path) -> String {
@@ -754,6 +806,49 @@ pub fn is_speakable_text(text: &str) -> bool {
 pub fn has_japanese_kana(text: &str) -> bool {
     text.chars()
         .any(|ch| matches!(ch, '\u{3040}'..='\u{309f}' | '\u{30a0}'..='\u{30ff}'))
+}
+
+/// Detect the dominant language of a text chunk for GPT-SoVITS `text_lang`.
+///
+/// GPT-SoVITS requires `text_lang` to match the actual script of the text;
+/// sending Chinese text with `text_lang: "ja"` produces severely distorted
+/// speech. This function inspects the Unicode script composition of each
+/// chunk and returns the most appropriate language code.
+fn detect_chunk_language(chunk: &str, configured_lang: &str) -> &'static str {
+    let mut kana_count: usize = 0;
+    let mut han_count: usize = 0;
+    let mut latin_count: usize = 0;
+
+    for ch in chunk.chars() {
+        if matches!(ch, '\u{3040}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}') {
+            kana_count += 1;
+        } else if matches!(ch, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}') {
+            han_count += 1;
+        } else if ch.is_ascii_alphabetic() {
+            latin_count += 1;
+        }
+    }
+
+    // Japanese text almost always contains kana alongside kanji.
+    // If kana is present, it is Japanese.
+    if kana_count > 0 {
+        return "ja";
+    }
+    // Pure CJK ideographs with no kana → Chinese
+    if han_count > 0 {
+        return "zh";
+    }
+    // Pure Latin letters → English
+    if latin_count >= 2 {
+        return "en";
+    }
+    // Fallback to configured language
+    match configured_lang {
+        "ja" => "ja",
+        "zh" => "zh",
+        "en" => "en",
+        _ => "ja",
+    }
 }
 
 fn split_text_for_tts(text: &str, max_chars: usize) -> Vec<String> {

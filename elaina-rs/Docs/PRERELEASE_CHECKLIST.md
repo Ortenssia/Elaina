@@ -14,7 +14,7 @@ This file codifies what must be verified and updated before every version bump. 
 
 ### 2. Frontend
 
-- [ ] `npm run build` passes (tsc + check:protocol + check:window-shell + check:release-gate + vite build)
+- [x] `npm run build` passes (tsc + check:protocol + check:window-shell + check:release-gate + vite build)
 - [ ] `npm run check:protocol` passes standalone
 - [ ] `npm run check:window-shell` passes standalone
 - [ ] `npm run check:release-gate` passes standalone

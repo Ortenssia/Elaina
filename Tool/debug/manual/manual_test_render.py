@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QGuiApplication
 import live2d.v3 as live2d
 
-MODEL_PATH = str(PROJ / "models" / "Haru" / "Haru.model3.json")
+MODEL_PATH = str(PROJ / "Characters" / "Haru" / "Haru.model3.json")
 
 
 class TestWindow(QOpenGLWidget):

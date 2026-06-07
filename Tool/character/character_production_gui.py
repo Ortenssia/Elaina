@@ -106,7 +106,7 @@ try:
 except ImportError:
     def init_db(char_name: str):
         char_title = char_name.capitalize()
-        models_dir = PROJ_ROOT / "Models"
+        models_dir = PROJ_ROOT / "Characters"
         if models_dir.exists():
             db_path = models_dir / char_title / f"{char_title}_Memory.db"
         else:
@@ -511,7 +511,7 @@ class CharacterProductionWindow(QMainWindow):
                     slug = f.stem.lower().strip()
                     if slug:
                         chars.add(slug)
-        models_dir = PROJ_ROOT / "Models"
+        models_dir = PROJ_ROOT / "Characters"
         if models_dir.exists():
             for d in models_dir.iterdir():
                 if d.is_dir():
@@ -1562,10 +1562,10 @@ class CharacterProductionWindow(QMainWindow):
         outfit_widget = getattr(self, "in_outfit_slug", self.in_name)
         outfit_slug = (outfit_widget.currentText() if hasattr(outfit_widget, "currentText") else outfit_widget.text()).strip().lower().replace(" ", "_")
         if char_slug and hasattr(self, "lbl_db_path") and not self.db_initialized:
-            models_dir = PROJ_ROOT / "Models"
+            models_dir = PROJ_ROOT / "Characters"
             if models_dir.exists():
                 char_title = char_slug.capitalize()
-                db_rel_path = f"Models/{char_title}/{char_title}_Memory.db"
+                db_rel_path = f"Characters/{char_title}/{char_title}_Memory.db"
                 db_abs_path = models_dir / char_title / f"{char_title}_Memory.db"
             else:
                 db_rel_path = f"Config/{char_slug}_memory.db"
@@ -2127,7 +2127,7 @@ class CharacterProductionWindow(QMainWindow):
         if hasattr(self, "lbl_voice_match_status"):
             self.lbl_voice_match_status.setText("运行中：正在把 vocals.wav 分成候选说话人。")
             self.lbl_voice_match_status.setStyleSheet("color: #f59e0b;")
-        self.txt_voice_report.setText("正在执行第 ② 段：\n- 读取 Demucs 产出的 vocals.wav\n- Silero VAD 切出有效语音段\n- SpeechBrain ECAPA 提取每段音色 embedding\n- 按相似度自动聚类到 speaker_01、speaker_02 ...\n- 生成 Models/Elaina/Voice/speaker_candidates/ep00/manifest.json\n\n完成后请在列表中试听并选择“谁是角色”。")
+        self.txt_voice_report.setText("正在执行第 ② 段：\n- 读取 Demucs 产出的 vocals.wav\n- Silero VAD 切出有效语音段\n- SpeechBrain ECAPA 提取每段音色 embedding\n- 按相似度自动聚类到 speaker_01、speaker_02 ...\n- 生成 Characters/Elaina/Voice/speaker_candidates/ep00/manifest.json\n\n完成后请在列表中试听并选择“谁是角色”。")
         cmd = [self._cosy_python(), str(PROJ_ROOT / "Tool" / "voice" / "workshop_voice_cluster.py"), "--episode", "0"]
         self.voice_worker = CommandWorker(cmd, cwd=PROJ_ROOT)
         self.voice_worker.finished_signal.connect(self.on_voice_pipeline_finished)
@@ -2295,7 +2295,7 @@ class CharacterProductionWindow(QMainWindow):
 
     def _library_db_path(self, char_slug: str) -> Path:
         char_title = char_slug.capitalize()
-        models_dir = PROJ_ROOT / "Models"
+        models_dir = PROJ_ROOT / "Characters"
         if models_dir.exists():
             return models_dir / char_title / f"{char_title}_Memory.db"
         return PROJ_ROOT / "Config" / f"{char_slug.lower().replace(' ', '_')}_memory.db"
@@ -2317,7 +2317,7 @@ class CharacterProductionWindow(QMainWindow):
         config_dir = PROJ_ROOT / "Config"
         if config_dir.exists():
             dbs.extend(sorted(config_dir.glob("*_memory.db")))
-        models_dir = PROJ_ROOT / "Models"
+        models_dir = PROJ_ROOT / "Characters"
         if models_dir.exists():
             model_dbs = []
             for d in models_dir.iterdir():
@@ -2330,7 +2330,7 @@ class CharacterProductionWindow(QMainWindow):
             self.library_list.addItem("暂无角色库数据库。可先在第 4 关初始化。")
             return
         for db_path in dbs:
-            if db_path.parent.parent.name == "Models":
+            if db_path.parent.parent.name == "Characters":
                 char_slug = db_path.parent.name.lower()
             else:
                 char_slug = db_path.stem.replace("_memory", "").lower()

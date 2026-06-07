@@ -5,10 +5,10 @@ from pathlib import Path
 def init_db(char_name: str):
     proj_root = Path(__file__).resolve().parents[2]
     char_title = char_name.capitalize()
-    models_dir = proj_root / "Models"
+    characters_dir = proj_root / "Characters"
     
-    if models_dir.exists():
-        char_dir = models_dir / char_title
+    if characters_dir.exists():
+        char_dir = characters_dir / char_title
         char_dir.mkdir(parents=True, exist_ok=True)
         db_path = char_dir / f"{char_title}_Memory.db"
     else:

@@ -25,9 +25,9 @@ class MemoryService:
 
     def __init__(self, config: RuntimeConfig) -> None:
         self.config = config
-        db_path = _get_root_dir() / "Models" / "Elaina" / "Background" / "Elaina_Memory.db"
+        db_path = _get_root_dir() / "Characters" / "Elaina" / "Background" / "Elaina_Memory.db"
         if not db_path.exists():
-            db_path = _get_root_dir() / "Models" / "Elaina" / "Elaina_Memory.db"
+            db_path = _get_root_dir() / "Characters" / "Elaina" / "Elaina_Memory.db"
         if not db_path.exists():
             db_path = _get_root_dir() / "Config" / "elaina_memory.db"
         self.repo = SQLiteMemoryRepository(db_path)

@@ -8,7 +8,7 @@ def get_project_root() -> Path:
     """Return the runtime project root for both source and packaged builds."""
     start = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
     for candidate in (start, *start.parents):
-        if (candidate / "Config").exists() and (candidate / "Models").exists():
+        if (candidate / "Config").exists() and (candidate / "Characters").exists():
             return candidate
         if (candidate / "elaina-py").exists() and (candidate / "Config").exists():
             return candidate
@@ -20,7 +20,7 @@ def get_config_dir() -> Path:
 
 
 def get_elaina_model_dir() -> Path:
-    return get_project_root() / "Models" / "Elaina"
+    return get_project_root() / "Characters" / "Elaina"
 
 
 def get_persona_path() -> Path:

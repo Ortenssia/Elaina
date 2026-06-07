@@ -7,7 +7,7 @@ from pathlib import Path
 
 def main():
     proj_dir = Path("F:/Elaina")
-    ref_image = proj_dir / "Models/Elaina/Clothing/私服/私服/src_head.png"
+    ref_image = proj_dir / "Characters/Elaina/Clothing/私服/私服/src_head.png"
     
     # Define directories
     anime_video_dir = proj_dir / "Voice/Data/Raw/魔女の旅々 动漫"

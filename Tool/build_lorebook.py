@@ -117,12 +117,12 @@ def load_config() -> tuple[str, str, str]:
 def get_db_path() -> Path:
     """Find the database path matching runtime path resolution."""
     proj_root = Path(__file__).resolve().parents[1]
-    db_path = proj_root / "Models" / "Elaina" / "Background" / "Elaina_Memory.db"
+    db_path = proj_root / "Characters" / "Elaina" / "Background" / "Elaina_Memory.db"
     if db_path.exists():
         return db_path
     
     # Fallback to older paths
-    fallback = proj_root / "Models" / "Elaina" / "Elaina_Memory.db"
+    fallback = proj_root / "Characters" / "Elaina" / "Elaina_Memory.db"
     if fallback.exists():
         return fallback
         

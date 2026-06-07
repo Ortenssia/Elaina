@@ -8,7 +8,7 @@ def generate_cache(skin_path_relative: str):
         sys.exit(1)
         
     project_root = Path(__file__).resolve().parent.parent.parent.parent
-    psd_path = project_root / "Models" / "Elaina" / skin_path_relative
+    psd_path = project_root / "Characters" / "Elaina" / skin_path_relative
     if not psd_path.exists():
         print(f"Error: PSD file not found at {psd_path}")
         sys.exit(1)
