@@ -210,6 +210,7 @@ export function MainWindow() {
     scheduleDialogueIdleFinish,
     setSubmissionLocked,
     setInputText,
+    setIntimacy,
     setStatusText,
     showSystemNotice,
     statusText,

@@ -33,6 +33,7 @@ use crate::domain::life::{
     interruption::{InterruptionImpact, InterruptionKind, InterruptionRequest},
     LifeConfig,
 };
+use crate::domain::memory::rules::classify_intimacy_level;
 use crate::engine::life::LumosEngine;
 use crate::service::coding_agent::adapter_registry::AdapterRegistry;
 use crate::service::proactive_os::ProactiveModeId;
@@ -61,6 +62,12 @@ pub struct AppRuntime {
     pub proactive_mode: RwLock<ProactiveModeId>,
     pub lumos: RwLock<LumosEngine>,
     pub adapter_registry: Arc<AdapterRegistry>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RecordedInterruption {
+    impact: InterruptionImpact,
+    visible_intimacy: Option<f64>,
 }
 
 impl AppRuntime {
@@ -301,11 +308,42 @@ impl AppRuntime {
         }
     }
 
-    pub fn record_life_interruption(&self, request: InterruptionRequest) -> InterruptionImpact {
-        self.lumos
+    fn record_life_interruption(&self, request: InterruptionRequest) -> RecordedInterruption {
+        let impact = self
+            .lumos
             .write()
             .map(|mut engine| engine.record_interruption(request))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let visible_intimacy = if impact.intimacy_loss > 0.0 {
+            match self.repo.get_character_state("intimacy") {
+                Ok(current) => {
+                    let current = current.map(|state| state.val_num).unwrap_or(20.0);
+                    let next = (current - impact.intimacy_loss).clamp(0.0, 100.0);
+                    let level = classify_intimacy_level(next);
+                    match self.repo.set_character_state("intimacy", level, next) {
+                        Ok(()) => Some(next),
+                        Err(error) => {
+                            tracing::warn!(
+                                "Failed to project interruption impact into visible intimacy: {error}"
+                            );
+                            None
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "Failed to read visible intimacy for interruption projection: {error}"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        RecordedInterruption {
+            impact,
+            visible_intimacy,
+        }
     }
 
     /// Take and clear the one-shot interruption cue from the Lumos engine.
@@ -474,13 +512,14 @@ impl AppRuntime {
         command: AppCommand,
         decision: SecurityDecision,
     ) -> Result<CommandResult> {
+        let mut direct_interruption = None;
         if command.kind == CommandKind::DialogueInterrupt {
             let request = if command.payload.is_null() {
                 InterruptionRequest::default()
             } else {
                 serde_json::from_value::<InterruptionRequest>(command.payload.clone())?
             };
-            let impact = self.record_life_interruption(request.clone());
+            let recorded = self.record_life_interruption(request.clone());
 
             if let Ok(Some(obj)) = self.registry.get_object("engine.multimodal") {
                 if let Some(handler) = obj.as_command_handler() {
@@ -506,19 +545,20 @@ impl AppRuntime {
                     &command,
                     serde_json::json!({
                         "interruption_kind": request.kind,
-                        "relationship_impact": impact,
+                        "relationship_impact": recorded.impact,
+                        "visible_intimacy": recorded.visible_intimacy,
                     }),
                 ));
             }
+            direct_interruption = Some((request.kind, recorded));
         }
 
         let target_id = &command.target;
-        if target_id == &self.metadata.id {
-            return self.handle_command(command).await;
-        }
-        if let Some(obj) = self.registry.get_object(target_id)? {
+        let mut result = if target_id == &self.metadata.id {
+            self.handle_command(command.clone()).await?
+        } else if let Some(obj) = self.registry.get_object(target_id)? {
             if let Some(handler) = obj.as_command_handler() {
-                handler.handle_command(command).await
+                handler.handle_command(command.clone()).await?
             } else if let Some(capability) = self.registry.get_capability(target_id)? {
                 let output = capability
                     .execute(CapabilityInput {
@@ -534,19 +574,29 @@ impl AppRuntime {
                         }),
                     })
                     .await?;
-                Ok(CommandResult::finished(&command, output.payload))
+                CommandResult::finished(&command, output.payload)
             } else {
-                Err(AppError::Unsupported(format!(
+                return Err(AppError::Unsupported(format!(
                     "Object {} does not handle commands",
                     target_id
-                )))
+                )));
             }
         } else {
-            Err(AppError::NotFound(format!(
+            return Err(AppError::NotFound(format!(
                 "Target object {} not found",
                 target_id
-            )))
+            )));
+        };
+        if let Some((kind, recorded)) = direct_interruption {
+            if result.ok {
+                result.payload = serde_json::json!({
+                    "interruption_kind": kind,
+                    "relationship_impact": recorded.impact,
+                    "visible_intimacy": recorded.visible_intimacy,
+                });
+            }
         }
+        Ok(result)
     }
 
     fn audit_security_decision(&self, command: &AppCommand, decision: &SecurityDecision) {

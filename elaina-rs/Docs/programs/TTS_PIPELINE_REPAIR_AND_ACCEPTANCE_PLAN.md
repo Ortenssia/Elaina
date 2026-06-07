@@ -1886,6 +1886,68 @@ Closure and commit checkpoint:
 - Keep Step 27 blocked on any remaining interactive display-mode or replacement
   scenario.
 
+### Result Record 27F: Project Direct-Interruption Impact Into Visible Affection
+
+Changed:
+
+- Returned the recorded interruption kind, Lumos relationship impact, and
+  optional visible intimacy projection from `dialogue_interrupt`.
+- Applied a positive direct-interruption intimacy loss once to the legacy
+  character-state intimacy compatibility value.
+- Updated the frontend header immediately from a direct-interruption outcome.
+- Kept `polite_stop` and `synthesis_replaced` free of visible or relationship
+  penalties.
+
+Verified:
+
+- `cargo test -p elaina-core dialogue_interrupt_records_relationship_once_and_creates_one_cue`
+- `cargo test -p elaina-core polite_stop_and_synthesis_replacement_have_zero_relationship_impact`
+- `npm run check:speech-lifecycle` from `elaina-rs\Web`
+- `npm run check:tts-regression` from `elaina-rs\Web`
+- `npm run build` from `elaina-rs\Web`
+- `cargo check --workspace`
+- `cargo build -p elaina-tauri`
+- `git diff --check`
+- `node elaina-rs\scripts\check-planning-record.mjs`
+
+Real-run result:
+
+- A direct interruption changed the visible header from `100.0` to `99.7`.
+  Elaina's next reply acknowledged the interruption and retained emoji output.
+- A polite stop returned the UI to ready without changing relationship or
+  visible affection.
+- An exact synthesis replacement cancelled active speech operation
+  `task_1780799115659_21600` using its matching turn identity. The object-event
+  chain recorded `tts_cancelled` and a matching `cancelled` terminal event.
+- The exact replacement response reported `intimacy_loss: 0`,
+  `trust_loss: 0`, `cue_required: false`, and `visible_intimacy: null`; the
+  visible header remained `99.8`.
+
+Problems encountered:
+
+- Workspace-wide `cargo fmt --check` remains blocked by pre-existing formatting
+  drift outside this repair. The touched Rust files compile and targeted tests
+  pass; no unrelated formatting churn was introduced.
+- Dialogue memory consolidation can later update the legacy visible intimacy
+  independently. The direct-interruption projection is immediate and
+  single-application, but it does not make Lumos and legacy character state a
+  permanent single source of truth.
+- Normal dialogue interaction can change Lumos relationship state after the
+  interruption, so the net relationship value after a replacement prompt is
+  not expected to equal only the interruption deduction.
+
+Remaining risks/follow-up:
+
+- Preserve a future hook for consolidating Lumos relationship state and legacy
+  character-state intimacy behind one authoritative persistence path.
+- Step 27D's exact live console assertion for a stale standalone speech
+  identity remains unobserved, although automated identity regression coverage
+  passes and no visible standalone failure recurred.
+
+Commit:
+
+- `step-27f-project-visible-interruption-affection`
+
 ### Step 27G: Keep Instant Display Fully Revealed During Playback
 
 Implementation/verification:

@@ -215,6 +215,9 @@ async fn dialogue_interrupt_records_relationship_once_and_creates_one_cue() {
     let before = runtime.life_state_snapshot().unwrap();
     let before_intimacy = before["relationship"]["intimacy"].as_f64().unwrap();
     let before_trust = before["relationship"]["trust"].as_f64().unwrap();
+    let before_visible_intimacy = runtime.runtime_status().unwrap()["intimacy"]
+        .as_f64()
+        .unwrap();
     let command = AppCommand::new(
         "cmd_interrupt_once",
         "ui.frontend",
@@ -233,8 +236,17 @@ async fn dialogue_interrupt_records_relationship_once_and_creates_one_cue() {
     let after = runtime.life_state_snapshot().unwrap();
     let after_intimacy = after["relationship"]["intimacy"].as_f64().unwrap();
     let after_trust = after["relationship"]["trust"].as_f64().unwrap();
+    let after_visible_intimacy = runtime.runtime_status().unwrap()["intimacy"]
+        .as_f64()
+        .unwrap();
     assert!((after_intimacy - (before_intimacy - 0.198)).abs() < 0.000_001);
     assert!((after_trust - (before_trust - 0.055)).abs() < 0.000_001);
+    assert!((after_visible_intimacy - (before_visible_intimacy - 0.198)).abs() < 0.000_001);
+    assert!(
+        (result.payload["visible_intimacy"].as_f64().unwrap() - after_visible_intimacy).abs()
+            < 0.000_001
+    );
+    assert_eq!(result.payload["interruption_kind"], "direct_send");
 
     let cue = runtime
         .take_interruption_cue()
@@ -258,6 +270,7 @@ async fn polite_stop_and_synthesis_replacement_have_zero_relationship_impact() {
     *runtime.lumos.write().unwrap() =
         crate::engine::life::LumosEngine::new(&test_world, LifeConfig::default());
     let before = runtime.life_state_snapshot().unwrap();
+    let before_visible_intimacy = runtime.runtime_status().unwrap()["intimacy"].clone();
 
     for (index, kind) in ["polite_stop", "synthesis_replaced"].into_iter().enumerate() {
         let command = AppCommand::new(
@@ -278,6 +291,7 @@ async fn polite_stop_and_synthesis_replacement_have_zero_relationship_impact() {
             .await
             .unwrap();
         assert!(result.ok);
+        assert!(result.payload["visible_intimacy"].is_null());
     }
 
     let after = runtime.life_state_snapshot().unwrap();
@@ -288,6 +302,10 @@ async fn polite_stop_and_synthesis_replacement_have_zero_relationship_impact() {
     assert_eq!(
         after["relationship"]["trust"],
         before["relationship"]["trust"]
+    );
+    assert_eq!(
+        runtime.runtime_status().unwrap()["intimacy"],
+        before_visible_intimacy
     );
     assert!(runtime.take_interruption_cue().is_none());
 

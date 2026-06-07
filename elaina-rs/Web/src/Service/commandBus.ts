@@ -111,6 +111,16 @@ export interface DialogueInterruptionRequest {
   requested_at?: string;
 }
 
+export interface DialogueInterruptionResult {
+  interruption_kind: DialogueInterruptionKind;
+  relationship_impact: {
+    intimacy_loss: number;
+    trust_loss: number;
+    cue_required: boolean;
+  };
+  visible_intimacy?: number | null;
+}
+
 export interface InteractiveVoiceResponse {
   wav_path: string;
   voice_key: string;
@@ -1297,8 +1307,11 @@ export const commandBus = {
     ),
 
   interruptDialogue: (request: DialogueInterruptionRequest = { kind: "direct_send" }) =>
-    dispatchProtocolCommand("engine.dialogue", "dialogue_interrupt", { ...request }, "turn").then(
-      () => undefined,
+    dispatchProtocolPayload<DialogueInterruptionResult>(
+      "engine.dialogue",
+      "dialogue_interrupt",
+      { ...request },
+      "turn",
     ),
 
   transcribeSpeech: (audio: number[]) =>

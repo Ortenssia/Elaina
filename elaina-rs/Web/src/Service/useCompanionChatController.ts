@@ -6,6 +6,7 @@ import {
   type DialogueTextOptions,
 } from "./commandBus";
 import type { AudioStopReason } from "./audio";
+import { applyVisibleInterruptionOutcome } from "./interruptionOutcome";
 
 interface CompanionChatAudio {
   getInterruptionRequest: (kind: DialogueInterruptionKind) => DialogueInterruptionRequest;
@@ -31,6 +32,7 @@ interface UseCompanionChatControllerParams {
   scheduleDialogueIdleFinish: (durationMs?: number) => void;
   setSubmissionLocked: (disabled: boolean) => void;
   setInputText: (text: string) => void;
+  setIntimacy: (intimacy: number) => void;
   setStatusText: (statusText: string) => void;
   showSystemNotice: (text: string, durationMs?: number) => void;
   statusText: string;
@@ -45,6 +47,7 @@ export const useCompanionChatController = ({
   scheduleDialogueIdleFinish,
   setSubmissionLocked,
   setInputText,
+  setIntimacy,
   setStatusText,
   showSystemNotice,
   statusText,
@@ -54,7 +57,8 @@ export const useCompanionChatController = ({
 
     const nextOptions = { ...options };
     if (statusText === "speaking") {
-      await commandBus.interruptDialogue(audio.getInterruptionRequest("direct_send"));
+      const outcome = await commandBus.interruptDialogue(audio.getInterruptionRequest("direct_send"));
+      applyVisibleInterruptionOutcome(outcome, setIntimacy);
     }
 
     setSubmissionLocked(true);
@@ -80,6 +84,7 @@ export const useCompanionChatController = ({
     dialogueStream,
     scheduleDialogueIdleFinish,
     setSubmissionLocked,
+    setIntimacy,
     setStatusText,
     showSystemNotice,
     statusText,
