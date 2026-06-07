@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { resolveChatSubmissionPolicy } from "../src/Service/chatSubmissionPolicy.ts";
 import { acceptsSpeechPlayback } from "../src/Service/speechPlaybackIdentity.ts";
 import { transitionSpeechPlaybackPhase } from "../src/Service/speechPlaybackLifecycle.ts";
+import { applyVisibleInterruptionOutcome } from "../src/Service/interruptionOutcome.ts";
+import { shouldApplyVoiceSyncReveal } from "../src/Service/responseDisplayMode.ts";
 
 const run = (...events) =>
   events.reduce(transitionSpeechPlaybackPhase, "idle");
@@ -66,5 +68,30 @@ for (const staleIdentity of [
 ]) {
   assert.equal(acceptsSpeechPlayback(...staleIdentity), false);
 }
+
+const visibleIntimacyUpdates = [];
+const applyVisibleIntimacy = (value) => visibleIntimacyUpdates.push(value);
+applyVisibleInterruptionOutcome(
+  {
+    interruption_kind: "direct_send",
+    relationship_impact: { intimacy_loss: 0.2, trust_loss: 0.05, cue_required: true },
+    visible_intimacy: 99.8,
+  },
+  applyVisibleIntimacy,
+);
+for (const interruption_kind of ["polite_stop", "synthesis_replaced"]) {
+  applyVisibleInterruptionOutcome(
+    {
+      interruption_kind,
+      relationship_impact: { intimacy_loss: 0, trust_loss: 0, cue_required: false },
+      visible_intimacy: 1,
+    },
+    applyVisibleIntimacy,
+  );
+}
+assert.deepEqual(visibleIntimacyUpdates, [99.8]);
+assert.equal(shouldApplyVoiceSyncReveal("voice_sync"), true);
+assert.equal(shouldApplyVoiceSyncReveal("instant"), false);
+assert.equal(shouldApplyVoiceSyncReveal(undefined), false);
 
 console.log("speech playback lifecycle checks passed");

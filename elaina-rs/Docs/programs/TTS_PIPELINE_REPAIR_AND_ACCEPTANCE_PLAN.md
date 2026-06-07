@@ -1970,6 +1970,45 @@ Closure and commit checkpoint:
   regression checks, and both live mode replays pass.
 - Keep Step 27 blocked on any remaining synthesis-replacement scenario.
 
+### Result Record 27G: Keep Instant Display Fully Revealed During Playback
+
+Changed:
+
+- Added one response-display-mode decision helper used by stream rendering,
+  playback reveal start, and playback reveal pacing.
+- Prevented playback callbacks from resetting or pacing an `instant` bubble.
+- Preserved delayed, progressively paced reveal behavior for `voice_sync`.
+- Added regression assertions for `voice_sync`, `instant`, and an unset mode.
+
+Verified:
+
+- `npm run check:speech-lifecycle` from `elaina-rs\Web`
+- `npm run build` from `elaina-rs\Web`
+- `cargo build -p elaina-tauri`
+- `git diff --check`
+- `node elaina-rs\scripts\check-planning-record.mjs`
+
+Real-run result:
+
+- In `instant`, the complete bubble contained `173` characters before playback
+  and still contained `173` characters when playback started.
+- In `voice_sync`, no companion bubble appeared during thinking, response
+  streaming, or synthesis. Playback began with a `74`-character first segment
+  and progressed to `185` characters while speech continued.
+- The runtime response display mode was restored to `instant` after the
+  `voice_sync` replay.
+
+Remaining risks/follow-up:
+
+- The mandatory interactive instant, voice-sync, polite-stop, exact
+  replacement, and direct-interruption scenarios now pass. Keep Step 27 open
+  only for final regression aggregation, the explicitly unobserved Step 27D
+  console assertion, and the release/Startup decision.
+
+Commit:
+
+- `step-27g-isolate-instant-display-mode`
+
 ## Verification Plan
 
 Planned automated commands:

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { bubbleDurationForText, currentSpeechText, renderInteractionText } from "./dialogue";
+import { shouldApplyVoiceSyncReveal } from "./responseDisplayMode";
 
 interface CompanionDialogueBubbles {
   resetBubble: () => void;
@@ -108,7 +109,7 @@ export const useCompanionDialogueStream = ({
   );
 
   const renderCurrentBubble = useCallback(() => {
-    if (optionsRef.current.responseDisplayMode === "voice_sync") {
+    if (shouldApplyVoiceSyncReveal(optionsRef.current.responseDisplayMode)) {
       return;
     }
     const text = renderInteractionText(
@@ -190,7 +191,8 @@ export const useCompanionDialogueStream = ({
       const hasVoice = Boolean(speak && speech && optionsRef.current.voiceEnabled);
 
       if (finalBubbleText) {
-        const isVoiceSync = optionsRef.current.responseDisplayMode === "voice_sync" && hasVoice;
+        const isVoiceSync =
+          shouldApplyVoiceSyncReveal(optionsRef.current.responseDisplayMode) && hasVoice;
         if (isVoiceSync) {
           pendingBubbleTextRef.current = finalBubbleText;
           pendingSegmentsRef.current = splitIntoSegments(finalBubbleText);
@@ -229,6 +231,7 @@ export const useCompanionDialogueStream = ({
   }, [bubbles, clearReveal]);
 
   const startReveal = useCallback((operationId: string) => {
+    if (!shouldApplyVoiceSyncReveal(optionsRef.current.responseDisplayMode)) return;
     if (!currentTurnIdRef.current || operationId !== currentTurnIdRef.current) {
       console.warn("Reveal ignored: operation ID mismatch", operationId, currentTurnIdRef.current);
       return;
@@ -255,6 +258,7 @@ export const useCompanionDialogueStream = ({
   }, [bubbles, clearReveal]);
 
   const updateRevealPacing = useCallback((operationId: string, currentTime: number, duration: number) => {
+    if (!shouldApplyVoiceSyncReveal(optionsRef.current.responseDisplayMode)) return;
     if (!currentTurnIdRef.current || operationId !== currentTurnIdRef.current) return;
     if (pendingSegmentsRef.current.length === 0) return;
 
