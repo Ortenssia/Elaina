@@ -48,7 +48,8 @@ pub async fn synthesize_style_bert(
     model_identity: &str,
     cancellation_flag: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<Vec<u8>> {
-    let mut style = style_from_mood(mood).to_string();
+    let requested_style = style_from_mood(mood).to_string();
+    let mut style = requested_style.clone();
     let mut speed = speed_from_mood(mood).to_string();
 
     if let Some(desc) = voice_desc {
@@ -75,6 +76,15 @@ pub async fn synthesize_style_bert(
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         .build()?;
+    let requested_style = style;
+    let mut style = resolve_style_bert_style(&client, model_identity, &requested_style).await;
+    if style != requested_style {
+        tracing::info!(
+            "Style-Bert model does not expose requested style={}; using supported style={}",
+            requested_style,
+            style
+        );
+    }
 
     let mut audio_chunks = Vec::with_capacity(chunks.len());
     for chunk in chunks {
@@ -151,6 +161,7 @@ pub async fn synthesize_style_bert(
                     .query(&fallback_query)
                     .send()
                     .await?;
+                style = "Neutral".to_string();
             } else {
                 return Err(crate::AppError::Api(format!(
                     "Style-Bert-VITS2 request failed with HTTP 422: {body}"
@@ -174,6 +185,106 @@ pub async fn synthesize_style_bert(
     }
 
     combine_wav_chunks(&audio_chunks, 180)
+}
+
+async fn resolve_style_bert_style(
+    client: &reqwest::Client,
+    model_identity: &str,
+    requested_style: &str,
+) -> String {
+    let response = match client
+        .get("http://127.0.0.1:5000/models/info")
+        .send()
+        .await
+    {
+        Ok(response) if response.status().is_success() => response,
+        Ok(response) => {
+            tracing::debug!(
+                "Style-Bert model capability query returned HTTP {}; preserving requested style={}",
+                response.status(),
+                requested_style
+            );
+            return requested_style.to_string();
+        }
+        Err(error) => {
+            tracing::debug!(
+                "Style-Bert model capability query failed: {}; preserving requested style={}",
+                error,
+                requested_style
+            );
+            return requested_style.to_string();
+        }
+    };
+
+    match response.json::<serde_json::Value>().await {
+        Ok(models_info) => {
+            resolve_style_bert_style_from_models(&models_info, model_identity, requested_style)
+                .unwrap_or_else(|| requested_style.to_string())
+        }
+        Err(error) => {
+            tracing::debug!(
+                "Style-Bert model capability response was invalid: {}; preserving requested style={}",
+                error,
+                requested_style
+            );
+            requested_style.to_string()
+        }
+    }
+}
+
+fn resolve_style_bert_style_from_models(
+    models_info: &serde_json::Value,
+    model_identity: &str,
+    requested_style: &str,
+) -> Option<String> {
+    let models = models_info.as_object()?;
+    let model = if model_identity.is_empty() || model_identity == "default" {
+        models.get("0")
+    } else {
+        let model_name = model_identity
+            .rsplit_once('/')
+            .map(|(_, name)| name)
+            .unwrap_or(model_identity);
+        models.values().find(|model| {
+            model
+                .get("model_path")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|path| style_bert_model_path_matches(path, model_name))
+        })
+    }?;
+
+    let styles = model.get("style2id")?.as_object()?;
+    if let Some((style, _)) = styles
+        .iter()
+        .find(|(style, _)| style.eq_ignore_ascii_case(requested_style))
+    {
+        return Some(style.clone());
+    }
+    if let Some((style, _)) = styles
+        .iter()
+        .find(|(style, _)| style.eq_ignore_ascii_case("Neutral"))
+    {
+        return Some(style.clone());
+    }
+
+    let mut supported = styles.keys().cloned().collect::<Vec<_>>();
+    supported.sort();
+    supported.into_iter().next()
+}
+
+fn style_bert_model_path_matches(model_path: &str, model_name: &str) -> bool {
+    let filename = model_path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(model_path);
+    let stem = filename.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(filename);
+    let parent = model_path
+        .trim_end_matches(filename)
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("");
+    stem == model_name || parent == model_name
 }
 
 pub async fn synthesize_gpt_sovits(
@@ -491,6 +602,57 @@ mod tests {
         assert!(requests[1].contains("/set_sovits_weights"));
         assert!(requests[2].contains("/set_gpt_weights"));
         assert!(requests[3].contains("/set_sovits_weights"));
+    }
+
+    #[test]
+    fn style_bert_single_style_model_resolves_mood_to_neutral() {
+        let models = serde_json::json!({
+            "0": {
+                "model_path": "model_assets\\Elaina\\Elaina_e100_s41000.safetensors",
+                "style2id": { "Neutral": 0 }
+            }
+        });
+
+        assert_eq!(
+            resolve_style_bert_style_from_models(
+                &models,
+                "Elaina/Elaina_e100_s41000",
+                "Happy"
+            )
+            .as_deref(),
+            Some("Neutral")
+        );
+    }
+
+    #[test]
+    fn style_bert_multi_style_model_preserves_supported_mood() {
+        let models = serde_json::json!({
+            "4": {
+                "model_path": "model_assets/Elaina/Elaina_multi.safetensors",
+                "style2id": { "Neutral": 0, "Happy": 1, "Sad": 2 }
+            }
+        });
+
+        assert_eq!(
+            resolve_style_bert_style_from_models(&models, "Elaina/Elaina_multi", "Happy")
+                .as_deref(),
+            Some("Happy")
+        );
+    }
+
+    #[test]
+    fn style_bert_unknown_model_preserves_requested_style_for_compatibility() {
+        let models = serde_json::json!({
+            "0": {
+                "model_path": "model_assets/Elaina/Elaina_default.safetensors",
+                "style2id": { "Neutral": 0 }
+            }
+        });
+
+        assert_eq!(
+            resolve_style_bert_style_from_models(&models, "Elaina/missing", "Happy"),
+            None
+        );
     }
 }
 

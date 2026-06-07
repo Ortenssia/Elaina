@@ -2242,6 +2242,60 @@ Rollback/follow-up risks:
   honestly while allowing a future multi-style model to use its styles
   without code changes.
 
+### Result Record 28: Style-Bert Model-Aware Style Resolution
+
+Changed:
+
+- Added a single `/models/info` capability query before Style-Bert chunk
+  synthesis.
+- The selected model is resolved from its configured model identity and its
+  declared `style2id` map now determines the effective style.
+- Supported mood styles remain unchanged. Unsupported styles resolve once to
+  `Neutral` or the model's first declared style before any `/voice` request.
+- Kept the existing HTTP-422 Neutral retry as a compatibility guard and made a
+  successful guard retry affect later chunks.
+- Added regression coverage for current single-style Elaina models, future
+  multi-style models, and unknown-model compatibility behavior.
+
+Verified:
+
+- Active `GET http://127.0.0.1:5000/models/info` response: all twelve loaded
+  Elaina models declare only `style2id: { "Neutral": 0 }`.
+- `cargo test -p elaina-core style_bert_ -- --nocapture`: 3 passed, 2 existing
+  soak tests ignored, 0 failed.
+- `cargo check --workspace`
+- `git diff --check`
+
+Real-run result:
+
+- A selected-provider Happy-mood Style-Bert smoke request resolved
+  `Happy -> Neutral` once, retained the Happy speed override, and generated a
+  valid WAV with `fallback_used=false`.
+- Evidence:
+  `Data/Runtime/release_evidence/tts_provider_smoke_20260607_034600.json`.
+- The provider log records the new request with `style=Neutral` and no new
+  `style=Happy not found` validation failure.
+
+Startup sync result:
+
+- Deferred until Steps 29-30 pass and Step 31 builds the combined release.
+
+Problems encountered:
+
+- The current Elaina Style-Bert weights do not contain trained named emotion
+  styles. Code cannot create genuine Happy/Angry/Sad style vectors that the
+  model does not expose.
+
+Remaining risks/follow-up:
+
+- To obtain genuine named Style-Bert emotions, install or train a model whose
+  `/models/info` entry declares those styles. The resolver will use them
+  automatically.
+
+Commit:
+
+- `step-28-resolve-style-bert-model-styles`
+
 ### Step 29: Bound And Auto-Follow The Companion Speech Bubble
 
 Scope:
