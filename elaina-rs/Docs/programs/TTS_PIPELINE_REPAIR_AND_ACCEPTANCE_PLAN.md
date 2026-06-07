@@ -2563,6 +2563,75 @@ Rollback/follow-up risks:
 - Do not claim genuine multi-style emotional synthesis until a selected
   Style-Bert model declares trained style vectors beyond `Neutral`.
 
+### Result Record 31: Post-Release Repair Build And Startup Sync
+
+Changed:
+
+- Aggregated the model-aware Style-Bert style resolver, bounded auto-follow
+  speech bubble, and managed Settings window lifecycle repairs.
+- Built the Windows release and replaced the Startup executable with the
+  verified release artifact.
+
+Verified:
+
+- `cargo test --workspace`: 360 passed, 7 explicitly ignored, 0 failed.
+- `cargo check --workspace`
+- `npm run build` from `elaina-rs\Web`
+- `cargo tauri build`
+- `git diff --check`
+- `node elaina-rs\scripts\check-planning-record.mjs`
+- Release executable:
+  `E:\Elaina\elaina-rs\target\release\elaina-tauri.exe`
+- Bundles:
+  - `E:\Elaina\elaina-rs\target\release\bundle\msi\elaina-rs_0.1.0_x64_en-US.msi`
+  - `E:\Elaina\elaina-rs\target\release\bundle\nsis\elaina-rs_0.1.0_x64-setup.exe`
+
+Real-run result:
+
+- The Step 28 live selected-provider Happy-mood Style-Bert synthesis passed
+  and produced
+  `Data/Runtime/release_evidence/tts_provider_smoke_20260607_034600.json`
+  without sending an unsupported Happy style request.
+- The final release desktop could not be launched from the current Codex
+  session because the required `Start-Process` action was rejected after the
+  environment's execution approval quota was exhausted.
+- Therefore the long-bubble visual behavior and Settings open/close/reopen
+  behavior are implemented, built, and deployed but remain pending direct
+  desktop observation.
+
+Startup sync result:
+
+- Startup target: `E:\Elaina\Startup\elaina-tauri.exe`
+- Release SHA256:
+  `BFCB5C5FEA8A94C953E232AF961F24CDDE0318597FACFC463E0D23AC6A7D088B`
+- Startup SHA256:
+  `BFCB5C5FEA8A94C953E232AF961F24CDDE0318597FACFC463E0D23AC6A7D088B`
+- The synchronized Startup executable was not launched from this session due
+  to the same external launch-approval blocker.
+
+Problems encountered:
+
+- Desktop process launch permission was unavailable after successful debug and
+  release builds. No workaround was attempted.
+- Existing non-blocking build warnings remain for large frontend chunks,
+  dynamic/static imports, incremental-cache hard linking, and unused helper
+  functions.
+
+Remaining risks/follow-up:
+
+- On the next user-launched Startup run, verify:
+  - Settings stays open and can close/reopen normally.
+  - normal Settings lifecycle emits no new Tauri callback-id warning.
+  - a long response remains inside the bounded bubble and follows the newest
+    text.
+- A genuine named Happy Style-Bert output still requires a model trained with
+  a declared Happy style vector; the current Elaina models only declare
+  Neutral.
+
+Commit:
+
+- `step-31-build-sync-post-release-repairs`
+
 ## Verification Plan
 
 Planned automated commands:
