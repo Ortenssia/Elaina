@@ -2094,6 +2094,99 @@ Commit:
 
 - `step-27h-decouple-standalone-speech-turn`
 
+### Result Record 27I: Final Release And Startup Closure
+
+Changed:
+
+- Built the verified Windows Tauri release after the complete automated and
+  live acceptance matrix passed.
+- Synchronized the release executable to the documented Startup target using a
+  temporary-file replacement and verified identical SHA256 hashes.
+- Launched the synchronized release from Startup and repeated representative
+  Style-Bert, GPT-SoVITS V2ProPlus, GPT-SoVITS V4, dialogue, emoji/kaomoji, and
+  standalone playback scenarios.
+
+Verified:
+
+- `cargo check --workspace`
+- `cargo test --workspace`: 357 passed, 7 explicitly ignored, 0 failed.
+- `npm run check:tts-regression` from `elaina-rs\Web`
+- `npm run build` from `elaina-rs\Web`
+- `cargo tauri build`
+- `git diff --check`
+- `node elaina-rs\scripts\check-planning-record.mjs`
+- Release executable:
+  `E:\Elaina\elaina-rs\target\release\elaina-tauri.exe`
+- Bundles:
+  - `E:\Elaina\elaina-rs\target\release\bundle\msi\elaina-rs_0.1.0_x64_en-US.msi`
+  - `E:\Elaina\elaina-rs\target\release\bundle\nsis\elaina-rs_0.1.0_x64-setup.exe`
+
+Deployment or Startup sync result:
+
+- Startup target: `E:\Elaina\Startup\elaina-tauri.exe`
+- Release SHA256:
+  `3CD6E1C929C6A821FDF7634F259CA3414EB679361E5C3FB2F39D195C4562682E`
+- Startup SHA256:
+  `3CD6E1C929C6A821FDF7634F259CA3414EB679361E5C3FB2F39D195C4562682E`
+- Startup-launched release process:
+  - PID `21752`
+  - path `E:\Elaina\Startup\elaina-tauri.exe`
+  - main WebView title `Elaina`
+- The stable Startup provider matrix reported Style-Bert, GPT-SoVITS
+  V2ProPlus, GPT-SoVITS V4, and Higgs Audio online. GPT V2, GPT V4, and Higgs
+  reported healthy managed-process status.
+
+Real-run result:
+
+- Startup-launched Style-Bert Japanese selected-provider synthesis passed with
+  `fallback_used=false`; evidence:
+  `Data/Runtime/release_evidence/tts_provider_smoke_20260607_031620.json`.
+- Startup-launched GPT-SoVITS V2ProPlus Chinese selected-provider synthesis
+  passed with `fallback_used=false`; evidence:
+  `Data/Runtime/release_evidence/tts_provider_smoke_20260607_032227.json`.
+- Startup-launched GPT-SoVITS V4 Japanese selected-provider synthesis passed
+  with `fallback_used=false`; evidence:
+  `Data/Runtime/release_evidence/tts_provider_smoke_20260607_032313.json`.
+- A Startup-release dialogue completed with emoji and kaomoji preserved in the
+  visible bubble.
+- Startup standalone task `task_startup_standalone_1780802823850` generated a
+  valid WAV and matching `finished` event without a stale-identity console
+  warning.
+- Step 27's mandatory provider, language, weight-pair, display-mode,
+  interruption, cancellation, standalone identity, release-build, and Startup
+  synchronization scenarios now pass.
+
+Problems encountered:
+
+- The first release provider-smoke invocation spent its timeout compiling the
+  independent release smoke binary. After the binary finished compiling, all
+  representative provider smokes passed.
+- The first provider matrix query after `speech_service_start_all` occurred
+  during GPT service startup and temporarily reported both GPT services
+  degraded/offline. After the managed services stabilized, both were online
+  and healthy and their selected-provider smokes passed.
+- `speech_service_logs` currently fails when a managed service log contains
+  non-UTF-8 bytes. This did not block service startup, health, or synthesis, but
+  it limits diagnostics for affected logs.
+- Style-Bert is online and synthesizes successfully, while the provider matrix
+  reports `process_status: stopped` because the active Style-Bert process is
+  externally owned rather than the current supervisor instance.
+
+Remaining risks/follow-up:
+
+- Make managed TTS log-tail decoding loss-tolerant so non-UTF-8 service output
+  remains inspectable.
+- Consider representing externally owned but healthy Style-Bert processes more
+  explicitly than `online: true` plus `process_status: stopped`.
+- Preserve the Step 27F future hook for converging Lumos relationship state and
+  legacy visible intimacy behind one authoritative persistence path.
+- These follow-ups are documented and non-blocking for the completed TTS
+  release/Startup closure.
+
+Commit:
+
+- `step-27-live-tts-startup-closure`
+
 ## Verification Plan
 
 Planned automated commands:
