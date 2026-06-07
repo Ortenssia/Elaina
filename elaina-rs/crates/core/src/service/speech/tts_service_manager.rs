@@ -105,22 +105,6 @@ pub const TTS_SERVICES: &[TtsServiceSpec] = &[
             "Voice/Engines/GPT-SoVITS/GPT_SoVITS",
         ],
     },
-    TtsServiceSpec {
-        id: "higgs-audio-v3",
-        label: "Higgs-Audio-V3",
-        port: 9882,
-        working_dir_rel: "Voice/Engines/Higgs-Audio",
-        env_type: PythonEnv::SharedConda {
-            env_name: "HiggsAudio",
-        },
-        script: "api_higgs.py",
-        args: &[],
-        env_vars: &[
-            ("HF_ENDPOINT", "https://hf-mirror.com"),
-            ("HF_HUB_DISABLE_TELEMETRY", "1"),
-        ],
-        python_path_vars: &[],
-    },
 ];
 
 pub fn is_port_online(port: u16) -> bool {

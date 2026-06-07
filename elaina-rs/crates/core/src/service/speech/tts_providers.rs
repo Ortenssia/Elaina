@@ -1,5 +1,4 @@
 use super::tts_wav::{combine_wav_chunks, looks_like_audio};
-use crate::infra::loader::config::RuntimeConfig;
 use crate::Result;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -10,7 +9,6 @@ static CURRENT_GPT_SOVITS_WEIGHTS: OnceLock<
 static GPT_SOVITS_TRANSITION_LOCKS: OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 > = OnceLock::new();
-const HIGGS_AUDIO_REQUEST_TIMEOUT_SECS: u64 = 300;
 
 pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
     let normalized = provider.trim().to_lowercase().replace('_', "-");
@@ -22,10 +20,9 @@ pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
         | "style-bert-vits2"
         | "style-bert-vits" => "style-bert-vits2-jpextra",
         "speechapi" => "style-bert-vits2-jpextra",
-        "higgs-audio-v3" | "higgs-audio" => "higgs-audio-v3",
         _ => {
             return Err(crate::AppError::Config(format!(
-                "Unsupported TTS provider '{}'. Allowed: GPT-SoVITS-V2ProPlus, GPT-SoVITS-V4, Style-Bert-VITS2-JPEXTRA, Higgs-Audio-V3",
+                "Unsupported TTS provider '{}'. Allowed: GPT-SoVITS-V2ProPlus, GPT-SoVITS-V4, Style-Bert-VITS2-JPEXTRA",
                 provider
             )));
         }
@@ -35,10 +32,6 @@ pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
 
 pub fn is_style_bert_provider(provider: &str) -> bool {
     provider == "style-bert-vits2-jpextra"
-}
-
-pub fn is_higgs_audio_provider(provider: &str) -> bool {
-    provider == "higgs-audio-v3"
 }
 
 pub async fn synthesize_style_bert(
@@ -775,54 +768,4 @@ pub fn resolve_ref_audio(mood: &str) -> PathBuf {
     }
 
     base.join("Neutral/Neutral_Soft_01.wav")
-}
-
-pub async fn synthesize_higgs_audio(
-    text: &str,
-    ref_audio: &Path,
-    _config: &RuntimeConfig,
-) -> Result<Vec<u8>> {
-    let clean_text = text.trim();
-    if !is_speakable_text(clean_text) {
-        return Err(crate::AppError::Api(format!(
-            "Higgs-Audio synthesis rejected: text is empty or has no speakable content (len={})",
-            text.len()
-        )));
-    }
-
-    tracing::info!(
-        "Higgs-Audio request: text_len={}, ref_audio={:?}",
-        clean_text.chars().count(),
-        ref_audio
-    );
-
-    let url = "http://127.0.0.1:9882/tts";
-    let body = serde_json::json!({
-        "text": clean_text,
-        "ref_audio_path": ref_audio.to_string_lossy(),
-        "prompt_text": reference_prompt(ref_audio),
-    });
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(
-            HIGGS_AUDIO_REQUEST_TIMEOUT_SECS,
-        ))
-        .build()?;
-    let resp = client.post(url).json(&body).send().await?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body_text = resp.text().await.unwrap_or_default();
-        let bounded = if body_text.len() > 500 {
-            format!("{}...(truncated)", &body_text[..500])
-        } else {
-            body_text
-        };
-        return Err(crate::AppError::Api(format!(
-            "Higgs-Audio /tts failed: HTTP {} — {}",
-            status, bounded
-        )));
-    }
-
-    Ok(resp.bytes().await?.to_vec())
 }

@@ -71,3 +71,101 @@ Integrate Boson AI's newly released **Higgs-Audio-V3-TTS-4B** model as a local t
 - **Remaining risks/follow-up**:
   - The model weights are large (~9.3 GB) and download speed depends on the user's proxy throughput. First synthesis request will take time to load.
 - **Commit**: `feat(tts): integrate Higgs-Audio-V3-TTS-4B provider`
+
+## Removal Update Plan (2026-06-07)
+
+Scope:
+- Remove the deleted `Higgs-Audio-V3` engine from the active Elaina runtime so
+  backend provider normalization, managed service registration, capability
+  reporting, object catalog registration, and frontend provider/service labels no
+  longer advertise or dispatch to it.
+
+Affected surfaces:
+- `crates/core/src/service/speech/tts_service_manager.rs`
+- `crates/core/src/service/speech/tts_providers.rs`
+- `crates/core/src/service/speech/tts.rs`
+- `crates/core/src/infra/providers/tts_higgs_audio.rs`
+- `crates/core/src/infra/providers/catalog.rs`
+- `Web/src/Service/tts.ts`
+- `Web/src/UI/StatusTab.tsx`
+- `Web/src/UI/ControlBar.tsx`
+- `Docs/programs/HIGGS_AUDIO_TTS_PLAN.md`
+
+Path/OS compatibility check:
+- Removal only; no new paths or OS-specific behavior will be introduced.
+- Existing runtime path derivation remains the source of truth for the remaining
+  TTS providers.
+
+Implementation steps:
+1. Remove the managed service spec and provider normalization/dispatch branches
+   for `higgs-audio-v3`.
+2. Remove the backend object registration for the Higgs provider object.
+3. Remove frontend provider/service labels and mapping entries so the deleted
+   engine no longer appears in UI status or selection flows.
+4. Keep this plan updated with verification and residual risk notes.
+
+Verification:
+- `cargo check --workspace`
+- `npm --prefix Web run build`
+- `rg -n --hidden --glob '!**/target/**' --glob '!**/node_modules/**' "higgs-audio-v3|Higgs-Audio-V3|Higgs-Audio" elaina-rs`
+
+Real-run plan:
+- Not required for this removal if compile/build gates pass and no runnable
+  workflow still references the deleted engine. Record any blocker or residual
+  runtime risk in the result section.
+
+Startup sync plan:
+- Not applicable unless this removal is bundled with a rebuilt Windows startup
+  artifact.
+
+Rollback/follow-up risks:
+- Historical docs may continue to mention Higgs-Audio as past work; only active
+  runtime surfaces should be removed in this update.
+- If any unchecked config or cache path still stores `higgs-audio-v3`, runtime
+  selection may fail until the user chooses a remaining provider.
+
+Removal Update Result (2026-06-07):
+
+Changed:
+- Removed the `higgs-audio-v3` managed service spec from
+  `crates/core/src/service/speech/tts_service_manager.rs`.
+- Removed Higgs-specific provider normalization, request code, and language or
+  capability branches from `crates/core/src/service/speech/{tts.rs,tts_providers.rs}`.
+- Removed the dedicated backend provider wrapper by deleting
+  `crates/core/src/infra/providers/tts_higgs_audio.rs` and its catalog/module
+  registration.
+- Removed frontend provider lists and service-label mappings for
+  `Higgs-Audio-V3` from `Web/src/Service/tts.ts`,
+  `Web/src/UI/StatusTab.tsx`, and `Web/src/UI/ControlBar.tsx`.
+
+Verified:
+- `cargo check --workspace`
+- `npm --prefix Web run build`
+- `rg -n "higgs-audio-v3|Higgs-Audio-V3|higgs-audio|Higgs-Audio" elaina-rs/crates/core/src elaina-rs/Web/src` returned no active code hits.
+- Repo/config search found no current `Config/` runtime setting still pinned to
+  `higgs-audio-v3`.
+
+Real-run result:
+- Not run. This update removes an already-deleted local engine and passed both
+  backend/frontend build gates with no remaining active code path advertising the
+  provider.
+
+Startup sync result:
+- Not applicable. No Windows startup artifact was rebuilt in this removal-only
+  pass.
+
+Problems encountered:
+- `Voice/Engines/Higgs-Audio/api_higgs.py` was already deleted in the worktree
+  before the code sync began, so this update treated the engine removal as an
+  existing local filesystem fact and removed the remaining runtime references
+  around it.
+
+Remaining risks/follow-up:
+- Historical TTS planning documents still mention Higgs-Audio as prior work and
+  investigation evidence. That history was intentionally preserved.
+- A stale external runtime config created outside the checked-in `Config/`
+  files could still name `higgs-audio-v3`; the user would need to reselect a
+  remaining provider in settings if that appears at runtime.
+
+Commit:
+- `chore(tts): remove Higgs-Audio runtime integration`

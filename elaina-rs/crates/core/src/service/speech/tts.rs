@@ -139,7 +139,7 @@ impl TtsService {
         };
         let supported_langs = match provider {
             "style-bert-vits2-jpextra" => vec!["ja"],
-            "gpt-sovits-v2proplus" | "gpt-sovits-v4" | "higgs-audio-v3" => vec!["zh", "en", "ja"],
+            "gpt-sovits-v2proplus" | "gpt-sovits-v4" => vec!["zh", "en", "ja"],
             _ => vec![],
         };
         if !supported_langs.contains(&voice_lang.as_str()) {
@@ -284,35 +284,9 @@ impl TtsService {
 
             let mut model_status = "unloaded".to_string();
             if online {
-                if spec.id == "higgs-audio-v3" {
-                    // Query Higgs model status via dedicated endpoint
-                    let client = reqwest::Client::builder()
-                        .timeout(std::time::Duration::from_millis(500))
-                        .build();
-                    if let Ok(c) = client {
-                        if let Ok(resp) = c.get("http://127.0.0.1:9882/model_status").send().await {
-                            if let Ok(status_json) = resp.json::<serde_json::Value>().await {
-                                if status_json.get("model_loaded").and_then(|v| v.as_bool())
-                                    == Some(true)
-                                {
-                                    model_status = "ready".to_string();
-                                } else {
-                                    model_status = "loading".to_string();
-                                }
-                            } else {
-                                model_status = "unknown".to_string();
-                            }
-                        } else {
-                            model_status = "unknown".to_string();
-                        }
-                    } else {
-                        model_status = "unknown".to_string();
-                    }
-                } else {
-                    // Style-Bert and GPT-SoVITS: port online but no model-ready endpoint.
-                    // Report "unknown" rather than "ready" to be truthful.
-                    model_status = "unknown".to_string();
-                }
+                // Remaining local providers expose port health but not a dedicated
+                // model-ready endpoint, so stay truthful and report "unknown".
+                model_status = "unknown".to_string();
             } else if process_status == "failed" {
                 model_status = "failed".to_string();
             }
@@ -354,18 +328,6 @@ impl TtsService {
                     load_policy: "eager".to_string(),
                     supports_cancellation: false,
                 },
-                "higgs-audio-v3" => TtsProviderCapability {
-                    id: spec.id.to_string(),
-                    label: spec.label.to_string(),
-                    supported_languages: vec!["zh".to_string(), "en".to_string(), "ja".to_string()],
-                    default_language: "zh".to_string(),
-                    normal_ui_languages: vec!["zh".to_string(), "en".to_string(), "ja".to_string()],
-                    supports_mixed_voice_output: false,
-                    required_inputs: vec!["ref_audio".to_string()],
-                    output_audio_contract: "wav".to_string(),
-                    load_policy: "lazy".to_string(),
-                    supports_cancellation: false,
-                },
                 _ => TtsProviderCapability {
                     id: spec.id.to_string(),
                     label: spec.label.to_string(),
@@ -398,18 +360,11 @@ impl TtsService {
                     .unwrap_or_else(|| "unregistered".into());
 
                 // Derive model_status truthfully:
-                // - Higgs has a dedicated /model_status endpoint (checked async elsewhere)
-                // - Style-Bert and GPT-SoVITS: port online but no model probe → "unknown"
+                // - Remaining providers: port online but no model probe → "unknown"
                 // - Port offline + process failed → "failed"
                 // - Port offline otherwise → "unloaded"
                 let model_status = if online {
-                    if spec.id == "higgs-audio-v3" {
-                        // Cannot do async HTTP in sync fn; report "unknown" for Higgs here.
-                        // The provider matrix does the real async check.
-                        "unknown".to_string()
-                    } else {
-                        "unknown".to_string()
-                    }
+                    "unknown".to_string()
                 } else if supervisor_status == "failed" {
                     "failed".to_string()
                 } else {
