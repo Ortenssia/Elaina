@@ -2738,6 +2738,51 @@ Commit boundary:
 
 - Commit this step independently with this planning record staged.
 
+### Result Record 33: Turn-Owned Speech Bubble Auto-Hide
+
+Changed:
+
+- Added a distinct playback-completion identity rule.
+- WAV acceptance still requires the active speech and turn identities to
+  match.
+- After acceptance, dialogue playback completion is owned by the captured
+  turn, so clearing the active speech operation no longer prevents the
+  terminal reveal and hide timer.
+- Completion from an older turn remains unable to reveal or hide the current
+  turn's bubble; standalone playback still requires the active speech ID.
+
+Verified:
+
+- `npm run check:speech-lifecycle` from `elaina-rs\Web`.
+- The lifecycle regression check covers:
+  - accepted current-turn completion after the active speech ID is cleared,
+  - rejection of an older turn after a new turn begins,
+  - accepted current standalone speech,
+  - rejected stale standalone speech.
+- `npm run build` from `elaina-rs\Web`.
+- `git diff --check`.
+
+Real-run result:
+
+- Pending the integrated rebuilt desktop playback in Step 35. Automated
+  coverage proves the callback reaches the hide scheduling path for the
+  reported cleared-speech/current-turn state.
+
+Problems encountered:
+
+- The original completion callback reused the stricter WAV-arrival identity
+  rule even though the active speech marker has a shorter lifecycle than audio
+  playback.
+
+Remaining risks/follow-up:
+
+- Observe one complete real TTS playback and confirm the bubble disappears
+  after the terminal grace period.
+
+Commit:
+
+- `step-33-restore-terminal-bubble-hide`
+
 ### Step 34: Eliminate The Remaining Main-Surface Form Warning
 
 Trigger evidence:

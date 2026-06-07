@@ -2,7 +2,10 @@ import { useEffect, useRef } from "react";
 import { commandBus, type DialogueTextOptions } from "./commandBus";
 import { wireCompanionEventBus, type ObjectEventEnvelope } from "./eventBus";
 import { applyObjectRuntimeEvent, createObjectRuntimeState } from "./objectRuntimeState";
-import { acceptsSpeechPlayback } from "./speechPlaybackIdentity";
+import {
+  acceptsSpeechPlayback,
+  acceptsSpeechPlaybackCompletion,
+} from "./speechPlaybackIdentity";
 import type { TtsServiceStatus } from "./tts";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 
@@ -248,45 +251,45 @@ export const useCompanionEventBridge = ({
           activeTurnId,
         );
         return;
-        }
-        const playbackTurnId = effect.turnId;
+      }
+      const playbackTurnId = effect.turnId;
 
-        if (!effect.ttsWavPath) {
-          setStatusText("ready");
+      if (!effect.ttsWavPath) {
+        setStatusText("ready");
+        if (playbackTurnId) dialogueStream.revealFullText();
+      } else {
+        setStatusText("speaking");
+        bubbles.clearBubbleTimer();
+        const finishPlayback = () => {
+          if (
+            !acceptsSpeechPlaybackCompletion(
+              effect.operationId,
+              playbackTurnId,
+              activeSpeechOperationIdRef.current,
+              dialogueStream.getCurrentTurnId(),
+            )
+          ) {
+            return;
+          }
           if (playbackTurnId) dialogueStream.revealFullText();
-        } else {
-          setStatusText("speaking");
-          bubbles.clearBubbleTimer();
-          const finishPlayback = () => {
-            if (
-              !acceptsSpeechPlayback(
-                effect.operationId,
-                playbackTurnId,
-                activeSpeechOperationIdRef.current,
-                dialogueStream.getCurrentTurnId(),
-              )
-            ) {
-              return;
-            }
-            if (playbackTurnId) dialogueStream.revealFullText();
-            setStatusText("ready");
-            if (playbackTurnId) bubbles.scheduleBubbleHide(1500);
-          };
+          setStatusText("ready");
+          if (playbackTurnId) bubbles.scheduleBubbleHide(1500);
+        };
         // Voice-sync reveal starts only after audio playback actually
         // begins (via the onStart callback), not when the WAV arrives.
         const callbacks: CompanionAudioPlaybackCallbacks = {
           speechId: effect.operationId,
           turnId: playbackTurnId,
-            onCompleted: finishPlayback,
-            onStarted: () => {
-              audio.transitionSpeechPlayback("reveal_started");
-              if (playbackTurnId) dialogueStream.startReveal(playbackTurnId);
-            },
-            onTimeUpdate: (currentTime, duration) => {
-              if (playbackTurnId) {
-                dialogueStream.updateRevealPacing(playbackTurnId, currentTime, duration);
-              }
-            },
+          onCompleted: finishPlayback,
+          onStarted: () => {
+            audio.transitionSpeechPlayback("reveal_started");
+            if (playbackTurnId) dialogueStream.startReveal(playbackTurnId);
+          },
+          onTimeUpdate: (currentTime, duration) => {
+            if (playbackTurnId) {
+              dialogueStream.updateRevealPacing(playbackTurnId, currentTime, duration);
+            }
+          },
           onFailed: finishPlayback,
           onStopped: finishPlayback,
         };

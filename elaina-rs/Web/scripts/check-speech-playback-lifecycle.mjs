@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { resolveChatSubmissionPolicy } from "../src/Service/chatSubmissionPolicy.ts";
-import { acceptsSpeechPlayback } from "../src/Service/speechPlaybackIdentity.ts";
+import {
+  acceptsSpeechPlayback,
+  acceptsSpeechPlaybackCompletion,
+} from "../src/Service/speechPlaybackIdentity.ts";
 import { transitionSpeechPlaybackPhase } from "../src/Service/speechPlaybackLifecycle.ts";
 import { applyVisibleInterruptionOutcome } from "../src/Service/interruptionOutcome.ts";
 import { shouldApplyVoiceSyncReveal } from "../src/Service/responseDisplayMode.ts";
@@ -73,6 +76,23 @@ for (const staleIdentity of [
 ]) {
   assert.equal(acceptsSpeechPlayback(...staleIdentity), false);
 }
+
+assert.equal(
+  acceptsSpeechPlaybackCompletion("speech-1", "turn-1", null, "turn-1"),
+  true,
+);
+assert.equal(
+  acceptsSpeechPlaybackCompletion("speech-1", "turn-old", "speech-1", "turn-new"),
+  false,
+);
+assert.equal(
+  acceptsSpeechPlaybackCompletion("speech-standalone", undefined, "speech-standalone", null),
+  true,
+);
+assert.equal(
+  acceptsSpeechPlaybackCompletion("speech-old", undefined, "speech-new", null),
+  false,
+);
 
 const visibleIntimacyUpdates = [];
 const applyVisibleIntimacy = (value) => visibleIntimacyUpdates.push(value);
