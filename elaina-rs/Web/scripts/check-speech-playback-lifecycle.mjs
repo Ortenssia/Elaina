@@ -8,6 +8,7 @@ import { transitionSpeechPlaybackPhase } from "../src/Service/speechPlaybackLife
 import { applyVisibleInterruptionOutcome } from "../src/Service/interruptionOutcome.ts";
 import { shouldApplyVoiceSyncReveal } from "../src/Service/responseDisplayMode.ts";
 import { followLatestBubbleText } from "../src/Service/bubbleScroll.ts";
+import { shouldArmLongHoverGreeting } from "../src/Service/hoverGreetingPolicy.ts";
 
 const run = (...events) =>
   events.reduce(transitionSpeechPlaybackPhase, "idle");
@@ -93,6 +94,10 @@ assert.equal(
   acceptsSpeechPlaybackCompletion("speech-old", undefined, "speech-new", null),
   false,
 );
+assert.equal(shouldArmLongHoverGreeting(true, false, false), true);
+assert.equal(shouldArmLongHoverGreeting(true, false, true), false);
+assert.equal(shouldArmLongHoverGreeting(false, false, false), false);
+assert.equal(shouldArmLongHoverGreeting(true, true, false), false);
 
 const visibleIntimacyUpdates = [];
 const applyVisibleIntimacy = (value) => visibleIntimacyUpdates.push(value);

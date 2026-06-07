@@ -1,8 +1,9 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { getRandomDialogue, getRandomHoverGreeting, getRandomLongHoverGreeting } from "../dialogues";
 import { commandBus } from "./commandBus";
 import type { RuntimeConfig } from "./tts";
 import type { AudioStopReason } from "./audio";
+import { shouldArmLongHoverGreeting } from "./hoverGreetingPolicy";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 
 interface CompanionInteractionAudio {
@@ -58,6 +59,8 @@ export const useCompanionInteractions = ({
   setStatusText,
   speakText,
 }: UseCompanionInteractionsParams) => {
+  const longHoverGreetingShownRef = useRef(false);
+
   const playVoiceFile = (wavPath: string) => {
     if (!voiceEnabled) return;
     setStatusText("speaking");
@@ -207,10 +210,23 @@ export const useCompanionInteractions = ({
   }, [runtimeConfig, submissionLocked, statusText, showPlatform]);
 
   useEffect(() => {
-    if (!windowHovered || showPlatform) return;
+    if (!windowHovered || showPlatform) {
+      longHoverGreetingShownRef.current = false;
+      return;
+    }
+    if (
+      !shouldArmLongHoverGreeting(
+        windowHovered,
+        showPlatform,
+        longHoverGreetingShownRef.current,
+      )
+    ) {
+      return;
+    }
 
     const timer = window.setTimeout(() => {
       if (statusText === "ready" && !submissionLocked) {
+        longHoverGreetingShownRef.current = true;
         const greeting = getRandomLongHoverGreeting();
         setMascotMood(greeting.mood);
         setCurrentMood(greeting.mood);

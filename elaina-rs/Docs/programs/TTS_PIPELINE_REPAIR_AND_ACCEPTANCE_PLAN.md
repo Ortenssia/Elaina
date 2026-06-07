@@ -2858,6 +2858,9 @@ Scope:
   Step 35 release run: WAV arrival clears the welcome bubble's original timer,
   but completion currently reschedules hide only when a dialogue `turnId`
   exists.
+- Prevent continuous character hover from generating a new greeting every time
+  speech status returns to `ready`. One hover session may produce at most one
+  long-hover greeting; leaving the interactive area resets eligibility.
 
 Verification:
 
@@ -2874,6 +2877,8 @@ Verification:
   and time-dependent behavior the user reported.
 - Cover both dialogue playback and standalone welcome/interaction playback;
   neither may remain visible indefinitely after accepted audio completion.
+- Sample bubble text as well as visibility so repeated replacement greetings
+  cannot be mistaken for one correctly expiring bubble.
 
 Startup sync plan:
 
@@ -2923,6 +2928,47 @@ Remaining risks/follow-up:
 Commit:
 
 - `step-35a-restore-standalone-bubble-hide`
+
+### Interim Result 35B: One Long-Hover Greeting Per Hover Session
+
+Changed:
+
+- Added a long-hover greeting gate with one-shot semantics for each continuous
+  hover session.
+- The gate locks only when a greeting is actually emitted.
+- Leaving the interactive area or opening the platform surface resets the
+  gate, allowing a later hover session to greet again.
+- Moved the pure arming policy into a standalone module shared by the hook and
+  maintained regression check.
+
+Verified:
+
+- Pre-fix live sampling showed changing bubble text across six-second samples,
+  proving new long-hover greetings were repeatedly replacing one another.
+- `npm run check:speech-lifecycle` from `elaina-rs\Web`, including armed,
+  already-shown, pointer-left, and platform-visible policy cases.
+- `npm run build` from `elaina-rs\Web`.
+- `git diff --check`.
+
+Real-run result:
+
+- Pending the rebuilt release replay. The next run must keep the pointer over
+  the character long enough for one greeting, then confirm no second greeting
+  appears until the pointer leaves and returns.
+
+Problems encountered:
+
+- Importing the pure policy directly from the React hook caused the narrow Node
+  check to traverse the hook's `dialogues/` directory import. Moving the policy
+  to its own module restored the maintained check without changing behavior.
+
+Remaining risks/follow-up:
+
+- Rebuild and repeat the hover-session timeline in the live desktop.
+
+Commit:
+
+- `step-35b-bound-long-hover-greetings`
 
 ## Verification Plan
 
