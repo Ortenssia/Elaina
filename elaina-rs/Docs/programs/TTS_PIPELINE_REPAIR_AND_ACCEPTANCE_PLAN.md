@@ -2345,6 +2345,53 @@ Rollback/follow-up risks:
   the newest spoken/generated content; a later UX preference may add a
   user-controlled pause-follow state.
 
+### Result Record 29: Bounded Auto-Follow Speech Bubble
+
+Changed:
+
+- Added a responsive maximum height and internal vertical scrolling to the
+  companion speech text body.
+- Preserved the full text with whitespace wrapping and long-word breaking.
+- Kept the stop control and action label outside the scrolling text body.
+- Added a small reusable follow-latest helper and behavioral regression
+  assertion that advances the scroll position to the newest content.
+
+Verified:
+
+- `npm run check:speech-lifecycle` from `elaina-rs\Web`
+- `npm run build` from `elaina-rs\Web`
+- `cargo build -p elaina-tauri`
+- `git diff --check`
+
+Real-run result:
+
+- Blocked in the current Codex execution environment: the approved
+  `Start-Process` desktop launch request was rejected because the environment's
+  execution approval quota was exhausted.
+- This was an environment permission/quota failure, not an Elaina process
+  startup or build failure.
+- The bounded scroll container and follow-latest behavior remain pending final
+  release desktop observation in Step 31.
+
+Startup sync result:
+
+- Deferred until Steps 30-31.
+
+Problems encountered:
+
+- A real Tauri desktop instance could not be launched from this session after
+  the successful debug build because the external launch approval was denied.
+
+Remaining risks/follow-up:
+
+- Confirm on the final real desktop run that the chosen `52vh` text-body limit
+  remains comfortable on the user's desktop scale and that streamed text
+  visibly follows the newest content.
+
+Commit:
+
+- `step-29-bound-auto-follow-speech-bubble`
+
 ### Step 30: Stabilize Managed Settings Windows And Listener Cleanup
 
 Scope:

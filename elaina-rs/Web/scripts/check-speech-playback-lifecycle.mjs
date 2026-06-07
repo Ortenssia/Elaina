@@ -4,6 +4,7 @@ import { acceptsSpeechPlayback } from "../src/Service/speechPlaybackIdentity.ts"
 import { transitionSpeechPlaybackPhase } from "../src/Service/speechPlaybackLifecycle.ts";
 import { applyVisibleInterruptionOutcome } from "../src/Service/interruptionOutcome.ts";
 import { shouldApplyVoiceSyncReveal } from "../src/Service/responseDisplayMode.ts";
+import { followLatestBubbleText } from "../src/Service/bubbleScroll.ts";
 
 const run = (...events) =>
   events.reduce(transitionSpeechPlaybackPhase, "idle");
@@ -97,5 +98,9 @@ assert.deepEqual(visibleIntimacyUpdates, [99.8]);
 assert.equal(shouldApplyVoiceSyncReveal("voice_sync"), true);
 assert.equal(shouldApplyVoiceSyncReveal("instant"), false);
 assert.equal(shouldApplyVoiceSyncReveal(undefined), false);
+
+const bubbleScroll = { scrollTop: 0, scrollHeight: 480 };
+followLatestBubbleText(bubbleScroll);
+assert.equal(bubbleScroll.scrollTop, 480);
 
 console.log("speech playback lifecycle checks passed");
