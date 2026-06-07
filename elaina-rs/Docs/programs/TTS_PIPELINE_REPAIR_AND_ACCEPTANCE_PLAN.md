@@ -2632,6 +2632,130 @@ Commit:
 
 - `step-31-build-sync-post-release-repairs`
 
+### Step 32: Restore Managed WebView2 Environment Parity
+
+Trigger evidence:
+
+- The user-launched Startup build on 2026-06-07 logged
+  `HRESULT(0x8007139F)` while creating the Settings webview.
+- The main window and ordinary managed windows share
+  `Data/Runtime/WebView2/main`, but only the main window currently receives
+  `--autoplay-policy=no-user-gesture-required`.
+- Result Record 31's Settings deployment statement is therefore superseded:
+  the release was synchronized, but the Settings lifecycle was not repaired.
+
+Scope:
+
+- Give ordinary managed app windows the same WebView2 environment-affecting
+  browser arguments as the main window.
+- Preserve the dedicated Elaina browser's separate profile behavior.
+- Add a maintained source/config parity check so the main and managed-window
+  browser arguments cannot silently drift again.
+
+Verification:
+
+- `cargo test -p elaina-tauri`
+- `npm --prefix Web run check:window-shell`
+- `cargo check --workspace`
+- Launch the rebuilt desktop app, open Settings, leave it open while settings
+  load, close it, and open it again.
+- Treat any `failed to create webview` or `HRESULT(0x8007139F)` line as a
+  failure even if the toolbar button remains highlighted.
+
+Commit boundary:
+
+- Commit this step independently with this planning record staged.
+
+### Step 33: Restore Speech Bubble Terminal Auto-Hide
+
+Trigger evidence:
+
+- The bounded, scrolling bubble remains visible indefinitely after speech
+  playback completes.
+- The accepted WAV callback revalidates the active speech operation at audio
+  completion. The operation can legitimately cease being active before the
+  callback runs, causing the callback to return before scheduling bubble hide.
+- Result Record 29 remains valid only for bubble bounds and auto-follow; its
+  lifecycle behavior is not sufficient for terminal auto-hide.
+
+Scope:
+
+- Keep strict speech and turn identity validation when accepting a WAV.
+- Once accepted playback starts, finalize its bubble by the captured turn
+  identity rather than requiring the speech operation to remain active.
+- Never allow a stale playback callback to reveal or hide a newer turn.
+- Add regression coverage for an accepted playback whose speech operation is
+  cleared before completion and for a genuinely stale older turn.
+
+Verification:
+
+- `npm --prefix Web run check:speech-lifecycle`
+- `npm --prefix Web run build`
+- Real desktop playback reaches its terminal callback, then the current bubble
+  disappears after the configured grace period.
+- Starting a newer turn before an older playback callback completes does not
+  hide the newer bubble.
+
+Commit boundary:
+
+- Commit this step independently with this planning record staged.
+
+### Step 34: Eliminate The Remaining Main-Surface Form Warning
+
+Trigger evidence:
+
+- DevTools still reports `A form field element should have an id or name
+  attribute` on the main companion surface.
+- The always-mounted chat text input currently has neither identifier; the
+  earlier Settings-only field fixes could not remove this warning.
+
+Scope:
+
+- Add stable form identity to the main chat input.
+- Extend the maintained frontend check to cover the always-mounted input so
+  this warning cannot regress unnoticed.
+- Do not claim all conditional forms are warning-free without mounting and
+  checking those surfaces separately.
+
+Verification:
+
+- `npm --prefix Web run check:window-shell`
+- `npm --prefix Web run build`
+- Open DevTools on a clean desktop launch and confirm the main surface does not
+  create the reported form-field issue.
+
+Commit boundary:
+
+- Commit this step independently with this planning record staged.
+
+### Step 35: Rebuild, Observe, And Resynchronize Startup
+
+Scope:
+
+- Integrate Steps 32-34, run the full gates, build the release, and replace the
+  Startup executable only after the repaired desktop behavior is observed.
+
+Verification:
+
+- `cargo test --workspace`
+- `cargo check --workspace`
+- `npm --prefix Web run build`
+- `cargo tauri build`
+- `git diff --check`
+- `node elaina-rs/scripts/check-planning-record.mjs`
+- Preserve real-run evidence for Settings open/close/reopen and bubble
+  terminal auto-hide.
+
+Startup sync plan:
+
+- Compare the release and Startup SHA256 hashes after synchronization.
+- Launch the synchronized Startup executable and repeat the two reported
+  scenarios before recording completion.
+
+Commit boundary:
+
+- Commit the build, observation, and synchronization record independently.
+
 ## Verification Plan
 
 Planned automated commands:
