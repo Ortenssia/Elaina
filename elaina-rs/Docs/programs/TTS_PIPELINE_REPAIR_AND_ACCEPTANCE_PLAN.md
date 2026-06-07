@@ -2854,6 +2854,10 @@ Scope:
 - Add the user-approved Computer Use desktop interaction route to the durable
   engineering debugging standard so future Windows UI repairs cannot substitute
   build success or passive screenshots for real interaction.
+- Repair the additional standalone-playback lifecycle exposed by the first
+  Step 35 release run: WAV arrival clears the welcome bubble's original timer,
+  but completion currently reschedules hide only when a dialogue `turnId`
+  exists.
 
 Verification:
 
@@ -2868,6 +2872,8 @@ Verification:
 - Use Computer Use as the preferred Windows desktop interaction path when the
   plugin is available. Exercise the same clicks, waits, close/reopen actions,
   and time-dependent behavior the user reported.
+- Cover both dialogue playback and standalone welcome/interaction playback;
+  neither may remain visible indefinitely after accepted audio completion.
 
 Startup sync plan:
 
@@ -2878,6 +2884,45 @@ Startup sync plan:
 Commit boundary:
 
 - Commit the build, observation, and synchronization record independently.
+
+### Interim Result 35A: Restore Standalone Playback Bubble Hide
+
+Changed:
+
+- Accepted standalone speech playback now schedules the same terminal bubble
+  hide grace period as dialogue playback.
+- Dialogue completion still reveals the captured turn before hiding; standalone
+  completion does not attempt a dialogue reveal.
+- Existing standalone speech identity validation continues to reject an older
+  speech operation after a replacement begins.
+
+Verified:
+
+- `npm run check:speech-lifecycle` from `elaina-rs\Web`.
+- `npm run build` from `elaina-rs\Web`.
+- `git diff --check`.
+
+Real-run result:
+
+- The pre-fix release remained visible for more than 25 seconds, confirming the
+  startup welcome regression.
+- Rebuild and post-fix Computer Use observation remain required before Step 35
+  can complete.
+
+Problems encountered:
+
+- WAV arrival intentionally clears the existing bubble timer while audio plays,
+  but the completion path had accidentally made timer restoration conditional
+  on a dialogue `turnId`.
+
+Remaining risks/follow-up:
+
+- Rebuild the release, replay the standalone welcome, and confirm it disappears
+  after playback plus the terminal grace period.
+
+Commit:
+
+- `step-35a-restore-standalone-bubble-hide`
 
 ## Verification Plan
 
