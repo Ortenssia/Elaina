@@ -2009,6 +2009,44 @@ Commit:
 
 - `step-27g-isolate-instant-display-mode`
 
+### Step 27H: Decouple Standalone Speech From A Stale Dialogue Turn
+
+Problem:
+
+- A real standalone Japanese synthesis without `turn_id` generated a valid WAV,
+  but the frontend rejected it as stale because the dialogue stream still held
+  the previous completed dialogue turn.
+- Step 27D accepted standalone speech only when both the event and dialogue
+  stream had no turn identity, which is not true after an ordinary dialogue
+  has completed.
+
+Implementation/verification:
+
+- Continue requiring an exact active speech-operation identity for every WAV.
+- For dialogue-owned speech with `turn_id`, continue requiring the active
+  dialogue turn to match exactly.
+- For standalone speech without `turn_id`, accept the exact active speech
+  identity regardless of a retained completed dialogue turn.
+- Do not pass a retained dialogue turn into standalone audio callbacks or run
+  dialogue reveal/pacing callbacks for standalone playback.
+- Gate playback completion by exact speech identity and, only for dialogue
+  speech, by exact dialogue turn identity.
+- Extend the speech lifecycle regression check with:
+  - accepted exact standalone speech while a completed dialogue turn remains,
+  - rejected stale standalone speech,
+  - unchanged strict dialogue speech/turn matching.
+- Rebuild the debug app and replay the real standalone Japanese synthesis while
+  monitoring the WebView console. Require a synthesized WAV, a finished object
+  event, and no stale-identity warning.
+
+Closure and commit checkpoint:
+
+- Commit this plan before implementation.
+- Commit the standalone identity repair separately after automated and real
+  WebView verification.
+- Keep release/Startup synchronization blocked until the live standalone replay
+  and final aggregate regression pass.
+
 ## Verification Plan
 
 Planned automated commands:
