@@ -1886,6 +1886,28 @@ Closure and commit checkpoint:
 - Keep Step 27 blocked on any remaining interactive display-mode or replacement
   scenario.
 
+### Step 27G: Keep Instant Display Fully Revealed During Playback
+
+Implementation/verification:
+
+- Keep `instant` and `voice_sync` as distinct response display modes.
+- In `instant`, continue showing the complete streamed/finalized bubble when
+  audio playback starts; playback callbacks must not reset it to the first
+  reveal segment or pace it against audio time.
+- In `voice_sync`, continue starting with the first segment only after playback
+  begins, then reveal later segments using playback progress.
+- Add a pure display-mode decision helper and regression checks for start and
+  pacing behavior so the event bridge cannot accidentally apply voice-sync
+  reveal behavior to `instant`.
+- Replay both modes in the real desktop UI and record bubble lengths before and
+  after playback starts.
+
+Closure and commit checkpoint:
+
+- Commit the display-mode isolation repair separately after frontend build,
+  regression checks, and both live mode replays pass.
+- Keep Step 27 blocked on any remaining synthesis-replacement scenario.
+
 ## Verification Plan
 
 Planned automated commands:
