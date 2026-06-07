@@ -2851,6 +2851,9 @@ Scope:
 
 - Integrate Steps 32-34, run the full gates, build the release, and replace the
   Startup executable only after the repaired desktop behavior is observed.
+- Add the user-approved Computer Use desktop interaction route to the durable
+  engineering debugging standard so future Windows UI repairs cannot substitute
+  build success or passive screenshots for real interaction.
 
 Verification:
 
@@ -2862,6 +2865,9 @@ Verification:
 - `node elaina-rs/scripts/check-planning-record.mjs`
 - Preserve real-run evidence for Settings open/close/reopen and bubble
   terminal auto-hide.
+- Use Computer Use as the preferred Windows desktop interaction path when the
+  plugin is available. Exercise the same clicks, waits, close/reopen actions,
+  and time-dependent behavior the user reported.
 
 Startup sync plan:
 

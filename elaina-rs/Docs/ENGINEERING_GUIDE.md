@@ -56,6 +56,30 @@ These rules apply before every code change.
    risks.
 9. Commit the completed small update before beginning the next one.
 
+## Desktop UI Real-Run Standard
+
+For Windows desktop UI changes, use the Computer Use plugin as the preferred
+real-run interaction path when it is available.
+
+1. Build the current executable before interacting with the app.
+2. Launch the exact debug, release, or Startup artifact being accepted.
+3. Reproduce the user's workflow through real mouse and keyboard interaction.
+   Do not replace clicks, typing, focus changes, waits, scrolling, window
+   close/reopen, or interruption behavior with source inspection.
+4. Verify sustained and time-dependent states. A window that flashes and
+   closes, a bubble that never expires, or a control that only appears active
+   is a failed observation even if the command returned successfully.
+5. Inspect the relevant visible UI, logs, and DevTools state, and preserve
+   screenshots or equivalent evidence for the acceptance record.
+6. Repeat lifecycle scenarios when the report concerns state cleanup, including
+   open/close/reopen, playback completion, timeout expiry, reload, or
+   interruption as applicable.
+7. If Computer Use is unavailable, record the fallback interaction method and
+   its limitations. A build, automated test, process-alive check, or passive
+   screenshot alone does not count as desktop UI verification.
+8. If the real interaction cannot be completed, stop and record the feature as
+   unverified instead of synchronizing or releasing it as fixed.
+
 ## Local Planning Guard
 
 This repository includes a versioned pre-commit hook at `.githooks/pre-commit`.
