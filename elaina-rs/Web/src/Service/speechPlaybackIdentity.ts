@@ -7,6 +7,5 @@ export const acceptsSpeechPlayback = (
   Boolean(
     activeSpeechId &&
       speechId === activeSpeechId &&
-      ((turnId === undefined && activeTurnId === null) ||
-        (Boolean(activeTurnId) && turnId === activeTurnId)),
+      (turnId === undefined || (Boolean(activeTurnId) && turnId === activeTurnId)),
   );

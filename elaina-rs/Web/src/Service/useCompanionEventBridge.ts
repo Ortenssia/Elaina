@@ -248,34 +248,45 @@ export const useCompanionEventBridge = ({
           activeTurnId,
         );
         return;
-      }
-      const playbackTurnId = activeTurnId as string;
+        }
+        const playbackTurnId = effect.turnId;
 
-      if (!effect.ttsWavPath) {
-        setStatusText("ready");
-        dialogueStream.revealFullText();
-      } else {
-        setStatusText("speaking");
-        bubbles.clearBubbleTimer();
-        const finishPlayback = () => {
-          if (dialogueStream.getCurrentTurnId() !== playbackTurnId) return;
-          dialogueStream.revealFullText();
+        if (!effect.ttsWavPath) {
           setStatusText("ready");
-          bubbles.scheduleBubbleHide(1500);
-        };
+          if (playbackTurnId) dialogueStream.revealFullText();
+        } else {
+          setStatusText("speaking");
+          bubbles.clearBubbleTimer();
+          const finishPlayback = () => {
+            if (
+              !acceptsSpeechPlayback(
+                effect.operationId,
+                playbackTurnId,
+                activeSpeechOperationIdRef.current,
+                dialogueStream.getCurrentTurnId(),
+              )
+            ) {
+              return;
+            }
+            if (playbackTurnId) dialogueStream.revealFullText();
+            setStatusText("ready");
+            if (playbackTurnId) bubbles.scheduleBubbleHide(1500);
+          };
         // Voice-sync reveal starts only after audio playback actually
         // begins (via the onStart callback), not when the WAV arrives.
         const callbacks: CompanionAudioPlaybackCallbacks = {
           speechId: effect.operationId,
           turnId: playbackTurnId,
-          onCompleted: finishPlayback,
-          onStarted: () => {
-            audio.transitionSpeechPlayback("reveal_started");
-            dialogueStream.startReveal(playbackTurnId);
-          },
-          onTimeUpdate: (currentTime, duration) => {
-            dialogueStream.updateRevealPacing(playbackTurnId, currentTime, duration);
-          },
+            onCompleted: finishPlayback,
+            onStarted: () => {
+              audio.transitionSpeechPlayback("reveal_started");
+              if (playbackTurnId) dialogueStream.startReveal(playbackTurnId);
+            },
+            onTimeUpdate: (currentTime, duration) => {
+              if (playbackTurnId) {
+                dialogueStream.updateRevealPacing(playbackTurnId, currentTime, duration);
+              }
+            },
           onFailed: finishPlayback,
           onStopped: finishPlayback,
         };

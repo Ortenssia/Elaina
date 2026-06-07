@@ -2047,6 +2047,53 @@ Closure and commit checkpoint:
 - Keep release/Startup synchronization blocked until the live standalone replay
   and final aggregate regression pass.
 
+### Result Record 27H: Decouple Standalone Speech From A Stale Dialogue Turn
+
+Changed:
+
+- Accepted a no-turn standalone WAV when its speech operation identity exactly
+  matches the active speech operation, regardless of a retained completed
+  dialogue turn.
+- Preserved strict speech-and-turn matching for dialogue-owned WAVs.
+- Stopped standalone playback callbacks from borrowing a dialogue turn or
+  driving dialogue reveal, pacing, and bubble-hide behavior.
+- Gated playback completion by the same exact speech identity and, only for
+  dialogue speech, by exact turn identity.
+
+Verified:
+
+- `npm run check:speech-lifecycle` from `elaina-rs\Web`
+- `npm run check:tts-regression` from `elaina-rs\Web`
+- `npm run build` from `elaina-rs\Web`
+- `cargo build -p elaina-tauri`
+- `git diff --check`
+- `node elaina-rs\scripts\check-planning-record.mjs`
+
+Real-run result:
+
+- Before the repair, standalone task `task_standalone_ja_1780799585788`
+  generated a valid WAV but was rejected with
+  `TTS WAV ignored: stale speech or turn identity` because a completed dialogue
+  turn remained active in the stream.
+- After rebuilding the debug app, a short dialogue completed and left its turn
+  identity in place. Standalone task `task_standalone_27h_1780800248948` then
+  generated a valid WAV and matching `finished` object event without any stale
+  console warning.
+- The real UI returned to ready after standalone playback without changing or
+  hiding the retained dialogue bubble.
+
+Remaining risks/follow-up:
+
+- The interactive and standalone identity scenarios required by Step 27 now
+  pass. Run final aggregate checks, then make the release-build and Startup-sync
+  decision.
+- The Step 27F relationship-state convergence risk remains a future
+  architecture concern and is not a TTS release blocker.
+
+Commit:
+
+- `step-27h-decouple-standalone-speech-turn`
+
 ## Verification Plan
 
 Planned automated commands:
