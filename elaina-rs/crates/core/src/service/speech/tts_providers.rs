@@ -288,80 +288,108 @@ pub async fn synthesize_gpt_sovits(
     language: &str,
     cancellation_flag: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<Vec<u8>> {
-    // Reject empty or non-speakable text before calling the external service
     let clean_text = text.trim();
-    if !is_speakable_text(clean_text) {
-        return Err(crate::AppError::Api(format!(
-            "GPT-SoVITS synthesis rejected: text is empty or has no speakable content (len={})",
-            text.len()
-        )));
+    let lang = if language.is_empty() { "ja" } else { language };
+
+    let chunks = split_text_for_tts(clean_text, 90)
+        .into_iter()
+        .filter(|chunk| {
+            if !is_speakable_text(chunk) {
+                return false;
+            }
+            if lang == "ja" && !chunk.chars().any(|c| {
+                matches!(c, '\u{3040}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}')
+            }) {
+                return false;
+            }
+            true
+        })
+        .collect::<Vec<_>>();
+
+    if chunks.is_empty() {
+        tracing::warn!(
+            "Skip GPT-SoVITS synthesis because text has no valid speakable content: {:?}",
+            text
+        );
+        return Ok(Vec::new());
     }
 
     let base_url = "http://127.0.0.1:9880";
     ensure_gpt_sovits_weights(provider, model_identity, base_url).await?;
 
-    let lang = if language.is_empty() { "ja" } else { language };
-
-    tracing::info!(
-        "GPT-SoVITS /tts request: provider={}, lang={}, text_len={}, weights={}",
-        provider,
-        lang,
-        clean_text.chars().count(),
-        model_identity
-    );
-
-    let url = format!("{base_url}/tts");
-    let body = serde_json::json!({
-        "text": clean_text,
-        "text_lang": lang,
-        "ref_audio_path": ref_audio.to_string_lossy(),
-        "prompt_text": reference_prompt(ref_audio),
-        "prompt_lang": "ja",
-        "text_split_method": "cut5",
-        "batch_size": 1,
-        "parallel_infer": false,
-        "sample_steps": 32,
-        "speed_factor": 1.0,
-        "streaming_mode": false
-    });
-
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(90))
         .build()?;
 
-    if let Some(flag) = cancellation_flag {
-        if flag.load(std::sync::atomic::Ordering::Relaxed) {
+    let mut audio_chunks = Vec::with_capacity(chunks.len());
+    let url = format!("{base_url}/tts");
+
+    for chunk in chunks {
+        if let Some(flag) = cancellation_flag {
+            if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(crate::AppError::Api(
+                    "GPT-SoVITS synthesis cancelled before request".into(),
+                ));
+            }
+        }
+
+        tracing::info!(
+            "GPT-SoVITS /tts request: provider={}, lang={}, text_len={}, weights={}, preview={:?}",
+            provider,
+            lang,
+            chunk.chars().count(),
+            model_identity,
+            chunk.chars().take(24).collect::<String>()
+        );
+
+        let body = serde_json::json!({
+            "text": chunk,
+            "text_lang": lang,
+            "ref_audio_path": ref_audio.to_string_lossy(),
+            "prompt_text": reference_prompt(ref_audio),
+            "prompt_lang": "ja",
+            "text_split_method": "cut5",
+            "batch_size": 1,
+            "parallel_infer": false,
+            "sample_steps": 32,
+            "speed_factor": 1.0,
+            "streaming_mode": false
+        });
+
+        let resp = client.post(&url).json(&body).send().await?;
+
+        if let Some(flag) = cancellation_flag {
+            if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(crate::AppError::Api(
+                    "GPT-SoVITS synthesis cancelled after response".into(),
+                ));
+            }
+        }
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body_text = resp.text().await.unwrap_or_default();
+            let bounded = if body_text.len() > 500 {
+                format!("{}...(truncated)", &body_text[..500])
+            } else {
+                body_text
+            };
+            return Err(crate::AppError::Api(format!(
+                "GPT-SoVITS /tts failed for provider {}: HTTP {} — {}",
+                provider, status, bounded
+            )));
+        }
+
+        let bytes = resp.bytes().await?.to_vec();
+        if !looks_like_audio(&bytes, "wav") {
             return Err(crate::AppError::Api(
-                "GPT-SoVITS synthesis cancelled before request".into(),
+                "GPT-SoVITS returned non-audio payload".into(),
             ));
         }
+        audio_chunks.push(bytes);
     }
 
-    let resp = client.post(&url).json(&body).send().await?;
-
-    if let Some(flag) = cancellation_flag {
-        if flag.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(crate::AppError::Api(
-                "GPT-SoVITS synthesis cancelled after response".into(),
-            ));
-        }
-    }
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body_text = resp.text().await.unwrap_or_default();
-        let bounded = if body_text.len() > 500 {
-            format!("{}...(truncated)", &body_text[..500])
-        } else {
-            body_text
-        };
-        return Err(crate::AppError::Api(format!(
-            "GPT-SoVITS /tts failed for provider {}: HTTP {} — {}",
-            provider, status, bounded
-        )));
-    }
-
-    Ok(resp.bytes().await?.to_vec())
+    combine_wav_chunks(&audio_chunks, 180)
 }
 
 fn gpt_sovits_transition_lock(provider: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {

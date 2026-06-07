@@ -175,18 +175,7 @@ export function MainWindow() {
       speech = result.speech;
     }
 
-    // For GPT-SoVITS with Japanese voice language, skip TTS if speech has no
-    // Japanese kana to avoid sending Chinese text with text_lang="ja" which
-    // causes HTTP 400.
-    if (
-      speech &&
-      isGptSovitsProvider(ttsProvider) &&
-      voiceLanguage === "ja" &&
-      !/[\u3040-\u309f\u30a0-\u30ff]/.test(speech)
-    ) {
-      dialogueStream.revealFullText();
-      return;
-    }
+
 
     if (speak && speech && voiceEnabled) {
       speechBubbles.clearBubbleTimer();

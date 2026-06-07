@@ -430,10 +430,9 @@ npm --prefix Web run build
 
 Commit checkpoint:
 
-- Commit the model-catalog update before Step 3.
-- Suggested commit: `fix: expose structured tts model catalogs`
+- [x] **Step 2: Introduce Structured Model Discovery**
 
-### Step 3: Add Transactional Engine Activation
+### [x] Step 3: Add Transactional Engine Activation
 
 - Add the activation command, operation state, lifecycle events, serialization,
   readiness probe, configuration commit, and rollback.
@@ -458,7 +457,7 @@ Commit checkpoint:
 - Commit the activation transaction before Step 4.
 - Suggested commit: `feat: activate tts engines transactionally`
 
-### Step 4: Harden GPT Real-Dialogue Synthesis
+### [x] Step 4: Harden GPT Real-Dialogue Synthesis
 
 - Move GPT cleaning, language validation, chunking, cancellation, error-body
   preservation, and WAV combination into the backend provider path.
