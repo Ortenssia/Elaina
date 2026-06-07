@@ -11,15 +11,27 @@ export const useManagedWindowController = (id: ManagedWindowId) => {
   const [isOpen, setIsOpen] = useState(false);
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     void listen<ManagedWindowClosedPayload>("managed-window-closed", (event) => {
       if (event.payload.id === id) {
         setIsOpen(false);
       }
     }).then((fn) => {
+      if (disposed) {
+        fn();
+        return;
+      }
       unlisten = fn;
+    }).catch((error) => {
+      if (!disposed) {
+        console.warn(`Failed to listen for managed window '${id}' closure:`, error);
+      }
     });
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [id]);
 
   const open = useCallback(async () => {

@@ -111,6 +111,7 @@ const ProviderNameInput: React.FC<ProviderNameInputProps> = ({ name, onRename })
   
   return (
     <input
+      name={`provider_name_${name}`}
       value={val}
       onChange={(e) => setVal(e.target.value)}
       onBlur={handleBlur}
@@ -174,6 +175,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
             提供商
           </span>
           <select
+            name={`${routeKey}_provider`}
             value={route.provider}
             onChange={(e) => {
               const provider = e.target.value;
@@ -209,6 +211,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
             模型名称
           </span>
           <select
+            name={`${routeKey}_model`}
             value={route.model}
             onChange={(e) => onUpdateRoute(routeKey, { model: e.target.value })}
             className={modelInputClass}
@@ -226,6 +229,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
               语音语言
             </span>
             <select
+              name={`${routeKey}_voice_language`}
               value={runtimeConfig?.companion.tts_speech_language || "ja"}
               onChange={(e) => {
                 const lang = e.target.value;
@@ -305,6 +309,7 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
           提供商
         </span>
         <select
+          name={`${routeKey}_provider`}
           value={route.provider}
           onChange={(e) => {
             const provider = e.target.value;
@@ -341,6 +346,7 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
             GPT 权重
           </span>
           <select
+            name={`${routeKey}_gpt_weight`}
             value={weights.gptWeight}
             onChange={(e) =>
               onUpdateRoute(routeKey, {
@@ -362,6 +368,7 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
             SoVITS 权重
           </span>
           <select
+            name={`${routeKey}_sovits_weight`}
             value={weights.sovitsWeight}
             onChange={(e) =>
               onUpdateRoute(routeKey, {
@@ -384,6 +391,7 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
               语音语言
             </span>
             <select
+              name={`${routeKey}_voice_language`}
               value={runtimeConfig?.companion.tts_speech_language || "ja"}
               onChange={(e) => {
                 const lang = e.target.value;

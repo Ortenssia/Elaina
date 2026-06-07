@@ -12,6 +12,8 @@ const files = {
   controller: src("Service", "useManagedWindowController.ts"),
   commandBus: src("Service", "commandBus.ts"),
   managedWindows: src("Service", "managedWindows.ts"),
+  settingsGeneral: src("UI", "Settings", "SettingsTabGeneral.tsx"),
+  settingsPanel: src("UI", "SettingsPanel.tsx"),
   stageBinding: src("Service", "useCompanionStageBinding.ts"),
   presentation: src("Service", "useCompanionPresentation.ts"),
   windowShell: src("Service", "useWindowShell.ts"),
@@ -79,6 +81,14 @@ if (!/listen<ManagedWindowClosedPayload>\("managed-window-closed"/.test(files.co
   violations.push("managed window controller must listen for managed-window-closed");
 }
 
+if (!/if\s*\(disposed\)\s*\{\s*fn\(\)/.test(files.controller)) {
+  violations.push("managed window controller must immediately unlisten if registration resolves after disposal");
+}
+
+if (!/return\s*\(\)\s*=>\s*\{\s*disposed\s*=\s*true;\s*unlisten\?\.\(\)/.test(files.controller)) {
+  violations.push("managed window controller cleanup must mark disposal before unlistening");
+}
+
 if (!/commandBus\.openWindow\(MANAGED_WINDOWS\[id\]\)/.test(files.controller)) {
   violations.push("managed window controller must open registered MANAGED_WINDOWS descriptors");
 }
@@ -109,6 +119,26 @@ if (!/closeWindow:\s*\(id:[\s\S]*dispatchProtocolCommand\("window\.main",\s*"win
 
 if (!/emit_to\(\s*"main",\s*"managed-window-closed"/s.test(files.windowManager)) {
   violations.push("WindowManager must emit managed-window-closed on child window destruction");
+}
+
+if (/profile_\{\}/.test(files.windowManager) || /format!\("profile_/.test(files.windowManager)) {
+  violations.push("ordinary managed windows must share the already-isolated main WebView profile");
+}
+
+if (!/name="settings_developer_mode"/.test(files.settingsPanel)) {
+  violations.push("Settings developer-mode control must have a stable form name");
+}
+
+for (const fieldName of [
+  "`${routeKey}_provider`",
+  "`${routeKey}_model`",
+  "`${routeKey}_gpt_weight`",
+  "`${routeKey}_sovits_weight`",
+  "`${routeKey}_voice_language`",
+]) {
+  if (!files.settingsGeneral.includes(`name={${fieldName}}`)) {
+    violations.push(`Settings model route control must declare name={${fieldName}}`);
+  }
 }
 
 if (!/showSettings:\s*settingsWindowOpen/.test(files.app)) {

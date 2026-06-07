@@ -376,6 +376,10 @@ export const useCompanionEventBridge = ({
         return;
       }
       unlisten = cleanup;
+    }).catch((error) => {
+      if (!disposed) {
+        console.warn("Failed to wire companion event bus:", error);
+      }
     });
 
     return () => {

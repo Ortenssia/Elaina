@@ -473,6 +473,8 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           <label className="flex items-center gap-1.5 cursor-pointer" data-no-drag>
             <div className="relative">
               <input
+                id="settings-developer-mode"
+                name="settings_developer_mode"
                 type="checkbox"
                 className="sr-only"
                 checked={developerMode}

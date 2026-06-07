@@ -2459,6 +2459,65 @@ Rollback/follow-up risks:
   remain a framework diagnostic. Do not hide those warnings if normal managed
   window open/close no longer reproduces them.
 
+### Result Record 30: Stable Managed Settings Window Lifecycle
+
+Changed:
+
+- Removed the per-child `data_directory` override for ordinary managed
+  Settings and Platform windows. They now share the main process' already
+  isolated WebView profile.
+- Preserved the dedicated isolated data directory only for
+  `browser.elaina`.
+- Made managed-window close-listener registration disposal-safe and added
+  explicit error handling for both managed-window and companion event-bus
+  listener setup.
+- Added stable form names to the initial Settings developer-mode and
+  model-route provider/model/weight/language controls.
+- Extended the maintained window-shell check and Tauri unit coverage for the
+  managed-window profile and listener contracts.
+
+Verified:
+
+- `npm run check:window-shell` from `elaina-rs\Web`
+- `npm run build` from `elaina-rs\Web`
+- `cargo test -p elaina-tauri`: 2 passed, 0 failed.
+- `cargo check --workspace`
+- `git diff --check`
+
+Real-run result:
+
+- Blocked by the same current Codex desktop-launch approval quota recorded in
+  Result Record 29. A real Settings open/close/reopen cycle could not be
+  launched from this session after the successful builds.
+- The root conflict is removed at the owning Tauri window-manager boundary,
+  but the user's visible flash/disappear scenario remains pending Step 31
+  desktop observation.
+
+Startup sync result:
+
+- Deferred until Step 31.
+
+Problems encountered:
+
+- An attempted single-file `cargo fmt` invocation formatted unrelated Rust
+  workspace files. Those formatting-only changes were immediately removed;
+  only the intended `window_manager.rs` change remains.
+- Tauri callback-id warnings produced solely by a deliberate page reload can
+  still be emitted by the framework. The repair prevents normal React disposal
+  races from retaining late listener registrations and does not suppress
+  legitimate reload diagnostics.
+
+Remaining risks/follow-up:
+
+- Confirm the Settings window stays visible while asynchronous settings data
+  loads and that normal open/close/reopen emits no new callback-id warning.
+- If a reload-only callback warning remains, treat it separately from the
+  managed-window product lifecycle rather than hiding the warning.
+
+Commit:
+
+- `step-30-stabilize-managed-settings-window`
+
 ### Step 31: Re-run Regression Matrix And Replace The Startup Build
 
 Scope:

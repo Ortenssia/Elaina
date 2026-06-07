@@ -102,9 +102,6 @@ impl WindowManager {
                 std::fs::create_dir_all(&profile_dir)
                     .map_err(|error| format!("Failed to create Elaina browser profile: {error}"))?;
                 builder = builder.data_directory(profile_dir);
-            } else if let Ok(mut local_data) = self.app_handle.path().app_local_data_dir() {
-                local_data.push(format!("profile_{}", descriptor.id));
-                builder = builder.data_directory(local_data);
             }
         }
 
@@ -131,5 +128,31 @@ impl WindowManager {
         let mut managed = self.managed_windows.lock().unwrap();
         managed.remove(id);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WindowDescriptor;
+
+    fn descriptor(id: &str) -> WindowDescriptor {
+        WindowDescriptor {
+            id: id.to_string(),
+            title: id.to_string(),
+            url: format!("index.html?window={id}"),
+            width: 760.0,
+            height: 650.0,
+            resizable: true,
+            transparent: true,
+            decorations: false,
+            always_on_top: true,
+        }
+    }
+
+    #[test]
+    fn only_dedicated_browser_window_requires_its_own_profile() {
+        assert!(descriptor("browser.elaina").is_elaina_browser_window());
+        assert!(!descriptor("settings").is_elaina_browser_window());
+        assert!(!descriptor("platform").is_elaina_browser_window());
     }
 }
