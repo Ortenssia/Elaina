@@ -175,6 +175,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         shared_config.clone(),
         registry.clone(),
         supervisor.clone(),
+        event_bus.clone(),
     ));
     let asr_service = Arc::new(AsrService::new(config.clone()));
     let interactive_voice = Arc::new(InteractiveVoiceCapability::new(

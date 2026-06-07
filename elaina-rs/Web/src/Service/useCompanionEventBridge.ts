@@ -327,6 +327,17 @@ export const useCompanionEventBridge = ({
 
     void wireCompanionEventBus({
       onObjectEvent: trackObjectEvent,
+      onTtsActivationState: (state) => {
+        if (state.phase === "starting") {
+          showSystemNotice(`⏳ 正在激活语音引擎 [${state.target_provider}]...`, 5000);
+        } else if (state.phase === "ready") {
+          showSystemNotice(`✅ 语音引擎 [${state.target_provider}] 激活成功！`, 5000);
+        } else if (state.phase === "failed") {
+          showSystemNotice(`❌ 语音引擎激活失败: ${state.error || "未知错误"}\n${state.previous_provider ? "已回滚至 " + state.previous_provider : ""}`, 10000);
+        } else if (state.phase === "probing") {
+          showSystemNotice(`🔍 正在探测模型 [${state.target_provider}]...`, 5000);
+        }
+      },
       onSemanticEvent: (event) => {
         if (event.event_type === "reply_parsed") {
           const reply = event.payload?.reply;

@@ -39,6 +39,7 @@ pub fn build_provider_catalog(config: &RuntimeConfig) -> Vec<Arc<dyn Provider>> 
 
     providers.push(Arc::new(super::tts_style_bert::TtsStyleBert::new()));
     providers.push(Arc::new(super::tts_gpt_sovits::TtsGptSovits::new("gpt-sovits-v2proplus")));
+    providers.push(Arc::new(super::tts_gpt_sovits::TtsGptSovits::new("gpt-sovits-v4")));
 
     for name in config.providers.keys() {
         let provider_config = config.providers.get(name);
@@ -188,5 +189,11 @@ mod tests {
             .find(|p| p.descriptor().id == "provider.gpt-sovits-v2proplus")
             .unwrap();
         assert!(gpt_sovits.as_tts_provider().is_some());
+
+        let gpt_sovits_v4 = catalog
+            .iter()
+            .find(|p| p.descriptor().id == "provider.gpt-sovits-v4")
+            .unwrap();
+        assert!(gpt_sovits_v4.as_tts_provider().is_some());
     }
 }

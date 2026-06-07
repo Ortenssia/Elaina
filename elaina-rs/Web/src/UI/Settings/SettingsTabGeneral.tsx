@@ -33,6 +33,8 @@ interface SettingsTabGeneralProps {
   onRenameProvider: (oldName: string, newName: string) => void;
   onFetchModels: (name: string, baseUrl: string, apiKey: string) => void;
   onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
+  getTtsCatalogEntry: (provider: string) => import("../../Service/tts").TtsModelCatalogEntry | undefined;
+  onActivateTtsProvider: (provider: string, model: string, language: string) => void;
 }
 
 interface ProviderNameInputProps {
@@ -132,6 +134,7 @@ interface RouteCardProps {
   runtimeConfig: RuntimeConfig | null;
   ttsProviderMatrix: TtsProviderMatrixEntry[];
   onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
+  onActivateTtsProvider: (provider: string, model: string, language: string) => void;
 }
 
 const LANGUAGE_LABELS: Record<string, string> = {
@@ -151,6 +154,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
   runtimeConfig,
   ttsProviderMatrix,
   onUpdateCompanion,
+  onActivateTtsProvider,
 }) => {
   const providerCap = ttsProviderMatrix.find(
     (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(route.provider)
@@ -250,6 +254,16 @@ const RouteCard: React.FC<RouteCardProps> = ({
             </select>
           </label>
         )}
+        {routeKey === "tts_primary" && (
+          <div className="col-span-full flex justify-end mt-2">
+            <button
+              onClick={() => onActivateTtsProvider(route.provider, route.model, runtimeConfig?.companion.tts_speech_language || "ja")}
+              className="px-4 py-1.5 rounded bg-[var(--elaina-gold)]/20 text-[var(--elaina-gold)] border border-[var(--elaina-gold)]/40 hover:bg-[var(--elaina-gold)]/30 text-xs font-bold transition-colors"
+            >
+              激活引擎
+            </button>
+          </div>
+        )}
       </div>
     </article>
   );
@@ -264,8 +278,10 @@ interface GptSovitsRouteCardProps {
   modelOptions: string[];
   onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
   runtimeConfig: RuntimeConfig | null;
-  ttsProviderMatrix: TtsProviderMatrixEntry[];
+  ttsProviderMatrix: import("../../Service/tts").TtsProviderMatrixEntry[];
   onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
+  ttsCatalogEntry?: import("../../Service/tts").TtsModelCatalogEntry;
+  onActivateTtsProvider: (provider: string, model: string, language: string) => void;
 }
 
 const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
@@ -279,10 +295,18 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
   runtimeConfig,
   ttsProviderMatrix,
   onUpdateCompanion,
+  ttsCatalogEntry,
+  onActivateTtsProvider,
 }) => {
   const weights = parseGptSovitsModel(route.model);
-  const gptOpts = gptWeightOptions(modelOptions);
-  const sovitsOpts = sovitsWeightOptions(modelOptions);
+  
+  let gptOpts = gptWeightOptions(modelOptions);
+  let sovitsOpts = sovitsWeightOptions(modelOptions);
+  
+  if (ttsCatalogEntry && ttsCatalogEntry.type === "gpt-sovits") {
+    gptOpts = [...ttsCatalogEntry.gpt_weights];
+    sovitsOpts = [...ttsCatalogEntry.sovits_weights];
+  }
 
   const providerCap = ttsProviderMatrix.find(
     (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(route.provider)
@@ -335,6 +359,21 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
         </select>
       </label>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        {ttsCatalogEntry && ttsCatalogEntry.type === "gpt-sovits" && ttsCatalogEntry.missing_folders.length > 0 && (
+          <div className="col-span-full rounded border border-rose-300/30 bg-rose-400/10 px-2.5 py-1.5 text-[10px] text-rose-200">
+            <strong>未找到以下权重目录：</strong>
+            <ul className="list-inside list-disc mt-0.5">
+              {ttsCatalogEntry.missing_folders.map((folder) => (
+                <li key={folder}>{folder}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {(gptOpts.length === 0 || sovitsOpts.length === 0) && ttsCatalogEntry?.type === "gpt-sovits" && ttsCatalogEntry.missing_folders.length === 0 && (
+          <div className="col-span-full rounded border border-amber-300/30 bg-amber-400/10 px-2.5 py-1.5 text-[10px] text-amber-200">
+            没有在这个目录中找到任何支持格式的模型文件 (.ckpt, .pth)。
+          </div>
+        )}
         <label className="min-w-0">
           <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
             GPT 权重
@@ -419,6 +458,16 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
             </select>
           </label>
         )}
+        {routeKey === "tts_primary" && (
+          <div className="col-span-full flex justify-end mt-2">
+            <button
+              onClick={() => onActivateTtsProvider(route.provider, route.model, runtimeConfig?.companion.tts_speech_language || "ja")}
+              className="px-4 py-1.5 rounded bg-[var(--elaina-gold)]/20 text-[var(--elaina-gold)] border border-[var(--elaina-gold)]/40 hover:bg-[var(--elaina-gold)]/30 text-xs font-bold transition-colors"
+            >
+              激活引擎
+            </button>
+          </div>
+        )}
       </div>
     </article>
   );
@@ -440,6 +489,8 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   onRenameProvider,
   onFetchModels,
   onUpdateCompanion,
+  getTtsCatalogEntry,
+  onActivateTtsProvider,
 }) => {
   const [showAddProviderForm, setShowAddProviderForm] = React.useState(false);
   const [newProviderName, setNewProviderName] = React.useState("");
@@ -502,6 +553,8 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                             runtimeConfig={runtimeConfig}
                             ttsProviderMatrix={ttsProviderMatrix}
                             onUpdateCompanion={onUpdateCompanion}
+                            ttsCatalogEntry={getTtsCatalogEntry(route.provider)}
+                            onActivateTtsProvider={onActivateTtsProvider}
                           />
                         );
                       }
@@ -518,6 +571,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                           runtimeConfig={runtimeConfig}
                           ttsProviderMatrix={ttsProviderMatrix}
                           onUpdateCompanion={onUpdateCompanion}
+                          onActivateTtsProvider={onActivateTtsProvider}
                         />
                       );
                     })}

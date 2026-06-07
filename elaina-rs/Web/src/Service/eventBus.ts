@@ -36,6 +36,13 @@ interface CompanionEventBusHandlers {
   onDialogueError?: (text: string) => void;
   onTtsSynthesized?: (wavPath: string) => void;
   onTtsError?: (text: string) => void;
+  onTtsActivationState?: (state: {
+    operation_id: string;
+    target_provider: string;
+    previous_provider?: string;
+    phase: string;
+    error?: string;
+  }) => void;
   onVisionResult?: (summary: string) => void;
   onAsrResult?: (text: string) => void;
   onObjectEvent?: (event: ObjectEventEnvelope) => void;
@@ -113,6 +120,17 @@ export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers)
     if ("TtsError" in payload) {
       const text = String((payload.TtsError as { text?: string }).text ?? "语音合成失败");
       handlers.onTtsError?.(text);
+      return;
+    }
+    if ("TtsActivationState" in payload) {
+      const state = payload.TtsActivationState as {
+        operation_id: string;
+        target_provider: string;
+        previous_provider?: string;
+        phase: string;
+        error?: string;
+      };
+      handlers.onTtsActivationState?.(state);
       return;
     }
     if ("VisionResult" in payload) {

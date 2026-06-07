@@ -13,6 +13,7 @@ static GPT_SOVITS_TRANSITION_LOCKS: OnceLock<
 pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
     let normalized = provider.trim().to_lowercase().replace('_', "-");
     let canonical = match normalized.as_str() {
+        "gpt-sovits-v4" => "gpt-sovits-v4",
         "gpt-sovits-v2proplus" | "gpt-sovits-v2-pro-plus" => "gpt-sovits-v2proplus",
         "style-bert-vits2-jpextra"
         | "style-bert-vits2-extra"
@@ -21,7 +22,7 @@ pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
         "speechapi" => "style-bert-vits2-jpextra",
         _ => {
             return Err(crate::AppError::Config(format!(
-                "Unsupported TTS provider '{}'. Allowed: GPT-SoVITS-V2ProPlus, Style-Bert-VITS2-JPEXTRA",
+                "Unsupported TTS provider '{}'. Allowed: GPT-SoVITS-V2ProPlus, GPT-SoVITS-V4, Style-Bert-VITS2-JPEXTRA",
                 provider
             )));
         }
@@ -637,6 +638,20 @@ mod tests {
             resolve_style_bert_style_from_models(&models, "Elaina/missing", "Happy"),
             None
         );
+    }
+
+    #[test]
+    fn test_normalize_tts_provider() {
+        assert_eq!(normalize_tts_provider("gpt-sovits-v4").unwrap(), "gpt-sovits-v4");
+        assert_eq!(normalize_tts_provider("GPT-SoVITS-v4").unwrap(), "gpt-sovits-v4");
+        
+        assert_eq!(normalize_tts_provider("gpt-sovits-v2proplus").unwrap(), "gpt-sovits-v2proplus");
+        assert_eq!(normalize_tts_provider("GPT-SoVITS-V2ProPlus").unwrap(), "gpt-sovits-v2proplus");
+        
+        assert_eq!(normalize_tts_provider("style-bert-vits2-jpextra").unwrap(), "style-bert-vits2-jpextra");
+        assert_eq!(normalize_tts_provider("Style-Bert-VITS2-JPEXTRA").unwrap(), "style-bert-vits2-jpextra");
+        
+        assert!(normalize_tts_provider("unknown-provider").is_err());
     }
 }
 

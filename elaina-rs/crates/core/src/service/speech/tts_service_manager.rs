@@ -89,6 +89,22 @@ pub const TTS_SERVICES: &[TtsServiceSpec] = &[
             "Voice/Engines/GPT-SoVITS/GPT_SoVITS",
         ],
     },
+    TtsServiceSpec {
+        id: "gpt-sovits-v4",
+        label: "GPT-SoVITS-V4",
+        port: 9881,
+        working_dir_rel: "Voice/Engines/GPT-SoVITS",
+        env_type: PythonEnv::SharedConda {
+            env_name: "GPTSoVITS",
+        },
+        script: "api_v2.py",
+        args: &["-p", "9881", "-c", "GPT_SoVITS/configs/tts_infer_v4.yaml"],
+        env_vars: &[],
+        python_path_vars: &[
+            "Voice/Engines/GPT-SoVITS",
+            "Voice/Engines/GPT-SoVITS/GPT_SoVITS",
+        ],
+    },
 ];
 
 pub fn is_port_online(port: u16) -> bool {

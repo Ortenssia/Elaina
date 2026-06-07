@@ -60,6 +60,23 @@ pub enum MultimodalEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         voice_language: Option<String>,
     },
+    TtsActivationState {
+        operation_id: String,
+        target_provider: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_provider: Option<String>,
+        phase: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_provider: Option<String>,
+        model_status: String,
+        switch_allowed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rollback_status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_message: Option<String>,
+    },
     AsrResult { text: String },
     VisionResult { summary: String },
     LipSync { mouth_open: f64 },

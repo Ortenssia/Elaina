@@ -27,6 +27,8 @@ pub struct TtsService {
     voice_desc: Option<crate::infra::loader::voice_descriptor::VoiceDescriptor>,
     registry: Arc<ObjectRegistry>,
     supervisor: Arc<crate::infra::supervisor::ExternalProcessSupervisor>,
+    event_bus: crate::interface::bus::EventBus,
+    activation_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl TtsService {
@@ -34,6 +36,7 @@ impl TtsService {
         config: Arc<std::sync::RwLock<RuntimeConfig>>,
         registry: Arc<ObjectRegistry>,
         supervisor: Arc<crate::infra::supervisor::ExternalProcessSupervisor>,
+        event_bus: crate::interface::bus::EventBus,
     ) -> Self {
         let cache_dir =
             crate::infra::loader::paths::get_project_root().join("Voice/Data/Process/tts_cache");
@@ -101,6 +104,8 @@ impl TtsService {
             voice_desc,
             registry,
             supervisor,
+            event_bus,
+            activation_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -655,6 +660,26 @@ impl CommandHandler for TtsService {
                 }
                 CommandKind::SpeechServiceRecover => {
                     serde_json::to_value(self.recover_failed_tts_services().await)?
+                }
+                CommandKind::SpeechServiceActivate => {
+                    let provider = command.payload.get("provider").and_then(Value::as_str).unwrap_or("").to_string();
+                    let model = command.payload.get("model").and_then(Value::as_str).unwrap_or("").to_string();
+                    let voice_language = command.payload.get("voice_language").and_then(Value::as_str).unwrap_or("ja").to_string();
+                    let operation_id = crate::interface::protocol::new_protocol_id("tts_act");
+                    
+                    let ctx = super::tts_activation::ActivationContext {
+                        config: self.config.clone(),
+                        registry: self.registry.clone(),
+                        supervisor: self.supervisor.clone(),
+                        event_bus: self.event_bus.clone(),
+                        activation_lock: self.activation_lock.clone(),
+                    };
+                    
+                    tokio::spawn(async move {
+                        super::tts_activation::run_activation_transaction(ctx, operation_id, provider, model, voice_language).await;
+                    });
+                    
+                    Value::Null
                 }
                 _ => {
                     return Err(crate::AppError::Unsupported(format!(

@@ -5,12 +5,11 @@ import {
 } from "../commandBus";
 import {
   normalizeTtsProvider,
-  fetchedModelsForProvider,
-  preferredModelForProvider,
   ttsServiceIdForProvider,
   normalizeRuntimeConfig,
   ttsSpeechLanguageLabel,
   type RuntimeConfig,
+  type TtsModelCatalogEntry,
 } from "../tts";
 import type { SettingsRuntimeController, NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
 
@@ -167,14 +166,20 @@ export function useTtsServiceSettings({
     if (!runtimeConfig) return;
     try {
       const normalized = normalizeTtsProvider(provider);
-      const scannedModels = await commandBus.getTtsModels();
-      const model = preferredModelForProvider(
-        normalized,
-        fetchedModelsForProvider(scannedModels, normalized),
-        runtimeConfig.tts_primary.provider === normalized
-          ? runtimeConfig.tts_primary.model
-          : undefined,
-      );
+      const scannedModels = await commandBus.getTtsModels() as TtsModelCatalogEntry[];
+      
+      const ttsEntry = scannedModels.find(e => normalizeTtsProvider(e.provider) === normalized);
+      let model = "default";
+      if (ttsEntry) {
+        if (ttsEntry.type === "style-bert") {
+          model = ttsEntry.models.find(m => m !== "default") ?? ttsEntry.models[0] ?? "default";
+        } else if (ttsEntry.type === "gpt-sovits" && ttsEntry.default_or_recommended_pair) {
+          model = `${ttsEntry.default_or_recommended_pair[0]} | ${ttsEntry.default_or_recommended_pair[1]}`;
+        }
+      } else {
+        model = runtimeConfig.tts_primary.provider === normalized && runtimeConfig.tts_primary.model ? runtimeConfig.tts_primary.model : "default";
+      }
+
       if (normalized.startsWith("GPT-SoVITS") && model === "default") {
         throw new Error(`${normalized} 没有发现可用的 GPT/SoVITS 权重对。`);
       }
@@ -197,6 +202,14 @@ export function useTtsServiceSettings({
     }
   };
 
+  const activateTtsProvider = async (provider: string, model: string, language: string) => {
+    try {
+      await commandBus.activateTtsProvider(provider, model, language);
+    } catch (err) {
+      showSystemNotice(`婵€娲昏闊虫湇鍔″け璐?: ${err}`, 5000);
+    }
+  };
+
   return {
     serviceLogTail,
     setServiceLogTail,
@@ -209,5 +222,6 @@ export function useTtsServiceSettings({
     readTtsServiceLogs,
     ensureCurrentTtsServiceReady,
     selectTtsProvider,
+    activateTtsProvider,
   };
 }

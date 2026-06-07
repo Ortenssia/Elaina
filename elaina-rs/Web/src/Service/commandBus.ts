@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
-import type { RuntimeConfig, TtsServiceStatus, TtsProviderMatrixEntry } from "./tts";
+import type { RuntimeConfig, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
 
 export interface RuntimeStatus {
   intimacy: number;
@@ -948,6 +948,7 @@ export type CommandKind =
   | "speech_service_restart"
   | "speech_service_logs"
   | "speech_service_recover"
+  | "speech_service_activate"
   | "speech_service_status"
   | "speech_provider_matrix"
   | "speech_transcribe"
@@ -1247,6 +1248,10 @@ export const commandBus = {
 
   startAllTtsServices: () =>
     dispatchProtocolCommand("service.tts", "speech_service_start_all", {}).then(() => undefined),
+
+  activateTtsProvider: async (provider: string, model: string, voice_language: string): Promise<void> => {
+    await dispatchProtocolCommand("service.tts", "speech_service_activate", { provider, model, voice_language });
+  },
 
   stopTtsService: (service: string) =>
     dispatchProtocolCommand("service.tts", "speech_service_stop", { service }).then(
@@ -1743,7 +1748,7 @@ export const commandBus = {
     ),
 
   getTtsModels: () =>
-    dispatchProtocolPayload<Record<string, string[]>>(
+    dispatchProtocolPayload<TtsModelCatalogEntry[]>(
       "runtime.elaina",
       "settings_read",
       { scope: "tts_models" },

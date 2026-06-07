@@ -12,6 +12,7 @@ import {
   preferredModelForProvider,
   type ModelRoute,
   type RuntimeConfig,
+  type TtsModelCatalogEntry,
 } from "../tts";
 import type { NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
 
@@ -57,9 +58,24 @@ export function useModelSettings({
   showSystemNotice,
 }: UseModelSettingsParams) {
   const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
+  const [fetchedTtsModels, setFetchedTtsModels] = useState<TtsModelCatalogEntry[]>([]);
   const [fetchingState, setFetchingState] = useState<Record<string, boolean>>({});
 
+  const getTtsCatalogEntry = (provider: string) => {
+    return fetchedTtsModels.find((entry) => normalizeTtsProvider(entry.provider) === normalizeTtsProvider(provider));
+  };
+
   const modelOptionsForProvider = (provider: string, currentModel?: string) => {
+    const ttsEntry = getTtsCatalogEntry(provider);
+    if (ttsEntry) {
+      if (ttsEntry.type === "style-bert") {
+        return Array.from(new Set([...ttsEntry.models, currentModel].filter(Boolean) as string[]));
+      }
+      if (ttsEntry.type === "gpt-sovits") {
+        // Fallback for logic that still calls this
+        return [currentModel].filter(Boolean) as string[];
+      }
+    }
     const fetched = fetchedModelsForProvider(fetchedModels, provider);
     const presets = resolveModelPresets(provider);
     return Array.from(new Set([...fetched, ...presets, currentModel].filter(Boolean) as string[]));
@@ -72,9 +88,22 @@ export function useModelSettings({
       const nextRoute = { ...currentRoute, ...patch };
       if (key === "tts_primary" && patch.provider) {
         const provider = normalizeTtsProvider(patch.provider);
-        const options = modelOptionsForProvider(provider);
+        const ttsEntry = getTtsCatalogEntry(provider);
+        
+        let model = "default";
+        if (ttsEntry) {
+          if (ttsEntry.type === "style-bert") {
+            model = ttsEntry.models.find(m => m !== "default") ?? ttsEntry.models[0] ?? "default";
+          } else if (ttsEntry.type === "gpt-sovits" && ttsEntry.default_or_recommended_pair) {
+            model = `${ttsEntry.default_or_recommended_pair[0]} | ${ttsEntry.default_or_recommended_pair[1]}`;
+          }
+        } else {
+          const options = modelOptionsForProvider(provider);
+          model = preferredModelForProvider(provider, options);
+        }
+        
         nextRoute.provider = provider;
-        nextRoute.model = preferredModelForProvider(provider, options);
+        nextRoute.model = model;
       }
       const nextConfig = { ...current, [key]: nextRoute };
       if (key !== "tts_primary" || !patch.provider) return nextConfig;
@@ -88,8 +117,18 @@ export function useModelSettings({
     if (!runtimeConfig || !isLocalGptRoute(runtimeConfig.tts_primary)) return;
 
     const provider = normalizeTtsProvider(runtimeConfig.tts_primary.provider);
-    const options = modelOptionsForProvider(provider);
-    const model = preferredModelForProvider(provider, options, runtimeConfig.tts_primary.model);
+    const ttsEntry = getTtsCatalogEntry(provider);
+    
+    let model = runtimeConfig.tts_primary.model;
+    if (ttsEntry && ttsEntry.type === "gpt-sovits" && (model === "default" || !model.includes("|"))) {
+      if (ttsEntry.default_or_recommended_pair) {
+        model = `${ttsEntry.default_or_recommended_pair[0]} | ${ttsEntry.default_or_recommended_pair[1]}`;
+      }
+    } else if (!ttsEntry) {
+      const options = modelOptionsForProvider(provider);
+      model = preferredModelForProvider(provider, options, runtimeConfig.tts_primary.model);
+    }
+    
     if (model === runtimeConfig.tts_primary.model || model === "default") return;
 
     const migrated = {
@@ -100,7 +139,7 @@ export function useModelSettings({
     void commandBus.saveRuntimeConfig(migrated).catch((err) => {
       console.error("Failed to persist explicit GPT-SoVITS weights:", err);
     });
-  }, [fetchedModels, runtimeConfig?.tts_primary.model, runtimeConfig?.tts_primary.provider]);
+  }, [fetchedModels, fetchedTtsModels, runtimeConfig?.tts_primary.model, runtimeConfig?.tts_primary.provider]);
 
   const routeProviderOptions = (key: RouteKey) => {
     if (!runtimeConfig) return [];
@@ -180,8 +219,12 @@ export function useModelSettings({
     }
   };
 
-  const mergeFetchedModels = (models: Record<string, string[]>) => {
-    setFetchedModels((prev) => ({ ...prev, ...models }));
+  const mergeFetchedModels = (models: Record<string, string[]> | TtsModelCatalogEntry[]) => {
+    if (Array.isArray(models)) {
+      setFetchedTtsModels([...models]);
+    } else {
+      setFetchedModels((prev) => ({ ...prev, ...models }));
+    }
   };
 
   return {
@@ -191,6 +234,7 @@ export function useModelSettings({
     routeModelOptions,
     handleFetchModels,
     mergeFetchedModels,
+    getTtsCatalogEntry,
   };
 }
 

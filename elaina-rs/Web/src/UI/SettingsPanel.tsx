@@ -5,6 +5,7 @@ import type {
   ProviderConfig,
   RuntimeConfig,
   TtsServiceStatus,
+  TtsModelCatalogEntry,
   TravelerConfig,
   TtsProviderMatrixEntry,
 } from "../Service/tts";
@@ -137,65 +138,67 @@ export interface SettingsPanelModel {
 }
 
 export interface SettingsPanelActions {
-  onClose: () => void;
-  onSetSettingsTab: (tab: SettingsTab) => void;
-  onSetSelectedSkinPath: (path: string) => void;
-  onSetClearScopes: (scopes: ClearScopes) => void;
-  onSetNewLore: (lore: NewLoreDraft) => void;
-  onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
-  onRouteProviderOptions: (key: RouteKey) => string[];
-  onRouteModelOptions: (key: RouteKey) => string[];
-  onUpdateProvider: (name: string, patch: Partial<ProviderConfig>) => void;
-  onAddProvider: (name: string) => void;
-  onDeleteProvider: (name: string) => void;
-  onRenameProvider: (oldName: string, newName: string) => void;
-  onFetchModels: (name: string, baseUrl: string, apiKey: string) => void;
-  onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
-  onUpdateTraveler: (patch: Partial<TravelerConfig>) => void;
-  onUpdateRoast: (patch: Partial<CompanionConfig["roast"]>) => void;
-  onSaveRuntimeConfig: () => void;
-  onSelectTtsProvider: (provider: string) => void;
-  onRefreshTtsServices: () => void;
-  onStartAllTtsServices: () => void;
-  onStartTtsService: (service: string) => void;
-  onStopTtsService: (service: string) => void;
-  onRestartTtsService: (service: string) => void;
-  onRecoverFailedTtsServices: () => void;
-  onReadTtsServiceLogs: (service: string) => void;
-  onRefreshOsConsole: () => void;
-  onRefreshCodingAgentSessions: () => void;
-  onInspectCodingAgentSession: (sessionId: string) => void;
-  onStartCodingAgentSession: () => void;
-  onCancelCodingAgentSession: (session: CodingAgentSession) => void;
-  onDiscardCodingAgentSession: (session: CodingAgentSession) => void;
-  onSendCodingAgentMessage: (session: CodingAgentSession) => void;
-  onApproveCodingAgentStep: (session: CodingAgentSession, granted: boolean) => void;
-  onSubmitStartSession: (form: StartSessionForm) => void;
-  onCloseStartSessionForm: () => void;
-  onSubmitSendMessage: (form: SendMessageForm) => void;
-  onCloseSendMessageForm: () => void;
-  onSubmitApproveStep: (form: ApproveStepForm) => void;
-  onCloseApproveStepForm: () => void;
-  onRunSchedulerJob: (id: string) => void;
-  onEnableSchedulerJob: (id: string) => void;
-  onDisableSchedulerJob: (id: string) => void;
-  onTickScheduler: () => void;
-  onSetProactiveMode: (mode: ProactiveModeId) => void;
-  onWriteDiagnosticsBundle: () => void;
-  onWriteV3ReleaseEvidence: () => void;
-  onForceState: (newIntimacy: number | null, newMood: string | null) => void;
-  onSetSkin: () => void;
-  onClearMemory: () => void;
-  onSaveLore: () => void;
-  onDeleteLore: (key: string) => void;
-  onSwitchCharacter: (characterId: string) => void;
-  onRefreshSecurityAuditLog: () => void;
-  onGrantSecurityCapability: (source: string, target: string, reason: string) => void;
-  onRevokeSecurityCapability: (source: string, target: string) => void;
-  onSetEnvironmentPermission: (granted: boolean) => void;
-  onForceLifeTick: () => void;
-  onResetLifeState: () => void;
-  onQuitApp?: () => void;
+    onClose: () => void;
+    onSetSettingsTab: (tab: SettingsTab) => void;
+    onSetSelectedSkinPath: (path: string) => void;
+    onSetClearScopes: (scopes: ClearScopes) => void;
+    onSetNewLore: (lore: NewLoreDraft) => void;
+    onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
+    onRouteProviderOptions: (key: RouteKey) => string[];
+    onRouteModelOptions: (key: RouteKey) => string[];
+    onUpdateProvider: (name: string, patch: Partial<ProviderConfig>) => void;
+    onAddProvider: (name: string) => void;
+    onDeleteProvider: (name: string) => void;
+    onRenameProvider: (oldName: string, newName: string) => void;
+    onFetchModels: (name: string, baseUrl: string, apiKey: string) => void;
+    onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
+    onUpdateTraveler: (patch: Partial<TravelerConfig>) => void;
+    onUpdateRoast: (patch: Partial<CompanionConfig["roast"]>) => void;
+    onSaveRuntimeConfig: () => void;
+    onSelectTtsProvider: (provider: string) => void;
+    onActivateTtsProvider: (provider: string, model: string, language: string) => void;
+    onRefreshTtsServices: () => void;
+    onStartAllTtsServices: () => void;
+    onStartTtsService: (service: string) => void;
+    onStopTtsService: (service: string) => void;
+    onRestartTtsService: (service: string) => void;
+    onRecoverFailedTtsServices: () => void;
+    onReadTtsServiceLogs: (service: string) => void;
+    onRefreshOsConsole: () => void;
+    onRefreshCodingAgentSessions: () => void;
+    onInspectCodingAgentSession: (sessionId: string) => void;
+    onStartCodingAgentSession: () => void;
+    onCancelCodingAgentSession: (session: CodingAgentSession) => void;
+    onDiscardCodingAgentSession: (session: CodingAgentSession) => void;
+    onSendCodingAgentMessage: (session: CodingAgentSession) => void;
+    onApproveCodingAgentStep: (session: CodingAgentSession, granted: boolean) => void;
+    onSubmitStartSession: (form: StartSessionForm) => void;
+    onCloseStartSessionForm: () => void;
+    onSubmitSendMessage: (form: SendMessageForm) => void;
+    onCloseSendMessageForm: () => void;
+    onSubmitApproveStep: (form: ApproveStepForm) => void;
+    onCloseApproveStepForm: () => void;
+    onRunSchedulerJob: (id: string) => void;
+    onEnableSchedulerJob: (id: string) => void;
+    onDisableSchedulerJob: (id: string) => void;
+    onTickScheduler: () => void;
+    onSetProactiveMode: (mode: ProactiveModeId) => void;
+    onWriteDiagnosticsBundle: () => void;
+    onWriteV3ReleaseEvidence: () => void;
+    onForceState: (newIntimacy: number | null, newMood: string | null) => void;
+    onSetSkin: () => void;
+    onClearMemory: () => void;
+    onSaveLore: () => void;
+    onDeleteLore: (key: string) => void;
+    onSwitchCharacter: (characterId: string) => void;
+    onRefreshSecurityAuditLog: () => void;
+    onGrantSecurityCapability: (source: string, target: string, reason: string) => void;
+    onRevokeSecurityCapability: (source: string, target: string) => void;
+    onSetEnvironmentPermission: (granted: boolean) => void;
+    onForceLifeTick: () => void;
+    onResetLifeState: () => void;
+    onQuitApp?: () => void;
+    getTtsCatalogEntry: (provider: string) => TtsModelCatalogEntry | undefined;
 }
 
 interface SettingsPanelProps {
@@ -330,6 +333,8 @@ function renderTabContent(
           onDeleteProvider={actions.onDeleteProvider}
           onRenameProvider={actions.onRenameProvider}
           onFetchModels={actions.onFetchModels}
+          getTtsCatalogEntry={actions.getTtsCatalogEntry}
+          onActivateTtsProvider={actions.onActivateTtsProvider}
         />
       );
 

@@ -95,6 +95,7 @@ export const useSettingsPanelBinding = ({
     onUpdateRoast: settings.social.updateRoast,
     onSaveRuntimeConfig: settings.saveRuntimeConfig,
     onSelectTtsProvider: settings.tts.selectTtsProvider,
+    onActivateTtsProvider: settings.tts.activateTtsProvider,
     onRefreshTtsServices: settings.tts.refreshTtsServiceStatus,
     onStartAllTtsServices: settings.tts.startAllTtsServices,
     onStartTtsService: settings.tts.startTtsService,
@@ -138,6 +139,7 @@ export const useSettingsPanelBinding = ({
     onSetEnvironmentPermission: settings.lumos.handleSetEnvironmentPermission,
     onForceLifeTick: settings.handleForceLifeTick,
     onResetLifeState: settings.handleResetLifeState,
+    getTtsCatalogEntry: settings.models.getTtsCatalogEntry,
   };
 
   return {
