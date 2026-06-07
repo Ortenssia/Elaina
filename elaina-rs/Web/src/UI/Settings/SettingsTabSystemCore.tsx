@@ -56,7 +56,6 @@ interface SettingsTabSystemCoreProps {
   onWriteV3ReleaseEvidence: () => void;
   onRefreshTtsServices: () => void;
   onRecoverFailedTtsServices: () => void;
-  onStartTtsService: (service: string) => void;
   onStopTtsService: (service: string) => void;
   onRestartTtsService: (service: string) => void;
   onReadTtsServiceLogs: (service: string) => void;
@@ -94,7 +93,6 @@ export const SettingsTabSystemCore = ({
   onWriteV3ReleaseEvidence,
   onRefreshTtsServices,
   onRecoverFailedTtsServices,
-  onStartTtsService,
   onStopTtsService,
   onRestartTtsService,
   onReadTtsServiceLogs,
@@ -289,7 +287,6 @@ export const SettingsTabSystemCore = ({
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <ServiceButton label="Start" disabled={service.online || ttsServiceBusy !== null} onClick={() => onStartTtsService(service.service)} />
                   <ServiceButton label="Stop" disabled={!service.online || ttsServiceBusy !== null} onClick={() => onStopTtsService(service.service)} />
                   <ServiceButton label="Restart" disabled={ttsServiceBusy !== null} onClick={() => onRestartTtsService(service.service)} />
                   {developerMode && (

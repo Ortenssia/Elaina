@@ -7,10 +7,13 @@ import {
   gptWeightOptions,
   sovitsWeightOptions,
   normalizeTtsProvider,
+  ttsProviderLookupKeys,
   type RuntimeConfig,
   type ModelRoute,
   type ProviderConfig,
   type CompanionConfig,
+  type TtsActivationState,
+  type TtsModelCatalogEntry,
   type TtsProviderMatrixEntry,
 } from "../../Service/tts";
 import type { RouteKey, SettingsTab } from "../../Service/settingsTypes";
@@ -19,7 +22,6 @@ import type { ProviderDescriptor, CapabilityDescriptor } from "../../Service/com
 interface SettingsTabGeneralProps {
   settingsTab: SettingsTab;
   runtimeConfig: RuntimeConfig | null;
-  modelPresets: Record<string, string[]>;
   registeredProviders: ProviderDescriptor[];
   registeredCapabilities: CapabilityDescriptor[];
   fetchingState: Record<string, boolean>;
@@ -35,6 +37,7 @@ interface SettingsTabGeneralProps {
   onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
   getTtsCatalogEntry: (provider: string) => import("../../Service/tts").TtsModelCatalogEntry | undefined;
   onActivateTtsProvider: (provider: string, model: string, language: string) => void;
+  ttsActivationState: TtsActivationState | null;
 }
 
 interface ProviderNameInputProps {
@@ -87,6 +90,60 @@ const routeStatusClass = (route?: ModelRoute) => {
   return "border-emerald-300/25 bg-emerald-400/10 text-emerald-200";
 };
 
+const TERMINAL_ACTIVATION_PHASES = new Set(["ready", "failed"]);
+
+const activationPhaseLabel = (phase?: string) => {
+  switch (phase) {
+    case "validating": return "正在校验设置";
+    case "stopping_previous": return "正在释放旧引擎";
+    case "starting": return "正在启动服务";
+    case "loading_model": return "正在加载模型";
+    case "probing": return "正在验证语音";
+    case "rolling_back": return "启动失败，正在恢复旧引擎";
+    case "ready": return "已通过语音验证";
+    case "failed": return "启动或验证失败";
+    default: return "启动并应用";
+  }
+};
+
+const recommendedCatalogModel = (entry?: TtsModelCatalogEntry) => {
+  if (entry?.type === "style-bert") {
+    return entry.models.find((model) => model !== "default") ?? entry.models[0] ?? "default";
+  }
+  if (entry?.type === "gpt-sovits" && entry.default_or_recommended_pair) {
+    return joinGptSovitsModel(
+      entry.default_or_recommended_pair[0],
+      entry.default_or_recommended_pair[1],
+    );
+  }
+  return "default";
+};
+
+interface ActivationFeedbackProps {
+  state: TtsActivationState | null;
+  provider: string;
+}
+
+const ActivationFeedback: React.FC<ActivationFeedbackProps> = ({ state, provider }) => {
+  if (!state || normalizeTtsProvider(state.target_provider) !== normalizeTtsProvider(provider)) {
+    return null;
+  }
+  const failed = state.phase === "failed";
+  return (
+    <div className={`col-span-full rounded-lg border px-3 py-2 text-[10px] leading-relaxed ${
+      failed
+        ? "border-rose-300/30 bg-rose-400/10 text-rose-100"
+        : "border-cyan-300/25 bg-cyan-400/10 text-cyan-100"
+    }`}>
+      <div className="font-bold">{activationPhaseLabel(state.phase)}</div>
+      {state.error_message && <div className="mt-1 break-words opacity-90">{state.error_message}</div>}
+      {failed && state.previous_provider && (
+        <div className="mt-1 opacity-75">活动引擎仍为 {state.previous_provider}</div>
+      )}
+    </div>
+  );
+};
+
 const ProviderNameInput: React.FC<ProviderNameInputProps> = ({ name, onRename }) => {
   const [val, setVal] = React.useState(name);
   
@@ -133,8 +190,11 @@ interface RouteCardProps {
   onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
   runtimeConfig: RuntimeConfig | null;
   ttsProviderMatrix: TtsProviderMatrixEntry[];
-  onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
   onActivateTtsProvider: (provider: string, model: string, language: string) => void;
+  ttsActivationState?: TtsActivationState | null;
+  voiceLanguage?: string;
+  onVoiceLanguageChange?: (language: string) => void;
+  isActiveTtsRoute?: boolean;
 }
 
 const LANGUAGE_LABELS: Record<string, string> = {
@@ -153,9 +213,15 @@ const RouteCard: React.FC<RouteCardProps> = ({
   onUpdateRoute,
   runtimeConfig,
   ttsProviderMatrix,
-  onUpdateCompanion,
   onActivateTtsProvider,
+  ttsActivationState = null,
+  voiceLanguage,
+  onVoiceLanguageChange,
+  isActiveTtsRoute = false,
 }) => {
+  const activationBusy = Boolean(
+    ttsActivationState && !TERMINAL_ACTIVATION_PHASES.has(ttsActivationState.phase),
+  );
   const providerCap = ttsProviderMatrix.find(
     (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(route.provider)
   )?.capability;
@@ -167,8 +233,12 @@ const RouteCard: React.FC<RouteCardProps> = ({
           <div className="text-sm font-bold text-[var(--elaina-text-main)]">{label}</div>
           <div className="mt-0.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">{description}</div>
         </div>
-        <span className={`flex-shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${routeStatusClass(route)}`}>
-          {routeStatusLabel(route)}
+        <span className={`flex-shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+          routeKey === "tts_primary" && isActiveTtsRoute
+            ? "border-emerald-300/25 bg-emerald-400/10 text-emerald-200"
+            : routeStatusClass(route)
+        }`}>
+          {routeKey === "tts_primary" ? (isActiveTtsRoute ? "当前引擎" : "待启用") : routeStatusLabel(route)}
         </span>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -179,23 +249,20 @@ const RouteCard: React.FC<RouteCardProps> = ({
           <select
             name={`${routeKey}_provider`}
             value={route.provider}
+            disabled={activationBusy}
             onChange={(e) => {
               const provider = e.target.value;
               onUpdateRoute(routeKey, { provider });
               
               if (routeKey === "tts_primary" && runtimeConfig) {
-                const rememberedLanguage = runtimeConfig.companion.tts_provider_language_preferences?.[provider];
+                const rememberedLanguage = ttsProviderLookupKeys(provider)
+                  .map((key) => runtimeConfig.companion.tts_provider_language_preferences?.[key])
+                  .find(Boolean);
                 const cap = ttsProviderMatrix.find(
                   (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(provider)
                 )?.capability;
                 const tts_speech_language = rememberedLanguage || cap?.default_language || "ja";
-                onUpdateCompanion({
-                  tts_speech_language,
-                  tts_provider_language_preferences: {
-                    ...runtimeConfig.companion.tts_provider_language_preferences,
-                    [route.provider]: runtimeConfig.companion.tts_speech_language,
-                  }
-                });
+                onVoiceLanguageChange?.(tts_speech_language);
               }
             }}
             className={modelInputClass}
@@ -214,6 +281,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
           <select
             name={`${routeKey}_model`}
             value={route.model}
+            disabled={activationBusy}
             onChange={(e) => onUpdateRoute(routeKey, { model: e.target.value })}
             className={modelInputClass}
           >
@@ -231,19 +299,9 @@ const RouteCard: React.FC<RouteCardProps> = ({
             </span>
             <select
               name={`${routeKey}_voice_language`}
-              value={runtimeConfig?.companion.tts_speech_language || "ja"}
-              onChange={(e) => {
-                const lang = e.target.value;
-                if (runtimeConfig) {
-                  onUpdateCompanion({
-                    tts_speech_language: lang,
-                    tts_provider_language_preferences: {
-                      ...runtimeConfig.companion.tts_provider_language_preferences,
-                      [route.provider]: lang,
-                    }
-                  });
-                }
-              }}
+              value={voiceLanguage || runtimeConfig?.companion.tts_speech_language || "ja"}
+              disabled={activationBusy}
+              onChange={(e) => onVoiceLanguageChange?.(e.target.value)}
               className={modelInputClass}
             >
               {providerCap.normal_ui_languages.map((lang) => (
@@ -255,14 +313,22 @@ const RouteCard: React.FC<RouteCardProps> = ({
           </label>
         )}
         {routeKey === "tts_primary" && (
+          <>
+          <ActivationFeedback state={ttsActivationState} provider={route.provider} />
           <div className="col-span-full flex justify-end mt-2">
             <button
-              onClick={() => onActivateTtsProvider(route.provider, route.model, runtimeConfig?.companion.tts_speech_language || "ja")}
-              className="px-4 py-1.5 rounded bg-[var(--elaina-gold)]/20 text-[var(--elaina-gold)] border border-[var(--elaina-gold)]/40 hover:bg-[var(--elaina-gold)]/30 text-xs font-bold transition-colors"
+              onClick={() => onActivateTtsProvider(route.provider, route.model, voiceLanguage || "ja")}
+              disabled={activationBusy || !route.model}
+              className={`px-4 py-1.5 rounded border text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${
+                activationBusy
+                  ? "animate-pulse border-cyan-300/35 bg-cyan-400/15 text-cyan-100 motion-reduce:animate-none"
+                  : "bg-[var(--elaina-gold)]/20 text-[var(--elaina-gold)] border-[var(--elaina-gold)]/40 hover:bg-[var(--elaina-gold)]/30"
+              }`}
             >
-              激活引擎
+              {activationBusy ? activationPhaseLabel(ttsActivationState?.phase) : (isActiveTtsRoute ? "重新验证" : "启动并应用")}
             </button>
           </div>
+          </>
         )}
       </div>
     </article>
@@ -279,9 +345,12 @@ interface GptSovitsRouteCardProps {
   onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
   runtimeConfig: RuntimeConfig | null;
   ttsProviderMatrix: import("../../Service/tts").TtsProviderMatrixEntry[];
-  onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
   ttsCatalogEntry?: import("../../Service/tts").TtsModelCatalogEntry;
   onActivateTtsProvider: (provider: string, model: string, language: string) => void;
+  ttsActivationState: TtsActivationState | null;
+  voiceLanguage: string;
+  onVoiceLanguageChange: (language: string) => void;
+  isActiveTtsRoute: boolean;
 }
 
 const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
@@ -294,10 +363,16 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
   onUpdateRoute,
   runtimeConfig,
   ttsProviderMatrix,
-  onUpdateCompanion,
   ttsCatalogEntry,
   onActivateTtsProvider,
+  ttsActivationState,
+  voiceLanguage,
+  onVoiceLanguageChange,
+  isActiveTtsRoute,
 }) => {
+  const activationBusy = Boolean(
+    ttsActivationState && !TERMINAL_ACTIVATION_PHASES.has(ttsActivationState.phase),
+  );
   const weights = parseGptSovitsModel(route.model);
   
   let gptOpts = gptWeightOptions(modelOptions);
@@ -319,8 +394,12 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
           <div className="text-sm font-bold text-[var(--elaina-text-main)]">{label}</div>
           <div className="mt-0.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">{description}</div>
         </div>
-        <span className={`flex-shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${routeStatusClass(route)}`}>
-          {routeStatusLabel(route)}
+        <span className={`flex-shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+          isActiveTtsRoute
+            ? "border-emerald-300/25 bg-emerald-400/10 text-emerald-200"
+            : routeStatusClass(route)
+        }`}>
+          {isActiveTtsRoute ? "当前引擎" : "待启用"}
         </span>
       </div>
       <label className="mb-2.5 block min-w-0">
@@ -330,23 +409,20 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
         <select
           name={`${routeKey}_provider`}
           value={route.provider}
+          disabled={activationBusy}
           onChange={(e) => {
             const provider = e.target.value;
             onUpdateRoute(routeKey, { provider });
             
             if (routeKey === "tts_primary" && runtimeConfig) {
-              const rememberedLanguage = runtimeConfig.companion.tts_provider_language_preferences?.[provider];
+              const rememberedLanguage = ttsProviderLookupKeys(provider)
+                .map((key) => runtimeConfig.companion.tts_provider_language_preferences?.[key])
+                .find(Boolean);
               const cap = ttsProviderMatrix.find(
                 (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(provider)
               )?.capability;
               const tts_speech_language = rememberedLanguage || cap?.default_language || "ja";
-              onUpdateCompanion({
-                tts_speech_language,
-                tts_provider_language_preferences: {
-                  ...runtimeConfig.companion.tts_provider_language_preferences,
-                  [route.provider]: runtimeConfig.companion.tts_speech_language,
-                }
-              });
+              onVoiceLanguageChange(tts_speech_language);
             }
           }}
           className={modelInputClass}
@@ -381,6 +457,7 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
           <select
             name={`${routeKey}_gpt_weight`}
             value={weights.gptWeight}
+            disabled={activationBusy}
             onChange={(e) =>
               onUpdateRoute(routeKey, {
                 model: joinGptSovitsModel(
@@ -408,6 +485,7 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
           <select
             name={`${routeKey}_sovits_weight`}
             value={weights.sovitsWeight}
+            disabled={activationBusy}
             onChange={(e) =>
               onUpdateRoute(routeKey, {
                 model: joinGptSovitsModel(
@@ -435,19 +513,9 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
             </span>
             <select
               name={`${routeKey}_voice_language`}
-              value={runtimeConfig?.companion.tts_speech_language || "ja"}
-              onChange={(e) => {
-                const lang = e.target.value;
-                if (runtimeConfig) {
-                  onUpdateCompanion({
-                    tts_speech_language: lang,
-                    tts_provider_language_preferences: {
-                      ...runtimeConfig.companion.tts_provider_language_preferences,
-                      [route.provider]: lang,
-                    }
-                  });
-                }
-              }}
+              value={voiceLanguage}
+              disabled={activationBusy}
+              onChange={(e) => onVoiceLanguageChange(e.target.value)}
               className={modelInputClass}
             >
               {providerCap.normal_ui_languages.map((lang) => (
@@ -459,14 +527,22 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
           </label>
         )}
         {routeKey === "tts_primary" && (
+          <>
+          <ActivationFeedback state={ttsActivationState} provider={route.provider} />
           <div className="col-span-full flex justify-end mt-2">
             <button
-              onClick={() => onActivateTtsProvider(route.provider, route.model, runtimeConfig?.companion.tts_speech_language || "ja")}
-              className="px-4 py-1.5 rounded bg-[var(--elaina-gold)]/20 text-[var(--elaina-gold)] border border-[var(--elaina-gold)]/40 hover:bg-[var(--elaina-gold)]/30 text-xs font-bold transition-colors"
+              onClick={() => onActivateTtsProvider(route.provider, route.model, voiceLanguage)}
+              disabled={activationBusy || weights.gptWeight === "default" || weights.sovitsWeight === "default"}
+              className={`px-4 py-1.5 rounded border text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${
+                activationBusy
+                  ? "animate-pulse border-cyan-300/35 bg-cyan-400/15 text-cyan-100 motion-reduce:animate-none"
+                  : "bg-[var(--elaina-gold)]/20 text-[var(--elaina-gold)] border-[var(--elaina-gold)]/40 hover:bg-[var(--elaina-gold)]/30"
+              }`}
             >
-              激活引擎
+              {activationBusy ? activationPhaseLabel(ttsActivationState?.phase) : (isActiveTtsRoute ? "重新验证" : "启动并应用")}
             </button>
           </div>
+          </>
         )}
       </div>
     </article>
@@ -491,9 +567,40 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   onUpdateCompanion,
   getTtsCatalogEntry,
   onActivateTtsProvider,
+  ttsActivationState,
 }) => {
   const [showAddProviderForm, setShowAddProviderForm] = React.useState(false);
   const [newProviderName, setNewProviderName] = React.useState("");
+  const [ttsDraft, setTtsDraft] = React.useState<ModelRoute>({
+    provider: runtimeConfig?.tts_primary.provider ?? "Style-Bert-VITS2-JPEXTRA",
+    model: runtimeConfig?.tts_primary.model ?? "default",
+  });
+  const [ttsDraftLanguage, setTtsDraftLanguage] = React.useState(
+    runtimeConfig?.companion.tts_speech_language || "ja",
+  );
+
+  React.useEffect(() => {
+    if (!runtimeConfig) return;
+    setTtsDraft(runtimeConfig.tts_primary);
+    setTtsDraftLanguage(runtimeConfig.companion.tts_speech_language || "ja");
+  }, [
+    runtimeConfig?.tts_primary.provider,
+    runtimeConfig?.tts_primary.model,
+    runtimeConfig?.companion.tts_speech_language,
+  ]);
+
+  const updateTtsDraft = (_key: RouteKey, patch: Partial<ModelRoute>) => {
+    setTtsDraft((current) => {
+      const provider = patch.provider ?? current.provider;
+      const providerChanged =
+        normalizeTtsProvider(provider) !== normalizeTtsProvider(current.provider);
+      return {
+        provider,
+        model: patch.model
+          ?? (providerChanged ? recommendedCatalogModel(getTtsCatalogEntry(provider)) : current.model),
+      };
+    });
+  };
 
   if (settingsTab !== "models" && settingsTab !== "providers" && settingsTab !== "preferences") {
     return null;
@@ -537,7 +644,17 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                   </div>
                   <div className="grid gap-2.5 p-3">
                     {group.routes.map(([key, label, description]) => {
-                      const route = runtimeConfig[key];
+                      const route = key === "tts_primary" ? ttsDraft : runtimeConfig[key];
+                      const catalogEntry = key === "tts_primary"
+                        ? getTtsCatalogEntry(route.provider)
+                        : undefined;
+                      const modelOptions = catalogEntry?.type === "style-bert"
+                        ? catalogEntry.models
+                        : onRouteModelOptions(key);
+                      const isActiveTtsRoute = key === "tts_primary"
+                        && normalizeTtsProvider(route.provider) === normalizeTtsProvider(runtimeConfig.tts_primary.provider)
+                        && route.model === runtimeConfig.tts_primary.model
+                        && ttsDraftLanguage === (runtimeConfig.companion.tts_speech_language || "ja");
                       const isGptSovits = key === "tts_primary" && isGptSovitsProvider(route.provider);
                       if (isGptSovits) {
                         return (
@@ -548,13 +665,16 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                             description={description}
                             route={route}
                             providerOptions={onRouteProviderOptions(key)}
-                            modelOptions={onRouteModelOptions(key)}
-                            onUpdateRoute={onUpdateRoute}
+                            modelOptions={modelOptions}
+                            onUpdateRoute={updateTtsDraft}
                             runtimeConfig={runtimeConfig}
                             ttsProviderMatrix={ttsProviderMatrix}
-                            onUpdateCompanion={onUpdateCompanion}
-                            ttsCatalogEntry={getTtsCatalogEntry(route.provider)}
+                            ttsCatalogEntry={catalogEntry}
                             onActivateTtsProvider={onActivateTtsProvider}
+                            ttsActivationState={ttsActivationState}
+                            voiceLanguage={ttsDraftLanguage}
+                            onVoiceLanguageChange={setTtsDraftLanguage}
+                            isActiveTtsRoute={isActiveTtsRoute}
                           />
                         );
                       }
@@ -566,12 +686,15 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                           description={description}
                           route={route}
                           providerOptions={onRouteProviderOptions(key)}
-                          modelOptions={onRouteModelOptions(key)}
-                          onUpdateRoute={onUpdateRoute}
+                          modelOptions={modelOptions}
+                          onUpdateRoute={key === "tts_primary" ? updateTtsDraft : onUpdateRoute}
                           runtimeConfig={runtimeConfig}
                           ttsProviderMatrix={ttsProviderMatrix}
-                          onUpdateCompanion={onUpdateCompanion}
                           onActivateTtsProvider={onActivateTtsProvider}
+                          ttsActivationState={key === "tts_primary" ? ttsActivationState : null}
+                          voiceLanguage={key === "tts_primary" ? ttsDraftLanguage : undefined}
+                          onVoiceLanguageChange={key === "tts_primary" ? setTtsDraftLanguage : undefined}
+                          isActiveTtsRoute={isActiveTtsRoute}
                         />
                       );
                     })}

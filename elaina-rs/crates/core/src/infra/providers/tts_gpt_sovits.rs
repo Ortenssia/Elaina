@@ -50,26 +50,12 @@ impl Provider for TtsGptSovits {
 }
 
 impl TtsProvider for TtsGptSovits {
-    fn synthesize<'a>(
-        &'a self,
-        ctx: TtsSynthesisContext<'a>,
-    ) -> BoxFuture<'a, Result<Vec<u8>>> {
+    fn synthesize<'a>(&'a self, ctx: TtsSynthesisContext<'a>) -> BoxFuture<'a, Result<Vec<u8>>> {
         Box::pin(async move {
-            let root = crate::infra::loader::paths::get_project_root();
-            let ref_audio = if let Some(path) = ctx.voice_descriptor.and_then(|vd| vd.ref_audio_map.get(ctx.mood)) {
-                if path.is_relative() {
-                    root.join(path)
-                } else {
-                    path.clone()
-                }
-            } else {
-                crate::service::speech::tts_providers::resolve_ref_audio(ctx.mood)
-            };
-
             crate::service::speech::tts_providers::synthesize_gpt_sovits(
                 ctx.text,
                 ctx.provider_id,
-                &ref_audio,
+                ctx.ref_audio_path,
                 ctx.model_identity,
                 ctx.language,
                 ctx.cancellation_flag.as_ref(),

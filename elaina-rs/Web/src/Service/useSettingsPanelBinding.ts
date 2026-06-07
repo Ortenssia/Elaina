@@ -74,6 +74,7 @@ export const useSettingsPanelBinding = ({
     memoryProfile: settings.memory.memoryProfile,
     serviceLogTail: settings.tts.serviceLogTail,
     ttsProviderMatrix: settings.ttsProviderMatrix,
+    ttsActivationState: settings.tts.activationState,
   };
 
   const actions: SettingsPanelActions = {

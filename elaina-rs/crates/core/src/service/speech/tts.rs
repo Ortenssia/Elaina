@@ -662,11 +662,26 @@ impl CommandHandler for TtsService {
                     serde_json::to_value(self.recover_failed_tts_services().await)?
                 }
                 CommandKind::SpeechServiceActivate => {
-                    let provider = command.payload.get("provider").and_then(Value::as_str).unwrap_or("").to_string();
-                    let model = command.payload.get("model").and_then(Value::as_str).unwrap_or("").to_string();
-                    let voice_language = command.payload.get("voice_language").and_then(Value::as_str).unwrap_or("ja").to_string();
+                    let provider = command
+                        .payload
+                        .get("provider")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let model = command
+                        .payload
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let voice_language = command
+                        .payload
+                        .get("voice_language")
+                        .and_then(Value::as_str)
+                        .unwrap_or("ja")
+                        .to_string();
                     let operation_id = crate::interface::protocol::new_protocol_id("tts_act");
-                    
+
                     let ctx = super::tts_activation::ActivationContext {
                         config: self.config.clone(),
                         registry: self.registry.clone(),
@@ -674,12 +689,17 @@ impl CommandHandler for TtsService {
                         event_bus: self.event_bus.clone(),
                         activation_lock: self.activation_lock.clone(),
                     };
-                    
-                    tokio::spawn(async move {
-                        super::tts_activation::run_activation_transaction(ctx, operation_id, provider, model, voice_language).await;
-                    });
-                    
-                    Value::Null
+
+                    serde_json::to_value(
+                        super::tts_activation::run_activation_transaction(
+                            ctx,
+                            operation_id,
+                            provider,
+                            model,
+                            voice_language,
+                        )
+                        .await?,
+                    )?
                 }
                 _ => {
                     return Err(crate::AppError::Unsupported(format!(
@@ -771,7 +791,6 @@ mod tests {
         let r = normalize_tts_provider("gpt-sovits-v2-pro-plus").unwrap();
         assert_eq!(r, "gpt-sovits-v2proplus");
     }
-
 
     #[test]
     fn normalize_tts_provider_style_bert() {

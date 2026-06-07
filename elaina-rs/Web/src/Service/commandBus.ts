@@ -1249,9 +1249,12 @@ export const commandBus = {
   startAllTtsServices: () =>
     dispatchProtocolCommand("service.tts", "speech_service_start_all", {}).then(() => undefined),
 
-  activateTtsProvider: async (provider: string, model: string, voice_language: string): Promise<void> => {
-    await dispatchProtocolCommand("service.tts", "speech_service_activate", { provider, model, voice_language });
-  },
+  activateTtsProvider: (provider: string, model: string, voice_language: string) =>
+    dispatchProtocolPayload<import("./tts").TtsActivationResult>(
+      "service.tts",
+      "speech_service_activate",
+      { provider, model, voice_language },
+    ),
 
   stopTtsService: (service: string) =>
     dispatchProtocolCommand("service.tts", "speech_service_stop", { service }).then(

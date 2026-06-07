@@ -1,13 +1,17 @@
 use std::sync::Arc;
 use std::time::Duration;
+
+use serde::Serialize;
 use tokio::time::sleep;
 
 use crate::infra::loader::config::RuntimeConfig;
 use crate::interface::bus::EventBus;
 use crate::interface::event_types::{AppEvent, MultimodalEvent};
 use crate::interface::ObjectRegistry;
-use crate::service::speech::tts_service_manager::{is_port_online, TTS_SERVICES};
-use crate::service::speech::tts_providers::normalize_tts_provider;
+use crate::service::speech::tts_providers::{normalize_tts_provider, resolve_ref_audio};
+use crate::service::speech::tts_service_manager::{is_port_online, TtsServiceSpec, TTS_SERVICES};
+use crate::service::speech::tts_wav::{looks_like_audio, parse_wav_layout};
+use crate::Result;
 
 pub struct ActivationContext {
     pub config: Arc<std::sync::RwLock<RuntimeConfig>>,
@@ -17,110 +21,426 @@ pub struct ActivationContext {
     pub activation_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct ActivationResult {
+    pub operation_id: String,
+    pub provider: String,
+    pub model: String,
+    pub voice_language: String,
+}
+
+#[derive(Clone)]
+struct PreviousRoute {
+    provider: String,
+    model: String,
+    voice_language: String,
+}
+
 pub async fn run_activation_transaction(
     ctx: ActivationContext,
     operation_id: String,
     provider_raw: String,
     model: String,
     voice_language: String,
-) {
-    let provider = match normalize_tts_provider(&provider_raw) {
-        Ok(p) => p.to_string(),
-        Err(e) => {
-            emit_state(&ctx.event_bus, &operation_id, &provider_raw, None, "failed", None, "failed", false, None, Some("invalid_provider"), Some(&e.to_string()));
-            return;
-        }
-    };
+) -> Result<ActivationResult> {
+    let provider = normalize_tts_provider(&provider_raw)
+        .map(str::to_string)
+        .map_err(|error| {
+            emit_state(
+                &ctx.event_bus,
+                &operation_id,
+                &provider_raw,
+                None,
+                "failed",
+                None,
+                "failed",
+                false,
+                None,
+                Some("invalid_provider"),
+                Some(&error.to_string()),
+            );
+            error
+        })?;
 
-    let previous_provider = {
+    let previous = {
         let config = ctx.config.read().unwrap();
-        config.tts_primary.provider.clone()
-    };
-
-    emit_state(&ctx.event_bus, &operation_id, &provider, Some(&previous_provider), "starting", None, "loading", false, None, None, None);
-
-    let _lock = ctx.activation_lock.lock().await;
-
-    // Validate provider exists
-    let spec = match TTS_SERVICES.iter().find(|s| s.id == provider) {
-        Some(s) => s,
-        None => {
-            emit_state(&ctx.event_bus, &operation_id, &provider, Some(&previous_provider), "failed", None, "failed", false, None, Some("not_found"), Some("Provider not found"));
-            return;
+        PreviousRoute {
+            provider: normalize_tts_provider(&config.tts_primary.provider)
+                .unwrap_or("style-bert-vits2-jpextra")
+                .to_string(),
+            model: config.tts_primary.model.clone(),
+            voice_language: if config.companion.tts_speech_language.is_empty() {
+                "ja".to_string()
+            } else {
+                config.companion.tts_speech_language.clone()
+            },
         }
     };
 
-    // Rollback policy: if provider is different, stop the old one?
-    // Let's just start the new one for now. We can refine the resource policy later.
-    
-    if let Err(e) = ctx.supervisor.start(spec.id).await {
-        emit_state(&ctx.event_bus, &operation_id, &provider, Some(&previous_provider), "failed", None, "failed", false, None, Some("start_error"), Some(&e.to_string()));
-        return;
+    emit_state(
+        &ctx.event_bus,
+        &operation_id,
+        &provider,
+        Some(&previous.provider),
+        "validating",
+        Some(&previous.provider),
+        "validating",
+        false,
+        None,
+        None,
+        None,
+    );
+
+    let _activation_guard = ctx.activation_lock.lock().await;
+    let target_spec = match service_spec(&provider) {
+        Ok(spec) => spec,
+        Err(error) => {
+            emit_state(
+                &ctx.event_bus,
+                &operation_id,
+                &provider,
+                Some(&previous.provider),
+                "failed",
+                Some(&previous.provider),
+                "failed",
+                false,
+                None,
+                Some("provider_not_found"),
+                Some(&error.to_string()),
+            );
+            return Err(error);
+        }
+    };
+    if let Err(error) = validate_route(&ctx, &provider, &model, &voice_language).await {
+        emit_state(
+            &ctx.event_bus,
+            &operation_id,
+            &provider,
+            Some(&previous.provider),
+            "failed",
+            Some(&previous.provider),
+            "failed",
+            false,
+            None,
+            Some("invalid_route"),
+            Some(&error.to_string()),
+        );
+        return Err(error);
     }
 
-    emit_state(&ctx.event_bus, &operation_id, &provider, Some(&previous_provider), "probing", None, "loading", false, None, None, None);
+    let target_was_online = is_port_online(target_spec.port);
+    let previous_spec = TTS_SERVICES
+        .iter()
+        .find(|spec| spec.id == previous.provider);
+    let previous_was_online = previous_spec.is_some_and(|spec| is_port_online(spec.port));
+    let mut previous_stopped = false;
+    let mut target_started = false;
 
-    // Wait for TCP port
-    let mut online = false;
-    for _ in 0..60 {
-        if is_port_online(spec.port) {
-            online = true;
-            break;
+    let activation_result = async {
+        if provider != previous.provider && previous_was_online {
+            emit_state(
+                &ctx.event_bus,
+                &operation_id,
+                &provider,
+                Some(&previous.provider),
+                "stopping_previous",
+                Some(&previous.provider),
+                "unloaded",
+                false,
+                None,
+                None,
+                None,
+            );
+            ctx.supervisor.stop(&previous.provider).await?;
+            if let Some(spec) = previous_spec {
+                wait_for_port_state(spec.port, false, Duration::from_secs(10)).await?;
+            }
+            previous_stopped = true;
+        }
+
+        emit_state(
+            &ctx.event_bus,
+            &operation_id,
+            &provider,
+            Some(&previous.provider),
+            "starting",
+            Some(&previous.provider),
+            "loading",
+            false,
+            None,
+            None,
+            None,
+        );
+
+        if !target_was_online {
+            ctx.supervisor.start(target_spec.id).await?;
+            target_started = true;
+        }
+        wait_for_port_state(target_spec.port, true, Duration::from_secs(45)).await?;
+
+        emit_state(
+            &ctx.event_bus,
+            &operation_id,
+            &provider,
+            Some(&previous.provider),
+            "loading_model",
+            Some(&previous.provider),
+            "loading",
+            false,
+            None,
+            None,
+            None,
+        );
+        emit_state(
+            &ctx.event_bus,
+            &operation_id,
+            &provider,
+            Some(&previous.provider),
+            "probing",
+            Some(&previous.provider),
+            "loading",
+            false,
+            None,
+            None,
+            None,
+        );
+        probe_route(&ctx, &provider, &model, &voice_language).await?;
+
+        let old_config = ctx.config.read().unwrap().clone();
+        {
+            let mut config = ctx.config.write().unwrap();
+            config.tts_primary.provider = provider.clone();
+            config.tts_primary.model = model.clone();
+            config.companion.tts_speech_language = voice_language.clone();
+            config
+                .companion
+                .tts_provider_language_preferences
+                .insert(provider.clone(), voice_language.clone());
+        }
+        if let Err(error) =
+            crate::infra::loader::config::save_runtime_config(&ctx.config.read().unwrap())
+        {
+            *ctx.config.write().unwrap() = old_config;
+            return Err(error);
+        }
+
+        Ok::<(), crate::AppError>(())
+    }
+    .await;
+
+    if let Err(error) = activation_result {
+        let rollback_status = rollback(
+            &ctx,
+            &operation_id,
+            &previous,
+            previous_spec,
+            previous_stopped,
+            &provider,
+            target_spec,
+            target_started,
+        )
+        .await;
+        let message = error.to_string();
+        emit_state(
+            &ctx.event_bus,
+            &operation_id,
+            &provider,
+            Some(&previous.provider),
+            "failed",
+            Some(&previous.provider),
+            "failed",
+            false,
+            Some(&rollback_status),
+            Some("activation_failed"),
+            Some(&message),
+        );
+        return Err(crate::AppError::Other(message));
+    }
+
+    emit_state(
+        &ctx.event_bus,
+        &operation_id,
+        &provider,
+        Some(&previous.provider),
+        "ready",
+        Some(&provider),
+        "ready",
+        true,
+        None,
+        None,
+        None,
+    );
+
+    Ok(ActivationResult {
+        operation_id,
+        provider,
+        model,
+        voice_language,
+    })
+}
+
+fn service_spec(provider: &str) -> Result<&'static TtsServiceSpec> {
+    TTS_SERVICES
+        .iter()
+        .find(|spec| spec.id == provider)
+        .ok_or_else(|| crate::AppError::NotFound(format!("TTS provider '{provider}'")))
+}
+
+async fn validate_route(
+    ctx: &ActivationContext,
+    provider: &str,
+    model: &str,
+    voice_language: &str,
+) -> Result<()> {
+    if model.trim().is_empty() || (provider == "gpt-sovits-v2proplus" && !model.contains('|')) {
+        return Err(crate::AppError::Config(format!(
+            "Provider '{provider}' requires an explicit installed model selection"
+        )));
+    }
+
+    let provider_id = format!("provider.{provider}");
+    let object = ctx
+        .registry
+        .get_object(&provider_id)?
+        .ok_or_else(|| crate::AppError::NotFound(provider_id.clone()))?;
+    let tts_provider = object.as_tts_provider().ok_or_else(|| {
+        crate::AppError::Config(format!("{provider_id} does not implement TtsProvider"))
+    })?;
+    if !tts_provider
+        .supported_languages()
+        .iter()
+        .any(|language| language == voice_language)
+    {
+        return Err(crate::AppError::Config(format!(
+            "Provider '{provider}' does not support voice language '{voice_language}'"
+        )));
+    }
+    Ok(())
+}
+
+async fn probe_route(
+    ctx: &ActivationContext,
+    provider: &str,
+    model: &str,
+    voice_language: &str,
+) -> Result<()> {
+    let provider_id = format!("provider.{provider}");
+    let object = ctx
+        .registry
+        .get_object(&provider_id)?
+        .ok_or_else(|| crate::AppError::NotFound(provider_id.clone()))?;
+    let tts_provider = object.as_tts_provider().ok_or_else(|| {
+        crate::AppError::Config(format!("{provider_id} does not implement TtsProvider"))
+    })?;
+    let ref_audio = resolve_ref_audio("Normal");
+    if !ref_audio.exists() {
+        return Err(crate::AppError::NotFound(format!(
+            "Reference audio {}",
+            ref_audio.display()
+        )));
+    }
+    let text = match voice_language {
+        "zh" => "这是语音引擎启动验证。",
+        "en" => "Voice engine activation check.",
+        _ => "これは音声エンジンの起動確認です。",
+    };
+    let synthesis = crate::infra::providers::tts_provider_trait::TtsSynthesisContext {
+        text,
+        mood: "Normal",
+        language: voice_language,
+        provider_id: provider,
+        model_identity: model,
+        ref_audio_path: &ref_audio,
+        voice_descriptor: None,
+        cancellation_flag: None,
+    };
+    let bytes = tts_provider.synthesize(synthesis).await?;
+    if !looks_like_audio(&bytes, "wav") {
+        return Err(crate::AppError::Api(format!(
+            "Provider '{provider}' activation probe returned a non-audio payload"
+        )));
+    }
+    parse_wav_layout(&bytes).map_err(|error| {
+        crate::AppError::Api(format!(
+            "Provider '{provider}' activation probe returned invalid WAV: {error}"
+        ))
+    })?;
+    Ok(())
+}
+
+async fn rollback(
+    ctx: &ActivationContext,
+    operation_id: &str,
+    previous: &PreviousRoute,
+    previous_spec: Option<&TtsServiceSpec>,
+    previous_stopped: bool,
+    target_provider: &str,
+    target_spec: &TtsServiceSpec,
+    target_started: bool,
+) -> String {
+    emit_state(
+        &ctx.event_bus,
+        operation_id,
+        target_provider,
+        Some(&previous.provider),
+        "rolling_back",
+        Some(&previous.provider),
+        "loading",
+        false,
+        Some("running"),
+        None,
+        None,
+    );
+
+    if target_started && target_provider != previous.provider {
+        let _ = ctx.supervisor.stop(target_spec.id).await;
+    }
+
+    if previous_stopped {
+        let Some(spec) = previous_spec else {
+            return "failed_previous_service_missing".to_string();
+        };
+        if ctx.supervisor.start(spec.id).await.is_err()
+            || wait_for_port_state(spec.port, true, Duration::from_secs(45))
+                .await
+                .is_err()
+        {
+            return "failed_restart_previous".to_string();
+        }
+    }
+
+    if target_provider == previous.provider
+        && (!previous.model.is_empty() && previous.model != "default")
+        && probe_route(
+            ctx,
+            &previous.provider,
+            &previous.model,
+            &previous.voice_language,
+        )
+        .await
+        .is_err()
+    {
+        return "failed_restore_previous_model".to_string();
+    }
+
+    "restored_previous".to_string()
+}
+
+async fn wait_for_port_state(port: u16, expected_online: bool, timeout: Duration) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while tokio::time::Instant::now() < deadline {
+        if is_port_online(port) == expected_online {
+            return Ok(());
         }
         sleep(Duration::from_millis(500)).await;
     }
-
-    if !online {
-        emit_state(&ctx.event_bus, &operation_id, &provider, Some(&previous_provider), "failed", None, "failed", false, None, Some("timeout"), Some("Service did not come online"));
-        return;
-    }
-
-    // Attempt to invoke the provider to load the model and verify
-    let provider_id = format!("provider.{}", provider);
-    let mut success = false;
-    let mut error_msg = String::new();
-
-    if let Ok(Some(obj)) = ctx.registry.get_object(&provider_id) {
-        if let Some(_tts_prov) = obj.as_tts_provider() {
-            let _ctx_synth = crate::infra::providers::tts_provider_trait::TtsSynthesisContext {
-                text: "a", // probe text
-                mood: "Normal",
-                language: &voice_language,
-                provider_id: &provider,
-                model_identity: &model,
-                ref_audio_path: &std::path::PathBuf::from(""), // Might fail if it's strictly verified!
-                voice_descriptor: None,
-                cancellation_flag: None,
-            };
-            // Actually we don't want to synthesize fully here, or we need a real ref audio.
-            // Let's use a specialized readiness probe if possible.
-            // For now, we assume if it's online, it's ready, but we should do a real probe.
-            success = true; 
-        } else {
-            error_msg = "Object does not implement TtsProvider".to_string();
-        }
-    } else {
-         error_msg = "Provider not registered".to_string();
-    }
-
-    if !success {
-        emit_state(&ctx.event_bus, &operation_id, &provider, Some(&previous_provider), "failed", None, "failed", false, None, Some("probe_error"), Some(&error_msg));
-        return;
-    }
-
-    // Success! Update config
-    {
-        let mut config = ctx.config.write().unwrap();
-        config.tts_primary.provider = provider.clone();
-        config.tts_primary.model = model.clone();
-        config.companion.tts_speech_language = voice_language.clone();
-    }
-    // TODO: save config to disk
-    crate::infra::loader::config::save_runtime_config(&ctx.config.read().unwrap()).unwrap_or_else(|e| tracing::error!("Failed to save config: {}", e));
-
-    emit_state(&ctx.event_bus, &operation_id, &provider, Some(&previous_provider), "ready", Some(&provider), "ready", true, None, None, None);
+    Err(crate::AppError::Other(format!(
+        "TTS service port {port} did not become {} before timeout",
+        if expected_online { "online" } else { "offline" }
+    )))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_state(
     event_bus: &EventBus,
     operation_id: &str,
@@ -134,17 +454,16 @@ fn emit_state(
     error_code: Option<&str>,
     error_message: Option<&str>,
 ) {
-    let evt = MultimodalEvent::TtsActivationState {
+    event_bus.emit(AppEvent::Multimodal(MultimodalEvent::TtsActivationState {
         operation_id: operation_id.to_string(),
         target_provider: target_provider.to_string(),
-        previous_provider: previous_provider.map(|s| s.to_string()),
+        previous_provider: previous_provider.map(str::to_string),
         phase: phase.to_string(),
-        active_provider: active_provider.map(|s| s.to_string()),
+        active_provider: active_provider.map(str::to_string),
         model_status: model_status.to_string(),
         switch_allowed,
-        rollback_status: rollback_status.map(|s| s.to_string()),
-        error_code: error_code.map(|s| s.to_string()),
-        error_message: error_message.map(|s| s.to_string()),
-    };
-    event_bus.emit(AppEvent::Multimodal(evt));
+        rollback_status: rollback_status.map(str::to_string),
+        error_code: error_code.map(str::to_string),
+        error_message: error_message.map(str::to_string),
+    }));
 }

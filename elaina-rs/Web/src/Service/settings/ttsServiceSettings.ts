@@ -1,14 +1,17 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   commandBus,
   type ServiceLogTail,
 } from "../commandBus";
+import { listenTtsActivationState } from "../eventBus";
 import {
   normalizeTtsProvider,
   ttsServiceIdForProvider,
   normalizeRuntimeConfig,
   ttsSpeechLanguageLabel,
+  ttsProviderLookupKeys,
   type RuntimeConfig,
+  type TtsActivationState,
   type TtsModelCatalogEntry,
 } from "../tts";
 import type { SettingsRuntimeController, NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
@@ -29,6 +32,33 @@ export function useTtsServiceSettings({
   showSystemNotice,
 }: UseTtsServiceSettingsParams) {
   const [serviceLogTail, setServiceLogTail] = useState<ServiceLogTail | null>(null);
+  const [activationState, setActivationState] = useState<TtsActivationState | null>(null);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    void listenTtsActivationState((state) => {
+      if (disposed) return;
+      setActivationState(state);
+      setTtsServiceBusy(
+        state.phase === "ready" || state.phase === "failed"
+          ? null
+          : `activation:${state.target_provider}`,
+      );
+    }).then((cleanup) => {
+      if (disposed) {
+        cleanup();
+      } else {
+        unlisten = cleanup;
+      }
+    });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [setTtsServiceBusy]);
 
   const refreshTtsServiceStatus = async () => {
     try {
@@ -162,57 +192,92 @@ export function useTtsServiceSettings({
     return online;
   };
 
+  const activateTtsProvider = async (provider: string, model: string, language: string) => {
+    if (!runtimeConfig) {
+      showSystemNotice("运行时配置尚未加载，暂时无法激活语音引擎。", 5000);
+      return;
+    }
+
+    const normalized = normalizeTtsProvider(provider);
+    setActivationState({
+      operation_id: "pending",
+      target_provider: normalized,
+      previous_provider: runtimeConfig.tts_primary.provider,
+      phase: "validating",
+      active_provider: runtimeConfig.tts_primary.provider,
+      model_status: "validating",
+      switch_allowed: false,
+    });
+    setTtsServiceBusy(`activation:${normalized}`);
+
+    try {
+      const result = await commandBus.activateTtsProvider(normalized, model, language);
+      const updatedConfig = {
+        ...runtimeConfig,
+        tts_primary: {
+          provider: normalized,
+          model: result.model,
+        },
+        companion: {
+          ...runtimeConfig.companion,
+          tts_speech_language: result.voice_language,
+          tts_provider_language_preferences: {
+            ...runtimeConfig.companion.tts_provider_language_preferences,
+            [normalized]: result.voice_language,
+          },
+        },
+      };
+      const finalConfig = normalizeRuntimeConfig(updatedConfig);
+      setRuntimeConfig(finalConfig);
+      await refreshTtsServiceStatus();
+      showSystemNotice(
+        `已启用「${normalized}」，并通过${ttsSpeechLanguageLabel(result.voice_language)}语音验证。`,
+        5000,
+      );
+    } catch (err) {
+      await refreshTtsServiceStatus();
+      showSystemNotice(`语音引擎启动或验证失败，当前引擎没有切换：${err}`, 9000);
+    } finally {
+      setTtsServiceBusy(null);
+    }
+  };
+
   const selectTtsProvider = async (provider: string) => {
     if (!runtimeConfig) return;
     try {
       const normalized = normalizeTtsProvider(provider);
       const scannedModels = await commandBus.getTtsModels() as TtsModelCatalogEntry[];
-      
-      const ttsEntry = scannedModels.find(e => normalizeTtsProvider(e.provider) === normalized);
-      let model = "default";
-      if (ttsEntry) {
-        if (ttsEntry.type === "style-bert") {
-          model = ttsEntry.models.find(m => m !== "default") ?? ttsEntry.models[0] ?? "default";
-        } else if (ttsEntry.type === "gpt-sovits" && ttsEntry.default_or_recommended_pair) {
-          model = `${ttsEntry.default_or_recommended_pair[0]} | ${ttsEntry.default_or_recommended_pair[1]}`;
-        }
-      } else {
-        model = runtimeConfig.tts_primary.provider === normalized && runtimeConfig.tts_primary.model ? runtimeConfig.tts_primary.model : "default";
+      const ttsEntry = scannedModels.find(
+        (entry) => normalizeTtsProvider(entry.provider) === normalized,
+      );
+      let model = runtimeConfig.tts_primary.provider === normalized
+        ? runtimeConfig.tts_primary.model
+        : "default";
+      if (ttsEntry?.type === "style-bert") {
+        model = ttsEntry.models.find((item) => item !== "default")
+          ?? ttsEntry.models[0]
+          ?? "default";
+      } else if (ttsEntry?.type === "gpt-sovits" && ttsEntry.default_or_recommended_pair) {
+        model = `${ttsEntry.default_or_recommended_pair[0]} | ${ttsEntry.default_or_recommended_pair[1]}`;
       }
-
-      if (normalized.startsWith("GPT-SoVITS") && model === "default") {
-        throw new Error(`${normalized} 没有发现可用的 GPT/SoVITS 权重对。`);
-      }
-      const updatedConfig = {
-        ...runtimeConfig,
-        tts_primary: {
-          provider: normalized,
-          model,
-        },
-      };
-      const finalConfig = normalizeRuntimeConfig(updatedConfig);
-      setRuntimeConfig(finalConfig);
-      await commandBus.saveRuntimeConfig(finalConfig);
-      showSystemNotice(
-        `已将语音合成引擎切换为「${normalized}」，语音语言「${ttsSpeechLanguageLabel(finalConfig.companion.tts_speech_language)}」`,
-        5000,
+      await activateTtsProvider(
+        normalized,
+        model,
+        ttsProviderLookupKeys(normalized)
+          .map((key) => runtimeConfig.companion.tts_provider_language_preferences?.[key])
+          .find(Boolean)
+          ?? runtimeConfig.companion.tts_speech_language
+          ?? "ja",
       );
     } catch (err) {
-      showSystemNotice("切换语音服务失败: " + err, 5000);
-    }
-  };
-
-  const activateTtsProvider = async (provider: string, model: string, language: string) => {
-    try {
-      await commandBus.activateTtsProvider(provider, model, language);
-    } catch (err) {
-      showSystemNotice(`婵€娲昏闊虫湇鍔″け璐?: ${err}`, 5000);
+      showSystemNotice(`无法准备语音引擎选项：${err}`, 6000);
     }
   };
 
   return {
     serviceLogTail,
     setServiceLogTail,
+    activationState,
     refreshTtsServiceStatus,
     startAllTtsServices,
     startTtsService,

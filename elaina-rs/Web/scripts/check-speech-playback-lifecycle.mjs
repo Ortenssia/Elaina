@@ -11,6 +11,7 @@ import { followLatestBubbleText } from "../src/Service/bubbleScroll.ts";
 import { shouldArmLongHoverGreeting } from "../src/Service/hoverGreetingPolicy.ts";
 import {
   fetchedModelsForProvider,
+  LOCAL_TTS_PROVIDERS,
   preferredModelForProvider,
 } from "../src/Service/tts.ts";
 import {
@@ -136,6 +137,11 @@ const scannedTtsModels = {
   "style-bert-vits2-jpextra": ["Elaina/Elaina_e100_s41000", "default"],
   "gpt-sovits-v2proplus": ["v2-gpt.ckpt | v2-sovits.pth"],
 };
+assert.deepEqual(LOCAL_TTS_PROVIDERS, [
+  "GPT-SoVITS-V2ProPlus",
+  "Style-Bert-VITS2-JPEXTRA",
+]);
+assert.equal(LOCAL_TTS_PROVIDERS.some((provider) => provider.includes("V4")), false);
 assert.deepEqual(
   fetchedModelsForProvider(scannedTtsModels, "GPT-SoVITS-V2ProPlus"),
   ["v2-gpt.ckpt | v2-sovits.pth"],

@@ -8,6 +8,7 @@ import type {
   TtsModelCatalogEntry,
   TravelerConfig,
   TtsProviderMatrixEntry,
+  TtsActivationState,
 } from "../Service/tts";
 import type { ClearScopes, NewLoreDraft, RouteKey, SettingsTab } from "../Service/settingsTypes";
 import type {
@@ -135,6 +136,7 @@ export interface SettingsPanelModel {
   memoryProfile: MemoryProfile | null;
   serviceLogTail: ServiceLogTail | null;
   ttsProviderMatrix: TtsProviderMatrixEntry[];
+  ttsActivationState: TtsActivationState | null;
 }
 
 export interface SettingsPanelActions {
@@ -216,7 +218,7 @@ function renderTabContent(
   developerMode: boolean,
 ) {
   const {
-    runtimeConfig, modelPresets, skins, currentSkinPath, selectedSkinPath,
+    runtimeConfig, skins, currentSkinPath, selectedSkinPath,
     memoryCounts, clearScopes, loreEntries, newLore, levelDesc, currentMood,
     intimacy, ttsServices, ttsServiceBusy, registeredProviders, registeredCapabilities,
     fetchingState, characters, activeCharacterId, securityAuditLog, securityGrants,
@@ -305,7 +307,6 @@ function renderTabContent(
           onWriteV3ReleaseEvidence={actions.onWriteV3ReleaseEvidence}
           onRefreshTtsServices={actions.onRefreshTtsServices}
           onRecoverFailedTtsServices={actions.onRecoverFailedTtsServices}
-          onStartTtsService={actions.onStartTtsService}
           onStopTtsService={actions.onStopTtsService}
           onRestartTtsService={actions.onRestartTtsService}
           onReadTtsServiceLogs={actions.onReadTtsServiceLogs}
@@ -319,10 +320,10 @@ function renderTabContent(
         <SettingsTabGeneral
           settingsTab={settingsTab}
           runtimeConfig={runtimeConfig}
-          modelPresets={modelPresets}
           registeredProviders={registeredProviders}
           registeredCapabilities={registeredCapabilities}
           ttsProviderMatrix={model.ttsProviderMatrix || []}
+          ttsActivationState={model.ttsActivationState}
           onUpdateRoute={actions.onUpdateRoute}
           onRouteProviderOptions={actions.onRouteProviderOptions}
           onRouteModelOptions={actions.onRouteModelOptions}
@@ -363,13 +364,9 @@ function renderTabContent(
           currentMood={currentMood}
           intimacy={intimacy}
           ttsServices={ttsServices}
-          ttsServiceBusy={ttsServiceBusy}
           activeTtsProvider={runtimeConfig?.tts_primary.provider}
           onRefreshTtsServices={actions.onRefreshTtsServices}
-          onStartAllTtsServices={actions.onStartAllTtsServices}
-          onStartTtsService={actions.onStartTtsService}
           onForceState={actions.onForceState}
-          onSelectTtsProvider={actions.onSelectTtsProvider}
         />
       );
 

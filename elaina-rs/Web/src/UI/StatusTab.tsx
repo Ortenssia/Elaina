@@ -5,13 +5,9 @@ interface StatusTabProps {
   currentMood: string;
   intimacy: number;
   ttsServices: TtsServiceStatus[];
-  ttsServiceBusy: string | null;
   activeTtsProvider?: string;
   onRefreshTtsServices: () => void;
-  onStartAllTtsServices: () => void;
-  onStartTtsService: (service: string) => void;
   onForceState: (newIntimacy: number | null, newMood: string | null) => void;
-  onSelectTtsProvider?: (provider: string) => void;
 }
 
 export default function StatusTab(props: StatusTabProps) {
@@ -20,20 +16,10 @@ export default function StatusTab(props: StatusTabProps) {
     currentMood,
     intimacy,
     ttsServices,
-    ttsServiceBusy,
     activeTtsProvider,
     onRefreshTtsServices,
-    onStartAllTtsServices,
-    onStartTtsService,
     onForceState,
-    onSelectTtsProvider,
   } = props;
-
-  const getProviderNameForService = (serviceId: string) => {
-    if (serviceId === "style-bert-vits2-jpextra") return "Style-Bert-VITS2-JPEXTRA";
-    if (serviceId === "gpt-sovits-v2proplus") return "GPT-SoVITS-V2ProPlus";
-    return serviceId;
-  };
 
   return (
     <div className="flex flex-col gap-3.5 text-xs text-[var(--elaina-text-main)] bg-[var(--elaina-bg-deep)]/30 border border-[var(--elaina-border-glass)] rounded-2xl p-4 backdrop-blur-xl">
@@ -54,13 +40,6 @@ export default function StatusTab(props: StatusTabProps) {
           <div className="flex gap-1.5">
             <button onClick={onRefreshTtsServices} className="bg-[var(--elaina-bg-deep)]/60 hover:bg-[var(--elaina-primary)]/30 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] px-2.5 py-1 rounded-lg text-[10px] transition-all font-semibold">
               刷新状态
-            </button>
-            <button
-              onClick={onStartAllTtsServices}
-              disabled={ttsServiceBusy !== null}
-              className="bg-emerald-600/90 hover:bg-emerald-500 disabled:bg-zinc-800 disabled:opacity-40 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all shadow-[0_2px_8px_rgba(16,185,129,0.2)]"
-            >
-              {ttsServiceBusy === "all" ? "启动中..." : "启动全部"}
             </button>
           </div>
         </div>
@@ -90,24 +69,14 @@ export default function StatusTab(props: StatusTabProps) {
                       </span>
                     )}
                   </div>
-                  <button
-                    onClick={() => onStartTtsService(service.service)}
-                    disabled={service.online || ttsServiceBusy !== null}
-                    className="bg-[var(--elaina-bg-deep)]/90 hover:bg-[var(--elaina-primary)]/40 border border-[var(--elaina-border-glass)] disabled:opacity-30 disabled:pointer-events-none text-white px-2 py-1 rounded-lg text-[10px] font-semibold transition-all"
-                  >
-                    {ttsServiceBusy === service.service ? "启动中..." : "启动"}
-                  </button>
                   {isCurrent ? (
                     <span className="bg-[var(--elaina-bg-deep)] border border-[var(--elaina-gold)] text-[var(--elaina-gold)] px-2 py-1 rounded-lg text-[10px] font-bold shadow-[0_0_8px_var(--elaina-gold-glow)]">
                       使用中
                     </span>
                   ) : (
-                    <button
-                      onClick={() => onSelectTtsProvider?.(getProviderNameForService(service.service))}
-                      className="bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] hover:opacity-90 text-white px-2 py-1 rounded-lg text-[10px] font-bold transition-all shadow-[0_2px_8px_rgba(124,92,191,0.3)]"
-                    >
-                      设为当前
-                    </button>
+                    <span className="rounded-lg border border-[var(--elaina-border-glass)] px-2 py-1 text-[10px] text-[var(--elaina-text-muted)]">
+                      诊断
+                    </span>
                   )}
                 </div>
               </div>
@@ -115,7 +84,7 @@ export default function StatusTab(props: StatusTabProps) {
           })}
         </div>
         <div className="text-[10px] text-[var(--elaina-text-muted)] leading-relaxed px-1">
-          💡 这些按钮会从 Rust 启动器直接打开对应服务窗口。预设互动语音仍然只播放本地 wav，不会进入实时合成。
+          引擎选择、启动、模型加载与语音验证统一在“模型与语音合成”设置中完成；这里仅显示诊断状态。
         </div>
       </div>
 

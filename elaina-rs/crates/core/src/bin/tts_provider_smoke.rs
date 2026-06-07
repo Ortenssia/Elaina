@@ -2,6 +2,8 @@ use chrono::Utc;
 use elaina_core::infra::loader::bootstrap::bootstrap;
 use elaina_core::infra::loader::paths::get_project_root;
 use elaina_core::interface::bus::EventBus;
+use elaina_core::interface::command::{AppCommand, CommandKind};
+use elaina_core::interface::CommandHandler;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -13,6 +15,7 @@ struct TtsProviderSmokeEvidence {
     model: String,
     mood: String,
     request_text: String,
+    activation_operation_id: String,
     wav_path: String,
     fallback_used: bool,
 }
@@ -45,6 +48,28 @@ async fn main() -> elaina_core::Result<()> {
         "language": language,
         "model": model,
     });
+    let activation = context
+        .tts_service
+        .handle_command(
+            AppCommand::new(
+                "cmd_tts_provider_smoke_activate",
+                "tts_provider_smoke",
+                "service.tts",
+                CommandKind::SpeechServiceActivate,
+            )
+            .with_payload(serde_json::json!({
+                "provider": provider,
+                "model": model,
+                "voice_language": language,
+            })),
+        )
+        .await?;
+    let activation_operation_id = activation
+        .payload
+        .get("operation_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
 
     let wav_path = context
         .tts_service
@@ -64,6 +89,7 @@ async fn main() -> elaina_core::Result<()> {
         model,
         mood,
         request_text,
+        activation_operation_id,
         wav_path,
         fallback_used: false,
     };

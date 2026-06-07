@@ -25,7 +25,7 @@ import { useWindowShell } from "./Service/useWindowShell";
 import { isManagedWindowId, type AppWindowTarget } from "./Service/managedWindows";
 import { useFirstRunWizard } from "./Service/useFirstRunWizard";
 import SetupWizard from "./UI/SetupWizard";
-import { normalizeTtsProvider, isGptSovitsProvider } from "./Service/tts";
+
 import { useConfirmable } from "./UI/Settings/useConfirmable";
 import type { CompanionSpeechStopAction } from "./UI/SpeechBubble";
 import { commandBus } from "./Service/commandBus";
@@ -164,7 +164,6 @@ export function MainWindow() {
     const result = dialogueStream.finish(speak);
     if (!result.didFinish) return;
 
-    const ttsProvider = normalizeTtsProvider(runtimeConfig?.tts_primary.provider ?? "");
     const voiceLanguage = runtimeConfig?.companion.tts_speech_language ?? "ja";
     // Always prefer the backend voice_text (from 【VOICE】 region or
     // language-specific derivation) over the display-text fallback.

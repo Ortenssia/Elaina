@@ -101,17 +101,96 @@ product documentation.
 
 ## Verification Record
 
-Pending implementation and runtime verification.
+Implemented:
+
+- Removed the retired third GPT-SoVITS route from current frontend and backend
+  provider catalogs, service manifests, scanning, normalization, and tests.
+- Activation now awaits a terminal result, serializes transitions, stops a
+  conflicting previous engine, starts the target, waits for its port, loads the
+  selected model, performs a real WAV synthesis probe, and saves configuration
+  only after success.
+- Failed activation keeps the previous route in configuration, stops a newly
+  started failed target, restarts a stopped previous service, and reloads the
+  previous model when a same-provider model transition fails.
+- Settings now keeps provider/model/language choices as drafts, displays real
+  activation phases with reduced-motion-safe animation, disables conflicting
+  controls, and updates the active route only after success.
+- Normal engine startup and provider switching were removed from the Status
+  view. Advanced system diagnostics retain stop, restart, recovery, and logs.
+- GPT-SoVITS now rejects ambiguous `default` model identities before network
+  dispatch.
+- The GPT provider adapter now uses the reference audio path already validated
+  by the TTS service. Previously it recomputed the path from `voice.yaml` and
+  could send a missing `Characters/Elaina/Voice/ref/Normal/...` file even though
+  the activation probe used the valid `Neutral` reference path.
+- The provider smoke binary now runs the transactional activation command before
+  normal conversation synthesis and records the activation operation ID.
+- Existing voice-synchronized bubble behavior was re-audited: full streamed text
+  is suppressed while waiting for audio, the first display segment is visible
+  at playback start, later segments lead the estimated spoken segment, and full
+  text is restored at playback completion.
+
+Verified:
+
+- `npm run build`: passed, including protocol, window-shell, speech lifecycle,
+  release gate, Linux compatibility, core boundaries, TypeScript, and Vite.
+- `npm run check:tts-regression`: passed after restoring the previously missing
+  ambiguous-`default` Rust test.
+- `cargo test -p elaina-core tts --lib`: 32 passed, 3 external-service soak
+  tests ignored, 0 failed.
+- `cargo check --workspace`: passed.
+- `cargo tauri build`: passed and produced the release executable plus MSI and
+  NSIS bundles.
+- Release executable startup smoke: remained running after 15 seconds and was
+  then stopped cleanly.
+- Current source/runtime surfaces under `crates/core/src`, `Web/src`, and
+  `Web/scripts` contain no retired TTS V4 provider registration.
+
+Live two-engine activation and conversation synthesis:
+
+- GPT-SoVITS-V2ProPlus:
+  - model `Elaina_v2ProPlus-e10.ckpt |
+    Elaina_v2ProPlus_e10_s1530.pth`;
+  - activation probe succeeded;
+  - multi-sentence Japanese synthesis succeeded;
+  - `fallback_used=false`;
+  - evidence:
+    `Data/Runtime/release_evidence/tts_provider_smoke_20260607_131813.json`.
+- Style-Bert-VITS2-JPEXTRA:
+  - model `Elaina/Elaina_e100_s41000`;
+  - activation probe succeeded;
+  - multi-sentence Japanese synthesis succeeded;
+  - `fallback_used=false`;
+  - evidence:
+    `Data/Runtime/release_evidence/tts_provider_smoke_20260607_131850.json`.
+- GPT restore after Style:
+  - transaction switched back to the configured GPT pair;
+  - activation and normal synthesis succeeded;
+  - `fallback_used=false`;
+  - evidence:
+    `Data/Runtime/release_evidence/tts_provider_smoke_20260607_131944.json`.
+
+Computer Use:
+
+- Blocked before app discovery on two attempts by
+  `windows sandbox failed: spawn setup refresh`.
+- Native click/animation screenshots are therefore not claimed as passed.
+
+Startup sync:
+
+- Complete.
+- Release and `Startup/elaina-tauri.exe` SHA-256:
+  `F9FE1786A42709AC07DD5EFFE18B32EDCE8578F71CB233FB8C415552D17D0792`.
 
 ## Remaining Risks
 
-- Live GPT-SoVITS verification depends on local model assets and Python service
-  dependencies being available.
-- A model server may partially load one checkpoint before a later checkpoint
-  fails; rollback must actively reload the previous known-good pair.
-- Native UI automation may be limited by the Windows sandbox. If so, record the
-  exact blocked step and retain build/test evidence.
+- Native Settings interaction, phase animation, and failed-route selection
+  visuals still need a Computer Use pass after the Windows helper recovers.
+- Provider audio does not expose sentence timestamps. Bubble reveal intentionally
+  leads estimated segments, but exact word-level alignment remains unavailable.
+- Historical planning records retain old V4 investigation evidence by design;
+  they are not current provider registrations.
 
 ## Commit
 
-Pending.
+`fix: complete two-engine tts activation workflow`

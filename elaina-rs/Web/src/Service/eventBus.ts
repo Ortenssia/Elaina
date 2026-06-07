@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { commandBus } from "./commandBus";
+import type { TtsActivationState } from "./tts";
 
 export interface ObjectEventEnvelope {
   protocol_version: string;
@@ -36,13 +37,7 @@ interface CompanionEventBusHandlers {
   onDialogueError?: (text: string) => void;
   onTtsSynthesized?: (wavPath: string) => void;
   onTtsError?: (text: string) => void;
-  onTtsActivationState?: (state: {
-    operation_id: string;
-    target_provider: string;
-    previous_provider?: string;
-    phase: string;
-    error?: string;
-  }) => void;
+  onTtsActivationState?: (state: TtsActivationState) => void;
   onVisionResult?: (summary: string) => void;
   onAsrResult?: (text: string) => void;
   onObjectEvent?: (event: ObjectEventEnvelope) => void;
@@ -60,6 +55,13 @@ const parsePayload = (payload: unknown) => {
   }
   return payload as Record<string, unknown>;
 };
+
+export const listenTtsActivationState = (handler: (state: TtsActivationState) => void) =>
+  listen("multimodal-event", (event) => {
+    const payload = parsePayload(event.payload);
+    if (!payload || typeof payload !== "object" || !("TtsActivationState" in payload)) return;
+    handler(payload.TtsActivationState as TtsActivationState);
+  });
 
 export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers) => {
   const unObject = await listen("object-event", (event) => {
@@ -123,13 +125,7 @@ export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers)
       return;
     }
     if ("TtsActivationState" in payload) {
-      const state = payload.TtsActivationState as {
-        operation_id: string;
-        target_provider: string;
-        previous_provider?: string;
-        phase: string;
-        error?: string;
-      };
+      const state = payload.TtsActivationState as TtsActivationState;
       handlers.onTtsActivationState?.(state);
       return;
     }

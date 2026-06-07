@@ -13,7 +13,6 @@ static GPT_SOVITS_TRANSITION_LOCKS: OnceLock<
 pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
     let normalized = provider.trim().to_lowercase().replace('_', "-");
     let canonical = match normalized.as_str() {
-        "gpt-sovits-v4" => "gpt-sovits-v4",
         "gpt-sovits-v2proplus" | "gpt-sovits-v2-pro-plus" => "gpt-sovits-v2proplus",
         "style-bert-vits2-jpextra"
         | "style-bert-vits2-extra"
@@ -22,7 +21,7 @@ pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
         "speechapi" => "style-bert-vits2-jpextra",
         _ => {
             return Err(crate::AppError::Config(format!(
-                "Unsupported TTS provider '{}'. Allowed: GPT-SoVITS-V2ProPlus, GPT-SoVITS-V4, Style-Bert-VITS2-JPEXTRA",
+                "Unsupported TTS provider '{}'. Allowed: GPT-SoVITS-V2ProPlus, Style-Bert-VITS2-JPEXTRA",
                 provider
             )));
         }
@@ -185,11 +184,7 @@ async fn resolve_style_bert_style(
     model_identity: &str,
     requested_style: &str,
 ) -> String {
-    let response = match client
-        .get("http://127.0.0.1:5000/models/info")
-        .send()
-        .await
-    {
+    let response = match client.get("http://127.0.0.1:5000/models/info").send().await {
         Ok(response) if response.status().is_success() => response,
         Ok(response) => {
             tracing::debug!(
@@ -266,11 +261,11 @@ fn resolve_style_bert_style_from_models(
 }
 
 fn style_bert_model_path_matches(model_path: &str, model_name: &str) -> bool {
-    let filename = model_path
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(model_path);
-    let stem = filename.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(filename);
+    let filename = model_path.rsplit(['/', '\\']).next().unwrap_or(model_path);
+    let stem = filename
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(filename);
     let parent = model_path
         .trim_end_matches(filename)
         .trim_end_matches(['/', '\\'])
@@ -297,9 +292,11 @@ pub async fn synthesize_gpt_sovits(
             if !is_speakable_text(chunk) {
                 return false;
             }
-            if lang == "ja" && !chunk.chars().any(|c| {
-                matches!(c, '\u{3040}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}')
-            }) {
+            if lang == "ja"
+                && !chunk
+                    .chars()
+                    .any(|c| matches!(c, '\u{3040}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}'))
+            {
                 return false;
             }
             true
@@ -408,7 +405,9 @@ async fn ensure_gpt_sovits_weights(
     base_url: &str,
 ) -> Result<()> {
     if !model_identity.contains('|') {
-        return Ok(());
+        return Err(crate::AppError::Config(format!(
+            "GPT-SoVITS provider '{provider}' requires an explicit 'GPT.ckpt | SoVITS.pth' model pair"
+        )));
     }
 
     let transition_lock = gpt_sovits_transition_lock(provider);
@@ -508,6 +507,15 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     // ── GPT-SoVITS weight activation regression tests (Step 9) ──
+
+    #[tokio::test]
+    async fn ambiguous_gpt_sovits_default_is_rejected_before_dispatch() {
+        let error =
+            ensure_gpt_sovits_weights("gpt-sovits-v2proplus", "default", "http://127.0.0.1:1")
+                .await
+                .unwrap_err();
+        assert!(error.to_string().contains("explicit"));
+    }
 
     #[tokio::test]
     async fn weight_activation_failure_does_not_update_cache() {
@@ -627,12 +635,8 @@ mod tests {
         });
 
         assert_eq!(
-            resolve_style_bert_style_from_models(
-                &models,
-                "Elaina/Elaina_e100_s41000",
-                "Happy"
-            )
-            .as_deref(),
+            resolve_style_bert_style_from_models(&models, "Elaina/Elaina_e100_s41000", "Happy")
+                .as_deref(),
             Some("Neutral")
         );
     }
@@ -670,15 +674,25 @@ mod tests {
 
     #[test]
     fn test_normalize_tts_provider() {
-        assert_eq!(normalize_tts_provider("gpt-sovits-v4").unwrap(), "gpt-sovits-v4");
-        assert_eq!(normalize_tts_provider("GPT-SoVITS-v4").unwrap(), "gpt-sovits-v4");
-        
-        assert_eq!(normalize_tts_provider("gpt-sovits-v2proplus").unwrap(), "gpt-sovits-v2proplus");
-        assert_eq!(normalize_tts_provider("GPT-SoVITS-V2ProPlus").unwrap(), "gpt-sovits-v2proplus");
-        
-        assert_eq!(normalize_tts_provider("style-bert-vits2-jpextra").unwrap(), "style-bert-vits2-jpextra");
-        assert_eq!(normalize_tts_provider("Style-Bert-VITS2-JPEXTRA").unwrap(), "style-bert-vits2-jpextra");
-        
+        assert_eq!(
+            normalize_tts_provider("gpt-sovits-v2proplus").unwrap(),
+            "gpt-sovits-v2proplus"
+        );
+        assert_eq!(
+            normalize_tts_provider("GPT-SoVITS-V2ProPlus").unwrap(),
+            "gpt-sovits-v2proplus"
+        );
+
+        assert_eq!(
+            normalize_tts_provider("style-bert-vits2-jpextra").unwrap(),
+            "style-bert-vits2-jpextra"
+        );
+        assert_eq!(
+            normalize_tts_provider("Style-Bert-VITS2-JPEXTRA").unwrap(),
+            "style-bert-vits2-jpextra"
+        );
+
+        assert!(normalize_tts_provider("GPT-SoVITS-V4").is_err());
         assert!(normalize_tts_provider("unknown-provider").is_err());
     }
 }
