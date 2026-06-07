@@ -6,6 +6,9 @@ const webRoot = fileURLToPath(new URL("..", import.meta.url));
 const src = (...parts) => readFileSync(join(webRoot, "src", ...parts), "utf8");
 const tauri = (...parts) =>
   readFileSync(join(webRoot, "..", "crates", "tauri", "src", ...parts), "utf8");
+const tauriConfig = JSON.parse(
+  readFileSync(join(webRoot, "..", "crates", "tauri", "tauri.conf.json"), "utf8"),
+);
 
 const files = {
   app: src("App.tsx"),
@@ -123,6 +126,21 @@ if (!/emit_to\(\s*"main",\s*"managed-window-closed"/s.test(files.windowManager))
 
 if (/profile_\{\}/.test(files.windowManager) || /format!\("profile_/.test(files.windowManager)) {
   violations.push("ordinary managed windows must share the already-isolated main WebView profile");
+}
+
+const mainWindow = tauriConfig.app?.windows?.find((window) => window.label === "main");
+const mainBrowserArgs = mainWindow?.additionalBrowserArgs;
+if (typeof mainBrowserArgs !== "string" || mainBrowserArgs.length === 0) {
+  violations.push("main window must declare its WebView browser arguments");
+} else {
+  const escapedArgs = mainBrowserArgs.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (!new RegExp(`APP_WEBVIEW_BROWSER_ARGS:\\s*&str\\s*=\\s*"${escapedArgs}"`).test(files.windowManager)) {
+    violations.push("managed app WebView browser arguments must match the main window configuration");
+  }
+}
+
+if (!/shares_main_webview_environment\(\)[\s\S]*additional_browser_args\(APP_WEBVIEW_BROWSER_ARGS\)/.test(files.windowManager)) {
+  violations.push("ordinary managed windows must apply the shared main WebView browser arguments");
 }
 
 if (!/name="settings_developer_mode"/.test(files.settingsPanel)) {

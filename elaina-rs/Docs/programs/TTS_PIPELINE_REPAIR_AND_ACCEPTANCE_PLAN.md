@@ -2666,6 +2666,44 @@ Commit boundary:
 
 - Commit this step independently with this planning record staged.
 
+### Result Record 32: Managed WebView2 Environment Parity
+
+Changed:
+
+- Added a shared ordinary-app WebView browser-argument constant to the Tauri
+  window manager.
+- Settings and Platform now apply the same
+  `--autoplay-policy=no-user-gesture-required` argument as the configured main
+  window while `browser.elaina` keeps its separate profile behavior.
+- Extended the maintained window-shell check to compare the main-window
+  configuration with the Rust managed-window builder.
+
+Verified:
+
+- `cargo test -p elaina-tauri`: 2 passed.
+- `npm run check:window-shell` from `elaina-rs\Web`.
+- `cargo check --workspace`.
+- `git diff --check`.
+
+Real-run result:
+
+- Pending the integrated rebuilt desktop launch in Step 35. This result does
+  not claim the Settings window is fixed until open, sustained load, close,
+  and reopen are observed without `HRESULT(0x8007139F)`.
+
+Problems encountered:
+
+- The previous profile-sharing repair was incomplete because WebView2
+  environment compatibility also includes browser arguments.
+
+Remaining risks/follow-up:
+
+- Rebuild and perform the real Settings lifecycle observation in Step 35.
+
+Commit:
+
+- `step-32-align-managed-webview-environment`
+
 ### Step 33: Restore Speech Bubble Terminal Auto-Hide
 
 Trigger evidence:

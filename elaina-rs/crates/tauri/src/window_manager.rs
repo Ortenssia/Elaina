@@ -5,6 +5,8 @@ use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder, 
 
 pub type Result<T> = std::result::Result<T, String>;
 
+const APP_WEBVIEW_BROWSER_ARGS: &str = "--autoplay-policy=no-user-gesture-required";
+
 fn default_true() -> bool {
     true
 }
@@ -29,6 +31,10 @@ pub struct WindowDescriptor {
 impl WindowDescriptor {
     fn is_elaina_browser_window(&self) -> bool {
         self.id == "browser.elaina"
+    }
+
+    fn shares_main_webview_environment(&self) -> bool {
+        !self.is_elaina_browser_window()
     }
 }
 
@@ -93,6 +99,10 @@ impl WindowManager {
             .center()
             .shadow(true);
 
+        if descriptor.shares_main_webview_environment() {
+            builder = builder.additional_browser_args(APP_WEBVIEW_BROWSER_ARGS);
+        }
+
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
             if descriptor.is_elaina_browser_window() {
@@ -150,9 +160,12 @@ mod tests {
     }
 
     #[test]
-    fn only_dedicated_browser_window_requires_its_own_profile() {
+    fn ordinary_managed_windows_share_the_main_webview_environment() {
         assert!(descriptor("browser.elaina").is_elaina_browser_window());
         assert!(!descriptor("settings").is_elaina_browser_window());
         assert!(!descriptor("platform").is_elaina_browser_window());
+        assert!(!descriptor("browser.elaina").shares_main_webview_environment());
+        assert!(descriptor("settings").shares_main_webview_environment());
+        assert!(descriptor("platform").shares_main_webview_environment());
     }
 }
