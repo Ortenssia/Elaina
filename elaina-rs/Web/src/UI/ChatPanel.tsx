@@ -25,6 +25,8 @@ export default function ChatPanel(props: ChatPanelProps) {
     >
       <div className="flex gap-2 items-center">
         <input
+          id="companion-chat-input"
+          name="companion_chat_input"
           type="text"
           className="flex-1 px-4 py-2 text-[13px] text-[var(--elaina-text-main)] font-serif bg-[var(--elaina-bg-deep)] border border-[var(--elaina-border-glass)] rounded-2xl focus:outline-none focus:ring-2 focus:ring-[var(--elaina-primary)] focus:border-[var(--elaina-primary)] focus:shadow-[0_0_15px_var(--elaina-purple-glow)] placeholder-[var(--elaina-text-muted)] shadow-inner transition-all duration-300"
           placeholder="和灰之魔女搭话吧..."

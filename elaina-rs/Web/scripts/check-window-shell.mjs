@@ -14,6 +14,7 @@ const files = {
   app: src("App.tsx"),
   controller: src("Service", "useManagedWindowController.ts"),
   commandBus: src("Service", "commandBus.ts"),
+  chatPanel: src("UI", "ChatPanel.tsx"),
   managedWindows: src("Service", "managedWindows.ts"),
   settingsGeneral: src("UI", "Settings", "SettingsTabGeneral.tsx"),
   settingsPanel: src("UI", "SettingsPanel.tsx"),
@@ -145,6 +146,10 @@ if (!/shares_main_webview_environment\(\)[\s\S]*additional_browser_args\(APP_WEB
 
 if (!/name="settings_developer_mode"/.test(files.settingsPanel)) {
   violations.push("Settings developer-mode control must have a stable form name");
+}
+
+if (!/id="companion-chat-input"/.test(files.chatPanel) || !/name="companion_chat_input"/.test(files.chatPanel)) {
+  violations.push("main companion chat input must have stable form identity");
 }
 
 for (const fieldName of [

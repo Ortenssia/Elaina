@@ -2811,6 +2811,40 @@ Commit boundary:
 
 - Commit this step independently with this planning record staged.
 
+### Result Record 34: Main Chat Form Identity
+
+Changed:
+
+- Added stable `id` and `name` attributes to the always-mounted companion chat
+  input.
+- Extended the maintained window-shell check to require those identifiers.
+
+Verified:
+
+- `npm run check:window-shell` from `elaina-rs\Web`.
+- `npm run build` from `elaina-rs\Web`.
+- `git diff --check`.
+
+Real-run result:
+
+- Pending the clean rebuilt desktop DevTools observation in Step 35.
+
+Problems encountered:
+
+- The previous warning repair covered Settings controls, but the screenshot's
+  warning was emitted by a main-surface input that remains mounted even when
+  Settings cannot open.
+
+Remaining risks/follow-up:
+
+- Conditional forms outside the clean main surface may still need their own
+  mounted DevTools audit; this step removes and guards the reported
+  always-mounted source.
+
+Commit:
+
+- `step-34-identify-main-chat-field`
+
 ### Step 35: Rebuild, Observe, And Resynchronize Startup
 
 Scope:
