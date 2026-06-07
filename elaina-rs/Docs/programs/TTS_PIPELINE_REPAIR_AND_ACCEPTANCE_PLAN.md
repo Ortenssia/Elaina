@@ -2187,6 +2187,222 @@ Commit:
 
 - `step-27-live-tts-startup-closure`
 
+### Step 28: Resolve Style-Bert Styles Against The Selected Model
+
+Scope:
+
+- Stop sending mood-derived Style-Bert style names that the selected model
+  does not expose.
+- Preserve mood-dependent speed and future multi-style model behavior without
+  presenting a capability fallback as a synthesis failure.
+
+Affected surfaces:
+
+- `crates/core/src/service/speech/tts_providers.rs`
+- Style-Bert provider regression tests and live provider evidence.
+
+Path/OS compatibility check:
+
+- Use the configured local Style-Bert HTTP service and its portable
+  `/models/info` capability response; do not add filesystem paths or
+  platform-specific behavior.
+
+Implementation steps:
+
+- Resolve the requested model from `/models/info` and inspect its `style2id`
+  map before chunk synthesis.
+- Use the requested mood style when supported; otherwise select `Neutral` or
+  the model's first declared style once for the whole synthesis operation.
+- Keep the existing bounded HTTP-422 retry only as a race/compatibility guard,
+  not as the normal path for every text chunk.
+- Add regression coverage for single-style and multi-style model capability
+  responses.
+
+Verification:
+
+- `cargo test -p elaina-core service::speech`
+- `cargo check --workspace`
+- Live Happy-mood Style-Bert synthesis with no repeated
+  `style=Happy not found` requests.
+
+Real-run plan:
+
+- Query the active Style-Bert `/models/info` response, confirm the current
+  Elaina models declare only `Neutral`, and complete a Happy-mood synthesis
+  through the selected-provider path.
+
+Startup sync plan:
+
+- Defer release and Startup synchronization until Steps 28-30 all pass.
+
+Rollback/follow-up risks:
+
+- A model trained with only `Neutral` cannot synthesize genuine named Happy,
+  Angry, or Sad style vectors. The resolver must expose that limitation
+  honestly while allowing a future multi-style model to use its styles
+  without code changes.
+
+### Step 29: Bound And Auto-Follow The Companion Speech Bubble
+
+Scope:
+
+- Prevent long generated text from expanding the companion bubble beyond the
+  usable desktop viewport or appearing swallowed.
+- Preserve the complete generated text instead of clearing or truncating it.
+
+Affected surfaces:
+
+- `Web/src/UI/SpeechBubble.tsx`
+- Frontend bubble regression coverage.
+
+Path/OS compatibility check:
+
+- Use responsive CSS viewport constraints and DOM scrolling only; no
+  platform-specific paths or APIs.
+
+Implementation steps:
+
+- Give the text body a stable responsive maximum height and internal vertical
+  scrolling while leaving the stop control and action label visible.
+- Auto-follow the newest content as streaming/reveal text grows.
+- Keep the outer renderer bounds bounded so click-through synchronization does
+  not cover an unbounded off-screen region.
+- Add regression coverage that proves the bounded scroll container and
+  auto-follow behavior remain present.
+
+Verification:
+
+- `npm --prefix Web run build`
+- Focused frontend regression check for the speech bubble.
+- Real desktop replay with a response longer than one bubble viewport.
+
+Real-run plan:
+
+- Generate or inject a long response, confirm the bubble remains bounded,
+  scrolls internally, follows new content, and retains all text.
+
+Startup sync plan:
+
+- Defer release and Startup synchronization until Steps 28-30 all pass.
+
+Rollback/follow-up risks:
+
+- Automatic following can compete with manual reading. The first repair favors
+  the newest spoken/generated content; a later UX preference may add a
+  user-controlled pause-follow state.
+
+### Step 30: Stabilize Managed Settings Windows And Listener Cleanup
+
+Scope:
+
+- Keep the Settings managed window open after the toolbar action.
+- Remove lifecycle races that leave Tauri callback registrations completing
+  after a window or React effect has already been disposed.
+- Remove the observed form-field DevTools warning from the initial Settings
+  surface when its exact source is confirmed.
+
+Affected surfaces:
+
+- `Web/src/Service/useManagedWindowController.ts`
+- `Web/src/Service/eventBus.ts`
+- `Web/src/Service/useCompanionEventBridge.ts`
+- `crates/tauri/src/window_manager.rs`
+- The exact Settings form control responsible for the observed warning.
+
+Path/OS compatibility check:
+
+- Managed child windows must share a compatible WebView profile policy with
+  the main Tauri process. Windows-specific WebView2 handling remains behind
+  the existing Tauri window manager boundary; Linux/macOS behavior keeps the
+  default managed-window path.
+
+Implementation steps:
+
+- Remove the conflicting per-child WebView2 data-directory override for
+  ordinary managed app windows so Settings and Platform share the process'
+  already-isolated main profile.
+- Make asynchronous Tauri listener registration cancellation-safe: listeners
+  that resolve after disposal must immediately unregister and must not update
+  disposed React state.
+- Keep the managed-window open indicator synchronized with actual open/closed
+  events and handle duplicate open requests without creating a second window.
+- Identify and name the initial Settings form control that triggers the
+  DevTools accessibility warning.
+- Add focused regression tests/checks for profile policy and listener cleanup.
+
+Verification:
+
+- `npm --prefix Web run build`
+- `cargo test -p elaina-tauri`
+- `cargo check --workspace`
+- Repeated real Settings open, close, and reopen cycle with DevTools console
+  inspection.
+
+Real-run plan:
+
+- Launch a clean desktop process, open Settings from the toolbar, keep it open
+  while settings data loads, close it, and repeat several times.
+- Confirm no new callback-id warnings are emitted during normal open/close.
+  Reload-only callback warnings, if any remain, must be recorded separately
+  from product window lifecycle behavior.
+
+Startup sync plan:
+
+- After Steps 28-30 pass together, build the Windows release, replace the
+  documented Startup executable through the existing deployment path, compare
+  SHA256 hashes, and launch the Startup copy.
+
+Rollback/follow-up risks:
+
+- WebView2 callback warnings caused only by an intentional DevTools reload may
+  remain a framework diagnostic. Do not hide those warnings if normal managed
+  window open/close no longer reproduces them.
+
+### Step 31: Re-run Regression Matrix And Replace The Startup Build
+
+Scope:
+
+- Revalidate the post-release fixes together and replace the previously
+  synchronized Startup executable.
+
+Affected surfaces:
+
+- Steps 28-30 implementation and evidence.
+- This planning record.
+
+Implementation steps:
+
+- Run focused tests after each small update and commit it with this planning
+  record.
+- Run the full frontend/workspace gates after all fixes are integrated.
+- Build and launch the release, verify long-bubble, Settings lifecycle, and
+  Happy-mood Style-Bert behavior, then synchronize Startup.
+
+Verification:
+
+- `cargo test --workspace`
+- `cargo check --workspace`
+- `npm --prefix Web run build`
+- Relevant maintained frontend regression checks.
+- `cargo tauri build`
+- `git diff --check`
+- `node elaina-rs/scripts/check-planning-record.mjs`
+
+Real-run plan:
+
+- Repeat the four user-reported scenarios on the release build and preserve
+  logs/screenshots or command evidence.
+
+Startup sync plan:
+
+- Compare release and Startup SHA256 hashes and launch the Startup executable
+  after synchronization.
+
+Rollback/follow-up risks:
+
+- Do not claim genuine multi-style emotional synthesis until a selected
+  Style-Bert model declares trained style vectors beyond `Neutral`.
+
 ## Verification Plan
 
 Planned automated commands:
