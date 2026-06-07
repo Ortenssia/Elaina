@@ -16,6 +16,7 @@ const run = (command, args, cwd) => {
 };
 
 const rustBehaviorTests = [
+  "ambiguous_gpt_sovits_default_is_rejected_before_dispatch",
   "cancelled_speech_emits_exactly_one_terminal_event",
   "dialogue_interrupt_records_relationship_once_and_creates_one_cue",
   "polite_stop_and_synthesis_replacement_have_zero_relationship_impact",

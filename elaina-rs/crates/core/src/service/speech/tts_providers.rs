@@ -14,7 +14,6 @@ pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
     let normalized = provider.trim().to_lowercase().replace('_', "-");
     let canonical = match normalized.as_str() {
         "gpt-sovits-v2proplus" | "gpt-sovits-v2-pro-plus" => "gpt-sovits-v2proplus",
-        "gpt-sovits-v4" => "gpt-sovits-v4",
         "style-bert-vits2-jpextra"
         | "style-bert-vits2-extra"
         | "style-bert-vits2"
@@ -22,7 +21,7 @@ pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
         "speechapi" => "style-bert-vits2-jpextra",
         _ => {
             return Err(crate::AppError::Config(format!(
-                "Unsupported TTS provider '{}'. Allowed: GPT-SoVITS-V2ProPlus, GPT-SoVITS-V4, Style-Bert-VITS2-JPEXTRA",
+                "Unsupported TTS provider '{}'. Allowed: GPT-SoVITS-V2ProPlus, Style-Bert-VITS2-JPEXTRA",
                 provider
             )));
         }
@@ -297,11 +296,7 @@ pub async fn synthesize_gpt_sovits(
         )));
     }
 
-    let base_url = if provider == "gpt-sovits-v4" {
-        "http://127.0.0.1:9881"
-    } else {
-        "http://127.0.0.1:9880"
-    };
+    let base_url = "http://127.0.0.1:9880";
     ensure_gpt_sovits_weights(provider, model_identity, base_url).await?;
 
     let lang = if language.is_empty() { "ja" } else { language };
@@ -407,11 +402,7 @@ async fn ensure_gpt_sovits_weights(
         )));
     }
 
-    let (gpt_folder, sovits_folder) = if provider == "gpt-sovits-v4" {
-        ("GPT_weights_v4", "SoVITS_weights_v4")
-    } else {
-        ("GPT_weights_v2ProPlus", "SoVITS_weights_v2ProPlus")
-    };
+    let (gpt_folder, sovits_folder) = ("GPT_weights_v2ProPlus", "SoVITS_weights_v2ProPlus");
     let gpt_rel_path = format!("{}/{}", gpt_folder, parts[0]);
     let sovits_rel_path = format!("{}/{}", sovits_folder, parts[1]);
     let base_url = base_url.trim_end_matches('/');
@@ -521,8 +512,8 @@ mod tests {
         let address = listener.local_addr().unwrap();
         drop(listener);
         let result = ensure_gpt_sovits_weights(
-            "test-weight-failure-v4",
-            "test_gate_v4_gpt.ckpt|test_gate_v4_sovits.pth",
+            "test-weight-failure-other",
+            "test_gate_other_gpt.ckpt|test_gate_other_sovits.pth",
             &format!("http://{address}"),
         )
         .await;

@@ -139,7 +139,7 @@ impl TtsService {
         };
         let supported_langs = match provider {
             "style-bert-vits2-jpextra" => vec!["ja"],
-            "gpt-sovits-v2proplus" | "gpt-sovits-v4" => vec!["zh", "en", "ja"],
+            "gpt-sovits-v2proplus" => vec!["zh", "en", "ja"],
             _ => vec![],
         };
         if !supported_langs.contains(&voice_lang.as_str()) {
@@ -180,7 +180,7 @@ impl TtsService {
                 ref_audio.display()
             )));
         }
-        if provider == "gpt-sovits-v2proplus" || provider == "gpt-sovits-v4" {
+        if provider == "gpt-sovits-v2proplus" {
             if config.tts_primary.model.is_empty() {
                 return Err(crate::AppError::Api(format!(
                     "Model weights not configured for provider '{provider}'"
@@ -316,7 +316,7 @@ impl TtsService {
                     load_policy: "eager".to_string(),
                     supports_cancellation: false,
                 },
-                "gpt-sovits-v2proplus" | "gpt-sovits-v4" => TtsProviderCapability {
+                "gpt-sovits-v2proplus" => TtsProviderCapability {
                     id: spec.id.to_string(),
                     label: spec.label.to_string(),
                     supported_languages: vec!["zh".to_string(), "en".to_string(), "ja".to_string()],
@@ -747,11 +747,6 @@ mod tests {
         assert_eq!(r, "gpt-sovits-v2proplus");
     }
 
-    #[test]
-    fn normalize_tts_provider_gpt_sovits_v4() {
-        let r = normalize_tts_provider("GPT-SoVITS-V4").unwrap();
-        assert_eq!(r, "gpt-sovits-v4");
-    }
 
     #[test]
     fn normalize_tts_provider_style_bert() {
@@ -868,7 +863,7 @@ mod tests {
 
         let seed_diff_provider = format!(
             "{}|{}|{}|{}|{}|{}",
-            "gpt-sovits-v4", model, language, text, mood, ref_audio
+            "other-provider", model, language, text, mood, ref_audio
         );
         let key_diff_provider = format!(
             "elaina_rs_{:016x}.wav",

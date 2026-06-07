@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   commandBus,
   type ProviderDescriptor,
@@ -7,7 +7,9 @@ import type { RouteKey } from "../settingsTypes";
 import {
   LOCAL_TTS_PROVIDERS,
   TTS_MODEL_PRESETS,
+  fetchedModelsForProvider,
   normalizeTtsProvider,
+  preferredModelForProvider,
   type ModelRoute,
   type RuntimeConfig,
 } from "../tts";
@@ -57,10 +59,23 @@ export function useModelSettings({
   const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
   const [fetchingState, setFetchingState] = useState<Record<string, boolean>>({});
 
+  const modelOptionsForProvider = (provider: string, currentModel?: string) => {
+    const fetched = fetchedModelsForProvider(fetchedModels, provider);
+    const presets = resolveModelPresets(provider);
+    return Array.from(new Set([...fetched, ...presets, currentModel].filter(Boolean) as string[]));
+  };
+
   const updateRoute = (key: RouteKey, patch: Partial<ModelRoute>) => {
     setRuntimeConfig((current) => {
       if (!current) return current;
-      const nextRoute = { ...current[key], ...patch };
+      const currentRoute = current[key];
+      const nextRoute = { ...currentRoute, ...patch };
+      if (key === "tts_primary" && patch.provider) {
+        const provider = normalizeTtsProvider(patch.provider);
+        const options = modelOptionsForProvider(provider);
+        nextRoute.provider = provider;
+        nextRoute.model = preferredModelForProvider(provider, options);
+      }
       const nextConfig = { ...current, [key]: nextRoute };
       if (key !== "tts_primary" || !patch.provider) return nextConfig;
       // Provider switch: language preferences are managed per-provider via
@@ -68,6 +83,24 @@ export function useModelSettings({
       return nextConfig;
     });
   };
+
+  useEffect(() => {
+    if (!runtimeConfig || !isLocalGptRoute(runtimeConfig.tts_primary)) return;
+
+    const provider = normalizeTtsProvider(runtimeConfig.tts_primary.provider);
+    const options = modelOptionsForProvider(provider);
+    const model = preferredModelForProvider(provider, options, runtimeConfig.tts_primary.model);
+    if (model === runtimeConfig.tts_primary.model || model === "default") return;
+
+    const migrated = {
+      ...runtimeConfig,
+      tts_primary: { provider, model },
+    };
+    setRuntimeConfig(migrated);
+    void commandBus.saveRuntimeConfig(migrated).catch((err) => {
+      console.error("Failed to persist explicit GPT-SoVITS weights:", err);
+    });
+  }, [fetchedModels, runtimeConfig?.tts_primary.model, runtimeConfig?.tts_primary.provider]);
 
   const routeProviderOptions = (key: RouteKey) => {
     if (!runtimeConfig) return [];
@@ -130,11 +163,7 @@ export function useModelSettings({
   const routeModelOptions = (key: RouteKey) => {
     if (!runtimeConfig) return [];
     const route = runtimeConfig[key];
-    const fetched = fetchedModels[route.provider] || [];
-    const presets = resolveModelPresets(route.provider);
-    const options = Array.from(new Set([...fetched, ...presets]));
-    options.push(route.model);
-    return Array.from(new Set(options.filter(Boolean)));
+    return modelOptionsForProvider(route.provider, route.model);
   };
 
   const handleFetchModels = async (name: string, baseUrl: string, apiKey: string) => {
@@ -164,3 +193,6 @@ export function useModelSettings({
     mergeFetchedModels,
   };
 }
+
+const isLocalGptRoute = (route: ModelRoute) =>
+  normalizeTtsProvider(route.provider).startsWith("GPT-SoVITS");

@@ -5,7 +5,8 @@ import {
 } from "../commandBus";
 import {
   normalizeTtsProvider,
-  TTS_MODEL_PRESETS,
+  fetchedModelsForProvider,
+  preferredModelForProvider,
   ttsServiceIdForProvider,
   normalizeRuntimeConfig,
   ttsSpeechLanguageLabel,
@@ -164,19 +165,28 @@ export function useTtsServiceSettings({
 
   const selectTtsProvider = async (provider: string) => {
     if (!runtimeConfig) return;
-    const normalized = normalizeTtsProvider(provider);
-    const presetModels = TTS_MODEL_PRESETS[normalized] ?? [];
-    const model = presetModels[0] ?? "default";
-    const updatedConfig = {
-      ...runtimeConfig,
-      tts_primary: {
-        provider: normalized,
-        model,
-      },
-    };
-    const finalConfig = normalizeRuntimeConfig(updatedConfig);
-    setRuntimeConfig(finalConfig);
     try {
+      const normalized = normalizeTtsProvider(provider);
+      const scannedModels = await commandBus.getTtsModels();
+      const model = preferredModelForProvider(
+        normalized,
+        fetchedModelsForProvider(scannedModels, normalized),
+        runtimeConfig.tts_primary.provider === normalized
+          ? runtimeConfig.tts_primary.model
+          : undefined,
+      );
+      if (normalized.startsWith("GPT-SoVITS") && model === "default") {
+        throw new Error(`${normalized} 没有发现可用的 GPT/SoVITS 权重对。`);
+      }
+      const updatedConfig = {
+        ...runtimeConfig,
+        tts_primary: {
+          provider: normalized,
+          model,
+        },
+      };
+      const finalConfig = normalizeRuntimeConfig(updatedConfig);
+      setRuntimeConfig(finalConfig);
       await commandBus.saveRuntimeConfig(finalConfig);
       showSystemNotice(
         `已将语音合成引擎切换为「${normalized}」，语音语言「${ttsSpeechLanguageLabel(finalConfig.companion.tts_speech_language)}」`,

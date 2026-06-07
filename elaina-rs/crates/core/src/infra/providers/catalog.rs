@@ -39,7 +39,6 @@ pub fn build_provider_catalog(config: &RuntimeConfig) -> Vec<Arc<dyn Provider>> 
 
     providers.push(Arc::new(super::tts_style_bert::TtsStyleBert::new()));
     providers.push(Arc::new(super::tts_gpt_sovits::TtsGptSovits::new("gpt-sovits-v2proplus")));
-    providers.push(Arc::new(super::tts_gpt_sovits::TtsGptSovits::new("gpt-sovits-v4")));
 
     for name in config.providers.keys() {
         let provider_config = config.providers.get(name);

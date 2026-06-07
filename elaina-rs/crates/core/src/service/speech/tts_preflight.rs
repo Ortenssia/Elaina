@@ -104,13 +104,6 @@ fn check_single_engine(spec: &TtsServiceSpec) -> Result<(), String> {
                 return Err("Weights folder(s) for GPT-SoVITS V2 Pro Plus missing".into());
             }
         }
-        "gpt-sovits-v4" => {
-            let v4_gpt = engine_dir.join("GPT_weights_v4");
-            let v4_sovits = engine_dir.join("SoVITS_weights_v4");
-            if !v4_gpt.is_dir() || !v4_sovits.is_dir() {
-                return Err("Weights folder(s) for GPT-SoVITS V4 missing".into());
-            }
-        }
         _ => {}
     }
 

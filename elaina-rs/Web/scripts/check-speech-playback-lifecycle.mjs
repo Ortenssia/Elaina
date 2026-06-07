@@ -9,6 +9,14 @@ import { applyVisibleInterruptionOutcome } from "../src/Service/interruptionOutc
 import { shouldApplyVoiceSyncReveal } from "../src/Service/responseDisplayMode.ts";
 import { followLatestBubbleText } from "../src/Service/bubbleScroll.ts";
 import { shouldArmLongHoverGreeting } from "../src/Service/hoverGreetingPolicy.ts";
+import {
+  fetchedModelsForProvider,
+  preferredModelForProvider,
+} from "../src/Service/tts.ts";
+import {
+  splitVoiceSyncSegments,
+  voiceSyncRevealCount,
+} from "../src/Service/voiceSyncReveal.ts";
 
 const run = (...events) =>
   events.reduce(transitionSpeechPlaybackPhase, "idle");
@@ -123,6 +131,31 @@ assert.deepEqual(visibleIntimacyUpdates, [99.8]);
 assert.equal(shouldApplyVoiceSyncReveal("voice_sync"), true);
 assert.equal(shouldApplyVoiceSyncReveal("instant"), false);
 assert.equal(shouldApplyVoiceSyncReveal(undefined), false);
+
+const scannedTtsModels = {
+  "style-bert-vits2-jpextra": ["Elaina/Elaina_e100_s41000", "default"],
+  "gpt-sovits-v2proplus": ["v2-gpt.ckpt | v2-sovits.pth"],
+};
+assert.deepEqual(
+  fetchedModelsForProvider(scannedTtsModels, "GPT-SoVITS-V2ProPlus"),
+  ["v2-gpt.ckpt | v2-sovits.pth"],
+);
+assert.deepEqual(
+  fetchedModelsForProvider(scannedTtsModels, "Style-Bert-VITS2-JPEXTRA"),
+  ["Elaina/Elaina_e100_s41000", "default"],
+);
+assert.equal(
+  preferredModelForProvider("GPT-SoVITS-V2ProPlus", ["default", "v2-gpt.ckpt | v2-sovits.pth"]),
+  "v2-gpt.ckpt | v2-sovits.pth",
+);
+
+const revealSegments = splitVoiceSyncSegments("第一句。第二句！第三句？");
+assert.deepEqual(revealSegments, ["第一句。", "第二句！", "第三句？"]);
+assert.equal(voiceSyncRevealCount(revealSegments.length, 0, 9), 1);
+assert.equal(voiceSyncRevealCount(revealSegments.length, 1.7, 9), 2);
+assert.equal(voiceSyncRevealCount(revealSegments.length, 3, 9), 2);
+assert.equal(voiceSyncRevealCount(revealSegments.length, 6, 9), 3);
+assert.equal(voiceSyncRevealCount(revealSegments.length, 9, 9), 3);
 
 const bubbleScroll = { scrollTop: 0, scrollHeight: 480 };
 followLatestBubbleText(bubbleScroll);

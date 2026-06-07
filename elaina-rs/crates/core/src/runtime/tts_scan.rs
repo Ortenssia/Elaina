@@ -107,7 +107,6 @@ impl super::AppRuntime {
             sovits_files.sort();
 
             let mut combos = Vec::new();
-            combos.push("default".to_string());
             for g in &gpt_files {
                 for s in &sovits_files {
                     combos.push(format!("{} | {}", g, s));
@@ -122,14 +121,6 @@ impl super::AppRuntime {
         map.insert(
             "gpt-sovits-v2proplus".to_string(),
             scan_gpt_sovits(v2_gpt, v2_sovits),
-        );
-
-        // 3. GPT-SoVITS-V4
-        let v4_gpt = root.join("Voice/Engines/GPT-SoVITS/GPT_weights_v4");
-        let v4_sovits = root.join("Voice/Engines/GPT-SoVITS/SoVITS_weights_v4");
-        map.insert(
-            "gpt-sovits-v4".to_string(),
-            scan_gpt_sovits(v4_gpt, v4_sovits),
         );
 
         map

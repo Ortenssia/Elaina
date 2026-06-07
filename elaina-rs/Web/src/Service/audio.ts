@@ -114,6 +114,9 @@ export const playAudioWithLipSync = (
     let targetMouth = Math.min(1.0, Math.pow(Math.max(0.0, (rms - 0.005) * 25.0), 0.8));
     if (targetMouth < 0.02) targetMouth = 0.0;
     onVolumeChange(targetMouth);
+    if (onTimeUpdate && Number.isFinite(audio.duration) && audio.duration > 0) {
+      onTimeUpdate(audio.currentTime, audio.duration);
+    }
     animId = requestAnimationFrame(checkVolume);
   };
 
@@ -123,11 +126,6 @@ export const playAudioWithLipSync = (
     }
     onStart?.();
     checkVolume();
-  };
-  audio.ontimeupdate = () => {
-    if (onTimeUpdate && audio.duration) {
-      onTimeUpdate(audio.currentTime, audio.duration);
-    }
   };
   audio.onended = () => settle({ status: "completed" });
   audio.onerror = () => {

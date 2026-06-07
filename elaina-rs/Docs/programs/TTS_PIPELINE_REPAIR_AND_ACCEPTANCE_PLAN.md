@@ -4840,3 +4840,328 @@ Commit:
   `step-27e-recover-style-bert-worker`
 - Outer Elaina workspace:
   `step-27e-record-style-bert-worker-recovery`
+
+### Step 36: Reopen Provider Switching, Weight Discovery, And Voice-Synced Bubble Acceptance
+
+Status:
+
+- Implementation complete; automated verification passed; three-engine desktop
+  acceptance remains blocked.
+- This step reopens the affected parts of Step 27G because current user
+  observation contradicts the earlier live acceptance result.
+- The current Startup executable and the current release executable have the
+  same SHA-256 hash, so this is not attributed to a stale Startup binary.
+- Current desktop UI reproduction is blocked because the Computer Use helper
+  exits during Windows sandbox setup with `spawn setup refresh`. Automated
+  checks and historical runtime evidence remain available, but they do not
+  replace the required final three-engine desktop matrix.
+
+Problem statement:
+
+1. Switching from `Style-Bert-VITS2-JPEXTRA` to either GPT-SoVITS provider can
+   produce no audible speech.
+2. The model/weight selectors for all three providers expose only or mostly
+   `default`, even though local weight files exist.
+3. A completed reply can appear in full, disappear, and then be rebuilt in
+   voice-synchronized segments.
+4. During segmented playback, the visible text can trail the spoken audio.
+
+Confirmed diagnosis:
+
+- The backend model scan publishes dynamic model lists under canonical
+  lowercase provider IDs:
+  `style-bert-vits2-jpextra`, `gpt-sovits-v2proplus`, and `gpt-sovits-v4`.
+- The frontend merge reads the fetched map with display provider names such as
+  `GPT-SoVITS-V2ProPlus`. The keys therefore do not match, and the UI falls
+  back to the static presets in `TTS_MODEL_PRESETS`.
+- The static GPT-SoVITS presets contain only `default`, so provider switching
+  selects `default` instead of an explicit `GPT.ckpt|SoVITS.pth` pair.
+- The backend accepts the non-empty string `default`, but weight activation is
+  skipped when the identity does not contain `|`. Synthesis then depends on
+  the server's boot-time state rather than the selection shown in the UI.
+- Service readiness currently proves that a port is online, not that the
+  selected model pair is loaded and ready to synthesize.
+- The bubble has multiple independent writers: streamed tokens, parsed reply
+  replacement, stream completion, playback start, playback progress, playback
+  completion, and failure cleanup. The display mode is also read through a
+  mutable options reference instead of being frozen for the turn.
+- Playback completion always schedules bubble hide after 1500 ms, which can
+  make a just-completed sentence disappear too quickly.
+- Voice-sync pacing maps audio time to the character count of the displayed
+  text and reveals a whole segment only after its midpoint is reached. Because
+  displayed text and spoken text can be different languages, this mapping
+  cannot reliably align with speech and structurally permits visible text to
+  lag.
+- Existing lifecycle checks validate helper functions and selected Rust
+  behavior, but do not exercise provider-key normalization, real weight
+  discovery, the complete bubble state sequence, or cross-language pacing.
+
+Implementation phase A - canonical provider and model discovery:
+
+- Define one shared normalization boundary for provider identities returned by
+  runtime scan, persisted settings, and UI display names.
+- Merge fetched models by canonical provider ID rather than directly indexing
+  with the display label.
+- Preserve actual discovered model identities and stable display labels.
+- Keep `default` only where it represents an intentionally supported backend
+  mode; it must not hide discovered weight files or become the only selectable
+  GPT-SoVITS entry.
+- Add deterministic tests proving that all three providers receive their
+  discovered model options.
+
+Verification and commit checkpoint:
+
+- Run the focused model-settings tests.
+- Run the TTS regression matrix.
+- Update this record with the exact discovered option counts and failures.
+- Commit as `step-36a-normalize-tts-model-discovery` before phase B.
+
+Implementation phase B - explicit GPT weight selection and readiness:
+
+- Make a GPT-SoVITS provider switch restore the last valid selection for that
+  provider or select a verified explicit GPT/SoVITS pair. Do not silently
+  replace it with the ambiguous string `default`.
+- Persist the selected pair independently for V2ProPlus and V4 so switching
+  providers does not overwrite the other provider's choice.
+- Reject or explicitly resolve ambiguous GPT-SoVITS model identities before
+  synthesis. The UI, runtime request, server-loaded weights, and evidence
+  record must agree on the same pair.
+- Extend readiness from port-only availability to selected-model readiness.
+  A request must not be released merely because the HTTP port opened.
+- Preserve the no-fallback contract: a failed selected provider must report its
+  own failure instead of producing speech from another provider.
+
+Verification and commit checkpoint:
+
+- Test explicit selection, persistence, reload, and provider round trips for
+  V2ProPlus and V4.
+- Test model-load success, model-load failure, timeout, and cancellation.
+- Verify request evidence contains the selected provider and explicit model
+  identity with `fallback_used=false`.
+- Update this record and commit as
+  `step-36b-enforce-explicit-gpt-weights` before phase C.
+
+Implementation phase C - single-owner bubble state machine:
+
+- Replace the overlapping bubble mutations with an explicit per-turn state
+  machine. Minimum phases:
+  `streaming`, `waiting_for_audio`, `revealing`, `completed_hold`, `hidden`,
+  and `failed`.
+- Freeze the turn identity, response display mode, display segments, and voice
+  segments when the turn is finalized. A settings refresh during playback
+  must not change the active turn's behavior.
+- In `voice_sync`, do not expose the completed full reply while synthesis is
+  pending. Parsed reply completion may finalize the payload but must not write
+  directly to the visible bubble.
+- In `instant`, show the full reply once and never shrink or replace it with a
+  shorter playback prefix.
+- Route playback start, progress, completion, cancellation, and failure through
+  the state machine instead of writing bubble text independently.
+- Replace the unconditional 1500 ms terminal hide with an explicit completed
+  hold policy that accounts for text readability and never hides before audio
+  completion.
+
+Verification and commit checkpoint:
+
+- Add transition tests that reject any full-text-to-prefix regression.
+- Verify `voice_sync` remains hidden while streaming/synthesizing, reveals on
+  playback start, grows monotonically, completes, holds, and then hides.
+- Verify `instant` remains full throughout playback.
+- Verify failure and cancellation reveal or retain a readable terminal state.
+- Update this record and commit as
+  `step-36c-unify-bubble-lifecycle` before phase D.
+
+Implementation phase D - voice-aligned segment timing:
+
+- Establish an ordered contract pairing each displayed segment with the voice
+  segment that speaks it. Do not derive speech progress from the character
+  count of a different-language display string.
+- Prefer per-segment synthesis/playback completion or provider timing metadata.
+  If the provider returns one WAV without timings, construct the timeline from
+  the spoken-language segments and use a high-frequency playback clock rather
+  than relying only on coarse `timeupdate` events.
+- Reveal each display segment no later than the start of its corresponding
+  spoken segment. It may lead the audio slightly, but it must not trail the
+  words currently being spoken.
+- Preserve monotonic reveal and force the full terminal text on confirmed
+  playback completion.
+
+Verification and commit checkpoint:
+
+- Add deterministic bilingual tests where Chinese display text is paired with
+  Japanese voice text of materially different lengths.
+- Assert that the corresponding display segment is visible before or at audio
+  segment start and that the terminal text is complete at playback end.
+- Re-run lifecycle and TTS regression checks.
+- Update this record and commit as
+  `step-36d-align-bubble-to-voice-segments`.
+
+Required three-engine desktop acceptance matrix:
+
+- `Style-Bert-VITS2-JPEXTRA` / `style-bert-vits2-jpextra`
+  - Select a discovered explicit model in the UI.
+  - Save, reload settings, synthesize Japanese speech, and confirm audible
+    output with no fallback.
+  - Verify both `instant` and `voice_sync` bubble sequences.
+- `GPT-SoVITS-V2ProPlus` / `gpt-sovits-v2proplus`
+  - Select an explicit discovered `GPT.ckpt|SoVITS.pth` pair in the UI.
+  - Save, reload, confirm the same pair is loaded, and synthesize audible
+    speech with no fallback.
+  - Verify voice-synced bilingual segment timing.
+- `GPT-SoVITS-V4` / `gpt-sovits-v4`
+  - Select an explicit discovered `GPT.ckpt|SoVITS.pth` pair in the UI.
+  - Save, reload, confirm the same pair is loaded, and synthesize audible
+    speech with no fallback.
+  - Verify voice-synced bilingual segment timing.
+
+For every matrix row, capture:
+
+- UI-selected provider and weight identity.
+- Persisted and reloaded identity.
+- Service/model readiness result.
+- Runtime request provider and model identity.
+- Audible output result and provider evidence with `fallback_used=false`.
+- Ordered timestamps for bubble visibility, playback start, each segment
+  reveal, playback completion, completed hold, and hide.
+- Screenshot or recording evidence for the final visible sequence.
+
+Final verification:
+
+- `npm run check:speech-lifecycle`
+- `npm run check:tts-regression`
+- `npm run build`
+- Focused Rust TTS tests
+- `cargo check --workspace`
+- `cargo tauri build`
+- Replace and hash-verify the Startup executable when implementation changes
+  the desktop bundle.
+- Re-run the complete three-engine matrix through Computer Use. If Computer
+  Use remains unavailable, record `Blocked`; do not convert automated checks
+  or historical smoke evidence into a real-run pass.
+
+Current analysis evidence:
+
+- `npm run check:speech-lifecycle`: passed before implementation.
+- `npm run check:tts-regression`: passed before implementation.
+- Historical provider smoke evidence confirms that all three engines can
+  synthesize successfully when explicit valid models are used.
+- Current TTS service ports were offline during analysis, so no new live
+  synthesis result is claimed.
+- Computer Use desktop verification: blocked by helper startup failure
+  `windows sandbox failed: spawn setup refresh`.
+
+Remaining risks:
+
+- Provider servers may expose different readiness semantics; the readiness
+  contract must not assume that an open port means weights are loaded.
+- A single-WAV provider without segment timestamps may require an approximate
+  voice timeline. Such approximation must be tested against the no-text-lag
+  acceptance rule.
+- Existing active planning history contains earlier acceptance evidence. Keep
+  that evidence, but do not close this reopened step until the current
+  three-engine desktop matrix passes.
+
+Commit:
+
+- Pending.
+
+### Result Record 36: Repair Provider Switching, Weight Discovery, And Voice-Synced Bubble Timing
+
+Changed:
+
+- Normalized frontend model discovery across display provider names and the
+  backend canonical IDs:
+  `style-bert-vits2-jpextra`, `gpt-sovits-v2proplus`, and `gpt-sovits-v4`.
+- Removed GPT-SoVITS `default` from the static preferred presets and from
+  successful backend scan results. When real GPT and SoVITS files exist, the
+  first selectable model is now an explicit weight pair.
+- Added automatic migration from an existing GPT-SoVITS `default` route to the
+  first discovered explicit pair when local model discovery completes.
+- Updated both settings-window and control-bar provider switching to choose
+  discovered explicit weights instead of silently selecting `default`.
+- Updated the two GPT-SoVITS weight selectors so selecting either side while
+  the other side is unset automatically completes a valid explicit pair.
+- Made the backend reject an ambiguous GPT-SoVITS `default` identity before
+  synthesis instead of silently relying on boot-time server state.
+- Set the current runtime route to
+  `Elaina_v2ProPlus-e9.ckpt | Elaina_v2ProPlus_e9_s1377.pth`.
+- Made `voice_sync` the fallback response display mode and set the current
+  runtime configuration to `voice_sync`.
+- Froze interaction language, provider, voice language, voice-enabled state,
+  and response display mode at dialogue-turn start so a settings refresh
+  cannot change an active turn from instant/full display into segmented
+  reveal.
+- Replaced display-character midpoint pacing with monotonic sentence-segment
+  pacing. The next estimated segment is revealed just under half a segment
+  early so visible text leads rather than trails audible speech.
+- Moved playback progress callbacks from coarse HTML audio `timeupdate` events
+  to the existing animation-frame playback loop.
+- Removed the unconditional 1500 ms hide after turn-linked playback. Completed
+  dialogue bubbles now retain the readability-duration hide scheduled by the
+  dialogue stream.
+- Added deterministic lifecycle assertions for canonical three-engine model
+  lookup, explicit GPT preference, sentence segmentation, and lead reveal
+  timing.
+- Added the ambiguous GPT `default` rejection test to the TTS regression
+  matrix.
+
+Verified:
+
+- `npm run build`: passed, including protocol, window-shell, speech-lifecycle,
+  release-gate, Linux compatibility, core-boundary, TypeScript, and Vite
+  checks.
+- `npm run check:tts-regression`: passed, including the new ambiguous GPT
+  `default` rejection test.
+- `cargo check --workspace`: passed.
+- `cargo tauri build`: passed and produced MSI and NSIS bundles.
+- Focused Rust test
+  `ambiguous_gpt_sovits_default_is_rejected_before_dispatch`: passed.
+- `git diff --check` for the changed implementation and runtime configuration
+  surfaces: passed; only expected CRLF notices were emitted.
+- Confirmed local explicit GPT and SoVITS weight files exist for both
+  V2ProPlus and V4.
+- Replaced the Startup executable with the final release build.
+- Final release and Startup SHA-256 hashes match:
+  `372CAE3E7DEC711F0030F8F60887917846B4D3814890E488984955A57EA81DB0`.
+
+Real-run result:
+
+- Computer Use was attempted twice after the final implementation path was
+  ready. Both attempts failed before app discovery with
+  `windows sandbox failed: spawn setup refresh`.
+- Per the Computer Use workflow, desktop input stopped after the repeated
+  helper failure. The three-engine UI selection, audible output, and bubble
+  timing matrix is therefore `Blocked`, not passed.
+- Ports `5000`, `9880`, and `9881` were all offline during final verification.
+  No new provider smoke result or audible-output claim is recorded.
+
+Problems encountered:
+
+- The repository-wide `cargo fmt --all -- --check` currently reports a large
+  pre-existing formatting delta across unrelated Rust files. No broad
+  formatting rewrite was applied.
+- Rust builds continue to emit pre-existing dead-code/unused-import warnings
+  and Windows incremental-cache hard-link warnings.
+- Computer Use remains unavailable because its Windows sandbox helper cannot
+  complete setup refresh.
+
+Remaining risks/follow-up:
+
+- The new reveal timing is a conservative segment-level estimate because the
+  providers do not return word or sentence timestamps. It intentionally leads
+  speech, but exact bilingual alignment still requires provider timing metadata
+  or per-segment audio units.
+- Re-run the required desktop matrix for
+  `Style-Bert-VITS2-JPEXTRA`, `GPT-SoVITS-V2ProPlus`, and `GPT-SoVITS-V4`
+  when Computer Use is available and the three services can be started.
+- Do not close Step 36 until that matrix confirms selectable weights, persisted
+  explicit identities, audible output, no fallback, no full-text flash, and
+  text that does not trail the corresponding spoken segment.
+
+Startup sync:
+
+- Complete. Final release and Startup hashes match.
+
+Commit:
+
+- Pending.

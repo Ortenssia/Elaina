@@ -128,7 +128,6 @@ interface RouteCardProps {
   route: ModelRoute;
   providerOptions: string[];
   modelOptions: string[];
-  modelPresets: Record<string, string[]>;
   onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
   runtimeConfig: RuntimeConfig | null;
   ttsProviderMatrix: TtsProviderMatrixEntry[];
@@ -148,7 +147,6 @@ const RouteCard: React.FC<RouteCardProps> = ({
   route,
   providerOptions,
   modelOptions,
-  modelPresets,
   onUpdateRoute,
   runtimeConfig,
   ttsProviderMatrix,
@@ -179,8 +177,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
             value={route.provider}
             onChange={(e) => {
               const provider = e.target.value;
-              const model = modelPresets[provider]?.[0] ?? route.model;
-              onUpdateRoute(routeKey, { provider, model });
+              onUpdateRoute(routeKey, { provider });
               
               if (routeKey === "tts_primary" && runtimeConfig) {
                 const rememberedLanguage = runtimeConfig.companion.tts_provider_language_preferences?.[provider];
@@ -265,7 +262,6 @@ interface GptSovitsRouteCardProps {
   route: ModelRoute;
   providerOptions: string[];
   modelOptions: string[];
-  modelPresets: Record<string, string[]>;
   onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
   runtimeConfig: RuntimeConfig | null;
   ttsProviderMatrix: TtsProviderMatrixEntry[];
@@ -279,7 +275,6 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
   route,
   providerOptions,
   modelOptions,
-  modelPresets,
   onUpdateRoute,
   runtimeConfig,
   ttsProviderMatrix,
@@ -313,8 +308,7 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
           value={route.provider}
           onChange={(e) => {
             const provider = e.target.value;
-            const model = modelPresets[provider]?.[0] ?? route.model;
-            onUpdateRoute(routeKey, { provider, model });
+            onUpdateRoute(routeKey, { provider });
             
             if (routeKey === "tts_primary" && runtimeConfig) {
               const rememberedLanguage = runtimeConfig.companion.tts_provider_language_preferences?.[provider];
@@ -350,12 +344,17 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
             value={weights.gptWeight}
             onChange={(e) =>
               onUpdateRoute(routeKey, {
-                model: joinGptSovitsModel(e.target.value, weights.sovitsWeight),
+                model: joinGptSovitsModel(
+                  e.target.value,
+                  weights.sovitsWeight === "default"
+                    ? (sovitsOpts[0] ?? "default")
+                    : weights.sovitsWeight,
+                ),
               })
             }
             className={modelInputClass}
           >
-            <option value="default">default</option>
+            <option value="default" disabled>请选择 GPT 权重</option>
             {gptOpts.map((g) => (
               <option key={g} value={g}>
                 {g}
@@ -372,12 +371,17 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
             value={weights.sovitsWeight}
             onChange={(e) =>
               onUpdateRoute(routeKey, {
-                model: joinGptSovitsModel(weights.gptWeight, e.target.value),
+                model: joinGptSovitsModel(
+                  weights.gptWeight === "default"
+                    ? (gptOpts[0] ?? "default")
+                    : weights.gptWeight,
+                  e.target.value,
+                ),
               })
             }
             className={modelInputClass}
           >
-            <option value="default">default</option>
+            <option value="default" disabled>请选择 SoVITS 权重</option>
             {sovitsOpts.map((s) => (
               <option key={s} value={s}>
                 {s}
@@ -423,7 +427,6 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
 export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   settingsTab,
   runtimeConfig,
-  modelPresets,
   registeredProviders,
   registeredCapabilities,
   ttsProviderMatrix,
@@ -495,7 +498,6 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                             route={route}
                             providerOptions={onRouteProviderOptions(key)}
                             modelOptions={onRouteModelOptions(key)}
-                            modelPresets={modelPresets}
                             onUpdateRoute={onUpdateRoute}
                             runtimeConfig={runtimeConfig}
                             ttsProviderMatrix={ttsProviderMatrix}
@@ -512,7 +514,6 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                           route={route}
                           providerOptions={onRouteProviderOptions(key)}
                           modelOptions={onRouteModelOptions(key)}
-                          modelPresets={modelPresets}
                           onUpdateRoute={onUpdateRoute}
                           runtimeConfig={runtimeConfig}
                           ttsProviderMatrix={ttsProviderMatrix}

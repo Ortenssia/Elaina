@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { bubbleDurationForText, currentSpeechText, renderInteractionText } from "./dialogue";
 import { shouldApplyVoiceSyncReveal } from "./responseDisplayMode";
+import { splitVoiceSyncSegments, voiceSyncRevealCount } from "./voiceSyncReveal";
 
 interface CompanionDialogueBubbles {
   resetBubble: () => void;
@@ -28,13 +29,6 @@ interface FinishDialogueResult {
   speech: string;
 }
 
-const splitIntoSegments = (text: string): string[] => {
-  const regex = /[^。！？!?\n\r]+[。！？!?\n\r]*/g;
-  const matches = text.match(regex);
-  if (!matches) return [text];
-  return matches.map((m) => m.trim()).filter(Boolean);
-};
-
 export const useCompanionDialogueStream = ({
   bubbles,
   interactionLanguage,
@@ -43,7 +37,7 @@ export const useCompanionDialogueStream = ({
   ttsProvider,
   ttsSpeechLanguage,
   voiceEnabled,
-  responseDisplayMode = "instant",
+  responseDisplayMode = "voice_sync",
 }: CompanionDialogueStreamOptions) => {
   const idleTimerRef = useRef<number | null>(null);
   const finalizedRef = useRef(true);
@@ -65,6 +59,7 @@ export const useCompanionDialogueStream = ({
     voiceEnabled,
     responseDisplayMode,
   });
+  const turnOptionsRef = useRef(optionsRef.current);
 
   useEffect(() => {
     optionsRef.current = {
@@ -103,17 +98,18 @@ export const useCompanionDialogueStream = ({
       moodRef.current = mood;
       actionRef.current = "none";
       currentTurnIdRef.current = operationId || null;
+      turnOptionsRef.current = { ...optionsRef.current };
       bubbles.resetBubble();
     },
     [bubbles, clearIdleTimer, clearReveal],
   );
 
   const renderCurrentBubble = useCallback(() => {
-    if (shouldApplyVoiceSyncReveal(optionsRef.current.responseDisplayMode)) {
+    if (shouldApplyVoiceSyncReveal(turnOptionsRef.current.responseDisplayMode)) {
       return;
     }
     const text = renderInteractionText(
-      optionsRef.current.interactionLanguage,
+      turnOptionsRef.current.interactionLanguage,
       zhRef.current,
       jaRef.current,
     );
@@ -178,24 +174,24 @@ export const useCompanionDialogueStream = ({
       setStatusText("ready");
 
       const finalBubbleText = renderInteractionText(
-        optionsRef.current.interactionLanguage,
+        turnOptionsRef.current.interactionLanguage,
         zhRef.current,
         jaRef.current,
       );
       const speech = currentSpeechText(
-        optionsRef.current.ttsSpeechLanguage,
+        turnOptionsRef.current.ttsSpeechLanguage,
         zhRef.current,
         jaRef.current,
-        optionsRef.current.ttsProvider,
+        turnOptionsRef.current.ttsProvider,
       );
-      const hasVoice = Boolean(speak && speech && optionsRef.current.voiceEnabled);
+      const hasVoice = Boolean(speak && speech && turnOptionsRef.current.voiceEnabled);
 
       if (finalBubbleText) {
         const isVoiceSync =
-          shouldApplyVoiceSyncReveal(optionsRef.current.responseDisplayMode) && hasVoice;
+          shouldApplyVoiceSyncReveal(turnOptionsRef.current.responseDisplayMode) && hasVoice;
         if (isVoiceSync) {
           pendingBubbleTextRef.current = finalBubbleText;
-          pendingSegmentsRef.current = splitIntoSegments(finalBubbleText);
+          pendingSegmentsRef.current = splitVoiceSyncSegments(finalBubbleText);
           revealedSegmentsRef.current = [];
         } else {
           bubbles.setBubbleText(finalBubbleText);
@@ -219,7 +215,7 @@ export const useCompanionDialogueStream = ({
   const revealFullText = useCallback(() => {
     clearReveal();
     const finalBubbleText = renderInteractionText(
-      optionsRef.current.interactionLanguage,
+      turnOptionsRef.current.interactionLanguage,
       zhRef.current,
       jaRef.current,
     );
@@ -231,7 +227,7 @@ export const useCompanionDialogueStream = ({
   }, [bubbles, clearReveal]);
 
   const startReveal = useCallback((operationId: string) => {
-    if (!shouldApplyVoiceSyncReveal(optionsRef.current.responseDisplayMode)) return;
+    if (!shouldApplyVoiceSyncReveal(turnOptionsRef.current.responseDisplayMode)) return;
     if (!currentTurnIdRef.current || operationId !== currentTurnIdRef.current) {
       console.warn("Reveal ignored: operation ID mismatch", operationId, currentTurnIdRef.current);
       return;
@@ -240,14 +236,14 @@ export const useCompanionDialogueStream = ({
     clearReveal();
 
     const finalBubbleText = renderInteractionText(
-      optionsRef.current.interactionLanguage,
+      turnOptionsRef.current.interactionLanguage,
       zhRef.current,
       jaRef.current,
     );
     if (!finalBubbleText) return;
 
     pendingBubbleTextRef.current = finalBubbleText;
-    pendingSegmentsRef.current = splitIntoSegments(finalBubbleText);
+    pendingSegmentsRef.current = splitVoiceSyncSegments(finalBubbleText);
     revealedSegmentsRef.current = [];
 
     if (pendingSegmentsRef.current.length > 0) {
@@ -258,28 +254,16 @@ export const useCompanionDialogueStream = ({
   }, [bubbles, clearReveal]);
 
   const updateRevealPacing = useCallback((operationId: string, currentTime: number, duration: number) => {
-    if (!shouldApplyVoiceSyncReveal(optionsRef.current.responseDisplayMode)) return;
+    if (!shouldApplyVoiceSyncReveal(turnOptionsRef.current.responseDisplayMode)) return;
     if (!currentTurnIdRef.current || operationId !== currentTurnIdRef.current) return;
     if (pendingSegmentsRef.current.length === 0) return;
 
-    const totalText = pendingBubbleTextRef.current;
-    if (!totalText) return;
-
-    const ratio = Math.min(1.0, currentTime / duration);
-    const targetLength = Math.floor(totalText.length * ratio);
-
-    let currentLength = revealedSegmentsRef.current.join("").length;
-
+    const segmentCount = revealedSegmentsRef.current.length + pendingSegmentsRef.current.length;
+    const targetCount = voiceSyncRevealCount(segmentCount, currentTime, duration);
     let updated = false;
-    while (pendingSegmentsRef.current.length > 0) {
-      const nextSegmentLength = pendingSegmentsRef.current[0].length;
-      if (currentLength + (nextSegmentLength / 2) <= targetLength || ratio > 0.95) {
-        revealedSegmentsRef.current.push(pendingSegmentsRef.current.shift()!);
-        currentLength += nextSegmentLength;
-        updated = true;
-      } else {
-        break;
-      }
+    while (pendingSegmentsRef.current.length > 0 && revealedSegmentsRef.current.length < targetCount) {
+      revealedSegmentsRef.current.push(pendingSegmentsRef.current.shift()!);
+      updated = true;
     }
 
     if (updated) {

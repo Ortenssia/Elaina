@@ -1,12 +1,10 @@
 export const LOCAL_TTS_PROVIDERS = [
   "GPT-SoVITS-V2ProPlus",
-  "GPT-SoVITS-V4",
   "Style-Bert-VITS2-JPEXTRA",
 ];
 
 export const TTS_MODEL_PRESETS: Record<string, string[]> = {
-  "GPT-SoVITS-V2ProPlus": ["default"],
-  "GPT-SoVITS-V4": ["default"],
+  "GPT-SoVITS-V2ProPlus": [],
   "Style-Bert-VITS2-JPEXTRA": ["Elaina/Elaina_e100_s41000", "default"],
 };
 
@@ -107,7 +105,6 @@ export interface TtsServiceStatus {
 
 export function normalizeTtsProvider(provider: string) {
   const normalized = provider.trim().toLowerCase().replace(/_/g, "-");
-  if (normalized === "gpt-sovits-v4") return "GPT-SoVITS-V4";
   if (normalized === "gpt-sovits-v2proplus" || normalized === "gpt-sovits-v2-pro-plus") {
     return "GPT-SoVITS-V2ProPlus";
   }
@@ -121,6 +118,34 @@ export function normalizeTtsProvider(provider: string) {
     return "Style-Bert-VITS2-JPEXTRA";
   }
   return provider;
+}
+
+export function ttsProviderLookupKeys(provider: string): string[] {
+  const normalized = normalizeTtsProvider(provider);
+  return Array.from(new Set([provider, normalized, normalized.toLowerCase()].filter(Boolean)));
+}
+
+export function fetchedModelsForProvider(
+  fetchedModels: Record<string, string[]>,
+  provider: string,
+): string[] {
+  return Array.from(new Set(
+    ttsProviderLookupKeys(provider).flatMap((key) => fetchedModels[key] ?? []),
+  ));
+}
+
+export function preferredModelForProvider(
+  provider: string,
+  modelOptions: string[],
+  currentModel?: string,
+): string {
+  if (currentModel && currentModel !== "default" && modelOptions.includes(currentModel)) {
+    return currentModel;
+  }
+  if (isGptSovitsProvider(provider)) {
+    return modelOptions.find((model) => model.includes("|")) ?? "default";
+  }
+  return modelOptions.find((model) => model !== "default") ?? modelOptions[0] ?? "default";
 }
 
 export function isJapaneseOnlyTtsProvider(provider?: string) {
@@ -153,7 +178,7 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
     ...config.companion,
     tts_speech_language: config.companion.tts_speech_language || "ja",
     tts_provider_language_preferences: config.companion.tts_provider_language_preferences || {},
-    response_display_mode: config.companion.response_display_mode || "instant",
+    response_display_mode: config.companion.response_display_mode || "voice_sync",
   };
 
   if (LOCAL_TTS_PROVIDERS.includes(ttsProvider)) {
@@ -185,7 +210,6 @@ export function ttsServiceIdForProvider(provider: string) {
   const normalized = normalizeTtsProvider(provider).toLowerCase();
   if (normalized === "style-bert-vits2-jpextra") return "style-bert-vits2-jpextra";
   if (normalized === "gpt-sovits-v2proplus") return "gpt-sovits-v2proplus";
-  if (normalized === "gpt-sovits-v4") return "gpt-sovits-v4";
   return "style-bert-vits2-jpextra";
 }
 

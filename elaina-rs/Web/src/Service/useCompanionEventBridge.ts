@@ -273,7 +273,7 @@ export const useCompanionEventBridge = ({
           }
           if (playbackTurnId) dialogueStream.revealFullText();
           setStatusText("ready");
-          bubbles.scheduleBubbleHide(1500);
+          if (!playbackTurnId) bubbles.scheduleBubbleHide();
         };
         // Voice-sync reveal starts only after audio playback actually
         // begins (via the onStart callback), not when the WAV arrives.

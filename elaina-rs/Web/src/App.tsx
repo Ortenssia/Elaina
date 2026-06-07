@@ -153,7 +153,7 @@ export function MainWindow() {
     ttsProvider: runtimeConfig?.tts_primary.provider,
     ttsSpeechLanguage: runtimeConfig?.companion.tts_speech_language ?? "ja",
     voiceEnabled,
-    responseDisplayMode: runtimeConfig?.companion.response_display_mode ?? "instant",
+    responseDisplayMode: runtimeConfig?.companion.response_display_mode ?? "voice_sync",
   });
 
   const scheduleBubbleHide = (durationMs?: number) => {
