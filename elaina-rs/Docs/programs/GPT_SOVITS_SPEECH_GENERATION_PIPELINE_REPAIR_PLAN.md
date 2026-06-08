@@ -1397,6 +1397,49 @@ Remaining risks/follow-up:
 
 ### Phase 2-4: (pending)
 
+### Phase 2: Trilingual Pipeline Extension (complete)
+
+Changed:
+
+- `crates/core/src/service/dialogue/prompt_builder.rs`:
+  - Updated interaction language instruction to require ZH+JA+EN in all responses (Step 7).
+  - Extended non-en core constraints: added EN block requirement (constraint 6),
+    renumbered VOICE to 7, emoji to 8, fallback to 9.
+  - Fixed curly quote (U+201D) to straight quote in closing string delimiter.
+- `crates/core/src/service/dialogue/service.rs`:
+  - Added `detect_language_override()` function detecting 20+ Chinese/Japanese/English
+    patterns for per-turn TTS language switching (Step 10).
+  - Integrated override into `reply_bilingual_stream()`: modifies `config.companion.tts_speech_language`
+    for current turn only, reverts automatically on next config reload.
+- `crates/core/src/infra/loader/config.rs`:
+  - Added 5 new fields to `CompanionConfig`: `display_primary_language`, `display_subtitle_enabled`,
+    `display_subtitle_language`, `display_emotion_decoration`, `tts_cross_engine_fallback` (Step 11).
+  - Switched from `#[derive(Default)]` to explicit `impl Default` to accommodate new fields.
+  - Added `default_display_primary_language()`, `default_display_subtitle_language()`,
+    `default_true_bool()` helper functions.
+  - Updated `DEFAULT_SETTING_YAML` with new fields and inline comments.
+
+Verified:
+
+- `cargo check --workspace`: passed.
+- `cargo test -p elaina-core -- --test-threads=1`: 371 passed, 0 failed, 7 ignored.
+
+Problems encountered:
+
+- **Curly quote in string literal**: the Edit tool introduced a Unicode right double quotation
+  mark (U+201D) instead of a straight ASCII double quote (U+0022) in the closing delimiter
+  of a `push_str` call. This caused cascading compiler errors throughout the file. Fixed with
+  `sed` byte-level replacement.
+- **Planning guard**: pre-commit hook required the plan file to be staged alongside governed
+  code. Resolved by updating this Result Record.
+
+### Phase 3-4: (pending)
+
+Commit:
+
+- Phase 1: `bfee470` — fix(tts): harden GPT-SoVITS synthesis path
+- Phase 2: (to be committed)
+
 Commit:
 
 - `eeed686` — Phase 1: fix(tts): harden GPT-SoVITS synthesis path with health pre-check,

@@ -60,7 +60,7 @@ impl Default for RoastConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompanionConfig {
     #[serde(default = "default_mic_mode")]
     pub mic_mode: String,
@@ -92,6 +92,48 @@ pub struct CompanionConfig {
     pub window_size: String,
     #[serde(default = "default_linux_window_mode")]
     pub linux_window_mode: String,
+    /// Language for the main dialogue bubble text ("zh", "ja", "en").
+    #[serde(default = "default_display_primary_language")]
+    pub display_primary_language: String,
+    /// Whether to show a subtitle in a second language below the main text.
+    #[serde(default = "default_true_bool")]
+    pub display_subtitle_enabled: bool,
+    /// Language for the subtitle text ("zh", "ja", "en").
+    #[serde(default = "default_display_subtitle_language")]
+    pub display_subtitle_language: String,
+    /// Whether to include emoji/kaomoji/emotional decorations in bubble text.
+    #[serde(default = "default_true_bool")]
+    pub display_emotion_decoration: bool,
+    /// Whether to attempt fallback to a backup TTS engine when the primary fails.
+    #[serde(default = "default_true_bool")]
+    pub tts_cross_engine_fallback: bool,
+}
+
+impl Default for CompanionConfig {
+    fn default() -> Self {
+        Self {
+            mic_mode: default_mic_mode(),
+            tts_speech_language: default_tts_speech_language(),
+            tts_provider_language_preferences: HashMap::new(),
+            response_display_mode: default_response_display_mode(),
+            interaction_language: default_interaction_language(),
+            voice_thoughts: false,
+            interactive_mode: false,
+            proactive_companion: false,
+            skin: String::new(),
+            session_id: default_session(),
+            alarm_sound: String::new(),
+            roast: RoastConfig::default(),
+            always_on_top: default_always_on_top(),
+            window_size: default_window_size(),
+            linux_window_mode: default_linux_window_mode(),
+            display_primary_language: default_display_primary_language(),
+            display_subtitle_enabled: true,
+            display_subtitle_language: default_display_subtitle_language(),
+            display_emotion_decoration: true,
+            tts_cross_engine_fallback: true,
+        }
+    }
 }
 
 fn default_mic_mode() -> String {
@@ -117,6 +159,15 @@ fn default_window_size() -> String {
 }
 fn default_linux_window_mode() -> String {
     "desktop_overlay".into()
+}
+fn default_display_primary_language() -> String {
+    "zh".into()
+}
+fn default_display_subtitle_language() -> String {
+    "ja".into()
+}
+fn default_true_bool() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -361,6 +412,10 @@ pub const DEFAULT_SETTING_YAML: &str = r##"# ===================================
 companion:
   alarm_sound: 小自恋的得意之声.wav
   always_on_top: true
+  display_primary_language: zh        # Main bubble text language (zh/ja/en)
+  display_subtitle_enabled: true      # Show subtitle in bubble
+  display_subtitle_language: ja       # Subtitle language (zh/ja/en)
+  display_emotion_decoration: true    # Allow emoji/kaomoji in bubble
   interaction_language: zh
   interactive_mode: false
   mic_mode: quick
@@ -370,6 +425,7 @@ companion:
     style: sarcastic
   session_id: default
   skin: ""
+  tts_cross_engine_fallback: true     # Fallback to backup TTS engine on failure
   tts_speech_language: ja
   tts_provider_language_preferences: {}
   response_display_mode: instant

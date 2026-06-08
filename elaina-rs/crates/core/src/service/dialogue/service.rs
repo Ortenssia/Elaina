@@ -175,7 +175,24 @@ impl DialogueService {
         audio_context: &str,
         event_bus: EventBus,
     ) -> Result<()> {
-        let config = self.current_config();
+        let mut config = self.current_config();
+
+        // ── Per-turn language override (D-2) ──
+        // Detect commands like "说中文", "speak English", etc. and
+        // temporarily override tts_speech_language for this turn only.
+        // The next turn reloads config from disk, automatically reverting.
+        if let Some(override_lang) = detect_language_override(user_prompt) {
+            if config.companion.tts_speech_language != override_lang {
+                tracing::info!(
+                    "Language override detected in user prompt: '{}' → tts_speech_language={} (was {})",
+                    user_prompt,
+                    override_lang,
+                    config.companion.tts_speech_language
+                );
+                config.companion.tts_speech_language = override_lang.to_string();
+            }
+        }
+
         // Reset cancellation flag for this new operation
         self.reset_cancel_flag();
 
@@ -1213,6 +1230,35 @@ fn parse_volume_intent(prompt: &str) -> Option<VolumeIntent> {
         return Some(VolumeIntent::Adjust(-10));
     }
 
+    None
+}
+
+/// Detect a per-turn TTS language override from the user's message.
+///
+/// Returns `Some("zh")`, `Some("ja")`, or `Some("en")` if a clear command
+/// is detected in the user's prompt, `None` otherwise.
+/// This enables the user to say "说中文" or "speak english" to switch TTS
+/// output language for the current turn without changing the persistent setting.
+fn detect_language_override(user_prompt: &str) -> Option<&'static str> {
+    let lower = user_prompt.to_lowercase();
+    let patterns: &[(&[&str], &str)] = &[
+        // Chinese
+        (&["说中文", "用中文说", "中文回复", "说中国话", "用中文"], "zh"),
+        (&["speak chinese", "reply in chinese", "talk in chinese", "use chinese"], "zh"),
+        // Japanese
+        (&["日本語で話して", "日本語で", "にほんごで", "日本語で話す", "日本語しゃべって"], "ja"),
+        (&["speak japanese", "reply in japanese", "talk in japanese", "use japanese"], "ja"),
+        // English
+        (&["说英语", "用英语说", "用英文说", "英语回复", "英文回复", "说英文"], "en"),
+        (&["speak english", "reply in english", "talk in english", "use english"], "en"),
+    ];
+    for (keywords, lang) in patterns {
+        for keyword in *keywords {
+            if lower.contains(keyword) {
+                return Some(lang);
+            }
+        }
+    }
     None
 }
 
