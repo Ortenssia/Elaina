@@ -1496,4 +1496,39 @@ mod tests {
         );
         assert_eq!(parse_volume_intent("你好啊"), None);
     }
+
+    // ── Language override detection tests (Step 10) ──
+
+    #[test]
+    fn detect_language_override_patterns_chinese() {
+        assert_eq!(detect_language_override("说中文"), Some("zh"));
+        assert_eq!(detect_language_override("用中文说"), Some("zh"));
+        assert_eq!(detect_language_override("中文回复"), Some("zh"));
+        assert_eq!(detect_language_override("speak chinese"), Some("zh"));
+        assert_eq!(detect_language_override("reply in chinese please"), Some("zh"));
+    }
+
+    #[test]
+    fn detect_language_override_patterns_japanese() {
+        assert_eq!(detect_language_override("日本語で話して"), Some("ja"));
+        assert_eq!(detect_language_override("日本語で"), Some("ja"));
+        assert_eq!(detect_language_override("speak japanese"), Some("ja"));
+        assert_eq!(detect_language_override("use japanese please"), Some("ja"));
+    }
+
+    #[test]
+    fn detect_language_override_patterns_english() {
+        assert_eq!(detect_language_override("说英语"), Some("en"));
+        assert_eq!(detect_language_override("用英文说"), Some("en"));
+        assert_eq!(detect_language_override("speak english"), Some("en"));
+        assert_eq!(detect_language_override("reply in english please"), Some("en"));
+    }
+
+    #[test]
+    fn detect_language_override_no_match() {
+        assert_eq!(detect_language_override("你好啊"), None);
+        assert_eq!(detect_language_override("今天天气怎么样"), None);
+        assert_eq!(detect_language_override("hello how are you"), None);
+        assert_eq!(detect_language_override(""), None);
+    }
 }

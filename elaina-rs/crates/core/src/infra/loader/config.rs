@@ -587,4 +587,31 @@ mod tests {
         let saved = serde_yaml::to_string(&config).unwrap();
         assert!(!saved.contains(&legacy_key));
     }
+
+    #[test]
+    fn new_config_fields_deserialize_with_defaults() {
+        // YAML with only legacy fields — new fields should get defaults
+        let yaml = "mic_mode: quick\ntts_speech_language: en\n";
+        let config: CompanionConfig = serde_yaml::from_str(yaml).unwrap();
+
+        assert_eq!(config.tts_speech_language, "en");
+        assert_eq!(config.display_primary_language, "zh");
+        assert!(config.display_subtitle_enabled);
+        assert_eq!(config.display_subtitle_language, "ja");
+        assert!(config.display_emotion_decoration);
+        assert!(config.tts_cross_engine_fallback);
+    }
+
+    #[test]
+    fn new_config_fields_roundtrip() {
+        let config = CompanionConfig::default();
+        let yaml = serde_yaml::to_string(&config).unwrap();
+        let reloaded: CompanionConfig = serde_yaml::from_str(&yaml).unwrap();
+
+        assert_eq!(reloaded.display_primary_language, config.display_primary_language);
+        assert_eq!(reloaded.display_subtitle_enabled, config.display_subtitle_enabled);
+        assert_eq!(reloaded.display_subtitle_language, config.display_subtitle_language);
+        assert_eq!(reloaded.display_emotion_decoration, config.display_emotion_decoration);
+        assert_eq!(reloaded.tts_cross_engine_fallback, config.tts_cross_engine_fallback);
+    }
 }

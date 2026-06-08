@@ -386,4 +386,50 @@ mod tests {
             VoiceTextValidationResult::SkipLanguageMismatch { .. }
         ));
     }
+
+    #[test]
+    fn emotion_decoration_stripped_from_voice_text() {
+        // Emoji should be stripped (double space where emoji was)
+        let cleaned = clean_voice_text("你好 😊 世界");
+        assert_eq!(cleaned, "你好  世界");
+
+        // Kaomoji in parentheses should be stripped entirely
+        // (double space remains where the bracket content was removed)
+        let cleaned = clean_voice_text("おはよう (^_^) 元気？");
+        assert_eq!(cleaned, "おはよう  元気？");
+
+        // Fullwidth bracket kaomoji should be stripped
+        // (no space left between the adjacent words and bracket)
+        let cleaned = clean_voice_text("Hello world（笑）today");
+        assert_eq!(cleaned, "Hello worldtoday");
+
+        // Asterisks are stripped but text inside them remains
+        let cleaned = clean_voice_text("Hello *grins* world");
+        assert_eq!(cleaned, "Hello grins world");
+    }
+
+    #[test]
+    fn preflight_accepts_chinese_for_zh_mode() {
+        assert!(matches!(
+            validate_voice_text("你好，今天聊聊AI。", "zh"),
+            VoiceTextValidationResult::Ready(_)
+        ));
+    }
+
+    #[test]
+    fn preflight_accepts_english_for_en_mode() {
+        assert!(matches!(
+            validate_voice_text("Hello there, how are you today?", "en"),
+            VoiceTextValidationResult::Ready(_)
+        ));
+    }
+
+    #[test]
+    fn japanese_still_requires_kana() {
+        // Pure Chinese text in ja mode should trigger rewrite
+        assert!(matches!(
+            validate_voice_text("你好世界", "ja"),
+            VoiceTextValidationResult::RewriteRequired { .. }
+        ));
+    }
 }

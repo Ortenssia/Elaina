@@ -834,6 +834,86 @@ mod tests {
         // Kanji + kana = Japanese (not Chinese)
         assert_eq!(detect_chunk_language("魔女の旅々", "zh"), "ja");
     }
+
+    // ── Sentence-based chunking tests (Step 5) ──
+
+    #[test]
+    fn split_text_for_tts_respects_sentence_boundaries() {
+        let text = "你好。今天天气真好！我们去散步吧？";
+        let chunks = split_text_for_tts(text, 200);
+        // Each sentence should be preserved as a complete unit
+        assert_eq!(chunks.len(), 1, "short multi-sentence text should fit in one chunk");
+        assert!(chunks[0].contains("你好。"));
+        assert!(chunks[0].contains("今天天气真好！"));
+        assert!(chunks[0].contains("我们去散步吧？"));
+    }
+
+    #[test]
+    fn split_text_for_tts_enforces_upper_limit() {
+        // Build text with sentences that collectively exceed 30 chars
+        let text = "这是第一句话。这是第二句话很长很长很长很长很长很长很长很长。这是第三句话。";
+        let chunks = split_text_for_tts(text, 30);
+        for chunk in &chunks {
+            assert!(
+                chunk.chars().count() <= 30,
+                "chunk should not exceed max_chars: {} chars → {:?}",
+                chunk.chars().count(),
+                chunk
+            );
+        }
+        // Should produce multiple chunks since 30 chars is less than total
+        assert!(chunks.len() >= 2, "should split into multiple chunks");
+    }
+
+    #[test]
+    fn split_text_for_tts_single_oversized_sentence_is_split() {
+        let text = "这是一个非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常长的句子。";
+        let chunks = split_text_for_tts(text, 30);
+        assert!(chunks.len() >= 2, "oversized sentence should be split");
+        for chunk in &chunks {
+            assert!(chunk.chars().count() <= 30);
+        }
+    }
+
+    #[test]
+    fn split_text_for_tts_preserves_punctuation() {
+        let text = "こんにちは。元気ですか？はい！";
+        let chunks = split_text_for_tts(text, 200);
+        assert_eq!(chunks.len(), 1);
+        assert!(chunks[0].ends_with('！'));
+    }
+
+    // ── Kana range consistency test (Step 13) ──
+
+    #[test]
+    fn is_kana_ranges_are_consistent() {
+        // validate_japanese::has_japanese_kana and tts_preflight::is_kana
+        // must agree on all four kana blocks.
+        let test_chars = [
+            // Hiragana
+            ('あ', true),  // U+3042
+            ('ん', true),  // U+3093
+            // Katakana
+            ('ア', true),  // U+30A2
+            ('ン', true),  // U+30F3
+            // Katakana Phonetic Extensions
+            ('ㇰ', true),  // U+31F0
+            ('ㇿ', true),  // U+31FF
+            // Halfwidth Katakana
+            ('ｦ', true),  // U+FF66
+            ('ﾝ', true),  // U+FF9D (halfwidth N)
+            // Non-kana
+            ('你', false),
+            ('A', false),
+        ];
+        for (ch, expected) in test_chars {
+            let result = has_japanese_kana(&ch.to_string());
+            assert_eq!(
+                result, expected,
+                "has_japanese_kana('{ch}' U+{:04X}) should be {expected}", ch as u32
+            );
+        }
+    }
 }
 
 pub fn reference_prompt(ref_audio: &Path) -> String {
@@ -891,8 +971,15 @@ pub fn is_speakable_text(text: &str) -> bool {
 }
 
 pub fn has_japanese_kana(text: &str) -> bool {
-    text.chars()
-        .any(|ch| matches!(ch, '\u{3040}'..='\u{309f}' | '\u{30a0}'..='\u{30ff}'))
+    text.chars().any(|ch| {
+        matches!(
+            ch,
+            '\u{3040}'..='\u{309f}'
+                | '\u{30a0}'..='\u{30ff}'
+                | '\u{31f0}'..='\u{31ff}'
+                | '\u{ff66}'..='\u{ff9f}'
+        )
+    })
 }
 
 /// Detect the dominant language of a text chunk for GPT-SoVITS `text_lang`.
