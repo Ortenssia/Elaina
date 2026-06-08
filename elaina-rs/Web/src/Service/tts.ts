@@ -105,6 +105,7 @@ export interface RuntimeConfig {
   vision_primary: ModelRoute;
   asr_primary: ModelRoute;
   tts_primary: ModelRoute;
+  tts_backup?: ModelRoute | null;
   providers: Record<string, ProviderConfig>;
   companion: CompanionConfig;
   traveler: TravelerConfig;

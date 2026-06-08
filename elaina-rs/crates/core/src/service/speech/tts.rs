@@ -246,134 +246,156 @@ impl TtsService {
         };
 
         // ── Cross-engine fallback (D-4) ──
-        let bytes = match primary_result {
-            Ok(b) => b,
-            Err(primary_err) => {
-                if !config.companion.tts_cross_engine_fallback {
-                    return Err(primary_err);
-                }
+        // Returns (bytes, effective_provider, fallback_engaged)
+        let (bytes, effective_provider, fallback_engaged): (Vec<u8>, &str, bool) =
+            match primary_result {
+                Ok(b) => (b, provider, false),
+                Err(primary_err) => {
+                    if !config.companion.tts_cross_engine_fallback {
+                        return Err(primary_err);
+                    }
 
-                let fallback_provider = if provider == "gpt-sovits-v2proplus" {
-                    "style-bert-vits2-jpextra"
-                } else {
-                    "gpt-sovits-v2proplus"
-                };
-
-                // Style-Bert only supports Japanese
-                if fallback_provider == "style-bert-vits2-jpextra" && voice_lang != "ja" {
-                    tracing::warn!(
-                        "Primary TTS '{}' failed and fallback '{}' does not \
-                         support language '{}'. No fallback available.",
-                        provider,
-                        fallback_provider,
-                        voice_lang
-                    );
-                    return Err(primary_err);
-                }
-
-                let fallback_port = if fallback_provider == "style-bert-vits2-jpextra" {
-                    5000
-                } else {
-                    9880
-                };
-
-                if !is_port_online(fallback_port) {
-                    tracing::warn!(
-                        "Primary TTS '{}' failed and fallback '{}' is offline (port {}).",
-                        provider,
-                        fallback_provider,
-                        fallback_port
-                    );
-                    return Err(primary_err);
-                }
-
-                tracing::info!(
-                    "Primary TTS '{}' failed: {}. Attempting fallback to '{}'...",
-                    provider,
-                    primary_err,
-                    fallback_provider
-                );
-
-                let fallback_provider_id = format!("provider.{fallback_provider}");
-                let fallback_result = if let Ok(Some(obj)) =
-                    self.registry.get_object(&fallback_provider_id)
-                {
-                    if let Some(tts_prov) = obj.as_tts_provider() {
-                        let ctx =
-                            crate::infra::providers::tts_provider_trait::TtsSynthesisContext {
-                                text: &clean,
-                                mood,
-                                language: &voice_lang,
-                                provider_id: fallback_provider,
-                                model_identity: &config.tts_primary.model,
-                                ref_audio_path: &ref_audio,
-                                voice_descriptor: self.voice_desc.as_ref(),
-                                cancellation_flag: cancellation_flag.clone(),
-                            };
-                        tts_prov.synthesize(ctx).await
+                    let fallback_provider = if provider == "gpt-sovits-v2proplus" {
+                        "style-bert-vits2-jpextra"
                     } else {
-                        Err(crate::AppError::Config(format!(
-                            "Object {fallback_provider_id} does not implement TtsProvider"
-                        )))
-                    }
-                } else {
-                    Err(crate::AppError::Config(format!(
-                        "Fallback TTS provider '{fallback_provider_id}' not registered"
-                    )))
-                };
+                        "gpt-sovits-v2proplus"
+                    };
 
-                match fallback_result {
-                    Ok(b) => {
-                        tracing::info!(
-                            "Fallback to '{}' succeeded ({} bytes).",
-                            fallback_provider,
-                            b.len()
-                        );
-                        // Notify frontend about the engine switch via UI event.
-                        let _ = self.event_bus.emit(
-                            crate::interface::event_types::AppEvent::Ui(
-                                crate::interface::event_types::UiEvent::StatusChanged {
-                                    status: format!(
-                                        "tts_fallback:{}->{}:{}",
-                                        provider, fallback_provider, voice_lang
-                                    ),
-                                },
-                            ),
-                        );
-                        b
-                    }
-                    Err(fallback_err) => {
+                    // Style-Bert only supports Japanese
+                    if fallback_provider == "style-bert-vits2-jpextra" && voice_lang != "ja" {
                         tracing::warn!(
-                            "Fallback to '{}' also failed: {}. Returning primary error.",
+                            "Primary TTS '{}' failed and fallback '{}' does not \
+                             support language '{}'. No fallback available.",
+                            provider,
                             fallback_provider,
-                            fallback_err
+                            voice_lang
                         );
                         return Err(primary_err);
                     }
-                }
-            }
-        };
 
-        // Audio format contract check
+                    let fallback_port = if fallback_provider == "style-bert-vits2-jpextra" {
+                        5000
+                    } else {
+                        9880
+                    };
+
+                    if !is_port_online(fallback_port) {
+                        tracing::warn!(
+                            "Primary TTS '{}' failed and fallback '{}' is offline (port {}).",
+                            provider,
+                            fallback_provider,
+                            fallback_port
+                        );
+                        return Err(primary_err);
+                    }
+
+                    // R-1: Use backup model config when available, otherwise
+                    // fall back to empty string (Style-Bert → default model_id=0;
+                    // GPT-SoVITS → will error with explicit model requirement).
+                    let fallback_model = config
+                        .tts_backup
+                        .as_ref()
+                        .map(|route| route.model.as_str())
+                        .unwrap_or("");
+
+                    tracing::info!(
+                        "Primary TTS '{}' failed: {}. Attempting fallback to '{}' \
+                         (model={})...",
+                        provider,
+                        primary_err,
+                        fallback_provider,
+                        if fallback_model.is_empty() { "default" } else { fallback_model }
+                    );
+
+                    let fallback_provider_id = format!("provider.{fallback_provider}");
+                    let fallback_result = if let Ok(Some(obj)) =
+                        self.registry.get_object(&fallback_provider_id)
+                    {
+                        if let Some(tts_prov) = obj.as_tts_provider() {
+                            let ctx =
+                                crate::infra::providers::tts_provider_trait::TtsSynthesisContext {
+                                    text: &clean,
+                                    mood,
+                                    language: &voice_lang,
+                                    provider_id: fallback_provider,
+                                    model_identity: fallback_model,
+                                    ref_audio_path: &ref_audio,
+                                    voice_descriptor: self.voice_desc.as_ref(),
+                                    cancellation_flag: cancellation_flag.clone(),
+                                };
+                            tts_prov.synthesize(ctx).await
+                        } else {
+                            Err(crate::AppError::Config(format!(
+                                "Object {fallback_provider_id} does not implement TtsProvider"
+                            )))
+                        }
+                    } else {
+                        Err(crate::AppError::Config(format!(
+                            "Fallback TTS provider '{fallback_provider_id}' not registered"
+                        )))
+                    };
+
+                    match fallback_result {
+                        Ok(b) => {
+                            tracing::info!(
+                                "Fallback to '{}' succeeded ({} bytes).",
+                                fallback_provider,
+                                b.len()
+                            );
+                            // Notify frontend about the engine switch via UI event.
+                            let _ = self.event_bus.emit(
+                                crate::interface::event_types::AppEvent::Ui(
+                                    crate::interface::event_types::UiEvent::StatusChanged {
+                                        status: format!(
+                                            "tts_fallback:{}->{}:{}",
+                                            provider, fallback_provider, voice_lang
+                                        ),
+                                    },
+                                ),
+                            );
+                            (b, fallback_provider, true)
+                        }
+                        Err(fallback_err) => {
+                            tracing::warn!(
+                                "Fallback to '{}' also failed: {}. Returning primary error.",
+                                fallback_provider,
+                                fallback_err
+                            );
+                            return Err(primary_err);
+                        }
+                    }
+                }
+            };
+
+        // Audio format contract check (R-3: use effective_provider in errors)
         if !looks_like_audio(&bytes, ext) {
             return Err(crate::AppError::Api(format!(
-                "TTS provider {provider} returned non-audio payload"
+                "TTS provider {effective_provider} returned non-audio payload"
             )));
         }
         if ext == "wav" {
             if let Err(e) = super::tts_wav::parse_wav_layout(&bytes) {
                 return Err(crate::AppError::Api(format!(
-                    "TTS provider {provider} returned invalid WAV payload: {e}"
+                    "TTS provider {effective_provider} returned invalid WAV payload: {e}"
                 )));
             }
         }
 
-        publish_cache_atomically(&cache_path, &bytes, || {
+        // R-4: Use a distinct cache key for fallback audio to avoid
+        // silently masking persistent primary engine failures.
+        let effective_cache_path = if fallback_engaged {
+            let fb_key = format!("elaina_rs_{:016x}_fb.{ext}", cache_hash);
+            self.cache_dir.join(&fb_key)
+        } else {
+            cache_path
+        };
+
+        publish_cache_atomically(&effective_cache_path, &bytes, || {
             cancellation_flag
                 .as_ref()
                 .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
         })?;
-        Ok(cache_path.to_string_lossy().to_string())
+        Ok(effective_cache_path.to_string_lossy().to_string())
     }
 
     /// Check if the TTS service is reachable.

@@ -1277,12 +1277,37 @@ fn detect_language_override(user_prompt: &str) -> Option<&'static str> {
     ];
     for (keywords, lang) in patterns {
         for keyword in *keywords {
-            if lower.contains(keyword) {
-                return Some(lang);
+            if let Some(pos) = lower.find(keyword) {
+                if !has_negation_before(&lower, pos) {
+                    return Some(lang);
+                }
             }
         }
     }
     None
+}
+
+/// Check whether the text before `keyword_pos` contains a negation word
+/// that would invert the meaning (e.g. "不要" before "说中文").
+fn has_negation_before(haystack: &str, keyword_pos: usize) -> bool {
+    let prefix = &haystack[..keyword_pos];
+    // Chinese negation words — check against trimmed prefix (no word boundary needed)
+    let cn_negators = ["不要", "别", "不用", "别用", "勿", "禁止", "停止", "请勿"];
+    let trimmed = prefix.trim_end();
+    for n in &cn_negators {
+        if trimmed.ends_with(n) {
+            return true;
+        }
+    }
+    // English negation words — check against raw prefix (includes trailing space
+    // as natural word boundary, avoiding "notify" matching "not ")
+    let en_negators = ["don't ", "dont ", "do not ", "not ", "no ", "never ", "stop "];
+    for n in &en_negators {
+        if prefix.ends_with(n) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -1530,5 +1555,29 @@ mod tests {
         assert_eq!(detect_language_override("今天天气怎么样"), None);
         assert_eq!(detect_language_override("hello how are you"), None);
         assert_eq!(detect_language_override(""), None);
+    }
+
+    #[test]
+    fn detect_language_override_negation_chinese() {
+        // "不要说中文" should NOT trigger Chinese override
+        assert_eq!(detect_language_override("不要说中文"), None);
+        assert_eq!(detect_language_override("别用中文"), None);
+        assert_eq!(detect_language_override("不要用中文说"), None);
+        assert_eq!(detect_language_override("禁止说英语"), None);
+    }
+
+    #[test]
+    fn detect_language_override_negation_english() {
+        // "don't speak english" should NOT trigger English override
+        assert_eq!(detect_language_override("don't speak english"), None);
+        assert_eq!(detect_language_override("do not speak english"), None);
+        assert_eq!(detect_language_override("never use english"), None);
+    }
+
+    #[test]
+    fn detect_language_override_negation_does_not_block_unrelated() {
+        // Negation of one language should not block another
+        // "不要说中文，日本語で" → should still match Japanese
+        assert_eq!(detect_language_override("不要说中文，日本語で"), Some("ja"));
     }
 }

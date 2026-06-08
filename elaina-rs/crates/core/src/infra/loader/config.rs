@@ -200,6 +200,8 @@ pub struct RuntimeConfig {
     pub asr_primary: ModelRoute,
     pub tts_primary: ModelRoute,
     #[serde(default)]
+    pub tts_backup: Option<ModelRoute>,
+    #[serde(default)]
     pub providers: HashMap<String, ProviderConfig>,
     #[serde(default)]
     pub companion: CompanionConfig,
@@ -225,6 +227,8 @@ struct ConfigFile {
     asr_primary: Option<ModelRoute>,
     #[serde(default)]
     tts_primary: Option<ModelRoute>,
+    #[serde(default)]
+    tts_backup: Option<ModelRoute>,
     #[serde(default)]
     providers: HashMap<String, ProviderConfig>,
     #[serde(default)]
@@ -255,6 +259,8 @@ struct RuntimeModels {
     asr_primary: Option<ModelRoute>,
     #[serde(default)]
     tts_primary: Option<ModelRoute>,
+    #[serde(default)]
+    tts_backup: Option<ModelRoute>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -331,6 +337,7 @@ impl ConfigFile {
             )?,
             asr_primary: route_or_err(models.asr_primary.or(self.asr_primary), "asr_primary")?,
             tts_primary: route_or_err(models.tts_primary.or(self.tts_primary), "tts_primary")?,
+            tts_backup: models.tts_backup.or(self.tts_backup),
             providers,
             companion: self.companion,
             traveler: self.traveler,
@@ -377,6 +384,7 @@ pub fn save_runtime_config(config: &RuntimeConfig) -> crate::Result<()> {
                 "vision_primary": config.vision_primary,
                 "asr_primary": config.asr_primary,
                 "tts_primary": config.tts_primary,
+                "tts_backup": config.tts_backup,
             },
             "memory": config.memory,
         },
@@ -466,6 +474,11 @@ runtime:
     tts_primary:
       provider: Style-Bert-VITS2-JPEXTRA
       model: Elaina/Elaina_e100_s41000
+    # tts_backup (optional): model used when cross-engine fallback engages.
+    # Leave unset or model empty to use engine defaults.
+    # tts_backup:
+    #   provider: GPT-SoVITS-V2ProPlus
+    #   model: Elaina_GPT.ckpt | Elaina_SoVITS.pth
 
   providers:
     MainmodelAPI:
@@ -523,6 +536,7 @@ pub async fn save_runtime_config_vfs(
                 "vision_primary": config.vision_primary,
                 "asr_primary": config.asr_primary,
                 "tts_primary": config.tts_primary,
+                "tts_backup": config.tts_backup,
             },
             "memory": config.memory,
         },

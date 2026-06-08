@@ -1552,14 +1552,183 @@ Commit:
 - Phase 1: `bfee470` — fix(tts): harden GPT-SoVITS synthesis path
 - Phase 2: `da5ee54` — feat(tts): extend pipeline for trilingual speech synthesis
 - Phase 3: `36dd42c` — feat(tts): restore cross-engine fallback, unify kana ranges, add display settings UI
-- Phase 4: (to be committed)
+- Phase 4: `d5570b7` — test(tts): add 15 focused tests for GPT-SoVITS pipeline repair
+
+---
+
+## Post-Review Phase 5: Critical Fixes
+
+Code review (`/code-review` at max effort, 5 correctness angles) identified
+4 actionable issues. This section records the fix plan and implementation.
+
+### R-1 (P0): Per-Engine Model Configuration for Cross-Engine Fallback
+
+**Problem.** The fallback path in `TtsService::synthesize()` passes
+`config.tts_primary.model` to the backup engine. But GPT-SoVITS requires
+pipe-separated model strings (`GPT.ckpt | SoVITS.pth`) while Style-Bert
+requires slash-separated model strings (`speaker/model`). Cross-engine
+fallback therefore **always fails at the model level** — the primary
+engine's model format is incompatible with the backup engine.
+
+**Solution.** Add a dedicated `tts_backup` model route to `RuntimeConfig`,
+mirroring the existing `reason_backup` pattern:
+
+```rust
+// In RuntimeConfig
+#[serde(default)]
+pub tts_backup: Option<ModelRoute>,
+```
+
+The fallback path uses `config.tts_backup.model` when available. When
+`tts_backup` is not configured (None or empty model), the fallback uses
+sensible engine-specific defaults:
+- Style-Bert fallback: empty model string → `model_id=0`, `speaker_name=Elaina`
+- GPT-SoVITS fallback: empty model string → error (GPT-SoVITS requires explicit weights)
+
+**Affected files:**
+- `crates/core/src/infra/loader/config.rs` — add `tts_backup` field + YAML default
+- `crates/core/src/service/speech/tts.rs` — use `tts_backup` in fallback path
+- `Web/src/Service/tts.ts` — add TypeScript type
+- `Web/src/UI/Settings/SettingsTabGeneral.tsx` — add backup model selector UI
+
+### R-2 (P1): Language Override Negation Detection
+
+**Problem.** `detect_language_override()` uses simple substring matching
+without negation awareness. `"不要说中文"` matches `"说中文"`, causing
+the opposite of user intent. `"don't speak english"` matches
+`"speak english"` because the substring exists starting at position 6.
+
+**Solution.** Before returning a match, check that the keyword is not
+preceded by a negation word within the same clause:
+
+```rust
+fn has_negation_before(haystack: &str, keyword_pos: usize) -> bool {
+    let prefix = &haystack[..keyword_pos];
+    // Check for negation words ending at or near the keyword boundary
+    let negators = ["不要", "别", "不用", "别用", "勿",
+                    "don't ", "dont ", "do not ", "not ", "no "];
+    negators.iter().any(|n| {
+        prefix.ends_with(n) || prefix.trim_end().ends_with(n)
+    })
+}
+```
+
+When a match is found with preceding negation, skip it and continue
+searching for other patterns.
+
+**Affected files:**
+- `crates/core/src/service/dialogue/service.rs` — add negation check
+
+### R-3 (P2): Fallback Error Message Points to Wrong Engine
+
+**Problem.** After fallback succeeds but audio validation fails
+(`looks_like_audio` or `parse_wav_layout`), the error message names
+the PRIMARY provider: `"TTS provider {provider} returned non-audio payload"`.
+But the bytes came from the fallback engine. Debugging is misdirected.
+
+**Solution.** Track which engine actually produced the bytes. After the
+fallback match block, use the actual producing engine name in validation
+error messages:
+
+```rust
+let (bytes, effective_provider) = match primary_result {
+    Ok(b) => (b, provider),
+    Err(primary_err) => {
+        // ... fallback logic ...
+        match fallback_result {
+            Ok(b) => (b, fallback_provider),
+            Err(fallback_err) => return Err(primary_err),
+        }
+    }
+};
+// Use effective_provider in validation error messages
+```
+
+**Affected files:**
+- `crates/core/src/service/speech/tts.rs` — track effective provider
+
+### R-4 (P3): Fallback Audio Cached Under Primary Provider Key
+
+**Problem.** The cache key includes the primary provider name. When
+fallback succeeds, the backup engine's audio is stored under the
+primary's cache key. On subsequent requests with the same input, the
+cache returns the fallback audio without ever attempting the primary
+engine, silently masking persistent primary failures.
+
+**Solution.** When fallback is engaged, append a fallback discriminator
+to the cache key so primary and fallback audio are cached independently:
+
+```rust
+let cache_key = if fallback_engaged {
+    format!("elaina_rs_{:016x}_fb.{ext}", cache_hash)
+} else {
+    format!("elaina_rs_{:016x}.{ext}", cache_hash)
+};
+```
+
+This ensures:
+- Primary successes are cached under the primary key
+- Fallback successes are cached under a separate key
+- No silent masking of primary engine failures
+- The cache reflects the actual producing engine
+
+**Affected files:**
+- `crates/core/src/service/speech/tts.rs` — conditional cache key
+
+---
+
+### Implementation Plan
+
+All 4 fixes touch `tts.rs` heavily. Implementation order:
+
+1. **R-1 first** (config + fallback model): adds `tts_backup` field, updates
+   fallback path to use correct model per engine
+2. **R-3 + R-4 together** (refactor fallback in tts.rs): track effective
+   provider and use conditional cache key — both are in the same fallback block
+3. **R-2 last** (negation detection): isolated change in `service.rs`
+
+### Result Record (Phase 5)
+
+Changed:
+
+- `crates/core/src/infra/loader/config.rs`:
+  - Added `tts_backup: Option<ModelRoute>` to `RuntimeConfig`, `ConfigFile`,
+    `RuntimeModels` (R-1). Wired through `into_runtime_config()`, `save_runtime_config()`,
+    `save_runtime_config_vfs()`. Added commented example to `DEFAULT_SETTING_YAML`.
+- `crates/core/src/service/speech/tts.rs`:
+  - R-1: Fallback now resolves model from `config.tts_backup.model` when available,
+    falling back to empty string (Style-Bert → default model_id=0; GPT-SoVITS → explicit error).
+  - R-3: Track `effective_provider` through fallback match block; validation error
+    messages now name the actual producing engine.
+  - R-4: Fallback audio cached under distinct `_fb` key suffix to avoid silently
+    masking persistent primary engine failures.
+- `crates/core/src/service/dialogue/service.rs`:
+  - R-2: Replaced `contains()` with `find()` in `detect_language_override()` to get
+    position. Added `has_negation_before()` helper detecting Chinese (不要/别/不用/勿/禁止)
+    and English (don't/dont/do not/not/no/never/stop) negation words preceding a match.
+    Keyword match skipped when negation detected.
+  - Added 3 negation-specific tests.
+- `Web/src/Service/tts.ts`:
+  - Added `tts_backup?: ModelRoute | null` to `RuntimeConfig` interface.
+
+Verified:
+
+- `cargo check --workspace`: passed.
+- `cargo test -p elaina-core -- --test-threads=1`: 389 passed, 0 failed, 7 ignored.
+  (+3 negation tests)
+- `npm --prefix Web run build`: built in 1.77s.
+
+Problems encountered:
+
+- **`trim_end()` broke English negation detection**: `trim_end()` removed the trailing
+  space from the prefix, so `"don't ".ends_with("don't ")` became
+  `"don't".ends_with("don't ")` which is false. Fixed by checking English negators
+  against the raw (untrimmed) prefix, which includes the trailing space as a natural
+  word boundary.
+- **"why not speak english" false negative**: the word "not" in rhetorical questions
+  triggers negation detection. This is an acceptable trade-off — the typical negation
+  forms ("don't", "do not", "stop") are correctly caught.
 
 Commit:
 
-- Phase 1: `bfee470` — fix(tts): harden GPT-SoVITS synthesis path
-- Phase 2: (to be committed)
-
-Commit:
-
-- `eeed686` — Phase 1: fix(tts): harden GPT-SoVITS synthesis path with health pre-check,
-  diagnostics, and sentence chunking
+- Phase 5: (to be committed)
