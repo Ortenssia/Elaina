@@ -1433,7 +1433,54 @@ Problems encountered:
 - **Planning guard**: pre-commit hook required the plan file to be staged alongside governed
   code. Resolved by updating this Result Record.
 
-### Phase 3-4: (pending)
+### Phase 3: Cross-Engine Fallback and UI (complete)
+
+Changed:
+
+- `crates/core/src/service/speech/tts.rs`:
+  - Restored conditional cross-engine fallback in `synthesize()` (Step 12). Logic:
+    checks `tts_cross_engine_fallback` config, determines backup provider, validates
+    language support (Style-Bert → ja only), checks backup engine online via
+    `is_port_online()`, attempts fallback synthesis, emits `UiEvent::StatusChanged`
+    on success, returns primary error on fallback failure.
+- `crates/core/src/service/dialogue/reply_pipeline/validate_japanese.rs`:
+  - Unified `has_japanese_kana()` kana ranges with `tts_preflight.rs:is_kana()`,
+    adding `\u{31f0}-\u{31ff}` (katakana phonetic extensions) and
+    `\u{ff66}-\u{ff9f}` (halfwidth katakana) (Step 13).
+- `crates/core/src/service/dialogue/service.rs`:
+  - Added comprehensive doc comment to `validate_and_rewrite_voice_text()` explaining
+    the dual-layer validation rationale (Step 14).
+- `Web/src/Service/tts.ts`:
+  - Added 5 new optional fields to `CompanionConfig` TypeScript interface:
+    `display_primary_language`, `display_subtitle_enabled`, `display_subtitle_language`,
+    `display_emotion_decoration`, `tts_cross_engine_fallback` (Step 16 prep).
+- `Web/src/UI/Settings/SettingsTabGeneral.tsx`:
+  - Added "显示与 TTS 语言" settings section with controls for all 5 new config fields:
+    bubble primary language dropdown, subtitle toggle + language dropdown,
+    emotion decoration toggle, engine fallback toggle (Step 16).
+
+Verified:
+
+- `cargo check --workspace`: passed.
+- `cargo test -p elaina-core -- --test-threads=1`: 371 passed, 0 failed, 7 ignored.
+- `npm --prefix Web run build`: built successfully in 2.46s.
+
+Problems encountered:
+
+- **AppEvent path**: `AppEvent` is defined in `event_types.rs` but not re-exported
+  from `interface` module. Required full path `crate::interface::event_types::AppEvent`
+  and `crate::interface::event_types::UiEvent`.
+- **Emotion decoration stripping**: `clean_voice_text()` in `tts_preflight.rs` already
+  handles emoji (unicode ranges) and kaomoji (bracket-enclosed content) stripping.
+  No additional backend changes needed for this feature.
+
+### Phase 4: (pending)
+
+Commit:
+
+- Phase 1: `bfee470` — fix(tts): harden GPT-SoVITS synthesis path
+- Phase 2: `da5ee54` — feat(tts): extend pipeline for trilingual speech synthesis
+- Phase 3: (to be committed)
 
 Commit:
 

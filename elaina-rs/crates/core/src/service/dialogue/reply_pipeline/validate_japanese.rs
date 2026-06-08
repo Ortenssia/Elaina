@@ -36,8 +36,15 @@ pub fn is_speakable_text(text: &str) -> bool {
 }
 
 pub fn has_japanese_kana(text: &str) -> bool {
-    text.chars()
-        .any(|ch| matches!(ch, '\u{3040}'..='\u{309f}' | '\u{30a0}'..='\u{30ff}'))
+    text.chars().any(|ch| {
+        matches!(
+            ch,
+            '\u{3040}'..='\u{309f}'
+                | '\u{30a0}'..='\u{30ff}'
+                | '\u{31f0}'..='\u{31ff}'
+                | '\u{ff66}'..='\u{ff9f}'
+        )
+    })
 }
 
 fn contains_cjk(text: &str) -> bool {

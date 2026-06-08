@@ -1045,6 +1045,29 @@ fn emit_world_info_injected(event_bus: &EventBus, lore_entries: &[LoreEntry]) {
     }));
 }
 
+/// Validate and optionally rewrite voice_text before TTS synthesis.
+///
+/// This is the **second** validation gate, distinct from the Reply Pipeline's
+/// `ValidateJapanese` stage:
+///
+/// - **Reply Pipeline `ValidateJapanese`**: Fast, synchronous filter that
+///   clears voice_text when no kana is present in "ja" mode. It does NOT
+///   detect mixed-language text or trigger rewrites.
+///
+/// - **This function (`validate_and_rewrite_voice_text`)**: Calls
+///   `validate_voice_text()` which performs script-profile analysis to
+///   detect mixed-language strings (e.g., "Hello こんにちは"). When
+///   `VoiceTextValidationResult::RewriteRequired` is returned, it spawns
+///   an async LLM rewrite task to translate the text into pure target
+///   language.
+///
+/// **Both** layers are essential:
+/// - Without ValidateJapanese: pure-Chinese text would reach TTS with
+///   voice_language="ja", causing GPT-SoVITS to produce garbage.
+/// - Without this function: mixed-language text would bypass the LLM
+///   rewrite and reach TTS, causing pronunciation errors.
+///
+/// DO NOT REMOVE either validation layer.
 fn validate_and_rewrite_voice_text(
     config: &crate::infra::loader::config::RuntimeConfig,
     clients: &std::collections::HashMap<

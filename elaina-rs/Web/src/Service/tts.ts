@@ -69,6 +69,11 @@ export interface CompanionConfig {
   always_on_top?: boolean;
   window_size?: string;
   linux_window_mode?: string;
+  display_primary_language?: string;
+  display_subtitle_enabled?: boolean;
+  display_subtitle_language?: string;
+  display_emotion_decoration?: boolean;
+  tts_cross_engine_fallback?: boolean;
   roast: {
     interval_minutes: number;
     style: string;

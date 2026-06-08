@@ -956,6 +956,62 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
           </div>
 
           <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5 flex flex-col gap-3">
+            <div className="text-xs font-bold text-[var(--elaina-text-main)] border-b border-[var(--elaina-border-glass)] pb-2">显示与 TTS 语言</div>
+            <div className="grid grid-cols-[minmax(90px,auto)_1fr] gap-2.5 items-center">
+              <div className="text-[var(--elaina-text-muted)]">气泡主语言</div>
+              <select
+                value={runtimeConfig.companion.display_primary_language || "zh"}
+                onChange={(e) => onUpdateCompanion({ display_primary_language: e.target.value })}
+                className={modelInputClass}
+                title="气泡中主要显示的语言"
+              >
+                <option value="zh">中文</option>
+                <option value="ja">日本語</option>
+                <option value="en">English</option>
+              </select>
+              <div className="text-[var(--elaina-text-muted)]">字幕开关</div>
+              <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)]">
+                <input
+                  type="checkbox"
+                  checked={runtimeConfig.companion.display_subtitle_enabled ?? true}
+                  onChange={(e) => onUpdateCompanion({ display_subtitle_enabled: e.target.checked })}
+                />
+                <span>显示第二语言字幕</span>
+              </label>
+              <div className="text-[var(--elaina-text-muted)]">字幕语言</div>
+              <select
+                value={runtimeConfig.companion.display_subtitle_language || "ja"}
+                onChange={(e) => onUpdateCompanion({ display_subtitle_language: e.target.value })}
+                className={modelInputClass}
+                disabled={!(runtimeConfig.companion.display_subtitle_enabled ?? true)}
+                title="字幕显示的语言"
+              >
+                <option value="ja">日本語</option>
+                <option value="zh">中文</option>
+                <option value="en">English</option>
+              </select>
+              <div className="text-[var(--elaina-text-muted)]">情绪修饰</div>
+              <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)]">
+                <input
+                  type="checkbox"
+                  checked={runtimeConfig.companion.display_emotion_decoration ?? true}
+                  onChange={(e) => onUpdateCompanion({ display_emotion_decoration: e.target.checked })}
+                />
+                <span>允许颜文字/Emoji/情绪词显示</span>
+              </label>
+              <div className="text-[var(--elaina-text-muted)]">引擎回退</div>
+              <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)]">
+                <input
+                  type="checkbox"
+                  checked={runtimeConfig.companion.tts_cross_engine_fallback ?? true}
+                  onChange={(e) => onUpdateCompanion({ tts_cross_engine_fallback: e.target.checked })}
+                />
+                <span>TTS 主引擎失败时回退到备用引擎</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5 flex flex-col gap-3">
             <div className="text-xs font-bold text-[var(--elaina-text-main)] border-b border-[var(--elaina-border-glass)] pb-2">外观与身份</div>
             <div className="grid grid-cols-[minmax(80px,auto)_1fr] gap-2.5 items-center">
               <div className="text-[var(--elaina-text-muted)]">当前皮肤</div>
