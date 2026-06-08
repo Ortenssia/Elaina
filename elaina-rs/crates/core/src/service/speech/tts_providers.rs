@@ -497,8 +497,9 @@ async fn ensure_gpt_sovits_weights(
     let sovits_rel_path = format!("{}/{}", sovits_folder, parts[1]);
 
     // Log whether weight files exist on disk for diagnostics.
+    // Path must match TTS_SERVICES working_dir_rel for gpt-sovits-v2proplus.
     let root = crate::infra::loader::paths::get_project_root();
-    let engine_dir = root.join("elaina-rs").join("TTS").join("GPT-SoVITS-V2ProPlus");
+    let engine_dir = root.join("Voice").join("Engines").join("GPT-SoVITS");
     let gpt_disk = engine_dir.join(&gpt_rel_path);
     let sovits_disk = engine_dir.join(&sovits_rel_path);
     let previous_loaded = cache_map.lock().unwrap().get(provider).cloned();

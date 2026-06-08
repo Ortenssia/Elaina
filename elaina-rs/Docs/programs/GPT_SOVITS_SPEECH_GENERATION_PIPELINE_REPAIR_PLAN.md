@@ -1729,6 +1729,43 @@ Problems encountered:
   triggers negation detection. This is an acceptable trade-off — the typical negation
   forms ("don't", "do not", "stop") are correctly caught.
 
+### Additional Changes (post-Phase 5)
+
+**Diagnostic Logging:**
+- `tts.rs`: Added file-based TTS synthesis parameter log
+  (`Data/Runtime/tts_synthesis.log`) recording provider, language, mood,
+  text content, and reference audio path for every synthesis call.
+- `service.rs`: Added voice_text pipeline tracing logs at three stages:
+  before Reply Pipeline, after Reply Pipeline, after validation.
+- `tts_providers.rs`: Fixed weight file diagnostic path from
+  `elaina-rs/TTS/GPT-SoVITS-V2ProPlus` to `Voice/Engines/GPT-SoVITS`
+  (matching `TTS_SERVICES` spec).
+
+**Reference Audio Transcript Calibration:**
+- Root cause of GPT-SoVITS audio distortion identified: `prompt_text`
+  (used for timbre extraction) was a hardcoded default
+  `"他の受験生があまり幸いにも弱かったので"` that didn't match any
+  reference audio content.
+- Ran Whisper large-v3 (openai-whisper, CPU) on all 27 reference audio
+  files missing transcripts across 15 mood directories.
+- Generated accurate Japanese transcript files for each, ensuring
+  `prompt_text` correctly matches reference audio content.
+- Quality verified: all transcripts are natural Japanese matching the
+  spoken content (spot-checked Angry, Sad, Excited, Cold, Sarcastic).
+- Fixed `voice.yaml` Normal mood path: `ref/Normal/` → `ref/Neutral/`.
+
+**Startup Sync:**
+- Built `elaina-tauri.exe` (37.5MB) and synced to Windows Startup folder.
+
+**Real-run verification:**
+- Style-Bert smoke test: ✅ WAV generated (ja)
+- GPT-SoVITS smoke test: ✅ WAV generated (ja/zh/en trilingual)
+- Tauri app dialogue: ✅ synthesis confirmed via tts_synthesis.log,
+  WAV files validated (RIFF/WAVE headers, 177-778KB)
+- Audio quality after transcript fix: ✅ significantly improved
+  (prompt_text now matches reference audio content)
+
 Commit:
 
-- Phase 5: (to be committed)
+- Phase 5: `b01f807` — fix(tts): add per-engine model config, negation detection, and fallback audit fixes
+- Diagnostics + transcript: (to be committed)

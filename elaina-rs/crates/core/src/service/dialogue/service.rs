@@ -807,11 +807,33 @@ impl DialogueService {
             action_text: parsed.action_text,
         };
 
+        tracing::info!(
+            "Voice text before pipeline: lang={}, len={}, preview={:?}",
+            final_reply.voice_language,
+            final_reply.voice_text.chars().count(),
+            final_reply.voice_text.chars().take(40).collect::<String>()
+        );
+
         let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
         let _ = pipeline.process(&mut final_reply);
 
+        tracing::info!(
+            "Voice text after pipeline: lang={}, len={}, preview={:?}",
+            final_reply.voice_language,
+            final_reply.voice_text.chars().count(),
+            final_reply.voice_text.chars().take(40).collect::<String>()
+        );
+
         let defer_voice =
             validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut final_reply);
+
+        tracing::info!(
+            "Voice text after validate: lang={}, len={}, defer={}, preview={:?}",
+            final_reply.voice_language,
+            final_reply.voice_text.chars().count(),
+            defer_voice,
+            final_reply.voice_text.chars().take(40).collect::<String>()
+        );
 
         emit_semantic_events(
             &event_bus,
