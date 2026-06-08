@@ -283,19 +283,64 @@ pub async fn synthesize_gpt_sovits(
     language: &str,
     cancellation_flag: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<Vec<u8>> {
+    // ── Step 1: Server health pre-check ──
+    // Avoid blind weight-loading attempts against a dead server.
+    if !crate::service::speech::tts_service_manager::is_port_online(9880) {
+        tracing::warn!("GPT-SoVITS server unreachable at port 9880.");
+        return Err(crate::AppError::Api(
+            "GPT-SoVITS service is not reachable (port 9880). \
+             Please start the service in Settings > TTS.".into(),
+        ));
+    }
+
     let clean_text = text.trim();
     let lang = if language.is_empty() { "ja" } else { language };
 
-    let chunks = split_text_for_tts(clean_text, 90)
+    // ── Step 3: Validate reference audio before synthesis ──
+    let ref_size = std::fs::metadata(ref_audio)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if ref_size < 1024 {
+        return Err(crate::AppError::Api(format!(
+            "Reference audio at {} is missing or too small ({} bytes). \
+             Please check Characters/Elaina/Voice/ref/.",
+            ref_audio.display(),
+            ref_size
+        )));
+    }
+    let transcript_path = ref_audio.with_file_name(format!(
+        "{}_transcript.txt",
+        ref_audio
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+    ));
+    if !transcript_path.exists() {
+        tracing::warn!(
+            "Transcript file missing for ref audio {}: using default prompt. \
+             Create {} for better synthesis quality.",
+            ref_audio.display(),
+            transcript_path.display()
+        );
+    }
+
+    // ── Step 5: Sentence-based chunking with 200-char upper limit ──
+    let chunks = split_text_for_tts(clean_text, 200)
         .into_iter()
         .filter(|chunk| {
             if !is_speakable_text(chunk) {
                 return false;
             }
-            if lang == "ja"
+            // For Japanese-language chunks, require at least some kana.
+            // For Chinese/English chunks, no kana check needed.
+            let chunk_lang = detect_chunk_language(chunk, lang);
+            if chunk_lang == "ja"
                 && !chunk
                     .chars()
-                    .any(|c| matches!(c, '\u{3040}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}'))
+                    .any(|c| matches!(c,
+                        '\u{3040}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}'
+                        | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}'
+                    ))
             {
                 return false;
             }
@@ -314,8 +359,9 @@ pub async fn synthesize_gpt_sovits(
     let base_url = "http://127.0.0.1:9880";
     ensure_gpt_sovits_weights(provider, model_identity, base_url).await?;
 
+    // ── Step 6: Extended HTTP timeout (180s for GPT-SoVITS) ──
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(90))
+        .timeout(std::time::Duration::from_secs(180))
         .build()?;
 
     let mut audio_chunks = Vec::with_capacity(chunks.len());
@@ -341,6 +387,20 @@ pub async fn synthesize_gpt_sovits(
             chunk.chars().take(24).collect::<String>()
         );
 
+        // ⚠️ CRITICAL INVARIANT: prompt_lang and prompt_text MUST match the spoken
+        // language of ref_audio, NOT the target synthesis language (text_lang).
+        //
+        // GPT-SoVITS uses prompt_lang + prompt_text to perform timbre extraction
+        // from ref_audio. If prompt_lang doesn't match the actual audio content,
+        // the timbre extraction fails and output quality degrades catastrophically.
+        //
+        // Since all reference audio for Elaina is Japanese:
+        //   prompt_lang  = "ja"          (ALWAYS, regardless of text_lang)
+        //   prompt_text  = Japanese transcript of ref_audio
+        //   text_lang    = varies ("ja", "zh", "en") per chunk content
+        //
+        // Do NOT change prompt_lang to track text_lang or tts_speech_language.
+        // See Design Decision D-3 in the repair plan for rationale.
         let body = serde_json::json!({
             "text": chunk,
             "text_lang": chunk_lang,
@@ -435,31 +495,56 @@ async fn ensure_gpt_sovits_weights(
     let (gpt_folder, sovits_folder) = ("GPT_weights_v2ProPlus", "SoVITS_weights_v2ProPlus");
     let gpt_rel_path = format!("{}/{}", gpt_folder, parts[0]);
     let sovits_rel_path = format!("{}/{}", sovits_folder, parts[1]);
+
+    // Log whether weight files exist on disk for diagnostics.
+    let root = crate::infra::loader::paths::get_project_root();
+    let engine_dir = root.join("elaina-rs").join("TTS").join("GPT-SoVITS-V2ProPlus");
+    let gpt_disk = engine_dir.join(&gpt_rel_path);
+    let sovits_disk = engine_dir.join(&sovits_rel_path);
+    let previous_loaded = cache_map.lock().unwrap().get(provider).cloned();
+
+    tracing::info!(
+        "GPT-SoVITS weight activation for {provider}:\n\
+         \x20 GPT weight: {gpt_rel_path} (exists: {})\n\
+         \x20 SoVITS weight: {sovits_rel_path} (exists: {})\n\
+         \x20 Previously loaded: {:?}",
+        gpt_disk.exists(),
+        sovits_disk.exists(),
+        previous_loaded
+    );
+
     let base_url = base_url.trim_end_matches('/');
     let set_gpt_url = format!("{base_url}/set_gpt_weights?weights_path={gpt_rel_path}");
     let set_sovits_url = format!("{base_url}/set_sovits_weights?weights_path={sovits_rel_path}");
 
-    tracing::info!(
-        "Setting GPT-SoVITS weights for {}: gpt={}, sovits={}",
-        provider,
-        gpt_rel_path,
-        sovits_rel_path
-    );
     let client = reqwest::Client::new();
-    let gpt_ok = weight_update_succeeded(&client, provider, "gpt", &set_gpt_url).await;
-    let sovits_ok = if gpt_ok {
-        weight_update_succeeded(&client, provider, "sovits", &set_sovits_url).await
+    let gpt_result = weight_update_with_diagnostics(&client, provider, "gpt", &set_gpt_url).await;
+    let sovits_result = if gpt_result.is_ok() {
+        weight_update_with_diagnostics(&client, provider, "sovits", &set_sovits_url).await
     } else {
-        false
+        Err(format!("GPT weight activation failed; SoVITS not attempted"))
     };
 
-    if !gpt_ok || !sovits_ok {
+    if gpt_result.is_err() || sovits_result.is_err() {
+        let gpt_status = match &gpt_result {
+            Ok(()) => "ok".to_string(),
+            Err(e) => format!("FAILED — {e}"),
+        };
+        let sovits_status = match &sovits_result {
+            Ok(()) => "ok".to_string(),
+            Err(e) => format!("FAILED — {e}"),
+        };
         return Err(crate::AppError::Api(format!(
-            "GPT-SoVITS weight activation failed for {} (gpt={}, sovits={}). \
-             Cache not updated; next call will retry.",
-            provider,
-            if gpt_ok { "ok" } else { "FAILED" },
-            if sovits_ok { "ok" } else { "FAILED" },
+            "GPT-SoVITS weight activation failed for {provider}:\n\
+             \x20 GPT weight ({gpt_rel_path}): {gpt_status}\n\
+             \x20 SoVITS weight ({sovits_rel_path}): {sovits_status}\n\
+             \x20 GPT file exists on disk: {}\n\
+             \x20 SoVITS file exists on disk: {}\n\
+             \x20 Previously loaded: {:?}\n\
+             \x20 Cache not updated; next call will retry.",
+            gpt_disk.exists(),
+            sovits_disk.exists(),
+            previous_loaded
         )));
     }
 
@@ -470,34 +555,36 @@ async fn ensure_gpt_sovits_weights(
     Ok(())
 }
 
-async fn weight_update_succeeded(
+/// Attempt a weight update and return detailed diagnostics on failure.
+async fn weight_update_with_diagnostics(
     client: &reqwest::Client,
     provider: &str,
     weight_kind: &str,
     url: &str,
-) -> bool {
+) -> std::result::Result<(), String> {
     match client.get(url).send().await {
-        Ok(response) if response.status().is_success() => true,
+        Ok(response) if response.status().is_success() => Ok(()),
         Ok(response) => {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
+            let detail = format!("HTTP {status} — {body}");
             tracing::error!(
-                "GPT-SoVITS set_{}_weights failed ({}): status={}, body={}",
+                "GPT-SoVITS set_{}_weights failed ({}): {}",
                 weight_kind,
                 provider,
-                status,
-                body
+                detail
             );
-            false
+            Err(detail)
         }
         Err(error) => {
+            let detail = format!("{error}");
             tracing::error!(
                 "GPT-SoVITS set_{}_weights request error ({}): {}",
                 weight_kind,
                 provider,
-                error
+                detail
             );
-            false
+            Err(detail)
         }
     }
 }
@@ -851,21 +938,84 @@ fn detect_chunk_language(chunk: &str, configured_lang: &str) -> &'static str {
     }
 }
 
+/// Split text into chunks suitable for TTS synthesis.
+///
+/// Strategy: accumulate complete sentences until the chunk reaches
+/// `max_chars`. If a single sentence exceeds `max_chars`, split it
+/// at punctuation sub-boundaries (、，,…) or character boundaries.
+/// Never splits mid-sentence when the sentence fits within the limit.
 fn split_text_for_tts(text: &str, max_chars: usize) -> Vec<String> {
     let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if normalized.is_empty() {
         return vec![];
     }
 
+    // Step 1: split into sentences by terminal punctuation.
+    // Preserve the punctuation with its sentence.
+    let sentence_endings = ['。', '！', '？', '!', '?', '.'];
+    let mut sentences: Vec<String> = Vec::new();
+    let mut current_sentence = String::new();
+    for ch in normalized.chars() {
+        current_sentence.push(ch);
+        if sentence_endings.contains(&ch) {
+            sentences.push(current_sentence.trim().to_string());
+            current_sentence.clear();
+        }
+    }
+    if !current_sentence.trim().is_empty() {
+        sentences.push(current_sentence.trim().to_string());
+    }
+
+    // Step 2: accumulate sentences into chunks up to max_chars.
+    let mut chunks: Vec<String> = Vec::new();
+    let mut current_chunk = String::new();
+    for sentence in sentences {
+        let sentence_len = sentence.chars().count();
+
+        // If a single sentence exceeds max_chars, split it at
+        // sub-boundaries (、，,…) or character boundaries.
+        if sentence_len > max_chars {
+            // Flush current chunk first.
+            if !current_chunk.trim().is_empty() {
+                chunks.push(current_chunk.trim().to_string());
+                current_chunk.clear();
+            }
+            // Split the oversized sentence.
+            let sub_chunks = split_oversized_sentence(&sentence, max_chars);
+            chunks.extend(sub_chunks);
+            continue;
+        }
+
+        // If adding this sentence would exceed max_chars, start a new chunk.
+        if current_chunk.chars().count() + sentence_len > max_chars
+            && !current_chunk.trim().is_empty()
+        {
+            chunks.push(current_chunk.trim().to_string());
+            current_chunk.clear();
+        }
+
+        current_chunk.push_str(&sentence);
+    }
+
+    if !current_chunk.trim().is_empty() {
+        chunks.push(current_chunk.trim().to_string());
+    }
+
+    chunks
+}
+
+/// Split a single sentence that exceeds max_chars into smaller chunks.
+/// Tries to break at sub-sentence punctuation (、，,…), falling back
+/// to character-boundary splitting.
+fn split_oversized_sentence(sentence: &str, max_chars: usize) -> Vec<String> {
+    let sub_breaks = ['、', '，', ',', '…'];
     let mut chunks = Vec::new();
     let mut current = String::new();
-    for ch in normalized.chars() {
+    for ch in sentence.chars() {
         current.push(ch);
-        let is_break = matches!(
-            ch,
-            '。' | '！' | '？' | '!' | '?' | '、' | ',' | '，' | '…' | '.'
-        );
-        if current.chars().count() >= max_chars || (is_break && current.chars().count() >= 28) {
+        if current.chars().count() >= max_chars
+            || (sub_breaks.contains(&ch) && current.chars().count() >= max_chars / 2)
+        {
             chunks.push(current.trim().to_string());
             current.clear();
         }
