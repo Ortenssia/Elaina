@@ -11,17 +11,27 @@ pub async fn dispatch_app_command(
     state: State<'_, ManagedAppState>,
     command: AppCommand,
 ) -> Result<CommandResult, String> {
-    let (runtime, session_id) = {
-        let state = state.lock().map_err(|e| format!("Lock poisoned: {e}"))?;
-        let ctx = state.app_context.as_ref().ok_or("App not bootstrapped")?;
-        let session_id = ctx
-            .config
-            .read()
-            .map_err(|_| "Config poisoned")?
-            .companion
-            .session_id
-            .clone();
-        (ctx.runtime.clone(), session_id)
+    let mut retries = 0;
+    let (runtime, session_id) = loop {
+        let ctx_opt = {
+            let state_guard = state.lock().map_err(|e| format!("Lock poisoned: {e}"))?;
+            state_guard.app_context.clone()
+        };
+        if let Some(ctx) = ctx_opt {
+            let session_id = ctx
+                .config
+                .read()
+                .map_err(|_| "Config poisoned")?
+                .companion
+                .session_id
+                .clone();
+            break (ctx.runtime.clone(), session_id);
+        }
+        if retries > 150 {
+            return Err("App not bootstrapped".to_string());
+        }
+        retries += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     };
 
     let command = enrich_transport_command(command, &session_id);
@@ -111,10 +121,20 @@ pub async fn dispatch_mobile_command(
     state: State<'_, ManagedAppState>,
     envelope: MobileCommandEnvelope,
 ) -> Result<CommandResult, String> {
-    let runtime = {
-        let state = state.lock().map_err(|e| format!("Lock poisoned: {e}"))?;
-        let ctx = state.app_context.as_ref().ok_or("App not bootstrapped")?;
-        ctx.runtime.clone()
+    let mut retries = 0;
+    let runtime = loop {
+        let ctx_opt = {
+            let state_guard = state.lock().map_err(|e| format!("Lock poisoned: {e}"))?;
+            state_guard.app_context.clone()
+        };
+        if let Some(ctx) = ctx_opt {
+            break ctx.runtime.clone();
+        }
+        if retries > 150 {
+            return Err("App not bootstrapped".to_string());
+        }
+        retries += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     };
 
     let auth_token = std::env::var("ELAINA_MOBILE_AUTH_TOKEN").unwrap_or_default();

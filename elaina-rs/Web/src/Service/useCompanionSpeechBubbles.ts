@@ -3,6 +3,7 @@ import { bubbleDurationForText } from "./dialogue";
 
 export const useCompanionSpeechBubbles = () => {
   const [bubbleText, setBubbleText] = useState("");
+  const [bubbleSubtitleText, setBubbleSubtitleText] = useState("");
   const [bubbleActionText, setBubbleActionText] = useState("");
   const [bubbleVisible, setBubbleVisible] = useState(false);
   const [userBubbleText, setUserBubbleText] = useState("");
@@ -78,6 +79,7 @@ export const useCompanionSpeechBubbles = () => {
     bubbleTextRef.current = "";
     setBubbleActionText("");
     setBubbleText("");
+    setBubbleSubtitleText("");
     setBubbleVisible(false);
   }, [clearBubbleTimer]);
 
@@ -90,6 +92,7 @@ export const useCompanionSpeechBubbles = () => {
 
   return {
     bubbleText,
+    bubbleSubtitleText,
     bubbleActionText,
     bubbleVisible,
     userBubbleText,
@@ -101,6 +104,7 @@ export const useCompanionSpeechBubbles = () => {
     scheduleBubbleHide,
     setBubbleActionText,
     setBubbleText,
+    setBubbleSubtitleText,
     setBubbleVisible,
     showBubble,
     showUserBubble,

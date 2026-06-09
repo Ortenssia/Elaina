@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { commandBus } from "../Service/commandBus";
 import { LoadingStyles } from "./Loading/LoadingAnimation";
+import { warmupOpeningPool, getRandomOpening } from "../Service/openingGenerator";
 import { LoadingSteps } from "./Loading/LoadingSteps";
 
 export interface LoadingStep {
@@ -27,22 +28,15 @@ interface Props {
   model: LoadingScreenModel;
 }
 
-const OPENING_LINES = [
-  "在那个和平国洛贝塔里，有一位14岁就通过了魔术考试、成为史上最年轻见习魔女的少女。这位才华横溢、前途无量的美少女，究竟会是谁呢？——没错，就是本小姐！✨",
-  "戴着这枚彰显魔女（魔女）身份的胸针，披着一头灰色秀发（灰色の髪），其美貌与才能散发的光芒，连太阳见了都不由眯起眼睛的美女，究竟是谁呢？——没错，就是本小姐（私です）——『灰の魔女（灰之魔女）』。",
-  "这位不输给色彩斑斓的鲜花，美得如花般绽放的人是谁呢？——没错，就是本小姐（私です）——『灰の魔女（灰之魔女）』。",
-  "有人说，旅途中最美的风景，不是山川大地，而是走在路上那个灰发少女（灰色の髪の少女）的背影——当然，那个人就是本小姐（私保存）。",
-  "无论走到哪里，都会让周围的空气变得明亮起来；无论遇到什么，都能以优雅从容的姿态化解——这样完美的少女，就是本小姐（私です）——「灰の魔女（灰之魔女）」。",
-];
-
 export default function LoadingScreen({ actions, model }: Props) {
   const { steps, visible, launchMode = "prod" } = model;
   const { onAnimationEnd } = actions ?? {};
   const [fadingOut, setFadingOut] = useState(false);
   const [hidden, setHidden] = useState(false);
-  const [openingLine] = useState(
-    () => OPENING_LINES[Math.floor(Math.random() * OPENING_LINES.length)]
-  );
+  const [openingLine] = useState(() => {
+    warmupOpeningPool(30);
+    return getRandomOpening().zh;
+  });
   const [displayedText, setDisplayedText] = useState("");
   const [textDone, setTextDone] = useState(false);
   const typingRef = useRef<number | null>(null);

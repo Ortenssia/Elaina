@@ -14,6 +14,7 @@ interface UseCompanionStageBindingParams {
   buildMark: string;
   bubbleActionText: string;
   bubbleText: string;
+  bubbleSubtitleText: string;
   bubbleVisible: boolean;
   cameraOpen: boolean;
   cameraVideoRef: RefObject<HTMLVideoElement | null>;
@@ -61,6 +62,7 @@ export const useCompanionStageBinding = ({
   buildMark,
   bubbleActionText,
   bubbleText,
+  bubbleSubtitleText,
   bubbleVisible,
   cameraOpen,
   cameraVideoRef,
@@ -114,6 +116,7 @@ export const useCompanionStageBinding = ({
     buildMark,
     bubbleActionText,
     bubbleText,
+    bubbleSubtitleText,
     bubbleVisible,
     cameraOpen,
     submissionLocked,

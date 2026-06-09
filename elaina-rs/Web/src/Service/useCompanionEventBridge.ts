@@ -12,6 +12,7 @@ import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 interface CompanionDialogueStreamController {
   appendJa: (text: string) => void;
   appendZh: (text: string) => void;
+  appendEn: (text: string) => void;
   beginStream: (mood?: string, operationId?: string) => void;
   clearIdleTimer: () => void;
   finish: (speak?: boolean) => { hasVoice: boolean; mood: string; speech: string };
@@ -204,6 +205,11 @@ export const useCompanionEventBridge = ({
     if (effect.jaText) {
       streamOpenRef.current = true;
       dialogueStream.appendJa(effect.jaText);
+      scheduleDialogueIdleFinish(8000);
+    }
+    if (effect.enText) {
+      streamOpenRef.current = true;
+      dialogueStream.appendEn(effect.enText);
       scheduleDialogueIdleFinish(8000);
     }
     if (effect.action) {

@@ -15,6 +15,7 @@ export interface CompanionStageModel {
   buildMark: string;
   bubbleActionText: string;
   bubbleText: string;
+  bubbleSubtitleText: string;
   bubbleVisible: boolean;
   cameraOpen: boolean;
   submissionLocked: boolean;
@@ -385,6 +386,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     buildMark,
     bubbleActionText,
     bubbleText,
+    bubbleSubtitleText,
     bubbleVisible,
     cameraOpen,
     submissionLocked,
@@ -565,6 +567,7 @@ export default function CompanionStage(props: CompanionStageProps) {
         <SpeechBubble
             bubbleVisible={bubbleVisible || isLayoutEditable}
             bubbleText={bubbleText || (isLayoutEditable ? "这是一条魔女气泡示例，用于调整布局位置。" : "")}
+            subtitleText={bubbleSubtitleText}
             actionText={bubbleActionText}
             onStopAudio={actions.onStopAudio}
             hasActiveAudio={model.hasActiveAudio}

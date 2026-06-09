@@ -5,6 +5,7 @@ import type { RuntimeConfig } from "./tts";
 import type { AudioStopReason } from "./audio";
 import { shouldArmLongHoverGreeting } from "./hoverGreetingPolicy";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
+import { getRandomOpening, findAuthoritativeMatch, warmupOpeningPool } from "./openingGenerator";
 
 interface CompanionInteractionAudio {
   playWav: (wavPath: string, callbacks?: CompanionAudioPlaybackCallbacks) => void;
@@ -123,70 +124,21 @@ export const useCompanionInteractions = ({
   };
 
   const showWelcomeBubble = (prechosenLine?: string) => {
-    const hairs = ["灰色长发", "微风拂过的灰色秀发", "宛如丝绸般的灰发"];
-    const hairsJa = ["灰色の長い髪", "風になびく美しい灰色の髪", "シルクのような灰色の髪"];
-    const actions = [
-      { zh: "乘着扫帚飞翔在晴空之中", ja: "箒に乗って青空を飛んでいる" },
-      { zh: "漫步在充满异国情调的古老街道上", ja: "異国情緒あふれる古い街並みを歩いている" },
-      { zh: "坐在安静的书屋角落静静看书", ja: "静かな書斎の片隅で本を読んでいる" },
-    ];
-    const qualities = [
-      { zh: "美貌绝伦、连盛开的百花见了都自惭形秽", ja: "息をのむほど美しく、咲き誇る百花さえも羨む" },
-      { zh: "才华横溢且气质高雅", ja: "性能に溢れ、非常にエレガント" },
-      { zh: "聪明伶俐且举世无双", ja: "聡明で、この世に二つとない" },
-    ];
+    // Lazy-init the opening pool (authoritative + template-generated, cached in memory)
+    warmupOpeningPool(30);
 
-    const hairIdx = Math.floor(Math.random() * hairs.length);
-    const actionIdx = Math.floor(Math.random() * actions.length);
-    const qualityIdx = Math.floor(Math.random() * qualities.length);
+    let chosen = prechosenLine
+      ? (findAuthoritativeMatch(prechosenLine) ?? getRandomOpening())
+      : getRandomOpening();
 
-    const dynamicOpening = {
-      zh: `在某个地方有一位旅人。她有着${hairs[hairIdx]}，此时正${actions[actionIdx].zh}。这位${qualities[qualityIdx].zh}的魔女，究竟是谁呢？——没错，就是本小姐（私です）。✨`,
-      ja: `あるところに一人の旅人がいました。${hairsJa[hairIdx]}で、ちょうど${actions[actionIdx].ja}ところです。この${qualities[qualityIdx].ja}魔女は，いったい誰でしょうか？——そう、私意です。`,
-    };
-
-    const staticOpenings = [
-      {
-        zh: "在那个和平国洛贝塔里，有一位14岁就通过了魔术考试、成为史上最年轻见习魔女的少女。这位才华横溢、前途无量的美少女，究竟会是谁呢？——没错，就是本小姐！✨",
-        ja: "平和国ロベッタに、14歳で魔術試験に合格した、史上最年少の見習い魔女がいます。そう、いったい誰でしょうか？——そう、私です！",
-      },
-      {
-        zh: "戴着这枚彰显魔女（魔女）身份的胸针，披着一头灰色秀发（灰色の髪），其美貌与才能散发的光芒，连太阳见了都不由眯起眼睛的美女，究竟是谁呢？——没错，就是本小姐（私です）——『灰の魔女（灰之魔女）』。",
-        ja: "この魔女の証であるブローチを付け、灰色の長い髪をなびかせ、その美貌と才能の輝きに太陽も目を細める美女は、いったい誰でしょうか？——そう、私です。",
-      },
-      {
-        zh: "这位不输给色彩斑斓的鲜花，美得如花般绽放的人是谁呢？——没错，就是本小姐（私です）——『灰の魔女（灰之魔女）』。",
-        ja: "色とりどりの花に負けないほど、花のように美しく咲いているこの人は誰でしょうか？——そう、私です。",
-      },
-      {
-        zh: "有人说，旅途中最美的风景，不是山川大地，而是走在路上那个灰发少女（灰色の髪の少女）的背影——当然，那个人就是本小姐（私です）。",
-        ja: "旅の途中で最も美しい景色は、山や川ではなく、道を歩くあの灰色の髪の少女の後ろ姿だと言う人がいます——当然、その人は私です。",
-      },
-      {
-        zh: "无论走到哪里，都会让周围的空气变得明亮起来；无论遇到什么，都能以优雅从容的姿态化解——这样完美的少女，就是本小姐（私です）——「灰の魔女（灰之魔女）」。",
-        ja: "どこへ行っても周囲の空気を明るくし、何があっても優雅で落ち着いた態度で解決する——そんな完璧な少女は、私です。「灰の魔女」。",
-      },
-    ];
-
-    let chosen = dynamicOpening;
-    if (prechosenLine) {
-      const matched = staticOpenings.find(
-        (opening) =>
-          prechosenLine.startsWith(opening.zh.slice(0, 10)) ||
-          opening.zh.startsWith(prechosenLine.slice(0, 10)),
-      );
-      if (matched) {
-        chosen = matched;
-      }
-    } else {
-      chosen = Math.random() < 0.3
-        ? dynamicOpening
-        : staticOpenings[Math.floor(Math.random() * staticOpenings.length)];
-    }
+    const voiceLang = runtimeConfig?.companion.tts_speech_language ?? 'ja';
+    const voiceText = voiceLang === 'en' ? chosen.en
+      : voiceLang === 'zh' ? chosen.zh
+      : chosen.ja;
 
     bubbles.showBubble(chosen.zh, 12000);
     if (voiceEnabled) {
-      void speakText(chosen.ja, "Proud");
+      void speakText(voiceText, chosen.mood);
     }
   };
 

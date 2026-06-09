@@ -86,6 +86,7 @@ export function MainWindow() {
   const speechBubbles = useCompanionSpeechBubbles();
   const {
     bubbleText,
+    bubbleSubtitleText,
     bubbleActionText,
     bubbleVisible,
     userBubbleText,
@@ -154,6 +155,10 @@ export function MainWindow() {
     ttsSpeechLanguage: runtimeConfig?.companion.tts_speech_language ?? "ja",
     voiceEnabled,
     responseDisplayMode: runtimeConfig?.companion.response_display_mode ?? "voice_sync",
+    displayPrimaryLanguage: runtimeConfig?.companion.display_primary_language ?? "zh",
+    displaySubtitleEnabled: runtimeConfig?.companion.display_subtitle_enabled ?? true,
+    displaySubtitleLanguage: runtimeConfig?.companion.display_subtitle_language ?? "ja",
+    displayEmotionDecoration: runtimeConfig?.companion.display_emotion_decoration ?? true,
   });
 
   const scheduleBubbleHide = (durationMs?: number) => {
@@ -275,6 +280,7 @@ export function MainWindow() {
     buildMark: BUILD_MARK,
     bubbleActionText,
     bubbleText,
+    bubbleSubtitleText,
     bubbleVisible,
     cameraOpen,
     cameraVideoRef,

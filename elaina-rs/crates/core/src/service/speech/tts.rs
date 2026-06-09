@@ -208,47 +208,29 @@ impl TtsService {
         let cache_key = format!("elaina_rs_{:016x}.{ext}", cache_hash);
         let cache_path = self.cache_dir.join(&cache_key);
 
-        if cache_path.exists() && cache_path.metadata().map(|m| m.len()).unwrap_or(0) > 1024 {
-            return Ok(cache_path.to_string_lossy().to_string());
-        }
-
-        tracing::info!(
-            "TTS synthesis requested: provider={}, language={}, mood={}, text_len={}, ref={}, preview={:?}",
-            provider,
-            voice_lang,
-            mood,
-            clean.len(),
-            ref_audio.display(),
-            clean.chars().take(80).collect::<String>()
-        );
-
-        // Diagnostic: write synthesis params to file for debugging
+        // Always log every synthesis request (before cache check)
         if let Ok(log_dir) = std::env::var("ELAINA_TTS_LOG_DIR")
             .or_else(|_| Ok::<String, std::env::VarError>(crate::infra::loader::paths::get_project_root()
                 .join("Data/Runtime")
                 .to_string_lossy()
                 .to_string()))
         {
-            let log_path = std::path::PathBuf::from(&log_dir)
-                .join("tts_synthesis.log");
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_path)
-            {
+            let log_path = std::path::PathBuf::from(&log_dir).join("tts_synthesis.log");
+            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
                 use std::io::Write;
                 let _ = writeln!(
                     file,
-                    "{}|provider={}|lang={}|mood={}|text_len={}|ref={}|text={}",
+                    "{}|provider={}|lang={}|mood={}|text_len={}|ref={}|cached={}|text={}",
                     chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S"),
-                    provider,
-                    voice_lang,
-                    mood,
-                    clean.len(),
-                    ref_audio.display(),
+                    provider, voice_lang, mood, clean.len(), ref_audio.display(),
+                    cache_path.exists() && cache_path.metadata().map(|m| m.len()).unwrap_or(0) > 1024,
                     clean
                 );
             }
+        }
+
+        if cache_path.exists() && cache_path.metadata().map(|m| m.len()).unwrap_or(0) > 1024 {
+            return Ok(cache_path.to_string_lossy().to_string());
         }
 
         let provider_id = format!("provider.{provider}");

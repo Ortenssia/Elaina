@@ -37,6 +37,7 @@ export interface ObjectRuntimeEffect {
   dialogueBeginMood?: string;
   zhText?: string;
   jaText?: string;
+  enText?: string;
   action?: string;
   mood?: string;
   intimacy?: number | null;
@@ -105,6 +106,10 @@ export const applyObjectRuntimeEvent = (
       if (eventName === "ja_sentence") {
         const text = typeof payload.text === "string" ? payload.text : "";
         return { operationId, role, phase: "delta", jaText: text, statusText: "responding" };
+      }
+      if (eventName === "en_token") {
+        const text = typeof payload.text === "string" ? payload.text : "";
+        return { operationId, role, phase: "delta", enText: text, statusText: "responding" };
       }
       if (eventName === "action_changed") {
         const action = typeof payload.action === "string" ? payload.action : "none";

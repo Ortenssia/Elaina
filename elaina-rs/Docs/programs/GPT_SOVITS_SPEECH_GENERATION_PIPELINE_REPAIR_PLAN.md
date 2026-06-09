@@ -1769,3 +1769,4 @@ Commit:
 
 - Phase 5: `b01f807` — fix(tts): add per-engine model config, negation detection, and fallback audit fixes
 - Diagnostics + transcript: (to be committed)
+- Phase 6: feat: implement trilingual synthesis, subtitle UI, and fix app init race condition

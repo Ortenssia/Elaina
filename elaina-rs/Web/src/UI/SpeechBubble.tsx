@@ -12,11 +12,12 @@ interface SpeechBubbleProps {
   hasActiveAudio?: boolean;
   bubbleVisible: boolean;
   bubbleText: string;
+  subtitleText?: string;
   actionText?: string;
 }
 
 export default function SpeechBubble(props: SpeechBubbleProps) {
-  const { bubbleVisible, bubbleText, actionText, onStopAudio, hasActiveAudio } = props;
+  const { bubbleVisible, bubbleText, subtitleText, actionText, onStopAudio, hasActiveAudio } = props;
   const actionLabel = labelForAction(actionText ?? "none");
   const bubbleRef = useRef<HTMLDivElement | null>(null);
   const textScrollRef = useRef<HTMLDivElement | null>(null);
@@ -25,7 +26,7 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
     const textScroll = textScrollRef.current;
     if (!bubbleVisible || !textScroll) return;
     followLatestBubbleText(textScroll);
-  }, [bubbleText, bubbleVisible]);
+  }, [bubbleText, subtitleText, bubbleVisible]);
 
   useEffect(() => {
     const bubbleEl = bubbleRef.current;
@@ -80,7 +81,14 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
         ref={textScrollRef}
         className="max-h-[min(52vh,30rem)] min-h-0 overflow-y-auto overscroll-contain pr-2 scrollbar-thin scrollbar-thumb-[var(--elaina-primary)]"
       >
-        <p className="whitespace-pre-wrap break-words text-[var(--elaina-text-main)] text-[13px] font-semibold leading-loose font-serif tracking-wide drop-shadow-[0_2px_4px_rgba(0,0,0,0.5)]">{bubbleText}</p>
+        <p className="whitespace-pre-wrap break-words text-[var(--elaina-text-main)] text-[13px] font-semibold leading-loose font-serif tracking-wide drop-shadow-[0_2px_4px_rgba(0,0,0,0.5)]">
+          {bubbleText}
+        </p>
+        {subtitleText && (
+          <p className="mt-2 whitespace-pre-wrap break-words text-[var(--elaina-text-muted)] text-[11px] font-normal leading-relaxed drop-shadow-[0_1px_2px_rgba(0,0,0,0.3)]">
+            {subtitleText}
+          </p>
+        )}
       </div>
       {actionLabel && (
         <div className="mt-3 inline-flex max-w-full rounded-full border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/80 px-3 py-1 text-[11px] font-semibold text-[var(--elaina-gold)] shadow-[0_0_8px_var(--elaina-gold-glow)]">

@@ -1,20 +1,47 @@
 import { isGptSovitsProvider, isJapaneseOnlyTtsProvider } from "./tts";
 
-export const renderInteractionText = (mode: string, zh: string, ja: string) => {
-  if (mode === "ja") return ja || zh;
-  if (mode === "bilingual") {
-    if (zh && ja) return `${zh}\n\n${ja}`;
-    return zh || ja;
+export const renderInteractionText = (
+  _mode: string,
+  zh: string,
+  ja: string,
+  en: string = "",
+  primaryLang: string = "zh",
+  subtitleEnabled: boolean = true,
+  subtitleLang: string = "ja",
+  emotionDecoration: boolean = true,
+): { text: string; subtitle?: string } => {
+  let primaryText = primaryLang === "ja" ? ja || zh : primaryLang === "en" ? en || ja || zh : zh || ja;
+  let subtitleText = subtitleLang === "ja" ? ja : subtitleLang === "en" ? en : zh;
+
+  if (subtitleLang === primaryLang) subtitleText = "";
+  if (!subtitleEnabled) subtitleText = "";
+  if (primaryText === subtitleText) subtitleText = "";
+
+  if (!emotionDecoration) {
+    primaryText = stripEmotion(primaryText);
+    subtitleText = subtitleText ? stripEmotion(subtitleText) : "";
   }
-  return zh;
+
+  return { text: primaryText, subtitle: subtitleText };
 };
 
-export const currentSpeechText = (language: string, zh: string, ja: string, provider?: string) => {
+const stripEmotion = (text: string) => {
+  return text
+    .replace(/~|～/g, "")
+    .replace(/\*.*?\*/g, "") // remove asterisks actions
+    .replace(/\(.*?\)/g, "") // remove parenthesis actions
+    .replace(/（.*?）/g, "")
+    .replace(/[^\p{L}\p{N}\p{P}\p{Z}]/gu, "") // strip emojis
+    .trim();
+};
+
+export const currentSpeechText = (language: string, zh: string, ja: string, en: string = "", provider?: string) => {
   const zhCandidate = normalizeSpeakableText(zh);
   const jaCandidate = normalizeSpeakableText(ja);
+  const enCandidate = normalizeSpeakableText(en);
   if (isJapaneseOnlyTtsProvider(provider)) return jaCandidate;
   if (language === "zh") return zhCandidate || jaCandidate;
-  if (language === "en") return jaCandidate || zhCandidate;
+  if (language === "en") return enCandidate || jaCandidate || zhCandidate;
   // Default: "ja" or any unrecognized value
   if (isGptSovitsProvider(provider)) return jaCandidate;
   return jaCandidate || zhCandidate;
