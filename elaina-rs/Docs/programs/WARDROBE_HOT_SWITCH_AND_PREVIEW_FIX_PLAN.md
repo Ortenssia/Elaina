@@ -276,5 +276,8 @@ Runtime verification: Launch app to confirm:
 - [ ] All previews have transparent backgrounds
 - [ ] Skin switch → mascot updates without page reload
 
-Changed: All 6 steps implemented.
-Commit: All steps committed (5 commits).
+Changed: All 6 steps implemented + post-plan fix for tauri.conf.json resource path.
+
+Post-plan fix: `tauri.conf.json` resource path corrected from `../../` to `../../../` (tauri crate is at `crates/tauri/`, need 3 levels up to reach project root where `requirements-psd.txt` is).
+
+Commit: All steps committed (6 commits + path fix).
