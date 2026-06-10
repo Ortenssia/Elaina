@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useCallback, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import CompanionStage from "./UI/CompanionStage";
 import DialoguePlatform from "./UI/DialoguePlatform";
@@ -29,6 +29,16 @@ import SetupWizard from "./UI/SetupWizard";
 import { useConfirmable } from "./UI/Settings/useConfirmable";
 import type { CompanionSpeechStopAction } from "./UI/SpeechBubble";
 import { commandBus } from "./Service/commandBus";
+
+export interface ActiveBubble {
+  id: string;
+  capabilityId: string;
+  label: string;
+  emoji: string;
+  angle: number;
+  distance: number;
+  spawnedAt: number;
+}
 
 const BUILD_MARK = "rs-ui-2026-05-26-voice-interactive";
 
@@ -74,6 +84,68 @@ export function MainWindow() {
     voiceEnabled,
     windowHovered,
   } = presentation;
+
+  // ── Capability bubbles (agent能力气泡) ────────────────────────────
+  const [activeCapabilityBubbles, setActiveCapabilityBubbles] = useState<Map<string, ActiveBubble>>(new Map());
+
+  const addCapabilityBubble = useCallback((capabilityId: string, label: string, emoji: string) => {
+    setActiveCapabilityBubbles((prev) => {
+      const next = new Map(prev);
+      // Max 6 visible bubbles; if exceeded, remove oldest
+      if (next.size >= 6 && !next.has(capabilityId)) {
+        let oldestKey = "";
+        let oldestTime = Infinity;
+        for (const [k, v] of next) {
+          if (v.spawnedAt < oldestTime) {
+            oldestTime = v.spawnedAt;
+            oldestKey = k;
+          }
+        }
+        if (oldestKey) next.delete(oldestKey);
+      }
+      // Sector-based scatter: 8 sectors, hash-based for deterministic but spread placement
+      const sectorIndex = [...next.keys()].length % 8;
+      const baseAngle = (sectorIndex / 8) * Math.PI * 2;
+      const jitter = (Math.random() - 0.5) * 0.4; // ±~23°
+      next.set(capabilityId, {
+        id: `${capabilityId}_${Date.now()}`,
+        capabilityId,
+        label,
+        emoji,
+        angle: baseAngle + jitter,
+        distance: 90 + Math.random() * 70, // 90-160px from center
+        spawnedAt: Date.now(),
+      });
+      return next;
+    });
+  }, []);
+
+  const dismissCapabilityBubble = useCallback((capabilityId: string) => {
+    // Remove after a brief grace period so exit animation plays
+    setTimeout(() => {
+      setActiveCapabilityBubbles((prev) => {
+        const next = new Map(prev);
+        next.delete(capabilityId);
+        return next;
+      });
+    }, 300);
+  }, []);
+
+  const clearAllCapabilityBubbles = useCallback(() => {
+    // Dismiss all bubbles with staggered timing for visual appeal
+    const bubbles = activeCapabilityBubbles;
+    let delay = 0;
+    for (const [key] of bubbles) {
+      setTimeout(() => {
+        setActiveCapabilityBubbles((prev) => {
+          const next = new Map(prev);
+          next.delete(key);
+          return next;
+        });
+      }, delay);
+      delay += 80;
+    }
+  }, []);
 
   const expression = useCompanionExpressionController();
   const {
@@ -237,6 +309,9 @@ export function MainWindow() {
     statusText,
     setTtsServices,
     submitUserPrompt,
+    addCapabilityBubble,
+    dismissCapabilityBubble,
+    clearAllCapabilityBubbles,
   });
 
   const companionInteractions = useCompanionInteractions({
@@ -320,6 +395,7 @@ export function MainWindow() {
     onSelectTtsProvider: settingsController.tts.selectTtsProvider,
     onControlBarHoverChange: setControlBarHovered,
     onQuit: windowShell.quitApp,
+    activeCapabilityBubbles,
   });
 
   const shellPanels = useShellPanelsBinding({

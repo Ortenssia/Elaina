@@ -8,11 +8,13 @@ import {
   objectOperationRole,
   type ObjectOperationRole,
 } from "./objectEvents";
+import { getCapabilityLabel } from "./capabilityLabels";
 
 export interface ObjectRuntimeState {
   activeDialogueOperationIds: Set<string>;
   activeMediaOperationIds: Set<string>;
   activeSpeechOperationIds: Set<string>;
+  activeCapabilityOps: Set<string>; // capability IDs in-flight during thinking
   renderObjects: Map<string, Record<string, unknown>>;
 }
 
@@ -47,12 +49,20 @@ export interface ObjectRuntimeEffect {
   voiceLanguage?: string;
   visionSummary?: string;
   asrText?: string;
+  capabilityEvent?: {
+    phase: "started" | "finished" | "failed" | "cancelled";
+    capabilityId: string;
+    label: string;
+    emoji: string;
+  };
+  clearAllCapabilityBubbles?: boolean;
 }
 
 export const createObjectRuntimeState = (): ObjectRuntimeState => ({
   activeDialogueOperationIds: new Set(),
   activeMediaOperationIds: new Set(),
   activeSpeechOperationIds: new Set(),
+  activeCapabilityOps: new Set(),
   renderObjects: new Map(),
 });
 
@@ -92,6 +102,24 @@ export const applyObjectRuntimeEvent = (
       const voiceLanguage = typeof payload.voice_language === "string" ? payload.voice_language : undefined;
       return { operationId, role, phase: "started", statusText: "synthesizing", turnId, voiceLanguage };
     }
+    if (role === "agent") {
+      const capabilityId = typeof payload.capability_id === "string" ? payload.capability_id : "";
+      const labelInfo = getCapabilityLabel(capabilityId);
+      if (labelInfo && capabilityId) {
+        state.activeCapabilityOps.add(capabilityId);
+        return {
+          operationId,
+          role,
+          phase: "started",
+          capabilityEvent: {
+            phase: "started",
+            capabilityId,
+            label: labelInfo.label,
+            emoji: labelInfo.emoji,
+          },
+        };
+      }
+    }
   }
 
   if (objectEventStatus(event) === "delta") {
@@ -101,15 +129,15 @@ export const applyObjectRuntimeEvent = (
         if (text === "思考中...") {
           return { operationId, role, phase: "delta", dialogueBeginMood: "Normal" };
         }
-        return { operationId, role, phase: "delta", zhText: text, statusText: "responding" };
+        return { operationId, role, phase: "delta", zhText: text, statusText: "responding", clearAllCapabilityBubbles: true };
       }
       if (eventName === "ja_sentence") {
         const text = typeof payload.text === "string" ? payload.text : "";
-        return { operationId, role, phase: "delta", jaText: text, statusText: "responding" };
+        return { operationId, role, phase: "delta", jaText: text, statusText: "responding", clearAllCapabilityBubbles: true };
       }
       if (eventName === "en_token") {
         const text = typeof payload.text === "string" ? payload.text : "";
-        return { operationId, role, phase: "delta", enText: text, statusText: "responding" };
+        return { operationId, role, phase: "delta", enText: text, statusText: "responding", clearAllCapabilityBubbles: true };
       }
       if (eventName === "action_changed") {
         const action = typeof payload.action === "string" ? payload.action : "none";
@@ -213,6 +241,25 @@ export const applyObjectRuntimeEvent = (
       state.renderObjects.set(objectId, renderState as Record<string, unknown>);
       return { operationId, role, phase, renderObjectId: objectId };
     }
+  }
+
+  if (role === "agent") {
+    const capabilityId = typeof payload.capability_id === "string" ? payload.capability_id : "";
+    if (capabilityId) {
+      state.activeCapabilityOps.delete(capabilityId);
+    }
+    const labelInfo = getCapabilityLabel(capabilityId);
+    return {
+      operationId,
+      role,
+      phase,
+      capabilityEvent: {
+        phase: phase === "finished" ? "finished" : phase === "failed" ? "failed" : "cancelled",
+        capabilityId,
+        label: labelInfo?.label ?? capabilityId,
+        emoji: labelInfo?.emoji ?? "⚙️",
+      },
+    };
   }
 
   return { operationId, role, phase };

@@ -38,6 +38,7 @@ export interface CompanionStageModel {
   voiceEnabled: boolean;
   ttsServices: TtsServiceStatus[];
   activeTtsProvider?: string;
+  activeCapabilityBubbles: Map<string, { capabilityId: string; label: string; emoji: string; spawnedAt: number }>;
 }
 
 export interface CompanionStageRefs {

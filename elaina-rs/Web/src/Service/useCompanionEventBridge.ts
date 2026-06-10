@@ -60,6 +60,9 @@ interface CompanionEventBridgeOptions {
   statusText: string;
   setTtsServices?: (services: TtsServiceStatus[]) => void;
   submitUserPrompt?: (text: string, options?: DialogueTextOptions) => Promise<void> | void;
+  addCapabilityBubble?: (capabilityId: string, label: string, emoji: string) => void;
+  dismissCapabilityBubble?: (capabilityId: string) => void;
+  clearAllCapabilityBubbles?: () => void;
 }
 
 const VOICE_TEXT_READY_TIMEOUT_MS = 1800;
@@ -81,6 +84,9 @@ export const useCompanionEventBridge = ({
   statusText,
   setTtsServices,
   submitUserPrompt,
+  addCapabilityBubble,
+  dismissCapabilityBubble,
+  clearAllCapabilityBubbles,
 }: CompanionEventBridgeOptions) => {
   const objectRuntimeStateRef = useRef(createObjectRuntimeState());
   const statusTextRef = useRef(statusText);
@@ -160,6 +166,19 @@ export const useCompanionEventBridge = ({
 
     const effect = applyObjectRuntimeEvent(objectRuntimeStateRef.current, event);
     if (effect.phase === "ignored") return;
+
+    // ── Capability bubble lifecycle ──────────────────────────────
+    if (effect.capabilityEvent) {
+      const { phase: capPhase, capabilityId, label, emoji } = effect.capabilityEvent;
+      if (capPhase === "started") {
+        addCapabilityBubble?.(capabilityId, label, emoji);
+      } else {
+        dismissCapabilityBubble?.(capabilityId);
+      }
+    }
+    if (effect.clearAllCapabilityBubbles) {
+      clearAllCapabilityBubbles?.();
+    }
 
     // Track active speech operation lifecycle
     if (effect.role === "speech" && effect.phase === "started") {

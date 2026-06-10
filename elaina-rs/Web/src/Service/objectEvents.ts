@@ -1,6 +1,6 @@
 import type { ObjectEventEnvelope } from "./eventBus";
 
-export type ObjectOperationRole = "dialogue" | "media" | "speech" | "memory" | "renderer" | "other";
+export type ObjectOperationRole = "dialogue" | "media" | "speech" | "memory" | "renderer" | "agent" | "other";
 
 export const objectEventStatus = (event: ObjectEventEnvelope) => {
   return typeof event.status === "string" ? event.status : "";
@@ -34,9 +34,16 @@ export const objectOperationRole = (event: ObjectEventEnvelope): ObjectOperation
   if (event.source === "engine.dialogue" || domain === "dialogue") return "dialogue";
   if (capabilityId === "capability.vision_analysis") return "media";
   if (capabilityId === "capability.speech_synthesis") return "speech";
+  if (capabilityId === "capability.speech_recognition") return "dialogue";
+  if (capabilityId === "capability.interactive_voice") return "speech";
   if (domain === "memory" || event.source === "service.memory") return "memory";
   if (event.source === "engine.multimodal" && domain === "multimodal") return "media";
   if (event.source.startsWith("renderer.") || kind.startsWith("render_")) return "renderer";
+
+  // Agent capabilities: any registered capability with capability_id that
+  // wasn't matched by the internal runtime handlers above.
+  if (capabilityId.startsWith("capability.")) return "agent";
+
   return "other";
 };
 

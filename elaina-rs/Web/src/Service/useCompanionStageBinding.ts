@@ -56,6 +56,7 @@ interface UseCompanionStageBindingParams {
   onSelectTtsProvider: (provider: string) => void;
   onStopAudio: (action: CompanionSpeechStopAction) => void;
   hasActiveAudio: boolean;
+  activeCapabilityBubbles: Map<string, { capabilityId: string; label: string; emoji: string; spawnedAt: number }>;
 }
 
 export const useCompanionStageBinding = ({
@@ -105,6 +106,7 @@ export const useCompanionStageBinding = ({
   onSelectTtsProvider,
   onStopAudio,
   hasActiveAudio,
+  activeCapabilityBubbles,
 }: UseCompanionStageBindingParams) => {
   const controlBarRef = useRef<HTMLDivElement | null>(null);
   const chatPanelRef = useRef<HTMLDivElement | null>(null);
@@ -142,6 +144,7 @@ export const useCompanionStageBinding = ({
     ttsServices,
     activeTtsProvider,
     hasActiveAudio,
+    activeCapabilityBubbles,
   };
 
 

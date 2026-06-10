@@ -357,11 +357,17 @@ Runtime verification:
 - **Commit**: capabilityLabels.ts added.
 
 ### Step 2: Event detection + state wiring
-- **Changed**: Pending implementation.
-- **Verified**: Pending implementation.
-- **Problems encountered**: Pending implementation.
-- **Remaining risks**: Pending implementation.
-- **Commit**: Pending implementation.
+- **Changed**: 
+  - `objectEvents.ts` — added `"agent"` role; classify `capability.*` events (excluding internal runtime ones)
+  - `objectRuntimeState.ts` — added `activeCapabilityOps` tracking, `capabilityEvent` and `clearAllCapabilityBubbles` effects; agent event → label lookup
+  - `useCompanionEventBridge.ts` — added `addCapabilityBubble`, `dismissCapabilityBubble`, `clearAllCapabilityBubbles` callbacks; handle `capabilityEvent` / `clearAllCapabilityBubbles` in trackObjectEvent
+  - `App.tsx` — added `activeCapabilityBubbles` Map state, add/dismiss/clear callbacks with sector scatter, max-6 cap, staggered dismiss; wired to event bridge and stage binding
+  - `useCompanionStageBinding.ts` — accept and pass through `activeCapabilityBubbles`
+  - `CompanionStage.tsx` — added `activeCapabilityBubbles` to Model interface
+- **Verified**: `npx tsc --noEmit` — no errors.
+- **Problems encountered**: None.
+- **Remaining risks**: Actual capability event shapes from backend need runtime verification.
+- **Commit**: objectEvents, objectRuntimeState, useCompanionEventBridge, App, useCompanionStageBinding, CompanionStage updated.
 
 ### Step 3: CapabilityBubble UI
 - **Changed**: Pending implementation.
