@@ -47,7 +47,9 @@ export function useAppearanceSettings({
     if (!selectedSkinPath) return;
     try {
       await commandBus.setSkin(selectedSkinPath);
-      window.location.reload();
+      setCurrentSkinPath(selectedSkinPath);
+      setSelectedSkinPath(selectedSkinPath);
+      showSystemNotice("装扮已切换", 3000);
     } catch (err) {
       showSystemNotice("更换皮肤出错: " + err, 5000);
     }

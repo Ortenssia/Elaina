@@ -257,8 +257,9 @@ Changed:
 - Step 1: `SettingsTabAppearance.tsx` — preview deferred until `previewImgPath` resolves. Commit `8384c14`.
 - Step 2: `generate_cache.py` — `psd.composite()` added. Commit `699a87f`.
 - Step 3: All 12 caches regenerated, 12/12 `src_img.png` transparent.
-- Step 4: Preview path switched to `_cache_v3/src_img.png`. (in progress)
+- Step 4: Preview path switched to `_cache_v3/src_img.png`. Commit `803075a`.
+- Step 5: Hot-switch implemented — no `window.location.reload()`, `key={currentSkinPath}` on MascotCanvas. (in progress)
 
-Verified: 12/12 caches have transparent src_img.png.
-Remaining risks: Steps 5-6 pending.
-Commit: Pending for Step 4.
+Verified: `cargo check` clean.
+Remaining risks: Step 6 (end-to-end verification) pending.
+Commit: Pending for Step 5.

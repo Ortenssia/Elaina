@@ -18,6 +18,7 @@ export interface CompanionStageModel {
   bubbleSubtitleText: string;
   bubbleVisible: boolean;
   cameraOpen: boolean;
+  currentSkinPath: string;
   submissionLocked: boolean;
   inputText: string;
   intimacy: number;
@@ -394,6 +395,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     intimacy,
     isControlsVisible,
     keyboardOpen,
+    currentSkinPath,
     mascotMood,
     mascotOnlyCapture,
     mediaBusy,
@@ -610,6 +612,7 @@ export default function CompanionStage(props: CompanionStageProps) {
         label="看板娘"
       >
         <MascotCanvas
+          key={currentSkinPath}
           mouthOpenVal={mouthOpen}
           mood={mascotMood}
           motionGroup={motionGroup}

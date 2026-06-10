@@ -284,6 +284,7 @@ export function MainWindow() {
     bubbleVisible,
     cameraOpen,
     cameraVideoRef,
+    currentSkinPath: runtime.snapshot.currentSkinPath,
     submissionLocked,
     inputText,
     intimacy,

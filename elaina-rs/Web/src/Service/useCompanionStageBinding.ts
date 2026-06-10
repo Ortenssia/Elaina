@@ -18,6 +18,7 @@ interface UseCompanionStageBindingParams {
   bubbleVisible: boolean;
   cameraOpen: boolean;
   cameraVideoRef: RefObject<HTMLVideoElement | null>;
+  currentSkinPath: string;
   submissionLocked: boolean;
   inputText: string;
   intimacy: number;
@@ -66,6 +67,7 @@ export const useCompanionStageBinding = ({
   bubbleVisible,
   cameraOpen,
   cameraVideoRef,
+  currentSkinPath,
   submissionLocked,
   inputText,
   intimacy,
@@ -119,6 +121,7 @@ export const useCompanionStageBinding = ({
     bubbleSubtitleText,
     bubbleVisible,
     cameraOpen,
+    currentSkinPath,
     submissionLocked,
     inputText,
     intimacy,
