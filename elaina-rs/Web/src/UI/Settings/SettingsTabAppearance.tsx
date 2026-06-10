@@ -128,7 +128,17 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
 
       {skins.length > 0 && selectedSkinPath && (
         <div className="w-full h-64 mt-1 rounded-2xl bg-white/[0.02] backdrop-blur-sm border border-[var(--elaina-border-glass)] overflow-hidden relative flex items-center justify-center shadow-[inset_0_1px_1px_rgba(255,255,255,0.05),0_8px_20px_rgba(0,0,0,0.15)] group">
-          {!previewError ? (
+          {!previewImgPath ? (
+            <div className="flex flex-col items-center justify-center text-[var(--elaina-text-muted)] gap-2">
+              <span className="text-2xl animate-spin">🔍</span>
+              <span className="text-xs">正在读取装扮信息...</span>
+            </div>
+          ) : previewError ? (
+            <div className="flex flex-col items-center justify-center text-[var(--elaina-text-muted)] gap-2 opacity-50 animate-pulse">
+              <span className="text-2xl">🪄</span>
+              <span className="text-xs">该装扮暂无立绘预览</span>
+            </div>
+          ) : (
             <img
               key={selectedSkinPath}
               src={convertFileSrc(previewImgPath)}
@@ -136,11 +146,6 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
               className="h-[90%] object-contain object-bottom animate-fadeInUp drop-shadow-[0_0_12px_rgba(124,92,191,0.3)] transition-transform duration-500 group-hover:scale-105"
               onError={() => setPreviewError(true)}
             />
-          ) : (
-            <div className="flex flex-col items-center justify-center text-[var(--elaina-text-muted)] gap-2 opacity-50 animate-pulse">
-              <span className="text-2xl">🪄</span>
-              <span className="text-xs">该装扮暂无立绘预览</span>
-            </div>
           )}
           
           <div className="absolute inset-0 pointer-events-none rounded-2xl ring-1 ring-inset ring-white/5 group-hover:ring-[var(--elaina-primary)]/30 transition-all duration-300"></div>
