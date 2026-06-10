@@ -105,6 +105,19 @@ impl super::super::AppRuntime {
                     "success": true
                 })))
             }
+            "query_weather" => {
+                let lat = command.payload.get("latitude").and_then(serde_json::Value::as_f64).unwrap_or(31.2);
+                let lon = command.payload.get("longitude").and_then(serde_json::Value::as_f64).unwrap_or(121.4);
+                let imperial = self.config.lumos.weather_units_imperial;
+                let service = crate::service::weather::WeatherService::new();
+                match service.query_current(lat, lon, imperial).await {
+                    Ok(conditions) => {
+                        let result = serde_json::to_value(&conditions).ok()?;
+                        Some(Ok(result))
+                    }
+                    Err(e) => Some(Err(e)),
+                }
+            }
             _ => None,
         }
     }

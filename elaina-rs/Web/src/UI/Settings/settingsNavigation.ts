@@ -129,11 +129,11 @@ export const TAB_DEFINITIONS: Record<SettingsTab, TabDefinition> = {
   life: {
     key: "life",
     label: "Lumos",
-    hint: "心智模型与生命演化",
+    hint: "时间感知与天气",
     sigil: "🧬",
-    title: "Lumos",
-    subtitle: "查看心智模型、作息规律与私人独白。",
-    visibility: "advanced",
+    title: "Lumos 生命感知",
+    subtitle: "管理 Elaina 的时间感知、天气觉察与心智模型状态。",
+    visibility: "default",
   },
   coding: {
     key: "coding",
@@ -157,7 +157,7 @@ export const DEFAULT_CHAPTERS: ChapterDefinition[] = [
   {
     title: "回忆与伴游",
     hint: "回忆与自主行为",
-    tabs: ["companion", "memory"],
+    tabs: ["companion", "life", "memory"],
   },
   {
     title: "魔力与引擎",
@@ -174,7 +174,7 @@ export const DEFAULT_CHAPTERS: ChapterDefinition[] = [
 export const ADVANCED_CHAPTER: ChapterDefinition = {
   title: "高级 / 开发者",
   hint: "系统、Lumos 与编程",
-  tabs: ["system", "life", "coding"],
+  tabs: ["system", "coding"],
 };
 
 // ── Helpers ─────────────────────────────────────────────────────────

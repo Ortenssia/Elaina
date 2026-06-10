@@ -383,6 +383,15 @@ export interface RelationshipMilestone {
   phase_at_time: string;
 }
 
+export interface WeatherConditions {
+  temperature: number;
+  humidity: number;
+  weather_code: number;
+  weather_description: string;
+  wind_speed: number;
+  queried_at: string;
+}
+
 export interface LifeStateSnapshot {
   version: string;
   tick_count: number;
@@ -1475,6 +1484,13 @@ export const commandBus = {
   getLifeState: () =>
     dispatchProtocolPayload<LifeStateSnapshot>("runtime.elaina", "settings_read", {
       scope: "life_state",
+    }),
+
+  queryWeather: (lat: number, lon: number) =>
+    dispatchProtocolPayload<WeatherConditions>("runtime.elaina", "settings_write", {
+      action: "query_weather",
+      latitude: lat,
+      longitude: lon,
     }),
 
   getLifeNarrative: () =>

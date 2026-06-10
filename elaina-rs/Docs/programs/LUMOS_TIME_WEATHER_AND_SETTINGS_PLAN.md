@@ -426,8 +426,22 @@ cd elaina-rs/Web && npm run build
 Changed:
 - Step 1: `TimeContext::default()` fixed. Commit `9035f50`.
 - Step 2: `LumosConfig` added. Commit `1d3d78c`.
-- Step 3: Dialogue prompt uses `TimeContext::from_config()`. 7/7 tests pass.
+Changed: All 8 steps implemented.
+- Step 1: `TimeContext::default()` fixed (`from_utc` → `from_utc_local`). Commit `9035f50`.
+- Step 2: `LumosConfig` + `TimeContext::from_config()`. Commit `1d3d78c`.
+- Step 3: Dialogue prompt uses `TimeContext::from_config()`. Commit `1dada00`.
+- Step 4: Already handled via RuntimeConfig read/write (no separate dispatch needed).
+- Step 5: Weather capability (`weather.rs`) + `query_weather` dispatch + frontend wiring.
+- Step 6: Lumos tab promoted to default visibility in settings navigation.
+- Step 7: `queryWeather` added to commandBus + WeatherConditions type.
+- Step 8: `npm run build` (all gates pass) + `cargo build --release` (clean, 5m01s).
 
-Verified: `cargo check` clean, 7/7 prompt tests, 5/5 config tests.
-Remaining: Steps 4-8.
-Commit: Pending for Step 3.
+Verified:
+- `cargo check` → clean
+- `cargo test --lib time_awareness` → 9/9
+- `cargo test --lib config::tests` → 5/5
+- `cargo test --lib prompt_builder` → 7/7
+- `npm run build` → all protocol gates pass
+- `cargo build --release` → clean (2 pre-existing warnings)
+
+Commit: All steps committed.

@@ -7,3 +7,4 @@ pub mod proactive_os;
 pub mod social_account;
 pub mod speech;
 pub mod vision;
+pub mod weather;
