@@ -424,8 +424,9 @@ cd elaina-rs/Web && npm run build
 ## Result Record
 
 Changed:
-- Step 1: `TimeContext::default()` fixed — `from_utc()` → `from_utc_local()`. (in progress)
+- Step 1: `TimeContext::default()` fixed. Commit `9035f50`.
+- Step 2: `LumosConfig` added, `TimeContext::from_config()` added. (in progress)
 
-Verified: 9/9 time_awareness tests pass.
-Remaining: Steps 2-8.
-Commit: Pending for Step 1.
+Verified: `cargo check` clean, 5/5 config tests pass.
+Remaining: Steps 3-8.
+Commit: Pending for Step 2.

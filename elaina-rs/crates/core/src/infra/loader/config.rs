@@ -61,6 +61,49 @@ impl Default for RoastConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LumosConfig {
+    /// UTC offset override in minutes. None = auto-detect from system.
+    #[serde(default)]
+    pub timezone_offset_minutes: Option<i32>,
+    /// When enabled, custom_hour / custom_day_of_week / custom_season override system time.
+    #[serde(default)]
+    pub custom_time_enabled: bool,
+    /// Custom hour (0-23) for otherworld time.
+    #[serde(default)]
+    pub custom_hour: Option<u8>,
+    /// Custom day of week (0=Mon..6=Sun).
+    #[serde(default)]
+    pub custom_day_of_week: Option<u8>,
+    /// Custom season: "spring" | "summer" | "autumn" | "winter".
+    #[serde(default)]
+    pub custom_season: Option<String>,
+    /// Weather: use Fahrenheit instead of Celsius.
+    #[serde(default)]
+    pub weather_units_imperial: bool,
+    /// Weather: latitude for location-based query.
+    #[serde(default)]
+    pub weather_latitude: Option<f64>,
+    /// Weather: longitude for location-based query.
+    #[serde(default)]
+    pub weather_longitude: Option<f64>,
+}
+
+impl Default for LumosConfig {
+    fn default() -> Self {
+        Self {
+            timezone_offset_minutes: None,
+            custom_time_enabled: false,
+            custom_hour: None,
+            custom_day_of_week: None,
+            custom_season: None,
+            weather_units_imperial: false,
+            weather_latitude: None,
+            weather_longitude: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompanionConfig {
     #[serde(default = "default_mic_mode")]
     pub mic_mode: String,
@@ -209,6 +252,8 @@ pub struct RuntimeConfig {
     pub traveler: TravelerConfig,
     #[serde(default)]
     pub memory: MemoryConfig,
+    #[serde(default)]
+    pub lumos: LumosConfig,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -342,6 +387,7 @@ impl ConfigFile {
             companion: self.companion,
             traveler: self.traveler,
             memory,
+            lumos: LumosConfig::default(),
         })
     }
 }

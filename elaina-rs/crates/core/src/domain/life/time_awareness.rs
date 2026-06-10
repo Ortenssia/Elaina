@@ -48,6 +48,41 @@ impl TimeContext {
         Self::from_utc_with_offset(now, minutes_since_last_interaction, 0)
     }
 
+    /// Create a TimeContext from the given UTC time and LumosConfig.
+    /// Respects timezone_offset_minutes override and custom_time settings
+    /// for otherworld/alternative timezone scenarios.
+    pub fn from_config(
+        now: DateTime<Utc>,
+        minutes_since_last_interaction: Option<i64>,
+        config: &crate::infra::loader::config::LumosConfig,
+    ) -> Self {
+        let offset = config
+            .timezone_offset_minutes
+            .unwrap_or_else(|| Local::now().offset().local_minus_utc() / 60);
+        let mut ctx = Self::from_utc_with_offset(now, minutes_since_last_interaction, offset);
+
+        if config.custom_time_enabled {
+            if let Some(h) = config.custom_hour {
+                ctx.local_hour = h.min(23);
+                ctx.phase = TimePhase::from_hour(h as u32);
+            }
+            if let Some(dow) = config.custom_day_of_week {
+                ctx.day_of_week = dow.min(6);
+            }
+            if let Some(ref season_str) = config.custom_season {
+                ctx.season = match season_str.as_str() {
+                    "spring" => Season::Spring,
+                    "summer" => Season::Summer,
+                    "autumn" => Season::Autumn,
+                    "winter" => Season::Winter,
+                    _ => ctx.season,
+                };
+            }
+        }
+
+        ctx
+    }
+
     pub fn from_utc_with_offset(
         now: DateTime<Utc>,
         minutes_since_last_interaction: Option<i64>,
