@@ -59,8 +59,47 @@ def generate_cache(skin_path_relative: str):
                 print(f"Error parsing JSON layout: {je}")
                 
         import numpy as np
+
+        # ── Pre-scan: detect orphan composite layers that duplicate split variants ──
+        # When a PSD contains both a plain "bottomwear" layer AND "bottomwear-behind"
+        # / "bottomwear-front" (or underscore variants), the plain layer is a composite
+        # that would overlap and cause visual artifacts. Skip it.
+        all_names = []
+        for layer in psd:
+            raw = layer.name.strip().replace('\x00', '')
+            all_names.append(raw.lower().replace('_', '-'))
+
+        skip_indices = set()
+        for idx, layer in enumerate(psd):
+            raw = layer.name.strip().replace('\x00', '')
+            name_lower = raw.lower().replace('_', '-')
+            if layer.width == 0 or layer.height == 0:
+                continue
+            # Check if this plain layer has behind/front split variants
+            for prefix in ['bottomwear', 'topwear', 'legwear', 'handwear']:
+                if name_lower == prefix and not any(
+                    kw in name_lower for kw in ['behind', 'front']
+                ):
+                    has_behind = any(
+                        n.startswith(f'{prefix}-behind')
+                        for n in all_names
+                    )
+                    has_front = any(
+                        n.startswith(f'{prefix}-front')
+                        for n in all_names
+                    )
+                    if has_behind and has_front:
+                        skip_indices.add(idx)
+                        print(
+                            f"  Skipping orphan composite layer: "
+                            f"'{raw}' (has split variants behind+front)"
+                        )
+                        break
+
         manifest_layers = []
         for idx, layer in enumerate(psd):
+            if idx in skip_indices:
+                continue
             name_lower = layer.name.lower().strip()
             is_bg = "background" in name_lower or "reference" in name_lower or "画布" in name_lower
             if is_bg or layer.width == 0 or layer.height == 0:

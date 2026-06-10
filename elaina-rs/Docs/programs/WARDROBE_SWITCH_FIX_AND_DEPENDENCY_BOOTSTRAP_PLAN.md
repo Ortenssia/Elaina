@@ -404,10 +404,27 @@ Cache status: 12/12 skins have valid model_layout.json.
 Runtime verification: App needs to be launched to confirm costume switching works end-to-end.
 Since this is a Tauri desktop app, full runtime verification requires launching the app manually.
 
+### Post-plan fix: `generate_cache.py` orphan composite detection
+
+**Problem**: 春游 and 书店 PSDs contain a plain `bottomwear` layer alongside
+`bottomwear_behind`/`bottomwear_front` split variants. The plain layer is a composite
+of the split layers, causing visual overlap/artifacts when rendered as a separate
+mascot layer.
+
+**Fix**: Added pre-scan pass in `generate_cache.py` that detects layers whose name
+matches a prefix like `bottomwear`/`topwear`/`legwear`/`handwear` where
+`<prefix>-behind` and `<prefix>-front` (or underscore variants) also exist in the
+PSD. These orphan composite layers are skipped.
+
+**Verification**:
+- 春游: 25 → 24 PNGs (extra `bottomwear.png` removed)
+- 书店: 25 → 24 PNGs (extra `bottomwear.png` removed)
+- 12/12 skins verified, all caches valid.
+
 Remaining risks:
 - The `ensure_psd_dependencies()` function runs synchronously (blocks tokio worker thread
   during `pip install` on first run). Acceptable because it runs at most once per environment.
 - `pip install` requires network access on first run; offline environments will see a clear
   error message with manual install instructions.
 
-Commit: All steps committed.
+Commit: All steps committed + post-plan fix.
