@@ -373,17 +373,19 @@ cargo clippy -p elaina-core -- -D warnings
 
 Changed:
 - Step 1: `requirements-psd.txt` created, `psd-tools==1.17.2` installed in `.conda/envs/Elaina/`. Commit `7d4c402`.
-- Step 2: `config.rs` `set_skin` error propagation fixed — `.ok()?` → explicit `match` preserving `AppError`. (in progress)
+- Step 2: `config.rs` `set_skin` error propagation fixed — `.ok()?` → explicit `match` preserving `AppError`. Commit `6f533ce`.
+- Step 3: `resource.rs` `load_mascot_layout` cache check fixed — now checks `model_layout.json` not just directory. (in progress)
 
 Verified:
 - Step 1: `python -c "from psd_tools import PSDImage"` → OK.
 - Step 2: `cargo check -p elaina-core` → OK (only pre-existing warnings).
+- Step 3: `cargo check -p elaina-core` → OK (only pre-existing warnings).
 
 Problems encountered:
 - Step 2: First attempt used pattern-match on `Option` but `payload_str` returns `Result`.
   Second attempt used `?` directly but function returns `Option<Result<_>>`.
   Fixed by explicit `match` on `Result`.
 
-Remaining risks: Pending implementation for Steps 3-7.
+Remaining risks: Pending implementation for Steps 4-7.
 
-Commit: Pending for Step 2.
+Commit: Pending for Step 3.

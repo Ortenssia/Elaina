@@ -134,7 +134,8 @@ pub fn load_mascot_layout(skin: &str) -> Result<MascotLayout> {
         .join(parent)
         .join(cache_dir_name);
 
-    if !cache_abs.exists() {
+    let layout_file = cache_abs.join("model_layout.json");
+    if !layout_file.exists() {
         ensure_psd_cache(skin)?;
     }
 
