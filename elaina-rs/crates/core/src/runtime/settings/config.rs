@@ -36,14 +36,24 @@ impl super::super::AppRuntime {
     pub(super) async fn dispatch_config_write(&self, action: &str, command: &AppCommand) -> Option<Result<serde_json::Value>> {
         match action {
             "save_runtime_config" => {
-                let config_value = command.payload.get("config").cloned()?;
-                let config: RuntimeConfig = serde_json::from_value(config_value).ok()?;
-                save_runtime_config_vfs(&self.vfs_mount, &config).await.ok()?;
+                let config_value = match command.payload.get("config").cloned() {
+                    Some(v) => v,
+                    None => return Some(Err(AppError::Parse("missing config in save_runtime_config".into()))),
+                };
+                let config: RuntimeConfig = match serde_json::from_value(config_value) {
+                    Ok(c) => c,
+                    Err(e) => return Some(Err(AppError::Parse(format!("invalid config: {}", e)))),
+                };
+                if let Err(e) = save_runtime_config_vfs(&self.vfs_mount, &config).await {
+                    return Some(Err(e));
+                }
                 let greeting_job_id = "idle_proactive_greeting";
                 if self.scheduler.set_enabled(greeting_job_id, config.companion.proactive_companion).is_none() {
                     tracing::warn!("Scheduler job '{}' not found when syncing proactive_companion", greeting_job_id);
                 }
-                self.persist_scheduler_state().ok()?;
+                if let Err(e) = self.persist_scheduler_state() {
+                    return Some(Err(e));
+                }
                 Some(Ok(serde_json::json!({
                     "success": true,
                     "proactive_companion": config.companion.proactive_companion,

@@ -104,6 +104,13 @@ pub async fn dispatch_app_command(
                 .get("text")
                 .and_then(serde_json::Value::as_str);
             runtime.record_life_dialogue_interaction(text);
+
+            // Reset idle timer on user dialogue — proactive greetings
+            // should fire when the user hasn't spoken recently, not
+            // when the mouse hasn't moved.
+            if let Ok(mut state) = app.state::<ManagedAppState>().lock() {
+                state.last_user_activity_at = std::time::Instant::now();
+            }
         }
     }
 

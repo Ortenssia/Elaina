@@ -144,6 +144,30 @@ actually touch.
   durable concepts such as Lumos, World, capability, protocol, runtime, and
   platform support. Phase names belong in archive or release evidence.
 
+## Build Constraints
+
+Every code change requires rebuilding the affected layer before the change can be
+verified. The build tooling only rebuilds what it is told to rebuild — there is no
+automatic cross-layer detection.
+
+| Layer modified | Minimum build before verification |
+|---|---|
+| Rust only (`.rs`, `Cargo.toml`) | `cargo build` (debug) — rebuilds Rust crates, links binary |
+| Frontend only (`.tsx`, `.ts`, `.css` in `Web/src/`) | `npm --prefix elaina-rs/Web run build` — regenerates `Web/dist/` |
+| Both Rust and Frontend | `cargo build` in `crates/tauri/` — triggers `beforeBuildCommand` which invokes `npm run build` |
+| Python scripts (`Tool/image/psd/*.py`) | No build step; run the script directly to verify |
+
+**Critical rule**: Running `cargo build` (or `cargo build -p elaina-core`) does **not**
+rebuild the frontend. If you have modified any TSX/TS/CSS file and only run
+`cargo build`, the running app will load the **stale** `Web/dist/` and your
+frontend changes will appear not to work. Always check the dist timestamp:
+```bash
+stat elaina-rs/Web/dist/index.html
+```
+
+For Rust-only changes, `cargo build -p elaina-core` is sufficient and avoids the
+slow `npm run build` step (sub-second vs ~30s).
+
 ## Gate Selection
 
 | Touch area | Minimum gate |

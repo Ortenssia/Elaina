@@ -520,7 +520,6 @@ pub fn run() {
                                             let current = Some((cx, cy));
                                             if s.last_pointer_position != current {
                                                 s.last_pointer_position = current;
-                                                s.last_user_activity_at = std::time::Instant::now();
                                             }
                                         }
 
