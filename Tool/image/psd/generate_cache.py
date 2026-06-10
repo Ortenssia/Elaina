@@ -164,6 +164,17 @@ def generate_cache(skin_path_relative: str):
         }
         layout_path.write_text(json.dumps(layout_data, indent=2, ensure_ascii=False), encoding="utf-8")
         print("Slice package generated successfully.")
+
+        # Generate full composite preview with transparency for wardrobe preview
+        composite_path = cache_dir / "src_img.png"
+        if not composite_path.exists() or psd_path.stat().st_mtime > composite_path.stat().st_mtime:
+            print(f"Generating transparent composite preview...")
+            composite = psd.composite(force=True)
+            composite.save(composite_path, "PNG")
+            print(f"Composite preview saved to {composite_path}")
+        else:
+            print(f"Composite preview is up-to-date at {composite_path}")
+
     except Exception as e:
         print(f"Failed to generate slice cache: {e}")
         sys.exit(1)
