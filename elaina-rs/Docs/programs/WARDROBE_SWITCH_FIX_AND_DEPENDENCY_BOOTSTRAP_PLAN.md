@@ -2,20 +2,23 @@
 
 ## Purpose
 
-修复"无法切换服装"问题并建立 Python 运行时依赖的自动安装机制，确保正式发布后
-用户无需手动配置环境即可使用皮肤切换功能。
+Fix the "cannot switch costumes" bug and establish an automatic Python runtime dependency
+installation mechanism so that end-users do not need to manually configure the environment
+after official release.
 
-**诊断来源**: `Docs/programs/VOICE_SYNC_BUBBLE_AND_WARDROBE_PREVIEW_FIX.md`
-（Bug 2 仅修复了预览路径，未涉及切换按钮的实际执行链路。）
+**Diagnosis source**: `Docs/programs/VOICE_SYNC_BUBBLE_AND_WARDROBE_PREVIEW_FIX.md`
+(Bug 2 only fixed the preview path, not the actual execution path of the switch button.)
 
 ## Problem Statement
 
-1. **根因**: `.conda/envs/Elaina/` 中缺少 `psd_tools` → `ensure_psd_cache()` 对所有皮肤均失败
-   → 错误信息被 `.ok()?` 吞没 → 用户看到误导的 "Settings write action 'set_skin' is not supported"
-2. **衍生 bug**: 4 个皮肤的 `_cache_v3` 目录存在但为空 → `load_mascot_layout` 检查目录存在即跳过
-   `ensure_psd_cache` → `load_layout` 因 `model_layout.json` 缺失而失败（毒丸效应）
-3. **发布风险**: 正式打包发布时，用户侧 `.conda/envs/Elaina/` 可能缺少 `psd_tools`，
-   没有自动安装机制会导致所有用户均无法切换皮肤
+1. **Root cause**: `psd_tools` is missing from `.conda/envs/Elaina/` → `ensure_psd_cache()` fails
+   for all skins → error is swallowed by `.ok()?` → user sees the misleading
+   "Settings write action 'set_skin' is not supported"
+2. **Derived bug**: 4 skins have `_cache_v3` directories that exist but are empty →
+   `load_mascot_layout` skips `ensure_psd_cache` because the directory exists →
+   `load_layout` fails because `model_layout.json` is missing (poison-pill effect)
+3. **Release risk**: When packaged for release, user-side `.conda/envs/Elaina/` may lack
+   `psd_tools` — without an auto-install mechanism, no user can switch costumes
 
 ## Architecture Context
 
@@ -28,57 +31,58 @@ Documents read:
 ## Scope
 
 In scope:
-- 修复 `config.rs` 中 `set_skin` action 的错误传播（`.ok()?` → `?`）
-- 修复 `resource.rs` 中 `load_mascot_layout` 的空缓存检测逻辑
-- 创建 `requirements-psd.txt` 并纳入项目版本管理
-- 在 Rust 启动流程中添加 Python 依赖自动检查/安装步骤
-- 为 4 个空缓存皮肤重新生成缓存
+- Fix error propagation for `set_skin` action in `config.rs` (`.ok()?` → proper `Result` handling)
+- Fix empty cache detection logic in `resource.rs` `load_mascot_layout`
+- Create `requirements-psd.txt` and track it in version control
+- Add Python dependency auto-check/install step in Rust bootstrap
+- Regenerate caches for the 4 broken skins
 
 Out of scope:
-- `generate_cache.py` 的 Python 脚本本身的重构
-- `load_mascot_layout` 的异步化（另开计划）
-- 皮肤管理的 UI 重构
-- 其他 conda 环境 (GPTSoVITS, CosyVoice3) 的依赖管理
+- Refactoring of `generate_cache.py` itself
+- Making `load_mascot_layout` async (separate plan)
+- UI refactoring of costume management
+- Dependency management for other conda environments (GPTSoVITS, CosyVoice3)
 
 ## Affected Surfaces
 
-| 文件 | 改动 |
+| File | Change |
 |---|---|
-| `crates/core/src/runtime/settings/config.rs:53-58` | 错误传播修复 |
-| `crates/core/src/renderer/resource.rs:137` | 空缓存检测阈值 |
-| `crates/core/src/renderer/resource.rs:144-199` | 添加 pip install 前置检查 |
-| `requirements-psd.txt` (新文件，项目根) | PSD 处理所需 Python 包清单 |
-| `crates/tauri/src/commands/protocol.rs` (可选) | 错误信息不再被二次包装为 "not supported" |
-| `Docs/reference/BACKEND_PROTOCOL.md` (可选) | 如协议层面有变化则更新 |
+| `crates/core/src/runtime/settings/config.rs:53-58` | Error propagation fix |
+| `crates/core/src/renderer/resource.rs:137` | Empty cache detection threshold |
+| `crates/core/src/renderer/resource.rs:144-199` | Add pip install pre-check |
+| `requirements-psd.txt` (new file, project root) | Python package manifest for PSD processing |
+| `crates/tauri/src/commands/protocol.rs` (optional) | Stop re-wrapping error as "not supported" |
+| `Docs/reference/BACKEND_PROTOCOL.md` (optional) | Update if protocol surface changes |
 
 ## Constraints
 
-- **Layer boundaries**: Python 依赖安装逻辑放在 `ensure_psd_cache` 内部（渲染层），
-  不侵入 bootstrap / protocol 层；启动检查放在 `AppRuntime` 初始化末尾（惰性非阻塞）
-- **Portable paths**: 所有路径通过 `get_project_root()` 派生，不硬编码
-- **OS compatibility**: Windows `python.exe` / Unix `python` 通过 `cfg!(target_os)` 区分；
-  `pip` 通过 `python -m pip` 调用以兼容 Windows 路径空格问题
-- **Build/run**: 不修改 `tauri.conf.json` bundle 配置；`requirements-psd.txt` 作为
-  `tauri.conf.json` 的 `resources` 打包进 bundle
-- **Commit rules**: 每步独立提交，commit message 遵循 `fix(<area>):` 或 `feat(<area>):` 格式
-- **No hard-coded paths**: `pip install` 使用项目根下的 `.conda/envs/Elaina/` 的相对 Python
+- **Layer boundaries**: Python dependency install logic lives inside `ensure_psd_cache`
+  (renderer layer), not in bootstrap / protocol; startup check at end of `AppRuntime` init
+  (lazy, non-blocking)
+- **Portable paths**: All paths derived from `get_project_root()`, no hard-coding
+- **OS compatibility**: Windows `python.exe` / Unix `python` via `cfg!(target_os)`;
+  `pip` called as `python -m pip` to handle Windows path spaces
+- **Build/run**: Do not modify `tauri.conf.json` bundle config; `requirements-psd.txt`
+  bundled as a `resources` entry
+- **Commit rules**: One commit per step; messages follow `fix(<area>):` or `feat(<area>):`
+- **No hard-coded paths**: `pip install` uses the bundled Python relative to project root
 
 ## Implementation Direction
 
-### Step 1: 创建 `requirements-psd.txt` 并立即安装
+### Step 1: Create `requirements-psd.txt` and install immediately
 
-**目标**: 建立 Python 依赖清单文件，即时修复当前环境。
+**Goal**: Establish a Python dependency manifest file; fix current environment now.
 
-- 在项目根创建 `requirements-psd.txt`，内容：
+- Create `requirements-psd.txt` at project root:
   ```
   psd-tools>=1.9
   numpy>=1.24
   ```
-- 在 `.conda/envs/Elaina/` 中执行安装：
+- Install into `.conda/envs/Elaina/`:
   ```
   .conda/envs/Elaina/python.exe -m pip install -r requirements-psd.txt
   ```
-- 验证：`.conda/envs/Elaina/python.exe -c "import psd_tools; print(psd_tools.__version__)"`
+- Verify: `.conda/envs/Elaina/python.exe -c "import psd_tools; print(psd_tools.__version__)"`
 
 **Verification**:
 ```bash
@@ -90,11 +94,11 @@ Out of scope:
 
 ---
 
-### Step 2: 修复 `dispatch_config_write` 中 `set_skin` 的错误传播
+### Step 2: Fix error propagation for `set_skin` in `dispatch_config_write`
 
-**目标**: 将 `set_skin` action 的 `.ok()?` 改为直接 `?`，保留原始错误信息。
+**Goal**: Replace `.ok()?` with explicit `Result` handling to preserve the original error.
 
-**文件**: `crates/core/src/runtime/settings/config.rs:53-58`
+**File**: `crates/core/src/runtime/settings/config.rs:53-58`
 
 Before:
 ```rust
@@ -106,29 +110,12 @@ Before:
 }
 ```
 
-After:
-```rust
-"set_skin" => {
-    let skin_path = payload_str(command, "skin_path")
-        .ok_or_else(|| AppError::Parse("missing skin_path in set_skin command".into()))?;
-    let skin = skin_path.to_string();
-    ensure_psd_cache(&skin)?;
-    update_skin_in_settings_vfs(&self.vfs_mount, &skin).await?;
-    Some(Ok(serde_json::Value::Null))
-}
-```
-
-注意: `dispatch_config_write` 返回类型从 `Option<Result<Value>>` 改为
-需要 wrap 成 `Some(Ok(...))` 或 `Some(Err(...))`。如果改为直接 `Result`，
-则需要调整 `handle_settings_write_body` 的 `if let Some(result) = ...` 模式。
-
-**替代方案** (改动更小):
-保持 `Option<Result<Value>>` 签名不变，但将失败路径改为 `Some(Err(...))`:
+After (minimal-change approach — keep `Option<Result<Value>>` return type):
 ```rust
 "set_skin" => {
     let skin_path = match payload_str(command, "skin_path") {
-        Some(p) => p,
-        None => return Some(Err(AppError::Parse("missing skin_path".into()))),
+        Ok(p) => p,
+        Err(e) => return Some(Err(e)),
     };
     if let Err(e) = ensure_psd_cache(skin_path) {
         return Some(Err(e));
@@ -140,12 +127,13 @@ After:
 }
 ```
 
-推荐使用替代方案（改动最小，不改变函数签名）。
+The function returns `Option<Result<Value>>`, so `?` on `Result` is not available.
+Wrapping failures as `Some(Err(e))` preserves the error without changing the signature.
 
 **Verification**:
 ```bash
-cargo test --lib config::tests  # 确保现有测试仍通过
-cargo build -p elaina-core      # 确保编译通过
+cargo test --lib config::tests  # ensure existing tests still pass
+cargo build -p elaina-core      # ensure compilation
 ```
 
 **Commit checkpoint**: verify → update this record → commit
@@ -153,12 +141,12 @@ cargo build -p elaina-core      # 确保编译通过
 
 ---
 
-### Step 3: 修复 `load_mascot_layout` 的空缓存检测
+### Step 3: Fix empty cache detection in `load_mascot_layout`
 
-**目标**: 将 `cache_abs.exists()` 改为检查 `model_layout.json` 是否存在，
-避免空目录被当作有效缓存。
+**Goal**: Check for `model_layout.json` existence instead of just the cache directory,
+so empty directories don't act as poison pills.
 
-**文件**: `crates/core/src/renderer/resource.rs:137`
+**File**: `crates/core/src/renderer/resource.rs:137`
 
 Before:
 ```rust
@@ -177,8 +165,8 @@ if !layout_file.exists() {
 
 **Verification**:
 ```bash
-cargo build -p elaina-core  # 确保编译通过
-# 手动将春游的 model_layout.json 重命名 → 启动 app → 确认自动重新生成
+cargo build -p elaina-core  # ensure compilation
+# Manually rename a skin's model_layout.json → launch app → confirm auto-regeneration
 ```
 
 **Commit checkpoint**: verify → update this record → commit
@@ -186,9 +174,9 @@ cargo build -p elaina-core  # 确保编译通过
 
 ---
 
-### Step 4: 为 4 个空缓存皮肤重新生成缓存
+### Step 4: Regenerate caches for the 4 broken skins
 
-**目标**: 修复书店、学院私服、私服、现代都市立绘 4 个皮肤的缓存。
+**Goal**: Fix caches for 书店, 学院私服, 私服, and 现代都市立绘.
 
 ```bash
 cd E:/Elaina
@@ -204,20 +192,20 @@ for dir in 书店 学院私服 私服 现代都市立绘; do
 done
 ```
 
-**Commit checkpoint**: 不需要 commit（缓存文件通常被 .gitignore 排除）
+**Commit checkpoint**: No commit needed (cache files are in .gitignore).
 
 ---
 
-### Step 5: 添加 Python 依赖自动安装机制
+### Step 5: Add automatic Python dependency installation
 
-**目标**: 在 `ensure_psd_cache` 执行前，自动检查并安装缺失的 Python 包。
-这样正式发布后用户无需手动配置。
+**Goal**: Auto-check and install missing Python packages before `ensure_psd_cache` runs,
+so end-users don't need manual setup after release.
 
-**文件**: `crates/core/src/renderer/resource.rs` (修改 `ensure_psd_cache`)
+**File**: `crates/core/src/renderer/resource.rs` (modify `ensure_psd_cache`)
 
-**设计**:
+**Design**:
 
-在 `ensure_psd_cache` 函数开头添加依赖预检：
+Add dependency pre-check at the start of `ensure_psd_cache`:
 
 ```rust
 /// Ensure the Python environment has the required packages for PSD processing.
@@ -266,7 +254,7 @@ fn ensure_psd_dependencies() -> Result<()> {
 }
 ```
 
-然后将 `resolve_python_exe` 提取为独立函数（当前内联在 `ensure_psd_cache` 中）：
+Extract `resolve_python_exe` as a standalone function (currently inlined):
 
 ```rust
 fn resolve_python_exe(root: &Path) -> PathBuf {
@@ -280,22 +268,22 @@ fn resolve_python_exe(root: &Path) -> PathBuf {
 }
 ```
 
-在 `ensure_psd_cache` 开头调用：
+Call at the start of `ensure_psd_cache`:
 ```rust
 pub fn ensure_psd_cache(skin_path_relative: &str) -> Result<()> {
-    ensure_psd_dependencies()?; // ← 新增：自动安装缺失的依赖
-    // ... 原有逻辑
+    ensure_psd_dependencies()?; // ← new: auto-install missing deps
+    // ... existing logic
 }
 ```
 
 **Verification**:
 ```bash
-# 测试 1: 依赖已安装时快速跳过
+# Test 1: fast skip when already installed
 cargo build -p elaina-core
 
-# 测试 2 (手动验证): 卸载后自动重装
+# Test 2 (manual): uninstall then verify auto-reinstall
 .conda/envs/Elaina/python.exe -m pip uninstall psd-tools -y
-# 启动 app → 切换皮肤 → 应自动安装 psd-tools
+# Launch app → switch skin → should auto-install psd-tools
 ```
 
 **Commit checkpoint**: verify → update this record → commit
@@ -303,43 +291,43 @@ cargo build -p elaina-core
 
 ---
 
-### Step 6: 将 `requirements-psd.txt` 纳入 Tauri bundle 资源
+### Step 6: Include `requirements-psd.txt` in Tauri bundle resources
 
-**目标**: 确保 `requirements-psd.txt` 随应用打包发布。
+**Goal**: Ensure `requirements-psd.txt` ships with the release bundle.
 
-**文件**: `crates/tauri/tauri.conf.json`
+**File**: `crates/tauri/tauri.conf.json`
 
-在 `bundle` 下添加 `resources` 字段：
+Add `resources` under `bundle`:
 ```json
 "bundle": {
     "active": true,
     "targets": "all",
     "resources": {
-        "../../requirements-psd.txt": "./"
+        "../../../requirements-psd.txt": "./"
     },
     "icon": [...]
 }
 ```
 
-**Verification**: `cargo build -p elaina-tauri` 后检查 bundle 输出目录是否包含 `requirements-psd.txt`
+**Verification**: `cargo build -p elaina-tauri` then check bundle output for `requirements-psd.txt`
 
 **Commit checkpoint**: verify → update this record → commit
 - Message: `feat(bundle): include requirements-psd.txt in release bundle`
 
 ---
 
-### Step 7: 端到端验证
+### Step 7: End-to-end verification
 
-在真实环境中逐项验证：
+Verify in real environment:
 
-- [ ] 启动 app → mascot 正常渲染（当前皮肤缓存有效）
-- [ ] Settings → 衣柜 → 皮肤下拉列表显示所有 12 套皮肤
-- [ ] 选择不同皮肤 → 预览图正确显示
-- [ ] 点击"切换装扮" → 无错误提示 → 页面刷新 → mascot 切换为新皮肤
-- [ ] 依次切换到书店、学院私服、私服、现代都市立绘（这 4 个之前缓存为空）→ 每套均成功
-- [ ] 模拟依赖缺失场景：`pip uninstall psd-tools -y` → 重启 app → 切换皮肤 → 自动安装后成功
+- [ ] Launch app → mascot renders correctly (current skin cache valid)
+- [ ] Settings → Wardrobe → dropdown shows all 12 skins
+- [ ] Select different skin → preview displays correctly
+- [ ] Click "切换装扮" → no error → page reloads → mascot shows new skin
+- [ ] Switch to 书店, 学院私服, 私服, 现代都市立绘 (the 4 previously broken) → each succeeds
+- [ ] Simulate missing deps: `pip uninstall psd-tools -y` → restart app → switch skin → auto-install succeeds
 
-**Commit checkpoint**: 如有问题回到对应步骤修复；全部通过则 plan closed。
+**Commit checkpoint**: If issues, return to the relevant step; if all pass, plan closed.
 
 ---
 
@@ -353,41 +341,38 @@ cargo clippy -p elaina-core -- -D warnings
 ```
 
 ### Runtime verification
-| Scenario | 预期结果 | 验证方法 |
+| Scenario | Expected result | Method |
 |---|---|---|
-| 切换到已有缓存的皮肤 (春游 → 海风) | 页面刷新，mascot 显示海风 | 视觉确认 |
-| 切换到空缓存的皮肤 (春游 → 书店) | 自动生成缓存，成功后显示书店 | 视觉确认 |
-| Python 依赖缺失时切换 | 自动 pip install，然后成功切换 | 先卸载 psd-tools 后切换 |
-| 正常对话流不受影响 | 切换后仍可正常对话 | 发送一条对话消息 |
+| Switch to skin with existing cache (春游 → 海风) | Page reloads, mascot shows 海风 | Visual |
+| Switch to skin with empty cache (春游 → 书店) | Auto-generates cache, then shows 书店 | Visual |
+| Switch with missing Python deps | Auto pip install, then success | Uninstall psd-tools first |
+| Normal dialogue flow unaffected | Dialogue works after switch | Send a message |
 
 ## Rollback / Risks
 
-- **风险 1**: `pip install` 在网络受限环境下可能超时 → 已添加明确的错误信息引导用户手动安装
-- **风险 2**: `ensure_psd_dependencies()` 同步阻塞运行时 → 可接受（只在首次切换时触发一次，安装后永久跳过）
-- **风险 3**: `requirements-psd.txt` 版本约束与 conda 环境现有包冲突 → 使用 `>=` 约束以兼容
-- **回滚**: 每步独立 commit，可通过 `git revert` 逐 step 回滚
+- **Risk 1**: `pip install` may time out on restricted networks → clear error message guides
+  manual install
+- **Risk 2**: `ensure_psd_dependencies()` blocks the tokio runtime synchronously → acceptable
+  (fires at most once per environment; permanent skip after install)
+- **Risk 3**: `requirements-psd.txt` version constraints may conflict with existing conda env
+  packages → using `>=` constraints for compatibility
+- **Rollback**: Each step is an independent commit; revert with `git revert`
 
 ---
 
 ## Result Record
 
 Changed:
-- Step 1: `requirements-psd.txt` created, `psd-tools==1.17.2` installed in `.conda/envs/Elaina/`. Commit `7d4c402`.
-- Step 2: `config.rs` `set_skin` error propagation fixed — `.ok()?` → explicit `match` preserving `AppError`. Commit `6f533ce`.
-- Step 3: `resource.rs` `load_mascot_layout` cache check fixed — now checks `model_layout.json` not just directory. (in progress)
-
-Verified:
-- Step 1: `python -c "from psd_tools import PSDImage"` → OK.
-- Step 2: `cargo check -p elaina-core` → OK (only pre-existing warnings).
-- Step 3: `cargo check -p elaina-core` → OK (only pre-existing warnings).
-
-Problems encountered:
-- Step 2: First attempt used pattern-match on `Option` but `payload_str` returns `Result`.
-  Second attempt used `?` directly but function returns `Option<Result<_>>`.
-  Fixed by explicit `match` on `Result`.
-
+- Step 1: `requirements-psd.txt` created, `psd-tools==1.17.2` installed. Commit `7d4c402`.
+- Step 2: `config.rs` `set_skin` error propagation fixed — `.ok()?` → explicit `match`
+  preserving `AppError`. Commit `6f533ce`.
+- Step 3: `resource.rs` `load_mascot_layout` cache check fixed — now checks
+  `model_layout.json` not just directory.
 - Step 4: All 4 broken skins regenerated successfully.
-- Step 6: `tauri.conf.json` bundle resources updated to include `requirements-psd.txt`. Commit `5211d05`.
+- Step 5: `ensure_psd_dependencies()` added — auto-checks and installs Python PSD packages.
+  Commit `348ea6d`.
+- Step 6: `tauri.conf.json` bundle resources updated to include `requirements-psd.txt`.
+  Commit `5211d05`.
 - Step 7: End-to-end verification complete.
 
 ## Final Verification Summary

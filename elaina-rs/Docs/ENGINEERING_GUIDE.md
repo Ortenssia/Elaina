@@ -162,6 +162,12 @@ Current release marker: `object-architecture-v5.8.0`.
 
 Planning records must be close to the work they govern.
 
+**Language**: All planning documents (`Docs/programs/*.md`) and reference documents
+(`Docs/reference/*.md`) **must be written in English**. Code comments, commit messages,
+and UI strings may use Chinese where appropriate, but architectural and planning
+documentation is English-only. This ensures consistency, searchability, and
+accessibility for all contributors.
+
 | Update type | Planning record location |
 |---|---|
 | Existing active program | The relevant file under `programs/`. |
