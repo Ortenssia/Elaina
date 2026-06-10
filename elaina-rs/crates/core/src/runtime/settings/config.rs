@@ -51,9 +51,16 @@ impl super::super::AppRuntime {
                 })))
             }
             "set_skin" => {
-                let skin_path = payload_str(command, "skin_path").ok()?;
-                ensure_psd_cache(skin_path).ok()?;
-                update_skin_in_settings_vfs(&self.vfs_mount, skin_path).await.ok()?;
+                let skin_path = match payload_str(command, "skin_path") {
+                    Ok(p) => p,
+                    Err(e) => return Some(Err(e)),
+                };
+                if let Err(e) = ensure_psd_cache(skin_path) {
+                    return Some(Err(e));
+                }
+                if let Err(e) = update_skin_in_settings_vfs(&self.vfs_mount, skin_path).await {
+                    return Some(Err(e));
+                }
                 Some(Ok(serde_json::Value::Null))
             }
             "clear_browser_page_cache" => {
