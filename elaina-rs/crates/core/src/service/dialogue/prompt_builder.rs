@@ -1,3 +1,4 @@
+use chrono::Utc;
 use serde_json::Value;
 
 use crate::domain::life::time_awareness::TimeContext;
@@ -21,7 +22,7 @@ pub fn build_dialogue_prompt(
     vision_context: &str,
     audio_context: &str,
 ) -> DialoguePrompt {
-    let time_context = TimeContext::default();
+    let time_context = TimeContext::from_config(Utc::now(), None, &config.lumos);
     build_dialogue_prompt_with_time_context(
         config,
         base_system_prompt,

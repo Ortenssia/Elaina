@@ -425,8 +425,9 @@ cd elaina-rs/Web && npm run build
 
 Changed:
 - Step 1: `TimeContext::default()` fixed. Commit `9035f50`.
-- Step 2: `LumosConfig` added, `TimeContext::from_config()` added. (in progress)
+- Step 2: `LumosConfig` added. Commit `1d3d78c`.
+- Step 3: Dialogue prompt uses `TimeContext::from_config()`. 7/7 tests pass.
 
-Verified: `cargo check` clean, 5/5 config tests pass.
-Remaining: Steps 3-8.
-Commit: Pending for Step 2.
+Verified: `cargo check` clean, 7/7 prompt tests, 5/5 config tests.
+Remaining: Steps 4-8.
+Commit: Pending for Step 3.
