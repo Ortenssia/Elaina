@@ -387,8 +387,9 @@ Problems encountered:
   Fixed by explicit `match` on `Result`.
 
 - Step 4: All 4 broken skins regenerated successfully.
-- Step 5: `ensure_psd_dependencies()` added — auto-checks and installs Python PSD packages. (in progress)
+- Step 5: `ensure_psd_dependencies()` added — auto-checks and installs Python PSD packages. Commit `348ea6d`.
+- Step 6: `tauri.conf.json` bundle resources updated to include `requirements-psd.txt`. (in progress)
 
-Remaining risks: Pending implementation for Steps 6-7.
+Remaining risks: Step 7 verification pending.
 
-Commit: Pending for Step 5.
+Commit: Pending for Step 6.
