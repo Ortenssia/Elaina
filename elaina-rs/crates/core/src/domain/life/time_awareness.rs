@@ -34,7 +34,7 @@ pub struct TimeContext {
 
 impl Default for TimeContext {
     fn default() -> Self {
-        Self::from_utc(Utc::now(), None)
+        Self::from_utc_local(Utc::now(), None)
     }
 }
 
