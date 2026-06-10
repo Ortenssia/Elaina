@@ -386,6 +386,9 @@ Problems encountered:
   Second attempt used `?` directly but function returns `Option<Result<_>>`.
   Fixed by explicit `match` on `Result`.
 
-Remaining risks: Pending implementation for Steps 4-7.
+- Step 4: All 4 broken skins regenerated successfully.
+- Step 5: `ensure_psd_dependencies()` added — auto-checks and installs Python PSD packages. (in progress)
 
-Commit: Pending for Step 3.
+Remaining risks: Pending implementation for Steps 6-7.
+
+Commit: Pending for Step 5.

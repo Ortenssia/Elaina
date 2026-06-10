@@ -145,25 +145,9 @@ pub fn load_mascot_layout(skin: &str) -> Result<MascotLayout> {
 pub fn ensure_psd_cache(skin_path_relative: &str) -> Result<()> {
     let root = crate::infra::loader::paths::get_project_root();
 
-    #[cfg(target_os = "windows")]
-    let python_exe = root
-        .join(".conda")
-        .join("envs")
-        .join("Elaina")
-        .join("python.exe");
-    #[cfg(not(target_os = "windows"))]
-    let python_exe = root
-        .join(".conda")
-        .join("envs")
-        .join("Elaina")
-        .join("bin")
-        .join("python");
+    ensure_psd_dependencies(&root)?;
 
-    let python_exe = if python_exe.exists() {
-        python_exe
-    } else {
-        std::path::PathBuf::from("python")
-    };
+    let python_exe = resolve_python_exe(&root);
 
     let script_path = root
         .join("Tool")
@@ -200,5 +184,77 @@ pub fn ensure_psd_cache(skin_path_relative: &str) -> Result<()> {
         )));
     }
 
+    Ok(())
+}
+
+/// Resolve the Python executable from the project's bundled conda environment,
+/// falling back to the system `python` if the bundled environment is not available.
+fn resolve_python_exe(root: &Path) -> std::path::PathBuf {
+    #[cfg(target_os = "windows")]
+    let relative = Path::new(".conda").join("envs").join("Elaina").join("python.exe");
+    #[cfg(not(target_os = "windows"))]
+    let relative = Path::new(".conda").join("envs").join("Elaina").join("bin").join("python");
+
+    let bundled = root.join(&relative);
+    if bundled.exists() {
+        bundled
+    } else {
+        std::path::PathBuf::from("python")
+    }
+}
+
+/// Ensure the bundled Python environment has the required packages for PSD processing.
+/// If packages are missing, attempt to install them automatically via pip.
+fn ensure_psd_dependencies(root: &Path) -> Result<()> {
+    let python_exe = resolve_python_exe(root);
+    let requirements = root.join("requirements-psd.txt");
+
+    // Quick check: try importing psd_tools
+    let check_result = std::process::Command::new(&python_exe)
+        .args(["-c", "import psd_tools, numpy"])
+        .output();
+
+    match check_result {
+        Ok(output) if output.status.success() => return Ok(()),
+        Err(e) => {
+            tracing::warn!(
+                "Failed to run Python for PSD dependency check: {}. Will attempt pip install.",
+                e
+            );
+        }
+        _ => {}
+    }
+
+    // Auto-install missing dependencies
+    tracing::info!(
+        "Python PSD dependencies missing, installing from {:?}...",
+        requirements
+    );
+
+    let mut cmd = std::process::Command::new(&python_exe);
+    cmd.args(["-m", "pip", "install", "-r"])
+        .arg(&requirements);
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+
+    let output = cmd.output().map_err(|e| {
+        crate::AppError::Other(format!("Failed to run pip install: {}", e))
+    })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(crate::AppError::Other(format!(
+            "Failed to install PSD dependencies. Please run manually:\n  '{}' -m pip install -r '{}'\n\nStderr: {}",
+            python_exe.display(),
+            requirements.display(),
+            stderr
+        )));
+    }
+
+    tracing::info!("Python PSD dependencies installed successfully.");
     Ok(())
 }
