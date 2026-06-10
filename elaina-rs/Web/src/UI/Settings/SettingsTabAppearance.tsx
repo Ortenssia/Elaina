@@ -63,7 +63,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
     if (!match) return "";
     const parentFolder = match[1]; // e.g. "Clothing/春游"
     const baseName = match[2]; // e.g. "春游"
-    return `${basePath}/${parentFolder}/${baseName}/src_img.png`;
+    return `${basePath}/${parentFolder}/${baseName}_cache_v3/src_img.png`;
   }, [basePath, selectedSkinPath]);
 
   React.useEffect(() => {

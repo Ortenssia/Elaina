@@ -255,9 +255,10 @@ cd elaina-rs/Web && npx tsc --noEmit  # TypeScript 类型检查
 
 Changed:
 - Step 1: `SettingsTabAppearance.tsx` — preview deferred until `previewImgPath` resolves. Commit `8384c14`.
-- Step 2: `generate_cache.py` — `psd.composite()` added to generate `src_img.png`. (in progress)
+- Step 2: `generate_cache.py` — `psd.composite()` added. Commit `699a87f`.
+- Step 3: All 12 caches regenerated, 12/12 `src_img.png` transparent.
+- Step 4: Preview path switched to `_cache_v3/src_img.png`. (in progress)
 
-Verified: Pending.
-Problems encountered: Pending.
-Remaining risks: Steps 3-6 pending.
-Commit: Pending for Step 2.
+Verified: 12/12 caches have transparent src_img.png.
+Remaining risks: Steps 5-6 pending.
+Commit: Pending for Step 4.
