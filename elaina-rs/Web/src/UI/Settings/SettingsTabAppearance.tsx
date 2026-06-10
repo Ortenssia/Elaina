@@ -32,6 +32,39 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   onSwitchCharacter,
 }) => {
   const [previewError, setPreviewError] = React.useState(false);
+  const [basePath, setBasePath] = React.useState("");
+
+  React.useEffect(() => {
+    import("../../Service/commandBus").then(({ commandBus }) => {
+      commandBus.getAvatarPath().then((path) => {
+        if (path) {
+          const cleanPath = path.replace(/\\/g, "/");
+          // getAvatarPath() returns <project_root>/Data/Setup.png,
+          // but skin previews live under <project_root>/Characters/<id>/Clothing/...
+          // Walk up from /Data/ to the project root, then into Characters/<id>.
+          const dataIdx = cleanPath.lastIndexOf('/Data/');
+          if (dataIdx !== -1) {
+            const projectRoot = cleanPath.substring(0, dataIdx);
+            const characterFolder = activeCharacterId || "Elaina";
+            setBasePath(`${projectRoot}/Characters/${characterFolder}`);
+          } else {
+            // Fallback: strip the filename only (old behaviour)
+            setBasePath(cleanPath.substring(0, cleanPath.lastIndexOf('/')));
+          }
+        }
+      }).catch(console.error);
+    });
+  }, [activeCharacterId]);
+
+  const previewImgPath = React.useMemo(() => {
+    if (!basePath || !selectedSkinPath) return "";
+    const cleanSkinPath = selectedSkinPath.replace(/\\/g, "/");
+    const match = cleanSkinPath.match(/(.*)\/([^/]+)\.psd$/i);
+    if (!match) return "";
+    const parentFolder = match[1]; // e.g. "Clothing/春游"
+    const baseName = match[2]; // e.g. "春游"
+    return `${basePath}/${parentFolder}/${baseName}/src_img.png`;
+  }, [basePath, selectedSkinPath]);
 
   React.useEffect(() => {
     setPreviewError(false);
@@ -98,7 +131,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
           {!previewError ? (
             <img
               key={selectedSkinPath}
-              src={convertFileSrc(`${selectedSkinPath}/src_img.png`)}
+              src={convertFileSrc(previewImgPath)}
               alt="Skin Preview"
               className="h-[90%] object-contain object-bottom animate-fadeInUp drop-shadow-[0_0_12px_rgba(124,92,191,0.3)] transition-transform duration-500 group-hover:scale-105"
               onError={() => setPreviewError(true)}

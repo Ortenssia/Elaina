@@ -142,7 +142,11 @@ export const useCompanionDialogueStream = ({
   );
 
   const renderCurrentBubble = useCallback(() => {
-    if (shouldApplyVoiceSyncReveal(turnOptionsRef.current.responseDisplayMode)) {
+    // Only skip during active voice-sync streaming (before finish()).
+    // When the stream is not active (finalizedRef is true — standalone
+    // interactions like welcome bubble, hover greeting, part click),
+    // always render the bubble immediately.
+    if (!finalizedRef.current && shouldApplyVoiceSyncReveal(turnOptionsRef.current.responseDisplayMode)) {
       return;
     }
     const { text, subtitle } = renderInteractionText(
