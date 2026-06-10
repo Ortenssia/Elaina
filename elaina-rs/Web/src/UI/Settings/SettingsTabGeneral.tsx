@@ -12,10 +12,12 @@ import {
   type ModelRoute,
   type ProviderConfig,
   type CompanionConfig,
+  type TravelerConfig,
   type TtsActivationState,
   type TtsModelCatalogEntry,
   type TtsProviderMatrixEntry,
 } from "../../Service/tts";
+import { type useNavigationConfig, type CustomNavigationConfig } from "./useNavigationConfig";
 import type { RouteKey, SettingsTab } from "../../Service/settingsTypes";
 import type { ProviderDescriptor, CapabilityDescriptor } from "../../Service/commandBus";
 
@@ -35,9 +37,11 @@ interface SettingsTabGeneralProps {
   onRenameProvider: (oldName: string, newName: string) => void;
   onFetchModels: (name: string, baseUrl: string, apiKey: string) => void;
   onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
+  onUpdateTraveler: (patch: Partial<TravelerConfig>) => void;
   getTtsCatalogEntry: (provider: string) => import("../../Service/tts").TtsModelCatalogEntry | undefined;
   onActivateTtsProvider: (provider: string, model: string, language: string) => void;
   ttsActivationState: TtsActivationState | null;
+  navigationProps: ReturnType<typeof useNavigationConfig>;
 }
 
 interface ProviderNameInputProps {
@@ -565,9 +569,11 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   onRenameProvider,
   onFetchModels,
   onUpdateCompanion,
+  onUpdateTraveler,
   getTtsCatalogEntry,
   onActivateTtsProvider,
   ttsActivationState,
+  navigationProps,
 }) => {
   const [showAddProviderForm, setShowAddProviderForm] = React.useState(false);
   const [newProviderName, setNewProviderName] = React.useState("");
@@ -929,6 +935,35 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
       {settingsTab === "preferences" && runtimeConfig && (
         <div className="flex flex-col gap-3 text-xs">
           <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5 flex flex-col gap-3">
+            <div className="text-xs font-bold text-[var(--elaina-text-main)] border-b border-[var(--elaina-border-glass)] pb-2">用户身份与档案</div>
+            <div className="flex flex-col gap-3">
+              <label className="min-w-0">
+                <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
+                  您的称呼 (Name)
+                </span>
+                <input
+                  type="text"
+                  value={runtimeConfig.traveler?.name || "旅行者"}
+                  onChange={(e) => onUpdateTraveler({ name: e.target.value })}
+                  className={modelInputClass}
+                  placeholder="例如：旅行者、某位魔法使"
+                />
+              </label>
+              <label className="min-w-0">
+                <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
+                  核心人设与档案 (Persona)
+                </span>
+                <textarea
+                  value={runtimeConfig.traveler?.persona || ""}
+                  onChange={(e) => onUpdateTraveler({ persona: e.target.value })}
+                  className={`${modelInputClass} resize-y min-h-[60px]`}
+                  placeholder="这段文本将始终注入到她的记忆深处。尽量简短精炼。"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5 flex flex-col gap-3">
             <div className="text-xs font-bold text-[var(--elaina-text-main)] border-b border-[var(--elaina-border-glass)] pb-2">语音与交互</div>
             <div className="grid grid-cols-[minmax(80px,auto)_1fr] gap-2.5 items-center">
               <div className="text-[var(--elaina-text-muted)]">麦克风模式</div>
@@ -1052,8 +1087,127 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
               </select>
             </div>
           </div>
+          <NavigationEditor navigationProps={navigationProps} />
         </div>
       )}
     </>
+  );
+};
+
+// ── Navigation Editor ────────────────────────────────────────────────
+
+function NavigationEditor({ navigationProps }: { navigationProps: ReturnType<typeof useNavigationConfig> }) {
+  const { getEditableConfig, updateCustomConfig, resetToDefault, customConfig } = navigationProps;
+  const [draft, setDraft] = React.useState<CustomNavigationConfig | null>(null);
+
+  React.useEffect(() => {
+    setDraft(getEditableConfig());
+  }, [customConfig]);
+
+  if (!draft) return null;
+
+  const moveChapter = (idx: number, dir: 1 | -1) => {
+    const newChapters = [...draft.chapters];
+    if (idx + dir >= 0 && idx + dir < newChapters.length) {
+      const temp = newChapters[idx];
+      newChapters[idx] = newChapters[idx + dir];
+      newChapters[idx + dir] = temp;
+      setDraft({ ...draft, chapters: newChapters });
+    }
+  };
+
+  const moveTab = (chapterIdx: number, tabIdx: number, dir: 1 | -1) => {
+    const newChapters = [...draft.chapters];
+    const tabs = [...newChapters[chapterIdx].tabs];
+    if (tabIdx + dir >= 0 && tabIdx + dir < tabs.length) {
+      const temp = tabs[tabIdx];
+      tabs[tabIdx] = tabs[tabIdx + dir];
+      tabs[tabIdx + dir] = temp;
+      newChapters[chapterIdx].tabs = tabs;
+      setDraft({ ...draft, chapters: newChapters });
+    }
+  };
+
+  const setChapterTitle = (idx: number, val: string) => {
+    const newChapters = [...draft.chapters];
+    newChapters[idx].customTitle = val;
+    setDraft({ ...draft, chapters: newChapters });
+  };
+
+  const setTabLabel = (key: string, val: string) => {
+    const newTabs = { ...draft.tabs };
+    if (newTabs[key]) {
+      newTabs[key].customLabel = val;
+      setDraft({ ...draft, tabs: newTabs });
+    }
+  };
+
+  const handleSave = () => {
+    updateCustomConfig(draft);
+  };
+
+  return (
+    <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5 flex flex-col gap-3 mt-4">
+      <div className="flex items-center justify-between border-b border-[var(--elaina-border-glass)] pb-2">
+        <div className="text-xs font-bold text-[var(--elaina-text-main)]">魔导书排版 (Navigation Layout)</div>
+        <div className="flex gap-2">
+          <button
+            onClick={resetToDefault}
+            className="px-2 py-1 text-[10px] rounded bg-red-500/20 text-red-200 border border-red-500/30 hover:bg-red-500/40 transition-colors"
+          >
+            恢复默认
+          </button>
+          <button
+            onClick={handleSave}
+            className="px-2 py-1 text-[10px] rounded bg-emerald-500/20 text-emerald-200 border border-emerald-500/30 hover:bg-emerald-500/40 transition-colors"
+          >
+            应用排版
+          </button>
+        </div>
+      </div>
+      <div className="flex flex-col gap-4">
+        {draft.chapters.map((chapter, cIdx) => (
+          <div key={chapter.id} className="rounded-lg border border-[var(--elaina-border-glass)] bg-black/10 p-2">
+            <div className="flex items-center gap-2 mb-2">
+              <div className="flex flex-col gap-0.5">
+                <button onClick={() => moveChapter(cIdx, -1)} disabled={cIdx === 0} className="text-white/40 hover:text-white disabled:opacity-20">▲</button>
+                <button onClick={() => moveChapter(cIdx, 1)} disabled={cIdx === draft.chapters.length - 1} className="text-white/40 hover:text-white disabled:opacity-20">▼</button>
+              </div>
+              <input
+                type="text"
+                value={chapter.customTitle}
+                onChange={(e) => setChapterTitle(cIdx, e.target.value)}
+                className="flex-1 bg-transparent border-b border-[var(--elaina-gold)]/30 text-sm font-bold text-[var(--elaina-gold)] outline-none focus:border-[var(--elaina-gold)]"
+                placeholder="章节名称"
+              />
+            </div>
+            <div className="pl-6 flex flex-col gap-1.5">
+              {chapter.tabs.map((tabKey, tIdx) => {
+                const tabDef = draft.tabs[tabKey];
+                if (!tabDef) return null;
+                return (
+                  <div key={tabKey} className="flex items-center gap-2">
+                    <div className="flex gap-1">
+                      <button onClick={() => moveTab(cIdx, tIdx, -1)} disabled={tIdx === 0} className="text-[10px] text-white/40 hover:text-white disabled:opacity-20">↑</button>
+                      <button onClick={() => moveTab(cIdx, tIdx, 1)} disabled={tIdx === chapter.tabs.length - 1} className="text-[10px] text-white/40 hover:text-white disabled:opacity-20">↓</button>
+                    </div>
+                    <input
+                      type="text"
+                      value={tabDef.customLabel}
+                      onChange={(e) => setTabLabel(tabKey, e.target.value)}
+                      className="w-32 bg-white/5 border border-white/10 rounded px-2 py-0.5 text-xs text-white outline-none focus:border-white/30"
+                    />
+                    <span className="text-[9px] font-mono text-[var(--elaina-text-muted)]">[{tabKey}]</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="text-[10px] text-[var(--elaina-text-muted)] leading-relaxed mt-1">
+        修改名称和顺序后点击“应用排版”生效。这些配置将保存在本地缓存中。
+      </div>
+    </div>
   );
 };

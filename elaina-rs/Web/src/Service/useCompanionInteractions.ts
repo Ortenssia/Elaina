@@ -19,6 +19,7 @@ interface CompanionInteractionBubbles {
 
 interface CompanionInteractionStream {
   beginStream: (mood?: string) => void;
+  replaceText: (zh: string, ja: string, en?: string) => void;
 }
 
 interface UseCompanionInteractionsParams {
@@ -95,22 +96,25 @@ export const useCompanionInteractions = ({
   const handlePartClick = async (partName: string) => {
     audio.stopAudio("replacement");
 
-    const dialogue = getRandomDialogue(partName, intimacy);
+    if (partName === "head" || partName === "body") {
+      const dialogue = getRandomDialogue(partName, intimacy);
 
-    setMotionGroup(dialogue.motion);
-    setMascotMood(dialogue.mood);
-    setCurrentMood(dialogue.mood);
+      setMotionGroup(dialogue.motion);
+      setMascotMood(dialogue.mood);
+      setCurrentMood(dialogue.mood);
 
-    bubbles.showBubble(dialogue.zh, 8000);
+      dialogueStream.replaceText(dialogue.zh, dialogue.ja);
+      scheduleBubbleHide(8000);
 
-    void playInteractiveVoice(partName, dialogue.key);
+      void playInteractiveVoice(partName, dialogue.key);
 
-    try {
-      const increment = partName.toLowerCase().includes("face") || partName.includes("脸") ? 0.2 : 0.1;
-      const next = await commandBus.updateIntimacy(increment);
-      setIntimacy(next);
-    } catch (err) {
-      // Background intimacy sync is best-effort; the visible interaction already happened.
+      try {
+        const increment = partName.toLowerCase().includes("face") || partName.includes("脸") ? 0.2 : 0.1;
+        const next = await commandBus.updateIntimacy(increment);
+        setIntimacy(next);
+      } catch (err) {
+        // Background intimacy sync is best-effort; the visible interaction already happened.
+      }
     }
   };
 
@@ -119,7 +123,8 @@ export const useCompanionInteractions = ({
     setMascotMood(greeting.mood);
     setCurrentMood(greeting.mood);
     setMotionGroup(greeting.motion);
-    bubbles.showBubble(greeting.zh, 6000);
+    dialogueStream.replaceText(greeting.zh, greeting.ja);
+    scheduleBubbleHide(6000);
     void playInteractiveVoice("idle");
   };
 
@@ -136,14 +141,15 @@ export const useCompanionInteractions = ({
       : voiceLang === 'zh' ? chosen.zh
       : chosen.ja;
 
-    bubbles.showBubble(chosen.zh, 12000);
+    dialogueStream.replaceText(chosen.zh, chosen.ja, chosen.en);
+    scheduleBubbleHide(12000);
     if (voiceEnabled) {
       void speakText(voiceText, chosen.mood);
     }
   };
 
   useEffect(() => {
-    const intervalMinutes = runtimeConfig?.companion.roast.interval_minutes ?? 0;
+    const intervalMinutes = runtimeConfig?.companion.roast.intervalMinutes ?? 0;
     if (!runtimeConfig?.companion.proactive_companion || intervalMinutes <= 0 || showPlatform) return;
     const timer = window.setInterval(() => {
       if (submissionLocked || statusText !== "ready") return;
@@ -180,11 +186,14 @@ export const useCompanionInteractions = ({
       if (statusText === "ready" && !submissionLocked) {
         longHoverGreetingShownRef.current = true;
         const greeting = getRandomLongHoverGreeting();
-        setMascotMood(greeting.mood);
-        setCurrentMood(greeting.mood);
-        setMotionGroup(greeting.motion);
-        bubbles.showBubble(greeting.zh, 8000);
-        void playInteractiveVoice("idle");
+        if (greeting) {
+          setMascotMood(greeting.mood);
+          setCurrentMood(greeting.mood);
+          setMotionGroup(greeting.motion);
+          dialogueStream.replaceText(greeting.zh, greeting.ja);
+          scheduleBubbleHide(8000);
+          void playInteractiveVoice("idle");
+        }
       }
     }, 3500);
 

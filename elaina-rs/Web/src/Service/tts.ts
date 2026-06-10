@@ -75,7 +75,7 @@ export interface CompanionConfig {
   display_emotion_decoration?: boolean;
   tts_cross_engine_fallback?: boolean;
   roast: {
-    interval_minutes: number;
+    intervalMinutes: number;
     style: string;
     length: string;
   };

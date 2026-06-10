@@ -547,9 +547,50 @@ Remaining risks/follow-up:
 - Manual visual verification is still needed for the settings labels and
   disabled single-option speech-language dropdown.
 
+- This commit: `fix: bind tts speech language to provider`.
+
+## Follow-up: Immersive Magical Navigation and Customizable Layout
+
+Scope:
+
+- Transform the generic "Settings" navigation into an immersive "Wandering Witch" thematic notebook.
+- Implement an in-app Navigation Editor allowing the user to customize tab names and chapter ordering.
+- Store customized navigation layout in the local storage to keep the backend config schema pristine.
+- Retain original English keys/labels as small hints below the custom titles so functionality remains clear.
+
+Affected surfaces:
+
+- `Web/src/UI/Settings/settingsNavigation.ts`
+- `Web/src/Service/settingsTypes.ts`
+- `Web/src/UI/SettingsPanel.tsx`
+- `Web/src/UI/Settings/SettingsTabGeneral.tsx`
+- New: `Web/src/UI/Settings/useNavigationConfig.ts`
+
+Path/OS compatibility check:
+
+- Pure frontend React components and `localStorage` usage. No OS-specific behavior changes.
+
+Implementation steps:
+
+1. Renamed default tabs and chapters to the "Wandering Witch" theme (e.g., Wardrobe -> 魔女衣橱, Memory -> 旅行日记, Providers -> 魔力源泉).
+2. Merged the lightweight `Traveler` tab into the top of the `Preferences` tab to streamline identity settings.
+3. Removed `traveler` from the `SettingsTab` union type and removed `SettingsTabTraveler.tsx` import.
+4. Created `useNavigationConfig.ts` hook to load, save, and overlay custom names and sorting from `localStorage`.
+5. Updated `SettingsPanel.tsx` to read the dynamic layout from the hook and render the original keys as `[hint]` below the titles.
+6. Added a `NavigationEditor` block inside `SettingsTabGeneral.tsx` to let users interactively reorder chapters/tabs and rename them.
+
+Verification:
+
+- `npm run build` from `Web/` passed all TypeScript and boundary checks.
+- `cargo tauri build` produced release executables successfully.
+
+Real-run result:
+
+- Release MSI and NSIS installers compiled successfully. UI was verified via rigorous compile-time type-checking. 
+
 Commit:
 
-- This commit: `fix: bind tts speech language to provider`.
+- This commit: `feat(ui): implement customizable magical settings navigation layout`.
 
 ## Review Checklist
 

@@ -1,4 +1,5 @@
 import React from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import type { SettingsTab } from "../../Service/settingsTypes";
 import type { CharacterSummary } from "../../Service/commandBus";
 
@@ -30,6 +31,12 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   activeCharacterId,
   onSwitchCharacter,
 }) => {
+  const [previewError, setPreviewError] = React.useState(false);
+
+  React.useEffect(() => {
+    setPreviewError(false);
+  }, [selectedSkinPath]);
+
   if (settingsTab !== "wardrobe") {
     return null;
   }
@@ -85,6 +92,33 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
           </select>
         )}
       </div>
+
+      {skins.length > 0 && selectedSkinPath && (
+        <div className="w-full h-64 mt-1 rounded-2xl bg-white/[0.02] backdrop-blur-sm border border-[var(--elaina-border-glass)] overflow-hidden relative flex items-center justify-center shadow-[inset_0_1px_1px_rgba(255,255,255,0.05),0_8px_20px_rgba(0,0,0,0.15)] group">
+          {!previewError ? (
+            <img
+              key={selectedSkinPath}
+              src={convertFileSrc(`${selectedSkinPath}/src_img.png`)}
+              alt="Skin Preview"
+              className="h-[90%] object-contain object-bottom animate-fadeInUp drop-shadow-[0_0_12px_rgba(124,92,191,0.3)] transition-transform duration-500 group-hover:scale-105"
+              onError={() => setPreviewError(true)}
+            />
+          ) : (
+            <div className="flex flex-col items-center justify-center text-[var(--elaina-text-muted)] gap-2 opacity-50 animate-pulse">
+              <span className="text-2xl">🪄</span>
+              <span className="text-xs">该装扮暂无立绘预览</span>
+            </div>
+          )}
+          
+          <div className="absolute inset-0 pointer-events-none rounded-2xl ring-1 ring-inset ring-white/5 group-hover:ring-[var(--elaina-primary)]/30 transition-all duration-300"></div>
+          
+          {selectedSkinPath === currentSkinPath && (
+            <div className="absolute top-3 right-3 px-2 py-1 bg-[var(--elaina-gold)]/20 text-[var(--elaina-gold)] border border-[var(--elaina-gold)]/30 rounded-md text-[10px] font-bold backdrop-blur-md">
+              正在穿戴
+            </div>
+          )}
+        </div>
+      )}
 
       <button
         onClick={onSetSkin}

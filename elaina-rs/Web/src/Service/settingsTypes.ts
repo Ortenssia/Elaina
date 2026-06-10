@@ -9,7 +9,6 @@ export type SettingsTab =
   | "preferences"
   | "companion"
   | "status"
-  | "traveler"
   | "wardrobe"
   | "memory"
   | "security"

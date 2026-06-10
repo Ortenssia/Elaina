@@ -49,7 +49,6 @@ import { SettingsTabGeneral } from "./Settings/SettingsTabGeneral";
 import { SettingsTabMemory } from "./Settings/SettingsTabMemory";
 import { SettingsTabAppearance } from "./Settings/SettingsTabAppearance";
 import StatusTab from "./StatusTab";
-import { SettingsTabTraveler } from "./Settings/SettingsTabTraveler";
 import { SettingsTabCompanion } from "./Settings/SettingsTabCompanion";
 import { SettingsTabSecurity } from "./Settings/SettingsTabSecurity";
 import { SettingsTabCodingAgent } from "./Settings/SettingsTabCodingAgent";
@@ -57,7 +56,7 @@ import { SettingsTabLumos } from "./Settings/SettingsTabLumos";
 import { SettingsTabSystemCore } from "./Settings/SettingsTabSystemCore";
 import { SettingsTabExtensions } from "./Settings/SettingsTabExtensions";
 import { SettingsTabSocialAccounts } from "./Settings/SettingsTabSocialAccounts";
-import { getVisibleChapters, getTabDefinition } from "./Settings/settingsNavigation";
+import { useNavigationConfig } from "./Settings/useNavigationConfig";
 
 export interface MemoryCounts {
   dialogue_history: number;
@@ -216,6 +215,7 @@ function renderTabContent(
   model: SettingsPanelModel,
   actions: SettingsPanelActions,
   developerMode: boolean,
+  navigationProps: ReturnType<typeof useNavigationConfig>,
 ) {
   const {
     runtimeConfig, skins, currentSkinPath, selectedSkinPath,
@@ -329,6 +329,7 @@ function renderTabContent(
           onRouteModelOptions={actions.onRouteModelOptions}
           onUpdateProvider={actions.onUpdateProvider}
           onUpdateCompanion={actions.onUpdateCompanion}
+          onUpdateTraveler={actions.onUpdateTraveler}
           fetchingState={fetchingState}
           onAddProvider={actions.onAddProvider}
           onDeleteProvider={actions.onDeleteProvider}
@@ -336,6 +337,7 @@ function renderTabContent(
           onFetchModels={actions.onFetchModels}
           getTtsCatalogEntry={actions.getTtsCatalogEntry}
           onActivateTtsProvider={actions.onActivateTtsProvider}
+          navigationProps={navigationProps}
         />
       );
 
@@ -346,14 +348,6 @@ function renderTabContent(
           runtimeConfig={runtimeConfig}
           onUpdateCompanion={actions.onUpdateCompanion}
           onUpdateRoast={actions.onUpdateRoast}
-        />
-      ) : null;
-
-    case "traveler":
-      return runtimeConfig ? (
-        <SettingsTabTraveler
-          config={runtimeConfig}
-          onUpdateTraveler={actions.onUpdateTraveler}
         />
       ) : null;
 
@@ -452,8 +446,10 @@ export default function SettingsPanel(props: SettingsPanelProps) {
 
   if (!showSettings) return null;
 
-  const chapters = getVisibleChapters(developerMode);
-  const currentTab = getTabDefinition(settingsTab);
+  const navigationProps = useNavigationConfig(developerMode);
+  const { chapters, getTabDef } = navigationProps;
+
+  const currentTab = getTabDef(settingsTab);
 
   return (
     <div
@@ -513,7 +509,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                   <div className="text-[10px] text-[var(--elaina-text-muted)]">{chapter.hint}</div>
                 </div>
                 {chapter.tabs.map((tabKey) => {
-                  const tabDef = getTabDefinition(tabKey);
+                  const tabDef = getTabDef(tabKey);
                   const active = settingsTab === tabKey;
                   return (
                     <button
@@ -535,8 +531,13 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                         {tabDef.sigil}
                       </span>
                       <span className="min-w-0">
-                        <span className="block truncate text-sm font-bold">{tabDef.label}</span>
-                        <span className="block truncate text-[10px] opacity-75">{tabDef.hint}</span>
+                        <span className="block truncate text-sm font-bold flex items-center gap-1.5">
+                          {tabDef.label}
+                          <span className="text-[9px] font-mono text-[var(--elaina-gold)]/50 uppercase scale-90 origin-left">
+                            [{tabDef.key}]
+                          </span>
+                        </span>
+                        <span className="block truncate text-[10px] opacity-75">{tabDef.hint || tabDef.subtitle}</span>
                       </span>
                     </button>
                   );
@@ -562,8 +563,8 @@ export default function SettingsPanel(props: SettingsPanelProps) {
             )}
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-5 pr-4 scrollbar-none">
-            {renderTabContent(settingsTab, model, actions, developerMode)}
+          <div key={settingsTab} className="min-h-0 flex-1 overflow-y-auto p-5 pr-4 scrollbar-none animate-fadeInUp">
+            {renderTabContent(settingsTab, model, actions, developerMode, navigationProps)}
           </div>
         </main>
       </div>
@@ -572,7 +573,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         <button
           onClick={actions.onSaveRuntimeConfig}
           disabled={!runtimeConfig}
-          className="px-6 py-2 text-sm font-bold text-white bg-emerald-600/90 hover:bg-emerald-500 disabled:opacity-50 rounded-xl transition-all shadow-[0_4px_12px_rgba(5,150,105,0.3)] tracking-wider"
+          className="px-6 py-2 text-sm font-bold text-white bg-emerald-600/90 hover:bg-emerald-500 hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:hover:scale-100 rounded-xl transition-all duration-300 shadow-[0_4px_12px_rgba(5,150,105,0.3)] hover:shadow-[0_0_16px_rgba(16,185,129,0.5)] tracking-wider"
         >
           铭刻设定
           <span className="ml-2 text-xs opacity-75">保存</span>
@@ -581,7 +582,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           {!platformCompatibility?.tray_online && actions.onQuitApp && (
             <button
               onClick={actions.onQuitApp}
-              className="px-6 py-2 text-sm font-bold text-white bg-red-700/90 hover:bg-red-600 rounded-xl transition-all shadow-[0_4px_12px_rgba(220,38,38,0.3)] tracking-wider"
+              className="px-6 py-2 text-sm font-bold text-white bg-red-700/90 hover:bg-red-600 hover:scale-[1.02] active:scale-[0.98] rounded-xl transition-all duration-300 shadow-[0_4px_12px_rgba(220,38,38,0.3)] hover:shadow-[0_0_16px_rgba(239,68,68,0.5)] tracking-wider"
             >
               退出系统
               <span className="ml-2 text-xs opacity-75">退出</span>
@@ -589,7 +590,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           )}
           <button
             onClick={actions.onClose}
-            className="px-6 py-2 text-sm font-bold text-white bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] hover:opacity-90 rounded-xl transition-all shadow-[0_4px_12px_rgba(124,92,191,0.4)] tracking-wider"
+            className="px-6 py-2 text-sm font-bold text-white bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] hover:brightness-110 hover:scale-[1.02] active:scale-[0.98] rounded-xl transition-all duration-300 shadow-[0_4px_12px_rgba(124,92,191,0.4)] hover:shadow-[0_0_20px_rgba(196,168,245,0.6)] tracking-wider"
           >
             合上书本
             <span className="ml-2 text-xs opacity-75">关闭</span>
