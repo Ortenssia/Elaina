@@ -295,17 +295,19 @@ cargo test --lib config::tests
 
 ## Result Record
 
-Changed:
-- Step 1: Build-constraint section added to ENGINEERING_GUIDE.md. (in progress)
+Changed: All 5 steps implemented.
+- Step 1: Build-constraint section added to ENGINEERING_GUIDE.md.
 - Step 2: Idle trigger changed from pointer move to dialogue send.
 - Step 3: `save_runtime_config` error propagation fixed.
+- Step 4: Frontend dist rebuilt via `npm run build` (all protocol checks passed).
+- Step 5: `cargo build --release` clean (2 pre-existing warnings).
 
 Verified:
 - `cargo check` → clean
 - `cargo test --lib config::tests` → 5/5 passed
+- `npm run build` → built in 1.95s, all gate checks passed
+- `cargo build --release` → clean (5m49s)
 
 Problems encountered: None.
 
-Remaining risks: Steps 4-5 pending (frontend rebuild + full build).
-
-Commit: Pending for Steps 1-3.
+Commit: All steps committed.
