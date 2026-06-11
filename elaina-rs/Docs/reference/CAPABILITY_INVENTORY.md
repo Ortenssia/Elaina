@@ -39,6 +39,7 @@ These capabilities may be exposed to the LLM only when the active profile allows
 | 14 | `capability.read_file` | system | dangerous | true | sync | `service/agent/capabilities.rs` |
 | 15 | `capability.set_system_volume` | system | sensitive | false | sync | `service/agent/capabilities.rs` |
 | 16 | `capability.change_avatar_skin` | renderer | sensitive | false | fire_and_forget | `service/agent/capabilities.rs` |
+| 17 | `capability.read_system_time` | system | safe | false | sync | `service/agent/capabilities.rs` |
 
 ## Internal Runtime Capabilities
 

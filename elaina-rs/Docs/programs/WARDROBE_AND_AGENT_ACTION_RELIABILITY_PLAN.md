@@ -400,8 +400,8 @@ Implementation in progress.
 | 2. Cross-window and Save sync | ✅ Done | ✅ Passed (tsc, protocol, window-shell, build, 418 tests) | `6fd277d` | Native desktop check still needed for visual confirmation |
 | 3. Governed natural-language routing | ✅ Done | ✅ Passed (cargo check, 418 tests, dialogue_tool_call tests, tsc) | `85decb3` | Non-streaming tool-capable path adds initial latency; streaming-tool path deferred |
 | 4. System-time capability | ✅ Done | ✅ Passed (cargo check, 418 tests, bootstrap test, time_awareness, build_agent_tools, tsc) | `7f9a1ca` | Native dialogue check for exact time reply pending |
-| 5. Active-character wardrobe tool | ✅ Done | ✅ Passed (cargo check, 418 tests) | Pending (see below) | Native dialogue check for agent-driven wardrobe change pending |
-| 6. Release acceptance and Startup sync | Pending | Pending | Pending | Native UI and deployed artifact unverified |
+| 5. Active-character wardrobe tool | ✅ Done | ✅ Passed (cargo check, 418 tests) | `150a846` | Native dialogue check for agent-driven wardrobe change pending |
+| 6. Release acceptance and Startup sync | ⚠️ Build-only | ✅ Build passes (npm build, cargo check, 418 tests, tauri debug build) | `(pending)` | Native UI acceptance blocked — manual verification required; build evidence recorded |
 
 ### Step 1 details (2026-06-12)
 
@@ -472,6 +472,41 @@ Implementation in progress.
 **Verification:**
 - `cargo check --workspace`: passed
 - `cargo test -p elaina-core`: 418 passed, 0 failed, 7 ignored
+
+### Step 6 details (2026-06-12)
+
+**Build verification:**
+- `npm --prefix elaina-rs/Web run build`: ✅ passed
+- `cargo check --workspace`: ✅ passed
+- `cargo test -p elaina-core`: ✅ 418 passed, 0 failed, 7 ignored
+- `cargo tauri build --debug`: ✅ succeeded
+
+**Debug artifact:**
+- Path: `E:\Elaina\elaina-rs\target\debug\elaina-tauri.exe`
+- SHA-256: `7e35452eb8f69992c8d48f47332dc02f498a1aadc3fc65e18ecf284846898b8b`
+- Bundles produced: `target/debug/bundle/msi/elaina-rs_0.1.0_x64_en-US.msi`, `target/debug/bundle/nsis/elaina-rs_0.1.0_x64-setup.exe`
+
+**Native desktop acceptance:** BLOCKED — manual verification required.
+Windows UI automation is not available in this environment. A human operator must
+launch the exact artifact at the path above and verify the scenarios listed in
+the Target Behavior section, specifically:
+
+| Scenario | Status |
+|---|---|
+| Settings wardrobe change — Main companion visibly changes before Settings closes | Pending manual check |
+| Settings Save — Selected skin remains active and is not overwritten | Pending manual check |
+| Settings reopen — Badge and preview match the live companion | Pending manual check |
+| Application restart — Persisted skin is restored | Pending manual check |
+| "换装" — Governed capability executes and visible skin changes | Pending manual check |
+| "读取系统时间" — Reply matches current local minute, seconds, and UTC offset | Pending manual check |
+| "现在几点" — Same capability used without relying on coarse prompt time | Pending manual check |
+| Normal conversation — No spurious tool call; streaming and TTS remain healthy | Pending manual check |
+| Capability failure — UI and assistant report failure, not success | Pending manual check |
+
+**Release artifact:** Not yet built (`cargo tauri build` deferred — release
+MSI signing and versioning should be coordinated with the human operator).
+
+**Startup sync:** Deferred until native acceptance confirms the artifact is correct.
 
 Final close-out must record:
 
