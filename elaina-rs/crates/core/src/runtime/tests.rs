@@ -558,6 +558,43 @@ fn focus_mode_suppresses_non_critical_life_intents() {
 }
 
 #[test]
+fn editor_environment_suppresses_low_priority_companion_intent() {
+    if !cfg!(target_os = "windows") {
+        return;
+    }
+    let (runtime, _rx) = test_runtime();
+    let now = chrono::Utc::now();
+    let mut state = crate::domain::life::LifeState::default();
+    state.time_context =
+        crate::domain::life::time_awareness::TimeContext::from_utc_with_offset(now, Some(0), 0);
+    state.time_context.phase = crate::domain::life::time_awareness::TimePhase::Afternoon;
+    state.needs.curiosity = 0.9;
+    state.energy.level = 0.75;
+    state.environment.permission_granted = true;
+    state.environment.screen_context = Some("Editor".into());
+    state.environment.presence = crate::domain::life::environment::UserPresence::Active;
+    let intents = crate::domain::life::intent::evaluate_life_intents(&state, now);
+    assert!(intents.iter().any(|intent| intent.priority < 90));
+    {
+        let mut engine = runtime.lumos.write().unwrap();
+        engine.state = state;
+        engine.state.intents.active = intents.clone();
+    }
+
+    runtime.enqueue_life_intents(intents);
+
+    assert!(runtime
+        .tasks
+        .list()
+        .iter()
+        .all(|task| task.source != "runtime.life_intent"));
+    let snapshot = runtime.life_intents_snapshot(10).unwrap();
+    assert!(snapshot["history"].as_array().unwrap().iter().any(|entry| {
+        entry["intent"]["queue_policy"] == "suppressed_by_environment_editor_focus"
+    }));
+}
+
+#[test]
 fn life_intents_queue_only_highest_priority_allowed_winner() {
     let (runtime, _rx) = test_runtime();
     let now = chrono::Utc::now();

@@ -122,13 +122,26 @@ impl super::AppRuntime {
         let now = Utc::now();
         let due_jobs = self.scheduler.due_jobs(tick, now, idle_minutes);
         let proactive_mode = self.current_proactive_mode();
+        let environment_policy = self
+            .lumos
+            .read()
+            .ok()
+            .map(|engine| engine.state.environment.policy());
         let mut triggered = Vec::new();
         let mut failed = Vec::new();
 
         for job in due_jobs {
             let job_id = job.id.clone();
-            let auto_execute =
-                job.auto_execute && proactive_policy_allows_auto_execute(proactive_mode, &job);
+            let environment_allows = environment_policy
+                .as_ref()
+                .map(|policy| {
+                    !(job.id == "idle_proactive_greeting"
+                        && policy.suppress_low_priority_interruptions)
+                })
+                .unwrap_or(true);
+            let auto_execute = job.auto_execute
+                && environment_allows
+                && proactive_policy_allows_auto_execute(proactive_mode, &job);
             match self
                 .enqueue_scheduler_job(command, &job_id, auto_execute)
                 .await
@@ -156,19 +169,37 @@ impl super::AppRuntime {
         }
 
         let mode = self.current_proactive_mode();
+        let environment_policy = self
+            .lumos
+            .read()
+            .ok()
+            .map(|engine| engine.state.environment.policy());
         intents.sort_by(|left, right| right.priority.cmp(&left.priority));
 
         let winner_id = intents
             .iter()
-            .find(|intent| life_intent_allowed_by_mode(mode, intent))
+            .find(|intent| {
+                life_intent_allowed_by_mode(mode, intent)
+                    && environment_policy
+                        .as_ref()
+                        .map(|policy| life_intent_allowed_by_environment(policy, intent))
+                        .unwrap_or(true)
+            })
             .map(|intent| intent.id.clone());
 
         for intent in intents {
             if Some(intent.id.as_str()) != winner_id.as_deref() {
-                let suppression_reason = if life_intent_allowed_by_mode(mode, &intent) {
-                    "competition"
-                } else {
+                let allowed_by_mode = life_intent_allowed_by_mode(mode, &intent);
+                let allowed_by_environment = environment_policy
+                    .as_ref()
+                    .map(|policy| life_intent_allowed_by_environment(policy, &intent))
+                    .unwrap_or(true);
+                let suppression_reason = if !allowed_by_mode {
                     mode.as_wire()
+                } else if !allowed_by_environment {
+                    "environment_editor_focus"
+                } else {
+                    "competition"
                 };
                 if let Ok(mut engine) = self.lumos.write() {
                     engine.mark_life_intent_suppressed(&intent.id, suppression_reason);
@@ -304,6 +335,15 @@ fn life_intent_allowed_by_mode(mode: ProactiveModeId, intent: &LifeIntent) -> bo
         ProactiveModeId::Companion => true,
         ProactiveModeId::Maintenance => matches!(intent.kind, LifeIntentKind::Rest),
     }
+}
+
+fn life_intent_allowed_by_environment(
+    policy: &crate::domain::life::environment::EnvironmentPolicy,
+    intent: &LifeIntent,
+) -> bool {
+    !(policy.suppress_low_priority_interruptions
+        && intent.priority < 90
+        && intent.suggested_action.requires_user_attention)
 }
 
 fn life_intent_action_steps(intent: &LifeIntent) -> Vec<ActionStep> {

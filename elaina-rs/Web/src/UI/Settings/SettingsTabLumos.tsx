@@ -155,8 +155,8 @@ export const SettingsTabLumos = ({
                   </div>
                   <div className="text-[10px] leading-relaxed text-slate-300 font-serif">
                     {environmentState.screen_context === "Editor" && "💻 Elaina 识别您在开发/写作，她会尽量保持安静不打扰您的专注。"}
-                    {environmentState.screen_context === "Game" && "🎮 Elaina 识别您在游戏，她会在您游戏时默默陪伴，并触发趣味吐槽。"}
-                    {environmentState.screen_context === "Browser" && "🌐 Elaina 识别您在浏览网页，她会乐于同您闲聊和互动。"}
+                    {environmentState.screen_context === "Game" && "🎮 Elaina 识别您在游戏；当前采用中性陪伴策略，不会自动生成游戏吐槽。"}
+                    {environmentState.screen_context === "Browser" && "🌐 Elaina 识别您在浏览网页；当前采用标准交互策略。"}
                     {(environmentState.screen_context === "Other" || environmentState.screen_context === "Unknown" || !environmentState.screen_context) && "💼 混杂或日常办公前台，使用标准交互策略。"}
                   </div>
                 </div>
@@ -165,6 +165,13 @@ export const SettingsTabLumos = ({
                   🔒 前台窗口标题收集权限未启用。Elaina 无法识别您的前台应用（仅在本地提取并自动分类，保障隐私安全）。
                 </div>
               )}
+              <div className="rounded-xl bg-black/20 border border-[var(--elaina-border-glass)] p-2.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+                <div className="font-mono text-sky-300">
+                  policy: {environmentState?.policy.support ?? "unknown"}
+                  {environmentState?.policy.suppress_low_priority_interruptions ? " · suppressing low-priority interruptions" : " · neutral"}
+                </div>
+                <div className="mt-1">{environmentState?.policy.reason ?? "环境策略尚未加载。"}</div>
+              </div>
             </div>
           </div>
 
@@ -206,8 +213,26 @@ export const SettingsTabLumos = ({
             </div>
             <div className="mt-2 text-[9px] text-[var(--elaina-text-muted)] font-mono flex items-center justify-between border-t border-[var(--elaina-border-glass)] pt-2">
               <span>总观测点数: {environmentState?.activity_patterns.total_observed_ticks || 0}</span>
-              <span>学习强度: {environmentState?.activity_patterns.total_observed_ticks ? "已建立心智模型" : "开始学习作息"}</span>
+              <span>
+                学习置信度: {Math.round((environmentState?.policy.learned_active_window?.confidence ?? 0) * 100)}%
+              </span>
             </div>
+            {environmentState?.policy.learned_active_window && (
+              <div className="mt-2 grid grid-cols-3 gap-2">
+                <MiniStat
+                  label="Typical Hours"
+                  value={`${environmentState.policy.learned_active_window.start_hour}:00-${environmentState.policy.learned_active_window.end_hour}:59`}
+                />
+                <MiniStat
+                  label="Observed Days"
+                  value={`${environmentState.policy.learned_active_window.observed_days}`}
+                />
+                <MiniStat
+                  label="Session Estimate"
+                  value={`${environmentState.policy.learned_active_window.estimated_session_minutes}m`}
+                />
+              </div>
+            )}
           </div>
         </div>
       </Panel>

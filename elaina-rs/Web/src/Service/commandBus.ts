@@ -549,6 +549,9 @@ export type UserPresence = "active" | "passive" | "away" | "returning";
 export interface ActivityPatterns {
   hourly_active_ticks: number[];
   total_observed_ticks: number;
+  observed_days: string[];
+  current_session_ticks: number;
+  completed_session_ticks: number[];
 }
 
 export interface EnvironmentStateSnapshot {
@@ -557,6 +560,21 @@ export interface EnvironmentStateSnapshot {
   screen_context: string | null;
   permission_granted: boolean;
   activity_patterns: ActivityPatterns;
+  policy: {
+    support: "supported" | "disabled" | "unsupported";
+    presence: UserPresence;
+    classification: string | null;
+    suppress_low_priority_interruptions: boolean;
+    allow_return_check_in: boolean;
+    reason: string;
+    learned_active_window?: {
+      start_hour: number;
+      end_hour: number;
+      confidence: number;
+      observed_days: number;
+      estimated_session_minutes: number;
+    } | null;
+  };
 }
 
 export type MonologueKind =

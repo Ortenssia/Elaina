@@ -68,12 +68,14 @@ impl super::super::AppRuntime {
                     .ok()
                     .map(|engine| engine.state.environment.clone())
                     .unwrap_or_default();
+                let policy = env.policy();
                 Some(Ok(serde_json::json!({
                     "presence": env.presence,
                     "last_active_at": env.last_active_at,
                     "screen_context": env.screen_context,
                     "permission_granted": env.permission_granted,
                     "activity_patterns": env.activity_patterns,
+                    "policy": policy,
                 })))
             }
             "lumos_task_queue" => {
@@ -124,12 +126,14 @@ impl super::super::AppRuntime {
                     .ok()
                     .map(|engine| engine.state.environment.clone())
                     .unwrap_or_default();
+                let policy = env.policy();
                 Some(Ok(serde_json::json!({
                     "presence": env.presence,
                     "last_active_at": env.last_active_at,
                     "screen_context": env.screen_context,
                     "permission_granted": env.permission_granted,
                     "activity_patterns": env.activity_patterns,
+                    "policy": policy,
                 })))
             }
             "force_life_tick" => {
@@ -146,6 +150,7 @@ impl super::super::AppRuntime {
                     .ok()
                     .map(|engine| engine.state.environment.clone())
                     .unwrap_or_default();
+                let policy = env.policy();
                 Some(Ok(serde_json::json!({
                     "success": true,
                     "presence": env.presence,
@@ -153,6 +158,7 @@ impl super::super::AppRuntime {
                     "screen_context": env.screen_context,
                     "permission_granted": env.permission_granted,
                     "activity_patterns": env.activity_patterns,
+                    "policy": policy,
                 })))
             }
             "reset_life_state" => {

@@ -373,6 +373,23 @@ successfully persisted diary, never merely a scheduled attempt. Narration
 failure is reported through its own task and does not invalidate readable
 diary HTML.
 
+`environment_awareness.policy` is the bounded behavior contract. It exposes
+only local presence, the classified foreground category, support state,
+low-priority interruption suppression, bounded returning check-in eligibility,
+and a learned active-window summary. Raw foreground titles are transient and
+must never appear in the payload or LifeState.
+
+Policy rules:
+
+- Windows + permission + `Editor` + active/passive suppresses proactive
+  user-attention intents below priority 90 and prevents automatic idle greeting
+  execution;
+- `Returning` permits one short-lived check-in candidate;
+- `Game`, `Browser`, `Other`, disabled permission, and unsupported platforms
+  use neutral behavior unless another explicit rule exists;
+- Focus, Quiet, Companion, and Maintenance mode policy remains authoritative
+  over environment-derived suggestions.
+
 Example `life_intents` read:
 
 ```json

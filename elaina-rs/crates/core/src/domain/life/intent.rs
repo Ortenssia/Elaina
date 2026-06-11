@@ -272,7 +272,26 @@ pub fn evaluate_life_intents(state: &LifeState, now: DateTime<Utc>) -> Vec<LifeI
                 .unwrap_or(0)
         });
     let days_away = state.time_context.days_since_last_interaction.unwrap_or(0);
-    if days_away >= 1 {
+    if state.environment.presence == super::environment::UserPresence::Returning
+        && state.energy.level > 0.35
+    {
+        intents.push(build_intent(
+            LifeIntentKind::CheckOnUser,
+            88,
+            now,
+            900,
+            SourceParts {
+                mood: mood.clone(),
+                dominant_need,
+                energy_label: energy_label.clone(),
+                energy_level: state.energy.level,
+                time_phase: format!("{:?}", state.time_context.phase),
+                rhythm_id: rhythm.id.to_string(),
+                relationship_phase: relationship_phase.clone(),
+                reason: "returning presence permits one bounded re-entry check-in".into(),
+            },
+        ));
+    } else if days_away >= 1 {
         intents.push(build_intent(
             LifeIntentKind::CheckOnUser,
             92,
@@ -516,6 +535,23 @@ mod tests {
             intent.kind,
             LifeIntentKind::AskQuestion | LifeIntentKind::ExploreInterest
         )));
+    }
+
+    #[test]
+    fn returning_presence_generates_bounded_check_in_candidate() {
+        let now = Utc::now();
+        let mut state = base_state(now);
+        state.environment.presence = super::super::environment::UserPresence::Returning;
+        state.energy.level = 0.7;
+
+        let intents = evaluate_life_intents(&state, now);
+        let check_ins: Vec<_> = intents
+            .iter()
+            .filter(|intent| intent.kind == LifeIntentKind::CheckOnUser)
+            .collect();
+        assert_eq!(check_ins.len(), 1);
+        assert_eq!(check_ins[0].priority, 88);
+        assert_eq!(check_ins[0].ttl_seconds, 900);
     }
 
     #[test]

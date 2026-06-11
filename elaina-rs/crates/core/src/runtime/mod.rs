@@ -248,26 +248,14 @@ impl AppRuntime {
             use chrono::Timelike;
             let local_hour = local_now.hour() as usize;
 
-            // Increment activity patterns
-            engine
-                .state
-                .environment
-                .activity_patterns
-                .total_observed_ticks += 1;
-            if current_presence == crate::domain::life::environment::UserPresence::Active
-                || current_presence == crate::domain::life::environment::UserPresence::Returning
-            {
-                if local_hour < 24 {
-                    engine
-                        .state
-                        .environment
-                        .activity_patterns
-                        .hourly_active_ticks[local_hour] += 1;
-                }
-            }
+            engine.state.environment.activity_patterns.observe(
+                current_presence,
+                local_hour,
+                &local_now.format("%Y-%m-%d").to_string(),
+            );
 
             // Screen context mapping
-            if engine.state.environment.permission_granted {
+            if engine.state.environment.permission_granted && cfg!(target_os = "windows") {
                 if let Some(title) = win_sensing::get_focused_window_title() {
                     let title_lower = title.to_lowercase();
                     let classification = if title_lower.contains("visual studio")

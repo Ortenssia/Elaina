@@ -559,6 +559,8 @@ verify -> update this record -> commit "fix(lumos): complete diary task lifecycl
 
 ### Phase 3: Environment-Aware Behavior
 
+Status: Complete.
+
 1. Convert environment observations into a small policy DTO containing only
    presence, local classification, confidence/support state, and learned active
    window.
@@ -1010,7 +1012,24 @@ Remaining risks/follow-up:
   - core tests passed 403/403 with seven existing external soak tests ignored,
     workspace check and the full Web build/release gates passed;
   - the real LifeState SHA-256 remained unchanged.
-- V5 Phases 3-7 remain pending.
+- Phase 3 complete:
+  - environment observations now produce a bounded policy DTO containing
+    support, presence, classified context, suppression/check-in decisions, and
+    learned active-window evidence;
+  - raw foreground titles remain transient and only local classifications are
+    persisted;
+  - Editor activity suppresses low-priority user-attention LifeIntents and
+    automatic idle greetings without overriding explicit proactive modes;
+  - Returning presence creates one short-lived check-in candidate;
+  - disabled permission and unsupported platforms use neutral policy;
+  - activity learning tracks at most 14 observed days and 32 completed session
+    samples, producing typical hours, confidence, and session estimates;
+  - Settings UI reports support, policy reason, confidence, and neutral Game
+    behavior without promising unimplemented commentary;
+  - environment, intent, and runtime tests passed, workspace check and the full
+    Web build/release gates passed;
+  - the real LifeState SHA-256 remained unchanged.
+- V5 Phases 4-7 remain pending.
 - `V6_ROADMAP.md` must not be created as the active roadmap until the V5 exit
   gate passes.
 - Stardust architecture names are conceptual until the V6 roadmap reviews the
@@ -1023,7 +1042,7 @@ Commits:
 - Phase 0: Ready to commit as `test(lumos): isolate runtime state fixtures`.
 - Phase 1: Ready to commit as `fix(lumos): make life state persistence recoverable`.
 - Phase 2: Ready to commit as `fix(lumos): complete diary task lifecycle`.
-- Phase 3: Pending implementation.
+- Phase 3: Ready to commit as `feat(lumos): connect environment context to intent policy`.
 - Phase 4: Pending implementation.
 - Phase 5: Pending implementation.
 - Phase 6: Pending implementation.
