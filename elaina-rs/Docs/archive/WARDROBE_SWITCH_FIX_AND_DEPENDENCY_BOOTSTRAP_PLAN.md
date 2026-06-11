@@ -6,7 +6,7 @@ Fix the "cannot switch costumes" bug and establish an automatic Python runtime d
 installation mechanism so that end-users do not need to manually configure the environment
 after official release.
 
-**Diagnosis source**: `Docs/programs/VOICE_SYNC_BUBBLE_AND_WARDROBE_PREVIEW_FIX.md`
+**Diagnosis source**: `Docs/archive/VOICE_SYNC_BUBBLE_AND_WARDROBE_PREVIEW_FIX.md`
 (Bug 2 only fixed the preview path, not the actual execution path of the switch button.)
 
 ## Problem Statement

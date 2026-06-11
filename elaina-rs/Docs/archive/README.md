@@ -1,27 +1,60 @@
 # Archived Documentation
 
-This folder keeps historical plans, release evidence, and one-off fix notes out
-of the active documentation index without deleting useful context.
+This folder contains historical plans, release evidence, superseded routes, and
+completed one-off repair records. These files explain past decisions but are
+not current implementation requirements.
 
-Use the top-level [Docs/README.md](../README.md) for current development entry
-points. Use this archive only when investigating past migrations, release
-history, or why an older architectural choice was made.
+Use [Docs/README.md](../README.md) for engineering entry points and
+[OBJECT_ARCHITECTURE_STATUS.md](../OBJECT_ARCHITECTURE_STATUS.md) for current
+release truth.
 
-## Completed Governance And Migration
+## Architecture And Governance History
 
 - [AGENT_CAPABILITY_GOVERNANCE_PLAN.md](./AGENT_CAPABILITY_GOVERNANCE_PLAN.md)
 - [AGENT_CAPABILITY_GOVERNANCE_AUDIT_AND_FIX.md](./AGENT_CAPABILITY_GOVERNANCE_AUDIT_AND_FIX.md)
 - [CORE_ORGANIZATION_REFACTOR_PLAN.md](./CORE_ORGANIZATION_REFACTOR_PLAN.md)
 - [CORE_BOUNDARY_CONVERGENCE_PLAN.md](./CORE_BOUNDARY_CONVERGENCE_PLAN.md)
+- [OBJECT_ARCHITECTURE_ROADMAP.md](./OBJECT_ARCHITECTURE_ROADMAP.md)
+- [OBJECT_ARCHITECTURE_STATUS_HISTORY.md](./OBJECT_ARCHITECTURE_STATUS_HISTORY.md)
+- [PROJECT_HEALTH_CONVERGENCE_PLAN.md](./PROJECT_HEALTH_CONVERGENCE_PLAN.md)
 
 ## Release History
 
-- [OBJECT_ARCHITECTURE_ROADMAP.md](./OBJECT_ARCHITECTURE_ROADMAP.md)
 - [V3_TRANSITION_FRAMEWORK.md](./V3_TRANSITION_FRAMEWORK.md)
 - [V3_RELEASE_EVIDENCE.md](./V3_RELEASE_EVIDENCE.md)
 - [V4_ROADMAP.md](./V4_ROADMAP.md)
 
-## Incident Notes And Backlog Ideas
+## Speech And Multimodal Repairs
 
+- [COMPANION_STARTUP_TTS_CLEANUP_PLAN.md](./COMPANION_STARTUP_TTS_CLEANUP_PLAN.md)
 - [DIALOGUE_STREAM_IDENTITY_FIX.md](./DIALOGUE_STREAM_IDENTITY_FIX.md)
+- [GPT_SOVITS_MENU_AND_V4_GUI_PLAN.md](./GPT_SOVITS_MENU_AND_V4_GUI_PLAN.md)
+- [GPT_SOVITS_SETTINGS_AND_SYNTHESIS_FIX_PLAN.md](./GPT_SOVITS_SETTINGS_AND_SYNTHESIS_FIX_PLAN.md)
+- [GPT_SOVITS_TRAINING_PATH_FIX_PLAN.md](./GPT_SOVITS_TRAINING_PATH_FIX_PLAN.md)
+- [HIGGS_AUDIO_TTS_PLAN.md](./HIGGS_AUDIO_TTS_PLAN.md)
 - [SILLYTAVERN_STYLE_PIPELINE_ROADMAP.md](./SILLYTAVERN_STYLE_PIPELINE_ROADMAP.md)
+- [TTS_COMPLETE_UTTERANCE_FIX_PLAN.md](./TTS_COMPLETE_UTTERANCE_FIX_PLAN.md)
+- [TTS_ENGINE_SETTINGS_ACTIVATION_AND_DIALOGUE_RELIABILITY_PLAN.md](./TTS_ENGINE_SETTINGS_ACTIVATION_AND_DIALOGUE_RELIABILITY_PLAN.md)
+- [TTS_VOICE_LANGUAGE_SYNC_AND_INTERRUPTION_PLAN.md](./TTS_VOICE_LANGUAGE_SYNC_AND_INTERRUPTION_PLAN.md)
+- [VISION_CAPTURE_TTS_FIX_PLAN.md](./VISION_CAPTURE_TTS_FIX_PLAN.md)
+- [VISION_DIALOGUE_CONTEXT_FIX_PLAN.md](./VISION_DIALOGUE_CONTEXT_FIX_PLAN.md)
+
+## Product And Runtime Fix Records
+
+- [AGENT_CAPABILITY_RELIABILITY_PLAN.md](./AGENT_CAPABILITY_RELIABILITY_PLAN.md)
+- [BUILD_CONSTRAINT_AND_IDLE_TRIGGER_FIX_PLAN.md](./BUILD_CONSTRAINT_AND_IDLE_TRIGGER_FIX_PLAN.md)
+- [DIARY_HTML_MULTIMODAL_NARRATION_PLAN.md](./DIARY_HTML_MULTIMODAL_NARRATION_PLAN.md)
+- [LUMOS_TIME_WEATHER_AND_SETTINGS_PLAN.md](./LUMOS_TIME_WEATHER_AND_SETTINGS_PLAN.md)
+- [TERMINAL_FLASH_AND_DIARY_NAMING_FIX_PLAN.md](./TERMINAL_FLASH_AND_DIARY_NAMING_FIX_PLAN.md)
+- [VOICE_SYNC_BUBBLE_AND_WARDROBE_PREVIEW_FIX.md](./VOICE_SYNC_BUBBLE_AND_WARDROBE_PREVIEW_FIX.md)
+- [WARDROBE_HOT_SWITCH_AND_PREVIEW_FIX_PLAN.md](./WARDROBE_HOT_SWITCH_AND_PREVIEW_FIX_PLAN.md)
+- [WARDROBE_SWITCH_FIX_AND_DEPENDENCY_BOOTSTRAP_PLAN.md](./WARDROBE_SWITCH_FIX_AND_DEPENDENCY_BOOTSTRAP_PLAN.md)
+
+## Archive Rules
+
+- Do not use archived plans as current requirements without reopening them in
+  an active program.
+- Update inbound links when moving a document here.
+- Prefer preserving explanatory records over deletion.
+- Keep current status, active routes, and daily engineering rules outside the
+  archive.

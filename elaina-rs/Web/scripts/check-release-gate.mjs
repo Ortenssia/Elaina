@@ -238,8 +238,8 @@ if (!files.roadmapDoc.includes("object-architecture-v4.4.0")) {
   violations.push("v4 roadmap must track object-architecture-v4.4.0");
 }
 
-if (!files.readme.includes("303 passed, 6 ignored") || !files.statusDoc.includes("303 passed, 6 ignored")) {
-  violations.push("release docs must record the current elaina-core test count (303 passed, 6 ignored)");
+if (!files.readme.includes("389 passed, 7 ignored") || !files.statusDoc.includes("389 passed, 7 ignored")) {
+  violations.push("release docs must record the current elaina-core test count (389 passed, 7 ignored)");
 }
 
 if (!files.readme.includes("linux_compatibility") || !files.statusDoc.includes("linux_compatibility")) {

@@ -193,8 +193,8 @@ so the base path re-resolves when switching characters.
 
 ## Related References
 
-- `Docs/programs/VISION_DIALOGUE_CONTEXT_FIX_PLAN.md` — similar voice-sync
+- `Docs/archive/VISION_DIALOGUE_CONTEXT_FIX_PLAN.md` — similar voice-sync
   bubble visibility issue in vision dialogue context
-- `Docs/programs/TTS_VOICE_LANGUAGE_SYNC_AND_INTERRUPTION_PLAN.md` —
+- `Docs/archive/TTS_VOICE_LANGUAGE_SYNC_AND_INTERRUPTION_PLAN.md` —
   voice-sync reveal lifecycle documentation
 - `Docs/reference/BACKEND_PROTOCOL.md` — protocol-level command flow

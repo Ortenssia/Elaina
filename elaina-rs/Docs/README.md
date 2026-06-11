@@ -17,6 +17,11 @@ This directory is organized to keep daily engineering guidance small:
 | [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md) | Release preparation checklist. |
 | [archive/](./archive/) | Historical plans, release evidence, and obsolete migration notes. |
 
+The authoritative active-program list is maintained in
+[OBJECT_ARCHITECTURE_STATUS.md#active-programs](./OBJECT_ARCHITECTURE_STATUS.md#active-programs).
+If a plan is not listed there, treat it as historical unless a current
+engineering record explicitly reopens it.
+
 ## Reading Policy
 
 Do not treat this folder as a mandatory reading list. A maintainer should need:

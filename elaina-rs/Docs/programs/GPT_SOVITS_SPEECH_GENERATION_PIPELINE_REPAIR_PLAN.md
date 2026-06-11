@@ -159,12 +159,12 @@ Documents read:
 
 Related planning records:
 
-- `Docs/programs/GPT_SOVITS_SETTINGS_AND_SYNTHESIS_FIX_PLAN.md`
+- `Docs/archive/GPT_SOVITS_SETTINGS_AND_SYNTHESIS_FIX_PLAN.md`
   - Earlier GPT/SoVITS two-weight settings and synthesis error repair.
 - `Docs/programs/TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md`
   - Broader TTS pipeline repair context; dialogue-to-speech acceptance
     criteria.
-- `Docs/programs/TTS_COMPLETE_UTTERANCE_FIX_PLAN.md`
+- `Docs/archive/TTS_COMPLETE_UTTERANCE_FIX_PLAN.md`
   - Final-utterance completeness fix for the dialogue-to-TTS handoff.
 
 Code inspected:

@@ -99,11 +99,11 @@ Documents read:
 
 Related planning records:
 
-- `Docs/programs/TTS_VOICE_LANGUAGE_SYNC_AND_INTERRUPTION_PLAN.md`
+- `Docs/archive/TTS_VOICE_LANGUAGE_SYNC_AND_INTERRUPTION_PLAN.md`
   - Predecessor plan whose result record currently overstates completion.
-- `Docs/programs/GPT_SOVITS_SETTINGS_AND_SYNTHESIS_FIX_PLAN.md`
+- `Docs/archive/GPT_SOVITS_SETTINGS_AND_SYNTHESIS_FIX_PLAN.md`
   - Earlier GPT/SoVITS two-weight and synthesis repair context.
-- `Docs/programs/HIGGS_AUDIO_TTS_PLAN.md`
+- `Docs/archive/HIGGS_AUDIO_TTS_PLAN.md`
   - Existing lazy-loaded provider and runtime-resource context.
 
 ## Current Diagnosis / Baseline

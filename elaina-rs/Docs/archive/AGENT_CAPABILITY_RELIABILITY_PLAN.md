@@ -255,9 +255,9 @@ Real-run plan:
 
 Changed:
 
-- Implemented deterministic volume intent parsing (`parse_volume_intent`) and routing in [service.rs](file:///E:/Elaina/elaina-rs/crates/core/src/service/dialogue/service.rs).
-- Replaced the simulated-keypress Windows volume control backend with a COM-backed PowerShell C# inline assembly compilation (`Add-Type`) in [tools.rs](file:///E:/Elaina/elaina-rs/crates/core/src/service/agent/tools.rs) supporting precise setting, unmuting, and reading back.
-- Updated the Windows volume control diagnostic support message in [platform_compatibility.rs](file:///E:/Elaina/elaina-rs/crates/core/src/runtime/settings/platform_compatibility.rs).
+- Implemented deterministic volume intent parsing (`parse_volume_intent`) and routing in [service.rs](../../crates/core/src/service/dialogue/service.rs).
+- Replaced the simulated-keypress Windows volume control backend with a COM-backed PowerShell C# inline assembly compilation (`Add-Type`) in [tools.rs](../../crates/core/src/service/agent/tools.rs) supporting precise setting, unmuting, and reading back.
+- Updated the Windows volume control diagnostic support message in [platform_compatibility.rs](../../crates/core/src/runtime/settings/platform_compatibility.rs).
 
 Verified:
 

@@ -19,7 +19,7 @@ Integrate Boson AI's newly released **Higgs-Audio-V3-TTS-4B** model as a local t
   - `Web/src/UI/StatusTab.tsx` (Modify `getProviderNameForService`)
   - `Web/src/UI/ControlBar.tsx` (Modify `getProviderNameForService`)
 - **Documentation & Plan**:
-  - `Docs/programs/HIGGS_AUDIO_TTS_PLAN.md` (This file)
+  - `Docs/archive/HIGGS_AUDIO_TTS_PLAN.md` (This file)
 
 ## Path/OS compatibility check
 - **No hardcoded paths**: All python code paths will resolve relative to workspace directory or use platform paths. Weights and scripts in python are handled via environment variables or runtime working directories.
@@ -89,7 +89,7 @@ Affected surfaces:
 - `Web/src/Service/tts.ts`
 - `Web/src/UI/StatusTab.tsx`
 - `Web/src/UI/ControlBar.tsx`
-- `Docs/programs/HIGGS_AUDIO_TTS_PLAN.md`
+- `Docs/archive/HIGGS_AUDIO_TTS_PLAN.md`
 
 Path/OS compatibility check:
 - Removal only; no new paths or OS-specific behavior will be introduced.

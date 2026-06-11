@@ -150,7 +150,7 @@ Problems encountered:
 Remaining risks/follow-up:
 
 - Existing user configs naming CosyVoice3 will now be treated as unsupported by backend normalization and will fall back to Style-Bert service ID on the frontend mapping path. A future config migration could rewrite stale CosyVoice3 values to `Style-Bert-VITS2-JPEXTRA`.
-- Historical documentation under `Docs/programs/TTS_COMPLETE_UTTERANCE_FIX_PLAN.md` still mentions GPT-SoVITS/CosyVoice as prior context; root-level tooling/docs outside `elaina-rs` remain out of this scoped cleanup.
+- Historical documentation under `Docs/archive/TTS_COMPLETE_UTTERANCE_FIX_PLAN.md` still mentions GPT-SoVITS/CosyVoice as prior context; root-level tooling/docs outside `elaina-rs` remain out of this scoped cleanup.
 - Full app/Tauri real-run verification is still needed to observe the opening-line handoff and confirm no idle wav plays immediately afterward.
 
 Commit:

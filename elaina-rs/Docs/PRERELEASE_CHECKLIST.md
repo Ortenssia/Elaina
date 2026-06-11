@@ -31,6 +31,7 @@ This file codifies what must be verified and updated before every version bump. 
 
 - [ ] `Docs/OBJECT_ARCHITECTURE_STATUS.md` — version string updated to the new version
 - [ ] `Docs/programs/V5_ROADMAP.md` — roadmap status updated if the release changes Life OS scope
+- [ ] `Docs/programs/` contains only routes with remaining work; completed plans are indexed under `Docs/archive/`
 - [ ] `Docs/reference/BACKEND_PROTOCOL.md` and `Docs/reference/CAPABILITY_INVENTORY.md` — reviewed if protocol or capability surfaces changed
 - [ ] `Docs/reference/CORE_INTERNAL_BOUNDARY_STANDARD.md` — review if core module ownership or dependency rules changed
 - [ ] `Docs/PRERELEASE_CHECKLIST.md` — this file; review for any needed updates

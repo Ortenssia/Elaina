@@ -52,11 +52,11 @@ Documents read:
     and `correlation_id`; language additions must be schema-aware and optional
     during migration.
 - Existing planning record inspected:
-  - `Docs/programs/GPT_SOVITS_SETTINGS_AND_SYNTHESIS_FIX_PLAN.md` already fixed
+  - `Docs/archive/GPT_SOVITS_SETTINGS_AND_SYNTHESIS_FIX_PLAN.md` already fixed
     the first pass of GPT/SoVITS weight selection and some invalid Japanese
     fallback cases, but its real-run result remained pending. This plan replaces
     ad hoc provider-specific patches with a unified TTS voice-language contract.
-  - `Docs/programs/HIGGS_AUDIO_TTS_PLAN.md` confirms that the provider catalog
+  - `Docs/archive/HIGGS_AUDIO_TTS_PLAN.md` confirms that the provider catalog
     also contains a lazy-loaded, high-VRAM local engine with first-use model
     loading and voice-cloning inputs. The unified contract in this plan must
     cover that provider without copying its older cross-engine fallback rule.

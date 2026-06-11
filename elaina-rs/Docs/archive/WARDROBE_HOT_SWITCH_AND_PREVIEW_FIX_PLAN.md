@@ -15,8 +15,8 @@ correct preview loading, and transparent preview backgrounds.
 
 Documents read:
 - `Docs/ENGINEERING_GUIDE.md` — plan-before-implement, small commits
-- `Docs/programs/VOICE_SYNC_BUBBLE_AND_WARDROBE_PREVIEW_FIX.md` — preview path already fixed
-- `Docs/programs/WARDROBE_SWITCH_FIX_AND_DEPENDENCY_BOOTSTRAP_PLAN.md` — psd_tools deps & cache fix completed
+- `Docs/archive/VOICE_SYNC_BUBBLE_AND_WARDROBE_PREVIEW_FIX.md` — preview path already fixed
+- `Docs/archive/WARDROBE_SWITCH_FIX_AND_DEPENDENCY_BOOTSTRAP_PLAN.md` — psd_tools deps & cache fix completed
 
 ## Current Diagnosis
 

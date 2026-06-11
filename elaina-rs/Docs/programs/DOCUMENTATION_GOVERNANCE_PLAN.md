@@ -218,3 +218,95 @@ Added to `ENGINEERING_GUIDE.md` Build Constraints section: after every plan exec
 build both debug and release Tauri binaries and copy them to `startup/` at the project
 root. This ensures the launcher (`启动Rust版本.bat`, `魔女の工房.bat`) runs the latest
 build. Previously this step was implicit and easy to forget, causing stale binaries.
+
+## Update Record: 2026-06-11 Program Archive Sweep
+
+Scope:
+
+- Separate active execution routes from completed one-off repair records.
+- Preserve the existing long-form architecture status as historical evidence.
+- Replace the current status page with a concise, verifiable snapshot.
+- Refresh archive and entry-point indexes.
+- Synchronize the release documentation test-count contract with the latest
+  verified core test baseline.
+
+Affected surfaces:
+
+- `Docs/README.md`
+- `Docs/OBJECT_ARCHITECTURE_STATUS.md`
+- `Docs/PRERELEASE_CHECKLIST.md`
+- `Docs/programs/*.md`
+- `Docs/archive/*.md`
+- `Web/scripts/check-release-gate.mjs`
+- `README.md`
+
+Path/OS compatibility check:
+
+- Documentation paths remain repository-relative.
+- No runtime path, deployment behavior, or platform capability changes.
+- Archived links must continue to resolve on Windows and POSIX checkouts.
+
+Implementation steps:
+
+1. Keep programs with unimplemented work, blocked acceptance, or durable
+   product/platform scope under `Docs/programs/`.
+2. Move completed, superseded, or one-off repair records to `Docs/archive/`.
+3. Move the long-form architecture status into the archive and write a concise
+   current status page.
+4. Update inbound links and the archive/entry-point indexes.
+5. Update the release-gate documentation baseline from the stale 303-test
+   snapshot to the verified 389-test snapshot.
+
+Verification:
+
+- Run a repository-local Markdown link check.
+- Run `npm run check:release-gate`.
+- Run `npm run build`.
+- Run `git diff --check`.
+
+Real-run plan:
+
+- Not applicable; this update changes documentation and its consistency gate,
+  not application runtime behavior.
+
+Startup sync plan:
+
+- Not applicable; no Tauri executable is produced by this update.
+
+Rollback/follow-up risks:
+
+- A plan with hidden unfinished work could be archived prematurely. Preserve
+  records with explicit pending implementation, blocked real-run acceptance,
+  or long-horizon product work.
+- Historical links may break after moves. Verify every local Markdown target
+  after updating references.
+
+Result:
+
+- Moved 19 completed or superseded one-off repair plans from `programs/` to
+  `archive/`.
+- Reduced the active program set to 13 records with explicit remaining work or
+  durable product/platform scope.
+- Preserved the previous 764-line architecture chronology as
+  `archive/OBJECT_ARCHITECTURE_STATUS_HISTORY.md`.
+- Replaced the current architecture status with a 121-line release snapshot
+  covering the verified baseline, active programs, current risks, and durable
+  architecture summary.
+- Rebuilt `archive/README.md` as a categorized index and linked the active
+  program index from `Docs/README.md`.
+- Updated moved-document references and repaired repository-relative links in
+  the archived status and repair records.
+- Updated the release documentation baseline from 303 passed / 6 ignored to
+  389 passed / 7 ignored in `README.md`, the current status, and the release
+  gate.
+- Added an archive-lifecycle item to `PRERELEASE_CHECKLIST.md`.
+- Markdown local link check: passed.
+- `npm run check:release-gate`: passed.
+- `npm run build`: passed, including protocol, window-shell, speech lifecycle,
+  release, Linux compatibility, core-boundary, TypeScript, and Vite checks.
+- `git diff --check`: passed.
+- Real-run result: not applicable; no runtime behavior changed.
+- Startup sync result: not applicable; no Tauri artifact was produced.
+- Remaining risk: the existing approximately 722 KB frontend chunk warning
+  remains unchanged.
+- Commit: `docs: archive completed plans and refresh project status`.
