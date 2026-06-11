@@ -1,4 +1,10 @@
-# V5 Roadmap
+# V5 Lumos Release Record
+
+Status: completed on 2026-06-11.
+
+This document is the immutable historical release record for the completed
+Lumos v5 line. The active product route is
+[V6_ROADMAP.md](../programs/V6_ROADMAP.md).
 
 Target: `elaina-personal-role-os-v5.8`
 
@@ -306,7 +312,7 @@ Acceptance:
 - All existing v4.4 gates still pass.
 - The life state is fully inspectable, backuppable, and restorable.
 
-## Push Plan
+## Historical Delivery Plan
 
 ### Phase 1: Core Life Loop (v5.0 – v5.2)
 

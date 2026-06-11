@@ -20,7 +20,7 @@ Latest full project-health verification: 2026-06-11.
 - `cargo test --workspace`: passed, including 2 Tauri tests.
 - Debug and release Tauri builds: passed.
 - Exact release executable remained alive through a 60-second process sample
-  at approximately 36 MB working set; production LifeState stayed unchanged.
+  at approximately 34.6 MB working set; production LifeState stayed unchanged.
 - Startup release artifact matched source SHA-256
   `47DA42BE159E2537221CBD472AD327F12626F509A85A55A4DFB198D9F972C75F`.
 - Native settings clicking was not executed because the user explicitly
@@ -53,8 +53,12 @@ Latest full project-health verification: 2026-06-11.
 - Protocol acceptance passed environment permission, truthful/idempotent
   ForceTick, diary retry visibility, LifeIntent terminal history, restart
   persistence, and confirmed ResetState.
-- Current Life OS direction remains in
-  [V5_ROADMAP.md](./programs/V5_ROADMAP.md).
+- Lumos v5 is complete and preserved in
+  [V5_ROADMAP.md](./archive/V5_ROADMAP.md).
+- The active product route is
+  [V6_ROADMAP.md](./programs/V6_ROADMAP.md): Stardust adds durable focused
+  conversation, multi-participant rooms, governed agent use, and standardized
+  activities without replacing Lumos.
 
 ### Coding Agents And Control Surfaces
 
@@ -99,7 +103,7 @@ Latest full project-health verification: 2026-06-11.
 | [SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./programs/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) | Continue settings information architecture and product polish. |
 | [SOCIAL_ACCOUNT_AGENT_PLAN.md](./programs/SOCIAL_ACCOUNT_AGENT_PLAN.md) | Complete external QQ/social credential smoke and productization. |
 | [TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md](./programs/TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md) | Own the still-open end-to-end TTS acceptance matrix. |
-| [V5_ROADMAP.md](./programs/V5_ROADMAP.md) | Current Life OS release route. |
+| [V6_ROADMAP.md](./programs/V6_ROADMAP.md) | Build Stardust focused conversation, multi-participant rooms, governed agent use, and standardized activities. |
 
 ## Known Release Risks
 
@@ -119,6 +123,10 @@ Latest full project-health verification: 2026-06-11.
   [V3_RELEASE_EVIDENCE.md](./archive/V3_RELEASE_EVIDENCE.md) preserve the v3
   transition.
 - [V4_ROADMAP.md](./archive/V4_ROADMAP.md) preserves the closed v4 route.
+- [V5_ROADMAP.md](./archive/V5_ROADMAP.md) preserves the completed Lumos release
+  route and evidence.
+- [LUMOS_RELIABILITY_AND_V58_COMPLETION_PLAN.md](./archive/LUMOS_RELIABILITY_AND_V58_COMPLETION_PLAN.md)
+  preserves the V5 reliability and release execution record.
 - Completed one-off fixes and superseded plans are indexed by
   [archive/README.md](./archive/README.md).
 

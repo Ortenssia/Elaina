@@ -524,7 +524,7 @@ Future features should attach to this object layer instead of being added direct
 
 The v4 companion platform push is closed at `object-architecture-v4.4.0`. Elaina has a body and tools: object protocol, task/action loop, scheduler, proactive modes, World artifacts, browser, memory explainability, and semantic event pipeline.
 
-The next line of work is tracked in [V5_ROADMAP.md](../programs/V5_ROADMAP.md): v5.x gives Elaina a **mind and life** — internal state that evolves independently of user input, emotions with inertia, private thoughts, time awareness, relationship evolution, autonomous intentions, life narrative, and environmental awareness.
+The next line of work was tracked in [V5_ROADMAP.md](./V5_ROADMAP.md): v5.x gives Elaina a **mind and life** — internal state that evolves independently of user input, emotions with inertia, private thoughts, time awareness, relationship evolution, autonomous intentions, life narrative, and environmental awareness.
 
 The active v4 push is closed:
 - `settings_read { scope: "readiness_gate" }` now returns `object-architecture-v5.5.0` and includes Lumos engine, internal monologue, daily rhythm, relationship model, and LifeIntent checks.

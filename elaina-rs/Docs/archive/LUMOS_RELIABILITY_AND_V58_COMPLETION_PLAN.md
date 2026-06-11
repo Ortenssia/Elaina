@@ -734,6 +734,8 @@ verify -> update this record -> commit "docs(lumos): record v5.8 completion evid
 
 ### Phase 7: V5 Exit Gate And V6 Stage Entry
 
+Status: Complete.
+
 This phase starts only after Phases 0-6 are complete.
 
 1. Run the complete v5 exit gate from a clean commit:
@@ -1108,12 +1110,25 @@ Remaining risks/follow-up:
     `47DA42BE159E2537221CBD472AD327F12626F509A85A55A4DFB198D9F972C75F`;
   - native UI clicking was intentionally not executed because the user
     prohibited Computer Use; no native interaction result is claimed.
-- V5 Phase 7 remains pending.
-- `V6_ROADMAP.md` must not be created as the active roadmap until the V5 exit
-  gate passes.
-- Stardust architecture names are conceptual until the V6 roadmap reviews the
-  existing dialogue, memory, protocol, capability, and game-cartridge
-  boundaries in implementation detail.
+- Phase 7 complete:
+  - the clean-commit exit gate passed 417 core tests with seven existing
+    external soak tests ignored, two Tauri tests, workspace check, formatting,
+    the complete Web build, release gate, and patch hygiene;
+  - the deterministic 30-day evidence remained ready with durable hash
+    `0471A88E8B7EB78D`;
+  - protocol acceptance and live readiness evidence were regenerated at
+    `Data/Runtime/release_evidence/lumos_v5_acceptance_20260611_132721.json`
+    and `Data/Runtime/release_evidence/readiness_smoke_20260611_132726.json`;
+  - the real LifeState remained byte-identical with SHA-256
+    `DC0133DDC9F175A236661CFCE28EC8CEC634AC7DDD5743AA4283F41CCA20407A`;
+  - the completed V5 roadmap and this execution plan moved to `Docs/archive/`;
+  - `Docs/programs/V6_ROADMAP.md` is now the single active Lumos successor
+    program for Stardust;
+  - the V6.0 migration sources are explicit: SQLite `dialogue_history`, React
+    `roomMessages`, and `elaina_saved_game_session` localStorage state;
+  - native UI clicking remains explicitly unverified because the user
+    prohibited Computer Use. Windows process, restart, protocol, readiness, and
+    Startup hash evidence are complete within that constraint.
 
 Commits:
 
@@ -1125,4 +1140,4 @@ Commits:
 - Phase 4: Ready to commit as `fix(lumos): reconcile intent task lifecycles`.
 - Phase 5: Ready to commit as `test(lumos): add v5.8 release evidence`.
 - Phase 6: Ready to commit as `docs(lumos): record v5.8 completion evidence`.
-- Phase 7: Pending implementation.
+- Phase 7: Ready to commit as `docs: close lumos v5 and open stardust v6`.

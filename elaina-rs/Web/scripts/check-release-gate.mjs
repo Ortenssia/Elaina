@@ -26,7 +26,8 @@ const files = {
   windowManager: read("crates", "tauri", "src", "window_manager.rs"),
   readme: read("README.md"),
   roadmapDoc: read("Docs", "archive", "V4_ROADMAP.md"),
-  v5RoadmapDoc: read("Docs", "programs", "V5_ROADMAP.md"),
+  v5RoadmapDoc: read("Docs", "archive", "V5_ROADMAP.md"),
+  v6RoadmapDoc: read("Docs", "programs", "V6_ROADMAP.md"),
   v3Release: read("crates", "core", "src", "ops", "v3_release.rs"),
   v4Release: read("crates", "core", "src", "ops", "v4_release.rs"),
   v4Smoke: read("crates", "core", "src", "bin", "v4_release_smoke.rs"),
@@ -231,7 +232,7 @@ if (!files.runtime.includes('"object-architecture-v5.8.0"')) {
 for (const [label, contents] of [
   ["README", files.readme],
   ["architecture status", files.statusDoc],
-  ["V5 roadmap", files.v5RoadmapDoc],
+  ["V5 release record", files.v5RoadmapDoc],
 ]) {
   if (!contents.includes("object-architecture-v5.8.0")) {
     violations.push(`${label} must track object-architecture-v5.8.0`);
@@ -394,13 +395,36 @@ if (!files.settingsLumos.includes("Life Story") || !files.settingsLumos.includes
   violations.push("v5.6 OS Console must display the Life Story timeline and Diary Timeline");
 }
 
-const V5_ROADMAP = read("Docs", "programs", "V5_ROADMAP.md");
+const V5_ROADMAP = read("Docs", "archive", "V5_ROADMAP.md");
 if (!V5_ROADMAP.includes("Lumos") || !V5_ROADMAP.includes("object-architecture-v5.8.0")) {
-  violations.push("V5 roadmap must define Lumos and the v5.8.0 target");
+  violations.push("archived V5 release record must define Lumos and the v5.8.0 target");
 }
 
-if (!files.readme.includes("V5_ROADMAP.md")) {
-  violations.push("README must link to V5_ROADMAP.md");
+if (!files.readme.includes("Docs/archive/V5_ROADMAP.md")) {
+  violations.push("README must link to the archived V5 release record");
+}
+
+for (const marker of [
+  "V6 Stardust",
+  "V6.0 Conversation Foundation",
+  "V6.1 Focused Conversation",
+  "V6.2 Agent-Capable Conversation",
+  "V6.3 Multi-Participant Rooms",
+  "V6.4 Standardized Activities",
+  "V6.5 Stardust Release Candidate",
+  "dialogue_history",
+  "roomMessages",
+  "elaina_saved_game_session",
+  "RevisionId",
+  "ActivityInstanceId",
+]) {
+  if (!files.v6RoadmapDoc.includes(marker)) {
+    violations.push(`V6 Stardust roadmap must include ${marker}`);
+  }
+}
+
+if (!files.readme.includes("Docs/programs/V6_ROADMAP.md") || !files.statusDoc.includes("V6_ROADMAP.md")) {
+  violations.push("README and architecture status must identify V6 Stardust as the active product route");
 }
 
 // V5.7 Environmental Awareness checks

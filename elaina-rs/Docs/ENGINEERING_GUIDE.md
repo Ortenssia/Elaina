@@ -100,7 +100,8 @@ requirement to read this guide and update the plan before implementation.
 | Core ownership, dependency direction, file split decisions | [reference/CORE_INTERNAL_BOUNDARY_STANDARD.md](./reference/CORE_INTERNAL_BOUNDARY_STANDARD.md) |
 | Backend command payloads, settings scopes, protocol shape | [reference/BACKEND_PROTOCOL.md](./reference/BACKEND_PROTOCOL.md) |
 | Capability names, security semantics, approval/audit behavior | [reference/CAPABILITY_INVENTORY.md](./reference/CAPABILITY_INVENTORY.md) |
-| Lumos, Life OS, relationship, rhythm, narrative, LifeIntent | [reference/LIFE_OS_TECHNICAL.md](./reference/LIFE_OS_TECHNICAL.md), [programs/V5_ROADMAP.md](./programs/V5_ROADMAP.md) |
+| Lumos, Life OS, relationship, rhythm, narrative, LifeIntent | [reference/LIFE_OS_TECHNICAL.md](./reference/LIFE_OS_TECHNICAL.md), [archive/V5_ROADMAP.md](./archive/V5_ROADMAP.md) |
+| Stardust, focused conversation, rooms, message revision/branching, participant identity, mini-games | [programs/V6_ROADMAP.md](./programs/V6_ROADMAP.md) |
 | Browser, World artifacts, page cache, managed window profile | [reference/ELAINA_BROWSER_DESIGN.md](./reference/ELAINA_BROWSER_DESIGN.md) |
 | Voice input, ASR transcript parsing, and speech-recognition UI flow | [programs/ASR_VOICE_INPUT_FIX_PLAN.md](./programs/ASR_VOICE_INPUT_FIX_PLAN.md) |
 | Linux, WebKitGTK, platform capability fallback, packaging | [reference/LINUX_COMPATIBILITY_PLAN.md](./reference/LINUX_COMPATIBILITY_PLAN.md) |

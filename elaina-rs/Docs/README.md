@@ -22,6 +22,10 @@ The authoritative active-program list is maintained in
 If a plan is not listed there, treat it as historical unless a current
 engineering record explicitly reopens it.
 
+Current product route:
+[V6 Stardust](./programs/V6_ROADMAP.md). The completed Lumos V5 route is
+preserved in [archive/V5_ROADMAP.md](./archive/V5_ROADMAP.md).
+
 ## Reading Policy
 
 Do not treat this folder as a mandatory reading list. A maintainer should need:
