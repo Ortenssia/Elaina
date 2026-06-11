@@ -1324,4 +1324,41 @@ runtime assets and must become tracked, clean-checkout inputs before release.
 **Remaining risks/follow-up:** Final Web and native builds plus native lifecycle
 acceptance remain before Startup artifacts can be synchronized.
 
-**Commit:** Pending.
+**Commit:** `807cbc8 fix(persona): track and validate wardrobe overlays`
+
+#### Final close-out result
+
+**Verified:**
+- `npm run build` in `elaina-rs/Web`: passed, including all frontend release
+  gates and the production Vite build.
+- `cargo test -p elaina-core`: 437 passed, 7 ignored.
+- `cargo check --workspace`: passed.
+- `cargo build` in `elaina-rs/crates/tauri`: passed and produced the final
+  debug executable.
+- `cargo build --release` in `elaina-rs/crates/tauri`: passed and produced the
+  final release executable.
+- The exact final release executable started successfully, remained alive for
+  the 15-second startup observation, and was then closed cleanly.
+- `git diff --check`: passed.
+
+**Real-run result:** Partially accepted. The exact release artifact launches
+and remains stable, but real mouse/keyboard lifecycle acceptance could not be
+completed because the Windows Computer Use runtime failed during bootstrap with
+an `@oai/sky` package-export error. Automated coverage proves the preview
+transaction, rollback/commit state machine, Agent direct-commit ownership,
+system-time prompt injection, and distinct effective-skin Persona loading, but
+these checks do not replace the blocked native click-through.
+
+**Startup sync result:** Deliberately deferred. Repository policy requires
+native lifecycle acceptance before replacing the Startup executables.
+
+**Problems encountered:** Windows Computer Use could not initialize because
+`computer_use_client_base.js` is not exported by the installed `@oai/sky`
+package.
+
+**Remaining risks/follow-up:** Perform one native click-through on the final
+release artifact covering immediate skin preview, close/Escape rollback, Save
+persistence, Agent direct wardrobe commit, and Agent system-time response; then
+sync both verified debug and release executables to `startup/`.
+
+**Commit:** `docs(wardrobe): record final acceptance status`
