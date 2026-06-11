@@ -396,8 +396,8 @@ Implementation in progress.
 
 | Step | State | Verification | Commit | Remaining risk |
 |---|---|---|---|---|
-| 1. Authoritative wardrobe write | ✅ Done | ✅ Passed (418 tests, cargo check, protocol, window-shell) | Pending (see below) | Event/result contract working; need end-to-end native UI confirmation |
-| 2. Cross-window and Save sync | Pending | Pending | Pending | Current UI can display false success |
+| 1. Authoritative wardrobe write | ✅ Done | ✅ Passed (418 tests, cargo check, protocol, window-shell) | `b2335dd` | Event/result contract working; need end-to-end native UI confirmation |
+| 2. Cross-window and Save sync | ✅ Done | ✅ Passed (tsc, protocol, window-shell, build, 418 tests) | Pending (see below) | Native desktop check still needed for visual confirmation |
 | 3. Governed natural-language routing | Pending | Pending | Pending | Exact phrases can miss tools |
 | 4. System-time capability | Pending | Pending | Pending | Exact host time unavailable |
 | 5. Active-character wardrobe tool | Pending | Pending | Pending | Character/path assumptions unverified |
@@ -417,6 +417,21 @@ Implementation in progress.
 - `npm run check:protocol`: passed
 - `npm run check:window-shell`: passed
 - `npx tsc --noEmit`: passed
+
+### Step 2 details (2026-06-12)
+
+**Files changed:**
+- `Web/src/Service/eventBus.ts` — replaced `window.location.reload()` for `SkinChanged`/`CharacterChanged` with targeted `onSkinChanged`/`onCharacterChanged` callbacks; added handler signatures to `CompanionEventBusHandlers`
+- `Web/src/Service/useCompanionEventBridge.ts` — accepted and wired `onSkinChanged`/`onCharacterChanged` into the event bus listener
+- `Web/src/App.tsx` — MainWindow now destructures `setCurrentSkinPath`/`setSkins`; `onSkinChanged` updates runtime snapshot so `MascotCanvas` remounts with the authoritative skin; `onCharacterChanged` reloads skins without full page reload
+
+**Verification:**
+- `npx tsc --noEmit`: passed
+- `npm run check:protocol`: passed
+- `npm run check:window-shell`: passed
+- `npm run build`: passed
+- `cargo check --workspace`: passed
+- `cargo test -p elaina-core`: 418 passed, 0 failed, 7 ignored
 
 Final close-out must record:
 

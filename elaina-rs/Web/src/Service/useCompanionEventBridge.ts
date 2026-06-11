@@ -63,6 +63,8 @@ interface CompanionEventBridgeOptions {
   addCapabilityBubble?: (capabilityId: string, label: string, emoji: string) => void;
   dismissCapabilityBubble?: (capabilityId: string) => void;
   clearAllCapabilityBubbles?: () => void;
+  onSkinChanged?: (path: string) => void;
+  onCharacterChanged?: (id: string) => void;
 }
 
 const VOICE_TEXT_READY_TIMEOUT_MS = 1800;
@@ -87,6 +89,8 @@ export const useCompanionEventBridge = ({
   addCapabilityBubble,
   dismissCapabilityBubble,
   clearAllCapabilityBubbles,
+  onSkinChanged,
+  onCharacterChanged,
 }: CompanionEventBridgeOptions) => {
   const objectRuntimeStateRef = useRef(createObjectRuntimeState());
   const statusTextRef = useRef(statusText);
@@ -407,6 +411,12 @@ export const useCompanionEventBridge = ({
             console.error("Failed to reload TTS services after process crash:", err);
           }
         }
+      },
+      onSkinChanged: (path) => {
+        onSkinChanged?.(path);
+      },
+      onCharacterChanged: (id) => {
+        onCharacterChanged?.(id);
       },
     }).then((cleanup) => {
       if (disposed) {

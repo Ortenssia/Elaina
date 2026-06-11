@@ -43,6 +43,8 @@ interface CompanionEventBusHandlers {
   onObjectEvent?: (event: ObjectEventEnvelope) => void;
   onSemanticEvent?: (event: SemanticEventPayload) => void;
   onProcessCrashed?: (id: string) => void;
+  onSkinChanged?: (path: string) => void;
+  onCharacterChanged?: (id: string) => void;
 }
 
 const parsePayload = (payload: unknown) => {
@@ -144,7 +146,8 @@ export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers)
     const payload = parsePayload(event.payload);
     if (!payload || typeof payload !== "object") return;
     if ("SkinChanged" in payload) {
-      window.location.reload();
+      const path = String((payload.SkinChanged as { path?: string }).path ?? "");
+      handlers.onSkinChanged?.(path);
     }
     if ("BrowserOpen" in payload) {
       const data = payload.BrowserOpen as { url?: string; title?: string };
@@ -160,7 +163,8 @@ export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers)
       void commandBus.closeElainaBrowser();
     }
     if ("CharacterChanged" in payload) {
-      window.location.reload();
+      const id = String((payload.CharacterChanged as { id?: string }).id ?? "");
+      handlers.onCharacterChanged?.(id);
     }
     if ("ExternalProcessCrashed" in payload) {
       const id = String((payload.ExternalProcessCrashed as { id?: string }).id ?? "");

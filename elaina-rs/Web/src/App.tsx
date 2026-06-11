@@ -47,6 +47,8 @@ export function MainWindow() {
     setCurrentMood,
     setRuntimeConfig,
     setTtsServices,
+    setCurrentSkinPath,
+    setSkins,
   } = runtime;
 
   const companionAudio = useCompanionAudio();
@@ -303,6 +305,21 @@ export function MainWindow() {
     addCapabilityBubble,
     dismissCapabilityBubble,
     clearAllCapabilityBubbles,
+    onSkinChanged: (path) => {
+      // Update runtime snapshot so MascotCanvas remounts with the authoritative skin
+      setCurrentSkinPath(path);
+    },
+    onCharacterChanged: async (_id) => {
+      // Reload skins for the new character without full page reload
+      try {
+        const { commandBus } = await import("./Service/commandBus");
+        const skinsData = await commandBus.getSkins();
+        setSkins(skinsData.skins);
+        setCurrentSkinPath(skinsData.current_skin);
+      } catch (err) {
+        console.error("Failed to reload skins after character change:", err);
+      }
+    },
   });
 
   const companionInteractions = useCompanionInteractions({
