@@ -397,8 +397,8 @@ Implementation in progress.
 | Step | State | Verification | Commit | Remaining risk |
 |---|---|---|---|---|
 | 1. Authoritative wardrobe write | ✅ Done | ✅ Passed (418 tests, cargo check, protocol, window-shell) | `b2335dd` | Event/result contract working; need end-to-end native UI confirmation |
-| 2. Cross-window and Save sync | ✅ Done | ✅ Passed (tsc, protocol, window-shell, build, 418 tests) | Pending (see below) | Native desktop check still needed for visual confirmation |
-| 3. Governed natural-language routing | Pending | Pending | Pending | Exact phrases can miss tools |
+| 2. Cross-window and Save sync | ✅ Done | ✅ Passed (tsc, protocol, window-shell, build, 418 tests) | `6fd277d` | Native desktop check still needed for visual confirmation |
+| 3. Governed natural-language routing | ✅ Done | ✅ Passed (cargo check, 418 tests, dialogue_tool_call tests, tsc) | Pending (see below) | Non-streaming tool-capable path adds initial latency; streaming-tool path deferred |
 | 4. System-time capability | Pending | Pending | Pending | Exact host time unavailable |
 | 5. Active-character wardrobe tool | Pending | Pending | Pending | Character/path assumptions unverified |
 | 6. Release acceptance and Startup sync | Pending | Pending | Pending | Native UI and deployed artifact unverified |
@@ -432,6 +432,19 @@ Implementation in progress.
 - `npm run build`: passed
 - `cargo check --workspace`: passed
 - `cargo test -p elaina-core`: 418 passed, 0 failed, 7 ignored
+
+### Step 3 details (2026-06-12)
+
+**Files changed:**
+- `crates/core/src/service/dialogue/service.rs` — removed ~50-line keyword list and `has_tool_intent` gate; unified dialogue into a single governed tool-capable path where every user turn receives tools from the active `AgentProfile`; removed the keyword-gated streaming branch; cleaned up 3 unused imports (`StreamExt`, `BilingualStreamParser`, `stream_agent_chat_with_route`)
+
+**Strategy chosen:** Bounded tool-capable planning pass (plan option 4). Every dialogue turn now uses `run_agent_chat_with_tools_and_route` (non-streaming API call with tools), then streams the response character by character to the UI via `ZhToken` events. The AgentProfile is the sole admission boundary — no keyword list can bypass governed capabilities. Streaming tool-call deltas are deferred to a future provider contract upgrade.
+
+**Verification:**
+- `cargo check --workspace`: passed (no warnings)
+- `cargo test -p elaina-core`: 418 passed, 0 failed, 7 ignored
+- `cargo test -p elaina-core --lib -- dialogue_tool_call build_agent_tools_filters`: 4 passed
+- `npx tsc --noEmit`: passed
 
 Final close-out must record:
 

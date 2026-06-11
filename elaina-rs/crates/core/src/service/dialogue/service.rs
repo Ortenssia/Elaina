@@ -3,7 +3,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use futures::future::BoxFuture;
-use futures::StreamExt;
 
 use crate::engine::expression_resolver::ExpressionResolver;
 use crate::infra::database::models::LoreEntry;
@@ -17,10 +16,9 @@ use crate::interface::registry::ObjectRegistry;
 use crate::interface::{AppObject, ObjectMetadata, ObjectType, SemanticEvent};
 use crate::runtime::agent_profile::{AgentProfile, AgentProfileStore, JsonAgentProfileStore};
 use crate::runtime::AppRuntime;
-use crate::service::dialogue::bilingual_parser::{BilingualReply, BilingualStreamParser};
+use crate::service::dialogue::bilingual_parser::BilingualReply;
 use crate::service::dialogue::coding_intent::{detect_coding_intent, CodingSessionPlan};
 use crate::service::dialogue::prompt_builder::build_dialogue_prompt;
-use crate::service::dialogue::stream_runner::stream_agent_chat_with_route;
 use crate::service::memory::MemoryService;
 use crate::Result;
 
@@ -353,56 +351,9 @@ impl DialogueService {
             return Ok(());
         }
 
-        // Keywords indicating the user might want to run agent tools
-        let tool_keywords = vec![
-            "音量",
-            "声音",
-            "静音",
-            "调大",
-            "调小",
-            "吵",
-            "换衣服",
-            "换皮肤",
-            "换立绘",
-            "换装扮",
-            "换常服",
-            "换外套",
-            "皮肤",
-            "立绘",
-            "装扮",
-            "常服",
-            "常装",
-            "服饰",
-            "外套",
-            "任务",
-            "待办",
-            "todo",
-            "TODO",
-            "清单",
-            "写作业",
-            "跑步",
-            "搜索",
-            "上网",
-            "联网",
-            "查一下",
-            "查找",
-            "网络",
-            "网页",
-            "网站",
-            "新闻",
-            "最新",
-            "当前",
-            "今天",
-            "现在",
-            "资料",
-            "来源",
-            "链接",
-            "价格",
-            "天气",
-        ];
-
-        // Resolve active profile's model_route for both tool-call and normal
-        // streaming paths (Step 7 follow-up: stream_runner model_route support).
+        // Resolve active profile's model_route.
+        // Tool eligibility is governed solely by AgentProfile admission;
+        // no keyword list gates access to governed capabilities.
         let active_model_route: Option<String> = self
             .agent_profile_store
             .as_ref()
@@ -476,10 +427,14 @@ impl DialogueService {
             return Ok(());
         }
 
-        let prompt_lower = user_prompt.to_lowercase();
-        let has_tool_intent = tool_keywords.iter().any(|kw| prompt_lower.contains(kw));
-
-        if has_tool_intent {
+        // ── Governed tool-capable dialogue path ────────────────────
+        // Every user turn receives the active AgentProfile's tools.
+        // No keyword list gates access — the AgentProfile is the sole
+        // admission boundary. Tool execution is non-streaming (bounded
+        // planning pass), then the final response streams to the UI
+        // character by character. This is the single code path; there
+        // is no separate keyword-gated streaming branch.
+        {
             let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
             let prompt = build_dialogue_prompt(
                 &config,
@@ -654,182 +609,8 @@ impl DialogueService {
             return Ok(());
         }
 
-        let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
-        let prompt = build_dialogue_prompt(
-            &config,
-            &self.system_prompt,
-            &mem_ctx,
-            user_prompt,
-            vision_context,
-            audio_context,
-        );
-
-        let mut stream = stream_agent_chat_with_route(
-            &config,
-            &self.clients,
-            &prompt.system_prompt,
-            &prompt.messages,
-            active_model_route.as_deref(),
-        )
-        .await?;
-
-        let mut parser = BilingualStreamParser::new();
-        let mut ja_accum = String::new();
-        let mut zh_accum = String::new();
-
-        while let Some(chunk) = stream.next().await {
-            if self.is_cancelled() {
-                break;
-            }
-            match chunk {
-                Ok(text) => {
-                    let events = parser.add_chunk(&text);
-                    for (etype, etext) in events {
-                        match etype.as_str() {
-                            "mood" => {
-                                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::MoodChanged {
-                                    mood: etext.clone(),
-                                    intimacy: 0.0,
-                                }));
-                            }
-                            "action" => {
-                                event_bus.emit(AppEvent::Dialogue(
-                                    BusDialogueEvent::ActionChanged {
-                                        action: etext.clone(),
-                                    },
-                                ));
-                            }
-                            "zh_token" => {
-                                zh_accum.push_str(&etext);
-                                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
-                                    text: etext,
-                                }));
-                            }
-                            "ja_sentence" => {
-                                ja_accum.push_str(&etext);
-                                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
-                                    text: etext,
-                                }));
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-
-        // Finalize: reapply scene-pipeline parse_bilingual on the raw buffer
-        // to catch empty-/punctuation-only JA that the streaming parser may have
-        // accepted from partial Region data.
-        let final_events = parser.finalize();
-        for (etype, etext) in final_events {
-            match etype.as_str() {
-                "action" => {
-                    event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
-                        action: etext,
-                    }));
-                }
-                "zh_token" => {
-                    zh_accum.push_str(&etext);
-                    event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
-                        text: etext,
-                    }));
-                }
-                _ => {}
-            }
-        }
-
-        let parsed = crate::service::dialogue::bilingual_parser::parse_bilingual(
-            &parser.buffer(),
-            &config.companion.tts_speech_language,
-        );
-        let had_streaming_ja = !ja_accum.trim().is_empty();
-        let had_streaming_zh = !zh_accum.trim().is_empty();
-        let final_ja = select_final_stream_voice_text(&ja_accum, &parsed.ja_text);
-        let final_zh = select_more_complete_final_text(&zh_accum, &parsed.zh_text);
-
-        if final_ja != ja_accum.trim() {
-            tracing::info!(
-                "Final dialogue parse completed JA voice text: streaming_chars={}, final_chars={}",
-                compact_text_len(&ja_accum),
-                compact_text_len(&final_ja)
-            );
-        }
-        if !had_streaming_ja && !final_ja.is_empty() {
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
-                text: final_ja.clone(),
-            }));
-        }
-        if !had_streaming_zh && !final_zh.is_empty() {
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
-                text: final_zh.clone(),
-            }));
-        }
-        ja_accum = final_ja;
-        zh_accum = final_zh;
-
-        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
-
-        let mut final_reply = crate::service::dialogue::reply_pipeline::ParsedReply {
-            display_zh: zh_accum.clone(),
-            display_ja: ja_accum.clone(),
-            display_en: parsed.display_en.clone(),
-            voice_text: match config.companion.tts_speech_language.as_str() {
-                "zh" => zh_accum.clone(),
-                "en" => parsed.display_en.clone(),
-                _ => ja_accum.clone(),
-            },
-            voice_language: config.companion.tts_speech_language.clone(),
-            mood: parsed.mood,
-            action_labels: parsed.action_labels,
-            raw: parser.buffer().clone(),
-            metadata: std::collections::HashMap::new(),
-            ja_text: ja_accum.clone(),
-            zh_text: zh_accum.clone(),
-            action_text: parsed.action_text,
-        };
-
-        tracing::info!(
-            "Voice text before pipeline: lang={}, len={}, preview={:?}",
-            final_reply.voice_language,
-            final_reply.voice_text.chars().count(),
-            final_reply.voice_text.chars().take(40).collect::<String>()
-        );
-
-        let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
-        let _ = pipeline.process(&mut final_reply);
-
-        tracing::info!(
-            "Voice text after pipeline: lang={}, len={}, preview={:?}",
-            final_reply.voice_language,
-            final_reply.voice_text.chars().count(),
-            final_reply.voice_text.chars().take(40).collect::<String>()
-        );
-
-        let defer_voice =
-            validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut final_reply);
-
-        tracing::info!(
-            "Voice text after validate: lang={}, len={}, defer={}, preview={:?}",
-            final_reply.voice_language,
-            final_reply.voice_text.chars().count(),
-            defer_voice,
-            final_reply.voice_text.chars().take(40).collect::<String>()
-        );
-
-        emit_semantic_events(
-            &event_bus,
-            &mut final_reply,
-            &mem_ctx.lore_entries,
-            None,
-            0.0,
-            defer_voice,
-        );
-
-        self.memory_service
-            .consolidate_async(user_prompt.to_string(), ja_accum, zh_accum);
-        Ok(())
+        // The governed tool-capable path is the only dialogue route.
+        // There is no separate keyword-gated streaming branch.
     }
 
     pub async fn chat_custom(
