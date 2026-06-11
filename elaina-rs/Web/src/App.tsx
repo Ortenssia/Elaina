@@ -29,16 +29,7 @@ import SetupWizard from "./UI/SetupWizard";
 import { useConfirmable } from "./UI/Settings/useConfirmable";
 import type { CompanionSpeechStopAction } from "./UI/SpeechBubble";
 import { commandBus } from "./Service/commandBus";
-
-export interface ActiveBubble {
-  id: string;
-  capabilityId: string;
-  label: string;
-  emoji: string;
-  angle: number;
-  distance: number;
-  spawnedAt: number;
-}
+import type { CapabilityBubbleData } from "./UI/CapabilityBubble";
 
 const BUILD_MARK = "rs-ui-2026-05-26-voice-interactive";
 
@@ -86,7 +77,7 @@ export function MainWindow() {
   } = presentation;
 
   // ── Capability bubbles (agent能力气泡) ────────────────────────────
-  const [activeCapabilityBubbles, setActiveCapabilityBubbles] = useState<Map<string, ActiveBubble>>(new Map());
+  const [activeCapabilityBubbles, setActiveCapabilityBubbles] = useState<Map<string, CapabilityBubbleData>>(new Map());
 
   const addCapabilityBubble = useCallback((capabilityId: string, label: string, emoji: string) => {
     setActiveCapabilityBubbles((prev) => {

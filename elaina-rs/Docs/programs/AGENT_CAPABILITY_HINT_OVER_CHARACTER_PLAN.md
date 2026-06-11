@@ -370,8 +370,13 @@ Runtime verification:
 - **Commit**: objectEvents, objectRuntimeState, useCompanionEventBridge, App, useCompanionStageBinding, CompanionStage updated.
 
 ### Step 3: CapabilityBubble UI
-- **Changed**: Pending implementation.
-- **Verified**: Pending implementation.
-- **Problems encountered**: Pending implementation.
-- **Remaining risks**: Pending implementation.
-- **Commit**: Pending implementation.
+- **Changed**:
+  - `CapabilityBubble.tsx` (new) — individual glass-morphism bubble: polar-coordinate positioning, `animate-scaleUp` entrance, `animate-magicFloat` while visible, category-colored border, minimum 800ms display
+  - `CapabilityBubbleContainer.tsx` (new) — lifecycle manager: tracks active + dismissing bubbles, renders overlay inside mascot wrapper
+  - `CompanionStage.tsx` — wired `CapabilityBubbleContainer` inside mascot `DraggableWrapper`, visible when `statusText === "thinking"` and not `mascotOnlyCapture`
+  - `App.tsx` — updated to use `CapabilityBubbleData` type from shared module
+  - `useCompanionStageBinding.ts` — updated type to match `CapabilityBubbleData`
+- **Verified**: `npx tsc --noEmit` — no errors.
+- **Problems encountered**: Type mismatch between inline ActiveBubble and CapabilityBubbleData; resolved by sharing the type from CapabilityBubble.
+- **Remaining risks**: Runtime positioning accuracy within mascot bounding box; polar coordinates assume center-based layout.
+- **Commit**: CapabilityBubble, CapabilityBubbleContainer created; CompanionStage, App, useCompanionStageBinding updated.

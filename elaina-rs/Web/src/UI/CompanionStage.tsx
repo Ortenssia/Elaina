@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import MascotCanvas from "../components/MascotCanvas";
 import CameraPreview from "./CameraPreview";
+import CapabilityBubbleContainer from "./CapabilityBubbleContainer";
+import type { CapabilityBubbleData } from "./CapabilityBubble";
 import ChatPanel from "./ChatPanel";
 import ControlBar from "./ControlBar";
 import HeaderBadges from "./HeaderBadges";
@@ -38,7 +40,7 @@ export interface CompanionStageModel {
   voiceEnabled: boolean;
   ttsServices: TtsServiceStatus[];
   activeTtsProvider?: string;
-  activeCapabilityBubbles: Map<string, { capabilityId: string; label: string; emoji: string; spawnedAt: number }>;
+  activeCapabilityBubbles: Map<string, CapabilityBubbleData>;
 }
 
 export interface CompanionStageRefs {
@@ -411,6 +413,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     voiceEnabled,
     ttsServices,
     activeTtsProvider,
+    activeCapabilityBubbles,
   } = model;
   const {
     cameraPreviewRef,
@@ -612,14 +615,22 @@ export default function CompanionStage(props: CompanionStageProps) {
         className="z-10"
         label="看板娘"
       >
-        <MascotCanvas
-          key={currentSkinPath}
-          mouthOpenVal={mouthOpen}
-          mood={mascotMood}
-          motionGroup={motionGroup}
-          onHoverChange={onMascotHoverChange}
-          onPartClick={onMascotPartClick}
-        />
+        <div className="relative w-full h-full">
+          {!mascotOnlyCapture && (
+            <CapabilityBubbleContainer
+              activeCapabilities={activeCapabilityBubbles}
+              visible={statusText === "thinking"}
+            />
+          )}
+          <MascotCanvas
+            key={currentSkinPath}
+            mouthOpenVal={mouthOpen}
+            mood={mascotMood}
+            motionGroup={motionGroup}
+            onHoverChange={onMascotHoverChange}
+            onPartClick={onMascotPartClick}
+          />
+        </div>
       </DraggableWrapper>
 
       {!mascotOnlyCapture && (

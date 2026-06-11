@@ -2,6 +2,7 @@ import { useRef, type RefObject } from "react";
 import type React from "react";
 import { useToolbarRenderSync } from "../Renderer/useToolbarRenderSync";
 import type { TtsServiceStatus } from "./tts";
+import type { CapabilityBubbleData } from "../UI/CapabilityBubble";
 import type {
   CompanionStageActions,
   CompanionStageModel,
@@ -56,7 +57,7 @@ interface UseCompanionStageBindingParams {
   onSelectTtsProvider: (provider: string) => void;
   onStopAudio: (action: CompanionSpeechStopAction) => void;
   hasActiveAudio: boolean;
-  activeCapabilityBubbles: Map<string, { capabilityId: string; label: string; emoji: string; spawnedAt: number }>;
+  activeCapabilityBubbles: Map<string, CapabilityBubbleData>;
 }
 
 export const useCompanionStageBinding = ({
