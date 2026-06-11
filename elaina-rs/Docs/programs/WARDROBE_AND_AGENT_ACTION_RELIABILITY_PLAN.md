@@ -1362,3 +1362,115 @@ persistence, Agent direct wardrobe commit, and Agent system-time response; then
 sync both verified debug and release executables to `startup/`.
 
 **Commit:** `docs(wardrobe): record final acceptance status`
+
+### Cache Refresh Follow-up
+
+#### Scope
+
+Repair the Sea Breeze skin cache after its PSD changed and add an explicit
+per-skin cache refresh control to the wardrobe.
+
+#### Affected surfaces
+
+- PSD cache generator and renderer resource cache entry point.
+- Runtime Settings wardrobe action and same-skin renderer reload event.
+- Wardrobe Settings UI, command bus, and Canvas remount identity.
+- Local ignored Sea Breeze generated cache.
+
+#### Path/OS compatibility check
+
+- Continue resolving PSDs, Python, scripts, character roots, and cache
+  directories through existing project-root and character-relative helpers.
+- Keep the Python CLI and Rust process invocation portable; no absolute paths
+  or Windows-only cache semantics.
+
+#### Implementation steps
+
+1. Add a force-regeneration mode that removes all stale generated cache files
+   and always rebuilds both the layer package and composite preview.
+2. Add a serialized `wardrobe_refresh_cache` runtime action for the selected
+   skin, preserving preview/commit ownership and re-emitting the effective skin
+   when its cache changes.
+3. Add an Update Cache control to the wardrobe, cache-bust its preview image,
+   and remount the Canvas when a same-path skin refresh event arrives.
+4. Force-regenerate the local Sea Breeze cache from its current PSD.
+
+#### Verification
+
+- Force-regenerate Sea Breeze and inspect generated layout/preview timestamps.
+- Run targeted cache/runtime tests, Web build, full core tests, workspace check,
+  and debug/release Tauri builds.
+- Run `git diff --check`.
+
+#### Real-run plan
+
+Launch the exact final executable and verify the wardrobe cache refresh control
+against Sea Breeze through real desktop interaction when Computer Use is
+available.
+
+#### Startup sync plan
+
+Synchronize debug and release executables only after native interaction
+acceptance; otherwise record the blocker and leave Startup unchanged.
+
+#### Rollback/follow-up risks
+
+Cache generation still depends on the configured Python environment and PSD
+parser. A failed forced refresh must return a visible error and must not alter
+wardrobe preview/commit ownership.
+
+#### Cache Refresh Follow-up Result
+
+**Changed:**
+- The PSD cache generator now supports explicit `--force` regeneration,
+  rebuilds the composite preview together with layer slices, and publishes a
+  complete staged cache only after every generated output succeeds.
+- Added serialized runtime action `wardrobe_refresh_cache`. It validates the
+  selected character-relative PSD, force-regenerates its cache without changing
+  preview/commit ownership, and re-emits the effective skin when the active
+  Canvas must reload.
+- Added the wardrobe control `更新所选装扮缓存`, visible progress/error state,
+  preview-image cache busting, and same-path Canvas remount revision handling.
+- Force-regenerated the ignored local Sea Breeze cache from the current PSD.
+  The resulting package is `1280x1280`, contains 22 layers, and includes a
+  freshly generated composite preview.
+
+**Verified:**
+- Forced Sea Breeze generation: passed; staged cache published successfully.
+- Subsequent non-forced Sea Breeze generation: correctly reported the cache as
+  up to date.
+- Visual inspection of the generated Sea Breeze composite preview: passed.
+- `python -m py_compile Tool/image/psd/generate_cache.py`: passed.
+- `cargo test -p elaina-core runtime::settings::config::tests -- --nocapture`:
+  11 passed.
+- `cargo test -p elaina-core`: 437 passed, 7 ignored.
+- `cargo check --workspace`: passed.
+- `npm run build` in `elaina-rs/Web`: passed, including all frontend gates.
+- `cargo build` and `cargo build --release` in `elaina-rs/crates/tauri`:
+  passed.
+- The exact release executable started successfully, remained alive for the
+  15-second startup observation, and closed cleanly.
+- `git diff --check`: passed.
+
+**Real-run result:** Partially accepted. Sea Breeze cache generation and its
+visual output were directly verified, and the final release artifact launches
+successfully. Real mouse/keyboard validation of the new wardrobe button remains
+blocked because Windows Computer Use still fails to initialize with the
+installed `@oai/sky` package-export error.
+
+**Startup sync result:** Deferred because native interaction acceptance remains
+blocked.
+
+**Problems encountered:** The first forced Sea Breeze run exposed that the old
+generator deleted the live cache before creating its replacement; a sandbox
+permission failure then prevented recreation. The generator was changed to
+stage and publish atomically, and the Sea Breeze cache was immediately restored
+and regenerated successfully. Repository-wide `cargo fmt --check` also reports
+an existing unrelated formatting difference in `interface/bus.rs`; the touched
+Rust files are formatted and compile successfully.
+
+**Remaining risks/follow-up:** Complete one native click-through of the new
+wardrobe cache refresh control once Computer Use is repaired, then synchronize
+the verified debug and release executables to Startup.
+
+**Commit:** `fix(wardrobe): add safe skin cache refresh`

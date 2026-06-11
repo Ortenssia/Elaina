@@ -5,7 +5,9 @@ use crate::infra::loader::paths::{get_config_dir, get_project_root, list_availab
 use crate::infra::vfs::{VfsMount, VfsNode, VfsPath};
 use crate::interface::command::AppCommand;
 use crate::interface::event_types::{AppEvent, UiEvent};
-use crate::renderer::resource::ensure_psd_cache_for_character;
+use crate::renderer::resource::{
+    ensure_psd_cache_for_character, regenerate_psd_cache_for_character,
+};
 use crate::service::agent::web_search::clear_browser_page_cache;
 use crate::{AppError, Result};
 
@@ -106,10 +108,7 @@ fn validate_character_id(character_id: &str) -> Result<&str> {
     Ok(trimmed)
 }
 
-/// Check wardrobe state for an active preview session and emit a conflict
-/// event if one exists. Called before a direct commit so the preview owner
-/// (Settings window) learns about the external change.
-async fn prepare_skin_change(
+async fn validate_skin_asset(
     vfs: &VfsMount,
     character_id: &str,
     skin_path: &str,
@@ -123,6 +122,15 @@ async fn prepare_skin_change(
         )));
     }
 
+    Ok((character_id, skin_path))
+}
+
+async fn prepare_skin_change(
+    vfs: &VfsMount,
+    character_id: &str,
+    skin_path: &str,
+) -> Result<(String, String)> {
+    let (character_id, skin_path) = validate_skin_asset(vfs, character_id, skin_path).await?;
     let cache_character = character_id.clone();
     let cache_skin = skin_path.clone();
     tokio::task::spawn_blocking(move || {
@@ -447,6 +455,68 @@ impl super::super::AppRuntime {
                     "is_preview": true,
                     "preview_token": token,
                     "baseline_revision": baseline,
+                })))
+            }
+            "wardrobe_refresh_cache" => {
+                let _operation = self.wardrobe_operation.lock().await;
+                let skin_path = match payload_str(command, "skin_path") {
+                    Ok(path) => path,
+                    Err(error) => return Some(Err(error)),
+                };
+                let active_character = self.get_active_character_id();
+                let (character_id, normalized) = match validate_skin_asset(
+                    &self.vfs_mount,
+                    &active_character,
+                    skin_path,
+                )
+                .await
+                {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+                let cache_character = character_id.clone();
+                let cache_skin = normalized.clone();
+                if let Err(error) = tokio::task::spawn_blocking(move || {
+                    regenerate_psd_cache_for_character(&cache_character, &cache_skin)
+                })
+                .await
+                .map_err(|error| AppError::Other(format!("PSD cache refresh task failed: {error}")))
+                .and_then(|result| result)
+                {
+                    return Some(Err(error));
+                }
+
+                let (effective_skin, is_preview, restored_skin) = {
+                    let mut state = self
+                        .wardrobe_state
+                        .write()
+                        .unwrap_or_else(|error| error.into_inner());
+                    let restored_skin = expire_preview_if_needed(&mut state);
+                    (
+                        state.effective_skin.clone(),
+                        state.preview_session.is_some(),
+                        restored_skin,
+                    )
+                };
+                if let Some(restored) = restored_skin {
+                    self.event_bus.emit(AppEvent::Ui(UiEvent::SkinChanged {
+                        path: restored,
+                        is_preview: false,
+                    }));
+                }
+                let reload_effective_skin = effective_skin == normalized;
+                if reload_effective_skin {
+                    self.event_bus.emit(AppEvent::Ui(UiEvent::SkinChanged {
+                        path: normalized.clone(),
+                        is_preview,
+                    }));
+                }
+
+                Some(Ok(serde_json::json!({
+                    "success": true,
+                    "skin_path": normalized,
+                    "character_id": character_id,
+                    "reloaded_effective_skin": reload_effective_skin,
                 })))
             }
             "wardrobe_commit_preview" => {

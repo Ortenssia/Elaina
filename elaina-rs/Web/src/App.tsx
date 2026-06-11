@@ -37,6 +37,7 @@ const BUILD_MARK = "rs-ui-2026-05-26-voice-interactive";
 export function MainWindow() {
   const windowTarget = window.location.hash.replace(/^#/, "") || null;
   const runtime = useRuntimeSnapshot();
+  const [skinRenderRevision, setSkinRenderRevision] = useState(0);
   const {
     intimacy,
     runtimeConfig,
@@ -309,6 +310,7 @@ export function MainWindow() {
     onSkinChanged: (path, _isPreview) => {
       // Update runtime snapshot so MascotCanvas remounts with the current effective skin
       setCurrentSkinPath(path);
+      setSkinRenderRevision((revision) => revision + 1);
       // Preview events (from Settings selection) update the canvas immediately.
       // Commit events (from Settings Save or agent direct commit) also update here.
     },
@@ -371,6 +373,7 @@ export function MainWindow() {
     cameraOpen,
     cameraVideoRef,
     currentSkinPath: runtime.snapshot.currentSkinPath,
+    skinRenderRevision,
     submissionLocked,
     inputText,
     intimacy,

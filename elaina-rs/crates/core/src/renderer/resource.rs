@@ -159,6 +159,21 @@ pub fn ensure_psd_cache(skin_path_relative: &str) -> Result<()> {
 }
 
 pub fn ensure_psd_cache_for_character(character_id: &str, skin_path_relative: &str) -> Result<()> {
+    run_psd_cache_generator(character_id, skin_path_relative, false)
+}
+
+pub fn regenerate_psd_cache_for_character(
+    character_id: &str,
+    skin_path_relative: &str,
+) -> Result<()> {
+    run_psd_cache_generator(character_id, skin_path_relative, true)
+}
+
+fn run_psd_cache_generator(
+    character_id: &str,
+    skin_path_relative: &str,
+    force: bool,
+) -> Result<()> {
     let root = crate::infra::loader::paths::get_project_root();
 
     ensure_psd_dependencies(&root)?;
@@ -182,6 +197,9 @@ pub fn ensure_psd_cache_for_character(character_id: &str, skin_path_relative: &s
         .arg(skin_path_relative)
         .arg(character_id)
         .current_dir(&root);
+    if force {
+        cmd.arg("--force");
+    }
 
     #[cfg(target_os = "windows")]
     {

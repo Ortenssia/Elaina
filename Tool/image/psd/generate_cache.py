@@ -1,8 +1,25 @@
 import sys
 import json
+import shutil
 from pathlib import Path
 
-def generate_cache(skin_path_relative: str, character_id: str = "Elaina"):
+def publish_cache(build_dir: Path, cache_dir: Path):
+    backup_dir = cache_dir.with_name(f"{cache_dir.name}_previous")
+    if backup_dir.exists():
+        shutil.rmtree(backup_dir)
+    if cache_dir.exists():
+        cache_dir.rename(backup_dir)
+    try:
+        build_dir.rename(cache_dir)
+    except Exception:
+        if backup_dir.exists() and not cache_dir.exists():
+            backup_dir.rename(cache_dir)
+        raise
+    if backup_dir.exists():
+        shutil.rmtree(backup_dir)
+
+
+def generate_cache(skin_path_relative: str, character_id: str = "Elaina", force: bool = False):
     if not skin_path_relative:
         print("Error: No skin path specified")
         sys.exit(1)
@@ -20,8 +37,8 @@ def generate_cache(skin_path_relative: str, character_id: str = "Elaina"):
     cache_dir = psd_path.parent / f"{psd_path.stem}_cache_v3"
     layout_path = cache_dir / "model_layout.json"
     
-    # Regenerate if cache doesn't exist, OR if PSD file or script is newer than model_layout.json
-    if cache_dir.exists() and layout_path.exists():
+    # Regenerate if forced, the cache is incomplete, or the PSD/script is newer.
+    if cache_dir.exists() and layout_path.exists() and not force:
         try:
             psd_mtime = psd_path.stat().st_mtime
             layout_mtime = layout_path.stat().st_mtime
@@ -31,21 +48,19 @@ def generate_cache(skin_path_relative: str, character_id: str = "Elaina"):
                 return
             else:
                 print(f"Cache is stale (PSD mtime: {psd_mtime}, layout mtime: {layout_mtime}, script mtime: {script_mtime}). Regenerating...")
-                # Clear out old png files to prevent leftover stale files from causing name collisions or confusion
-                for f in cache_dir.glob("*.png"):
-                    try:
-                        f.unlink()
-                    except Exception:
-                        pass
-                try:
-                    layout_path.unlink()
-                except Exception:
-                    pass
         except Exception as te:
             print(f"Error checking cache mtimes: {te}. Regenerating...")
-        
-    print(f"Generating slice package for {psd_path.name} inside {cache_dir}...")
-    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    if force:
+        print(f"Forced cache refresh requested for {psd_path.name}.")
+
+    # Build beside the live cache and publish only after every output succeeds.
+    # This prevents a failed forced refresh from destroying the last good cache.
+    build_dir = cache_dir.with_name(f"{cache_dir.name}_building")
+    if build_dir.exists():
+        shutil.rmtree(build_dir)
+    print(f"Generating slice package for {psd_path.name} inside {build_dir}...")
+    build_dir.mkdir(parents=True, exist_ok=True)
     
     try:
         from psd_tools import PSDImage
@@ -111,7 +126,7 @@ def generate_cache(skin_path_relative: str, character_id: str = "Elaina"):
                 
             safe_name = "".join(c for c in layer.name if c.isalnum() or c in ('-', '_')).strip()
             filename = f"{idx:02d}_{safe_name}.png"
-            out_path = cache_dir / filename
+            out_path = build_dir / filename
             
             layer_img = layer.topil().convert("RGBA")
             arr = np.array(layer_img)
@@ -166,25 +181,29 @@ def generate_cache(skin_path_relative: str, character_id: str = "Elaina"):
             "canvas_height": psd.height,
             "layers": manifest_layers
         }
-        layout_path.write_text(json.dumps(layout_data, indent=2, ensure_ascii=False), encoding="utf-8")
+        build_layout_path = build_dir / "model_layout.json"
+        build_layout_path.write_text(json.dumps(layout_data, indent=2, ensure_ascii=False), encoding="utf-8")
         print("Slice package generated successfully.")
 
-        # Generate full composite preview with transparency for wardrobe preview
-        composite_path = cache_dir / "src_img.png"
-        if not composite_path.exists() or psd_path.stat().st_mtime > composite_path.stat().st_mtime:
-            print(f"Generating transparent composite preview...")
-            composite = psd.composite(force=True)
-            composite.save(composite_path, "PNG")
-            print(f"Composite preview saved to {composite_path}")
-        else:
-            print(f"Composite preview is up-to-date at {composite_path}")
+        # Always rebuild the full composite preview together with the layer package.
+        composite_path = build_dir / "src_img.png"
+        print(f"Generating transparent composite preview...")
+        composite = psd.composite(force=True)
+        composite.save(composite_path, "PNG")
+        print(f"Composite preview saved to {composite_path}")
+        publish_cache(build_dir, cache_dir)
+        print(f"Published refreshed cache to {cache_dir}")
 
     except Exception as e:
+        if build_dir.exists():
+            shutil.rmtree(build_dir, ignore_errors=True)
         print(f"Failed to generate slice cache: {e}")
         sys.exit(1)
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python generate_cache.py <skin_path_relative> [character_id]")
+        print("Usage: python generate_cache.py <skin_path_relative> [character_id] [--force]")
         sys.exit(1)
-    generate_cache(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "Elaina")
+    force_refresh = "--force" in sys.argv[2:]
+    positional = [arg for arg in sys.argv[2:] if arg != "--force"]
+    generate_cache(sys.argv[1], positional[0] if positional else "Elaina", force_refresh)

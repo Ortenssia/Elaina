@@ -21,6 +21,7 @@ export interface CompanionStageModel {
   bubbleVisible: boolean;
   cameraOpen: boolean;
   currentSkinPath: string;
+  skinRenderRevision: number;
   submissionLocked: boolean;
   inputText: string;
   intimacy: number;
@@ -399,6 +400,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     isControlsVisible,
     keyboardOpen,
     currentSkinPath,
+    skinRenderRevision,
     mascotMood,
     mascotOnlyCapture,
     mediaBusy,
@@ -623,7 +625,7 @@ export default function CompanionStage(props: CompanionStageProps) {
             />
           )}
           <MascotCanvas
-            key={currentSkinPath}
+            key={`${currentSkinPath}:${skinRenderRevision}`}
             mouthOpenVal={mouthOpen}
             mood={mascotMood}
             motionGroup={motionGroup}

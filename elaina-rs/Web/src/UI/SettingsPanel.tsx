@@ -190,6 +190,7 @@ export interface SettingsPanelActions {
     onWriteV3ReleaseEvidence: () => void;
     onForceState: (newIntimacy: number | null, newMood: string | null) => void;
     onSetSkin: (path: string) => void;
+    onRefreshSkinCache: (path: string) => Promise<void>;
     onClearMemory: () => void;
     onSaveLore: () => void;
     onDeleteLore: (key: string) => void;
@@ -375,6 +376,7 @@ function renderTabContent(
           selectedSkinPath={selectedSkinPath}
           onSetSelectedSkinPath={actions.onSetSelectedSkinPath}
           onSetSkin={actions.onSetSkin}
+          onRefreshSkinCache={actions.onRefreshSkinCache}
           characters={characters}
           activeCharacterId={activeCharacterId}
           onSwitchCharacter={actions.onSwitchCharacter}

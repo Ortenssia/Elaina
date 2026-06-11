@@ -136,6 +136,7 @@ export const useSettingsPanelBinding = ({
     onWriteV3ReleaseEvidence: settings.system.writeV3ReleaseEvidence,
     onForceState: settings.appearance.forceState,
     onSetSkin: settings.appearance.previewSkin,
+    onRefreshSkinCache: settings.appearance.refreshSkinCache,
     onQuitApp: () => {
       import("./commandBus").then(({ commandBus }) => commandBus.quitApp());
     },

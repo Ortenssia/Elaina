@@ -1231,6 +1231,12 @@ export const commandBus = {
       ...(baselineRevision !== undefined ? { baseline_revision: baselineRevision } : {}),
     }),
 
+  wardrobeRefreshCache: (skinPath: string) =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", {
+      action: "wardrobe_refresh_cache",
+      skin_path: skinPath,
+    }),
+
   wardrobeCommitPreview: (previewToken: string, baselineRevision: number) =>
     dispatchProtocolCommand("runtime.elaina", "settings_write", {
       action: "wardrobe_commit_preview",
