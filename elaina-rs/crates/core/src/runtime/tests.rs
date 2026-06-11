@@ -643,6 +643,156 @@ fn life_intents_queue_only_highest_priority_allowed_winner() {
             && entry["intent"]["queue_policy"] == "suppressed_by_competition"));
 }
 
+fn seed_single_life_intent(runtime: &AppRuntime) -> crate::domain::life::intent::LifeIntent {
+    let now = chrono::Utc::now();
+    let mut state = crate::domain::life::LifeState::default();
+    state.time_context =
+        crate::domain::life::time_awareness::TimeContext::from_utc_with_offset(now, Some(0), 0);
+    state.time_context.phase = crate::domain::life::time_awareness::TimePhase::Afternoon;
+    state.needs.curiosity = 0.9;
+    state.energy.level = 0.75;
+    let intent = crate::domain::life::intent::evaluate_life_intents(&state, now)
+        .into_iter()
+        .find(|intent| intent.kind == crate::domain::life::intent::LifeIntentKind::AskQuestion)
+        .unwrap();
+    {
+        let mut engine = runtime.lumos.write().unwrap();
+        engine.state = state;
+        engine.state.intents.active = vec![intent.clone()];
+    }
+    intent
+}
+
+#[test]
+fn expired_queued_life_intent_cancels_unstarted_task_and_plan() {
+    let (runtime, _rx) = test_runtime();
+    let intent = seed_single_life_intent(&runtime);
+    runtime.enqueue_life_intents(vec![intent]);
+    let queued = runtime
+        .lumos
+        .read()
+        .unwrap()
+        .state
+        .intents
+        .active
+        .first()
+        .cloned()
+        .unwrap();
+
+    runtime
+        .reconcile_expired_life_intents(std::slice::from_ref(&queued))
+        .unwrap();
+
+    let task = runtime
+        .tasks
+        .get(queued.scheduler_task_id.as_deref().unwrap())
+        .unwrap();
+    let plan = runtime
+        .action_plans
+        .get(queued.action_plan_id.as_deref().unwrap())
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert_eq!(
+        plan.status,
+        crate::domain::task::ActionPlanStatus::Cancelled
+    );
+    assert!(plan
+        .steps
+        .iter()
+        .all(|step| step.status == crate::domain::task::ActionStepStatus::Skipped));
+}
+
+#[test]
+fn expired_queued_life_intent_preserves_running_work_with_annotation() {
+    let (runtime, _rx) = test_runtime();
+    let intent = seed_single_life_intent(&runtime);
+    runtime.enqueue_life_intents(vec![intent]);
+    let queued = runtime
+        .lumos
+        .read()
+        .unwrap()
+        .state
+        .intents
+        .active
+        .first()
+        .cloned()
+        .unwrap();
+    let task_id = queued.scheduler_task_id.as_deref().unwrap();
+    let plan_id = queued.action_plan_id.as_deref().unwrap();
+    runtime.tasks.update(
+        task_id,
+        crate::domain::task::TaskPatch {
+            status: Some(TaskStatus::Running),
+            ..crate::domain::task::TaskPatch::default()
+        },
+    );
+    runtime.action_plans.start(plan_id);
+
+    runtime
+        .reconcile_expired_life_intents(std::slice::from_ref(&queued))
+        .unwrap();
+
+    let task = runtime.tasks.get(task_id).unwrap();
+    let plan = runtime.action_plans.get(plan_id).unwrap();
+    assert_eq!(task.status, TaskStatus::Running);
+    assert_eq!(
+        task.memory_context["life_intent_expired_while_running"],
+        true
+    );
+    assert_eq!(plan.status, crate::domain::task::ActionPlanStatus::Running);
+}
+
+#[test]
+fn repeated_life_intent_enqueue_does_not_duplicate_runtime_work() {
+    let (runtime, _rx) = test_runtime();
+    let intent = seed_single_life_intent(&runtime);
+
+    runtime.enqueue_life_intents(vec![intent.clone()]);
+    runtime.enqueue_life_intents(vec![intent]);
+
+    assert_eq!(
+        runtime
+            .tasks
+            .list()
+            .iter()
+            .filter(|task| task.source == "runtime.life_intent")
+            .count(),
+        1
+    );
+    assert_eq!(runtime.action_plans.list().len(), 1);
+}
+
+#[test]
+fn restart_reconciliation_fails_queued_intent_with_missing_work() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_life_intent_restart_{}",
+        crate::interface::new_protocol_id("root")
+    ));
+    let (runtime, _rx) = test_runtime_at(&root);
+    let intent = seed_single_life_intent(&runtime);
+    let intent_id = intent.id.clone();
+    runtime.enqueue_life_intents(vec![intent]);
+    drop(runtime);
+
+    let (restored, _rx) = test_runtime_at(&root);
+    let state = &restored.lumos.read().unwrap().state.intents;
+    assert!(state.active.iter().all(|intent| intent.id != intent_id));
+    let reconciled = state
+        .history
+        .iter()
+        .find(|entry| entry.intent.id == intent_id)
+        .unwrap();
+    assert_eq!(
+        reconciled.intent.status,
+        crate::domain::life::intent::LifeIntentStatus::Failed
+    );
+    assert_eq!(
+        reconciled.intent.queue_policy.as_deref(),
+        Some("missing_linked_runtime_work")
+    );
+    assert_eq!(reconciled.reason, "restart_reconciliation");
+}
+
 #[tokio::test]
 async fn idle_greeting_adapts_to_rhythm_and_absence() {
     let (runtime, _rx) = test_runtime();

@@ -137,6 +137,12 @@ impl TaskStore {
             .find(|task| task.id == id)
             .cloned()
     }
+
+    pub fn remove(&self, id: &str) -> Option<TaskRecord> {
+        let mut tasks = self.tasks.write().unwrap();
+        let index = tasks.iter().position(|task| task.id == id)?;
+        Some(tasks.remove(index))
+    }
 }
 
 impl Default for TaskStore {
@@ -253,6 +259,28 @@ impl ActionPlanStore {
             .iter()
             .find(|plan| plan.id == id)
             .cloned()
+    }
+
+    pub fn remove(&self, id: &str) -> Option<ActionPlan> {
+        let mut plans = self.plans.write().unwrap();
+        let index = plans.iter().position(|plan| plan.id == id)?;
+        Some(plans.remove(index))
+    }
+
+    pub fn cancel_if_unstarted(&self, id: &str) -> Option<ActionPlan> {
+        let mut plans = self.plans.write().unwrap();
+        let plan = plans.iter_mut().find(|plan| plan.id == id)?;
+        if plan.status != ActionPlanStatus::Planned {
+            return Some(plan.clone());
+        }
+        plan.status = ActionPlanStatus::Cancelled;
+        for step in &mut plan.steps {
+            if step.status == ActionStepStatus::Pending {
+                step.status = ActionStepStatus::Skipped;
+            }
+        }
+        plan.updated_at = Utc::now();
+        Some(plan.clone())
     }
 
     pub fn create_for_task(

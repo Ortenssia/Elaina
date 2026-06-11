@@ -35,8 +35,8 @@ impl LifeIntentState {
         }
     }
 
-    pub fn tick(&mut self, state: &LifeState, now: DateTime<Utc>) {
-        self.expire_due(now);
+    pub fn tick(&mut self, state: &LifeState, now: DateTime<Utc>) -> Vec<LifeIntent> {
+        let expired = self.expire_due(now);
         for candidate in evaluate_life_intents(state, now) {
             if self
                 .active
@@ -54,6 +54,7 @@ impl LifeIntentState {
                 .then(left.id.cmp(&right.id))
         });
         self.enforce_capacity();
+        expired
     }
 
     pub fn mark_queued(
@@ -103,6 +104,22 @@ impl LifeIntentState {
         true
     }
 
+    pub fn mark_reconciliation_failed(
+        &mut self,
+        intent_id: &str,
+        now: DateTime<Utc>,
+        reason: &str,
+    ) -> bool {
+        let Some(position) = self.active.iter().position(|intent| intent.id == intent_id) else {
+            return false;
+        };
+        let mut intent = self.active.remove(position);
+        intent.status = LifeIntentStatus::Failed;
+        intent.queue_policy = Some(reason.to_string());
+        self.push_history(intent, now, "restart_reconciliation");
+        true
+    }
+
     pub fn snapshot(&self, limit: usize) -> serde_json::Value {
         let history: Vec<_> = self.history.iter().rev().take(limit).cloned().collect();
         serde_json::json!({
@@ -114,17 +131,20 @@ impl LifeIntentState {
         })
     }
 
-    fn expire_due(&mut self, now: DateTime<Utc>) {
+    fn expire_due(&mut self, now: DateTime<Utc>) -> Vec<LifeIntent> {
+        let mut expired = Vec::new();
         let mut index = 0;
         while index < self.active.len() {
             if self.active[index].expires_at <= now {
                 let mut intent = self.active.remove(index);
                 intent.status = LifeIntentStatus::Expired;
+                expired.push(intent.clone());
                 self.push_history(intent, now, "ttl_expired");
             } else {
                 index += 1;
             }
         }
+        expired
     }
 
     fn push_history(&mut self, intent: LifeIntent, resolved_at: DateTime<Utc>, reason: &str) {

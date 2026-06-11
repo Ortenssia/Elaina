@@ -38,6 +38,7 @@ pub struct LumosEngine {
     pub persistence_status: life_persistence::LifePersistenceStatus,
     emotion_events: Vec<EmotionEvent>,
     need_satisfactions: Vec<NeedSatisfaction>,
+    expired_intents: Vec<LifeIntent>,
 }
 
 impl LumosEngine {
@@ -62,6 +63,7 @@ impl LumosEngine {
             persistence_status: loaded.status,
             emotion_events,
             need_satisfactions,
+            expired_intents: Vec::new(),
         };
         if recovered_tasks > 0 {
             if let Err(error) = engine.persist_state() {
@@ -198,7 +200,8 @@ impl LumosEngine {
 
         // 10. Autonomous intention generation
         let intent_source = self.state.clone();
-        self.state.intents.tick(&intent_source, now);
+        let expired = self.state.intents.tick(&intent_source, now);
+        self.expired_intents.extend(expired);
 
         // 11. Persist — delegated to infra
         if let Err(error) = self.persist_state() {
@@ -497,23 +500,25 @@ impl LumosEngine {
             .collect()
     }
 
+    pub fn take_expired_life_intents(&mut self) -> Vec<LifeIntent> {
+        std::mem::take(&mut self.expired_intents)
+    }
+
     pub fn mark_life_intent_queued(
         &mut self,
         intent_id: &str,
         task_id: String,
         action_plan_id: String,
         policy: String,
-    ) -> bool {
+    ) -> Result<bool, String> {
         let changed = self
             .state
             .intents
             .mark_queued(intent_id, task_id, action_plan_id, policy);
         if changed {
-            if let Err(error) = self.persist_state() {
-                tracing::warn!("Failed to persist queued life intent: {error}");
-            }
+            self.persist_state()?;
         }
-        changed
+        Ok(changed)
     }
 
     pub fn mark_life_intent_suppressed(&mut self, intent_id: &str, mode: &str) -> bool {

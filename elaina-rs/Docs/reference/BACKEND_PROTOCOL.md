@@ -353,6 +353,22 @@ Life OS settings scopes are read-only today. State changes come from runtime eve
 - scheduler ticks call `tick_lumos()`.
 - LifeIntent winners become normal `TaskRecord` and `ActionPlan` records with `source = "runtime.life_intent"`.
 
+The LifeIntent bridge uses the following canonical lifecycle mapping:
+
+| Runtime condition | TaskRecord | ActionPlan | LifeIntent |
+|---|---|---|---|
+| Selected for execution | `pending` | `planned` | `queued` with both runtime IDs |
+| Completed by executor | `completed` | `completed` | `executed` history |
+| Failed by executor | `failed` | `failed` | `failed` history |
+| Cancelled by command | `cancelled` | `cancelled` or unchanged if already terminal | `suppressed` history |
+| TTL expires before start | `cancelled` | `cancelled`, pending steps become `skipped` | `expired` history |
+| TTL expires while running | remains `running` and gains an expiry annotation | remains `running` | `expired` history |
+| Restart finds a missing task or plan | missing side remains absent | missing side remains absent | `failed` history with reconciliation reason |
+
+Enqueue is idempotent against the current active intent state: only
+`pending` intents may create runtime work. Partial persistence failure removes
+or terminates the newly created task/plan before the intent can be retried.
+
 The `life_state.persistence` object reports:
 
 - `kind`: `current`, `migrated`, `recovered`, `missing`, `corrupt`,

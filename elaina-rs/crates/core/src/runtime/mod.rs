@@ -135,7 +135,7 @@ impl AppRuntime {
         if let Err(error) = agent_profile_store.load() {
             tracing::warn!("Failed to load agent profiles, starting fresh: {error}");
         }
-        Self {
+        let runtime = Self {
             metadata: ObjectMetadata::new("runtime.elaina", ObjectType::Runtime, "Elaina Runtime"),
             registry: Arc::new(ObjectRegistry::new()),
             event_bus,
@@ -152,7 +152,9 @@ impl AppRuntime {
             proactive_mode: RwLock::new(ProactiveModeId::default()),
             lumos: RwLock::new(lumos),
             adapter_registry: Arc::new(AdapterRegistry::new()),
-        }
+        };
+        runtime.reconcile_queued_life_intents_on_startup();
+        runtime
     }
 
     pub fn get_active_character_id(&self) -> String {
@@ -214,7 +216,7 @@ impl AppRuntime {
 
     /// Inner tick logic of the Lumos engine (can be called synchronously from &self).
     pub fn tick_lumos_impl(&self) -> (Vec<crate::domain::life::intent::LifeIntent>, bool, String) {
-        if let Ok(mut engine) = self.lumos.write() {
+        let (pending, diary_due, today_str, expired) = if let Ok(mut engine) = self.lumos.write() {
             // Update environment state
             let idle_ms = win_sensing::get_system_idle_ms();
             let prev_presence = engine.state.environment.presence;
@@ -316,10 +318,15 @@ impl AppRuntime {
                 tracing::warn!("Failed to persist life state: {e}");
             }
 
-            (pending, diary_due, today_str)
+            let expired = engine.take_expired_life_intents();
+            (pending, diary_due, today_str, expired)
         } else {
-            (Vec::new(), false, String::new())
+            (Vec::new(), false, String::new(), Vec::new())
+        };
+        if let Err(error) = self.reconcile_expired_life_intents(&expired) {
+            tracing::warn!("Failed to reconcile expired LifeIntent work: {error}");
         }
+        (pending, diary_due, today_str)
     }
 
     /// Record a user interaction in the Lumos engine (dialogue exchange, input, etc.).

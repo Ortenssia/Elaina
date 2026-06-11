@@ -2,7 +2,9 @@ use super::helpers::*;
 use chrono::Utc;
 
 use crate::domain::life::intent::{LifeIntent, LifeIntentKind};
-use crate::domain::task::{ActionPlan, ActionStep, ActionStepStatus};
+use crate::domain::task::{
+    ActionPlan, ActionPlanStatus, ActionStep, ActionStepStatus, TaskPatch, TaskStatus,
+};
 use crate::infra::scheduler::{reset_steps_for_run, SchedulerJobStatus};
 use crate::interface::command::AppCommand;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus};
@@ -168,6 +170,28 @@ impl super::AppRuntime {
             return;
         }
 
+        let pending_ids = self
+            .lumos
+            .read()
+            .ok()
+            .map(|engine| {
+                engine
+                    .state
+                    .intents
+                    .active
+                    .iter()
+                    .filter(|intent| {
+                        intent.status == crate::domain::life::intent::LifeIntentStatus::Pending
+                    })
+                    .map(|intent| intent.id.clone())
+                    .collect::<std::collections::HashSet<_>>()
+            })
+            .unwrap_or_default();
+        intents.retain(|intent| pending_ids.contains(&intent.id));
+        if intents.is_empty() {
+            return;
+        }
+
         let mode = self.current_proactive_mode();
         let environment_policy = self
             .lumos
@@ -223,6 +247,7 @@ impl super::AppRuntime {
                 }),
             );
             if let Err(error) = self.persist_task(&task) {
+                self.tasks.remove(&task_id);
                 tracing::warn!("Failed to persist life intent task: {error}");
                 continue;
             }
@@ -234,18 +259,184 @@ impl super::AppRuntime {
                 None,
             );
             if let Err(error) = self.persist_action_plan(&plan) {
+                self.action_plans.remove(&plan_id);
+                if let Some(failed_task) = self.tasks.update(
+                    &task_id,
+                    TaskPatch {
+                        status: Some(TaskStatus::Failed),
+                        last_error: Some(Some(format!(
+                            "failed to persist LifeIntent action plan: {error}"
+                        ))),
+                        ..TaskPatch::default()
+                    },
+                ) {
+                    let _ = self.persist_task(&failed_task);
+                }
+                if let Ok(mut engine) = self.lumos.write() {
+                    if engine.state.intents.mark_reconciliation_failed(
+                        &intent.id,
+                        Utc::now(),
+                        "enqueue_plan_persistence_failed",
+                    ) {
+                        let _ = engine.persist_state();
+                    }
+                }
                 tracing::warn!("Failed to persist life intent action plan: {error}");
                 continue;
             }
 
             if let Ok(mut engine) = self.lumos.write() {
-                engine.mark_life_intent_queued(
+                let queued = engine.mark_life_intent_queued(
                     &intent.id,
-                    task_id,
-                    plan_id,
+                    task_id.clone(),
+                    plan_id.clone(),
                     format!("queued_by_{}", mode.as_wire()),
                 );
+                if !matches!(queued, Ok(true)) {
+                    drop(engine);
+                    self.cancel_unstarted_life_intent_work(
+                        &task_id,
+                        &plan_id,
+                        "failed to persist queued LifeIntent link",
+                    );
+                    if let Ok(mut engine) = self.lumos.write() {
+                        if engine.state.intents.mark_reconciliation_failed(
+                            &intent.id,
+                            Utc::now(),
+                            "enqueue_link_persistence_failed",
+                        ) {
+                            let _ = engine.persist_state();
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    pub(super) fn reconcile_expired_life_intents(&self, intents: &[LifeIntent]) -> Result<()> {
+        for intent in intents {
+            let Some(task_id) = intent.scheduler_task_id.as_deref() else {
+                continue;
+            };
+            let plan_id = intent.action_plan_id.as_deref();
+            if let Some(task) = self.tasks.get(task_id) {
+                match task.status {
+                    TaskStatus::Pending => {
+                        if let Some(cancelled) = self.tasks.update(
+                            task_id,
+                            TaskPatch {
+                                status: Some(TaskStatus::Cancelled),
+                                last_error: Some(Some(
+                                    "LifeIntent TTL expired before start".into(),
+                                )),
+                                ..TaskPatch::default()
+                            },
+                        ) {
+                            self.persist_task(&cancelled)?;
+                        }
+                    }
+                    TaskStatus::Running => {
+                        let mut context = task.memory_context.clone();
+                        context["life_intent_expired_while_running"] =
+                            serde_json::Value::Bool(true);
+                        context["life_intent_expired_at"] =
+                            serde_json::Value::String(Utc::now().to_rfc3339());
+                        if let Some(updated) = self.tasks.update(
+                            task_id,
+                            TaskPatch {
+                                memory_context: Some(context),
+                                ..TaskPatch::default()
+                            },
+                        ) {
+                            self.persist_task(&updated)?;
+                        }
+                    }
+                    TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled => {}
+                }
+            }
+            if let Some(plan_id) = plan_id {
+                if let Some(plan) = self.action_plans.get(plan_id) {
+                    if plan.status == ActionPlanStatus::Planned {
+                        if let Some(cancelled) = self.action_plans.cancel_if_unstarted(plan_id) {
+                            self.persist_action_plan(&cancelled)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn reconcile_queued_life_intents_on_startup(&self) {
+        let queued = self
+            .lumos
+            .read()
+            .ok()
+            .map(|engine| {
+                engine
+                    .state
+                    .intents
+                    .active
+                    .iter()
+                    .filter(|intent| {
+                        intent.status == crate::domain::life::intent::LifeIntentStatus::Queued
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        for intent in queued {
+            let task = intent
+                .scheduler_task_id
+                .as_deref()
+                .and_then(|id| self.tasks.get(id));
+            let plan = intent
+                .action_plan_id
+                .as_deref()
+                .and_then(|id| self.action_plans.get(id));
+            let terminal_status = task.as_ref().and_then(|task| match task.status {
+                TaskStatus::Completed => {
+                    Some(crate::domain::life::intent::LifeIntentStatus::Executed)
+                }
+                TaskStatus::Failed => Some(crate::domain::life::intent::LifeIntentStatus::Failed),
+                TaskStatus::Cancelled => {
+                    Some(crate::domain::life::intent::LifeIntentStatus::Suppressed)
+                }
+                TaskStatus::Pending | TaskStatus::Running => None,
+            });
+            if let (Some(task_id), Some(status)) =
+                (intent.scheduler_task_id.as_deref(), terminal_status)
+            {
+                self.record_life_intent_task_outcome(task_id, status);
+                continue;
+            }
+            if task.is_none() || plan.is_none() {
+                if let Ok(mut engine) = self.lumos.write() {
+                    if engine.state.intents.mark_reconciliation_failed(
+                        &intent.id,
+                        Utc::now(),
+                        "missing_linked_runtime_work",
+                    ) {
+                        let _ = engine.persist_state();
+                    }
+                }
+            }
+        }
+    }
+
+    fn cancel_unstarted_life_intent_work(&self, task_id: &str, plan_id: &str, reason: &str) {
+        if let Some(cancelled) = self.action_plans.cancel_if_unstarted(plan_id) {
+            let _ = self.persist_action_plan(&cancelled);
+        }
+        if let Some(cancelled) = self.tasks.update(
+            task_id,
+            TaskPatch {
+                status: Some(TaskStatus::Cancelled),
+                last_error: Some(Some(reason.to_string())),
+                ..TaskPatch::default()
+            },
+        ) {
+            let _ = self.persist_task(&cancelled);
         }
     }
 

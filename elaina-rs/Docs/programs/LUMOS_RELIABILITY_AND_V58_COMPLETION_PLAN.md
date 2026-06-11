@@ -608,6 +608,8 @@ verify -> update this record -> commit "feat(lumos): connect environment context
 
 ### Phase 4: Close LifeIntent And Runtime Work Lifecycles
 
+Status: Complete.
+
 1. Define the canonical relationship between LifeIntent, TaskRecord, and
    ActionPlan terminal states.
 2. When a queued intent expires:
@@ -1029,7 +1031,26 @@ Remaining risks/follow-up:
   - environment, intent, and runtime tests passed, workspace check and the full
     Web build/release gates passed;
   - the real LifeState SHA-256 remained unchanged.
-- V5 Phases 4-7 remain pending.
+- Phase 4 complete:
+  - LifeIntent, TaskRecord, and ActionPlan terminal-state ownership is now
+    documented in `BACKEND_PROTOCOL.md`;
+  - TTL expiry cancels pending tasks and unstarted plans while preserving
+    already-running work with an explicit expiry annotation;
+  - task/plan persistence failures roll back or terminate partial runtime work;
+  - enqueue accepts only currently pending active intents, preventing stale
+    snapshots from creating duplicate tasks;
+  - startup reconciliation resolves terminal linked tasks and moves missing
+    task/plan links into failed intent history;
+  - six LifeIntent/runtime bridge tests, 33 runtime tests, and the complete core
+    suite passed with 411 passed and seven existing external soak tests ignored.
+  - the real LifeState performed one expected restart reconciliation at
+    `2026-06-11T12:28:14Z`: an expired queued greeting whose task and plan were
+    absent moved to failed history; the previous-good state remains available
+    in `life_state.json.bak` with SHA-256
+    `2AF5F7E0F9793380AB86C9E089618253A27603C53C1A6F11D159370A503BC151`,
+    and the reconciled canonical state has SHA-256
+    `DC0133DDC9F175A236661CFCE28EC8CEC634AC7DDD5743AA4283F41CCA20407A`.
+- V5 Phases 5-7 remain pending.
 - `V6_ROADMAP.md` must not be created as the active roadmap until the V5 exit
   gate passes.
 - Stardust architecture names are conceptual until the V6 roadmap reviews the
@@ -1043,7 +1064,7 @@ Commits:
 - Phase 1: Ready to commit as `fix(lumos): make life state persistence recoverable`.
 - Phase 2: Ready to commit as `fix(lumos): complete diary task lifecycle`.
 - Phase 3: Ready to commit as `feat(lumos): connect environment context to intent policy`.
-- Phase 4: Pending implementation.
+- Phase 4: Ready to commit as `fix(lumos): reconcile intent task lifecycles`.
 - Phase 5: Pending implementation.
 - Phase 6: Pending implementation.
 - Phase 7: Pending implementation.
