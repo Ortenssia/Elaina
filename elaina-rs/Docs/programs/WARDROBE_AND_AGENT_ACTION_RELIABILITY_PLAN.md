@@ -398,8 +398,8 @@ Implementation in progress.
 |---|---|---|---|---|
 | 1. Authoritative wardrobe write | ✅ Done | ✅ Passed (418 tests, cargo check, protocol, window-shell) | `b2335dd` | Event/result contract working; need end-to-end native UI confirmation |
 | 2. Cross-window and Save sync | ✅ Done | ✅ Passed (tsc, protocol, window-shell, build, 418 tests) | `6fd277d` | Native desktop check still needed for visual confirmation |
-| 3. Governed natural-language routing | ✅ Done | ✅ Passed (cargo check, 418 tests, dialogue_tool_call tests, tsc) | Pending (see below) | Non-streaming tool-capable path adds initial latency; streaming-tool path deferred |
-| 4. System-time capability | Pending | Pending | Pending | Exact host time unavailable |
+| 3. Governed natural-language routing | ✅ Done | ✅ Passed (cargo check, 418 tests, dialogue_tool_call tests, tsc) | `85decb3` | Non-streaming tool-capable path adds initial latency; streaming-tool path deferred |
+| 4. System-time capability | ✅ Done | ✅ Passed (cargo check, 418 tests, bootstrap test, time_awareness, build_agent_tools, tsc) | Pending (see below) | Native dialogue check for exact time reply pending |
 | 5. Active-character wardrobe tool | Pending | Pending | Pending | Character/path assumptions unverified |
 | 6. Release acceptance and Startup sync | Pending | Pending | Pending | Native UI and deployed artifact unverified |
 
@@ -444,6 +444,22 @@ Implementation in progress.
 - `cargo check --workspace`: passed (no warnings)
 - `cargo test -p elaina-core`: 418 passed, 0 failed, 7 ignored
 - `cargo test -p elaina-core --lib -- dialogue_tool_call build_agent_tools_filters`: 4 passed
+- `npx tsc --noEmit`: passed
+
+### Step 4 details (2026-06-12)
+
+**Files changed:**
+- `crates/core/src/service/agent/capabilities.rs` — added `SystemTimeCapability` struct with RFC 3339 local/UTC timestamps, date, time-with-seconds, numeric UTC offset, Unix timestamp; safe, sync, agent-usable; uses `chrono::Local::now()` and `chrono::Utc::now()`
+- `crates/core/src/infra/loader/bootstrap.rs` — registered `capability.read_system_time` in bootstrap and added to expected capability list in test
+- `crates/core/src/runtime/agent_profile.rs` — added `capability.read_system_time` to `ensure_default_profile`
+- `crates/core/src/service/dialogue/service.rs` — added `capability.read_system_time` to inline default agent profile
+- `Web/src/Service/capabilityLabels.ts` — added capability bubble label "读取系统时间" 🕐
+
+**Verification:**
+- `cargo check --workspace`: passed
+- `cargo test -p elaina-core`: 418 passed, 0 failed, 7 ignored
+- `cargo test -p elaina-core --lib -- test_bootstrap_registers`: 1 passed
+- `cargo test -p elaina-core --lib -- time_awareness build_agent_tools_filters`: 10 passed
 - `npx tsc --noEmit`: passed
 
 Final close-out must record:

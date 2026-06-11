@@ -265,9 +265,12 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         Arc::new(crate::service::agent::capabilities::SystemVolumeCapability::new());
     let change_avatar_skin =
         Arc::new(crate::service::agent::capabilities::AvatarSkinCapability::new(event_bus.clone()));
+    let read_system_time =
+        Arc::new(crate::service::agent::capabilities::SystemTimeCapability::new());
     registry.register_capability(read_file)?;
     registry.register_capability(set_system_volume)?;
     registry.register_capability(change_avatar_skin)?;
+    registry.register_capability(read_system_time)?;
 
     // Phase 1 (coding_agent): Register service.coding_agent + read-only capabilities
     registry.register_object(Arc::new(DescriptorObject::new(ObjectMetadata::new(
@@ -522,6 +525,7 @@ mod tests {
             "capability.read_file",
             "capability.set_system_volume",
             "capability.change_avatar_skin",
+            "capability.read_system_time",
         ] {
             assert!(
                 capability_ids.iter().any(|id| id == expected),

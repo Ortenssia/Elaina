@@ -96,6 +96,11 @@ export const CAPABILITY_LABELS: Record<string, CapabilityLabel> = {
     emoji: "🔊",
     category: "system",
   },
+  "capability.read_system_time": {
+    label: "读取系统时间",
+    emoji: "🕐",
+    category: "system",
+  },
 
   // ── Renderer ────────────────────────────────────────────────────────
   "capability.change_avatar_skin": {

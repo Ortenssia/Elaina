@@ -160,6 +160,7 @@ impl JsonAgentProfileStore {
                 "capability.read_file".into(),
                 "capability.set_system_volume".into(),
                 "capability.change_avatar_skin".into(),
+                "capability.read_system_time".into(),
                 "capability.speech_synthesis".into(),
             ],
             default_enabled: true,

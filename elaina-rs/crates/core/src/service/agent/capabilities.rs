@@ -1311,3 +1311,125 @@ impl Capability for AvatarSkinCapability {
         })
     }
 }
+
+// ── Read System Time ──────────────────────────────────────────────────────
+
+pub struct SystemTimeCapability {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+}
+
+impl SystemTimeCapability {
+    pub fn new() -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.read_system_time",
+                ObjectType::Capability,
+                "Read System Time Capability",
+            ),
+            descriptor: CapabilityDescriptor {
+                id: "capability.read_system_time".into(),
+                kind: CapabilityKind::Custom("system".into()),
+                name: "Read System Time".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "local_rfc3339": {
+                            "type": "string",
+                            "description": "Local date and time in RFC 3339 format with numeric UTC offset (e.g. 2026-06-12T14:30:45+08:00)."
+                        },
+                        "local_date": {
+                            "type": "string",
+                            "description": "Local date in ISO format (e.g. 2026-06-12)."
+                        },
+                        "local_time": {
+                            "type": "string",
+                            "description": "Local time including seconds (e.g. 14:30:45)."
+                        },
+                        "utc_offset": {
+                            "type": "string",
+                            "description": "Numeric UTC offset as ±HH:MM (e.g. +08:00)."
+                        },
+                        "utc_rfc3339": {
+                            "type": "string",
+                            "description": "UTC date and time in RFC 3339 format (e.g. 2026-06-12T06:30:45Z)."
+                        },
+                        "unix_timestamp": {
+                            "type": "number",
+                            "description": "Unix timestamp in seconds since epoch."
+                        }
+                    }
+                }),
+                description: "Reads the host system clock. Returns the current local date, time including seconds, UTC offset, and Unix timestamp. Use this whenever the user asks for the exact current time, date, or needs a precise timestamp. Safe, synchronous, cross-platform.".into(),
+                extra: json!({
+                    "source": "system.agent",
+                    "sensitivity": "safe",
+                    "owner_layer": "service",
+                    "owner_path": "service/agent/capabilities",
+                    "ui_category": "system",
+                    "agent_usable": true,
+                    "requires_grant": false,
+                    "execution_model": "sync",
+                }),
+            },
+        }
+    }
+}
+
+impl Default for SystemTimeCapability {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AppObject for SystemTimeCapability {
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
+}
+
+impl Capability for SystemTimeCapability {
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
+
+    fn execute<'a>(&'a self, _input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            let local = chrono::Local::now();
+            let utc = chrono::Utc::now();
+
+            // Format local time with numeric UTC offset (RFC 3339)
+            let local_rfc3339 = local.format("%Y-%m-%dT%H:%M:%S%:z").to_string();
+            let local_date = local.format("%Y-%m-%d").to_string();
+            let local_time = local.format("%H:%M:%S").to_string();
+
+            // Numeric UTC offset as ±HH:MM
+            let offset_seconds = local.offset().local_minus_utc();
+            let offset_sign = if offset_seconds >= 0 { "+" } else { "-" };
+            let offset_abs = offset_seconds.abs();
+            let offset_hours = offset_abs / 3600;
+            let offset_minutes = (offset_abs % 3600) / 60;
+            let utc_offset = format!("{}{:02}:{:02}", offset_sign, offset_hours, offset_minutes);
+
+            let utc_rfc3339 = utc.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+            let unix_timestamp = utc.timestamp();
+
+            Ok(CapabilityOutput {
+                payload: json!({
+                    "local_rfc3339": local_rfc3339,
+                    "local_date": local_date,
+                    "local_time": local_time,
+                    "utc_offset": utc_offset,
+                    "utc_rfc3339": utc_rfc3339,
+                    "unix_timestamp": unix_timestamp,
+                }),
+                artifacts: vec![],
+            })
+        })
+    }
+}
