@@ -10,6 +10,7 @@ use super::tts_service_manager::{get_manifest, is_port_online, TTS_SERVICES};
 use super::tts_wav::looks_like_audio;
 
 use crate::infra::loader::config::RuntimeConfig;
+use crate::infra::loader::outfit_profile::OutfitProfile;
 use crate::interface::{
     AppCommand, AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind,
     CapabilityOutput, CommandHandler, CommandKind, CommandResult, ObjectMetadata, ObjectType,
@@ -19,10 +20,49 @@ use crate::Result;
 use crate::interface::ObjectRegistry;
 use std::sync::Arc;
 
+fn effective_skin_from_state(
+    wardrobe_state: &std::sync::RwLock<crate::runtime::WardrobeState>,
+    configured_skin: &str,
+) -> String {
+    let state = wardrobe_state
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if state.effective_skin.trim().is_empty() {
+        configured_skin.to_string()
+    } else {
+        state.effective_skin.clone()
+    }
+}
+
+fn resolve_outfit_delivery(
+    profile: Option<&OutfitProfile>,
+    mood: &str,
+) -> (Option<f64>, Option<f64>, String) {
+    let voice = profile.and_then(|profile| profile.voice.as_ref());
+    let speed = voice.map(|voice| voice.speed.clamp(0.75, 1.25));
+    let style_weight = voice.map(|voice| voice.style_weight.clamp(0.0, 2.0));
+    let neutral_like = mood.is_empty()
+        || mood.eq_ignore_ascii_case("Normal")
+        || mood.eq_ignore_ascii_case("Neutral")
+        || mood.eq_ignore_ascii_case("Proud")
+        || mood.eq_ignore_ascii_case("Gentle");
+    let effective_mood = if neutral_like {
+        voice
+            .map(|voice| voice.default_mood.as_str())
+            .unwrap_or(mood)
+            .to_string()
+    } else {
+        mood.to_string()
+    };
+    (speed, style_weight, effective_mood)
+}
+
 pub struct TtsService {
     metadata: ObjectMetadata,
     capability: CapabilityDescriptor,
     config: Arc<std::sync::RwLock<RuntimeConfig>>,
+    wardrobe_state: Arc<std::sync::RwLock<crate::runtime::WardrobeState>>,
+    active_character_id: Arc<dyn Fn() -> String + Send + Sync>,
     cache_dir: PathBuf,
     voice_desc: Option<crate::infra::loader::voice_descriptor::VoiceDescriptor>,
     registry: Arc<ObjectRegistry>,
@@ -32,8 +72,10 @@ pub struct TtsService {
 }
 
 impl TtsService {
-    pub fn new(
+    pub(crate) fn new(
         config: Arc<std::sync::RwLock<RuntimeConfig>>,
+        wardrobe_state: Arc<std::sync::RwLock<crate::runtime::WardrobeState>>,
+        active_character_id: Arc<dyn Fn() -> String + Send + Sync>,
         registry: Arc<ObjectRegistry>,
         supervisor: Arc<crate::infra::supervisor::ExternalProcessSupervisor>,
         event_bus: crate::interface::bus::EventBus,
@@ -100,6 +142,8 @@ impl TtsService {
                 }),
             },
             config,
+            wardrobe_state,
+            active_character_id,
             cache_dir,
             voice_desc,
             registry,
@@ -159,8 +203,49 @@ impl TtsService {
         };
 
         let root = crate::infra::loader::paths::get_project_root();
+        let model_identity = config.tts_primary.model.clone();
+
+        // ── Resolve outfit voice profile ──────────────────────────────
+        let (outfit_speed, outfit_style_weight, effective_mood, outfit_identity) = {
+            let skin = effective_skin_from_state(&self.wardrobe_state, &config.companion.skin);
+            let active_character = (self.active_character_id)();
+            let profile = if skin.is_empty() {
+                None
+            } else {
+                let result = if active_character.is_empty() {
+                    crate::infra::loader::outfit_profile::load_outfit_profile(&skin)
+                } else {
+                    crate::infra::loader::outfit_profile::load_outfit_profile_for_character(
+                        &active_character,
+                        &skin,
+                    )
+                };
+                match result {
+                    Ok(profile) => Some(profile),
+                    Err(error) => {
+                        tracing::warn!(
+                            skin = %skin,
+                            character = %active_character,
+                            "Failed to load outfit voice profile: {error}"
+                        );
+                        None
+                    }
+                }
+            };
+
+            let (speed, style_weight, effective_mood) =
+                resolve_outfit_delivery(profile.as_ref(), mood);
+            let outfit_identity = profile
+                .as_ref()
+                .map(|_| format!("|outfit={}", skin.replace('\\', "/")));
+
+            (speed, style_weight, effective_mood, outfit_identity)
+        };
+
+        // Resolve ref_audio using effective_mood (which may include outfit default)
+        let effective_ref_mood = effective_mood.as_str();
         let ref_audio = if let Some(ref desc) = self.voice_desc {
-            if let Some(path) = desc.ref_audio_map.get(mood) {
+            if let Some(path) = desc.ref_audio_map.get(effective_ref_mood) {
                 let abs_path = if path.is_relative() {
                     root.join(path)
                 } else {
@@ -169,13 +254,13 @@ impl TtsService {
                 if abs_path.exists() {
                     abs_path
                 } else {
-                    resolve_ref_audio(mood)
+                    resolve_ref_audio(effective_ref_mood)
                 }
             } else {
-                resolve_ref_audio(mood)
+                resolve_ref_audio(effective_ref_mood)
             }
         } else {
-            resolve_ref_audio(mood)
+            resolve_ref_audio(effective_ref_mood)
         };
 
         // Preflight validation 3: required inputs check
@@ -194,15 +279,17 @@ impl TtsService {
         }
 
         let ext = "wav";
-        let model_identity = config.tts_primary.model.clone();
         let cache_seed = format!(
-            "{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{:.4}|{:.2}{}",
             provider,
             model_identity,
             voice_lang,
             clean,
-            mood,
-            ref_audio.to_string_lossy()
+            effective_mood,
+            ref_audio.to_string_lossy(),
+            outfit_speed.unwrap_or(1.0),
+            outfit_style_weight.unwrap_or(1.2),
+            outfit_identity.unwrap_or_default(),
         );
         let cache_hash = fnv1a_64(cache_seed.as_bytes());
         let cache_key = format!("elaina_rs_{:016x}.{ext}", cache_hash);
@@ -230,7 +317,7 @@ impl TtsService {
                     chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S"),
                     provider,
                     voice_lang,
-                    mood,
+                    effective_mood,
                     clean.len(),
                     ref_audio.display(),
                     cache_path.exists()
@@ -249,13 +336,15 @@ impl TtsService {
             if let Some(tts_prov) = obj.as_tts_provider() {
                 let ctx = crate::infra::providers::tts_provider_trait::TtsSynthesisContext {
                     text: &clean,
-                    mood,
+                    mood: &effective_mood,
                     language: &voice_lang,
                     provider_id: provider,
                     model_identity: &model_identity,
                     ref_audio_path: &ref_audio,
                     voice_descriptor: self.voice_desc.as_ref(),
                     cancellation_flag: cancellation_flag.clone(),
+                    speed: outfit_speed,
+                    style_weight: outfit_style_weight,
                 };
                 tts_prov.synthesize(ctx).await
             } else {
@@ -342,13 +431,15 @@ impl TtsService {
                                 let ctx =
                                 crate::infra::providers::tts_provider_trait::TtsSynthesisContext {
                                     text: &clean,
-                                    mood,
+                                    mood: &effective_mood,
                                     language: &voice_lang,
                                     provider_id: fallback_provider,
                                     model_identity: fallback_model,
                                     ref_audio_path: &ref_audio,
                                     voice_descriptor: self.voice_desc.as_ref(),
                                     cancellation_flag: cancellation_flag.clone(),
+                                    speed: outfit_speed,
+                                    style_weight: outfit_style_weight,
                                 };
                                 tts_prov.synthesize(ctx).await
                             } else {
@@ -903,9 +994,13 @@ impl Capability for TtsService {
 #[cfg(test)]
 mod tests {
     use super::super::tts_providers::{is_speakable_text, normalize_tts_provider};
+    use super::effective_skin_from_state;
     use super::fnv1a_64;
     use super::preflight_voice_text_for_synthesis;
     use super::publish_cache_atomically;
+    use super::resolve_outfit_delivery;
+    use crate::infra::loader::outfit_profile::{OutfitProfile, OutfitVoiceProfile};
+    use crate::runtime::WardrobeState;
     use std::cell::Cell;
 
     #[test]
@@ -920,6 +1015,41 @@ mod tests {
         let h1 = fnv1a_64(b"hello");
         let h2 = fnv1a_64(b"world");
         assert_ne!(h1, h2);
+    }
+
+    #[test]
+    fn effective_skin_tracks_preview_and_cancel_state() {
+        let state =
+            std::sync::RwLock::new(WardrobeState::new("Clothing/书店/书店.psd".to_string()));
+        assert_eq!(
+            effective_skin_from_state(&state, "Clothing/旧/旧.psd"),
+            "Clothing/书店/书店.psd"
+        );
+        state.write().unwrap().effective_skin = "Clothing/海风/海风.psd".to_string();
+        assert_eq!(
+            effective_skin_from_state(&state, "Clothing/旧/旧.psd"),
+            "Clothing/海风/海风.psd"
+        );
+    }
+
+    #[test]
+    fn outfit_delivery_uses_default_only_for_neutral_like_turns() {
+        let profile = OutfitProfile {
+            skin_prompt: String::new(),
+            description: String::new(),
+            voice: Some(OutfitVoiceProfile {
+                default_mood: "Gentle".to_string(),
+                speed: 0.92,
+                style_weight: 1.0,
+            }),
+        };
+        let (speed, style_weight, mood) = resolve_outfit_delivery(Some(&profile), "Neutral");
+        assert_eq!(speed, Some(0.92));
+        assert_eq!(style_weight, Some(1.0));
+        assert_eq!(mood, "Gentle");
+
+        let (_, _, explicit_mood) = resolve_outfit_delivery(Some(&profile), "Angry");
+        assert_eq!(explicit_mood, "Angry");
     }
 
     #[test]

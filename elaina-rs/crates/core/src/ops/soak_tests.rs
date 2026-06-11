@@ -57,6 +57,8 @@ mod soak_tests {
             None,
             "default",
             None,
+            None,
+            None,
         )
         .await
         .expect("Style-Bert Happy fallback should synthesize through Neutral");

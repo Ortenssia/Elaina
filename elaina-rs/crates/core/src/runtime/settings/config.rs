@@ -1,3 +1,4 @@
+pub(crate) use crate::infra::loader::character::normalize_skin_path;
 use crate::infra::loader::config::{
     load_runtime_config, save_runtime_config_vfs, update_skin_in_settings_vfs, RuntimeConfig,
 };
@@ -68,30 +69,6 @@ impl PreviewSession {
             Err(_) => false,
         }
     }
-}
-
-// ── Path Validation Helpers ─────────────────────────────────────────────
-
-pub(crate) fn normalize_skin_path(skin_path: &str) -> Result<String> {
-    let normalized = skin_path.trim().replace('\\', "/");
-    if normalized.is_empty() || normalized.starts_with('/') {
-        return Err(AppError::Parse("Skin path must be relative".into()));
-    }
-
-    let segments: Vec<&str> = normalized.split('/').collect();
-    if segments.iter().any(|segment| {
-        segment.is_empty() || *segment == "." || *segment == ".." || segment.contains(':')
-    }) {
-        return Err(AppError::Parse(
-            "Skin path contains invalid components".into(),
-        ));
-    }
-    if segments.first() != Some(&"Clothing") || !normalized.to_ascii_lowercase().ends_with(".psd") {
-        return Err(AppError::Parse(
-            "Skin path must identify a PSD under Clothing/".into(),
-        ));
-    }
-    Ok(segments.join("/"))
 }
 
 fn validate_character_id(character_id: &str) -> Result<&str> {
@@ -306,6 +283,24 @@ impl super::super::AppRuntime {
                     "preview_token": state.preview_session.as_ref().map(|s| s.token.clone()),
                     "baseline_revision": state.preview_session.as_ref().map(|s| s.baseline_revision),
                 })))
+            }
+            "outfit_profile" => {
+                let skin_path = match _command.payload.get("skin_path").and_then(|v| v.as_str()) {
+                    Some(path) => path,
+                    None => {
+                        return Some(Err(crate::AppError::Parse(
+                            "Missing 'skin_path' in outfit_profile read payload".into(),
+                        )))
+                    }
+                };
+                let active_character = self.get_active_character_id();
+                match crate::infra::loader::outfit_profile::load_outfit_profile_for_character(
+                    &active_character,
+                    skin_path,
+                ) {
+                    Ok(profile) => Some(Ok(serde_json::to_value(profile).unwrap_or_default())),
+                    Err(error) => Some(Err(error)),
+                }
             }
             _ => None,
         }
@@ -667,6 +662,38 @@ impl super::super::AppRuntime {
                 Some(Ok(
                     serde_json::json!({ "success": true, "state_path": state_path }),
                 ))
+            }
+            "save_outfit_profile" => {
+                let skin_path = match payload_str(command, "skin_path") {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+                let profile_value = match command.payload.get("profile") {
+                    Some(value) => value,
+                    None => {
+                        return Some(Err(AppError::Parse(
+                            "Missing 'profile' in save_outfit_profile payload".into(),
+                        )))
+                    }
+                };
+                let profile: crate::infra::loader::outfit_profile::OutfitProfile =
+                    match serde_json::from_value(profile_value.clone()) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            return Some(Err(AppError::Parse(format!(
+                                "Invalid outfit profile: {error}"
+                            ))))
+                        }
+                    };
+                let active_character = self.get_active_character_id();
+                match crate::infra::loader::outfit_profile::save_outfit_profile_for_character(
+                    &active_character,
+                    skin_path,
+                    &profile,
+                ) {
+                    Ok(()) => Some(Ok(serde_json::json!({ "success": true }))),
+                    Err(error) => Some(Err(error)),
+                }
             }
             _ => None,
         }

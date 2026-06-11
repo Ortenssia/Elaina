@@ -1,4 +1,4 @@
-use crate::Result;
+use crate::{AppError, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -6,6 +6,28 @@ pub use crate::interface::character_types::{
     BehaviorDescriptor, CharacterDescriptor, ExpressionMap, HitRect, HitZone, OutfitDescriptor,
     OutfitRenderConfig, OutfitVoiceGroups, VoiceDescriptor,
 };
+
+pub(crate) fn normalize_skin_path(skin_path: &str) -> Result<String> {
+    let normalized = skin_path.trim().replace('\\', "/");
+    if normalized.is_empty() || normalized.starts_with('/') {
+        return Err(AppError::Parse("Skin path must be relative".into()));
+    }
+
+    let segments: Vec<&str> = normalized.split('/').collect();
+    if segments.iter().any(|segment| {
+        segment.is_empty() || *segment == "." || *segment == ".." || segment.contains(':')
+    }) {
+        return Err(AppError::Parse(
+            "Skin path contains invalid components".into(),
+        ));
+    }
+    if segments.first() != Some(&"Clothing") || !normalized.to_ascii_lowercase().ends_with(".psd") {
+        return Err(AppError::Parse(
+            "Skin path must identify a PSD under Clothing/".into(),
+        ));
+    }
+    Ok(segments.join("/"))
+}
 
 impl CharacterDescriptor {
     pub fn load_from_dir<P: AsRef<Path>>(dir: P) -> Result<Self> {

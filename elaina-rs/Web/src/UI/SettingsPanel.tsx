@@ -138,6 +138,19 @@ export interface SettingsPanelModel {
   ttsActivationState: TtsActivationState | null;
   wardrobeStatus?: string;
   wardrobeStatusText?: string;
+  // Outfit profile
+  profileDraft?: {
+    skin_prompt: string;
+    description: string;
+    voice?: {
+      default_mood: string;
+      speed: number;
+      style_weight: number;
+    } | null;
+  } | null;
+  profileStatus?: string;
+  profileErrorText?: string;
+  currentProvider?: string;
 }
 
 export interface SettingsPanelActions {
@@ -202,6 +215,11 @@ export interface SettingsPanelActions {
     onForceLifeTick: () => void;
     onResetLifeState: () => void;
     onQuitApp?: () => void;
+    // Outfit profile
+    onUpdateProfileDraft?: (patch: Partial<{ skin_prompt: string; description: string }>) => void;
+    onUpdateProfileVoiceDraft?: (patch: Partial<{ default_mood: string; speed: number; style_weight: number }>) => void;
+    onSaveOutfitProfile?: () => void;
+    onDiscardProfileDraft?: () => void;
     getTtsCatalogEntry: (provider: string) => TtsModelCatalogEntry | undefined;
 }
 
@@ -382,6 +400,14 @@ function renderTabContent(
           onSwitchCharacter={actions.onSwitchCharacter}
           wardrobeStatus={model.wardrobeStatus as any}
           wardrobeStatusText={model.wardrobeStatusText}
+          profileDraft={model.profileDraft}
+          profileStatus={model.profileStatus as any}
+          profileErrorText={model.profileErrorText}
+          currentProvider={model.currentProvider}
+          onUpdateProfileDraft={actions.onUpdateProfileDraft}
+          onUpdateProfileVoiceDraft={actions.onUpdateProfileVoiceDraft}
+          onSaveOutfitProfile={actions.onSaveOutfitProfile}
+          onDiscardProfileDraft={actions.onDiscardProfileDraft}
         />
       );
 

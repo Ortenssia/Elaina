@@ -58,6 +58,8 @@ impl TtsProvider for TtsStyleBert {
                 ctx.voice_descriptor,
                 ctx.model_identity,
                 ctx.cancellation_flag.as_ref(),
+                ctx.speed,
+                ctx.style_weight,
             )
             .await
         })

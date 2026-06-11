@@ -15,6 +15,12 @@ pub struct TtsSynthesisContext<'a> {
     pub ref_audio_path: &'a Path,
     pub voice_descriptor: Option<&'a VoiceDescriptor>,
     pub cancellation_flag: Option<Arc<AtomicBool>>,
+    /// Outfit voice speed multiplier (provider-neutral, clamped 0.75..1.25).
+    /// Defaults to 1.0 when not set.
+    pub speed: Option<f64>,
+    /// Outfit style weight (Style-Bert only, clamped 0.0..2.0).
+    /// Defaults to 1.2 when not set.
+    pub style_weight: Option<f64>,
 }
 
 pub trait TtsProvider: Provider {

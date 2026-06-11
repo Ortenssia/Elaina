@@ -1262,6 +1262,36 @@ export const commandBus = {
       baseline_revision?: number;
     }>("runtime.elaina", "settings_read", { scope: "wardrobe_state" }),
 
+  // Outfit persona and voice profile
+  getOutfitProfile: (skinPath: string) =>
+    dispatchProtocolPayload<{
+      skin_prompt: string;
+      description: string;
+      voice?: {
+        default_mood: string;
+        speed: number;
+        style_weight: number;
+      } | null;
+    }>("runtime.elaina", "settings_read", {
+      scope: "outfit_profile",
+      skin_path: skinPath,
+    }),
+
+  saveOutfitProfile: (skinPath: string, profile: {
+    skin_prompt: string;
+    description: string;
+    voice?: {
+      default_mood: string;
+      speed: number;
+      style_weight: number;
+    } | null;
+  }) =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", {
+      action: "save_outfit_profile",
+      skin_path: skinPath,
+      profile,
+    }),
+
   forceState: (intimacy: number | null, mood: string | null) =>
     dispatchProtocolCommand("runtime.elaina", "state_update", {
       action: "force_state",

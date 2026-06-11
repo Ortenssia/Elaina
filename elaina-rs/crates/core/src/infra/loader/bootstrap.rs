@@ -172,8 +172,16 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     ));
 
     let shared_config = Arc::new(std::sync::RwLock::new(config.clone()));
+    let runtime_for_tts = Arc::downgrade(&runtime);
     let tts_service = Arc::new(TtsService::new(
         shared_config.clone(),
+        runtime.wardrobe_state.clone(),
+        Arc::new(move || {
+            runtime_for_tts
+                .upgrade()
+                .map(|runtime| runtime.get_active_character_id())
+                .unwrap_or_default()
+        }),
         registry.clone(),
         supervisor.clone(),
         event_bus.clone(),

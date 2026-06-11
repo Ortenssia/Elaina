@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   commandBus,
   type CharacterSummary,
@@ -6,6 +6,32 @@ import {
 import type { SettingsRuntimeController, NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
 import type { RuntimeConfig, TravelerConfig } from "../tts";
 import type { WardrobeStatus } from "../../UI/Settings/SettingsTabAppearance";
+
+/** Shape of the outfit profile returned by the backend. */
+export interface OutfitProfileData {
+  skin_prompt: string;
+  description: string;
+  voice?: {
+    default_mood: string;
+    speed: number;
+    style_weight: number;
+  } | null;
+}
+
+export type ProfileEditorStatus =
+  | "idle"
+  | "loading"
+  | "dirty"
+  | "saving"
+  | "saved"
+  | "error";
+
+function cloneOutfitProfile(profile: OutfitProfileData): OutfitProfileData {
+  return {
+    ...profile,
+    voice: profile.voice ? { ...profile.voice } : null,
+  };
+}
 
 interface UseAppearanceSettingsParams {
   selectedSkinPath: string;
@@ -21,6 +47,7 @@ interface UseAppearanceSettingsParams {
 
 export function useAppearanceSettings({
   selectedSkinPath,
+  runtimeConfig,
   setCharacterState,
   setRuntimeConfig,
   setCurrentSkinPath,
@@ -139,6 +166,138 @@ export function useAppearanceSettings({
     }
   };
 
+  // ── Outfit Profile State ─────────────────────────────────────────
+
+  const [outfitProfile, setOutfitProfile] = useState<OutfitProfileData | null>(null);
+  const [profileDraft, setProfileDraft] = useState<OutfitProfileData | null>(null);
+  const [profileSkinPath, setProfileSkinPath] = useState("");
+  const [profileStatus, setProfileStatus] = useState<ProfileEditorStatus>("idle");
+  const [profileErrorText, setProfileErrorText] = useState("");
+  const profileRequestId = useRef(0);
+  const selectedSkinPathRef = useRef(selectedSkinPath);
+  selectedSkinPathRef.current = selectedSkinPath;
+  const currentProvider = runtimeConfig?.tts_primary.provider ?? "";
+
+  // Load profile when selected skin changes
+  useEffect(() => {
+    const requestId = profileRequestId.current + 1;
+    profileRequestId.current = requestId;
+    setOutfitProfile(null);
+    setProfileDraft(null);
+    setProfileSkinPath("");
+    setProfileErrorText("");
+    if (!selectedSkinPath) {
+      setProfileStatus("idle");
+      return;
+    }
+
+    let disposed = false;
+    setProfileStatus("loading");
+    commandBus.getOutfitProfile(selectedSkinPath)
+      .then((data) => {
+        if (
+          disposed
+          || profileRequestId.current !== requestId
+          || selectedSkinPathRef.current !== selectedSkinPath
+        ) {
+          return;
+        }
+        const profile: OutfitProfileData = {
+          skin_prompt: data.skin_prompt ?? "",
+          description: data.description ?? "",
+          voice: data.voice ?? null,
+        };
+        setOutfitProfile(cloneOutfitProfile(profile));
+        setProfileDraft(cloneOutfitProfile(profile));
+        setProfileSkinPath(selectedSkinPath);
+        setProfileStatus("idle");
+        setProfileErrorText("");
+      })
+      .catch((err: unknown) => {
+        if (
+          disposed
+          || profileRequestId.current !== requestId
+          || selectedSkinPathRef.current !== selectedSkinPath
+        ) {
+          return;
+        }
+        setProfileStatus("error");
+        setProfileErrorText(String(err));
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [selectedSkinPath]);
+
+  const updateProfileDraft = useCallback((patch: Partial<OutfitProfileData>) => {
+    setProfileDraft((current) => {
+      if (!current) return current;
+      const updated = { ...current, ...patch };
+      setProfileStatus("dirty");
+      setProfileErrorText("");
+      return updated;
+    });
+  }, []);
+
+  const updateProfileVoiceDraft = useCallback((patch: Partial<NonNullable<OutfitProfileData["voice"]>>) => {
+    setProfileDraft((current) => {
+      if (!current) return current;
+      const updated = {
+        ...current,
+        voice: { ...(current.voice ?? { default_mood: "Neutral", speed: 1.0, style_weight: 1.2 }), ...patch },
+      };
+      setProfileStatus("dirty");
+      setProfileErrorText("");
+      return updated;
+    });
+  }, []);
+
+  const saveOutfitProfile = async () => {
+    if (
+      !selectedSkinPath
+      || !profileDraft
+      || profileSkinPath !== selectedSkinPath
+    ) {
+      return;
+    }
+    const skinPath = selectedSkinPath;
+    const requestId = profileRequestId.current;
+    const draft = cloneOutfitProfile(profileDraft);
+    setProfileStatus("saving");
+    setProfileErrorText("");
+    try {
+      await commandBus.saveOutfitProfile(skinPath, draft);
+      if (
+        profileRequestId.current !== requestId
+        || selectedSkinPathRef.current !== skinPath
+      ) {
+        return;
+      }
+      setOutfitProfile(cloneOutfitProfile(draft));
+      setProfileDraft(cloneOutfitProfile(draft));
+      setProfileStatus("saved");
+      showSystemNotice("服装设定已保存", 3000);
+    } catch (err) {
+      if (
+        profileRequestId.current !== requestId
+        || selectedSkinPathRef.current !== skinPath
+      ) {
+        return;
+      }
+      setProfileStatus("error");
+      setProfileErrorText(String(err));
+      showSystemNotice("保存服装设定失败: " + err, 5000);
+    }
+  };
+
+  const discardProfileDraft = () => {
+    if (outfitProfile) {
+      setProfileDraft(cloneOutfitProfile(outfitProfile));
+    }
+    setProfileStatus("idle");
+    setProfileErrorText("");
+  };
+
   const refreshSkinCache = async (skinPath: string) => {
     if (!skinPath) return;
     try {
@@ -200,5 +359,15 @@ export function useAppearanceSettings({
     setHasWardrobePreview,
     setWardrobePreviewToken,
     setWardrobePreviewRevision,
+    // Outfit profile state
+    outfitProfile,
+    profileDraft,
+    profileStatus,
+    profileErrorText,
+    currentProvider,
+    updateProfileDraft,
+    updateProfileVoiceDraft,
+    saveOutfitProfile,
+    discardProfileDraft,
   };
 }

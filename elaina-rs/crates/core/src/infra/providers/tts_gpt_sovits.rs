@@ -59,6 +59,7 @@ impl TtsProvider for TtsGptSovits {
                 ctx.model_identity,
                 ctx.language,
                 ctx.cancellation_flag.as_ref(),
+                ctx.speed,
             )
             .await
         })

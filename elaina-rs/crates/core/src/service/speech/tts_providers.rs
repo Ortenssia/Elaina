@@ -39,6 +39,8 @@ pub async fn synthesize_style_bert(
     voice_desc: Option<&crate::infra::loader::voice_descriptor::VoiceDescriptor>,
     model_identity: &str,
     cancellation_flag: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    outfit_speed: Option<f64>,
+    outfit_style_weight: Option<f64>,
 ) -> Result<Vec<u8>> {
     let requested_style = style_from_mood(mood).to_string();
     let mut style = requested_style.clone();
@@ -52,6 +54,14 @@ pub async fn synthesize_style_bert(
             speed = override_speed.to_string();
         }
     }
+    if let Some(ospeed) = outfit_speed {
+        let base: f64 = speed.parse().unwrap_or(1.0);
+        let merged = (base + ospeed - 1.0).clamp(0.75, 1.25);
+        speed = format!("{:.4}", merged);
+    }
+
+    let style_weight =
+        outfit_style_weight.map_or("1.2".to_string(), |w| format!("{:.2}", w.clamp(0.0, 2.0)));
 
     let chunks = split_text_for_tts(text, 90)
         .into_iter()
@@ -100,7 +110,7 @@ pub async fn synthesize_style_bert(
             ("encoding", "utf-8"),
             ("language", lang),
             ("style", style.as_str()),
-            ("style_weight", "1.2"),
+            ("style_weight", style_weight.as_str()),
             ("speed", speed.as_str()),
             ("auto_split", "false"),
             ("split_interval", "0.18"),
@@ -282,6 +292,7 @@ pub async fn synthesize_gpt_sovits(
     model_identity: &str,
     language: &str,
     cancellation_flag: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    outfit_speed: Option<f64>,
 ) -> Result<Vec<u8>> {
     // ── Step 1: Server health pre-check ──
     // Avoid blind weight-loading attempts against a dead server.
@@ -407,7 +418,7 @@ pub async fn synthesize_gpt_sovits(
             "batch_size": 1,
             "parallel_infer": false,
             "sample_steps": 32,
-            "speed_factor": 1.0,
+            "speed_factor": outfit_speed.map(|s| s.clamp(0.75, 1.25)).unwrap_or(1.0),
             "streaming_mode": false
         });
 
@@ -593,6 +604,26 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn outfit_semantic_moods_reach_provider_specific_styles_and_audio() {
+        assert_eq!(style_from_mood("Gentle"), "Gentle");
+        assert_eq!(style_from_mood("Proud"), "Proud");
+        assert_eq!(
+            resolve_ref_audio("Gentle")
+                .parent()
+                .and_then(std::path::Path::file_name)
+                .and_then(|name| name.to_str()),
+            Some("Gentle")
+        );
+        assert_eq!(
+            resolve_ref_audio("Proud")
+                .parent()
+                .and_then(std::path::Path::file_name)
+                .and_then(|name| name.to_str()),
+            Some("Sumg")
+        );
+    }
 
     // ── GPT-SoVITS weight activation regression tests (Step 9) ──
 
@@ -958,6 +989,10 @@ fn style_from_mood(mood: &str) -> &'static str {
         "Scared"
     } else if mood.contains("surprised") {
         "Surprised"
+    } else if mood.contains("gentle") {
+        "Gentle"
+    } else if mood.contains("proud") || mood.contains("smug") {
+        "Proud"
     } else {
         "Neutral"
     }
@@ -1135,7 +1170,7 @@ pub fn resolve_ref_audio(mood: &str) -> PathBuf {
     } else if mood_lower.contains("angry") || mood_lower.contains("annoyed") {
         "Angry"
     } else if mood_lower.contains("proud") || mood_lower.contains("smug") {
-        "Smug"
+        "Sumg"
     } else if mood_lower.contains("gentle") {
         "Gentle"
     } else if mood_lower.contains("confused") {

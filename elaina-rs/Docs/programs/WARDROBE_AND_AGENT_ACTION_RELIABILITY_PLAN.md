@@ -3,7 +3,9 @@
 ## Status
 
 - Plan date: 2026-06-12
-- State: Phase 2 planned; transactional preview and per-skin persona work pending
+- State: Implementation and build/runtime verification complete; native visual
+  acceptance and Startup synchronization remain blocked by unavailable desktop
+  automation
 - Owner surfaces: Settings, companion runtime state, dialogue routing, agent capabilities
 - Related historical plan: `AGENT_CAPABILITY_RUNTIME_FIX_PLAN.md`
 
@@ -1894,20 +1896,159 @@ Provider matrix:
 - Native audio acceptance is required; a successful build cannot prove an
   audible style difference.
 
+### Close-out Remediation Plan (2026-06-12)
+
+Scope:
+
+- Close the acceptance defects found after the first editable outfit-profile
+  implementation without coupling outfit selection, profile saving, or PSD
+  cache refresh.
+- Make the effective preview/committed outfit the single runtime source used by
+  persona and TTS resolution.
+- Harden outfit-profile persistence against path traversal, invalid UTF-8
+  truncation boundaries, legacy `system_prompt` data, and stale frontend loads.
+
+Affected surfaces:
+
+- `crates/core/src/infra/loader/outfit_profile.rs`
+- `crates/core/src/runtime/settings/config.rs`
+- `crates/core/src/service/speech/tts.rs`
+- `crates/core/src/infra/loader/bootstrap.rs`
+- `Web/src/Service/settings/appearanceSettings.ts`
+- `Web/src/UI/Settings/SettingsTabAppearance.tsx`
+- Focused core/frontend tests and this planning record
+
+Path/OS compatibility check:
+
+- Reuse the canonical `Clothing/*.psd` normalization contract before resolving
+  any profile file path.
+- Keep project-root discovery and platform-neutral `Path` joins; do not add
+  absolute paths or Windows-only production behavior.
+- Replace files through a same-directory temporary file while preserving a
+  valid previous target if publication fails.
+
+Implementation steps:
+
+1. Inject the runtime wardrobe state into `TtsService` and resolve
+   `effective_skin` at each synthesis request, including previews and cancel.
+2. Validate profile paths through the existing canonical skin-path validator
+   before load/save and reject escaping, non-PSD, or missing outfit paths.
+3. Truncate user text only at valid UTF-8 character boundaries and add
+   multibyte regression coverage.
+4. Detect legacy `system_prompt` before accepting the defaulted typed schema.
+5. Make profile loading selection-aware so stale/out-of-order responses cannot
+   overwrite or save a different outfit's draft.
+6. Normalize provider IDs before rendering provider-specific support labels.
+
+Verification:
+
+- Focused outfit-profile path, legacy, UTF-8, and TTS effective-skin tests.
+- `cargo test -p elaina-core`
+- `cargo check --workspace`
+- `npm run build` from `elaina-rs/Web`
+- Debug and release Tauri builds.
+- `git diff --check`.
+
+Real-run plan:
+
+- Launch the exact final release artifact.
+- Preview two outfits, verify persona/profile loading follows the latest
+  selection, save one profile, cancel the wardrobe preview, and confirm the
+  committed outfit is restored.
+- Exercise one Style-Bert and one GPT-SoVITS synthesis when the local engines
+  are available; otherwise record the precise runtime blocker.
+
+Startup sync plan:
+
+- Synchronize debug and release executables only after the native interaction
+  path is accepted, then compare SHA-256 hashes.
+
+Rollback/follow-up risks:
+
+- Changing `TtsService` construction affects bootstrap and test fixtures; keep
+  the new dependency read-only and narrowly typed.
+- Packaged resource directories may be read-only in a future installer layout;
+  app-data profile overrides remain a later packaging concern.
+- Native UI automation or local TTS engines may remain unavailable; such a
+  blocker must be recorded rather than converted into a successful acceptance.
+
 ### Result Record
 
-Changed: Pending implementation.
+Changed:
 
-Verified: Pending implementation.
+- Added one tracked, independently editable persona and voice profile for each
+  of the 12 Elaina outfit directories.
+- Added validated, character-aware outfit-profile loading and atomic saving,
+  including legacy `system_prompt` migration and UTF-8-safe sanitization.
+- Made TTS resolve the runtime wardrobe `effective_skin` for every request, so
+  preview, cancel, committed selection, persona, and voice style share one
+  source of truth.
+- Applied outfit mood, speed, and style weight to Style-Bert and GPT-SoVITS;
+  added Gentle and Proud provider mappings.
+- Made frontend profile loading selection-aware, prevented stale async drafts
+  from crossing outfits, and normalized provider IDs for capability labels.
+- Kept outfit selection, profile saving, and PSD cache refresh as three
+  independent actions.
 
-Real-run result: Pending implementation.
+Verified:
 
-Startup sync result: Pending implementation.
+- All 12 outfit directories contain `skin_lore.yaml` and their PSD assets.
+- `cargo test -p elaina-core`: 451 passed, 0 failed, 7 ignored.
+- Focused effective-skin, neutral-delivery, provider-style, path-validation,
+  legacy-profile, atomic-save, and multibyte UTF-8 regressions passed.
+- `cargo check --workspace`: passed.
+- `npm run build` in `elaina-rs/Web`: passed, including protocol, window,
+  speech, release, Linux, and core-boundary gates.
+- `cargo tauri build --debug` and `cargo tauri build`: passed.
+- `git diff --check`: passed.
+- GPT-SoVITS-V2ProPlus smoke succeeded without fallback and produced
+  `Data/Runtime/release_evidence/tts_provider_smoke_20260611_235222.json`
+  with a 512044-byte WAV.
+- Style-Bert-VITS2-JPEXTRA smoke succeeded without fallback and produced
+  `Data/Runtime/release_evidence/tts_provider_smoke_20260611_235256.json`
+  with a 677932-byte WAV. The service log recorded the Sea Breeze request with
+  `style_weight=1.20` and `speed=1.0600`.
+- The persisted primary TTS provider was restored to
+  `style-bert-vits2-jpextra` with model
+  `Elaina/Elaina_e350_s118424` after the GPT smoke.
 
-Problems encountered: The prior PSD correction and stale zero-byte
-`.git/index.lock` were resolved before implementation begins.
+Real-run result:
 
-Remaining risks/follow-up: Packaged read-only resource handling may require a
-later app-data overlay store.
+- The exact release artifact started and remained alive/responding through the
+  30-second bootstrap observation.
+- Native Settings click-through and visual/audio comparison could not be
+  completed because the installed Computer Use plugin is missing
+  `computer-use-client.mjs`.
+- Local engine smoke coverage confirms real synthesis and non-empty audio for
+  both formal providers. The current Style-Bert model exposes only Neutral, so
+  the Sea Breeze Happy request correctly falls back to supported Neutral while
+  retaining the outfit speed and style weight.
 
-Commit: Pending implementation.
+Startup sync result:
+
+- Deliberately deferred under repository policy because native interaction
+  acceptance is still blocked.
+- Built release SHA-256:
+  `1F6FBA218914CE3D344D921425F480A17A5D1D6C0C38C6DAD12E30B8A8E02983`.
+- Built debug SHA-256:
+  `B843690A7D2F402B3E0296AD838F9F59C24D0B7F6F3CFAA94C54434E56F12843`.
+- Startup release/debug hashes remain different and were not overwritten.
+
+Problems encountered:
+
+- The first persistence test used the live Clothing tree and raced the
+  directory inventory test; it was moved to an isolated temporary character
+  root and the full suite then passed.
+- The prior PSD correction and stale zero-byte `.git/index.lock` were already
+  resolved before implementation; the lock remains absent.
+- Native automation is unavailable due to the missing Computer Use plugin
+  script described above.
+
+Remaining risks/follow-up:
+
+- One native wardrobe click-through and subjective audible comparison remain
+  before Startup deployment.
+- Packaged read-only resource handling may later require an app-data overlay
+  store.
+
+Commit: `feat(wardrobe): apply editable outfit voice profiles`.

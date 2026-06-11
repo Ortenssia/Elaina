@@ -84,6 +84,11 @@ export const useSettingsPanelBinding = ({
     ttsActivationState: settings.tts.activationState,
     wardrobeStatus: settings.appearance.wardrobeStatus,
     wardrobeStatusText: settings.appearance.wardrobeStatusText,
+    // Outfit profile
+    profileDraft: settings.appearance.profileDraft,
+    profileStatus: settings.appearance.profileStatus,
+    profileErrorText: settings.appearance.profileErrorText,
+    currentProvider: settings.appearance.currentProvider,
   };
 
   const actions: SettingsPanelActions = {
@@ -144,6 +149,10 @@ export const useSettingsPanelBinding = ({
     onSaveLore: settings.memory.saveLore,
     onDeleteLore: settings.memory.deleteLore,
     onSwitchCharacter: settings.appearance.switchCharacter,
+    onUpdateProfileDraft: settings.appearance.updateProfileDraft,
+    onUpdateProfileVoiceDraft: settings.appearance.updateProfileVoiceDraft,
+    onSaveOutfitProfile: settings.appearance.saveOutfitProfile,
+    onDiscardProfileDraft: settings.appearance.discardProfileDraft,
     onRefreshSecurityAuditLog: settings.security.refreshSecurityAuditLog,
     onGrantSecurityCapability: settings.security.grantSecurityCapability,
     onRevokeSecurityCapability: settings.security.revokeSecurityCapability,

@@ -44,7 +44,7 @@ use crate::service::proactive_os::ProactiveModeId;
 use crate::{AppError, Result};
 
 use crate::interface::security::SecurityGuard;
-use crate::runtime::settings::config::WardrobeState;
+pub(crate) use crate::runtime::settings::config::WardrobeState;
 use agent_profile::JsonAgentProfileStore;
 use helpers::*;
 

@@ -2,6 +2,8 @@ import React from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { SettingsTab } from "../../Service/settingsTypes";
 import type { CharacterSummary } from "../../Service/commandBus";
+import type { OutfitProfileData, ProfileEditorStatus } from "../../Service/settings/appearanceSettings";
+import { isGptSovitsProvider } from "../../Service/tts";
 
 interface SkinOption {
   name: string;
@@ -9,6 +11,8 @@ interface SkinOption {
 }
 
 export type WardrobeStatus = "committed" | "previewing" | "saving" | "conflict" | "error";
+
+const SUPPORTED_MOODS = ["Neutral", "Happy", "Sad", "Angry", "Scared", "Surprised", "Gentle", "Proud"];
 
 interface SettingsTabAppearanceProps {
   settingsTab: SettingsTab;
@@ -23,6 +27,15 @@ interface SettingsTabAppearanceProps {
   onSwitchCharacter: (characterId: string) => void;
   wardrobeStatus?: WardrobeStatus;
   wardrobeStatusText?: string;
+  // Outfit profile props
+  profileDraft?: OutfitProfileData | null;
+  profileStatus?: ProfileEditorStatus;
+  profileErrorText?: string;
+  currentProvider?: string;
+  onUpdateProfileDraft?: (patch: Partial<OutfitProfileData>) => void;
+  onUpdateProfileVoiceDraft?: (patch: Partial<NonNullable<OutfitProfileData["voice"]>>) => void;
+  onSaveOutfitProfile?: () => void;
+  onDiscardProfileDraft?: () => void;
 }
 
 export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
@@ -38,12 +51,22 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   onSwitchCharacter,
   wardrobeStatus = "committed",
   wardrobeStatusText,
+  profileDraft,
+  profileStatus = "idle",
+  profileErrorText,
+  currentProvider,
+  onUpdateProfileDraft,
+  onUpdateProfileVoiceDraft,
+  onSaveOutfitProfile,
+  onDiscardProfileDraft,
 }) => {
   const [previewError, setPreviewError] = React.useState(false);
   const [previewRevision, setPreviewRevision] = React.useState(0);
   const [cacheRefreshing, setCacheRefreshing] = React.useState(false);
   const [cacheRefreshError, setCacheRefreshError] = React.useState("");
   const [basePath, setBasePath] = React.useState("");
+  const profileEditorDisabled = profileStatus === "loading" || profileStatus === "saving";
+  const isGptProvider = isGptSovitsProvider(currentProvider);
 
   React.useEffect(() => {
     import("../../Service/commandBus").then(({ commandBus }) => {
@@ -233,8 +256,128 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
         <div className="text-[10px] text-red-300">缓存更新失败：{cacheRefreshError}</div>
       )}
 
+      {/* ── Outfit Persona & Voice Profile Editor ───────────────────── */}
+      {selectedSkinPath && profileDraft && (
+        <div className="flex flex-col gap-3 bg-[var(--elaina-bg-deep)]/40 border border-[var(--elaina-border-glass)] rounded-xl p-3">
+          <div className="flex items-center justify-between">
+            <span className="text-[var(--elaina-text-muted)] font-bold text-xs">服装设定</span>
+            <span className="text-[10px] text-[var(--elaina-text-muted)]">
+              {profileStatus === "loading" && "加载中..."}
+              {profileStatus === "dirty" && "🖊 已修改"}
+              {profileStatus === "saving" && "保存中..."}
+              {profileStatus === "saved" && "✅ 已保存"}
+              {profileStatus === "error" && "❌ 保存失败"}
+            </span>
+          </div>
+
+          <textarea
+            value={profileDraft.skin_prompt}
+            onChange={(e) => onUpdateProfileDraft?.({ skin_prompt: e.target.value })}
+            disabled={profileEditorDisabled}
+            placeholder="角色场景与说话风格（Prompt）"
+            rows={4}
+            className="w-full px-2.5 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-xs text-[var(--elaina-text-main)] placeholder:text-[var(--elaina-text-muted)]/50 focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50 resize-y"
+          />
+
+          <input
+            value={profileDraft.description}
+            onChange={(e) => onUpdateProfileDraft?.({ description: e.target.value })}
+            disabled={profileEditorDisabled}
+            placeholder="简短描述"
+            className="w-full px-2.5 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-xs text-[var(--elaina-text-main)] placeholder:text-[var(--elaina-text-muted)]/50 focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50"
+          />
+
+          {/* Voice profile section */}
+          <details className="group">
+            <summary className="text-[11px] text-[var(--elaina-text-muted)] cursor-pointer hover:text-[var(--elaina-text-main)] transition-colors">
+              语音参数 {profileDraft.voice ? "" : "（默认）"}
+            </summary>
+            <div className="flex flex-col gap-2.5 mt-2.5 pl-1">
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] text-[var(--elaina-text-muted)]">默认语音情绪</label>
+                <select
+                  value={profileDraft.voice?.default_mood ?? "Neutral"}
+                  onChange={(e) => onUpdateProfileVoiceDraft?.({ default_mood: e.target.value })}
+                  disabled={profileEditorDisabled}
+                  className="w-full px-2 py-1.5 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-xs text-[var(--elaina-text-main)] focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50 cursor-pointer"
+                >
+                  {SUPPORTED_MOODS.map((mood) => (
+                    <option key={mood} value={mood} className="bg-[var(--elaina-bg-surface)] text-[var(--elaina-text-main)]">
+                      {mood}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] text-[var(--elaina-text-muted)]">
+                  语速：{profileDraft.voice?.speed?.toFixed(2) ?? "1.00"}
+                </label>
+                <input
+                  type="range"
+                  min="0.75"
+                  max="1.25"
+                  step="0.01"
+                  value={profileDraft.voice?.speed ?? 1.0}
+                  onChange={(e) => onUpdateProfileVoiceDraft?.({ speed: parseFloat(e.target.value) })}
+                  disabled={profileEditorDisabled}
+                  className="w-full accent-[var(--elaina-gold)]"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] text-[var(--elaina-text-muted)]">
+                  情绪风格强度：{profileDraft.voice?.style_weight?.toFixed(2) ?? "1.20"}
+                  {isGptProvider && (
+                    <span className="ml-1 opacity-60">（仅 Style-Bert）</span>
+                  )}
+                </label>
+                <input
+                  type="range"
+                  min="0.0"
+                  max="2.0"
+                  step="0.05"
+                  value={profileDraft.voice?.style_weight ?? 1.2}
+                  onChange={(e) => onUpdateProfileVoiceDraft?.({ style_weight: parseFloat(e.target.value) })}
+                  disabled={profileEditorDisabled}
+                  className="w-full accent-[var(--elaina-gold)]"
+                />
+                {isGptProvider && (
+                  <span className="text-[9px] text-[var(--elaina-text-muted)] opacity-60">
+                    当前 GPT-SoVITS 提供者不支持此参数
+                  </span>
+                )}
+              </div>
+            </div>
+          </details>
+
+          {profileErrorText && (
+            <div className="text-[10px] text-red-300">{profileErrorText}</div>
+          )}
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => onSaveOutfitProfile?.()}
+              disabled={profileStatus !== "dirty" && profileStatus !== "error"}
+              className="flex-1 rounded-xl border border-[var(--elaina-gold)]/40 bg-[var(--elaina-gold)]/10 px-3 py-2 text-xs font-bold text-[var(--elaina-text-main)] transition-all hover:bg-[var(--elaina-gold)]/20 hover:border-[var(--elaina-gold)]/60 disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              保存服装设定
+            </button>
+            <button
+              type="button"
+              onClick={() => onDiscardProfileDraft?.()}
+              disabled={profileStatus !== "dirty"}
+              className="rounded-xl border border-[var(--elaina-border-glass)] px-3 py-2 text-xs text-[var(--elaina-text-muted)] transition-all hover:bg-[var(--elaina-bg-surface)]/50 disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              放弃修改
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="text-[10px] text-[var(--elaina-text-muted)] bg-[var(--elaina-bg-deep)]/30 border border-[var(--elaina-border-glass)] p-3 rounded-xl leading-relaxed">
-        💡 选择装扮后立即预览。保存设置后将确认此装扮。PSD 更新后可手动更新所选装扮缓存；关闭窗口或按 Escape 可还原为上次保存的装扮。
+        💡 选择装扮后立即预览。保存设置后将确认此装扮。PSD 更新后可手动更新所选装扮缓存；关闭窗口或按 Escape 可还原为上次保存的装扮。服装设定中的角色场景与语音参数独立于装扮选择，保存后即时生效。
       </div>
     </div>
   );
