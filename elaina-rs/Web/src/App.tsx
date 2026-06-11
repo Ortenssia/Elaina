@@ -519,6 +519,7 @@ function SettingsWindow() {
         // Clear conflict status on successful commit
         settingsController.appearance.setWardrobeStatus("committed");
         settingsController.appearance.setWardrobeStatusText("");
+        settingsController.appearance.setHasWardrobePreview(false);
       }
     }).then((cleanup) => {
       if (disposed) {
@@ -544,6 +545,7 @@ function SettingsWindow() {
       );
       settingsController.appearance.setWardrobeStatus("conflict");
       settingsController.appearance.setWardrobeStatusText("代理人更换了装扮");
+      settingsController.appearance.setHasWardrobePreview(false);
     }).then((cleanup) => {
       if (disposed) {
         cleanup();

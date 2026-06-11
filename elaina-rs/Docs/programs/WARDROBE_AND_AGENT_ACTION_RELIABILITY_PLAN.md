@@ -1172,3 +1172,84 @@ Native runtime scenarios:
 **Startup sync:** Deferred until native acceptance confirms the artifact.
 
 **Commit:** Pending (all Phase 2 changes committed together).
+
+### Final acceptance remediation (2026-06-12)
+
+The post-implementation acceptance review rejected Phase 2 as complete. This
+close-out is limited to the defects that can make the visible wardrobe state,
+durable configuration, agent action result, and effective persona disagree.
+
+#### Remediation A: Make the Settings transaction truthful
+
+- Pass the selected skin path directly into the preview action so React state
+  batching cannot preview the previous selection.
+- Keep preview ownership/dirty state persistent until commit, cancel, conflict,
+  or error; transient status text must not silently mark a live preview as
+  committed.
+- Preserve the controller's current unsaved Settings edits when Save commits a
+  wardrobe preview.
+- Propagate wardrobe commit failure so Save cannot report success after a
+  failed commit.
+- Verification: Web type/build gates and deterministic source-level regression
+  checks for path propagation, delayed Save, and error propagation.
+- Commit checkpoint: `fix(settings): preserve wardrobe preview transaction`.
+
+#### Remediation B: Unify direct committed wardrobe changes
+
+- Add one runtime-owned direct commit operation that persists the selected skin,
+  updates `WardrobeState`, increments revision, invalidates an active preview,
+  and publishes authoritative events in truthful order.
+- Route both the `set_skin` command and governed Agent wardrobe capability
+  through this operation.
+- Validate preview session token, baseline revision, and expiry for preview,
+  commit, and cancel operations; expired sessions restore committed state.
+- Propagate cache-generation failures instead of ignoring the inner worker
+  result.
+- Verification: targeted wardrobe/runtime/capability tests followed by the full
+  core suite and workspace check.
+- Commit checkpoint: `fix(wardrobe): unify runtime transaction ownership`.
+
+#### Remediation C: Make persona overlays deployable and enforceable
+
+- Track only canonical `skin_lore.yaml` text overlays beneath ignored character
+  asset trees; PSD, cache, voice, and model assets remain ignored.
+- Strengthen integrity tests so a clean checkout cannot silently skip missing
+  overlays or accept the stale legacy Default descriptor.
+- Add dynamic-persona regression coverage for effective-skin changes where
+  practical without requiring user-provided binary assets.
+- Verification: clean tracked-file inventory, persona/integrity tests, full core
+  suite, Web build, debug/release build, and native lifecycle acceptance.
+- Commit checkpoint: `fix(persona): track and validate wardrobe overlays`.
+
+#### Final deployment rule
+
+Startup artifacts remain unsynchronized until native lifecycle acceptance proves
+select-to-preview, close/Escape rollback, Save persistence, Agent direct commit,
+and effective-skin persona behavior on the exact built executable.
+
+#### Remediation A result
+
+**Changed:**
+- Settings selection now passes the newly selected path directly to the preview
+  command instead of reading stale React state.
+- A dedicated `hasWardrobePreview` flag remains true until commit, cancel, or
+  conflict; status text no longer clears transaction ownership after a timer.
+- General Save preserves the current form model and merges the canonical
+  committed skin into it instead of reloading and overwriting unsaved edits.
+- Wardrobe commit failures propagate to Save, and partial Save failure is
+  reported explicitly when the wardrobe commit already succeeded.
+
+**Verified:**
+- `npm run build` in `elaina-rs/Web`: passed, including TypeScript, protocol,
+  window-shell, speech lifecycle, release, Linux compatibility, core-boundary,
+  and Vite build gates.
+- `git diff --check`: passed.
+
+**Real-run result:** Pending final native lifecycle acceptance.
+
+**Startup sync result:** Deferred until final native lifecycle acceptance.
+
+**Remaining risks/follow-up:** Backend preview ownership and Agent direct commit
+still need the runtime transaction remediation below.
+
+**Commit:** Pending.

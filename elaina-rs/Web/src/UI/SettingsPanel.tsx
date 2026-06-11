@@ -189,7 +189,7 @@ export interface SettingsPanelActions {
     onWriteDiagnosticsBundle: () => void;
     onWriteV3ReleaseEvidence: () => void;
     onForceState: (newIntimacy: number | null, newMood: string | null) => void;
-    onSetSkin: () => void;
+    onSetSkin: (path: string) => void;
     onClearMemory: () => void;
     onSaveLore: () => void;
     onDeleteLore: (key: string) => void;

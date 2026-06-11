@@ -210,26 +210,30 @@ export const useSettingsController = ({
 
   const saveRuntimeConfig = async () => {
     if (!runtimeConfig) return;
+    let wardrobeCommitted = false;
     try {
-      // Commit any pending wardrobe preview first — this updates the backend
-      // and emits a commit event. Refresh runtimeConfig from backend to ensure
-      // the general save doesn't write a stale skin back over the committed one.
-      if (appearance.wardrobeStatus === "previewing") {
-        await appearance.commitWardrobePreview();
-        // Reload the full config from backend after preview commit so the
-        // general save includes the authoritative committed skin.
-        const freshConfig = await commandBus.getRuntimeConfig();
-        setRuntimeConfig(normalizeRuntimeConfig(freshConfig));
-        const config = normalizeRuntimeConfig(freshConfig);
-        await commandBus.saveRuntimeConfig(config);
-      } else {
-        const config = normalizeRuntimeConfig(runtimeConfig);
-        setRuntimeConfig(config);
-        await commandBus.saveRuntimeConfig(config);
+      let config = normalizeRuntimeConfig(runtimeConfig);
+      if (appearance.hasWardrobePreview) {
+        const committedSkin = await appearance.commitWardrobePreview();
+        wardrobeCommitted = true;
+        config = {
+          ...config,
+          companion: {
+            ...config.companion,
+            skin: committedSkin,
+          },
+        };
       }
+      setRuntimeConfig(config);
+      await commandBus.saveRuntimeConfig(config);
       showSystemNotice("设置已经写入 setting.yaml，部分模型/服务改动重启后会完全生效。", 5000);
     } catch (err) {
-      showSystemNotice("保存设置失败: " + err, 5000);
+      showSystemNotice(
+        wardrobeCommitted
+          ? "装扮已保存，但其他设置保存失败: " + err
+          : "保存设置失败: " + err,
+        5000,
+      );
     }
   };
 

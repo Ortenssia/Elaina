@@ -16,7 +16,7 @@ interface SettingsTabAppearanceProps {
   currentSkinPath: string;
   selectedSkinPath: string;
   onSetSelectedSkinPath: (path: string) => void;
-  onSetSkin: () => void;
+  onSetSkin: (path: string) => void;
   characters: CharacterSummary[];
   activeCharacterId: string;
   onSwitchCharacter: (characterId: string) => void;
@@ -76,7 +76,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
     onSetSelectedSkinPath(path);
     // Trigger preview immediately on selection — no separate switch button
     if (path !== currentSkinPath) {
-      onSetSkin();
+      onSetSkin(path);
     }
   };
 
