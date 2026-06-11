@@ -114,10 +114,7 @@ impl super::super::AppRuntime {
                     if !granted {
                         engine.state.environment.screen_context = None;
                     }
-                    if let Err(e) = crate::infra::life_persistence::save_life_state(
-                        &engine.state,
-                        &engine.state_path,
-                    ) {
+                    if let Err(e) = engine.persist_state() {
                         tracing::warn!("Failed to persist life state when updating environment permission: {e}");
                     }
                 }
@@ -161,10 +158,7 @@ impl super::super::AppRuntime {
             "reset_life_state" => {
                 if let Ok(mut engine) = self.lumos.write() {
                     engine.state = crate::domain::life::state::LifeState::default();
-                    if let Err(e) = crate::infra::life_persistence::save_life_state(
-                        &engine.state,
-                        &engine.state_path,
-                    ) {
+                    if let Err(e) = engine.persist_state() {
                         tracing::warn!("Failed to persist reset life state: {e}");
                     }
                 }

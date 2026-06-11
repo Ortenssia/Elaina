@@ -320,9 +320,7 @@ impl AppRuntime {
                 engine.state.narrative.last_diary_date = Some(today_str.clone());
             }
 
-            if let Err(e) =
-                crate::infra::life_persistence::save_life_state(&engine.state, &engine.state_path)
-            {
+            if let Err(e) = engine.persist_state() {
                 tracing::warn!("Failed to persist life state: {e}");
             }
 

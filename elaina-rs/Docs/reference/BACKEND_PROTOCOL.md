@@ -334,7 +334,7 @@ Current important `settings_read` scopes:
 | `scheduler_state` | Persisted scheduler runtime state. |
 | `proactive_os` | Current proactive mode, safe-auto policy summary, and permission guidance. |
 | `diagnostics_bundle` | Recovery, supervisor, scheduler, release, and readiness diagnostics. |
-| `life_state` | Life OS internal state snapshot: needs, emotion, energy, time, relationship, expression advice. |
+| `life_state` | Life OS internal state snapshot: needs, emotion, energy, time, relationship, expression advice, and persistence health. |
 | `internal_monologue` | Private monologue snapshot with optional `limit` and `kind` filters. |
 | `life_intents` | Active LifeIntent queue and recent history with optional `limit`. |
 | `memory_profile` | Memora-backed memory layer profile. |
@@ -349,6 +349,18 @@ Life OS settings scopes are read-only today. State changes come from runtime eve
 - task/action outcomes update emotion, relationship, and LifeIntent history.
 - scheduler ticks call `tick_lumos()`.
 - LifeIntent winners become normal `TaskRecord` and `ActionPlan` records with `source = "runtime.life_intent"`.
+
+The `life_state.persistence` object reports:
+
+- `kind`: `current`, `migrated`, `recovered`, `missing`, `corrupt`,
+  `unsupported_future`, or `save_failed`;
+- `writable`: whether automatic LifeState writes are currently allowed;
+- `detail`: a user-facing diagnostic summary;
+- optional `backup_path` and `preserved_corrupt_path`.
+
+`corrupt` without a valid backup and `unsupported_future` lock automatic
+writes. Runtime ticks must not overwrite the unreadable or newer state file.
+The `readiness_gate` Lumos check is degraded while either condition remains.
 
 Example `life_intents` read:
 

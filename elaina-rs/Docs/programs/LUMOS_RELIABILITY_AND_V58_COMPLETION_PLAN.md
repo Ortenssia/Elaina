@@ -473,6 +473,8 @@ Stop condition:
 
 ### Phase 1: Atomic Persistence, Recovery, And Migration
 
+Status: Complete.
+
 1. Introduce a persistence result/status type that distinguishes:
    - loaded current schema;
    - migrated older schema;
@@ -975,7 +977,21 @@ Remaining risks/follow-up:
     designed;
   - the real LifeState SHA-256 remained
     `2AF5F7E0F9793380AB86C9E089618253A27603C53C1A6F11D159370A503BC151`.
-- V5 Phases 1-7 remain pending.
+- Phase 1 complete:
+  - LifeState saves use a flushed sibling temporary file and retain one
+    previous-good `.json.bak`;
+  - corrupt canonical input is preserved as `.json.corrupt.<timestamp>` and a
+    valid backup is restored;
+  - missing schema metadata is normalized through explicit
+    `life-state-v1` dispatch;
+  - unknown future versions are reported, lock writes, and remain byte
+    unchanged even when the engine ticks;
+  - persistence health is exposed through `life_state.persistence` and the
+    Lumos readiness check;
+  - five persistence tests, 22 engine tests, 27 runtime tests, and
+    `cargo check --workspace` passed;
+  - the real LifeState SHA-256 remained unchanged.
+- V5 Phases 2-7 remain pending.
 - `V6_ROADMAP.md` must not be created as the active roadmap until the V5 exit
   gate passes.
 - Stardust architecture names are conceptual until the V6 roadmap reviews the
@@ -986,7 +1002,7 @@ Commits:
 
 - Planning update: Not committed in this planning-only task.
 - Phase 0: Ready to commit as `test(lumos): isolate runtime state fixtures`.
-- Phase 1: Pending implementation.
+- Phase 1: Ready to commit as `fix(lumos): make life state persistence recoverable`.
 - Phase 2: Pending implementation.
 - Phase 3: Pending implementation.
 - Phase 4: Pending implementation.

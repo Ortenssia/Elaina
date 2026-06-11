@@ -125,6 +125,23 @@ impl super::AppRuntime {
         let proactive_os_surface_ok = self.proactive_os_snapshot().is_ok();
         let diagnostics_bundle_ok =
             self.repo.get_security_audit_log(1).is_ok() && self.scheduler_state_path.exists();
+        let lumos_persistence = self
+            .lumos
+            .read()
+            .ok()
+            .map(|engine| engine.persistence_status.clone());
+        let lumos_persistence_ok = lumos_persistence
+            .as_ref()
+            .map(|status| {
+                matches!(
+                    status.kind,
+                    crate::infra::life_persistence::LifePersistenceKind::Current
+                        | crate::infra::life_persistence::LifePersistenceKind::Migrated
+                        | crate::infra::life_persistence::LifePersistenceKind::Recovered
+                        | crate::infra::life_persistence::LifePersistenceKind::Missing
+                ) && status.writable
+            })
+            .unwrap_or(false);
         let v3_release_gate_ok = self
             .build_v3_release_gate_snapshot()
             .map(|snapshot| snapshot.ready)
@@ -261,11 +278,12 @@ impl super::AppRuntime {
             ),
             readiness_check(
                 "lumos",
-                self.life_state_snapshot().is_ok(),
+                self.life_state_snapshot().is_ok() && lumos_persistence_ok,
                 serde_json::json!({
                     "scope": "life_state",
                     "module": "domain::life",
                     "persistence": "Characters/Elaina/World/Life/life_state.json",
+                    "persistence_health": lumos_persistence,
                 }),
             ),
             readiness_check(

@@ -320,9 +320,7 @@ impl AppRuntime {
             engine.state.narrative.last_reflection_date =
                 Some(Utc::now().format("%Y-%m-%d").to_string());
             engine.state.narrative.reflection_summary = Some(reflection_summary);
-            if let Err(e) =
-                crate::infra::life_persistence::save_life_state(&engine.state, &engine.state_path)
-            {
+            if let Err(e) = engine.persist_state() {
                 tracing::warn!("Failed to persist updated narrative life state: {e}");
             }
         }

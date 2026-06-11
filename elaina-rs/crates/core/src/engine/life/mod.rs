@@ -35,6 +35,7 @@ pub struct LumosEngine {
     pub state: LifeState,
     pub config: LifeConfig,
     pub state_path: PathBuf,
+    pub persistence_status: life_persistence::LifePersistenceStatus,
     emotion_events: Vec<EmotionEvent>,
     need_satisfactions: Vec<NeedSatisfaction>,
 }
@@ -44,7 +45,8 @@ impl LumosEngine {
     pub fn new(world_dir: &Path, config: LifeConfig) -> Self {
         let life_dir = world_dir.join("Life");
         let state_path = life_dir.join("life_state.json");
-        let mut state = life_persistence::load_life_state(&state_path).unwrap_or_default();
+        let loaded = life_persistence::load_life_state(&state_path);
+        let mut state = loaded.state.unwrap_or_default();
         state.internal_monologue.enforce_capacity();
         state.relationship.normalize_after_load();
         state.intents.enforce_capacity();
@@ -55,8 +57,40 @@ impl LumosEngine {
             state,
             config,
             state_path,
+            persistence_status: loaded.status,
             emotion_events,
             need_satisfactions,
+        }
+    }
+
+    pub fn persist_state(&mut self) -> Result<(), String> {
+        if !self.persistence_status.writable
+            && matches!(
+                self.persistence_status.kind,
+                life_persistence::LifePersistenceKind::Corrupt
+                    | life_persistence::LifePersistenceKind::UnsupportedFuture
+            )
+        {
+            return Err(format!(
+                "life state writes are locked: {}",
+                self.persistence_status.detail
+            ));
+        }
+        match life_persistence::save_life_state(&self.state, &self.state_path) {
+            Ok(status) => {
+                self.persistence_status = status;
+                Ok(())
+            }
+            Err(error) => {
+                self.persistence_status = life_persistence::LifePersistenceStatus {
+                    kind: life_persistence::LifePersistenceKind::SaveFailed,
+                    writable: false,
+                    detail: error.clone(),
+                    backup_path: self.persistence_status.backup_path.clone(),
+                    preserved_corrupt_path: self.persistence_status.preserved_corrupt_path.clone(),
+                };
+                Err(error)
+            }
         }
     }
 
@@ -159,7 +193,7 @@ impl LumosEngine {
         self.state.intents.tick(&intent_source, now);
 
         // 11. Persist — delegated to infra
-        if let Err(error) = life_persistence::save_life_state(&self.state, &self.state_path) {
+        if let Err(error) = self.persist_state() {
             tracing::warn!("Failed to persist life state: {error}");
         }
 
@@ -198,7 +232,7 @@ impl LumosEngine {
         // Drain energy per interaction
         self.state.energy.drain_interaction(&self.config.energy);
 
-        if let Err(error) = life_persistence::save_life_state(&self.state, &self.state_path) {
+        if let Err(error) = self.persist_state() {
             tracing::warn!("Failed to persist life state after interaction: {error}");
         }
     }
@@ -259,7 +293,7 @@ impl LumosEngine {
         };
         self.push_relationship_milestones(relationship_milestones, now);
 
-        if let Err(error) = life_persistence::save_life_state(&self.state, &self.state_path) {
+        if let Err(error) = self.persist_state() {
             tracing::warn!("Failed to persist life state after emotion event: {error}");
         }
     }
@@ -342,7 +376,7 @@ impl LumosEngine {
             });
         }
 
-        if let Err(error) = life_persistence::save_life_state(&self.state, &self.state_path) {
+        if let Err(error) = self.persist_state() {
             tracing::warn!("Failed to persist life state after interruption: {error}");
         }
         impact
@@ -354,7 +388,7 @@ impl LumosEngine {
     pub fn take_interruption_cue(&mut self) -> Option<String> {
         let cue = self.state.interruption_cue.take()?;
         // Persist the cleared state
-        if let Err(error) = life_persistence::save_life_state(&self.state, &self.state_path) {
+        if let Err(error) = self.persist_state() {
             tracing::warn!(
                 "Failed to persist life state after consuming interruption cue: {error}"
             );
@@ -379,6 +413,7 @@ impl LumosEngine {
     pub fn snapshot(&self) -> serde_json::Value {
         serde_json::json!({
             "version": self.state.version,
+            "persistence": self.persistence_status,
             "tick_count": self.state.tick_count,
             "last_tick_at": self.state.last_tick_at.to_rfc3339(),
             "last_interaction_at": self.state.last_interaction_at.map(|t| t.to_rfc3339()),
@@ -466,7 +501,7 @@ impl LumosEngine {
             .intents
             .mark_queued(intent_id, task_id, action_plan_id, policy);
         if changed {
-            if let Err(error) = life_persistence::save_life_state(&self.state, &self.state_path) {
+            if let Err(error) = self.persist_state() {
                 tracing::warn!("Failed to persist queued life intent: {error}");
             }
         }
@@ -479,7 +514,7 @@ impl LumosEngine {
             .intents
             .mark_suppressed(intent_id, mode, Utc::now());
         if changed {
-            if let Err(error) = life_persistence::save_life_state(&self.state, &self.state_path) {
+            if let Err(error) = self.persist_state() {
                 tracing::warn!("Failed to persist suppressed life intent: {error}");
             }
         }
@@ -496,7 +531,7 @@ impl LumosEngine {
             .intents
             .mark_task_outcome(task_id, status, Utc::now());
         if changed {
-            if let Err(error) = life_persistence::save_life_state(&self.state, &self.state_path) {
+            if let Err(error) = self.persist_state() {
                 tracing::warn!("Failed to persist life intent outcome: {error}");
             }
         }
@@ -890,6 +925,28 @@ mod tests {
     }
 
     #[test]
+    fn future_state_is_reported_and_tick_cannot_overwrite_it() {
+        let world_dir = test_world_dir("future_schema");
+        let state_path = world_dir.join("Life").join("life_state.json");
+        std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+        let future = br#"{"version":"life-state-v99","future":true}"#;
+        std::fs::write(&state_path, future).unwrap();
+
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
+        assert_eq!(
+            engine.persistence_status.kind,
+            life_persistence::LifePersistenceKind::UnsupportedFuture
+        );
+        let now = engine.state.last_tick_at + Duration::seconds(120);
+        assert!(engine.tick(now));
+        assert_eq!(std::fs::read(&state_path).unwrap(), future);
+        assert_eq!(
+            engine.persistence_status.kind,
+            life_persistence::LifePersistenceKind::UnsupportedFuture
+        );
+    }
+
+    #[test]
     fn snapshot_contains_all_dimensions() {
         let world_dir = test_world_dir("snapshot");
         let engine = LumosEngine::new(&world_dir, LifeConfig::default());
@@ -905,6 +962,8 @@ mod tests {
         assert_eq!(snapshot["relationship"]["phase"], "acquaintance");
         assert!(snapshot["relationship"]["thresholds"].is_array());
         assert!(snapshot["version"].is_string());
+        assert_eq!(snapshot["persistence"]["kind"], "missing");
+        assert_eq!(snapshot["persistence"]["writable"], true);
     }
 
     #[test]
