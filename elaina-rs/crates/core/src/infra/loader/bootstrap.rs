@@ -263,8 +263,14 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     let read_file = Arc::new(crate::service::agent::capabilities::FileReadCapability::new());
     let set_system_volume =
         Arc::new(crate::service::agent::capabilities::SystemVolumeCapability::new());
+    let vfs_clone_for_skin = vfs_mount.clone();
+    let runtime_clone_for_skin = runtime.clone();
     let change_avatar_skin =
-        Arc::new(crate::service::agent::capabilities::AvatarSkinCapability::new(event_bus.clone()));
+        Arc::new(crate::service::agent::capabilities::AvatarSkinCapability::new(
+            event_bus.clone(),
+            vfs_clone_for_skin,
+            move || runtime_clone_for_skin.get_active_character_id(),
+        ));
     let read_system_time =
         Arc::new(crate::service::agent::capabilities::SystemTimeCapability::new());
     registry.register_capability(read_file)?;

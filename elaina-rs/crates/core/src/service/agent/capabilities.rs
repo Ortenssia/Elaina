@@ -8,6 +8,8 @@
 // Phase 3B: Web observation tools (network-bound, async).
 // Phase 3C: Local system + renderer effects (sensitive, platform-specific).
 
+use std::sync::Arc;
+
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
 
@@ -1237,10 +1239,16 @@ pub struct AvatarSkinCapability {
     metadata: ObjectMetadata,
     descriptor: CapabilityDescriptor,
     event_bus: crate::interface::bus::EventBus,
+    vfs_mount: Arc<crate::infra::vfs::VfsMount>,
+    get_active_character_id: Box<dyn Fn() -> String + Send + Sync>,
 }
 
 impl AvatarSkinCapability {
-    pub fn new(event_bus: crate::interface::bus::EventBus) -> Self {
+    pub fn new(
+        event_bus: crate::interface::bus::EventBus,
+        vfs_mount: Arc<crate::infra::vfs::VfsMount>,
+        get_active_character_id: impl Fn() -> String + Send + Sync + 'static,
+    ) -> Self {
         Self {
             metadata: ObjectMetadata::new(
                 "capability.change_avatar_skin",
@@ -1257,16 +1265,20 @@ impl AvatarSkinCapability {
                     "properties": {
                         "skin_name": {
                             "type": "string",
-                            "description": "Name or keyword of the target clothing/skin (e.g. '学院', '私服')."
+                            "description": "Name or keyword of the target clothing/skin (e.g. '学院', '私服'). If omitted or empty, a different valid skin will be selected."
                         }
                     },
                     "additionalProperties": false
                 }),
                 output_schema: json!({
                     "type": "object",
-                    "properties": { "result": { "type": "string" } }
+                    "properties": {
+                        "result": { "type": "string" },
+                        "skin_path": { "type": "string" },
+                        "character_id": { "type": "string" },
+                    }
                 }),
-                description: "Changes Elaina's desktop avatar clothing or visual skin dynamically based on user requests.".into(),
+                description: "Changes the active character's desktop avatar clothing or visual skin dynamically. Resolves the active character from runtime state rather than a hard-coded directory.".into(),
                 extra: json!({
                     "source": "system.agent",
                     "sensitivity": "sensitive",
@@ -1279,6 +1291,8 @@ impl AvatarSkinCapability {
                 }),
             },
             event_bus,
+            vfs_mount,
+            get_active_character_id: Box::new(get_active_character_id),
         }
     }
 }
@@ -1302,10 +1316,19 @@ impl Capability for AvatarSkinCapability {
             .unwrap_or("")
             .to_string();
         let bus = self.event_bus.clone();
+        let vfs = self.vfs_mount.clone();
+        let active_character_id = (self.get_active_character_id)();
         Box::pin(async move {
-            let result = super::tools::change_avatar_skin_for_capability(&skin_name, &bus);
+            let result = super::tools::change_avatar_skin_for_capability(
+                &skin_name,
+                &bus,
+                &vfs,
+                &active_character_id,
+            );
+            // Parse structured result for the capability output
+            let payload: Value = serde_json::from_str(&result).unwrap_or(json!({ "result": result }));
             Ok(CapabilityOutput {
-                payload: json!({ "result": result }),
+                payload,
                 artifacts: vec![],
             })
         })

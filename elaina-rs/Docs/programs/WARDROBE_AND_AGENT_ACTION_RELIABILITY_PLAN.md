@@ -399,8 +399,8 @@ Implementation in progress.
 | 1. Authoritative wardrobe write | ✅ Done | ✅ Passed (418 tests, cargo check, protocol, window-shell) | `b2335dd` | Event/result contract working; need end-to-end native UI confirmation |
 | 2. Cross-window and Save sync | ✅ Done | ✅ Passed (tsc, protocol, window-shell, build, 418 tests) | `6fd277d` | Native desktop check still needed for visual confirmation |
 | 3. Governed natural-language routing | ✅ Done | ✅ Passed (cargo check, 418 tests, dialogue_tool_call tests, tsc) | `85decb3` | Non-streaming tool-capable path adds initial latency; streaming-tool path deferred |
-| 4. System-time capability | ✅ Done | ✅ Passed (cargo check, 418 tests, bootstrap test, time_awareness, build_agent_tools, tsc) | Pending (see below) | Native dialogue check for exact time reply pending |
-| 5. Active-character wardrobe tool | Pending | Pending | Pending | Character/path assumptions unverified |
+| 4. System-time capability | ✅ Done | ✅ Passed (cargo check, 418 tests, bootstrap test, time_awareness, build_agent_tools, tsc) | `7f9a1ca` | Native dialogue check for exact time reply pending |
+| 5. Active-character wardrobe tool | ✅ Done | ✅ Passed (cargo check, 418 tests) | Pending (see below) | Native dialogue check for agent-driven wardrobe change pending |
 | 6. Release acceptance and Startup sync | Pending | Pending | Pending | Native UI and deployed artifact unverified |
 
 ### Step 1 details (2026-06-12)
@@ -461,6 +461,17 @@ Implementation in progress.
 - `cargo test -p elaina-core --lib -- test_bootstrap_registers`: 1 passed
 - `cargo test -p elaina-core --lib -- time_awareness build_agent_tools_filters`: 10 passed
 - `npx tsc --noEmit`: passed
+
+### Step 5 details (2026-06-12)
+
+**Files changed:**
+- `crates/core/src/service/agent/capabilities.rs` — `AvatarSkinCapability` now accepts `Arc<VfsMount>` and `get_active_character_id` closure; passes them through to the hardened `change_avatar_skin` function; parses structured JSON result for capability output; updated descriptor output_schema with `skin_path` and `character_id` fields
+- `crates/core/src/service/agent/tools.rs` — `change_avatar_skin` now resolves active character from `active_character_id` parameter instead of hardcoded `Elaina`; enumerates only that character's valid wardrobe assets; uses deterministic behavior for unspecified requests (picks a different valid skin when possible); persists via `update_skin_in_settings` (same authoritative path as Step 1); emits single `SkinChanged` event; returns structured JSON `{success, skin_path, skin_name, character_id}`
+- `crates/core/src/infra/loader/bootstrap.rs` — updated `AvatarSkinCapability` construction to pass `vfs_mount.clone()` and `runtime.get_active_character_id()` closure
+
+**Verification:**
+- `cargo check --workspace`: passed
+- `cargo test -p elaina-core`: 418 passed, 0 failed, 7 ignored
 
 Final close-out must record:
 
