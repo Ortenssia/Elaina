@@ -5,7 +5,7 @@ use super::emotion::{EmotionConfig, EmotionEventKind, EmotionVector};
 use super::energy::{EnergyConfig, EnergyLevel};
 use super::intent::LifeIntentState;
 use super::internal_monologue::InternalMonologue;
-use super::narrative::LifeNarrativeState;
+use super::narrative::{LifeNarrativeState, LumosTaskQueue};
 use super::environment::EnvironmentState;
 use super::needs::{NeedConfig, NeedVector};
 use super::relationship::RelationshipModel;
@@ -41,6 +41,8 @@ pub struct LifeState {
     pub narrative: LifeNarrativeState,
     #[serde(default)]
     pub environment: EnvironmentState,
+    #[serde(default)]
+    pub lumos_task_queue: LumosTaskQueue,
     /// One-shot cue set when the user interrupts during playback/reveal.
     /// Consumed by the next dialogue prompt to allow natural acknowledgment.
     /// Expired after use.
@@ -69,6 +71,7 @@ impl Default for LifeState {
             intents: LifeIntentState::default(),
             narrative: LifeNarrativeState::default(),
             environment: EnvironmentState::default(),
+            lumos_task_queue: LumosTaskQueue::default(),
             interruption_cue: None,
             recent_interruption: None,
         }

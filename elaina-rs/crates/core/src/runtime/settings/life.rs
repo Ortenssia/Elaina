@@ -44,6 +44,10 @@ impl super::super::AppRuntime {
                     "activity_patterns": env.activity_patterns,
                 })))
             }
+            "lumos_task_queue" => {
+                let queue = self.lumos.read().ok().map(|engine| engine.state.lumos_task_queue.summary()).unwrap_or_default();
+                Some(Ok(queue))
+            }
             _ => None,
         }
     }

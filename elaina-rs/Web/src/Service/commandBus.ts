@@ -392,6 +392,26 @@ export interface WeatherConditions {
   queried_at: string;
 }
 
+export interface LumosTaskQueueSummary {
+  total: number;
+  pending: number;
+  running: number;
+  done: number;
+  failed: number;
+  items: LumosTaskQueueItem[];
+}
+
+export interface LumosTaskQueueItem {
+  id: string;
+  kind: "diary_generation" | "narration_synthesis";
+  day_number: number;
+  status: "pending" | "running" | "done" | "failed";
+  retry_count: number;
+  max_retries: number;
+  last_error?: string | null;
+  created_at: string;
+}
+
 export interface LifeStateSnapshot {
   version: string;
   tick_count: number;
@@ -1479,6 +1499,11 @@ export const commandBus = {
   getDiagnosticsBundle: () =>
     dispatchProtocolPayload<DiagnosticsBundle>("runtime.elaina", "settings_read", {
       scope: "diagnostics_bundle",
+    }),
+
+  getLumosTaskQueue: () =>
+    dispatchProtocolPayload<LumosTaskQueueSummary>("runtime.elaina", "settings_read", {
+      scope: "lumos_task_queue",
     }),
 
   getLifeState: () =>
