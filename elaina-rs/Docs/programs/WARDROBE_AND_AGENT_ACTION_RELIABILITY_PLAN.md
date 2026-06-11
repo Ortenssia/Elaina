@@ -3,7 +3,7 @@
 ## Status
 
 - Plan date: 2026-06-12
-- State: Ready for implementation
+- State: Close-out remediation in progress
 - Owner surfaces: Settings, companion runtime state, dialogue routing, agent capabilities
 - Related historical plan: `AGENT_CAPABILITY_RUNTIME_FIX_PLAN.md`
 
@@ -393,6 +393,71 @@ Suggested commit: `test(runtime): record wardrobe and agent action acceptance`
 ## Result Record
 
 Implementation in progress.
+
+### Close-out remediation opened (2026-06-12)
+
+The first completion audit found that build evidence existed but product
+acceptance was not complete. The following defects must be closed before this
+program can be marked complete:
+
+1. Existing persisted default agent profiles are not migrated when new safe
+   default capabilities are added. The current local active profile therefore
+   does not expose `capability.read_system_time`.
+2. Agent-driven wardrobe selection compares native Windows relative paths
+   against slash-normalized configuration paths, so an unspecified change can
+   select the current skin again. It also bypasses the Settings VFS/cache
+   validation path.
+3. SettingsWindow does not consume authoritative skin-change events, leaving an
+   open wardrobe panel stale after an agent-driven change.
+4. The governed dialogue path waits for a complete non-streaming final answer
+   and then replays characters with delays. Tool planning may be non-streaming,
+   but the user-facing final answer must use the provider streaming path.
+5. Exact natural-language regressions and the persisted-profile migration are
+   not covered by tests.
+6. Release/debug Startup artifacts are stale and native desktop acceptance has
+   not been completed.
+
+Close-out implementation order:
+
+1. Migrate the repository-owned default profile by merging newly introduced
+   safe default capabilities without changing custom profiles. Add persisted
+   profile tests and verify the current local profile becomes tool-capable after
+   bootstrap.
+2. Extract one authoritative wardrobe operation used by Settings and Agent
+   callers. Normalize paths portably, ensure the PSD cache before persistence,
+   emit one event, update SettingsWindow from that event, and add selection and
+   persistence regression tests.
+3. Split governed tool planning from final response delivery. Execute admitted
+   tools through `AppRuntime`, then feed the resulting messages to the existing
+   provider streaming path for the final answer. Add exact request routing and
+   no-tool conversation tests.
+4. Run frontend gates, workspace checks, core tests, debug and release Tauri
+   builds. Launch the exact built artifact for native interaction, repeat the
+   acceptance matrix, then synchronize both Startup binaries and compare
+   SHA-256 hashes.
+
+Each numbered update must be verified, recorded below, and committed before the
+next update begins.
+
+### Close-out update 1: persisted default profile migration
+
+- Changed: `JsonAgentProfileStore::ensure_default_profile()` now creates a
+  missing repository-owned default profile even when custom profiles exist, and
+  merges `capability.read_system_time` into an existing
+  `agent.elaina.default` profile without modifying custom profiles.
+- Verified:
+  - `cargo test -p elaina-core --lib agent_profile -- --nocapture`: 15 passed.
+  - `cargo check --workspace`: passed.
+  - `git diff --check`: passed.
+- Real-run result: Pending rebuilt application bootstrap; the current persisted
+  local profile will be checked after the new binary starts.
+- Startup sync result: Pending final debug/release deployment.
+- Problems encountered: The project does not depend on `tempfile`; the
+  persistence regression test was adjusted to use the existing repository test
+  directory fixture.
+- Remaining risks/follow-up: None for custom-profile expansion; only the
+  repository-owned default profile receives the safe capability migration.
+- Commit: `fix(agent): migrate safe default profile capabilities`
 
 | Step | State | Verification | Commit | Remaining risk |
 |---|---|---|---|---|

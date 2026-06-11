@@ -126,19 +126,38 @@ impl JsonAgentProfileStore {
         Ok(())
     }
 
-    /// Create the default Elaina profile if the store is empty.
+    /// Create the default Elaina profile when absent and merge safe,
+    /// repository-owned additions into an existing default profile.
     pub fn ensure_default_profile(&self) -> Result<()> {
-        let cache = self
+        let mut cache = self
             .cache
-            .read()
+            .write()
             .map_err(|_| crate::AppError::Other("Agent profile cache lock poisoned".into()))?;
-        if !cache.is_empty() {
-            return Ok(());
+
+        if let Some(profile) = cache
+            .iter_mut()
+            .find(|profile| profile.id == "agent.elaina.default")
+        {
+            let mut changed = false;
+            for capability_id in ["capability.read_system_time"] {
+                if !profile
+                    .allowed_capabilities
+                    .iter()
+                    .any(|existing| existing == capability_id)
+                {
+                    profile.allowed_capabilities.push(capability_id.into());
+                    changed = true;
+                }
+            }
+            if changed {
+                profile.updated_at = chrono::Utc::now().to_rfc3339();
+            }
+            drop(cache);
+            return if changed { self.flush() } else { Ok(()) };
         }
-        drop(cache);
 
         let now = chrono::Utc::now().to_rfc3339();
-        self.upsert(AgentProfile {
+        cache.push(AgentProfile {
             id: "agent.elaina.default".into(),
             label: "默认 Elaina Agent".into(),
             principal: "agent.elaina.default".into(),
@@ -166,7 +185,9 @@ impl JsonAgentProfileStore {
             default_enabled: true,
             created_at: now.clone(),
             updated_at: now,
-        })
+        });
+        drop(cache);
+        self.flush()
     }
 }
 
@@ -283,15 +304,67 @@ mod tests {
     }
 
     #[test]
-    fn ensure_default_profile_when_not_empty_does_nothing() {
+    fn ensure_default_profile_when_only_custom_profile_exists_adds_default() {
         let store = test_store();
         store
             .upsert(test_profile("agent.custom.one"))
             .expect("upsert");
         store.ensure_default_profile().expect("ensure");
         let list = store.list().expect("list");
-        assert_eq!(list.len(), 1); // still 1, not 2
-        assert_eq!(list[0].id, "agent.custom.one");
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().any(|profile| profile.id == "agent.custom.one"));
+        assert!(list
+            .iter()
+            .any(|profile| profile.id == "agent.elaina.default"));
+    }
+
+    #[test]
+    fn ensure_default_profile_migrates_safe_capability_and_persists() {
+        let store = test_store();
+        let config_dir = store
+            .file_path
+            .parent()
+            .expect("profile config directory")
+            .to_path_buf();
+        let mut profile = test_profile("agent.elaina.default");
+        profile.allowed_capabilities = vec!["capability.change_avatar_skin".into()];
+        store.upsert(profile).expect("upsert");
+
+        store.ensure_default_profile().expect("ensure");
+        let migrated = store
+            .get("agent.elaina.default")
+            .expect("get")
+            .expect("default profile");
+        assert!(migrated
+            .allowed_capabilities
+            .iter()
+            .any(|id| id == "capability.read_system_time"));
+
+        let reloaded = JsonAgentProfileStore::new(&config_dir);
+        reloaded.load().expect("reload");
+        let persisted = reloaded
+            .get("agent.elaina.default")
+            .expect("get persisted")
+            .expect("persisted default profile");
+        assert!(persisted
+            .allowed_capabilities
+            .iter()
+            .any(|id| id == "capability.read_system_time"));
+    }
+
+    #[test]
+    fn ensure_default_profile_does_not_expand_custom_profile() {
+        let store = test_store();
+        let profile = test_profile("agent.custom.one");
+        let expected_capabilities = profile.allowed_capabilities.clone();
+        store.upsert(profile).expect("upsert");
+
+        store.ensure_default_profile().expect("ensure");
+        let custom = store
+            .get("agent.custom.one")
+            .expect("get")
+            .expect("custom profile");
+        assert_eq!(custom.allowed_capabilities, expected_capabilities);
     }
 
     #[test]
