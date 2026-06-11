@@ -1,7 +1,7 @@
 use chrono::Utc;
 use regex::Regex;
 
-use crate::domain::life::narrative::GrowthMarker;
+use crate::domain::life::narrative::LumosTaskKind;
 use crate::domain::life::time_awareness::TimeContext;
 use crate::runtime::AppRuntime;
 use crate::service::agent::world_artifacts::write_world_artifact_record;
@@ -145,22 +145,52 @@ impl AppRuntime {
     /// Asynchronously generates Elaina's daily diary in HTML format with per-sentence
     /// mood/speed annotation, self-reflection, and TTS narration synthesis.
     pub async fn generate_diary_async(&self, today_str: String) -> Result<()> {
+        let day_number = diary_day_number();
+        let task_id = {
+            let mut engine = self
+                .lumos
+                .write()
+                .map_err(|_| crate::AppError::Other("Lumos state lock poisoned".into()))?;
+            engine.state.lumos_task_queue.ensure_task(
+                LumosTaskKind::DiaryGeneration,
+                day_number,
+                &today_str,
+            );
+            let task_id = engine
+                .state
+                .lumos_task_queue
+                .claim_pending(&LumosTaskKind::DiaryGeneration, &today_str);
+            engine.persist_state().map_err(crate::AppError::Other)?;
+            task_id
+        };
+        let Some(task_id) = task_id else {
+            tracing::info!("Diary task for {today_str} is already active, complete, or exhausted");
+            return Ok(());
+        };
+
+        let result = self
+            .generate_diary_attempt(today_str.clone(), day_number)
+            .await;
+        if let Ok(mut engine) = self.lumos.write() {
+            match &result {
+                Ok(()) => engine.state.lumos_task_queue.mark_done(&task_id),
+                Err(error) => engine
+                    .state
+                    .lumos_task_queue
+                    .mark_failed(&task_id, error.to_string()),
+            }
+            if let Err(error) = engine.persist_state() {
+                tracing::warn!("Failed to persist diary task terminal state: {error}");
+            }
+        }
+        result
+    }
+
+    async fn generate_diary_attempt(&self, today_str: String, day_number: u32) -> Result<()> {
         tracing::info!(
             "Starting daily diary and reflection generation for {}",
             today_str
         );
-
-        let day_number = diary_day_number();
-
-        // Enqueue diary generation task
-        {
-            if let Ok(mut engine) = self.lumos.write() {
-                engine.state.lumos_task_queue.enqueue(
-                    crate::domain::life::narrative::LumosTaskKind::DiaryGeneration,
-                    day_number,
-                );
-            }
-        }
 
         // 1. Gather context
         let session_id = self.config.companion.session_id.clone();
@@ -211,8 +241,6 @@ impl AppRuntime {
 
         // 2. Build time context for template placeholders
         let time_ctx = TimeContext::from_config(Utc::now(), None, &self.config.lumos);
-        let day_number = diary_day_number();
-
         // 3. Format prompt — HTML with per-sentence annotation
         let system_prompt = r##"你正在扮演伊蕾娜（Elaina），《魔女之旅》中的主角。你是一位才华横溢、美丽聪慧的年轻魔女。
 请以伊蕾娜的第一人称口吻撰写今天的日记正文。
@@ -301,12 +329,45 @@ impl AppRuntime {
         .map_err(crate::AppError::Other)?;
 
         // 8. Synthesize narration audio
-        let narration_result = self
-            .synthesize_diary_narration(&raw_content, &assets_dir)
-            .await;
-        match narration_result {
-            Ok(path) => tracing::info!("Diary narration saved to {:?}", path),
-            Err(e) => tracing::warn!("Failed to synthesize diary narration: {e}"),
+        let narration_task_id = {
+            let mut engine = self
+                .lumos
+                .write()
+                .map_err(|_| crate::AppError::Other("Lumos state lock poisoned".into()))?;
+            engine.state.lumos_task_queue.ensure_task(
+                LumosTaskKind::NarrationSynthesis,
+                day_number,
+                &today_str,
+            );
+            let task_id = engine
+                .state
+                .lumos_task_queue
+                .claim_pending(&LumosTaskKind::NarrationSynthesis, &today_str);
+            engine.persist_state().map_err(crate::AppError::Other)?;
+            task_id
+        };
+        if let Some(task_id) = narration_task_id {
+            let narration_result = self
+                .synthesize_diary_narration(&raw_content, &assets_dir)
+                .await;
+            match &narration_result {
+                Ok(path) => tracing::info!("Diary narration saved to {:?}", path),
+                Err(e) => tracing::warn!("Failed to synthesize diary narration: {e}"),
+            }
+            if let Ok(mut engine) = self.lumos.write() {
+                match &narration_result {
+                    Ok(_) => engine.state.lumos_task_queue.mark_done(&task_id),
+                    Err(error) => engine
+                        .state
+                        .lumos_task_queue
+                        .mark_failed(&task_id, error.to_string()),
+                }
+                if let Err(error) = engine.persist_state() {
+                    tracing::warn!("Failed to persist narration task terminal state: {error}");
+                }
+            }
+        } else {
+            tracing::info!("Narration task for {today_str} is already complete or exhausted");
         }
 
         // 9. Reflection prompting
@@ -320,9 +381,7 @@ impl AppRuntime {
             engine.state.narrative.last_reflection_date =
                 Some(Utc::now().format("%Y-%m-%d").to_string());
             engine.state.narrative.reflection_summary = Some(reflection_summary);
-            if let Err(e) = engine.persist_state() {
-                tracing::warn!("Failed to persist updated narrative life state: {e}");
-            }
+            engine.persist_state().map_err(crate::AppError::Other)?;
         }
 
         tracing::info!("Daily diary and reflection generation completed successfully");
@@ -361,40 +420,15 @@ impl AppRuntime {
             return "今天是一个特别的日子，伊蕾娜记录了她的日常并进行了深刻的反思。".to_string();
         };
 
-        let sanitized = sanitize_json_response(&reflection_json_str);
-        let reflection_val: serde_json::Value = match serde_json::from_str(&sanitized) {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!("Failed to parse reflection JSON: {e}. Raw: {reflection_json_str}");
-                serde_json::json!({
-                    "reflection_summary": "今天是一个特别的日子，伊蕾娜记录了她的日常并进行了深刻的反思。",
-                    "new_growth_markers": ["在日常琐事中体会到了生活的乐趣"]
-                })
-            }
+        let Some((summary, new_markers)) = parse_reflection_response(&reflection_json_str) else {
+            tracing::warn!("Failed to parse reflection JSON. Raw: {reflection_json_str}");
+            return "今天是一个特别的日子，伊蕾娜记录了她的日常并进行了深刻的反思。".to_string();
         };
-
-        let summary = reflection_val
-            .get("reflection_summary")
-            .and_then(serde_json::Value::as_str)
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "今天是一个特别的日子。".to_string());
-
-        let new_markers = reflection_val
-            .get("new_growth_markers")
-            .and_then(serde_json::Value::as_array)
-            .cloned()
-            .unwrap_or_default();
 
         let now_utc = Utc::now();
         if let Ok(mut engine) = self.lumos.write() {
-            for (i, val) in new_markers.into_iter().enumerate() {
-                if let Some(text) = val.as_str() {
-                    engine.state.narrative.growth_markers.push(GrowthMarker {
-                        id: format!("marker-{}-{}", now_utc.timestamp_millis(), i),
-                        text: text.to_string(),
-                        created_at: now_utc,
-                    });
-                }
+            for text in new_markers {
+                engine.state.narrative.add_growth_marker(&text, now_utc);
             }
         }
 
@@ -625,4 +659,53 @@ fn sanitize_json_response(input: &str) -> String {
         s = s.strip_suffix("```").unwrap().trim();
     }
     s.to_string()
+}
+
+fn parse_reflection_response(input: &str) -> Option<(String, Vec<String>)> {
+    let sanitized = sanitize_json_response(input);
+    let value: serde_json::Value = serde_json::from_str(&sanitized).ok()?;
+    let summary = value
+        .get("reflection_summary")
+        .and_then(serde_json::Value::as_str)?
+        .trim()
+        .to_string();
+    if summary.is_empty() {
+        return None;
+    }
+    let markers = value
+        .get("new_growth_markers")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+                .take(3)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((summary, markers))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diary_reflection_parser_rejects_malformed_output_without_fallback_markers() {
+        assert!(parse_reflection_response("not-json").is_none());
+        assert!(parse_reflection_response(r#"{"new_growth_markers":["fallback"]}"#).is_none());
+    }
+
+    #[test]
+    fn diary_reflection_parser_accepts_bounded_valid_markers() {
+        let parsed = parse_reflection_response(
+            r#"{"reflection_summary":"learned something","new_growth_markers":["one","two","three","four"]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.0, "learned something");
+        assert_eq!(parsed.1, vec!["one", "two", "three"]);
+    }
 }

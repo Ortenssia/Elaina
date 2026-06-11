@@ -219,6 +219,63 @@ fn runtime_fixture_does_not_touch_production_style_life_state() {
 }
 
 #[test]
+fn diary_schedule_uses_retryable_queue_without_marking_completion_early() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_diary_schedule_test_{}",
+        crate::interface::new_protocol_id("root")
+    ));
+    let (event_bus, _rx) = EventBus::new(16);
+    let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
+    let runtime = AppRuntime::new_with_root(
+        RuntimeConfig::default(),
+        repo,
+        event_bus,
+        Arc::new(crate::infra::vfs::VfsMount::new()),
+        &root,
+    );
+    runtime.lumos.write().unwrap().config.diary_generation_hour = 0;
+
+    let (_, due, date) = runtime.tick_lumos_impl();
+    assert!(due);
+    let task_id = {
+        let mut engine = runtime.lumos.write().unwrap();
+        assert_ne!(
+            engine.state.narrative.last_diary_date.as_deref(),
+            Some(date.as_str())
+        );
+        engine
+            .state
+            .lumos_task_queue
+            .claim_pending(
+                &crate::domain::life::narrative::LumosTaskKind::DiaryGeneration,
+                &date,
+            )
+            .unwrap()
+    };
+    {
+        let mut engine = runtime.lumos.write().unwrap();
+        engine
+            .state
+            .lumos_task_queue
+            .mark_failed(&task_id, "provider unavailable".into());
+    }
+
+    let (_, retry_due, retry_date) = runtime.tick_lumos_impl();
+    assert!(retry_due);
+    assert_eq!(retry_date, date);
+    let engine = runtime.lumos.read().unwrap();
+    assert_eq!(
+        engine.state.lumos_task_queue.items.len(),
+        1,
+        "same-day retry must reuse the existing task"
+    );
+    assert_eq!(
+        engine.state.lumos_task_queue.items[0].status,
+        crate::domain::life::narrative::LumosTaskStatus::Pending
+    );
+}
+
+#[test]
 fn runtime_lumos_tick_and_interaction_update_state() {
     let (runtime, _rx) = test_runtime();
     let tick_count_before;

@@ -50,17 +50,25 @@ impl LumosEngine {
         state.internal_monologue.enforce_capacity();
         state.relationship.normalize_after_load();
         state.intents.enforce_capacity();
+        state.narrative.enforce_capacity();
+        let recovered_tasks = state.lumos_task_queue.recover_stale_running();
         let emotion_events = standard_emotion_events();
         let need_satisfactions = standard_need_satisfactions();
 
-        Self {
+        let mut engine = Self {
             state,
             config,
             state_path,
             persistence_status: loaded.status,
             emotion_events,
             need_satisfactions,
+        };
+        if recovered_tasks > 0 {
+            if let Err(error) = engine.persist_state() {
+                tracing::warn!("Failed to persist recovered Lumos task state: {error}");
+            }
         }
+        engine
     }
 
     pub fn persist_state(&mut self) -> Result<(), String> {
@@ -943,6 +951,38 @@ mod tests {
         assert_eq!(
             engine.persistence_status.kind,
             life_persistence::LifePersistenceKind::UnsupportedFuture
+        );
+    }
+
+    #[test]
+    fn restart_recovers_running_lumos_task_as_retryable_failure() {
+        let world_dir = test_world_dir("task_restart");
+        let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
+        engine.state.lumos_task_queue.ensure_task(
+            crate::domain::life::narrative::LumosTaskKind::DiaryGeneration,
+            1,
+            "2026-06-11",
+        );
+        engine
+            .state
+            .lumos_task_queue
+            .claim_pending(
+                &crate::domain::life::narrative::LumosTaskKind::DiaryGeneration,
+                "2026-06-11",
+            )
+            .unwrap();
+        engine.persist_state().unwrap();
+
+        let restored = LumosEngine::new(&world_dir, LifeConfig::default());
+        let task = &restored.state.lumos_task_queue.items[0];
+        assert_eq!(
+            task.status,
+            crate::domain::life::narrative::LumosTaskStatus::Failed
+        );
+        assert_eq!(task.retry_count, 1);
+        assert_eq!(
+            task.last_error.as_deref(),
+            Some("interrupted by previous process exit")
         );
     }
 

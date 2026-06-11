@@ -405,6 +405,7 @@ export interface LumosTaskQueueItem {
   id: string;
   kind: "diary_generation" | "narration_synthesis";
   day_number: number;
+  date: string;
   status: "pending" | "running" | "done" | "failed";
   retry_count: number;
   max_retries: number;
@@ -414,6 +415,20 @@ export interface LumosTaskQueueItem {
 
 export interface LifeStateSnapshot {
   version: string;
+  persistence: {
+    kind:
+      | "current"
+      | "migrated"
+      | "recovered"
+      | "missing"
+      | "corrupt"
+      | "unsupported_future"
+      | "save_failed";
+    writable: boolean;
+    detail: string;
+    backup_path?: string | null;
+    preserved_corrupt_path?: string | null;
+  };
   tick_count: number;
   last_tick_at: string;
   last_interaction_at?: string | null;

@@ -337,6 +337,9 @@ Current important `settings_read` scopes:
 | `life_state` | Life OS internal state snapshot: needs, emotion, energy, time, relationship, expression advice, and persistence health. |
 | `internal_monologue` | Private monologue snapshot with optional `limit` and `kind` filters. |
 | `life_intents` | Active LifeIntent queue and recent history with optional `limit`. |
+| `life_narrative` | Growth markers, latest reflection summary, and diary artifact records. |
+| `environment_awareness` | Permission-gated presence, classified screen context, and bounded activity patterns. |
+| `lumos_task_queue` | Persistent diary/narration task lifecycle with date, status, retry count, and last error. |
 | `memory_profile` | Memora-backed memory layer profile. |
 | `security_audit_log` | Protected command/capability decisions. |
 | `security_grants` | User-approved persistent capability grants. |
@@ -361,6 +364,14 @@ The `life_state.persistence` object reports:
 `corrupt` without a valid backup and `unsupported_future` lock automatic
 writes. Runtime ticks must not overwrite the unreadable or newer state file.
 The `readiness_gate` Lumos check is degraded while either condition remains.
+
+Lumos diary and narration tasks are unique by `kind + date`. Their public
+statuses are `pending`, `running`, `done`, and `failed`; failed work is retried
+only while `retry_count < max_retries`. A process restart converts stale
+`running` work into a retryable failed record. `last_diary_date` represents a
+successfully persisted diary, never merely a scheduled attempt. Narration
+failure is reported through its own task and does not invalidate readable
+diary HTML.
 
 Example `life_intents` read:
 

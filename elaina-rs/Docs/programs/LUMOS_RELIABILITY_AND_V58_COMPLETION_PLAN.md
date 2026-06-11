@@ -515,6 +515,8 @@ verify -> update this record -> commit "fix(lumos): make life state persistence 
 
 ### Phase 2: Truthful Diary And Reflection Task Lifecycle
 
+Status: Complete.
+
 1. Treat `last_diary_date` as a successful completion marker, not a scheduling
    marker.
 2. Use the persistent Lumos task queue as the source of truth:
@@ -991,7 +993,24 @@ Remaining risks/follow-up:
   - five persistence tests, 22 engine tests, 27 runtime tests, and
     `cargo check --workspace` passed;
   - the real LifeState SHA-256 remained unchanged.
-- V5 Phases 2-7 remain pending.
+- Phase 2 complete:
+  - diary and narration tasks are unique by kind/date and persist
+    pending/running/done/failed state;
+  - `last_diary_date` is written only after readable diary generation and
+    reflection state persist successfully;
+  - provider failure remains retryable for the same date up to the task retry
+    limit;
+  - stale running work becomes a persisted retryable failure on restart;
+  - narration failure is isolated from diary success and remains visible as a
+    separate task;
+  - task history is capped at 256 records and growth markers are semantically
+    deduplicated and capped at 128;
+  - malformed reflection output produces no synthetic repetitive growth
+    marker;
+  - core tests passed 403/403 with seven existing external soak tests ignored,
+    workspace check and the full Web build/release gates passed;
+  - the real LifeState SHA-256 remained unchanged.
+- V5 Phases 3-7 remain pending.
 - `V6_ROADMAP.md` must not be created as the active roadmap until the V5 exit
   gate passes.
 - Stardust architecture names are conceptual until the V6 roadmap reviews the
@@ -1003,7 +1022,7 @@ Commits:
 - Planning update: Not committed in this planning-only task.
 - Phase 0: Ready to commit as `test(lumos): isolate runtime state fixtures`.
 - Phase 1: Ready to commit as `fix(lumos): make life state persistence recoverable`.
-- Phase 2: Pending implementation.
+- Phase 2: Ready to commit as `fix(lumos): complete diary task lifecycle`.
 - Phase 3: Pending implementation.
 - Phase 4: Pending implementation.
 - Phase 5: Pending implementation.

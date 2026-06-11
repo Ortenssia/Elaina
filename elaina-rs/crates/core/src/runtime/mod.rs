@@ -314,11 +314,15 @@ impl AppRuntime {
             let last_diary_date = engine.state.narrative.last_diary_date.clone();
 
             let diary_due = local_hour_u8 >= diary_gen_hour as u8
-                && last_diary_date.as_ref() != Some(&today_str);
-
-            if diary_due {
-                engine.state.narrative.last_diary_date = Some(today_str.clone());
-            }
+                && last_diary_date.as_ref() != Some(&today_str)
+                && engine.state.lumos_task_queue.ensure_task(
+                    crate::domain::life::narrative::LumosTaskKind::DiaryGeneration,
+                    {
+                        use chrono::Datelike;
+                        local_now.ordinal()
+                    },
+                    &today_str,
+                );
 
             if let Err(e) = engine.persist_state() {
                 tracing::warn!("Failed to persist life state: {e}");
