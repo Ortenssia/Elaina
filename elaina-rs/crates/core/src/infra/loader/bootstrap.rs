@@ -182,8 +182,10 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     let interactive_voice = Arc::new(InteractiveVoiceCapability::new(
         config.tts_primary.provider.clone(),
     ));
+    let runtime_clone_for_renderer = runtime.clone();
     let renderer_resource = Arc::new(RendererResourceCapability::new(
         config.companion.skin.clone(),
+        move || runtime_clone_for_renderer.get_active_character_id(),
     ));
     let vision_service = Arc::new(VisionService::new(clients, config.clone()));
     let desktop_capture = Arc::new(DesktopCaptureCapability::new());
@@ -265,12 +267,13 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         Arc::new(crate::service::agent::capabilities::SystemVolumeCapability::new());
     let vfs_clone_for_skin = vfs_mount.clone();
     let runtime_clone_for_skin = runtime.clone();
-    let change_avatar_skin =
-        Arc::new(crate::service::agent::capabilities::AvatarSkinCapability::new(
+    let change_avatar_skin = Arc::new(
+        crate::service::agent::capabilities::AvatarSkinCapability::new(
             event_bus.clone(),
             vfs_clone_for_skin,
             move || runtime_clone_for_skin.get_active_character_id(),
-        ));
+        ),
+    );
     let read_system_time =
         Arc::new(crate::service::agent::capabilities::SystemTimeCapability::new());
     registry.register_capability(read_file)?;

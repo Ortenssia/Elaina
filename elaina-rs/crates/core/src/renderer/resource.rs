@@ -14,10 +14,14 @@ pub struct RendererResourceCapability {
     metadata: ObjectMetadata,
     descriptor: CapabilityDescriptor,
     default_skin: String,
+    get_active_character_id: Box<dyn Fn() -> String + Send + Sync>,
 }
 
 impl RendererResourceCapability {
-    pub fn new(default_skin: impl Into<String>) -> Self {
+    pub fn new(
+        default_skin: impl Into<String>,
+        get_active_character_id: impl Fn() -> String + Send + Sync + 'static,
+    ) -> Self {
         Self {
             metadata: ObjectMetadata::new(
                 "capability.renderer_resource",
@@ -54,6 +58,7 @@ impl RendererResourceCapability {
                 }),
             },
             default_skin: default_skin.into(),
+            get_active_character_id: Box::new(get_active_character_id),
         }
     }
 }
@@ -89,7 +94,10 @@ impl Capability for RendererResourceCapability {
                         .get("skin")
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or(&configured_skin);
-                    serde_json::to_value(load_mascot_layout(skin)?)?
+                    serde_json::to_value(load_mascot_layout_for_character(
+                        &(self.get_active_character_id)(),
+                        skin,
+                    )?)?
                 }
                 other => {
                     return Err(crate::AppError::Unsupported(format!(
@@ -117,6 +125,10 @@ pub fn get_avatar_path() -> Result<String> {
 }
 
 pub fn load_mascot_layout(skin: &str) -> Result<MascotLayout> {
+    load_mascot_layout_for_character("Elaina", skin)
+}
+
+pub fn load_mascot_layout_for_character(character_id: &str, skin: &str) -> Result<MascotLayout> {
     if skin.is_empty() {
         return Err(crate::AppError::Config("No skin configured".into()));
     }
@@ -130,19 +142,23 @@ pub fn load_mascot_layout(skin: &str) -> Result<MascotLayout> {
         .ok_or_else(|| crate::AppError::Parse("Invalid skin path parent".into()))?;
     let cache_dir_name = format!("{}_cache_v3", stem);
     let cache_abs = crate::infra::loader::paths::get_characters_dir()
-        .join("Elaina")
+        .join(character_id)
         .join(parent)
         .join(cache_dir_name);
 
     let layout_file = cache_abs.join("model_layout.json");
     if !layout_file.exists() {
-        ensure_psd_cache(skin)?;
+        ensure_psd_cache_for_character(character_id, skin)?;
     }
 
     load_layout(&cache_abs)
 }
 
 pub fn ensure_psd_cache(skin_path_relative: &str) -> Result<()> {
+    ensure_psd_cache_for_character("Elaina", skin_path_relative)
+}
+
+pub fn ensure_psd_cache_for_character(character_id: &str, skin_path_relative: &str) -> Result<()> {
     let root = crate::infra::loader::paths::get_project_root();
 
     ensure_psd_dependencies(&root)?;
@@ -164,6 +180,7 @@ pub fn ensure_psd_cache(skin_path_relative: &str) -> Result<()> {
     let mut cmd = std::process::Command::new(&python_exe);
     cmd.arg(&script_path)
         .arg(skin_path_relative)
+        .arg(character_id)
         .current_dir(&root);
 
     #[cfg(target_os = "windows")]

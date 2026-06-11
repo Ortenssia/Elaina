@@ -10,7 +10,7 @@ use super::helpers::*;
 mod agent_profiles;
 mod character;
 mod coding_agent;
-mod config;
+pub(crate) mod config;
 mod diagnostics;
 mod life;
 mod memory;

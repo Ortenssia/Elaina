@@ -8,7 +8,7 @@ mod executor;
 pub mod helpers;
 mod readiness_gate;
 mod scheduler_bridge;
-mod settings;
+pub(crate) mod settings;
 #[cfg(test)]
 mod tests;
 mod tts_scan;

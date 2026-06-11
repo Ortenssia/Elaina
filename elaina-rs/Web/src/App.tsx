@@ -12,6 +12,7 @@ import { useCompanionAudio } from "./Service/useCompanionAudio";
 import { useCompanionChatController } from "./Service/useCompanionChatController";
 import { useCompanionDialogueStream } from "./Service/useCompanionDialogueStream";
 import { useCompanionEventBridge } from "./Service/useCompanionEventBridge";
+import { listenForSkinChanges } from "./Service/eventBus";
 import { useCompanionExpressionController } from "./Service/useCompanionExpressionController";
 import { useCompanionInteractions } from "./Service/useCompanionInteractions";
 import { useCompanionInputMedia } from "./Service/useCompanionInputMedia";
@@ -473,7 +474,7 @@ export function MainWindow() {
 
 function SettingsWindow() {
   const runtime = useRuntimeSnapshot();
-  const { setSelectedSkinPath } = runtime;
+  const { setCurrentSkinPath, setRuntimeConfig, setSelectedSkinPath } = runtime;
   const { confirmAction, ConfirmDialog } = useConfirmable();
   const settingsController = useSettingsController({
     runtime,
@@ -491,6 +492,36 @@ function SettingsWindow() {
     showSettings: true,
     snapshot: runtime.snapshot,
   });
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listenForSkinChanges((path) => {
+      setCurrentSkinPath(path);
+      setSelectedSkinPath(path);
+      setRuntimeConfig((current) =>
+        current
+          ? {
+              ...current,
+              companion: {
+                ...current.companion,
+                skin: path,
+              },
+            }
+          : current,
+      );
+    }).then((cleanup) => {
+      if (disposed) {
+        cleanup();
+      } else {
+        unlisten = cleanup;
+      }
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [setCurrentSkinPath, setRuntimeConfig, setSelectedSkinPath]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

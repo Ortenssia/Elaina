@@ -303,13 +303,76 @@ fn set_system_volume(volume_percent: i32) -> String {
 
 // ── Tool 4: Change Avatar Skin ───────────────────────────────────────────────
 
-fn change_avatar_skin(
+fn relative_skin_path(
+    character_dir: &std::path::Path,
+    candidate: &std::path::Path,
+) -> Option<String> {
+    candidate
+        .strip_prefix(character_dir)
+        .ok()
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+}
+
+fn select_skin_candidate(
+    candidates: &[std::path::PathBuf],
+    character_dir: &std::path::Path,
+    current_skin: &str,
+    requested_skin: &str,
+) -> std::result::Result<std::path::PathBuf, String> {
+    let requested = requested_skin.trim().to_lowercase();
+    if requested.is_empty() {
+        let current = crate::runtime::settings::config::normalize_skin_path(current_skin)
+            .unwrap_or_else(|_| current_skin.trim().replace('\\', "/"));
+        return candidates
+            .iter()
+            .find(|candidate| {
+                relative_skin_path(character_dir, candidate)
+                    .map(|path| path != current)
+                    .unwrap_or(false)
+            })
+            .or_else(|| candidates.first())
+            .cloned()
+            .ok_or_else(|| "No valid skin assets are available".to_string());
+    }
+
+    candidates
+        .iter()
+        .find(|path| {
+            let folder_name = path
+                .parent()
+                .and_then(|parent| parent.file_name())
+                .map(|name| name.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let file_name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            folder_name.contains(&requested) || file_name.contains(&requested)
+        })
+        .cloned()
+        .ok_or_else(|| {
+            let available_names: Vec<String> = candidates
+                .iter()
+                .filter_map(|path| {
+                    path.parent()
+                        .and_then(|parent| parent.file_name())
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+                .collect();
+            format!(
+                "No matching skin found for '{}'. Available skins: {:?}",
+                requested_skin.trim(),
+                available_names
+            )
+        })
+}
+
+async fn change_avatar_skin(
     skin_name: &str,
     event_bus: &crate::interface::bus::EventBus,
-    _vfs_mount: &crate::infra::vfs::VfsMount,
+    vfs_mount: &crate::infra::vfs::VfsMount,
     active_character_id: &str,
 ) -> String {
-    let name_trimmed = skin_name.trim();
     let root = crate::infra::loader::paths::get_project_root();
     let character_dir = root.join("Characters").join(active_character_id);
     let clothing_dir = character_dir.join("Clothing");
@@ -341,94 +404,64 @@ fn change_avatar_skin(
             }
         }
     }
+    candidates.sort();
 
     if candidates.is_empty() {
         return serde_json::json!({
             "success": false,
             "error": format!("No valid skin assets found for character '{}'", active_character_id),
-        }).to_string();
+        })
+        .to_string();
     }
 
-    // Match requested skin or choose a different valid skin when unspecified
-    let selected_path = if name_trimmed.is_empty() {
-        // Unspecified request: pick the first skin that differs from current,
-        // or the only skin if there's just one
-        if candidates.len() == 1 {
-            candidates[0].clone()
-        } else {
-            // Read current skin from loaded config to find a different one
-            let current_config = crate::infra::loader::config::load_runtime_config(
-                &crate::infra::loader::paths::get_config_dir(),
-            )
-            .unwrap_or_default();
-            let current_skin = &current_config.companion.skin;
-            let different = candidates.iter().find(|c| {
-                let rel = c
-                    .strip_prefix(&character_dir)
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                !current_skin.is_empty() && !rel.contains(current_skin.as_str())
-            });
-            different.cloned().unwrap_or(candidates[0].clone())
-        }
-    } else {
-        let name_lower = name_trimmed.to_lowercase();
-        let matched = candidates.iter().find(|path| {
-            let folder_name = path
-                .parent()
-                .and_then(|p| p.file_name())
-                .map(|f| f.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            let file_name = path
-                .file_name()
-                .map(|f| f.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            folder_name.contains(&name_lower) || file_name.contains(&name_lower)
-        });
-        match matched {
-            Some(p) => p.clone(),
-            None => {
-                let available_names: Vec<String> = candidates
-                    .iter()
-                    .filter_map(|p| {
-                        p.parent()
-                            .and_then(|parent| parent.file_name())
-                            .map(|f| f.to_string_lossy().into_owned())
-                    })
-                    .collect();
-                return serde_json::json!({
-                    "success": false,
-                    "error": format!("No matching skin found for '{}'. Available skins: {:?}", name_trimmed, available_names),
-                }).to_string();
-            }
+    let current_config = crate::infra::loader::config::load_runtime_config(
+        &crate::infra::loader::paths::get_config_dir(),
+    )
+    .unwrap_or_default();
+    let selected_path = match select_skin_candidate(
+        &candidates,
+        &character_dir,
+        &current_config.companion.skin,
+        skin_name,
+    ) {
+        Ok(path) => path,
+        Err(error) => {
+            return serde_json::json!({
+                "success": false,
+                "error": error,
+            })
+            .to_string()
         }
     };
 
-    // Compute relative path from character root
-    let rel_path = match selected_path.strip_prefix(&character_dir) {
-        Ok(p) => p.to_string_lossy().replace('\\', "/"),
-        Err(_) => {
+    let rel_path = match relative_skin_path(&character_dir, &selected_path) {
+        Some(path) => path,
+        None => {
             return serde_json::json!({
                 "success": false,
                 "error": "Failed to resolve relative skin path for character",
-            }).to_string();
+            })
+            .to_string();
         }
     };
 
-    // Persist through the authoritative config path (same persistence as Step 1)
-    if let Err(e) = crate::infra::loader::config::update_skin_in_settings(&rel_path) {
-        return serde_json::json!({
-            "success": false,
-            "error": format!("Failed to persist skin: {}", e),
-        }).to_string();
-    }
-
-    // Emit authoritative skin-changed event (single emission, same contract as Step 1)
-    event_bus.emit(crate::interface::event_types::AppEvent::Ui(
-        crate::interface::event_types::UiEvent::SkinChanged {
-            path: rel_path.clone(),
-        },
-    ));
+    let mut result = match crate::runtime::settings::config::apply_skin_change(
+        vfs_mount,
+        event_bus,
+        active_character_id,
+        &rel_path,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            return serde_json::json!({
+                "success": false,
+                "error": error.to_string(),
+            })
+            .to_string()
+        }
+    };
 
     let skin_stem = selected_path
         .file_stem()
@@ -436,13 +469,8 @@ fn change_avatar_skin(
         .to_string_lossy()
         .to_string();
 
-    serde_json::json!({
-        "success": true,
-        "skin_path": rel_path,
-        "skin_name": skin_stem,
-        "character_id": active_character_id,
-    })
-    .to_string()
+    result["skin_name"] = serde_json::Value::String(skin_stem);
+    result.to_string()
 }
 
 // ── Tool 5: Manage Todos ─────────────────────────────────────────────────────
@@ -466,13 +494,13 @@ pub(crate) fn set_system_volume_for_capability(volume_percent: i32) -> String {
     set_system_volume(volume_percent)
 }
 
-pub(crate) fn change_avatar_skin_for_capability(
+pub(crate) async fn change_avatar_skin_for_capability(
     skin_name: &str,
     event_bus: &crate::interface::bus::EventBus,
     vfs_mount: &crate::infra::vfs::VfsMount,
     active_character_id: &str,
 ) -> String {
-    change_avatar_skin(skin_name, event_bus, vfs_mount, active_character_id)
+    change_avatar_skin(skin_name, event_bus, vfs_mount, active_character_id).await
 }
 
 pub(crate) fn open_elaina_browser_for_capability(
@@ -579,5 +607,50 @@ fn manage_todos(action: &str, task_text: &str, task_index: i32) -> String {
     match std::fs::write(&todo_path, file_content) {
         Ok(_) => msg,
         Err(e) => format!("Error saving Characters/Elaina/World/TODO.md: {}", e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{relative_skin_path, select_skin_candidate};
+    use std::path::PathBuf;
+
+    #[test]
+    fn unspecified_skin_selects_a_different_portable_path() {
+        let character_dir = PathBuf::from("Characters").join("Elaina");
+        let current = character_dir.join("Clothing").join("书店").join("书店.psd");
+        let alternate = character_dir
+            .join("Clothing")
+            .join("咖啡店")
+            .join("咖啡店.psd");
+        let candidates = vec![current, alternate];
+
+        let selected =
+            select_skin_candidate(&candidates, &character_dir, "Clothing/书店/书店.psd", "")
+                .expect("selection");
+
+        assert_eq!(
+            relative_skin_path(&character_dir, &selected).as_deref(),
+            Some("Clothing/咖啡店/咖啡店.psd")
+        );
+    }
+
+    #[test]
+    fn named_skin_matches_folder_name() {
+        let character_dir = PathBuf::from("Characters").join("Elaina");
+        let expected = character_dir
+            .join("Clothing")
+            .join("咖啡店")
+            .join("咖啡店.psd");
+        let candidates = vec![
+            character_dir.join("Clothing").join("书店").join("书店.psd"),
+            expected.clone(),
+        ];
+
+        assert_eq!(
+            select_skin_candidate(&candidates, &character_dir, "", "咖啡店")
+                .expect("named selection"),
+            expected
+        );
     }
 }

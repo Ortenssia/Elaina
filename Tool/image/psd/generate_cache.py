@@ -2,13 +2,17 @@ import sys
 import json
 from pathlib import Path
 
-def generate_cache(skin_path_relative: str):
+def generate_cache(skin_path_relative: str, character_id: str = "Elaina"):
     if not skin_path_relative:
         print("Error: No skin path specified")
         sys.exit(1)
-        
+
+    if not character_id or character_id in {".", ".."} or "/" in character_id or "\\" in character_id:
+        print("Error: Invalid character id")
+        sys.exit(1)
+
     project_root = Path(__file__).resolve().parent.parent.parent.parent
-    psd_path = project_root / "Characters" / "Elaina" / skin_path_relative
+    psd_path = project_root / "Characters" / character_id / skin_path_relative
     if not psd_path.exists():
         print(f"Error: PSD file not found at {psd_path}")
         sys.exit(1)
@@ -181,6 +185,6 @@ def generate_cache(skin_path_relative: str):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python generate_cache.py <skin_path_relative>")
+        print("Usage: python generate_cache.py <skin_path_relative> [character_id]")
         sys.exit(1)
-    generate_cache(sys.argv[1])
+    generate_cache(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "Elaina")

@@ -65,6 +65,14 @@ export const listenTtsActivationState = (handler: (state: TtsActivationState) =>
     handler(payload.TtsActivationState as TtsActivationState);
   });
 
+export const listenForSkinChanges = (handler: (path: string) => void) =>
+  listen("ui-event", (event) => {
+    const payload = parsePayload(event.payload);
+    if (!payload || typeof payload !== "object" || !("SkinChanged" in payload)) return;
+    const path = String((payload.SkinChanged as { path?: string }).path ?? "");
+    if (path) handler(path);
+  });
+
 export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers) => {
   const unObject = await listen("object-event", (event) => {
     const payload = parsePayload(event.payload);

@@ -1261,7 +1261,6 @@ impl AvatarSkinCapability {
                 name: "Change Avatar Skin".into(),
                 input_schema: json!({
                     "type": "object",
-                    "required": ["skin_name"],
                     "properties": {
                         "skin_name": {
                             "type": "string",
@@ -1287,7 +1286,7 @@ impl AvatarSkinCapability {
                     "ui_category": "renderer",
                     "agent_usable": true,
                     "requires_grant": false,
-                    "execution_model": "fire_and_forget",
+                    "execution_model": "sync",
                 }),
             },
             event_bus,
@@ -1324,9 +1323,11 @@ impl Capability for AvatarSkinCapability {
                 &bus,
                 &vfs,
                 &active_character_id,
-            );
+            )
+            .await;
             // Parse structured result for the capability output
-            let payload: Value = serde_json::from_str(&result).unwrap_or(json!({ "result": result }));
+            let payload: Value =
+                serde_json::from_str(&result).unwrap_or(json!({ "result": result }));
             Ok(CapabilityOutput {
                 payload,
                 artifacts: vec![],

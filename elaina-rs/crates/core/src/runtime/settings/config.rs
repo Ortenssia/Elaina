@@ -2,12 +2,85 @@ use crate::infra::loader::config::{
     load_runtime_config, save_runtime_config_vfs, update_skin_in_settings_vfs, RuntimeConfig,
 };
 use crate::infra::loader::paths::{get_config_dir, get_project_root, list_available_skins};
+use crate::infra::vfs::{VfsMount, VfsNode, VfsPath};
 use crate::interface::command::AppCommand;
-use crate::renderer::resource::ensure_psd_cache;
+use crate::interface::event_types::{AppEvent, UiEvent};
+use crate::renderer::resource::ensure_psd_cache_for_character;
 use crate::service::agent::web_search::clear_browser_page_cache;
 use crate::{AppError, Result};
 
 use super::super::helpers::*;
+
+pub(crate) fn normalize_skin_path(skin_path: &str) -> Result<String> {
+    let normalized = skin_path.trim().replace('\\', "/");
+    if normalized.is_empty() || normalized.starts_with('/') {
+        return Err(AppError::Parse("Skin path must be relative".into()));
+    }
+
+    let segments: Vec<&str> = normalized.split('/').collect();
+    if segments.iter().any(|segment| {
+        segment.is_empty() || *segment == "." || *segment == ".." || segment.contains(':')
+    }) {
+        return Err(AppError::Parse(
+            "Skin path contains invalid components".into(),
+        ));
+    }
+    if segments.first() != Some(&"Clothing") || !normalized.to_ascii_lowercase().ends_with(".psd") {
+        return Err(AppError::Parse(
+            "Skin path must identify a PSD under Clothing/".into(),
+        ));
+    }
+    Ok(segments.join("/"))
+}
+
+fn validate_character_id(character_id: &str) -> Result<&str> {
+    let trimmed = character_id.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+    {
+        return Err(AppError::Parse("Invalid active character id".into()));
+    }
+    Ok(trimmed)
+}
+
+pub(crate) async fn apply_skin_change(
+    vfs: &VfsMount,
+    event_bus: &crate::interface::bus::EventBus,
+    character_id: &str,
+    skin_path: &str,
+) -> Result<serde_json::Value> {
+    let character_id = validate_character_id(character_id)?.to_string();
+    let skin_path = normalize_skin_path(skin_path)?;
+    let asset_path = VfsPath::new(format!("/characters/{character_id}/{skin_path}"));
+    if !vfs.exists(&asset_path).await.unwrap_or(false) {
+        return Err(AppError::NotFound(format!(
+            "Skin asset does not exist: {character_id}/{skin_path}"
+        )));
+    }
+
+    let cache_character = character_id.clone();
+    let cache_skin = skin_path.clone();
+    tokio::task::spawn_blocking(move || {
+        ensure_psd_cache_for_character(&cache_character, &cache_skin)
+    })
+    .await
+    .map_err(|error| AppError::Other(format!("PSD cache task failed: {error}")))??;
+
+    update_skin_in_settings_vfs(vfs, &skin_path).await?;
+    event_bus.emit(AppEvent::Ui(UiEvent::SkinChanged {
+        path: skin_path.clone(),
+    }));
+
+    Ok(serde_json::json!({
+        "success": true,
+        "skin_path": skin_path,
+        "character_id": character_id,
+    }))
+}
 
 impl super::super::AppRuntime {
     pub(super) fn dispatch_config_read(
@@ -88,28 +161,16 @@ impl super::super::AppRuntime {
                     Ok(p) => p,
                     Err(e) => return Some(Err(e)),
                 };
-                // Validate skin asset before mutating any state
-                if let Err(e) = ensure_psd_cache(skin_path) {
-                    return Some(Err(e));
-                }
-                // Persist the skin through the backend configuration owner
-                if let Err(e) = update_skin_in_settings_vfs(&self.vfs_mount, skin_path).await {
-                    return Some(Err(e));
-                }
                 let active_character = self.get_active_character_id();
-                // Emit authoritative skin-changed event after persistence succeeds
-                self.event_bus
-                    .emit(crate::interface::event_types::AppEvent::Ui(
-                        crate::interface::event_types::UiEvent::SkinChanged {
-                            path: skin_path.to_string(),
-                        },
-                    ));
-                // Return canonical result with enough data for consumers
-                Some(Ok(serde_json::json!({
-                    "success": true,
-                    "skin_path": skin_path,
-                    "character_id": active_character,
-                })))
+                Some(
+                    apply_skin_change(
+                        &self.vfs_mount,
+                        &self.event_bus,
+                        &active_character,
+                        skin_path,
+                    )
+                    .await,
+                )
             }
             "clear_browser_page_cache" => {
                 let (path, removed_files) = clear_browser_page_cache().ok()?;
@@ -144,5 +205,25 @@ impl super::super::AppRuntime {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_skin_path;
+
+    #[test]
+    fn normalize_skin_path_uses_portable_separators() {
+        assert_eq!(
+            normalize_skin_path(r"Clothing\书店\书店.psd").expect("normalize"),
+            "Clothing/书店/书店.psd"
+        );
+    }
+
+    #[test]
+    fn normalize_skin_path_rejects_escape_and_non_psd_paths() {
+        assert!(normalize_skin_path("../Config/setting.yaml").is_err());
+        assert!(normalize_skin_path("Clothing/demo/model.png").is_err());
+        assert!(normalize_skin_path("C:/Characters/Elaina/demo.psd").is_err());
     }
 }

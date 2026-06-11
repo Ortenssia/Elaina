@@ -459,6 +459,39 @@ next update begins.
   repository-owned default profile receives the safe capability migration.
 - Commit: `fix(agent): migrate safe default profile capabilities`
 
+### Close-out update 2: unified wardrobe operation and window projection
+
+- Changed:
+  - Settings and Agent wardrobe callers now share
+    `runtime::settings::config::apply_skin_change`.
+  - The shared operation validates portable relative paths and active-character
+    assets, prepares the PSD cache off the async runtime thread, persists through
+    VFS, and emits exactly one `SkinChanged` event.
+  - Agent selection normalizes Windows separators and selects a different skin
+    for an unspecified request whenever an alternative exists.
+  - `skin_name` is optional in the LLM schema, and the capability now reports a
+    synchronous result instead of fire-and-forget success.
+  - Renderer cache lookup and the PSD cache script accept the active character
+    id instead of assuming `Elaina`.
+  - SettingsWindow listens for authoritative skin changes and synchronizes its
+    current selection and general Save model after agent-driven changes.
+- Verified:
+  - Wardrobe path/selection regression tests: 4 passed.
+  - `cargo test -p elaina-core`: 424 passed, 7 ignored.
+  - `cargo check --workspace`: passed.
+  - `npm --prefix elaina-rs/Web run build`: passed, including protocol,
+    managed-window, speech lifecycle, release, Linux, and core-boundary gates.
+  - `python Tool/image/psd/generate_cache.py
+    "Clothing/咖啡店/咖啡店.psd" Elaina`: succeeded and regenerated the cache.
+  - `git diff --check`: passed.
+- Real-run result: Pending rebuilt Tauri application acceptance.
+- Startup sync result: Pending final debug/release deployment.
+- Problems encountered: The prior cache script embedded the Elaina character
+  directory; its optional character argument remains backward-compatible.
+- Remaining risks/follow-up: Native Settings and dialogue interaction still
+  require Step 4 acceptance.
+- Commit: `fix(wardrobe): unify authoritative skin changes`
+
 | Step | State | Verification | Commit | Remaining risk |
 |---|---|---|---|---|
 | 1. Authoritative wardrobe write | ✅ Done | ✅ Passed (418 tests, cargo check, protocol, window-shell) | `b2335dd` | Event/result contract working; need end-to-end native UI confirmation |
