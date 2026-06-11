@@ -31,6 +31,7 @@ pub fn write_world_artifact(
         title,
         content,
         source_url,
+        None,
     ) {
         Ok(path) => format!(
             "Saved Elaina World artifact to {}. World stores action artifacts; Memora remains the memory home.",
@@ -45,6 +46,7 @@ pub fn write_world_artifact_record(
     title: &str,
     content: &str,
     source_url: Option<&str>,
+    custom_filestem: Option<&str>,
 ) -> Result<String, String> {
     write_world_artifact_in_world(
         &crate::infra::loader::paths::get_elaina_world_dir(),
@@ -52,6 +54,7 @@ pub fn write_world_artifact_record(
         title,
         content,
         source_url,
+        custom_filestem,
     )
 }
 
@@ -199,6 +202,7 @@ fn write_world_artifact_in_world(
     title: &str,
     content: &str,
     source_url: Option<&str>,
+    custom_filestem: Option<&str>,
 ) -> Result<String, String> {
     let kind = normalize_kind(kind)?;
     let title = title.trim();
@@ -223,11 +227,15 @@ fn write_world_artifact_in_world(
         .map_err(|error| format!("failed to create artifact directory: {}", error))?;
 
     let now = Utc::now();
-    let file_stem = format!(
-        "{}_{}",
-        now.format("%Y%m%d_%H%M%S"),
-        sanitize_title_for_file(title)
-    );
+    let file_stem = if let Some(stem) = custom_filestem.filter(|s| !s.is_empty()) {
+        stem.to_string()
+    } else {
+        format!(
+            "{}_{}",
+            now.format("%Y%m%d_%H%M%S"),
+            sanitize_title_for_file(title)
+        )
+    };
     let path = unique_artifact_path(&kind_dir, &file_stem);
     let body = render_artifact_markdown(&kind, title, content, source_url.as_deref(), now);
     std::fs::write(&path, body)
@@ -622,6 +630,7 @@ mod tests {
             "Example Page",
             "Captured passage.",
             Some("https://example.com/page"),
+            None,
         )
         .expect("write artifact");
 
@@ -635,7 +644,7 @@ mod tests {
     #[test]
     fn rejects_unknown_or_path_like_kind() {
         let world_dir = test_world_dir("kind");
-        let error = write_world_artifact_in_world(&world_dir, "../note", "Title", "Body", None)
+        let error = write_world_artifact_in_world(&world_dir, "../note", "Title", "Body", None, None)
             .expect_err("reject traversal-like kind");
         assert!(error.contains("kind must be one of"));
     }
@@ -643,7 +652,7 @@ mod tests {
     #[test]
     fn list_artifacts_formats_relative_paths() {
         let world_dir = test_world_dir("list");
-        write_world_artifact_in_world(&world_dir, "note", "First Note", "Body", None)
+        write_world_artifact_in_world(&world_dir, "note", "First Note", "Body", None, None)
             .expect("write note");
         let entries = list_world_artifacts_in_world(&world_dir, Some("note"), 20).expect("list");
 
@@ -656,7 +665,7 @@ mod tests {
     #[test]
     fn read_artifact_rejects_path_escape() {
         let world_dir = test_world_dir("escape");
-        write_world_artifact_in_world(&world_dir, "note", "Safe", "Body", None)
+        write_world_artifact_in_world(&world_dir, "note", "Safe", "Body", None, None)
             .expect("write note");
         let outside = world_dir.join("outside_elaina_artifact.md");
         std::fs::write(&outside, "outside").expect("write outside");
@@ -669,9 +678,9 @@ mod tests {
     #[test]
     fn repeated_writes_do_not_overwrite_existing_artifact() {
         let world_dir = test_world_dir("collision");
-        let first = write_world_artifact_in_world(&world_dir, "draft", "Same", "First", None)
+        let first = write_world_artifact_in_world(&world_dir, "draft", "Same", "First", None, None)
             .expect("first write");
-        let second = write_world_artifact_in_world(&world_dir, "draft", "Same", "Second", None)
+        let second = write_world_artifact_in_world(&world_dir, "draft", "Same", "Second", None, None)
             .expect("second write");
 
         assert_ne!(first, second);
@@ -692,6 +701,7 @@ mod tests {
             "Rendered Page",
             "The browser captured a moonlit interface with a clear violet action panel.",
             None,
+            None,
         )
         .expect("write matching artifact");
         write_world_artifact_in_world(
@@ -699,6 +709,7 @@ mod tests {
             "observation",
             "Other Page",
             "The browser captured a plain settings panel.",
+            None,
             None,
         )
         .expect("write nonmatching artifact");
@@ -714,9 +725,9 @@ mod tests {
     #[test]
     fn search_artifacts_respects_kind_filter() {
         let world_dir = test_world_dir("kind-search");
-        write_world_artifact_in_world(&world_dir, "note", "Note", "shared keyword", None)
+        write_world_artifact_in_world(&world_dir, "note", "Note", "shared keyword", None, None)
             .expect("write note");
-        write_world_artifact_in_world(&world_dir, "draft", "Draft", "shared keyword", None)
+        write_world_artifact_in_world(&world_dir, "draft", "Draft", "shared keyword", None, None)
             .expect("write draft");
 
         let hits = search_world_artifacts_in_world(&world_dir, "shared", Some("draft"), 10)
@@ -735,6 +746,7 @@ mod tests {
             "Context Page",
             "Saved page body",
             Some("https://example.com"),
+            None,
         )
         .expect("write artifact");
 
@@ -760,6 +772,7 @@ mod tests {
             "note",
             "Searchable Note",
             "An action-created World note about citrine weather.",
+            None,
             None,
         )
         .expect("write artifact");

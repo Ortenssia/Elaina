@@ -93,9 +93,24 @@ impl AppRuntime {
             return Err(crate::AppError::Other("Empty response received for diary generation".into()));
         }
 
-        // 5. Save the diary entry as a World artifact (kind: diary, title: Elaina's Diary - YYYY-MM-DD)
+        // 5. Save the diary entry as a World artifact with human-readable sequential naming
         let artifact_title = format!("Elaina's Diary - {}", today_str);
-        write_world_artifact_record("diary", &artifact_title, &diary_content, None).map_err(crate::AppError::Other)?;
+
+        // Count existing diary entries for sequential naming
+        let diary_dir = crate::infra::loader::paths::get_elaina_world_dir()
+            .join("Artifacts")
+            .join("diary");
+        let day_number = if diary_dir.exists() {
+            std::fs::read_dir(&diary_dir)
+                .map(|entries| entries.filter_map(|e| e.ok()).count())
+                .unwrap_or(0)
+                + 1
+        } else {
+            1
+        };
+        let custom_filestem = format!("魔女の日記Day{}", day_number);
+
+        write_world_artifact_record("diary", &artifact_title, &diary_content, None, Some(&custom_filestem)).map_err(crate::AppError::Other)?;
 
         // 6. Reflection prompting
         let reflection_system = "你是一个后台分析引擎。你需要分析伊蕾娜（Elaina）今天的日记内容以及她的内心独白，提炼出她的自我反思总结（reflection_summary）和新的成长印记（growth_markers）。

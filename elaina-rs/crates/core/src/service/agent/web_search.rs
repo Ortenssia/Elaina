@@ -94,6 +94,7 @@ pub async fn clip_web_page_to_world(url: &str, note: Option<&str>) -> String {
         &result.title,
         &content,
         Some(&result.url),
+        None,
     ) {
         Ok(path) => format!(
             "Saved web page as Elaina World web_clip: {}\nTitle: {}\nURL: {}\nTruncated: {}\n{}",

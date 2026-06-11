@@ -210,9 +210,14 @@ fn ensure_psd_dependencies(root: &Path) -> Result<()> {
     let requirements = root.join("requirements-psd.txt");
 
     // Quick check: try importing psd_tools
-    let check_result = std::process::Command::new(&python_exe)
-        .args(["-c", "import psd_tools, numpy"])
-        .output();
+    let mut check_cmd = std::process::Command::new(&python_exe);
+    check_cmd.args(["-c", "import psd_tools, numpy"]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        check_cmd.creation_flags(0x08000000);
+    }
+    let check_result = check_cmd.output();
 
     match check_result {
         Ok(output) if output.status.success() => return Ok(()),
