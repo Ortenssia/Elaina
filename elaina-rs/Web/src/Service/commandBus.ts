@@ -1575,6 +1575,7 @@ export const commandBus = {
   resetLifeState: () =>
     dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", {
       action: "reset_life_state",
+      confirmation: "RESET_LIFE_STATE",
     }),
 
   readWorldArtifact: (path: string) =>

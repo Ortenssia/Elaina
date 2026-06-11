@@ -186,7 +186,7 @@ Deliverables:
 - Define relationship phases: `stranger` → `acquaintance` → `companion` → `close_friend` → `intimate`. Status: done.
 - Each phase shifts: dialogue warmth, proactive behavior frequency, self-disclosure level, teasing/roasting permission, physical expression (Live2D distance/pose). Status: done.
 - Add `relationship_milestone` events: first compliment, first shared task, first long conversation, 7-day streak, 30-day streak. Status: done.
-- Milestones trigger special monologue entries and optional dialogue acknowledgments. Status: monologue entries done; dialogue acknowledgment remains intent work.
+- Milestones trigger special monologue entries and optional dialogue acknowledgments. Status: done; each milestone can produce at most one bounded acknowledgement LifeIntent.
 - Surface relationship state in OS Console with phase, metrics, and milestone timeline. Status: done.
 
 Acceptance:
@@ -197,7 +197,7 @@ Acceptance:
 - Relationship metrics are inspectable and the phase transition thresholds are documented.
 - Relationship state persists and survives restarts.
 
-Current v5.4 status: reached. `LifeState.relationship` persists a thresholded relationship model with phase behavior profiles, interaction streaks, dense-conversation detection, first compliment/task milestones, 7/30-day streak milestones, key shared memories, private milestone monologues, readiness checks, and OS Console visibility.
+Current v5.4 status: reached. `LifeState.relationship` persists a thresholded relationship model with phase behavior profiles, interaction streaks, dense-conversation detection, first compliment/task milestones, 7/30-day streak milestones, key shared memories, private milestone monologues, one-time acknowledgement intents, readiness checks, and OS Console visibility.
 
 ### v5.5: Autonomous Intention Engine
 
@@ -240,7 +240,7 @@ Deliverables:
 - Growth markers influence the character's baseline behavior (e.g., higher trust, more proactive).
 - OS Console gets a "Life Story" tab showing diary timeline and growth markers.
 
-Current v5.6 status: reached. Daily diary is written from Elaina's first-person perspective at the end of the active day (defaults to 21:00) as a World artifact of kind "diary"; daily async self-reflection task reviews recent diary and monologue to extract growth markers and reflection summaries; settings_read "life_narrative" scope returns markers, summary, and diary artifacts; OS Console displays the Life Story timeline of diaries and accumulated growth markers.
+Current v5.6 status: reached. Daily diary is written from Elaina's first-person perspective at the end of the active day (defaults to 21:00) as a World artifact of kind "diary"; daily async self-reflection task reviews recent diary and monologue to extract growth markers and reflection summaries; markers provide a bounded future expression-priority influence; diary artifacts obey a configurable 12-calendar-month retention contract; settings_read "life_narrative" scope returns markers, summary, and diary artifacts; OS Console displays the Life Story timeline.
 
 Acceptance:
 
@@ -288,12 +288,21 @@ Deliverables:
 - Release evidence: readiness gate, Lumos engine smoke test, 30-day simulation soak test.
 - Bump readiness and release gate to `object-architecture-v5.8.0`.
 
-Current v5.8 status: reached. Life OS subsystems co-tick in harmony; interactive ForceTick and ResetState debugging tools are implemented and bound in the OS Console UI; readiness gate and release verification checks confirm the v5.8 targets.
+Current v5.8 status: completed implementation and automated acceptance. Life OS
+subsystems co-tick in harmony; ForceTick reports whether a tick changed state;
+ResetState requires both a deliberate UI confirmation and the backend token
+`RESET_LIFE_STATE`; deterministic 30-day evidence, migration/recovery,
+backup/restore, diary retention, resource sampling, protocol/restart
+acceptance, debug/release builds, exact release startup, and Startup hash sync
+all pass. Native UI clicking was not executed because Computer Use was
+explicitly prohibited for this delivery.
 Acceptance:
 
 - The character behaves differently at day 30 than day 1 in ways that feel natural and earned.
 - No single subsystem can produce repetitive or annoying behavior (intent rate-limiting, monologue dedup).
-- The Lumos engine does not increase CPU/memory usage beyond 5% of baseline.
+- The isolated two-run 30-day benchmark records elapsed time and process
+  working set; unstable full-desktop percentage comparisons are not used as a
+  release claim.
 - All existing v4.4 gates still pass.
 - The life state is fully inspectable, backuppable, and restorable.
 

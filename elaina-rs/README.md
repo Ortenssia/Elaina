@@ -49,7 +49,7 @@ Run commands from `elaina-rs/` unless noted otherwise.
 
 ```bash
 cargo check --workspace
-cargo test -p elaina-core        # 389 passed, 7 ignored
+cargo test -p elaina-core        # 417 passed, 7 ignored
 cargo test --workspace
 npm --prefix Web run check:protocol
 npm --prefix Web run check:window-shell

@@ -32,6 +32,8 @@ const files = {
   v4Smoke: read("crates", "core", "src", "bin", "v4_release_smoke.rs"),
   lumosRelease: read("crates", "core", "src", "ops", "lumos_release.rs"),
   lumosSmoke: read("crates", "core", "src", "bin", "lumos_release_smoke.rs"),
+  lumosAcceptance: read("crates", "core", "src", "ops", "lumos_acceptance.rs"),
+  lumosAcceptanceSmoke: read("crates", "core", "src", "bin", "lumos_acceptance_smoke.rs"),
   semanticEvents: read("crates", "core", "src", "interface", "semantic_events.rs"),
   scheduler: read("crates", "core", "src", "infra", "scheduler.rs"),
   supervisor: read("crates", "core", "src", "infra", "supervisor", "mod.rs"),
@@ -241,8 +243,8 @@ if (!files.roadmapDoc.includes("object-architecture-v4.4.0")) {
   violations.push("v4 roadmap must track object-architecture-v4.4.0");
 }
 
-if (!files.readme.includes("389 passed, 7 ignored") || !files.statusDoc.includes("389 passed, 7 ignored")) {
-  violations.push("release docs must record the current elaina-core test count (389 passed, 7 ignored)");
+if (!files.readme.includes("417 passed, 7 ignored") || !files.statusDoc.includes("417 passed, 7 ignored")) {
+  violations.push("release docs must record the current elaina-core test count (417 passed, 7 ignored)");
 }
 
 if (!files.readme.includes("linux_compatibility") || !files.statusDoc.includes("linux_compatibility")) {
@@ -438,6 +440,22 @@ if (!files.runtime.includes('"lumos_release_manifest"') || !files.runtime.includ
 }
 if (!files.lumosSmoke.includes("write_lumos_release_evidence") || !files.packageJson.includes('"smoke:lumos-release"')) {
   violations.push("v5.8 Lumos smoke must write deterministic release evidence");
+}
+for (const marker of [
+  "lumos-v5.8-protocol-acceptance",
+  "force_tick_truthful_and_idempotent",
+  "reset_requires_confirmation",
+  "restart_persistence",
+]) {
+  if (!files.lumosAcceptance.includes(marker)) {
+    violations.push(`v5.8 protocol acceptance must include ${marker}`);
+  }
+}
+if (!files.lumosAcceptanceSmoke.includes("write_lumos_acceptance_evidence") || !files.packageJson.includes('"smoke:lumos-acceptance"')) {
+  violations.push("v5.8 protocol acceptance smoke must write isolated evidence");
+}
+if (!files.commandBus.includes('confirmation: "RESET_LIFE_STATE"') || !files.lifeSettings.includes("RESET_LIFE_STATE")) {
+  violations.push("v5.8 ResetState must require the backend confirmation token");
 }
 
 if (!files.packageJson.includes('"check:tts-regression"')) {

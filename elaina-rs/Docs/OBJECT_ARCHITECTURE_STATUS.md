@@ -16,13 +16,16 @@ Latest full project-health verification: 2026-06-11.
   release, Linux compatibility, and core-boundary gates.
 - `cargo fmt --check`: passed.
 - `cargo check --workspace`: passed.
-- `cargo test -p elaina-core`: 389 passed, 7 ignored.
+- `cargo test -p elaina-core`: 417 passed, 7 ignored.
 - `cargo test --workspace`: passed, including 2 Tauri tests.
 - Debug and release Tauri builds: passed.
-- Release executable remained alive and responsive beyond 60 seconds.
-- Startup release/debug artifacts matched their source SHA-256 hashes.
-- Native settings interaction remains unverified because the Computer Use
-  plugin could not initialize.
+- Exact release executable remained alive through a 60-second process sample
+  at approximately 36 MB working set; production LifeState stayed unchanged.
+- Startup release artifact matched source SHA-256
+  `47DA42BE159E2537221CBD472AD327F12626F509A85A55A4DFB198D9F972C75F`.
+- Native settings clicking was not executed because the user explicitly
+  prohibited Computer Use. The same flows passed through the governed
+  protocol acceptance smoke.
 
 ## Current Architecture
 
@@ -45,6 +48,11 @@ Latest full project-health verification: 2026-06-11.
   proactive-mode policy; **Focus/Quiet** suppress non-critical intentions.
 - Daily rhythm, internal monologue, narrative, environment awareness, and
   relationship state co-tick under the Lumos engine.
+- Deterministic 30-day evidence passed all 11 invariants with stable hash
+  `0471A88E8B7EB78D`.
+- Protocol acceptance passed environment permission, truthful/idempotent
+  ForceTick, diary retry visibility, LifeIntent terminal history, restart
+  persistence, and confirmed ResetState.
 - Current Life OS direction remains in
   [V5_ROADMAP.md](./programs/V5_ROADMAP.md).
 
@@ -95,10 +103,11 @@ Latest full project-health verification: 2026-06-11.
 
 ## Known Release Risks
 
-- Full native desktop UI acceptance is blocked until Computer Use initializes
-  reliably.
+- Native desktop UI clicking is intentionally unverified in this delivery
+  because Computer Use was prohibited.
 - The frontend main JavaScript chunk remains approximately 722 KB.
-- CodeGraph currently uses the slower WASM SQLite backend.
+- CodeGraph index reads currently fail with `database disk image is malformed`;
+  exact-file fallback was used after the required structural lookup attempts.
 - Windows incremental compilation falls back from hard links to copies.
 - Linux packaged artifact and launch verification remain incomplete.
 

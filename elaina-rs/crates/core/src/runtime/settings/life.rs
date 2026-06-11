@@ -111,14 +111,23 @@ impl super::super::AppRuntime {
                     .get("granted")
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
-                if let Ok(mut engine) = self.lumos.write() {
-                    engine.state.environment.permission_granted = granted;
-                    if !granted {
-                        engine.state.environment.screen_context = None;
-                    }
-                    if let Err(e) = engine.persist_state() {
-                        tracing::warn!("Failed to persist life state when updating environment permission: {e}");
-                    }
+                let persist_result = self
+                    .lumos
+                    .write()
+                    .map_err(|_| crate::AppError::Other("Lumos state lock poisoned".to_string()))
+                    .and_then(|mut engine| {
+                        let previous = engine.state.environment.clone();
+                        engine.state.environment.permission_granted = granted;
+                        if !granted {
+                            engine.state.environment.screen_context = None;
+                        }
+                        engine.persist_state().map_err(|error| {
+                            engine.state.environment = previous;
+                            crate::AppError::Other(error)
+                        })
+                    });
+                if let Err(error) = persist_result {
+                    return Some(Err(error));
                 }
                 let env = self
                     .lumos
@@ -137,6 +146,12 @@ impl super::super::AppRuntime {
                 })))
             }
             "force_life_tick" => {
+                let before_tick_count = self
+                    .lumos
+                    .read()
+                    .ok()
+                    .map(|engine| engine.state.tick_count)
+                    .unwrap_or(0);
                 let (pending, diary_due, today_str) = self.tick_lumos_impl();
                 self.enqueue_life_intents(pending);
                 if diary_due {
@@ -151,8 +166,16 @@ impl super::super::AppRuntime {
                     .map(|engine| engine.state.environment.clone())
                     .unwrap_or_default();
                 let policy = env.policy();
+                let after_tick_count = self
+                    .lumos
+                    .read()
+                    .ok()
+                    .map(|engine| engine.state.tick_count)
+                    .unwrap_or(before_tick_count);
                 Some(Ok(serde_json::json!({
                     "success": true,
+                    "tick_changed": after_tick_count > before_tick_count,
+                    "tick_count": after_tick_count,
                     "presence": env.presence,
                     "last_active_at": env.last_active_at,
                     "screen_context": env.screen_context,
@@ -162,11 +185,30 @@ impl super::super::AppRuntime {
                 })))
             }
             "reset_life_state" => {
-                if let Ok(mut engine) = self.lumos.write() {
-                    engine.state = crate::domain::life::state::LifeState::default();
-                    if let Err(e) = engine.persist_state() {
-                        tracing::warn!("Failed to persist reset life state: {e}");
-                    }
+                let confirmed = command
+                    .payload
+                    .get("confirmation")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("RESET_LIFE_STATE");
+                if !confirmed {
+                    return Some(Err(crate::AppError::PermissionDenied(
+                        "reset_life_state requires confirmation token RESET_LIFE_STATE".into(),
+                    )));
+                }
+                let reset_result = self
+                    .lumos
+                    .write()
+                    .map_err(|_| crate::AppError::Other("Lumos state lock poisoned".to_string()))
+                    .and_then(|mut engine| {
+                        let previous = engine.state.clone();
+                        engine.state = crate::domain::life::state::LifeState::default();
+                        engine.persist_state().map_err(|error| {
+                            engine.state = previous;
+                            crate::AppError::Other(error)
+                        })
+                    });
+                if let Err(error) = reset_result {
+                    return Some(Err(error));
                 }
                 Some(Ok(serde_json::json!({
                     "success": true

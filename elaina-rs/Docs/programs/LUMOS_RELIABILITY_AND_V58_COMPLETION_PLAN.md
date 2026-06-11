@@ -699,6 +699,13 @@ verify -> update this record -> commit "test(lumos): add v5.8 release evidence"
 
 ### Phase 6: Real-Run Acceptance And Documentation Truth
 
+Status: Complete.
+
+Execution note: the user explicitly prohibited Computer Use for this delivery.
+Native click automation is therefore replaced by an isolated protocol-level
+acceptance smoke plus exact release-process startup, restart, state, and hash
+verification. No UI interaction result may be claimed.
+
 1. Build debug and release Tauri executables.
 2. Run the exact release executable on Windows.
 3. Verify through native interaction:
@@ -1079,7 +1086,29 @@ Remaining risks/follow-up:
     gate, and production Web build passed;
   - the real LifeState SHA-256 remained
     `DC0133DDC9F175A236661CFCE28EC8CEC634AC7DDD5743AA4283F41CCA20407A`.
-- V5 Phases 6-7 remain pending.
+- Phase 6 complete:
+  - the governed protocol acceptance smoke passed all seven checks for
+    environment permission/policy, truthful and idempotent ForceTick, visible
+    diary retry state, terminal LifeIntent history, restart persistence,
+    confirmation-gated reset, and reset persistence after restart;
+  - acceptance evidence was written to
+    `Data/Runtime/release_evidence/lumos_v5_acceptance_20260611_125812.json`;
+  - ResetState now requires the exact backend confirmation token
+    `RESET_LIFE_STATE`, and permission/reset writes roll back in-memory changes
+    when persistence fails;
+  - the complete core suite passed with 417 tests and seven existing external
+    soak tests ignored; two Tauri tests, workspace check, formatting, release
+    gates, Web production build, debug build, and release bundle build passed;
+  - the exact final release executable stayed alive through a 60-second process
+    sample at approximately 34.6 MB working set;
+  - the real LifeState SHA-256 remained
+    `DC0133DDC9F175A236661CFCE28EC8CEC634AC7DDD5743AA4283F41CCA20407A`
+    before and after the process run;
+  - the verified release executable and Startup copy both have SHA-256
+    `47DA42BE159E2537221CBD472AD327F12626F509A85A55A4DFB198D9F972C75F`;
+  - native UI clicking was intentionally not executed because the user
+    prohibited Computer Use; no native interaction result is claimed.
+- V5 Phase 7 remains pending.
 - `V6_ROADMAP.md` must not be created as the active roadmap until the V5 exit
   gate passes.
 - Stardust architecture names are conceptual until the V6 roadmap reviews the
@@ -1095,5 +1124,5 @@ Commits:
 - Phase 3: Ready to commit as `feat(lumos): connect environment context to intent policy`.
 - Phase 4: Ready to commit as `fix(lumos): reconcile intent task lifecycles`.
 - Phase 5: Ready to commit as `test(lumos): add v5.8 release evidence`.
-- Phase 6: Pending implementation.
+- Phase 6: Ready to commit as `docs(lumos): record v5.8 completion evidence`.
 - Phase 7: Pending implementation.

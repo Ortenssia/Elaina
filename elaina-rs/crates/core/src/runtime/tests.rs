@@ -415,6 +415,57 @@ async fn polite_stop_and_synthesis_replacement_have_zero_relationship_impact() {
 }
 
 #[tokio::test]
+async fn reset_life_state_requires_backend_confirmation_and_persists() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_reset_confirmation_{}",
+        crate::interface::new_protocol_id("root")
+    ));
+    let (runtime, _rx) = test_runtime_at(&root);
+    {
+        let mut engine = runtime.lumos.write().unwrap();
+        engine.state.tick_count = 42;
+        engine.persist_state().unwrap();
+    }
+
+    let denied = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_reset_denied",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "reset_life_state"
+            })),
+        )
+        .await;
+    assert!(matches!(denied, Err(crate::AppError::PermissionDenied(_))));
+    assert_eq!(runtime.lumos.read().unwrap().state.tick_count, 42);
+
+    let accepted = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_reset_confirmed",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "reset_life_state",
+                "confirmation": "RESET_LIFE_STATE"
+            })),
+        )
+        .await
+        .unwrap();
+    assert!(accepted.ok);
+    drop(runtime);
+
+    let (restored, _rx) = test_runtime_at(&root);
+    assert_eq!(restored.lumos.read().unwrap().state.tick_count, 0);
+}
+
+#[tokio::test]
 async fn runtime_task_completion_updates_life_emotion_trace() {
     let (runtime, _rx) = test_runtime();
     runtime

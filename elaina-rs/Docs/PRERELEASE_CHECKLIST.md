@@ -65,6 +65,15 @@ Files that typically contain version strings:
 - [ ] If preparing v3.4 or later, `npm run smoke:readiness` writes readiness smoke evidence or is explicitly deferred with rationale
 - [ ] If preparing v3.8 or later, `npm run smoke:plugin-runtime` writes plugin runtime smoke evidence or is explicitly deferred with rationale
 - [ ] If preparing v4.0, `settings_read { scope: "v4_release_gate" }` reports `ready == true` and `settings_write { action: "write_v4_release_evidence" }` writes final v4 evidence
+- [x] V5.8: `npm run smoke:lumos-release` writes
+  `lumos-v5.8-30day-release-evidence` with all invariants successful
+- [x] V5.8: `npm run smoke:lumos-acceptance` proves governed ForceTick,
+  ResetState confirmation, diary retry visibility, intent terminal history,
+  and restart persistence in an isolated root
+- [x] V5.8: debug and release Tauri builds complete, the exact release
+  executable survives a 60-second process sample, and Startup SHA-256 matches
+- [ ] Native UI click acceptance. Explicitly deferred for this delivery because
+  the user prohibited Computer Use; no native interaction claim may be made
 
 ### 7. Responsibility Audit
 

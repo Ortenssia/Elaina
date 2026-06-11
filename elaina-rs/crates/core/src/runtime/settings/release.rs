@@ -1,6 +1,6 @@
 use crate::interface::command::AppCommand;
-use crate::ops::release_gate::v3_transition_framework;
 use crate::ops::lumos_release::lumos_release_manifest;
+use crate::ops::release_gate::v3_transition_framework;
 use crate::ops::v3_release::write_v3_release_evidence;
 use crate::ops::v4_release::write_v4_release_evidence;
 use crate::{AppError, Result};

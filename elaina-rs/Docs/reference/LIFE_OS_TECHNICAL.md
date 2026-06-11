@@ -17,7 +17,8 @@ Current release gate: `object-architecture-v5.8.0`.
 
 ```text
 crates/core/src/domain/life/
-├── mod.rs                  # current LumosEngine, LifeState, persistence, public snapshot APIs
+├── mod.rs                  # domain exports and dialogue emotion classification
+├── state.rs                # versioned LifeState and LifeConfig
 ├── needs.rs                # curiosity, expression, connection, rest
 ├── emotion.rs              # valence/arousal, decay, event perturbation
 ├── energy.rs               # energy level, recharge/drain, labels
@@ -37,6 +38,8 @@ crates/core/src/runtime/settings/                # settings_read/settings_write 
 crates/core/src/runtime/scheduler_bridge.rs      # LifeIntent -> TaskRecord/ActionPlan bridge
 crates/core/src/runtime/executor.rs              # action outcome -> LifeIntent history
 crates/core/src/runtime/readiness_gate.rs        # readiness checks
+crates/core/src/ops/lumos_release.rs              # deterministic 30-day release evidence
+crates/core/src/ops/lumos_acceptance.rs           # isolated protocol/restart acceptance
 ```
 
 Frontend bridge files:
@@ -64,8 +67,16 @@ The current state owns:
 - `relationship`: intimacy, trust, shared experience count, streaks, milestones, phase.
 - `internal_monologue`: bounded private thought entries.
 - `intents`: active `LifeIntent` queue and bounded history.
+- `narrative`: diary completion metadata, reflection summary, and bounded growth markers.
+- `environment`: permission, local classification, and bounded activity patterns.
+- `lumos_task_queue`: retryable diary and narration work.
 
 Memora remains the long-term memory system. Life OS state is character-local runtime state, not a replacement for memory.
+
+Saves are atomic through a sibling temporary file and retain one previous-good
+`life_state.json.bak`. Corrupt canonical state is preserved and recovered from
+that backup when possible. Unknown future schema versions lock writes instead
+of being overwritten.
 
 ## Tick Flow
 
@@ -125,6 +136,8 @@ Generation is deterministic for the same `LifeState` and timestamp. Current rule
 - One or more days away creates a high-priority `check_on_user` candidate.
 - High curiosity during active time creates `ask_question` or `explore_interest`.
 - High expression creates `share_thought`.
+- Growth markers add a bounded expression priority bonus, capped at `+6`.
+- Each relationship milestone can create at most one acknowledgement intent.
 - High connection with enough relationship warmth creates `suggest_activity`.
 - Low energy during evening/night creates a single `rest` intent and suppresses other impulses.
 
@@ -154,6 +167,10 @@ Task/action outcomes close the loop:
 - cancelled task -> `LifeIntentStatus::Suppressed`
 - TTL timeout -> `LifeIntentStatus::Expired`
 
+Queued intent expiry cancels a pending task and unstarted action plan. Work
+already running is preserved and annotated. Startup reconciliation moves
+missing task/plan links into failed intent history.
+
 ## Protocol Surface
 
 All reads go through `runtime.elaina` using `settings_read`:
@@ -170,7 +187,13 @@ All reads go through `runtime.elaina` using `settings_read`:
 { "scope": "life_intents", "limit": 12 }
 ```
 
-The frontend uses `CommandBus` DTOs for `LifeStateSnapshot`, `InternalMonologueSnapshot`, and `LifeIntentSnapshot`. The OS Console is read-only for Life OS state today; mutating behavior still travels through runtime commands, scheduler jobs, task/action updates, and dialogue interactions.
+```json
+{ "scope": "lumos_release_manifest" }
+```
+
+Mutations use governed `settings_write` actions. `reset_life_state` requires
+the exact backend confirmation token `RESET_LIFE_STATE`; a frontend dialog
+alone is not sufficient authorization.
 
 ## Readiness And Validation
 
@@ -183,6 +206,7 @@ Readiness must report `object-architecture-v5.8.0` and include checks for:
 - life intents
 - life narrative
 - environment awareness
+- V5.8 release evidence manifest
 
 Current validation command set:
 
@@ -193,6 +217,14 @@ cargo test --workspace
 npm run check:release-gate
 npm run smoke:readiness
 npm run smoke:v4-release
+npm run smoke:lumos-release
+npm run smoke:lumos-acceptance
 ```
 
-As of v5.8, `cargo test -p elaina-core` is expected to pass with `303 passed, 6 ignored`. Run the frontend build first when `Web/dist` is absent, because the Tauri workspace check embeds that directory.
+The V5.8 deterministic evidence ID is
+`lumos-v5.8-30day-release-evidence`; the isolated command/restart evidence ID
+is `lumos-v5.8-protocol-acceptance`.
+
+As of the final V5 implementation pass, `cargo test -p elaina-core` is expected
+to pass with `417 passed, 7 ignored`. Run the frontend build first when
+`Web/dist` is absent, because the Tauri workspace check embeds that directory.
