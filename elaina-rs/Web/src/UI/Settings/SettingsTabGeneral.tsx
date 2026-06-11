@@ -1107,7 +1107,7 @@ function NavigationEditor({ navigationProps }: { navigationProps: ReturnType<typ
   if (!draft) return null;
 
   const moveChapter = (idx: number, dir: 1 | -1) => {
-    const newChapters = [...draft.chapters];
+    const newChapters = [...(draft.chapters || [])];
     if (idx + dir >= 0 && idx + dir < newChapters.length) {
       const temp = newChapters[idx];
       newChapters[idx] = newChapters[idx + dir];
@@ -1129,13 +1129,15 @@ function NavigationEditor({ navigationProps }: { navigationProps: ReturnType<typ
   };
 
   const setChapterTitle = (idx: number, val: string) => {
-    const newChapters = [...draft.chapters];
-    newChapters[idx].customTitle = val;
-    setDraft({ ...draft, chapters: newChapters });
+    const newChapters = [...(draft.chapters || [])];
+    if (newChapters[idx]) {
+      newChapters[idx].customTitle = val;
+      setDraft({ ...draft, chapters: newChapters });
+    }
   };
 
   const setTabLabel = (key: string, val: string) => {
-    const newTabs = { ...draft.tabs };
+    const newTabs = { ...(draft.tabs || {}) };
     if (newTabs[key]) {
       newTabs[key].customLabel = val;
       setDraft({ ...draft, tabs: newTabs });
@@ -1165,8 +1167,8 @@ function NavigationEditor({ navigationProps }: { navigationProps: ReturnType<typ
           </button>
         </div>
       </div>
-      <div className="flex flex-col gap-4">
-        {draft.chapters.map((chapter, cIdx) => (
+      <div className="flex flex-col gap-4 max-h-[400px] overflow-y-auto pr-2">
+        {draft.chapters?.map((chapter, cIdx) => (
           <div key={chapter.id} className="rounded-lg border border-[var(--elaina-border-glass)] bg-black/10 p-2">
             <div className="flex items-center gap-2 mb-2">
               <div className="flex flex-col gap-0.5">
@@ -1182,8 +1184,8 @@ function NavigationEditor({ navigationProps }: { navigationProps: ReturnType<typ
               />
             </div>
             <div className="pl-6 flex flex-col gap-1.5">
-              {chapter.tabs.map((tabKey, tIdx) => {
-                const tabDef = draft.tabs[tabKey];
+              {chapter.tabs?.map((tabKey, tIdx) => {
+                const tabDef = draft.tabs ? draft.tabs[tabKey] : undefined;
                 if (!tabDef) return null;
                 return (
                   <div key={tabKey} className="flex items-center gap-2">

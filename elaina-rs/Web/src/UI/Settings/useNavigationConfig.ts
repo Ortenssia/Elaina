@@ -68,7 +68,7 @@ export function useNavigationConfig(developerMode: boolean) {
         const defaultDef = TAB_DEFINITIONS[tab];
         if (!defaultDef) return { key: tab, label: tab, hint: "", sigil: "·", title: tab, subtitle: "", visibility: "default" };
         
-        const customDef = customConfig?.tabs[tab];
+        const customDef = customConfig?.tabs ? customConfig.tabs[tab] : undefined;
         if (customDef && customDef.customLabel) {
           return {
             ...defaultDef,
