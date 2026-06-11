@@ -44,6 +44,7 @@ interface CompanionEventBusHandlers {
   onSemanticEvent?: (event: SemanticEventPayload) => void;
   onProcessCrashed?: (id: string) => void;
   onSkinChanged?: (path: string, isPreview: boolean) => void;
+  onSkinCacheRefreshed?: (path: string) => void;
   onCharacterChanged?: (id: string) => void;
   onWardrobeConflict?: (path: string) => void;
 }
@@ -169,6 +170,10 @@ export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers)
       const path = String(data.path ?? "");
       const isPreview = data.is_preview === true;
       handlers.onSkinChanged?.(path, isPreview);
+    }
+    if ("SkinCacheRefreshed" in payload) {
+      const path = String((payload.SkinCacheRefreshed as { path?: string }).path ?? "");
+      if (path) handlers.onSkinCacheRefreshed?.(path);
     }
     if ("BrowserOpen" in payload) {
       const data = payload.BrowserOpen as { url?: string; title?: string };

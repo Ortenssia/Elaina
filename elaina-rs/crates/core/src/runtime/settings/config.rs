@@ -486,37 +486,15 @@ impl super::super::AppRuntime {
                     return Some(Err(error));
                 }
 
-                let (effective_skin, is_preview, restored_skin) = {
-                    let mut state = self
-                        .wardrobe_state
-                        .write()
-                        .unwrap_or_else(|error| error.into_inner());
-                    let restored_skin = expire_preview_if_needed(&mut state);
-                    (
-                        state.effective_skin.clone(),
-                        state.preview_session.is_some(),
-                        restored_skin,
-                    )
-                };
-                if let Some(restored) = restored_skin {
-                    self.event_bus.emit(AppEvent::Ui(UiEvent::SkinChanged {
-                        path: restored,
-                        is_preview: false,
-                    }));
-                }
-                let reload_effective_skin = effective_skin == normalized;
-                if reload_effective_skin {
-                    self.event_bus.emit(AppEvent::Ui(UiEvent::SkinChanged {
+                self.event_bus
+                    .emit(AppEvent::Ui(UiEvent::SkinCacheRefreshed {
                         path: normalized.clone(),
-                        is_preview,
                     }));
-                }
 
                 Some(Ok(serde_json::json!({
                     "success": true,
                     "skin_path": normalized,
                     "character_id": character_id,
-                    "reloaded_effective_skin": reload_effective_skin,
                 })))
             }
             "wardrobe_commit_preview" => {

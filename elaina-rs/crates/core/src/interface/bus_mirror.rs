@@ -367,6 +367,17 @@ pub(crate) fn mirror_ui_event(
             }),
             None,
         ),
+        UiEvent::SkinCacheRefreshed { path } => (
+            "ui.backend",
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "ui",
+                "event": "skin_cache_refreshed",
+                "path": path,
+            }),
+            None,
+        ),
         UiEvent::WardrobeConflict { path, revision } => (
             "ui.backend",
             EventKind::SecurityAudit,

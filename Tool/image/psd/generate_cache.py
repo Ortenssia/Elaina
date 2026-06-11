@@ -66,6 +66,27 @@ def generate_cache(skin_path_relative: str, character_id: str = "Elaina", force:
         from psd_tools import PSDImage
         
         psd = PSDImage.open(psd_path)
+
+        supported_blend_modes = {
+            "normal", "multiply", "screen", "overlay", "darken", "lighten",
+            "color-dodge", "color-burn", "hard-light", "soft-light",
+            "difference", "exclusion", "hue", "saturation", "color",
+            "luminosity",
+        }
+        unsupported_layers = []
+        for layer in psd:
+            blend_mode = layer.blend_mode.name.lower().replace("_", "-")
+            if layer.is_group():
+                unsupported_layers.append(f"{layer.name}: grouped layers")
+            if layer.clipping:
+                unsupported_layers.append(f"{layer.name}: clipping layer")
+            if blend_mode not in supported_blend_modes:
+                unsupported_layers.append(f"{layer.name}: blend mode {blend_mode}")
+        if unsupported_layers:
+            raise ValueError(
+                "PSD contains layer semantics that the Canvas renderer cannot "
+                f"faithfully reproduce: {unsupported_layers}"
+            )
         
         # Read depth configuration if available
         json_path = psd_path.with_suffix(".psd.json")
@@ -79,46 +100,8 @@ def generate_cache(skin_path_relative: str, character_id: str = "Elaina", force:
                 
         import numpy as np
 
-        # ── Pre-scan: detect orphan composite layers that duplicate split variants ──
-        # When a PSD contains both a plain "bottomwear" layer AND "bottomwear-behind"
-        # / "bottomwear-front" (or underscore variants), the plain layer is a composite
-        # that would overlap and cause visual artifacts. Skip it.
-        all_names = []
-        for layer in psd:
-            raw = layer.name.strip().replace('\x00', '')
-            all_names.append(raw.lower().replace('_', '-'))
-
-        skip_indices = set()
-        for idx, layer in enumerate(psd):
-            raw = layer.name.strip().replace('\x00', '')
-            name_lower = raw.lower().replace('_', '-')
-            if layer.width == 0 or layer.height == 0:
-                continue
-            # Check if this plain layer has behind/front split variants
-            for prefix in ['bottomwear', 'topwear', 'legwear', 'handwear']:
-                if name_lower == prefix and not any(
-                    kw in name_lower for kw in ['behind', 'front']
-                ):
-                    has_behind = any(
-                        n.startswith(f'{prefix}-behind')
-                        for n in all_names
-                    )
-                    has_front = any(
-                        n.startswith(f'{prefix}-front')
-                        for n in all_names
-                    )
-                    if has_behind and has_front:
-                        skip_indices.add(idx)
-                        print(
-                            f"  Skipping orphan composite layer: "
-                            f"'{raw}' (has split variants behind+front)"
-                        )
-                        break
-
         manifest_layers = []
         for idx, layer in enumerate(psd):
-            if idx in skip_indices:
-                continue
             name_lower = layer.name.lower().strip()
             is_bg = "background" in name_lower or "reference" in name_lower or "画布" in name_lower
             if is_bg or layer.width == 0 or layer.height == 0:
@@ -172,7 +155,9 @@ def generate_cache(skin_path_relative: str, character_id: str = "Elaina", force:
                 "y": layer_top,
                 "z_index": idx,
                 "depth": depth_val,
-                "visible": layer.is_visible()
+                "visible": layer.is_visible(),
+                "opacity": layer.opacity / 255.0,
+                "blend_mode": layer.blend_mode.name.lower().replace("_", "-")
             })
             
         layout_data = {

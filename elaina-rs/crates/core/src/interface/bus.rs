@@ -223,10 +223,7 @@ mod tests {
                 assert_eq!(event.source, "runtime.elaina");
                 assert_eq!(event.correlation_id.as_deref(), Some("corr_skin"));
                 assert_eq!(event.causation_id.as_deref(), Some("cmd_skin"));
-                assert_eq!(
-                    event.status,
-                    Some(crate::interface::OperationStatus::Delta)
-                );
+                assert_eq!(event.status, Some(crate::interface::OperationStatus::Delta));
                 assert_eq!(event.payload["domain"], "ui");
                 assert_eq!(event.payload["event"], "skin_changed");
                 assert_eq!(
@@ -235,6 +232,29 @@ mod tests {
                 );
             }
             _ => panic!("skin_changed event was not mirrored"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_skin_cache_refreshed_is_distinct_from_skin_changed() {
+        let (bus, mut rx) = EventBus::new(16);
+        bus.emit(AppEvent::Ui(UiEvent::SkinCacheRefreshed {
+            path: "Clothing/海风/海风.psd".into(),
+        }));
+
+        match rx.recv().await.unwrap() {
+            AppEvent::Ui(UiEvent::SkinCacheRefreshed { path }) => {
+                assert_eq!(path, "Clothing/海风/海风.psd");
+            }
+            _ => panic!("expected SkinCacheRefreshed event"),
+        }
+
+        match rx.recv().await.unwrap() {
+            AppEvent::Object(event) => {
+                assert_eq!(event.payload["event"], "skin_cache_refreshed");
+                assert_eq!(event.payload["path"], "Clothing/海风/海风.psd");
+            }
+            _ => panic!("skin_cache_refreshed event was not mirrored"),
         }
     }
 }

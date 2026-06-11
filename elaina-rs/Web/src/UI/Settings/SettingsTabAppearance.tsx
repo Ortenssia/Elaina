@@ -8,7 +8,7 @@ interface SkinOption {
   path: string;
 }
 
-export type WardrobeStatus = "committed" | "previewing" | "saving" | "refreshing" | "conflict" | "error";
+export type WardrobeStatus = "committed" | "previewing" | "saving" | "conflict" | "error";
 
 interface SettingsTabAppearanceProps {
   settingsTab: SettingsTab;
@@ -41,6 +41,8 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
 }) => {
   const [previewError, setPreviewError] = React.useState(false);
   const [previewRevision, setPreviewRevision] = React.useState(0);
+  const [cacheRefreshing, setCacheRefreshing] = React.useState(false);
+  const [cacheRefreshError, setCacheRefreshError] = React.useState("");
   const [basePath, setBasePath] = React.useState("");
 
   React.useEffect(() => {
@@ -84,9 +86,17 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   };
 
   const handleRefreshCache = async () => {
-    await onRefreshSkinCache(selectedSkinPath);
-    setPreviewError(false);
-    setPreviewRevision((revision) => revision + 1);
+    setCacheRefreshing(true);
+    setCacheRefreshError("");
+    try {
+      await onRefreshSkinCache(selectedSkinPath);
+      setPreviewError(false);
+      setPreviewRevision((revision) => revision + 1);
+    } catch (err) {
+      setCacheRefreshError(String(err));
+    } finally {
+      setCacheRefreshing(false);
+    }
   };
 
   if (settingsTab !== "wardrobe") {
@@ -103,11 +113,6 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
       case "saving":
         return {
           text: "保存中...",
-          className: "bg-yellow-500/20 text-yellow-300 border-yellow-500/30",
-        };
-      case "refreshing":
-        return {
-          text: wardrobeStatusText || "正在更新缓存...",
           className: "bg-yellow-500/20 text-yellow-300 border-yellow-500/30",
         };
       case "conflict":
@@ -218,12 +223,15 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
 
       <button
         type="button"
-        onClick={() => void handleRefreshCache().catch(() => {})}
-        disabled={!selectedSkinPath || wardrobeStatus === "refreshing" || wardrobeStatus === "saving"}
+        onClick={() => void handleRefreshCache()}
+        disabled={!selectedSkinPath || cacheRefreshing}
         className="w-full rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/45 px-3 py-2.5 text-xs font-bold text-[var(--elaina-text-main)] transition-all hover:border-[var(--elaina-gold)]/50 hover:bg-[var(--elaina-bg-surface)]/60 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {wardrobeStatus === "refreshing" ? "正在更新缓存..." : "更新所选装扮缓存"}
+        {cacheRefreshing ? "正在更新缓存..." : "更新所选装扮缓存"}
       </button>
+      {cacheRefreshError && (
+        <div className="text-[10px] text-red-300">缓存更新失败：{cacheRefreshError}</div>
+      )}
 
       <div className="text-[10px] text-[var(--elaina-text-muted)] bg-[var(--elaina-bg-deep)]/30 border border-[var(--elaina-border-glass)] p-3 rounded-xl leading-relaxed">
         💡 选择装扮后立即预览。保存设置后将确认此装扮。PSD 更新后可手动更新所选装扮缓存；关闭窗口或按 Escape 可还原为上次保存的装扮。

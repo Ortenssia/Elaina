@@ -142,15 +142,9 @@ export function useAppearanceSettings({
   const refreshSkinCache = async (skinPath: string) => {
     if (!skinPath) return;
     try {
-      setWardrobeStatus("refreshing");
-      setWardrobeStatusText("正在更新缓存...");
       await commandBus.wardrobeRefreshCache(skinPath);
-      setWardrobeStatus(hasWardrobePreview ? "previewing" : "committed");
-      setWardrobeStatusText(hasWardrobePreview ? "尚未保存" : "");
       showSystemNotice("装扮缓存已更新", 3000);
     } catch (err) {
-      setWardrobeStatus("error");
-      setWardrobeStatusText("缓存更新失败: " + err);
       showSystemNotice("更新装扮缓存失败: " + err, 5000);
       throw err;
     }

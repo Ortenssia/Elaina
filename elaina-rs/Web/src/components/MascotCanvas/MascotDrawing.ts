@@ -9,6 +9,8 @@ export interface Layer {
   depth: number;
   shift_depth?: number;
   visible?: boolean;
+  opacity?: number;
+  blend_mode?: string;
 }
 
 export interface MascotLayout {

@@ -64,6 +64,7 @@ interface CompanionEventBridgeOptions {
   dismissCapabilityBubble?: (capabilityId: string) => void;
   clearAllCapabilityBubbles?: () => void;
   onSkinChanged?: (path: string, isPreview: boolean) => void;
+  onSkinCacheRefreshed?: (path: string) => void;
   onCharacterChanged?: (id: string) => void;
 }
 
@@ -90,6 +91,7 @@ export const useCompanionEventBridge = ({
   dismissCapabilityBubble,
   clearAllCapabilityBubbles,
   onSkinChanged,
+  onSkinCacheRefreshed,
   onCharacterChanged,
 }: CompanionEventBridgeOptions) => {
   const objectRuntimeStateRef = useRef(createObjectRuntimeState());
@@ -414,6 +416,9 @@ export const useCompanionEventBridge = ({
       },
       onSkinChanged: (path, isPreview) => {
         onSkinChanged?.(path, isPreview);
+      },
+      onSkinCacheRefreshed: (path) => {
+        onSkinCacheRefreshed?.(path);
       },
       onCharacterChanged: (id) => {
         onCharacterChanged?.(id);

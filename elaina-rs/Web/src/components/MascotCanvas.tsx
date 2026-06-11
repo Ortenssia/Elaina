@@ -3,7 +3,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commandBus, type HitZoneDescriptor } from "../Service/commandBus";
-import { Layer, MascotLayout, drawMoodOverlays, drawProceduralMouth } from "./MascotCanvas/MascotDrawing";
+import { MascotLayout, drawMoodOverlays, drawProceduralMouth } from "./MascotCanvas/MascotDrawing";
 import { useMascotMotion } from "./MascotCanvas/MotionController";
 import { RenderedLayer, triggerPartAtClientPoint } from "./MascotCanvas/HitTestController";
 import { syncRenderObject } from "../Renderer/RenderObjectSync";
@@ -143,28 +143,9 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const sortedLayers = [...layout.layers].sort((a, b) => {
-      const depthA = getAdjustedDepth(a);
-      const depthB = getAdjustedDepth(b);
-      return depthB - depthA;
-    });
-
-    function getAdjustedDepth(l: Layer) {
-      let depth = l.depth;
-      const nameLower = l.name.toLowerCase();
-      if (nameLower.includes("eyebrow") || nameLower.includes("眉")) {
-        depth = 0.33;
-      } else if (nameLower.includes("eyewear") || nameLower.includes("眼镜")) {
-        depth = 0.32;
-      } else if (nameLower.includes("mouth") || nameLower.includes("嘴")) {
-        depth = 0.15;
-      } else if (nameLower.includes("nose") || nameLower.includes("鼻")) {
-        depth = 0.30;
-      } else if (nameLower.includes("behind") || nameLower.includes("后")) {
-        depth = 0.82;
-      }
-      return depth;
-    }
+    // PSD layers are stored back-to-front. Depth is for parallax only and must
+    // never replace the authored layer stack.
+    const sortedLayers = [...layout.layers].sort((a, b) => a.z_index - b.z_index);
 
     let faceDepth = 0.3568;
     let bodyDepth = 0.55;
@@ -328,6 +309,8 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
 
         const isHair = nameLower.includes("hair") || nameLower.includes("发") || nameLower.includes("髪");
         ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity ?? 1));
+        ctx.globalCompositeOperation = canvasBlendMode(layer.blend_mode);
         if (isHair) {
           const headSway = -motion.tilt.x * 0.0018;
           const motionSway = -motion.headX * 0.008;
@@ -365,6 +348,29 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
 
       animId = requestAnimationFrame(render);
     };
+
+    function canvasBlendMode(blendMode?: string): GlobalCompositeOperation {
+      switch (blendMode) {
+        case "multiply":
+        case "screen":
+        case "overlay":
+        case "darken":
+        case "lighten":
+        case "color-dodge":
+        case "color-burn":
+        case "hard-light":
+        case "soft-light":
+        case "difference":
+        case "exclusion":
+        case "hue":
+        case "saturation":
+        case "color":
+        case "luminosity":
+          return blendMode;
+        default:
+          return "source-over";
+      }
+    }
 
     render();
 

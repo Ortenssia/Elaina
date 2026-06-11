@@ -310,9 +310,13 @@ export function MainWindow() {
     onSkinChanged: (path, _isPreview) => {
       // Update runtime snapshot so MascotCanvas remounts with the current effective skin
       setCurrentSkinPath(path);
-      setSkinRenderRevision((revision) => revision + 1);
       // Preview events (from Settings selection) update the canvas immediately.
       // Commit events (from Settings Save or agent direct commit) also update here.
+    },
+    onSkinCacheRefreshed: (path) => {
+      if (path === runtime.snapshot.currentSkinPath) {
+        setSkinRenderRevision((revision) => revision + 1);
+      }
     },
     onCharacterChanged: async (_id) => {
       // Reload skins for the new character without full page reload

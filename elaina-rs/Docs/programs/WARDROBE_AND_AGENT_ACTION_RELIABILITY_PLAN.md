@@ -1474,3 +1474,440 @@ wardrobe cache refresh control once Computer Use is repaired, then synchronize
 the verified debug and release executables to Startup.
 
 **Commit:** `fix(wardrobe): add safe skin cache refresh`
+
+### PSD Fidelity and Cache Event Correction
+
+#### Scope
+
+Restore PSD-faithful layer compositing and remove the accidental coupling
+between cache refresh and clothing-change events.
+
+#### Evidence
+
+- Sea Breeze contains 22 visible top-level layers with normal blend mode and
+  full opacity. Its PSD layer sequence is already the required back-to-front
+  drawing order.
+- The Canvas currently reorders layers by depth-map values and hard-coded
+  overrides. This draws `legwear` above `bottomwear-front`, visibly breaking
+  the PSD skirt occlusion.
+- All installed skins use flat top-level layers without clipping; Casual
+  Clothing additionally uses Multiply for `back hair`, which the current cache
+  schema discards.
+- Cache refresh currently emits `SkinChanged` only to force a same-path Canvas
+  reload, incorrectly representing a resource refresh as a clothing change.
+
+#### Affected surfaces
+
+- PSD generated layout schema and Canvas compositing.
+- Runtime/UI event contract for cache refresh.
+- Wardrobe cache-refresh controller and main Canvas reload binding.
+
+#### Implementation steps
+
+1. Preserve PSD `z_index`, opacity, and blend mode in generated layout data.
+2. Draw layers strictly by PSD `z_index`; retain depth only for optional motion
+   parallax, never for layer stacking.
+3. Apply supported Canvas blend modes and layer opacity during drawing.
+4. Replace the refresh-time `SkinChanged` emission with a dedicated
+   `SkinCacheRefreshed` event. Refresh must not mutate or imitate wardrobe
+   preview/commit state.
+5. Regenerate installed caches so the enriched layout schema is present.
+
+#### Verification
+
+- Pixel-compare static layer reconstruction against PSD composite.
+- Verify Sea Breeze skirt/front-leg occlusion and Casual Clothing Multiply
+  metadata.
+- Run core tests, workspace check, Web build, debug/release builds, and
+  `git diff --check`.
+
+#### Real-run and Startup
+
+Run the exact final executable and validate Sea Breeze in the main Canvas.
+Synchronize Startup only after that visible result is accepted.
+
+#### Rollback/follow-up risks
+
+Procedural expression and motion transforms intentionally make a live Canvas
+non-identical frame-by-frame to a static PSD preview. They must not alter the
+PSD layer stack. Unsupported future PSD blend/clipping/group semantics must be
+reported rather than silently reordered.
+
+#### PSD Fidelity and Cache Event Correction Result
+
+**Changed:**
+- Canvas compositing now draws strictly in PSD `z_index` order. Depth remains
+  available for motion/parallax only and no longer changes layer stacking.
+- Generated layout data now preserves PSD opacity and supported blend mode
+  metadata. Unsupported groups, clipping layers, and blend modes fail visibly
+  instead of being silently approximated.
+- Removed the cache generator's name-based "orphan composite" layer skipping.
+  Every supported PSD layer is now emitted in its authored sequence.
+- Added the dedicated `SkinCacheRefreshed` event. Cache refresh no longer reads
+  or mutates wardrobe preview/commit state and no longer emits `SkinChanged`.
+- Cache-refresh progress/error state is local to the refresh control and is no
+  longer represented as a wardrobe transaction status.
+- Force-regenerated all 12 ignored local skin caches with the corrected schema.
+
+**Verified:**
+- All 12 generated cache layer sequences exactly match their PSD
+  `(original index, normalized layer name)` sequences. This restored one
+  previously skipped layer in both Bookstore and Spring Outing.
+- Sea Breeze static reconstruction using PSD order has mean RGB difference
+  `0.3666` from the PSD composite, versus `0.6399` with the previous depth
+  order. The previous ordering also changes more visibly different pixels.
+- All 12 generated layouts include `z_index`, `opacity`, and `blend_mode`;
+  Casual Clothing correctly preserves Multiply on `back hair`.
+- `python -m py_compile Tool/image/psd/generate_cache.py`: passed.
+- `rustfmt --edition 2021 --check` on touched Rust files: passed.
+- `cargo test -p elaina-core`: 438 passed, 7 ignored.
+- `cargo check --workspace`: passed.
+- `npm run build` in `elaina-rs/Web`: passed, including all frontend gates.
+- `cargo build --release` in `elaina-rs/crates/tauri`: passed.
+- Exact release artifact
+  `target/release/elaina-tauri.exe` (SHA-256
+  `792E6F4E92392C65198A4CF91247F3DCC7BEAE8420F1C685DBA91D598C33D09E`)
+  remained alive for the 15-second startup observation and stopped cleanly.
+- `git diff --check`: passed.
+
+**Real-run result:** Partially accepted. The exact final release executable
+starts successfully, and the layer/cache data was directly reconstructed and
+compared. Native visual click-through remains blocked because Windows Computer
+Use fails to initialize with the installed `@oai/sky` package-export error.
+
+**Startup sync result:** Deferred. Startup was not overwritten without native
+visual acceptance.
+
+**Remaining risks/follow-up:** Complete one native visual comparison between
+the wardrobe Sea Breeze preview and the main Canvas after the Windows Computer
+Use runtime is repaired. Live motion and procedural expression transforms may
+still create intentional frame-level differences, but cannot change PSD layer
+stacking.
+
+**Commit:** `fix(renderer): preserve PSD layer stack`
+
+## Editable Outfit Persona and Voice Style Plan
+
+### Purpose
+
+Make each selectable outfit's persona overlay visible and editable inside the
+wardrobe, and apply its voice direction to actual speech synthesis.
+
+The wardrobe must keep three independent actions:
+
+1. selecting an outfit previews clothing and its active persona;
+2. saving outfit settings persists persona/voice metadata only;
+3. refreshing the PSD cache rebuilds render resources only.
+
+None of these actions may implicitly perform either of the other two.
+
+### Architecture Context
+
+Documents read:
+
+- `Docs/README.md`
+- `Docs/ENGINEERING_GUIDE.md`
+- `Docs/programs/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md`
+
+Extracted constraints:
+
+- Durable outfit metadata belongs in the backend/VFS contract, not React state.
+- Settings UI may keep a disposable editing draft, but backend data remains
+  authoritative.
+- New settings read/write actions are explicit protocol contracts and require
+  Rust and TypeScript coverage.
+- Voice behavior must be resolved in the shared TTS service so dialogue,
+  interaction, opening, and standalone speech paths behave consistently.
+- Functional completion requires frontend/core builds, provider-specific
+  speech verification, native wardrobe interaction, and Startup synchronization
+  only after successful native acceptance.
+
+### Current Diagnosis / Baseline
+
+Confirmed:
+
+- All 12 Elaina outfits have independent, non-empty, unique
+  `skin_lore.yaml` persona overlays.
+- `DialogueService::effective_system_prompt` reloads the effective outfit
+  persona at the start of each dialogue turn.
+- The wardrobe UI does not expose or edit the overlay.
+- `TtsService` receives only text, turn mood, provider/model/language, and the
+  global `voice.yaml` descriptor.
+- Style-Bert maps turn mood to `style`, `speed`, and a fixed
+  `style_weight=1.2`.
+- GPT-SoVITS selects reference audio by turn mood but uses a fixed
+  `speed_factor=1.0`.
+- No per-outfit voice metadata currently enters the synthesis context or cache
+  identity.
+
+Inference:
+
+- Reusing free-form persona prose as a TTS parameter would be ambiguous and
+  provider-specific. A small structured voice profile should live beside the
+  prose and be edited in the same wardrobe section.
+
+### Scope
+
+In scope:
+
+- View and edit the selected outfit's persona prompt and short description.
+- View and edit a semantic per-outfit voice profile.
+- Persist the profile in the colocated `skin_lore.yaml`.
+- Apply the effective outfit's profile to every shared TTS synthesis request.
+- Preserve turn-level emotions such as Angry or Sad; outfit style acts as the
+  neutral/default delivery and a speed/strength profile, not as a forced mood.
+- Report provider support and fallback behavior in the wardrobe UI.
+
+Out of scope:
+
+- Editing the base Elaina persona.
+- Selecting TTS provider/model or managing TTS services from the wardrobe.
+- Editing PSD/cache/render data through the persona form.
+- Generating new reference audio.
+- Making GPT-SoVITS expose Style-Bert-only style names.
+
+### Preferred Metadata Schema
+
+Keep backward compatibility with existing files while adding a structured
+section:
+
+```yaml
+skin_prompt: |
+  Outfit-specific scene, diction, and behavioral direction.
+description: Short wardrobe summary.
+voice:
+  default_mood: Gentle
+  speed: 0.96
+  style_weight: 1.10
+```
+
+Semantics:
+
+- `default_mood`: used when the turn mood is neutral-like (`Normal`, `Proud`,
+  `Gentle`, or empty). Explicit emotional turns such as `Happy`, `Angry`,
+  `Sad`, `Scared`, and `Surprised` retain their turn mood.
+- `speed`: bounded provider-neutral multiplier, initially `0.75..1.25`.
+  It becomes Style-Bert `speed` and GPT-SoVITS `speed_factor`.
+- `style_weight`: bounded `0.0..2.0`; applied only by Style-Bert. The UI must
+  label GPT-SoVITS behavior as unsupported/not applicable instead of implying
+  it is active.
+- Missing `voice` fields preserve current global defaults.
+
+The backend should deserialize and serialize this schema structurally rather
+than editing YAML with text replacement.
+
+### Affected Surfaces
+
+- `crates/core/src/infra/loader/persona.rs`
+  - Promote the private skin overlay shape into a reusable typed model.
+  - Load persona and voice fields from the effective outfit.
+- New focused loader/store module under `crates/core/src/infra/loader/`
+  - Validate character-relative skin paths.
+  - Read and atomically write `skin_lore.yaml` through project-root/VFS helpers.
+- `crates/core/src/runtime/settings/character.rs`
+  - Add `outfit_profile` read scope and `save_outfit_profile` write action.
+  - Return canonical normalized data and provider applicability.
+- `crates/core/src/interface/character_types.rs`
+  - Add the durable outfit voice profile type if it is shared across loader,
+    runtime, and speech.
+- `crates/core/src/service/speech/tts.rs`
+  - Resolve the current effective skin at synthesis time.
+  - Merge outfit voice defaults with the turn mood and global voice descriptor.
+  - Include all effective voice parameters in the TTS cache key and log.
+- `crates/core/src/infra/providers/tts_provider_trait.rs`
+  - Carry resolved semantic mood, speed, and optional style weight.
+- `crates/core/src/infra/providers/tts_style_bert.rs`
+- `crates/core/src/infra/providers/tts_gpt_sovits.rs`
+- `crates/core/src/service/speech/tts_providers.rs`
+  - Apply provider-specific supported fields without silent false support.
+- `Web/src/Service/commandBus.ts`
+  - Add typed outfit-profile read/save commands.
+- `Web/src/Service/settings/appearanceSettings.ts`
+  - Own selected-profile loading, local draft, dirty/saving/error state, save,
+    and reset.
+- `Web/src/UI/Settings/SettingsTabAppearance.tsx`
+  - Show an expandable “服装设定” editor below the selected outfit preview.
+- Settings binding/controller types
+  - Carry the narrow appearance-section profile model and actions.
+- `Characters/Elaina/Clothing/*/skin_lore.yaml`
+  - Add explicit voice defaults for all existing outfits after a reviewed
+    initial preset table is prepared.
+
+### UX Contract
+
+The selected outfit editor shows:
+
+- `角色场景与说话风格`: multiline `skin_prompt`.
+- `简短描述`: single/multiline description.
+- `默认语音情绪`: semantic dropdown.
+- `语速`: bounded slider plus numeric value.
+- `情绪风格强度`: bounded slider, clearly marked Style-Bert-only.
+- Provider applicability text based on the current TTS provider.
+- `保存服装设定` and `放弃修改`.
+
+Behavior:
+
+- Changing the outfit immediately reloads that outfit's saved profile.
+- Unsaved text/voice edits never change clothing selection, wardrobe commit
+  state, or PSD cache.
+- Saving profile data takes effect for the next dialogue/speech synthesis
+  without restarting the app.
+- Closing Settings with an unsaved profile draft discards the draft; it must
+  not silently write.
+- Outfit preview/cancel continues to control which persona and voice profile is
+  effective. A cancelled outfit preview restores both the committed persona and
+  voice profile.
+
+### Implementation Direction and Commit Cadence
+
+#### Step 0: Clear delivery blockers
+
+- Resolve the stale zero-byte `.git/index.lock`.
+- Commit the already verified PSD stack/cache-event correction before touching
+  this feature.
+- Verification:
+  - `git status --short`
+  - Confirm the worktree is clean after the existing change is committed.
+- Commit checkpoint: existing correction commit only; do not mix this feature
+  into it.
+
+#### Step 1: Add the typed outfit-profile read contract
+
+- Introduce the reusable persona/voice profile types and validation.
+- Add `settings_read { scope: "outfit_profile", skin_path }`.
+- Return defaults for legacy overlays without `voice`.
+- Add tests covering all 12 outfits, invalid/escaping paths, malformed YAML,
+  and legacy compatibility.
+- Verification:
+  - Scoped loader/runtime tests.
+  - `cargo check --workspace`.
+- Commit checkpoint: verify -> update this record -> commit
+  `feat(wardrobe): expose outfit profiles`.
+
+#### Step 2: Add atomic profile persistence
+
+- Add `save_outfit_profile` with bounded lengths, supported mood values,
+  finite/ranged numeric validation, and atomic replacement.
+- Preserve unknown compatible YAML fields when practical; otherwise define and
+  test canonical serialization before migration.
+- Saving must not emit `SkinChanged`, `SkinCacheRefreshed`, or mutate
+  `WardrobeState`.
+- Add an explicit `OutfitProfileChanged` event only if another open window
+  needs live synchronization.
+- Verification:
+  - Round-trip and failed-write preservation tests.
+  - Event/state non-interference tests.
+  - `cargo check --workspace`.
+- Commit checkpoint: verify -> update this record -> commit
+  `feat(wardrobe): persist outfit profiles`.
+
+#### Step 3: Add the wardrobe profile editor
+
+- Add typed command-bus methods and appearance-section draft state.
+- Render the editor, provider applicability, dirty/saving/saved/error states,
+  save, and discard controls.
+- Keep profile saving, outfit saving, and cache refresh as visibly separate
+  controls.
+- Verification:
+  - `npm run build` in `Web`.
+  - UI state tests/checks for outfit change, dirty discard, save success,
+    save failure, and independence from preview/cache state.
+- Commit checkpoint: verify -> update this record -> commit
+  `feat(settings): edit outfit persona and voice`.
+
+#### Step 4: Apply the effective profile in shared TTS synthesis
+
+- Give `TtsService` access to the effective wardrobe state or an injected
+  resolver; do not make the frontend send outfit voice parameters.
+- Resolve neutral/default mood using the outfit profile while retaining
+  explicit turn emotion.
+- Apply `speed` to both providers and `style_weight` to Style-Bert.
+- Use the resolved mood for GPT-SoVITS reference-audio selection.
+- Include skin identity, resolved mood, speed, and style weight in cache keys
+  so edited profiles cannot reuse stale audio.
+- Update every `TtsSynthesisContext` constructor, including activation/smoke
+  paths, with explicit defaults.
+- Verification:
+  - Unit tests for neutral mood bias and explicit-emotion preservation.
+  - Provider tests for Style-Bert query parameters and GPT-SoVITS body fields.
+  - Cache-key differentiation tests.
+  - `cargo test -p elaina-core`.
+  - `cargo check --workspace`.
+- Commit checkpoint: verify -> update this record -> commit
+  `feat(tts): apply outfit voice profiles`.
+
+#### Step 5: Seed and accept all outfit presets
+
+- Define a reviewed voice preset for all 12 outfits, for example calm/slower
+  for Bookstore and Evening, brighter/faster for Spring Outing and Sea Breeze,
+  and confident/controlled for Off Shoulder and Modern City.
+- Run provider-specific speech samples using identical text:
+  - Style-Bert: verify style, speed, and strength changes.
+  - GPT-SoVITS: verify reference mood and speed changes.
+- Build debug and release Tauri artifacts.
+- Native Windows acceptance:
+  - select an outfit;
+  - inspect/edit/save its profile;
+  - speak identical text before and after changing speed/default mood;
+  - switch outfits and confirm the next synthesis changes;
+  - cancel wardrobe preview and confirm persona/voice restoration;
+  - refresh cache and confirm profile/voice data remains unchanged.
+- Synchronize Startup only after visible and audible native acceptance.
+- Commit checkpoint: verify -> update this record -> commit
+  `feat(character): seed outfit voice presets`.
+
+### Verification Plan
+
+Static and automated:
+
+```text
+python/YAML schema round-trip checks for all 12 overlays
+cargo test -p elaina-core <outfit profile tests>
+cargo test -p elaina-core <TTS profile resolution tests>
+cargo test -p elaina-core
+cargo check --workspace
+npm run build  # from elaina-rs/Web
+git diff --check
+```
+
+Provider matrix:
+
+| Provider | Required proof |
+|---|---|
+| Style-Bert-VITS2 | Effective outfit default mood changes `style`; outfit speed and style weight reach `/voice`; unsupported style falls back visibly. |
+| GPT-SoVITS | Effective outfit default mood changes reference-audio selection; outfit speed reaches `/tts`; style weight is reported not applicable. |
+| Cross-engine fallback | Fallback receives the same resolved semantic mood/speed and applies only fields supported by the fallback provider. |
+
+### Rollback / Risks
+
+- Free-form style names can become model-specific. Keep the persisted field
+  semantic (`default_mood`) and resolve provider style names at runtime.
+- Forcing outfit mood over explicit turn emotion would make angry/sad speech
+  sound wrong. Outfit mood is only the neutral baseline.
+- TTS cache identity must include profile parameters or changes will appear not
+  to work.
+- Direct file writes can truncate user metadata. Use validated structural YAML
+  and atomic publication.
+- Editing tracked character overlays creates source-tree changes. This is
+  intentional for the current project layout, but future packaged builds may
+  need an app-data override layer because installed resources may be read-only.
+- Native audio acceptance is required; a successful build cannot prove an
+  audible style difference.
+
+### Result Record
+
+Changed: Pending implementation.
+
+Verified: Pending implementation.
+
+Real-run result: Pending implementation.
+
+Startup sync result: Pending implementation.
+
+Problems encountered: The prior PSD correction and stale zero-byte
+`.git/index.lock` were resolved before implementation begins.
+
+Remaining risks/follow-up: Packaged read-only resource handling may require a
+later app-data overlay store.
+
+Commit: Pending implementation.
