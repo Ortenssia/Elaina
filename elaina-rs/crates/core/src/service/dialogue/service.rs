@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use futures::future::BoxFuture;
+use futures::StreamExt;
 
 use crate::engine::expression_resolver::ExpressionResolver;
 use crate::infra::database::models::LoreEntry;
@@ -16,9 +17,10 @@ use crate::interface::registry::ObjectRegistry;
 use crate::interface::{AppObject, ObjectMetadata, ObjectType, SemanticEvent};
 use crate::runtime::agent_profile::{AgentProfile, AgentProfileStore, JsonAgentProfileStore};
 use crate::runtime::AppRuntime;
-use crate::service::dialogue::bilingual_parser::BilingualReply;
+use crate::service::dialogue::bilingual_parser::{BilingualReply, BilingualStreamParser};
 use crate::service::dialogue::coding_intent::{detect_coding_intent, CodingSessionPlan};
 use crate::service::dialogue::prompt_builder::build_dialogue_prompt;
+use crate::service::dialogue::stream_runner::stream_agent_chat_with_route;
 use crate::service::memory::MemoryService;
 use crate::Result;
 
@@ -511,14 +513,10 @@ impl DialogueService {
             // Capture the active profile for execution-time validation. If this
             // is missing, execution fails instead of bypassing runtime policy.
             let captured_profile = tool_profile.clone();
-            let tool_schemas = if tools.is_empty() {
-                None
-            } else {
-                Some(tools.as_slice())
-            };
+            let tool_schemas = governed_tool_schemas_for_turn(&tools, user_prompt);
 
-            let response_msg =
-                crate::service::dialogue::chat_runner::run_agent_chat_with_tools_and_route(
+            let planning_result =
+                crate::service::dialogue::chat_runner::prepare_agent_messages_with_tools_and_route(
                     &config,
                     &self.clients,
                     &prompt.system_prompt,
@@ -540,42 +538,24 @@ impl DialogueService {
                     active_model_route.as_deref(),
                 )
                 .await?;
-
-            let content = response_msg["content"].as_str().unwrap_or("");
-            let mut reply = crate::service::dialogue::bilingual_parser::parse_bilingual(
-                content,
-                &config.companion.tts_speech_language,
+            tracing::debug!(
+                executed_tool_calls = planning_result.executed_tool_calls,
+                "Governed dialogue planning completed; starting final response stream"
             );
-            if !prompt.mood.is_empty() && reply.mood == "Normal" {
-                reply.mood = prompt.mood;
-            }
 
-            // Fallback: when LLM returns a plain-text response (e.g. after
-            // tool_call like web_search) without 【JA】/【ZH】 markers,
-            // parse_bilingual may produce empty voice_text. Use the raw
-            // content so TTS still has something to speak.
-            if reply.voice_text.trim().is_empty() && !content.trim().is_empty() {
-                reply.voice_text = content.trim().to_string();
-            }
+            let mut stream = stream_agent_chat_with_route(
+                &config,
+                &self.clients,
+                &prompt.system_prompt,
+                &messages,
+                active_model_route.as_deref(),
+            )
+            .await?;
+            let mut parser = BilingualStreamParser::new();
+            let mut ja_accum = String::new();
+            let mut zh_accum = String::new();
 
-            let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
-            let _ = pipeline.process(&mut reply);
-
-            let defer_voice =
-                validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
-
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::MoodChanged {
-                mood: reply.mood.clone(),
-                intimacy: 0.0,
-            }));
-            if reply.action_text != "none" {
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
-                    action: reply.action_text.clone(),
-                }));
-            }
-
-            let zh_chars: Vec<char> = reply.zh_text.chars().collect();
-            for chunk in zh_chars.chunks(2) {
+            while let Some(chunk) = stream.next().await {
                 if self.is_cancelled() {
                     event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
                         text: "cancelled".into(),
@@ -583,30 +563,127 @@ impl DialogueService {
                     event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
                     return Ok(());
                 }
-                let chunk_str: String = chunk.iter().collect();
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
-                    text: chunk_str,
-                }));
-                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                match chunk {
+                    Ok(text) => {
+                        for (event_type, event_text) in parser.add_chunk(&text) {
+                            match event_type.as_str() {
+                                "mood" => {
+                                    event_bus.emit(AppEvent::Dialogue(
+                                        BusDialogueEvent::MoodChanged {
+                                            mood: event_text,
+                                            intimacy: 0.0,
+                                        },
+                                    ));
+                                }
+                                "action" => {
+                                    event_bus.emit(AppEvent::Dialogue(
+                                        BusDialogueEvent::ActionChanged { action: event_text },
+                                    ));
+                                }
+                                "zh_token" => {
+                                    zh_accum.push_str(&event_text);
+                                    event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
+                                        text: event_text,
+                                    }));
+                                }
+                                "ja_sentence" => {
+                                    ja_accum.push_str(&event_text);
+                                    event_bus.emit(AppEvent::Dialogue(
+                                        BusDialogueEvent::JaSentence { text: event_text },
+                                    ));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
+                            text: error.to_string(),
+                        }));
+                        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
+                        return Err(error);
+                    }
+                }
             }
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
-                text: reply.ja_text.clone(),
-            }));
+
+            for (event_type, event_text) in parser.finalize() {
+                match event_type.as_str() {
+                    "action" => {
+                        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
+                            action: event_text,
+                        }));
+                    }
+                    "zh_token" => {
+                        zh_accum.push_str(&event_text);
+                        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
+                            text: event_text,
+                        }));
+                    }
+                    _ => {}
+                }
+            }
+
+            let parsed = crate::service::dialogue::bilingual_parser::parse_bilingual(
+                &parser.buffer(),
+                &config.companion.tts_speech_language,
+            );
+            let had_streaming_ja = !ja_accum.trim().is_empty();
+            let had_streaming_zh = !zh_accum.trim().is_empty();
+            let final_ja = select_final_stream_voice_text(&ja_accum, &parsed.ja_text);
+            let final_zh = select_more_complete_final_text(&zh_accum, &parsed.zh_text);
+            if !had_streaming_ja && !final_ja.is_empty() {
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
+                    text: final_ja.clone(),
+                }));
+            }
+            if !had_streaming_zh && !final_zh.is_empty() {
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
+                    text: final_zh.clone(),
+                }));
+            }
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
+
+            let mut final_reply = crate::service::dialogue::reply_pipeline::ParsedReply {
+                display_zh: final_zh.clone(),
+                display_ja: final_ja.clone(),
+                display_en: parsed.display_en.clone(),
+                voice_text: match config.companion.tts_speech_language.as_str() {
+                    "zh" => final_zh.clone(),
+                    "en" => parsed.display_en.clone(),
+                    _ => final_ja.clone(),
+                },
+                voice_language: config.companion.tts_speech_language.clone(),
+                mood: if parsed.mood == "Normal" && !prompt.mood.is_empty() {
+                    prompt.mood
+                } else {
+                    parsed.mood
+                },
+                action_labels: parsed.action_labels,
+                raw: parser.buffer().clone(),
+                metadata: std::collections::HashMap::new(),
+                ja_text: final_ja.clone(),
+                zh_text: final_zh.clone(),
+                action_text: parsed.action_text,
+            };
+            let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
+            let _ = pipeline.process(&mut final_reply);
+            let defer_voice = validate_and_rewrite_voice_text(
+                &config,
+                &self.clients,
+                &event_bus,
+                &mut final_reply,
+            );
             emit_semantic_events(
                 &event_bus,
-                &mut reply,
+                &mut final_reply,
                 &mem_ctx.lore_entries,
                 None,
                 0.0,
                 defer_voice,
             );
 
-            self.memory_service.consolidate_async(
-                user_prompt.to_string(),
-                reply.ja_text,
-                reply.zh_text,
-            );
+            self.memory_service
+                .consolidate_async(user_prompt.to_string(), final_ja, final_zh);
             return Ok(());
         }
 
@@ -691,6 +768,17 @@ fn select_more_complete_final_text(streaming_text: &str, parsed_text: &str) -> S
 
 fn compact_text_len(text: &str) -> usize {
     text.chars().filter(|ch| !ch.is_whitespace()).count()
+}
+
+fn governed_tool_schemas_for_turn<'a>(
+    tools: &'a [serde_json::Value],
+    _user_prompt: &str,
+) -> Option<&'a [serde_json::Value]> {
+    if tools.is_empty() {
+        None
+    } else {
+        Some(tools)
+    }
 }
 
 async fn dispatch_dialogue_tool_call(
@@ -1148,6 +1236,29 @@ fn has_negation_before(haystack: &str, keyword_pos: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn governed_tool_planning_is_keyword_independent() {
+        let tools = vec![
+            serde_json::json!({"function": {"name": "change_avatar_skin"}}),
+            serde_json::json!({"function": {"name": "read_system_time"}}),
+        ];
+        for prompt in [
+            "换装",
+            "换衣服",
+            "读取系统时间",
+            "现在几点",
+            "今天过得怎么样",
+        ] {
+            assert_eq!(
+                governed_tool_schemas_for_turn(&tools, prompt)
+                    .expect("tools are exposed")
+                    .len(),
+                2,
+                "prompt should not be filtered by local keywords: {prompt}"
+            );
+        }
+    }
     use crate::infra::database::models::LoreEntry;
     use serde_json::json;
 

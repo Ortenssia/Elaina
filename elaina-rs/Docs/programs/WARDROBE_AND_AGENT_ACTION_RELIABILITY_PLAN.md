@@ -615,3 +615,40 @@ Final close-out must record:
 - release/debug source and Startup hashes;
 - process path of the accepted binary;
 - exact commit name and hash for every step.
+
+## Close-out Update 3: Governed Tool Planning With Real Streaming
+
+### Changed
+
+- Split governed tool execution from the user-visible final response:
+  planning turns may call governed tools, append their results to the
+  conversation, and then hand the enriched messages to the provider's real
+  streaming API.
+- Removed the simulated 60 ms character replay from the dialogue service.
+- Routed provider chunks through `BilingualStreamParser` so mood, action,
+  Chinese tokens, and Japanese sentences remain incremental events.
+- Kept governed tools available independently of keyword matching, including
+  short requests such as `换装`, `换衣服`, `读取系统时间`, and `现在几点`.
+- Preserved cancellation, stream error handling, final voice selection,
+  semantic events, and memory consolidation after the streaming change.
+
+### Verified
+
+- `cargo test -p elaina-core dialogue_tool_call -- --nocapture`: 3 passed.
+- `cargo test -p elaina-core
+  governed_tool_planning_is_keyword_independent -- --nocapture`: 1 passed.
+- `cargo test -p elaina-core chat_runner -- --nocapture`: 3 passed.
+- `cargo test -p elaina-core`: 425 passed, 7 ignored.
+- `cargo check --workspace`: passed.
+- `git diff --check`: passed.
+
+### Remaining Risk
+
+- The planning pass adds one provider request before the final stream and still
+  requires native runtime acceptance against the configured provider.
+- End-to-end wardrobe, system-time, persistence, and visible streaming
+  scenarios remain pending in the final desktop acceptance pass.
+
+### Commit
+
+- Commit: `fix(dialogue): stream governed tool responses`

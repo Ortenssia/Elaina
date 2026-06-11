@@ -10,20 +10,29 @@ use futures::future::BoxFuture;
 
 const MAX_ITERATIONS: usize = 3;
 
-/// Run an agent chat loop with tool calling, up to MAX_ITERATIONS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolPlanningResult {
+    pub executed_tool_calls: usize,
+}
+
+/// Run a bounded non-streaming planning loop that executes governed tool calls.
+///
+/// Final assistant content from the planning request is intentionally discarded.
+/// The caller must generate the single user-visible answer through the streaming
+/// path after this function returns.
 ///
 /// If `model_route` is Some, it overrides the default `reason_primary` route.
 /// Valid routes: "reason_primary", "reason_backup". Unknown routes fall back
 /// to `reason_primary` with a warning.
-pub async fn run_agent_chat_with_tools(
+pub async fn prepare_agent_messages_with_tools(
     config: &RuntimeConfig,
     clients: &HashMap<String, OpenAiCompatClient>,
     system_prompt: &str,
     messages: &mut Vec<Value>,
     tools: Option<&[Value]>,
     dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
-) -> Result<Value> {
-    run_agent_chat_with_tools_and_route(
+) -> Result<ToolPlanningResult> {
+    prepare_agent_messages_with_tools_and_route(
         config,
         clients,
         system_prompt,
@@ -35,9 +44,8 @@ pub async fn run_agent_chat_with_tools(
     .await
 }
 
-/// Same as run_agent_chat_with_tools, but accepts an optional model_route override
-/// from the active AgentProfile.
-pub async fn run_agent_chat_with_tools_and_route(
+/// Same as `prepare_agent_messages_with_tools`, with an AgentProfile route override.
+pub async fn prepare_agent_messages_with_tools_and_route(
     config: &RuntimeConfig,
     clients: &HashMap<String, OpenAiCompatClient>,
     system_prompt: &str,
@@ -45,7 +53,7 @@ pub async fn run_agent_chat_with_tools_and_route(
     tools: Option<&[Value]>,
     dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
     model_route: Option<&str>,
-) -> Result<Value> {
+) -> Result<ToolPlanningResult> {
     // Resolve model route from profile, fall back to reason_primary
     let route = match model_route.unwrap_or("reason_primary") {
         "reason_primary" => &config.reason_primary,
@@ -64,6 +72,7 @@ pub async fn run_agent_chat_with_tools_and_route(
         crate::AppError::NotFound(format!("Provider {} not found", route.provider))
     })?;
 
+    let mut executed_tool_calls = 0;
     for _iteration in 0..MAX_ITERATIONS {
         let response = client
             .chat_agent(&route.model, system_prompt, messages, tools, None)
@@ -71,21 +80,25 @@ pub async fn run_agent_chat_with_tools_and_route(
 
         let message = response["choices"][0]["message"].clone();
         if message.is_null() {
-            return Ok(serde_json::json!({}));
+            return Ok(ToolPlanningResult {
+                executed_tool_calls,
+            });
         }
 
         let tool_calls = message["tool_calls"].clone();
-        messages.push(message.clone());
-
         if tool_calls.is_null() || tool_calls.as_array().map_or(true, |a| a.is_empty()) {
-            return Ok(message);
+            return Ok(ToolPlanningResult {
+                executed_tool_calls,
+            });
         }
 
+        messages.push(message);
         for tc in tool_calls.as_array().unwrap_or(&vec![]) {
             let func = &tc["function"];
             let name = func["name"].as_str().unwrap_or("");
             let args = func["arguments"].as_str().unwrap_or("{}");
             let result = dispatch_tool(name, args).await;
+            executed_tool_calls += 1;
             messages.push(serde_json::json!({
                 "role": "tool",
                 "tool_call_id": tc["id"],
@@ -94,7 +107,9 @@ pub async fn run_agent_chat_with_tools_and_route(
         }
     }
 
-    Ok(messages.last().cloned().unwrap_or_default())
+    Ok(ToolPlanningResult {
+        executed_tool_calls,
+    })
 }
 
 #[cfg(test)]
