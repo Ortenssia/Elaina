@@ -46,9 +46,26 @@ export function useAppearanceSettings({
   const setSkin = async () => {
     if (!selectedSkinPath) return;
     try {
-      await commandBus.setSkin(selectedSkinPath);
-      setCurrentSkinPath(selectedSkinPath);
-      setSelectedSkinPath(selectedSkinPath);
+      const result = await commandBus.setSkin(selectedSkinPath);
+      // Consume canonical result — only update state from the authoritative response
+      const canonicalPath: string =
+        result && typeof result === "object" && "skin_path" in result
+          ? String((result as Record<string, unknown>).skin_path)
+          : selectedSkinPath;
+      setCurrentSkinPath(canonicalPath);
+      setSelectedSkinPath(canonicalPath);
+      // Synchronize runtimeConfig.companion.skin so general Save preserves the wardrobe change
+      setRuntimeConfig((current) =>
+        current
+          ? {
+              ...current,
+              companion: {
+                ...current.companion,
+                skin: canonicalPath,
+              },
+            }
+          : current,
+      );
       showSystemNotice("装扮已切换", 3000);
     } catch (err) {
       showSystemNotice("更换皮肤出错: " + err, 5000);

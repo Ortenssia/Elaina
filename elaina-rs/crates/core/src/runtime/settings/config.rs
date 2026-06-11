@@ -88,13 +88,28 @@ impl super::super::AppRuntime {
                     Ok(p) => p,
                     Err(e) => return Some(Err(e)),
                 };
+                // Validate skin asset before mutating any state
                 if let Err(e) = ensure_psd_cache(skin_path) {
                     return Some(Err(e));
                 }
+                // Persist the skin through the backend configuration owner
                 if let Err(e) = update_skin_in_settings_vfs(&self.vfs_mount, skin_path).await {
                     return Some(Err(e));
                 }
-                Some(Ok(serde_json::Value::Null))
+                let active_character = self.get_active_character_id();
+                // Emit authoritative skin-changed event after persistence succeeds
+                self.event_bus
+                    .emit(crate::interface::event_types::AppEvent::Ui(
+                        crate::interface::event_types::UiEvent::SkinChanged {
+                            path: skin_path.to_string(),
+                        },
+                    ));
+                // Return canonical result with enough data for consumers
+                Some(Ok(serde_json::json!({
+                    "success": true,
+                    "skin_path": skin_path,
+                    "character_id": active_character,
+                })))
             }
             "clear_browser_page_cache" => {
                 let (path, removed_files) = clear_browser_page_cache().ok()?;

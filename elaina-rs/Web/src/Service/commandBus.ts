@@ -1217,7 +1217,7 @@ export const commandBus = {
     dispatchProtocolCommand("runtime.elaina", "settings_write", {
       action: "set_skin",
       skin_path: skinPath,
-    }).then(() => undefined),
+    }),
 
   forceState: (intimacy: number | null, mood: string | null) =>
     dispatchProtocolCommand("runtime.elaina", "state_update", {

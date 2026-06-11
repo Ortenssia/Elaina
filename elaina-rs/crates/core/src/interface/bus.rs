@@ -192,4 +192,47 @@ mod tests {
             _ => panic!("legacy event was not mirrored"),
         }
     }
+
+    #[tokio::test]
+    async fn test_skin_changed_event_emission_and_mirror() {
+        let (bus, mut rx) = EventBus::new(16);
+        let scoped = bus.with_context(
+            "runtime.elaina",
+            Some("ui.frontend".into()),
+            Some("corr_skin".into()),
+            Some("cmd_skin".into()),
+        );
+
+        scoped.emit(AppEvent::Ui(UiEvent::SkinChanged {
+            path: "/Characters/Elaina/Outfits/summer.psd".into(),
+        }));
+
+        // Legacy event received first
+        match rx.recv().await.unwrap() {
+            AppEvent::Ui(UiEvent::SkinChanged { path }) => {
+                assert_eq!(path, "/Characters/Elaina/Outfits/summer.psd");
+            }
+            _ => panic!("expected SkinChanged event"),
+        }
+
+        // Mirrored object event received next
+        match rx.recv().await.unwrap() {
+            AppEvent::Object(event) => {
+                assert_eq!(event.source, "runtime.elaina");
+                assert_eq!(event.correlation_id.as_deref(), Some("corr_skin"));
+                assert_eq!(event.causation_id.as_deref(), Some("cmd_skin"));
+                assert_eq!(
+                    event.status,
+                    Some(crate::interface::OperationStatus::Delta)
+                );
+                assert_eq!(event.payload["domain"], "ui");
+                assert_eq!(event.payload["event"], "skin_changed");
+                assert_eq!(
+                    event.payload["path"],
+                    "/Characters/Elaina/Outfits/summer.psd"
+                );
+            }
+            _ => panic!("skin_changed event was not mirrored"),
+        }
+    }
 }
