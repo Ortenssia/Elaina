@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useState, useCallback, useRef } from "react";
 import {
   commandBus,
   type CharacterSummary,
 } from "../commandBus";
 import type { SettingsRuntimeController, NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
 import type { RuntimeConfig, TravelerConfig } from "../tts";
+import type { WardrobeStatus } from "../../UI/Settings/SettingsTabAppearance";
 
 interface UseAppearanceSettingsParams {
   selectedSkinPath: string;
@@ -30,6 +31,28 @@ export function useAppearanceSettings({
 }: UseAppearanceSettingsParams) {
   const [characters, setCharacters] = useState<CharacterSummary[]>([]);
   const [activeCharacterId, setActiveCharacterId] = useState<string>("");
+  const [wardrobeStatus, setWardrobeStatus] = useState<WardrobeStatus>("committed");
+  const [wardrobeStatusText, setWardrobeStatusText] = useState<string>("");
+  const wardrobeStatusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearStatusTimer = useCallback(() => {
+    if (wardrobeStatusTimer.current) {
+      clearTimeout(wardrobeStatusTimer.current);
+      wardrobeStatusTimer.current = null;
+    }
+  }, []);
+
+  const setTemporaryStatus = useCallback((status: WardrobeStatus, text: string, durationMs: number = 3000) => {
+    clearStatusTimer();
+    setWardrobeStatus(status);
+    setWardrobeStatusText(text);
+    if (status !== "saving" && status !== "error") {
+      wardrobeStatusTimer.current = setTimeout(() => {
+        setWardrobeStatus("committed");
+        setWardrobeStatusText("");
+      }, durationMs);
+    }
+  }, [clearStatusTimer]);
 
   const forceState = async (newIntimacy: number | null, newMood: string | null) => {
     try {
@@ -43,18 +66,36 @@ export function useAppearanceSettings({
     }
   };
 
-  const setSkin = async () => {
+  // Preview a skin on selection — immediate visual feedback, no persistence
+  const previewSkin = async () => {
     if (!selectedSkinPath) return;
     try {
-      const result = await commandBus.setSkin(selectedSkinPath);
-      // Consume canonical result — only update state from the authoritative response
+      setWardrobeStatus("previewing");
+      setWardrobeStatusText("预览中...");
+      await commandBus.wardrobePreviewSkin(selectedSkinPath);
+      // The backend emits SkinChanged { is_preview: true } which updates the canvas.
+      // selectedSkinPath stays the same (already set by the dropdown onChange).
+      setTemporaryStatus("previewing", "预览中");
+    } catch (err) {
+      setWardrobeStatus("error");
+      setWardrobeStatusText("预览失败: " + err);
+      showSystemNotice("装扮预览失败: " + err, 5000);
+    }
+  };
+
+  // Commit the current preview to durable storage
+  const commitWardrobePreview = async () => {
+    try {
+      setWardrobeStatus("saving");
+      setWardrobeStatusText("保存中...");
+      const result = await commandBus.wardrobeCommitPreview();
+      const payload = result.payload as Record<string, unknown> | undefined;
       const canonicalPath: string =
-        result && typeof result === "object" && "skin_path" in result
-          ? String((result as Record<string, unknown>).skin_path)
+        payload && typeof payload === "object" && "skin_path" in payload
+          ? String(payload.skin_path)
           : selectedSkinPath;
       setCurrentSkinPath(canonicalPath);
       setSelectedSkinPath(canonicalPath);
-      // Synchronize runtimeConfig.companion.skin so general Save preserves the wardrobe change
       setRuntimeConfig((current) =>
         current
           ? {
@@ -66,9 +107,26 @@ export function useAppearanceSettings({
             }
           : current,
       );
-      showSystemNotice("装扮已切换", 3000);
+      setWardrobeStatus("committed");
+      setWardrobeStatusText("");
+      showSystemNotice("装扮已保存", 3000);
     } catch (err) {
-      showSystemNotice("更换皮肤出错: " + err, 5000);
+      setWardrobeStatus("error");
+      setWardrobeStatusText("保存失败: " + err);
+      showSystemNotice("保存装扮失败: " + err, 5000);
+    }
+  };
+
+  // Cancel the current preview — restores committed skin
+  const cancelWardrobePreview = async () => {
+    try {
+      await commandBus.wardrobeCancelPreview();
+      setWardrobeStatus("committed");
+      setWardrobeStatusText("");
+      // The backend emits SkinChanged { is_preview: false } with the committed skin.
+      // SettingsWindow's listener will update currentSkinPath and selectedSkinPath.
+    } catch (err) {
+      console.error("Failed to cancel wardrobe preview:", err);
     }
   };
 
@@ -81,6 +139,8 @@ export function useAppearanceSettings({
       setSkins(skinsData.skins);
       setCurrentSkinPath(skinsData.current_skin);
       setSelectedSkinPath(skinsData.current_skin);
+      setWardrobeStatus("committed");
+      setWardrobeStatusText("");
     } catch (err) {
       showSystemNotice(`切换角色失败: ${err}`, 3000);
     }
@@ -100,11 +160,17 @@ export function useAppearanceSettings({
   return {
     characters,
     activeCharacterId,
+    wardrobeStatus,
+    wardrobeStatusText,
     setCharacters,
     setActiveCharacterId,
     forceState,
-    setSkin,
+    previewSkin,
+    commitWardrobePreview,
+    cancelWardrobePreview,
     switchCharacter,
     updateTraveler,
+    setWardrobeStatus,
+    setWardrobeStatusText,
   };
 }

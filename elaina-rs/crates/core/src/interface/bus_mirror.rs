@@ -355,14 +355,27 @@ pub(crate) fn mirror_ui_event(
             }),
             None,
         ),
-        UiEvent::SkinChanged { path } => (
+        UiEvent::SkinChanged { path, is_preview } => (
             "ui.backend",
             EventKind::StateChanged,
             OperationStatus::Delta,
             serde_json::json!({
                 "domain": "ui",
                 "event": "skin_changed",
-                "path": path
+                "path": path,
+                "is_preview": is_preview,
+            }),
+            None,
+        ),
+        UiEvent::WardrobeConflict { path, revision } => (
+            "ui.backend",
+            EventKind::SecurityAudit,
+            OperationStatus::Failed,
+            serde_json::json!({
+                "domain": "ui",
+                "event": "wardrobe_conflict",
+                "path": path,
+                "revision": revision,
             }),
             None,
         ),

@@ -1219,6 +1219,32 @@ export const commandBus = {
       skin_path: skinPath,
     }),
 
+  wardrobePreviewSkin: (skinPath: string) =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", {
+      action: "wardrobe_preview_skin",
+      skin_path: skinPath,
+    }),
+
+  wardrobeCommitPreview: () =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", {
+      action: "wardrobe_commit_preview",
+    }),
+
+  wardrobeCancelPreview: () =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", {
+      action: "wardrobe_cancel_preview",
+    }),
+
+  getWardrobeState: () =>
+    dispatchProtocolPayload<{
+      committed_skin: string;
+      effective_skin: string;
+      has_preview_session: boolean;
+      revision: number;
+      preview_skin?: string;
+      preview_token?: string;
+    }>("runtime.elaina", "settings_read", { scope: "wardrobe_state" }),
+
   forceState: (intimacy: number | null, mood: string | null) =>
     dispatchProtocolCommand("runtime.elaina", "state_update", {
       action: "force_state",

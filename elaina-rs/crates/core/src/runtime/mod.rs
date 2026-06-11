@@ -44,6 +44,7 @@ use crate::service::proactive_os::ProactiveModeId;
 use crate::{AppError, Result};
 
 use crate::interface::security::SecurityGuard;
+use crate::runtime::settings::config::WardrobeState;
 use agent_profile::JsonAgentProfileStore;
 use helpers::*;
 
@@ -64,6 +65,7 @@ pub struct AppRuntime {
     pub proactive_mode: RwLock<ProactiveModeId>,
     pub lumos: RwLock<LumosEngine>,
     pub adapter_registry: Arc<AdapterRegistry>,
+    pub wardrobe_state: RwLock<WardrobeState>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -139,7 +141,7 @@ impl AppRuntime {
             metadata: ObjectMetadata::new("runtime.elaina", ObjectType::Runtime, "Elaina Runtime"),
             registry: Arc::new(ObjectRegistry::new()),
             event_bus,
-            config,
+            config: config.clone(),
             repo,
             active_character_id: RwLock::new(default_id),
             vfs_mount,
@@ -152,6 +154,7 @@ impl AppRuntime {
             proactive_mode: RwLock::new(ProactiveModeId::default()),
             lumos: RwLock::new(lumos),
             adapter_registry: Arc::new(AdapterRegistry::new()),
+            wardrobe_state: RwLock::new(WardrobeState::new(config.companion.skin.clone())),
         };
         runtime.reconcile_queued_life_intents_on_startup();
         runtime

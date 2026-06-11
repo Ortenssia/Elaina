@@ -112,6 +112,38 @@ impl DialogueService {
         })
     }
 
+    /// Resolve the effective system persona prompt for the current turn.
+    ///
+    /// Reads the effective skin from `AppRuntime`'s wardrobe state at the start
+    /// of each dialogue turn so that preview, commit, cancel, and agent-driven
+    /// skin changes are reflected in the persona context.
+    ///
+    /// Falls back to the boot-time `self.system_prompt` when the runtime
+    /// reference is not available (e.g. during tests or early initialization).
+    fn effective_system_prompt(&self) -> String {
+        if let Some(weak_runtime) = self.runtime.as_ref() {
+            if let Some(runtime) = weak_runtime.upgrade() {
+                let skin = runtime
+                    .wardrobe_state
+                    .read()
+                    .map(|state| state.effective_skin.clone())
+                    .unwrap_or_default();
+                if !skin.is_empty() {
+                    match crate::infra::loader::persona::load_persona_system_prompt(&skin) {
+                        Ok(prompt) => return prompt,
+                        Err(error) => {
+                            tracing::warn!(
+                                "Failed to load persona for effective skin '{}': {error}",
+                                skin
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        self.system_prompt.clone()
+    }
+
     // ── Non-streaming bilingual reply ──────────────────────────
 
     pub async fn reply_bilingual(
@@ -121,10 +153,11 @@ impl DialogueService {
         audio_context: &str,
     ) -> Result<BilingualReply> {
         let config = self.current_config();
+        let system_prompt = self.effective_system_prompt();
         let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
         let prompt = build_dialogue_prompt(
             &config,
-            &self.system_prompt,
+            &system_prompt,
             &mem_ctx,
             user_prompt,
             vision_context,
@@ -437,10 +470,11 @@ impl DialogueService {
         // character by character. This is the single code path; there
         // is no separate keyword-gated streaming branch.
         {
+            let system_prompt = self.effective_system_prompt();
             let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
             let prompt = build_dialogue_prompt(
                 &config,
-                &self.system_prompt,
+                &system_prompt,
                 &mem_ctx,
                 user_prompt,
                 vision_context,

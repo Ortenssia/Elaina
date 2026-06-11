@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { MODEL_PRESETS } from "./useSettingsController";
 import type {
   SettingsPanelActions,
@@ -25,6 +26,12 @@ export const useSettingsPanelBinding = ({
   const hash = window.location.hash.replace(/^#/, "");
   const searcher = new URLSearchParams(window.location.search);
   const windowTarget = hash || searcher.get("window") || "main";
+
+  // Wrap close to cancel wardrobe preview before closing
+  const handleClose = useCallback(async () => {
+    await settings.appearance.cancelWardrobePreview();
+    onClose();
+  }, [settings.appearance, onClose]);
 
   const model: SettingsPanelModel = {
     showSettings: showSettings || windowTarget === "settings",
@@ -75,10 +82,12 @@ export const useSettingsPanelBinding = ({
     serviceLogTail: settings.tts.serviceLogTail,
     ttsProviderMatrix: settings.ttsProviderMatrix,
     ttsActivationState: settings.tts.activationState,
+    wardrobeStatus: settings.appearance.wardrobeStatus,
+    wardrobeStatusText: settings.appearance.wardrobeStatusText,
   };
 
   const actions: SettingsPanelActions = {
-    onClose,
+    onClose: handleClose,
     onSetSettingsTab: settings.setSettingsTab,
     onSetSelectedSkinPath,
     onSetClearScopes: settings.memory.setClearScopes,
@@ -126,7 +135,7 @@ export const useSettingsPanelBinding = ({
     onWriteDiagnosticsBundle: settings.system.writeDiagnosticsBundle,
     onWriteV3ReleaseEvidence: settings.system.writeV3ReleaseEvidence,
     onForceState: settings.appearance.forceState,
-    onSetSkin: settings.appearance.setSkin,
+    onSetSkin: settings.appearance.previewSkin,
     onQuitApp: () => {
       import("./commandBus").then(({ commandBus }) => commandBus.quitApp());
     },

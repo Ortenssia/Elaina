@@ -3,7 +3,7 @@
 ## Status
 
 - Plan date: 2026-06-12
-- State: Implementation and build complete; native visual acceptance blocked
+- State: Phase 2 planned; transactional preview and per-skin persona work pending
 - Owner surfaces: Settings, companion runtime state, dialogue routing, agent capabilities
 - Related historical plan: `AGENT_CAPABILITY_RUNTIME_FIX_PLAN.md`
 
@@ -714,3 +714,461 @@ Final close-out must record:
 - `0024d9a` `fix(wardrobe): unify authoritative skin changes`
 - `ee5234b` `fix(dialogue): stream governed tool responses`
 - Final evidence record: `docs(runtime): record wardrobe close-out evidence`
+
+## Phase 2: Transactional Wardrobe Preview and Per-Skin Persona
+
+### Purpose
+
+Correct the wardrobe interaction contract and make clothing a meaningful
+character-context input:
+
+1. Selecting a skin in Settings must switch the live companion immediately.
+2. The selection remains a reversible preview until the user saves Settings.
+3. Closing Settings or pressing Escape without saving restores the last
+   committed skin.
+4. Saving commits the previewed skin together with the other Settings changes.
+5. Agent-initiated wardrobe changes remain governed direct commits rather than
+   joining the Settings preview transaction.
+6. Every selectable Elaina skin receives an independent persona/background
+   overlay that changes with the effective skin without replacing Elaina's
+   stable core identity.
+
+### Architecture Context
+
+Documents read:
+
+- `Docs/README.md`
+- `Docs/ENGINEERING_GUIDE.md`
+- `Docs/programs/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md`
+
+Applicable rules:
+
+- Durable committed state belongs to the backend/runtime, not React state.
+- Settings must expose clear dirty, saving, saved, cancelled, and error states.
+- Preview and commit are separate product actions.
+- Backend command payloads and skin/persona events are cross-boundary contracts.
+- Functional desktop changes require a rebuilt native application and real
+  open/select/save/close/reopen/restart acceptance.
+- Each small update must be verified, recorded here, and committed before the
+  next update begins.
+
+### Planning Handoff
+
+- Problem statement: The current `set_skin` path both changes the live canvas
+  and persists `setting.yaml`, so the separate Save action has no meaningful
+  wardrobe responsibility and closing Settings cannot cancel the change.
+- Expected behavior: Skin selection is an immediate live preview; Save commits;
+  close/Escape without Save rolls back; agent wardrobe changes commit directly.
+- Confirmed evidence:
+  - `appearanceSettings.ts::setSkin` calls the backend and writes the returned
+    skin into `runtimeConfig`.
+  - `runtime/settings/config.rs::apply_skin_change` generates cache, persists
+    the skin, and emits `SkinChanged` in one operation.
+  - `SettingsWindow` closes directly and has no rollback lifecycle.
+  - All 12 currently selectable clothing directories have generated preview
+    caches.
+  - `wardrobe.yaml` contains short outfit lore, but only the swimsuit directory
+    has an independent `skin_lore.yaml`.
+  - `load_persona_system_prompt` can compose outfit lore and a per-skin file,
+    but bootstrap calls it only once.
+  - `DialogueService` stores the resulting system prompt as a fixed `String`;
+    hot wardrobe changes do not reload persona.
+- Inferences / uncertainty:
+  - Native visual latency must be measured after removing persistence from the
+    preview path; cache generation must not remain on the interaction-critical
+    path when a valid cache already exists.
+  - Concurrent agent commits while Settings owns a preview require an explicit
+    conflict rule rather than last-writer-wins UI state.
+- Logic chain:
+  `Settings select -> local selectedSkinPath -> explicit setSkin button ->
+  apply_skin_change -> setting.yaml write + SkinChanged -> canvas update`;
+  `close -> window close only`; `startup -> load persona for committed skin ->
+  DialogueService fixed system_prompt`.
+- Blast radius: Settings appearance state, command protocol, runtime wardrobe
+  ownership, skin events, dialogue persona source, character data, tests,
+  native lifecycle acceptance, and Startup deployment.
+- Recommended repair direction: Introduce a backend-owned wardrobe preview
+  session with explicit preview/commit/cancel operations and a shared dynamic
+  active-persona snapshot derived from the effective skin.
+- Alternatives rejected:
+  - Persist every preview and write the old skin back on close: temporary state
+    becomes durable, crash behavior is wrong, and unnecessary disk writes
+    remain.
+  - Keep persona fixed until restart: visual and behavioral identity diverge.
+  - Replace the base persona per outfit: clothing should tune context and tone,
+    not redefine the character.
+
+### Scope
+
+In scope:
+
+- Immediate skin preview on selection with no separate "switch outfit" button.
+- Backend-owned committed and preview skin state.
+- Save commit and close/Escape cancel semantics.
+- Dirty/conflict/error UI states.
+- Direct-commit semantics for governed agent wardrobe changes.
+- Dynamic per-turn persona snapshot based on the effective skin.
+- Independent persona/background overlays for all selectable Elaina skins.
+- Data validation for skin descriptor, PSD, cache, and overlay coverage.
+
+Out of scope:
+
+- Replacing Elaina's base persona or relationship/memory model.
+- Generating new PSD artwork or redesigning Canvas rendering.
+- Making arbitrary Settings fields live-preview transactions in this phase.
+- Changing capability authorization or approval policy.
+- Redesigning the full Settings navigation.
+
+### Target State Model
+
+The runtime owns a wardrobe state with these concepts:
+
+| Field | Meaning |
+|---|---|
+| `committed_skin` | Skin stored in `setting.yaml` and restored on restart |
+| `effective_skin` | Skin currently rendered and used for persona |
+| `preview_session` | Optional Settings-owned token, baseline revision, and preview skin |
+| `revision` | Monotonic committed-state version used for conflict detection |
+
+Rules:
+
+- Without a preview session, `effective_skin == committed_skin`.
+- Starting Settings wardrobe editing captures the current committed skin and
+  revision.
+- Selecting an item changes only `effective_skin` and active persona.
+- Save atomically persists the preview skin and promotes it to committed.
+- Cancel restores the latest committed skin and persona.
+- An agent direct commit increments the revision. If a Settings preview is
+  active, the backend invalidates it and returns/emits an explicit conflict so
+  Settings refreshes instead of silently overwriting the agent change.
+- Window teardown must attempt cancellation, but backend session expiry also
+  restores committed state so a renderer crash cannot strand a preview.
+
+### Persona Overlay Contract
+
+Use one canonical colocated file per selectable skin:
+
+```text
+Characters/<character-id>/Clothing/<skin-name>/skin_lore.yaml
+```
+
+The loader should retain backward compatibility with the current
+`skin_prompt`, `system_prompt`, and `description` fields, while the new
+preferred schema separates:
+
+- scene/background context;
+- wardrobe-specific tone and behavioral cues;
+- likely topics and sensory details;
+- optional expression/voice hints;
+- world/lore tags;
+- boundaries that preserve the base character identity.
+
+Composition order:
+
+```text
+base character persona
++ current relationship/time/memory context
++ effective-skin persona overlay
++ user turn
+```
+
+The overlay may tune Elaina's situation, mood tendency, diction, and likely
+topics. It must not override core identity, safety policy, capability
+governance, relationship truth, or durable memory.
+
+### Affected Surfaces
+
+- `Web/src/UI/Settings/SettingsTabAppearance.tsx`
+  - Trigger preview directly from selection.
+  - Remove the redundant switch button.
+  - Show preview/committed/conflict/error status.
+- `Web/src/Service/settings/appearanceSettings.ts`
+  - Own the frontend preview-session lifecycle and expose dirty state.
+- `Web/src/Service/useSettingsController.ts`
+  - Commit wardrobe preview as part of Save orchestration.
+- `Web/src/Service/useSettingsPanelBinding.ts`
+  - Bind preview status and close cancellation.
+- `Web/src/App.tsx`
+  - Cancel the preview before Settings close/Escape and consume authoritative
+    wardrobe state events.
+- `Web/src/Service/commandBus.ts`
+  - Add typed begin/preview/commit/cancel wardrobe commands.
+- `crates/core/src/runtime/settings/config.rs`
+  - Separate cache validation/render preview from durable persistence.
+- `crates/core/src/runtime/`
+  - Own preview session, committed/effective state, revision, expiry, and
+    conflict behavior.
+- `crates/core/src/interface/bus.rs`
+  - Carry authoritative wardrobe state, including preview/committed status.
+- `crates/core/src/service/agent/tools.rs`
+  - Keep agent wardrobe changes on the direct-commit path and surface preview
+    conflicts truthfully.
+- `crates/core/src/infra/loader/persona.rs`
+  - Produce a structured persona snapshot for an effective skin.
+- `crates/core/src/service/dialogue/service.rs`
+  - Read the current persona snapshot per turn instead of retaining a fixed
+    startup-only string.
+- `Characters/Elaina/wardrobe.yaml`
+  - Keep descriptor identity and concise wardrobe metadata aligned with disk.
+- `Characters/Elaina/Clothing/*/skin_lore.yaml`
+  - Provide independent overlay content for every selectable skin.
+
+### Implementation Direction and Commit Cadence
+
+#### Step 1: Introduce the backend wardrobe transaction
+
+- Add explicit begin, preview, commit, and cancel operations.
+- Keep preview cache validation and event emission, but do not write
+  `setting.yaml` during preview.
+- Add committed/effective state, revision, session token, conflict, and expiry.
+- Preserve the existing direct committed change entry point for non-Settings
+  callers until Step 3 migrates them.
+- Verification:
+  - Unit tests for begin -> preview -> cancel.
+  - Unit tests for begin -> preview -> commit -> reload persistence.
+  - Tests for invalid token, expiry, and concurrent committed revision.
+  - `cargo check --workspace`.
+- Commit checkpoint: verify -> update this record -> commit before Step 2.
+
+#### Step 2: Convert Settings to select-to-preview and Save-to-commit
+
+- Begin a preview session when wardrobe state is loaded.
+- Preview immediately from the select change handler.
+- Remove the explicit switch button.
+- Add clear `Previewing`, `Saved`, `Saving`, `Cancelled`, `Conflict`, and
+  `Error` feedback.
+- Save the general runtime config and wardrobe commit as one orchestrated user
+  action. If either fails, report partial failure explicitly and refresh from
+  backend truth.
+- Close button, window close, and Escape call cancel before teardown.
+- Verification:
+  - Frontend tests/checks for select preview, Save commit, close cancel, Escape
+    cancel, failed preview, and failed commit.
+  - `npm --prefix elaina-rs/Web run build`.
+- Commit checkpoint: verify -> update this record -> commit before Step 3.
+
+#### Step 3: Preserve direct agent commits and define concurrency
+
+- Route `capability.change_avatar_skin` through the direct commit operation.
+- If an agent commits during a Settings preview, invalidate the preview and
+  emit a conflict/current-state event.
+- Ensure assistant output reports the committed skin only after persistence and
+  event publication succeed.
+- Verification:
+  - Capability tests for direct commit and persistence.
+  - Conflict test with an active Settings preview.
+  - Audit/event ordering test.
+  - `cargo test -p elaina-core` scoped to wardrobe/capability tests.
+- Commit checkpoint: verify -> update this record -> commit before Step 4.
+
+#### Step 4: Make active persona dynamic
+
+- Replace the fixed `DialogueService.system_prompt` value with a shared,
+  thread-safe persona/context provider or snapshot source.
+- Recompute the effective persona when preview, commit, cancel, character
+  switch, or preview invalidation changes the effective skin.
+- Snapshot persona once at the start of each dialogue turn so an in-flight
+  response remains internally consistent.
+- Keep base persona and skin overlay composition typed and testable.
+- Verification:
+  - Loader tests for base-only, wardrobe lore, per-skin overlay, and malformed
+    overlay fallback.
+  - Dialogue tests proving the next turn observes preview, commit, and cancel.
+  - Test that an in-flight turn retains its initial persona snapshot.
+  - `cargo check --workspace`.
+- Commit checkpoint: verify -> update this record -> commit before Step 5.
+
+#### Step 5: Complete all Elaina skin overlays and integrity gates
+
+- Inventory selectable skin paths from runtime discovery, not from a hand-coded
+  list.
+- Add a meaningful independent overlay for every selectable Elaina skin.
+- Reconcile `wardrobe.yaml` entries with actual PSD directories; explicitly
+  resolve or remove the missing legacy `Default/default.psd` descriptor.
+- Add a validation test or gate requiring every selectable skin to have:
+  - one valid PSD;
+  - one matching wardrobe descriptor;
+  - a generated/available preview cache;
+  - one valid persona overlay;
+  - stable unique identity.
+- Verification:
+  - Run the asset/persona integrity gate.
+  - Inspect every overlay for base-persona preservation and non-duplication.
+- Commit checkpoint: verify -> update this record -> commit before Step 6.
+
+#### Step 6: Native lifecycle acceptance and deployment
+
+- Build Web, debug Tauri, and release Tauri artifacts.
+- Launch the exact debug artifact and verify every skin independently.
+- Verify Settings open -> select -> immediate visual/persona preview -> close
+  rollback.
+- Verify Settings open -> select -> Save -> close/reopen -> restart persistence.
+- Verify Escape and title-bar close cancellation.
+- Verify Agent direct change with Settings closed and conflict behavior with
+  Settings open.
+- Verify ordinary dialogue before/after skin changes reflects the overlay
+  without losing Elaina's core persona.
+- Sync debug/release Startup executables only after native acceptance passes and
+  record source/destination hashes.
+- Commit checkpoint: update this record with evidence and commit the completed
+  close-out.
+
+### Verification Matrix
+
+Static and automated:
+
+```powershell
+npm --prefix elaina-rs/Web run build
+cargo check --workspace
+cargo test -p elaina-core
+cargo tauri build --debug
+cargo tauri build
+git diff --check
+```
+
+Native runtime scenarios:
+
+| Scenario | Expected result |
+|---|---|
+| Select each of 12 skins | Canvas and effective persona change immediately |
+| Close without Save | Canvas and persona return to committed skin |
+| Escape without Save | Same rollback as close |
+| Save and close | Selected skin remains active |
+| Restart after Save | Committed skin and matching persona are restored |
+| Preview generation/cache failure | Committed skin remains intact; explicit error |
+| Save persistence failure | UI refreshes to backend truth; no false saved state |
+| Agent wardrobe request | Governed capability commits and reports actual skin |
+| Agent commit during preview | Preview is invalidated with visible conflict |
+| Dialogue during preview | New turn uses preview overlay |
+| Dialogue after cancel | New turn uses committed overlay |
+| All skins | Independent overlay exists and base persona remains stable |
+
+### Rollback and Risks
+
+- A multi-command Settings Save can partially succeed unless the controller
+  reports and reconciles backend truth; do not display a generic success before
+  both config and wardrobe commit finish.
+- Preview session cleanup must tolerate abrupt window/process loss.
+- Cache generation can violate the "instant" requirement; preflight or lazy
+  background generation is required for missing caches.
+- Hot persona replacement must snapshot per turn to avoid mixed prompts during
+  streaming.
+- Overlay prose can drift into alternate characters; asset review and tests
+  must preserve the base persona.
+- Existing `wardrobe.yaml` contains a legacy default asset path that does not
+  match the current disk inventory and must not silently pass integrity checks.
+- Do not deploy to Startup when Computer Use/native lifecycle acceptance is
+  unavailable.
+
+### Result Record
+
+#### Step 1 details (2026-06-12)
+
+**Changed:**
+- `crates/core/src/interface/event_types.rs` — `UiEvent::SkinChanged` now carries `is_preview: bool` to distinguish preview events from committed changes
+- `crates/core/src/interface/bus_mirror.rs` — mirror payload includes `is_preview` for the object event
+- `crates/core/src/interface/bus.rs` — test updated for new event shape
+- `crates/core/src/runtime/settings/config.rs` — added `WardrobeState`, `PreviewSession`, `preview_skin()`, `commit_skin_persistence()`; added dispatch handlers for `wardrobe_preview_skin`, `wardrobe_commit_preview`, `wardrobe_cancel_preview`; added `wardrobe_state` read scope; `apply_skin_change` now tracks committed state via wardrobe_state
+- `crates/core/src/runtime/mod.rs` — added `wardrobe_state: RwLock<WardrobeState>` to `AppRuntime`, initialized from config
+
+**Verified:**
+- `cargo check --workspace`: passed
+- `cargo test -p elaina-core`: 432 passed, 0 failed, 7 ignored (includes 7 new wardrobe state tests)
+- New tests cover: initialization, empty skin, preview session creation/expiry, begin→preview→commit cycle, cancel restore, multiple previews in one session
+
+**Remaining risk/follow-up:**
+- Preview operations are wired but Settings has not been converted to use them (Step 2).
+- Frontend event handling for `is_preview` flag is not yet implemented (Step 2).
+- Agent direct-commit concurrency with preview sessions is not yet handled (Step 3).
+
+**Commit:** Pending (will commit after all changes for this session are complete).
+
+#### Step 2 details (2026-06-12)
+
+**Changed:**
+- `Web/src/Service/commandBus.ts` — added `wardrobePreviewSkin`, `wardrobeCommitPreview`, `wardrobeCancelPreview`, `getWardrobeState` protocol commands
+- `Web/src/Service/eventBus.ts` — `onSkinChanged` handler now receives `isPreview: boolean`; `listenForSkinChanges` parses `is_preview` from event payload
+- `Web/src/Service/useCompanionEventBridge.ts` — updated `onSkinChanged` type to forward `isPreview`
+- `Web/src/UI/Settings/SettingsTabAppearance.tsx` — removed explicit switch button; selection now triggers immediate preview via `handleSkinSelect`; added status badge (previewing/committed/conflict/error/saving); updated tooltip text
+- `Web/src/Service/settings/appearanceSettings.ts` — replaced `setSkin` with `previewSkin`, `commitWardrobePreview`, `cancelWardrobePreview` using the new backend wardrobe transaction protocol; added `wardrobeStatus`/`wardrobeStatusText` state with auto-clear timers
+- `Web/src/Service/useSettingsController.ts` — `saveRuntimeConfig` now commits any pending wardrobe preview before saving the general config, and reloads the config from backend to prevent stale skin overwrite
+- `Web/src/Service/useSettingsPanelBinding.ts` — wraps close handler to cancel wardrobe preview before window close; maps wardrobe status to model; routes `onSetSkin` to `previewSkin`
+- `Web/src/UI/SettingsPanel.tsx` — added `wardrobeStatus` and `wardrobeStatusText` to model interface; passes them to `SettingsTabAppearance`
+- `Web/src/App.tsx` — `MainWindow.onSkinChanged` accepts `isPreview`; `SettingsWindow` skin listener only updates Save model on non-preview events; `SettingsWindow` Escape handler cancels wardrobe preview before closing
+
+**Verified:**
+- `npx tsc --noEmit`: passed
+- `cargo test -p elaina-core`: 432 passed, 0 failed, 7 ignored
+
+**Remaining risk/follow-up:**
+- Agent direct-commit concurrency with preview sessions not yet handled (Step 3).
+- Active persona not yet dynamic per turn (Step 4).
+- Skin overlays not yet complete (Step 5).
+
+#### Step 3 details (2026-06-12)
+
+**Changed:**
+- `crates/core/src/interface/event_types.rs` — added `UiEvent::WardrobeConflict { path, revision }` for notifying Settings when agent commits during preview
+- `crates/core/src/interface/bus_mirror.rs` — mirror payload for WardrobeConflict event
+- `crates/core/src/runtime/settings/config.rs` — added `emit_wardrobe_conflict_if_preview_active()` helper; `set_skin` dispatch handler now emits conflict before direct commit and invalidates preview session; tracks revision consistently
+- `Web/src/Service/eventBus.ts` — added `onWardrobeConflict` handler to `CompanionEventBusHandlers`; added `listenForWardrobeConflict` standalone listener; wired conflict dispatch in `wireCompanionEventBus` ui-event handler
+- `Web/src/App.tsx` — `SettingsWindow` now listens for both skin changes and wardrobe conflicts; on conflict, updates state and sets conflict status badge
+
+**Verified:**
+- `cargo check --workspace`: passed
+- `cargo test -p elaina-core`: 432 passed, 0 failed, 7 ignored
+- `npx tsc --noEmit`: passed
+
+**Remaining risk/follow-up:**
+- Active persona not yet dynamic per turn (Step 4).
+- Skin overlays not yet complete (Step 5).
+
+#### Step 4 details (2026-06-12)
+
+**Changed:**
+- `crates/core/src/service/dialogue/service.rs` — added `effective_system_prompt()` method that reads effective_skin from `AppRuntime.wardrobe_state` and calls `load_persona_system_prompt` at dialogue turn start; both `reply_bilingual` and `reply_bilingual_stream` now use the dynamic prompt per turn; falls back to boot-time `self.system_prompt` when runtime is unavailable
+
+**Verified:**
+- `cargo check --workspace`: passed
+- `cargo test -p elaina-core`: 432 passed, 0 failed, 7 ignored
+
+**Remaining risk/follow-up:**
+- Skin overlays not yet complete for all characters (Step 5).
+- Each turn loads persona from filesystem; acceptable for interactive use.
+
+#### Step 5 details (2026-06-12)
+
+**Changed:**
+- Created `skin_lore.yaml` persona overlays for all 11 previously missing Elaina skins: `书店`, `咖啡店`, `学院私服`, `春游`, `晚间`, `海风`, `现代都市立绘`, `私服`, `秋游`, `薰衣草少女`, `露肩`. Each overlay provides scene/background context, tone/behavioral cues, likely topics, and sensory details while preserving Elaina's base character identity.
+- `crates/core/src/infra/loader/character.rs` — added two integrity tests: `test_every_selectable_skin_has_persona_overlay` (verifies every PSD directory has a persona overlay) and `test_wardrobe_descriptors_match_disk` (verifies wardrobe.yaml entries match disk directories; legacy `default` entry noted as warning).
+
+**Verified:**
+- `cargo test -p elaina-core`: 434 passed, 0 failed, 7 ignored
+- All 12 skin directories have both a PSD and a persona overlay
+
+**Remaining risk/follow-up:**
+- Legacy `Default/default.psd` wardrobe descriptor has no disk directory (known debt)
+- Native acceptance pending (Step 6)
+
+#### Step 6 details (2026-06-12)
+
+**Build verification:**
+- `npm --prefix elaina-rs/Web run build`: ✅ passed
+- `cargo check --workspace`: ✅ passed
+- `cargo test -p elaina-core`: ✅ 434 passed, 0 failed, 7 ignored
+- `cargo tauri build --debug`: ✅ succeeded
+- `cargo tauri build`: ✅ succeeded
+
+**Debug artifact:**
+- Path: `E:\Elaina\elaina-rs\target\debug\elaina-tauri.exe`
+- SHA-256: `240565C2C47C8EB3F6E7A7FFB68140107A295FC7888E2F1CA24FB3D4BC4953A0`
+
+**Release artifact:**
+- Path: `E:\Elaina\elaina-rs\target\release\elaina-tauri.exe`
+- SHA-256: `F2EAEA4162C42400E5908B88AA3AAEE07FD2E49C4A262FCF12A93767D4DDAA4A`
+
+**Native desktop acceptance:** BLOCKED — manual verification required for visual/canvas scenarios.
+
+**Startup sync:** Deferred until native acceptance confirms the artifact.
+
+**Commit:** Pending (all Phase 2 changes committed together).

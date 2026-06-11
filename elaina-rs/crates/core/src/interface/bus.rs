@@ -205,12 +205,14 @@ mod tests {
 
         scoped.emit(AppEvent::Ui(UiEvent::SkinChanged {
             path: "/Characters/Elaina/Outfits/summer.psd".into(),
+            is_preview: false,
         }));
 
         // Legacy event received first
         match rx.recv().await.unwrap() {
-            AppEvent::Ui(UiEvent::SkinChanged { path }) => {
+            AppEvent::Ui(UiEvent::SkinChanged { path, is_preview }) => {
                 assert_eq!(path, "/Characters/Elaina/Outfits/summer.psd");
+                assert!(!is_preview);
             }
             _ => panic!("expected SkinChanged event"),
         }

@@ -12,7 +12,7 @@ import { useCompanionAudio } from "./Service/useCompanionAudio";
 import { useCompanionChatController } from "./Service/useCompanionChatController";
 import { useCompanionDialogueStream } from "./Service/useCompanionDialogueStream";
 import { useCompanionEventBridge } from "./Service/useCompanionEventBridge";
-import { listenForSkinChanges } from "./Service/eventBus";
+import { listenForSkinChanges, listenForWardrobeConflict } from "./Service/eventBus";
 import { useCompanionExpressionController } from "./Service/useCompanionExpressionController";
 import { useCompanionInteractions } from "./Service/useCompanionInteractions";
 import { useCompanionInputMedia } from "./Service/useCompanionInputMedia";
@@ -306,9 +306,11 @@ export function MainWindow() {
     addCapabilityBubble,
     dismissCapabilityBubble,
     clearAllCapabilityBubbles,
-    onSkinChanged: (path) => {
-      // Update runtime snapshot so MascotCanvas remounts with the authoritative skin
+    onSkinChanged: (path, _isPreview) => {
+      // Update runtime snapshot so MascotCanvas remounts with the current effective skin
       setCurrentSkinPath(path);
+      // Preview events (from Settings selection) update the canvas immediately.
+      // Commit events (from Settings Save or agent direct commit) also update here.
     },
     onCharacterChanged: async (_id) => {
       // Reload skins for the new character without full page reload
@@ -495,8 +497,38 @@ function SettingsWindow() {
 
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listenForSkinChanges((path) => {
+    let unlistenSkin: (() => void) | undefined;
+    let unlistenConflict: (() => void) | undefined;
+    void listenForSkinChanges((path, isPreview) => {
+      setCurrentSkinPath(path);
+      // Only update Save model on authoritative commit events.
+      // Preview events change the canvas but not the Save payload.
+      if (!isPreview) {
+        setSelectedSkinPath(path);
+        setRuntimeConfig((current) =>
+          current
+            ? {
+                ...current,
+                companion: {
+                  ...current.companion,
+                  skin: path,
+                },
+              }
+            : current,
+        );
+        // Clear conflict status on successful commit
+        settingsController.appearance.setWardrobeStatus("committed");
+        settingsController.appearance.setWardrobeStatusText("");
+      }
+    }).then((cleanup) => {
+      if (disposed) {
+        cleanup();
+      } else {
+        unlistenSkin = cleanup;
+      }
+    });
+    // Listen for wardrobe conflicts: an agent changed the skin while Settings is open
+    void listenForWardrobeConflict((path) => {
       setCurrentSkinPath(path);
       setSelectedSkinPath(path);
       setRuntimeConfig((current) =>
@@ -510,28 +542,34 @@ function SettingsWindow() {
             }
           : current,
       );
+      settingsController.appearance.setWardrobeStatus("conflict");
+      settingsController.appearance.setWardrobeStatusText("代理人更换了装扮");
     }).then((cleanup) => {
       if (disposed) {
         cleanup();
       } else {
-        unlisten = cleanup;
+        unlistenConflict = cleanup;
       }
     });
     return () => {
       disposed = true;
-      unlisten?.();
+      unlistenSkin?.();
+      unlistenConflict?.();
     };
-  }, [setCurrentSkinPath, setRuntimeConfig, setSelectedSkinPath]);
+  }, [setCurrentSkinPath, setRuntimeConfig, setSelectedSkinPath, settingsController.appearance]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        import("@tauri-apps/api/webviewWindow").then(({ getCurrentWebviewWindow }) => getCurrentWebviewWindow().close());
+        // Cancel any pending wardrobe preview before closing
+        settingsController.appearance.cancelWardrobePreview().then(() => {
+          import("@tauri-apps/api/webviewWindow").then(({ getCurrentWebviewWindow }) => getCurrentWebviewWindow().close());
+        });
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [settingsController.appearance]);
 
   return (
     <div className="w-full h-full relative overflow-hidden bg-transparent pointer-events-auto">

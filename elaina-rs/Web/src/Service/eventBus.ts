@@ -43,8 +43,9 @@ interface CompanionEventBusHandlers {
   onObjectEvent?: (event: ObjectEventEnvelope) => void;
   onSemanticEvent?: (event: SemanticEventPayload) => void;
   onProcessCrashed?: (id: string) => void;
-  onSkinChanged?: (path: string) => void;
+  onSkinChanged?: (path: string, isPreview: boolean) => void;
   onCharacterChanged?: (id: string) => void;
+  onWardrobeConflict?: (path: string) => void;
 }
 
 const parsePayload = (payload: unknown) => {
@@ -65,12 +66,22 @@ export const listenTtsActivationState = (handler: (state: TtsActivationState) =>
     handler(payload.TtsActivationState as TtsActivationState);
   });
 
-export const listenForSkinChanges = (handler: (path: string) => void) =>
+export const listenForWardrobeConflict = (handler: (path: string) => void) =>
+  listen("ui-event", (event) => {
+    const payload = parsePayload(event.payload);
+    if (!payload || typeof payload !== "object" || !("WardrobeConflict" in payload)) return;
+    const path = String((payload.WardrobeConflict as { path?: string }).path ?? "");
+    if (path) handler(path);
+  });
+
+export const listenForSkinChanges = (handler: (path: string, isPreview: boolean) => void) =>
   listen("ui-event", (event) => {
     const payload = parsePayload(event.payload);
     if (!payload || typeof payload !== "object" || !("SkinChanged" in payload)) return;
-    const path = String((payload.SkinChanged as { path?: string }).path ?? "");
-    if (path) handler(path);
+    const data = payload.SkinChanged as { path?: string; is_preview?: boolean };
+    const path = String(data.path ?? "");
+    const isPreview = data.is_preview === true;
+    if (path) handler(path, isPreview);
   });
 
 export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers) => {
@@ -154,8 +165,10 @@ export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers)
     const payload = parsePayload(event.payload);
     if (!payload || typeof payload !== "object") return;
     if ("SkinChanged" in payload) {
-      const path = String((payload.SkinChanged as { path?: string }).path ?? "");
-      handlers.onSkinChanged?.(path);
+      const data = payload.SkinChanged as { path?: string; is_preview?: boolean };
+      const path = String(data.path ?? "");
+      const isPreview = data.is_preview === true;
+      handlers.onSkinChanged?.(path, isPreview);
     }
     if ("BrowserOpen" in payload) {
       const data = payload.BrowserOpen as { url?: string; title?: string };
@@ -169,6 +182,13 @@ export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers)
     }
     if ("BrowserClose" in payload) {
       void commandBus.closeElainaBrowser();
+    }
+    if ("WardrobeConflict" in payload) {
+      const data = payload.WardrobeConflict as { path?: string; revision?: number };
+      const path = String(data.path ?? "");
+      if (path) {
+        handlers.onWardrobeConflict?.(path);
+      }
     }
     if ("CharacterChanged" in payload) {
       const id = String((payload.CharacterChanged as { id?: string }).id ?? "");

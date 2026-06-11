@@ -63,7 +63,7 @@ interface CompanionEventBridgeOptions {
   addCapabilityBubble?: (capabilityId: string, label: string, emoji: string) => void;
   dismissCapabilityBubble?: (capabilityId: string) => void;
   clearAllCapabilityBubbles?: () => void;
-  onSkinChanged?: (path: string) => void;
+  onSkinChanged?: (path: string, isPreview: boolean) => void;
   onCharacterChanged?: (id: string) => void;
 }
 
@@ -412,8 +412,8 @@ export const useCompanionEventBridge = ({
           }
         }
       },
-      onSkinChanged: (path) => {
-        onSkinChanged?.(path);
+      onSkinChanged: (path, isPreview) => {
+        onSkinChanged?.(path, isPreview);
       },
       onCharacterChanged: (id) => {
         onCharacterChanged?.(id);

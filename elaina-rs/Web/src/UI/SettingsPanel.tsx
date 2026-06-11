@@ -136,6 +136,8 @@ export interface SettingsPanelModel {
   serviceLogTail: ServiceLogTail | null;
   ttsProviderMatrix: TtsProviderMatrixEntry[];
   ttsActivationState: TtsActivationState | null;
+  wardrobeStatus?: string;
+  wardrobeStatusText?: string;
 }
 
 export interface SettingsPanelActions {
@@ -376,6 +378,8 @@ function renderTabContent(
           characters={characters}
           activeCharacterId={activeCharacterId}
           onSwitchCharacter={actions.onSwitchCharacter}
+          wardrobeStatus={model.wardrobeStatus as any}
+          wardrobeStatusText={model.wardrobeStatusText}
         />
       );
 

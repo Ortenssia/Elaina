@@ -8,6 +8,8 @@ interface SkinOption {
   path: string;
 }
 
+export type WardrobeStatus = "committed" | "previewing" | "saving" | "conflict" | "error";
+
 interface SettingsTabAppearanceProps {
   settingsTab: SettingsTab;
   skins: SkinOption[];
@@ -18,6 +20,8 @@ interface SettingsTabAppearanceProps {
   characters: CharacterSummary[];
   activeCharacterId: string;
   onSwitchCharacter: (characterId: string) => void;
+  wardrobeStatus?: WardrobeStatus;
+  wardrobeStatusText?: string;
 }
 
 export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
@@ -30,6 +34,8 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   characters,
   activeCharacterId,
   onSwitchCharacter,
+  wardrobeStatus = "committed",
+  wardrobeStatusText,
 }) => {
   const [previewError, setPreviewError] = React.useState(false);
   const [basePath, setBasePath] = React.useState("");
@@ -39,16 +45,12 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
       commandBus.getAvatarPath().then((path) => {
         if (path) {
           const cleanPath = path.replace(/\\/g, "/");
-          // getAvatarPath() returns <project_root>/Data/Setup.png,
-          // but skin previews live under <project_root>/Characters/<id>/Clothing/...
-          // Walk up from /Data/ to the project root, then into Characters/<id>.
           const dataIdx = cleanPath.lastIndexOf('/Data/');
           if (dataIdx !== -1) {
             const projectRoot = cleanPath.substring(0, dataIdx);
             const characterFolder = activeCharacterId || "Elaina";
             setBasePath(`${projectRoot}/Characters/${characterFolder}`);
           } else {
-            // Fallback: strip the filename only (old behaviour)
             setBasePath(cleanPath.substring(0, cleanPath.lastIndexOf('/')));
           }
         }
@@ -61,8 +63,8 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
     const cleanSkinPath = selectedSkinPath.replace(/\\/g, "/");
     const match = cleanSkinPath.match(/(.*)\/([^/]+)\.psd$/i);
     if (!match) return "";
-    const parentFolder = match[1]; // e.g. "Clothing/春游"
-    const baseName = match[2]; // e.g. "春游"
+    const parentFolder = match[1];
+    const baseName = match[2];
     return `${basePath}/${parentFolder}/${baseName}_cache_v3/src_img.png`;
   }, [basePath, selectedSkinPath]);
 
@@ -70,9 +72,51 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
     setPreviewError(false);
   }, [selectedSkinPath]);
 
+  const handleSkinSelect = (path: string) => {
+    onSetSelectedSkinPath(path);
+    // Trigger preview immediately on selection — no separate switch button
+    if (path !== currentSkinPath) {
+      onSetSkin();
+    }
+  };
+
   if (settingsTab !== "wardrobe") {
     return null;
   }
+
+  const getStatusBadge = () => {
+    switch (wardrobeStatus) {
+      case "previewing":
+        return {
+          text: wardrobeStatusText || "预览中",
+          className: "bg-blue-500/20 text-blue-300 border-blue-500/30",
+        };
+      case "saving":
+        return {
+          text: "保存中...",
+          className: "bg-yellow-500/20 text-yellow-300 border-yellow-500/30",
+        };
+      case "conflict":
+        return {
+          text: wardrobeStatusText || "状态冲突",
+          className: "bg-red-500/20 text-red-300 border-red-500/30",
+        };
+      case "error":
+        return {
+          text: wardrobeStatusText || "切换失败",
+          className: "bg-red-500/20 text-red-300 border-red-500/30",
+        };
+      default:
+        return selectedSkinPath === currentSkinPath
+          ? {
+              text: "正在穿戴",
+              className: "bg-[var(--elaina-gold)]/20 text-[var(--elaina-gold)] border-[var(--elaina-gold)]/30",
+            }
+          : null;
+    }
+  };
+
+  const statusBadge = getStatusBadge();
 
   return (
     <div className="flex flex-col gap-3.5 text-xs text-[var(--elaina-text-main)]">
@@ -114,12 +158,12 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
         ) : (
           <select
             value={selectedSkinPath}
-            onChange={(e) => onSetSelectedSkinPath(e.target.value)}
+            onChange={(e) => handleSkinSelect(e.target.value)}
             className="w-full px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50 cursor-pointer"
           >
             {skins.map((skin) => (
               <option key={skin.path} value={skin.path} className="bg-[var(--elaina-bg-surface)] text-[var(--elaina-text-main)]">
-                {skin.name} {skin.path === currentSkinPath ? "(当前装扮)" : ""}
+                {skin.name} {skin.path === currentSkinPath && wardrobeStatus === "committed" ? "(当前装扮)" : ""}
               </option>
             ))}
           </select>
@@ -147,27 +191,19 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
               onError={() => setPreviewError(true)}
             />
           )}
-          
+
           <div className="absolute inset-0 pointer-events-none rounded-2xl ring-1 ring-inset ring-white/5 group-hover:ring-[var(--elaina-primary)]/30 transition-all duration-300"></div>
-          
-          {selectedSkinPath === currentSkinPath && (
-            <div className="absolute top-3 right-3 px-2 py-1 bg-[var(--elaina-gold)]/20 text-[var(--elaina-gold)] border border-[var(--elaina-gold)]/30 rounded-md text-[10px] font-bold backdrop-blur-md">
-              正在穿戴
+
+          {statusBadge && (
+            <div className={`absolute top-3 right-3 px-2 py-1 border rounded-md text-[10px] font-bold backdrop-blur-md ${statusBadge.className}`}>
+              {statusBadge.text}
             </div>
           )}
         </div>
       )}
 
-      <button
-        onClick={onSetSkin}
-        disabled={selectedSkinPath === currentSkinPath}
-        className="w-full py-2.5 text-xs font-bold text-white bg-[var(--elaina-primary)]/80 hover:opacity-90 disabled:opacity-40 disabled:pointer-events-none rounded-xl active:scale-[0.98] transition-all shadow-[0_4px_12px_rgba(124,92,191,0.4)]"
-      >
-        👘 切换装扮
-      </button>
-
       <div className="text-[10px] text-[var(--elaina-text-muted)] bg-[var(--elaina-bg-deep)]/30 border border-[var(--elaina-border-glass)] p-3 rounded-xl leading-relaxed">
-        💡 切换装扮后，客户端将自动重载 Canvas 渲染并读取新的图层数据。
+        💡 选择装扮后立即预览。保存设置后将确认此装扮。关闭窗口或按 Escape 可还原为上次保存的装扮。
       </div>
     </div>
   );
