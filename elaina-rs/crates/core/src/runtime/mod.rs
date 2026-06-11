@@ -65,7 +65,8 @@ pub struct AppRuntime {
     pub proactive_mode: RwLock<ProactiveModeId>,
     pub lumos: RwLock<LumosEngine>,
     pub adapter_registry: Arc<AdapterRegistry>,
-    pub wardrobe_state: RwLock<WardrobeState>,
+    pub wardrobe_state: Arc<RwLock<WardrobeState>>,
+    pub wardrobe_operation: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -154,7 +155,10 @@ impl AppRuntime {
             proactive_mode: RwLock::new(ProactiveModeId::default()),
             lumos: RwLock::new(lumos),
             adapter_registry: Arc::new(AdapterRegistry::new()),
-            wardrobe_state: RwLock::new(WardrobeState::new(config.companion.skin.clone())),
+            wardrobe_state: Arc::new(RwLock::new(WardrobeState::new(
+                config.companion.skin.clone(),
+            ))),
+            wardrobe_operation: Arc::new(tokio::sync::Mutex::new(())),
         };
         runtime.reconcile_queued_life_intents_on_startup();
         runtime

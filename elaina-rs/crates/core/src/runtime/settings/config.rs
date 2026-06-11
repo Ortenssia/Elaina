@@ -109,104 +109,154 @@ fn validate_character_id(character_id: &str) -> Result<&str> {
 /// Check wardrobe state for an active preview session and emit a conflict
 /// event if one exists. Called before a direct commit so the preview owner
 /// (Settings window) learns about the external change.
-fn emit_wardrobe_conflict_if_preview_active(
-    wardrobe_state: &std::sync::RwLock<WardrobeState>,
+async fn prepare_skin_change(
+    vfs: &VfsMount,
+    character_id: &str,
+    skin_path: &str,
+) -> Result<(String, String)> {
+    let character_id = validate_character_id(character_id)?.to_string();
+    let skin_path = normalize_skin_path(skin_path)?;
+    let asset_path = VfsPath::new(format!("/characters/{character_id}/{skin_path}"));
+    if !vfs.exists(&asset_path).await.unwrap_or(false) {
+        return Err(AppError::NotFound(format!(
+            "Skin asset does not exist: {character_id}/{skin_path}"
+        )));
+    }
+
+    let cache_character = character_id.clone();
+    let cache_skin = skin_path.clone();
+    tokio::task::spawn_blocking(move || {
+        ensure_psd_cache_for_character(&cache_character, &cache_skin)
+    })
+    .await
+    .map_err(|error| AppError::Other(format!("PSD cache task failed: {error}")))??;
+
+    Ok((character_id, skin_path))
+}
+
+fn validate_preview_session(
+    state: &WardrobeState,
+    preview_token: &str,
+    baseline_revision: u64,
+) -> Result<()> {
+    let session = state
+        .preview_session
+        .as_ref()
+        .ok_or_else(|| AppError::Other("No active wardrobe preview session".into()))?;
+    if session.is_expired() {
+        return Err(AppError::Other("Wardrobe preview session expired".into()));
+    }
+    if session.token != preview_token {
+        return Err(AppError::Other(
+            "Wardrobe preview token does not match".into(),
+        ));
+    }
+    if session.baseline_revision != baseline_revision || state.revision != baseline_revision {
+        return Err(AppError::Other(
+            "Wardrobe preview revision is no longer current".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn expire_preview_if_needed(state: &mut WardrobeState) -> Option<String> {
+    if state
+        .preview_session
+        .as_ref()
+        .map(PreviewSession::is_expired)
+        .unwrap_or(false)
+    {
+        state.effective_skin = state.committed_skin.clone();
+        state.preview_session = None;
+        return Some(state.committed_skin.clone());
+    }
+    None
+}
+
+fn schedule_preview_expiry(
+    wardrobe_state: std::sync::Arc<std::sync::RwLock<WardrobeState>>,
+    wardrobe_operation: std::sync::Arc<tokio::sync::Mutex<()>>,
     event_bus: &crate::interface::bus::EventBus,
-    committed_skin: &str,
+    preview_token: String,
+    expires_at: String,
 ) {
-    if let Ok(state) = wardrobe_state.read() {
-        if state.preview_session.is_some() {
-            event_bus.emit(AppEvent::Ui(UiEvent::WardrobeConflict {
-                path: committed_skin.to_string(),
-                revision: state.revision.wrapping_add(1),
+    let Ok(expires_at) = chrono::DateTime::parse_from_rfc3339(&expires_at) else {
+        return;
+    };
+    let delay = (expires_at.with_timezone(&chrono::Utc) - chrono::Utc::now())
+        .to_std()
+        .unwrap_or_default();
+    let event_bus = event_bus.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(delay).await;
+        let _operation = wardrobe_operation.lock().await;
+        let restored = {
+            let mut state = wardrobe_state.write().unwrap_or_else(|e| e.into_inner());
+            if state
+                .preview_session
+                .as_ref()
+                .map(|session| session.token == preview_token && session.is_expired())
+                .unwrap_or(false)
+            {
+                expire_preview_if_needed(&mut state)
+            } else {
+                None
+            }
+        };
+        if let Some(path) = restored {
+            event_bus.emit(AppEvent::Ui(UiEvent::SkinChanged {
+                path,
+                is_preview: false,
             }));
         }
-    }
-}
-
-pub(crate) async fn apply_skin_change(
-    vfs: &VfsMount,
-    event_bus: &crate::interface::bus::EventBus,
-    character_id: &str,
-    skin_path: &str,
-) -> Result<serde_json::Value> {
-    let character_id = validate_character_id(character_id)?.to_string();
-    let skin_path = normalize_skin_path(skin_path)?;
-    let asset_path = VfsPath::new(format!("/characters/{character_id}/{skin_path}"));
-    if !vfs.exists(&asset_path).await.unwrap_or(false) {
-        return Err(AppError::NotFound(format!(
-            "Skin asset does not exist: {character_id}/{skin_path}"
-        )));
-    }
-
-    let cache_character = character_id.clone();
-    let cache_skin = skin_path.clone();
-    tokio::task::spawn_blocking(move || {
-        ensure_psd_cache_for_character(&cache_character, &cache_skin)
-    })
-    .await
-    .map_err(|error| AppError::Other(format!("PSD cache task failed: {error}")))??;
-
-    update_skin_in_settings_vfs(vfs, &skin_path).await?;
-    event_bus.emit(AppEvent::Ui(UiEvent::SkinChanged {
-        path: skin_path.clone(),
-        is_preview: false,
-    }));
-
-    Ok(serde_json::json!({
-        "success": true,
-        "skin_path": skin_path,
-        "character_id": character_id,
-    }))
-}
-
-/// Preview a skin change: validate + generate cache + emit preview event.
-/// Does NOT persist to setting.yaml — the caller must commit explicitly.
-pub(crate) async fn preview_skin(
-    vfs: &VfsMount,
-    event_bus: &crate::interface::bus::EventBus,
-    character_id: &str,
-    skin_path: &str,
-) -> Result<serde_json::Value> {
-    let character_id = validate_character_id(character_id)?.to_string();
-    let skin_path = normalize_skin_path(skin_path)?;
-    let asset_path = VfsPath::new(format!("/characters/{character_id}/{skin_path}"));
-    if !vfs.exists(&asset_path).await.unwrap_or(false) {
-        return Err(AppError::NotFound(format!(
-            "Skin asset does not exist: {character_id}/{skin_path}"
-        )));
-    }
-
-    let cache_character = character_id.clone();
-    let cache_skin = skin_path.clone();
-    tokio::task::spawn_blocking(move || {
-        ensure_psd_cache_for_character(&cache_character, &cache_skin)
-    })
-    .await
-    .map_err(|error| AppError::Other(format!("PSD cache task failed: {error}")))??;
-
-    event_bus.emit(AppEvent::Ui(UiEvent::SkinChanged {
-        path: skin_path.clone(),
-        is_preview: true,
-    }));
-
-    Ok(serde_json::json!({
-        "success": true,
-        "skin_path": skin_path,
-        "character_id": character_id,
-        "is_preview": true,
-    }))
+    });
 }
 
 /// Persist effective skin to setting.yaml. Called during commit.
-pub(crate) async fn commit_skin_persistence(
-    vfs: &VfsMount,
-    skin_path: &str,
-) -> Result<()> {
+pub(crate) async fn commit_skin_persistence(vfs: &VfsMount, skin_path: &str) -> Result<()> {
     update_skin_in_settings_vfs(vfs, skin_path).await
 }
 
 impl super::super::AppRuntime {
+    pub(crate) async fn commit_skin_direct(&self, skin_path: &str) -> Result<serde_json::Value> {
+        let _operation = self.wardrobe_operation.lock().await;
+        let active_character = self.get_active_character_id();
+        let (character_id, normalized) =
+            prepare_skin_change(&self.vfs_mount, &active_character, skin_path).await?;
+        commit_skin_persistence(&self.vfs_mount, &normalized).await?;
+
+        let (revision, invalidated_preview) = {
+            let mut state = self
+                .wardrobe_state
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            let invalidated_preview = state.preview_session.is_some();
+            state.committed_skin = normalized.clone();
+            state.effective_skin = normalized.clone();
+            state.preview_session = None;
+            state.revision = state.revision.wrapping_add(1);
+            (state.revision, invalidated_preview)
+        };
+
+        self.event_bus.emit(AppEvent::Ui(UiEvent::SkinChanged {
+            path: normalized.clone(),
+            is_preview: false,
+        }));
+        if invalidated_preview {
+            self.event_bus.emit(AppEvent::Ui(UiEvent::WardrobeConflict {
+                path: normalized.clone(),
+                revision,
+            }));
+        }
+
+        Ok(serde_json::json!({
+            "success": true,
+            "skin_path": normalized,
+            "character_id": character_id,
+            "revision": revision,
+        }))
+    }
+
     pub(super) fn dispatch_config_read(
         &self,
         scope: &str,
@@ -235,7 +285,10 @@ impl super::super::AppRuntime {
                 })))
             }
             "wardrobe_state" => {
-                let state = self.wardrobe_state.read().unwrap_or_else(|e| e.into_inner());
+                let state = self
+                    .wardrobe_state
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner());
                 Some(Ok(serde_json::json!({
                     "committed_skin": state.committed_skin,
                     "effective_skin": state.effective_skin,
@@ -243,6 +296,7 @@ impl super::super::AppRuntime {
                     "revision": state.revision,
                     "preview_skin": state.preview_session.as_ref().map(|s| s.preview_skin.clone()),
                     "preview_token": state.preview_session.as_ref().map(|s| s.token.clone()),
+                    "baseline_revision": state.preview_session.as_ref().map(|s| s.baseline_revision),
                 })))
             }
             _ => None,
@@ -296,149 +350,232 @@ impl super::super::AppRuntime {
                     Ok(p) => p,
                     Err(e) => return Some(Err(e)),
                 };
-                let active_character = self.get_active_character_id();
-
-                // If there is an active preview session, emit a conflict
-                // event before the direct commit overwrites it.
-                let committed_before = {
-                    self.wardrobe_state
-                        .read()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .committed_skin
-                        .clone()
-                };
-                emit_wardrobe_conflict_if_preview_active(
-                    &self.wardrobe_state,
-                    &self.event_bus,
-                    &committed_before,
-                );
-
-                let result = apply_skin_change(
-                    &self.vfs_mount,
-                    &self.event_bus,
-                    &active_character,
-                    skin_path,
-                )
-                .await;
-
-                // Track committed skin in wardrobe state for consistency
-                if let Ok(ref value) = result {
-                    if let Some(skin) = value["skin_path"].as_str() {
-                        if let Ok(mut state) = self.wardrobe_state.write() {
-                            state.committed_skin = skin.to_string();
-                            state.effective_skin = skin.to_string();
-                            state.preview_session = None;
-                            state.revision += 1;
-                        }
-                    }
-                }
-                Some(result)
+                Some(self.commit_skin_direct(skin_path).await)
             }
             "wardrobe_preview_skin" => {
+                let _operation = self.wardrobe_operation.lock().await;
                 let skin_path = match payload_str(command, "skin_path") {
                     Ok(p) => p,
                     Err(e) => return Some(Err(e)),
                 };
                 let active_character = self.get_active_character_id();
-                let create_session = command
+                let preview_token = command
                     .payload
-                    .get("create_session")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-                let result = preview_skin(
+                    .get("preview_token")
+                    .and_then(|v| v.as_str());
+                let baseline_revision = command
+                    .payload
+                    .get("baseline_revision")
+                    .and_then(|v| v.as_u64());
+                let (character_id, normalized) = match prepare_skin_change(
                     &self.vfs_mount,
-                    &self.event_bus,
                     &active_character,
                     skin_path,
                 )
-                .await;
+                .await
+                {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
 
-                if let Ok(ref value) = result {
-                    if let Some(skin) = value["skin_path"].as_str() {
-                        if let Ok(mut state) = self.wardrobe_state.write() {
-                            state.effective_skin = skin.to_string();
-                            if create_session && state.preview_session.is_none() {
-                                state.preview_session = Some(PreviewSession::new(
-                                    state.revision,
-                                    skin.to_string(),
-                                ));
-                            } else if let Some(ref mut session) = state.preview_session {
-                                session.preview_skin = skin.to_string();
-                            }
-                        }
+                let (token, baseline, expires_at, created_session) = {
+                    let mut state = self
+                        .wardrobe_state
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Some(restored) = expire_preview_if_needed(&mut state) {
+                        self.event_bus.emit(AppEvent::Ui(UiEvent::SkinChanged {
+                            path: restored,
+                            is_preview: false,
+                        }));
                     }
+
+                    if state.preview_session.is_some() {
+                        let Some(token) = preview_token else {
+                            return Some(Err(AppError::Other(
+                                "An active wardrobe preview requires its preview token".into(),
+                            )));
+                        };
+                        let Some(baseline) = baseline_revision else {
+                            return Some(Err(AppError::Other(
+                                "An active wardrobe preview requires its baseline revision".into(),
+                            )));
+                        };
+                        if let Err(error) = validate_preview_session(&state, token, baseline) {
+                            return Some(Err(error));
+                        }
+                    } else if preview_token.is_some() || baseline_revision.is_some() {
+                        return Some(Err(AppError::Other(
+                            "Wardrobe preview session is no longer active".into(),
+                        )));
+                    }
+
+                    let created_session = state.preview_session.is_none();
+                    if created_session {
+                        state.preview_session =
+                            Some(PreviewSession::new(state.revision, normalized.clone()));
+                    } else if let Some(session) = state.preview_session.as_mut() {
+                        session.preview_skin = normalized.clone();
+                    }
+                    state.effective_skin = normalized.clone();
+                    let session = state.preview_session.as_ref().expect("preview session");
+                    (
+                        session.token.clone(),
+                        session.baseline_revision,
+                        session.expires_at.clone(),
+                        created_session,
+                    )
+                };
+
+                if created_session {
+                    schedule_preview_expiry(
+                        self.wardrobe_state.clone(),
+                        self.wardrobe_operation.clone(),
+                        &self.event_bus,
+                        token.clone(),
+                        expires_at,
+                    );
                 }
-                Some(result)
+                self.event_bus.emit(AppEvent::Ui(UiEvent::SkinChanged {
+                    path: normalized.clone(),
+                    is_preview: true,
+                }));
+                Some(Ok(serde_json::json!({
+                    "success": true,
+                    "skin_path": normalized,
+                    "character_id": character_id,
+                    "is_preview": true,
+                    "preview_token": token,
+                    "baseline_revision": baseline,
+                })))
             }
             "wardrobe_commit_preview" => {
-                let force_skin: Option<String> = payload_str(command, "skin_path").ok().map(|s| s.to_string());
-                let (skin_to_commit, revision) = {
-                    let state = self.wardrobe_state.read().unwrap_or_else(|e| e.into_inner());
-                    let skin = force_skin.unwrap_or_else(|| state.effective_skin.clone());
-                    (skin, state.revision)
+                let _operation = self.wardrobe_operation.lock().await;
+                let preview_token = match payload_str(command, "preview_token") {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
                 };
-                let active_character = self.get_active_character_id();
-
-                // Authoritative validation + cache before persistence
-                let normalized = match normalize_skin_path(&skin_to_commit) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        return Some(Err(e));
+                let baseline_revision = match command
+                    .payload
+                    .get("baseline_revision")
+                    .and_then(|value| value.as_u64())
+                {
+                    Some(value) => value,
+                    None => {
+                        return Some(Err(AppError::Parse(
+                            "missing baseline_revision in wardrobe_commit_preview".into(),
+                        )))
                     }
                 };
-                let asset_path = VfsPath::new(format!("/characters/{active_character}/{normalized}"));
-                if !self.vfs_mount.exists(&asset_path).await.unwrap_or(false) {
-                    return Some(Err(AppError::NotFound(format!(
-                        "Skin asset does not exist: {active_character}/{normalized}"
-                    ))));
-                }
-                let cache_character = active_character.clone();
-                let cache_skin = normalized.clone();
-                if let Err(e) = tokio::task::spawn_blocking(move || {
-                    ensure_psd_cache_for_character(&cache_character, &cache_skin)
-                })
-                .await
-                .map_err(|error| AppError::Other(format!("PSD cache task failed: {error}")))
-                {
-                    return Some(Err(e));
-                }
-
-                // Persist to setting.yaml
+                let skin_to_commit = {
+                    let mut state = self
+                        .wardrobe_state
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Some(restored) = expire_preview_if_needed(&mut state) {
+                        self.event_bus.emit(AppEvent::Ui(UiEvent::SkinChanged {
+                            path: restored,
+                            is_preview: false,
+                        }));
+                        return Some(Err(AppError::Other(
+                            "Wardrobe preview session expired".into(),
+                        )));
+                    }
+                    if let Err(error) =
+                        validate_preview_session(&state, preview_token, baseline_revision)
+                    {
+                        return Some(Err(error));
+                    }
+                    state
+                        .preview_session
+                        .as_ref()
+                        .expect("validated preview session")
+                        .preview_skin
+                        .clone()
+                };
+                let active_character = self.get_active_character_id();
+                let (character_id, normalized) =
+                    match prepare_skin_change(&self.vfs_mount, &active_character, &skin_to_commit)
+                        .await
+                    {
+                        Ok(value) => value,
+                        Err(error) => return Some(Err(error)),
+                    };
                 if let Err(e) = commit_skin_persistence(&self.vfs_mount, &normalized).await {
                     return Some(Err(e));
                 }
 
-                // Emit authoritative commit event
+                let revision = {
+                    let mut state = self
+                        .wardrobe_state
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Err(error) =
+                        validate_preview_session(&state, preview_token, baseline_revision)
+                    {
+                        return Some(Err(error));
+                    }
+                    state.committed_skin = normalized.clone();
+                    state.effective_skin = normalized.clone();
+                    state.preview_session = None;
+                    state.revision = state.revision.wrapping_add(1);
+                    state.revision
+                };
                 self.event_bus.emit(AppEvent::Ui(UiEvent::SkinChanged {
                     path: normalized.clone(),
                     is_preview: false,
                 }));
 
-                // Update wardrobe state
-                if let Ok(mut state) = self.wardrobe_state.write() {
-                    state.committed_skin = normalized.clone();
-                    state.effective_skin = normalized.clone();
-                    state.preview_session = None;
-                    state.revision = revision.wrapping_add(1);
-                }
-
                 Some(Ok(serde_json::json!({
                     "success": true,
                     "skin_path": normalized,
-                    "character_id": active_character,
+                    "character_id": character_id,
                     "is_preview": false,
+                    "revision": revision,
                 })))
             }
             "wardrobe_cancel_preview" => {
-                let restored_skin = {
-                    let state = self.wardrobe_state.read().unwrap_or_else(|e| e.into_inner());
-                    state.committed_skin.clone()
+                let _operation = self.wardrobe_operation.lock().await;
+                let preview_token = match payload_str(command, "preview_token") {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
                 };
-
-                if let Ok(mut state) = self.wardrobe_state.write() {
-                    state.effective_skin = restored_skin.clone();
+                let baseline_revision = match command
+                    .payload
+                    .get("baseline_revision")
+                    .and_then(|value| value.as_u64())
+                {
+                    Some(value) => value,
+                    None => {
+                        return Some(Err(AppError::Parse(
+                            "missing baseline_revision in wardrobe_cancel_preview".into(),
+                        )))
+                    }
+                };
+                let restored_skin = {
+                    let mut state = self
+                        .wardrobe_state
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Some(restored) = expire_preview_if_needed(&mut state) {
+                        self.event_bus.emit(AppEvent::Ui(UiEvent::SkinChanged {
+                            path: restored,
+                            is_preview: false,
+                        }));
+                        return Some(Err(AppError::Other(
+                            "Wardrobe preview session expired".into(),
+                        )));
+                    }
+                    if let Err(error) =
+                        validate_preview_session(&state, preview_token, baseline_revision)
+                    {
+                        return Some(Err(error));
+                    }
+                    let restored = state.committed_skin.clone();
+                    state.effective_skin = restored.clone();
                     state.preview_session = None;
-                }
+                    restored
+                };
 
                 // Emit event restoring the committed skin to canvas
                 self.event_bus.emit(AppEvent::Ui(UiEvent::SkinChanged {
@@ -490,7 +627,7 @@ impl super::super::AppRuntime {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_skin_path;
+    use super::{expire_preview_if_needed, normalize_skin_path, validate_preview_session};
     use crate::runtime::settings::config::{PreviewSession, WardrobeState};
 
     #[test]
@@ -573,7 +710,10 @@ mod tests {
 
         // Begin preview of a different skin
         state.effective_skin = "Clothing/泳装/泳装.psd".into();
-        state.preview_session = Some(PreviewSession::new(state.revision, "Clothing/泳装/泳装.psd".into()));
+        state.preview_session = Some(PreviewSession::new(
+            state.revision,
+            "Clothing/泳装/泳装.psd".into(),
+        ));
 
         // Cancel: restore effective to committed
         state.effective_skin = state.committed_skin.clone();
@@ -590,7 +730,10 @@ mod tests {
 
         // Begin preview -> skin B
         state.effective_skin = "Clothing/B/B.psd".into();
-        state.preview_session = Some(PreviewSession::new(state.revision, "Clothing/B/B.psd".into()));
+        state.preview_session = Some(PreviewSession::new(
+            state.revision,
+            "Clothing/B/B.psd".into(),
+        ));
 
         // Preview skin C within same session
         if let Some(ref mut session) = state.preview_session {
@@ -610,5 +753,35 @@ mod tests {
         state.revision += 1;
 
         assert_eq!(state.committed_skin, "Clothing/C/C.psd");
+    }
+
+    #[test]
+    fn preview_session_validation_rejects_wrong_owner_and_revision() {
+        let mut state = WardrobeState::new("Clothing/A/A.psd".into());
+        let session = PreviewSession::new(state.revision, "Clothing/B/B.psd".into());
+        let token = session.token.clone();
+        state.preview_session = Some(session);
+
+        assert!(validate_preview_session(&state, &token, 0).is_ok());
+        assert!(validate_preview_session(&state, "preview_wrong", 0).is_err());
+        assert!(validate_preview_session(&state, &token, 1).is_err());
+        state.revision = 1;
+        assert!(validate_preview_session(&state, &token, 0).is_err());
+    }
+
+    #[test]
+    fn expired_preview_restores_committed_skin() {
+        let mut state = WardrobeState::new("Clothing/A/A.psd".into());
+        let mut session = PreviewSession::new(state.revision, "Clothing/B/B.psd".into());
+        session.expires_at = (chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
+        state.effective_skin = session.preview_skin.clone();
+        state.preview_session = Some(session);
+
+        assert_eq!(
+            expire_preview_if_needed(&mut state).as_deref(),
+            Some("Clothing/A/A.psd")
+        );
+        assert_eq!(state.effective_skin, state.committed_skin);
+        assert!(state.preview_session.is_none());
     }
 }

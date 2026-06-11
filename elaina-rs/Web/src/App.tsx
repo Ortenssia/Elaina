@@ -476,6 +476,7 @@ export function MainWindow() {
 
 function SettingsWindow() {
   const runtime = useRuntimeSnapshot();
+  const closingRef = React.useRef(false);
   const { setCurrentSkinPath, setRuntimeConfig, setSelectedSkinPath } = runtime;
   const { confirmAction, ConfirmDialog } = useConfirmable();
   const settingsController = useSettingsController({
@@ -520,6 +521,8 @@ function SettingsWindow() {
         settingsController.appearance.setWardrobeStatus("committed");
         settingsController.appearance.setWardrobeStatusText("");
         settingsController.appearance.setHasWardrobePreview(false);
+        settingsController.appearance.setWardrobePreviewToken(null);
+        settingsController.appearance.setWardrobePreviewRevision(null);
       }
     }).then((cleanup) => {
       if (disposed) {
@@ -546,6 +549,8 @@ function SettingsWindow() {
       settingsController.appearance.setWardrobeStatus("conflict");
       settingsController.appearance.setWardrobeStatusText("代理人更换了装扮");
       settingsController.appearance.setHasWardrobePreview(false);
+      settingsController.appearance.setWardrobePreviewToken(null);
+      settingsController.appearance.setWardrobePreviewRevision(null);
     }).then((cleanup) => {
       if (disposed) {
         cleanup();
@@ -571,6 +576,21 @@ function SettingsWindow() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [settingsController.appearance]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void getCurrentWebviewWindow().onCloseRequested((event) => {
+      if (closingRef.current) return;
+      event.preventDefault();
+      closingRef.current = true;
+      void settingsController.appearance
+        .cancelWardrobePreview()
+        .finally(() => getCurrentWebviewWindow().close());
+    }).then((cleanup) => {
+      unlisten = cleanup;
+    });
+    return () => unlisten?.();
   }, [settingsController.appearance]);
 
   return (

@@ -1252,4 +1252,42 @@ and effective-skin persona behavior on the exact built executable.
 **Remaining risks/follow-up:** Backend preview ownership and Agent direct commit
 still need the runtime transaction remediation below.
 
+**Commit:** `1804164 fix(settings): preserve wardrobe preview transaction`
+
+#### Remediation B result
+
+**Changed:**
+- Preview, commit, cancel, direct Settings writes, and governed Agent wardrobe
+  changes now serialize through one runtime wardrobe operation lock.
+- Preview commands return and subsequently require a session token plus baseline
+  revision. Invalid, stale, and expired sessions cannot commit or cancel another
+  transaction.
+- Preview expiry actively restores the committed skin and publishes the
+  authoritative non-preview event while the backend remains alive.
+- Direct Agent/Settings commits validate and persist first, then update
+  `WardrobeState`, increment revision, publish `SkinChanged`, and publish a
+  conflict with the new committed path only when an active preview was actually
+  invalidated.
+- The Agent capability now holds a weak runtime reference and uses the same
+  direct commit operation, so its visual result and effective Persona state
+  cannot diverge.
+- Settings stores the preview token/revision, includes them in commit/cancel,
+  clears them on authoritative commit/conflict, and intercepts title-bar close
+  to cancel before teardown.
+
+**Verified:**
+- `cargo test -p elaina-core runtime::settings::config::tests -- --nocapture`:
+  11 passed.
+- `cargo test -p elaina-core`: 436 passed, 7 ignored.
+- `cargo check --workspace`: passed.
+- `npm run build` in `elaina-rs/Web`: passed.
+- `git diff --check`: passed.
+
+**Real-run result:** Pending final native lifecycle acceptance.
+
+**Startup sync result:** Deferred until final native lifecycle acceptance.
+
+**Remaining risks/follow-up:** Canonical skin Persona overlays are still ignored
+runtime assets and must become tracked, clean-checkout inputs before release.
+
 **Commit:** Pending.

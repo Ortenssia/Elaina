@@ -8,7 +8,7 @@
 // Phase 3B: Web observation tools (network-bound, async).
 // Phase 3C: Local system + renderer effects (sensitive, platform-specific).
 
-use std::sync::Arc;
+use std::sync::Weak;
 
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
@@ -1238,17 +1238,11 @@ impl Capability for SystemVolumeCapability {
 pub struct AvatarSkinCapability {
     metadata: ObjectMetadata,
     descriptor: CapabilityDescriptor,
-    event_bus: crate::interface::bus::EventBus,
-    vfs_mount: Arc<crate::infra::vfs::VfsMount>,
-    get_active_character_id: Box<dyn Fn() -> String + Send + Sync>,
+    runtime: Weak<crate::runtime::AppRuntime>,
 }
 
 impl AvatarSkinCapability {
-    pub fn new(
-        event_bus: crate::interface::bus::EventBus,
-        vfs_mount: Arc<crate::infra::vfs::VfsMount>,
-        get_active_character_id: impl Fn() -> String + Send + Sync + 'static,
-    ) -> Self {
+    pub fn new(runtime: Weak<crate::runtime::AppRuntime>) -> Self {
         Self {
             metadata: ObjectMetadata::new(
                 "capability.change_avatar_skin",
@@ -1289,9 +1283,7 @@ impl AvatarSkinCapability {
                     "execution_model": "sync",
                 }),
             },
-            event_bus,
-            vfs_mount,
-            get_active_character_id: Box::new(get_active_character_id),
+            runtime,
         }
     }
 }
@@ -1314,17 +1306,13 @@ impl Capability for AvatarSkinCapability {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let bus = self.event_bus.clone();
-        let vfs = self.vfs_mount.clone();
-        let active_character_id = (self.get_active_character_id)();
+        let runtime = self.runtime.clone();
         Box::pin(async move {
-            let result = super::tools::change_avatar_skin_for_capability(
-                &skin_name,
-                &bus,
-                &vfs,
-                &active_character_id,
-            )
-            .await;
+            let runtime = runtime
+                .upgrade()
+                .ok_or_else(|| crate::AppError::Other("Elaina runtime is unavailable".into()))?;
+            let result =
+                super::tools::change_avatar_skin_for_capability(&skin_name, &runtime).await;
             // Parse structured result for the capability output
             let payload: Value =
                 serde_json::from_str(&result).unwrap_or(json!({ "result": result }));

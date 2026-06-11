@@ -34,6 +34,8 @@ export function useAppearanceSettings({
   const [wardrobeStatus, setWardrobeStatus] = useState<WardrobeStatus>("committed");
   const [wardrobeStatusText, setWardrobeStatusText] = useState<string>("");
   const [hasWardrobePreview, setHasWardrobePreview] = useState(false);
+  const [wardrobePreviewToken, setWardrobePreviewToken] = useState<string | null>(null);
+  const [wardrobePreviewRevision, setWardrobePreviewRevision] = useState<number | null>(null);
 
   const forceState = async (newIntimacy: number | null, newMood: string | null) => {
     try {
@@ -53,8 +55,18 @@ export function useAppearanceSettings({
     try {
       setWardrobeStatus("previewing");
       setWardrobeStatusText("预览中...");
-      await commandBus.wardrobePreviewSkin(skinPath);
+      const result = await commandBus.wardrobePreviewSkin(
+        skinPath,
+        wardrobePreviewToken ?? undefined,
+        wardrobePreviewRevision ?? undefined,
+      );
+      const payload = result.payload as Record<string, unknown> | undefined;
+      if (!payload || typeof payload.preview_token !== "string" || typeof payload.baseline_revision !== "number") {
+        throw new Error("后端未返回有效的装扮预览会话");
+      }
       // The backend emits SkinChanged { is_preview: true } which updates the canvas.
+      setWardrobePreviewToken(payload.preview_token);
+      setWardrobePreviewRevision(payload.baseline_revision);
       setHasWardrobePreview(true);
       setWardrobeStatus("previewing");
       setWardrobeStatusText("尚未保存");
@@ -67,10 +79,16 @@ export function useAppearanceSettings({
 
   // Commit the current preview to durable storage
   const commitWardrobePreview = async () => {
+    if (!wardrobePreviewToken || wardrobePreviewRevision === null) {
+      throw new Error("没有可提交的装扮预览会话");
+    }
     try {
       setWardrobeStatus("saving");
       setWardrobeStatusText("保存中...");
-      const result = await commandBus.wardrobeCommitPreview();
+      const result = await commandBus.wardrobeCommitPreview(
+        wardrobePreviewToken,
+        wardrobePreviewRevision,
+      );
       const payload = result.payload as Record<string, unknown> | undefined;
       const canonicalPath: string =
         payload && typeof payload === "object" && "skin_path" in payload
@@ -92,6 +110,8 @@ export function useAppearanceSettings({
       setWardrobeStatus("committed");
       setWardrobeStatusText("");
       setHasWardrobePreview(false);
+      setWardrobePreviewToken(null);
+      setWardrobePreviewRevision(null);
       showSystemNotice("装扮已保存", 3000);
       return canonicalPath;
     } catch (err) {
@@ -104,12 +124,14 @@ export function useAppearanceSettings({
 
   // Cancel the current preview — restores committed skin
   const cancelWardrobePreview = async () => {
-    if (!hasWardrobePreview) return;
+    if (!hasWardrobePreview || !wardrobePreviewToken || wardrobePreviewRevision === null) return;
     try {
-      await commandBus.wardrobeCancelPreview();
+      await commandBus.wardrobeCancelPreview(wardrobePreviewToken, wardrobePreviewRevision);
       setWardrobeStatus("committed");
       setWardrobeStatusText("");
       setHasWardrobePreview(false);
+      setWardrobePreviewToken(null);
+      setWardrobePreviewRevision(null);
       // The backend emits SkinChanged { is_preview: false } with the committed skin.
       // SettingsWindow's listener will update currentSkinPath and selectedSkinPath.
     } catch (err) {
@@ -129,6 +151,8 @@ export function useAppearanceSettings({
       setWardrobeStatus("committed");
       setWardrobeStatusText("");
       setHasWardrobePreview(false);
+      setWardrobePreviewToken(null);
+      setWardrobePreviewRevision(null);
     } catch (err) {
       showSystemNotice(`切换角色失败: ${err}`, 3000);
     }
@@ -162,5 +186,7 @@ export function useAppearanceSettings({
     setWardrobeStatus,
     setWardrobeStatusText,
     setHasWardrobePreview,
+    setWardrobePreviewToken,
+    setWardrobePreviewRevision,
   };
 }

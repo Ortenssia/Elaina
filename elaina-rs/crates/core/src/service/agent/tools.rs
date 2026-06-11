@@ -367,14 +367,10 @@ fn select_skin_candidate(
         })
 }
 
-async fn change_avatar_skin(
-    skin_name: &str,
-    event_bus: &crate::interface::bus::EventBus,
-    vfs_mount: &crate::infra::vfs::VfsMount,
-    active_character_id: &str,
-) -> String {
+async fn change_avatar_skin(skin_name: &str, runtime: &crate::runtime::AppRuntime) -> String {
+    let active_character_id = runtime.get_active_character_id();
     let root = crate::infra::loader::paths::get_project_root();
-    let character_dir = root.join("Characters").join(active_character_id);
+    let character_dir = root.join("Characters").join(&active_character_id);
     let clothing_dir = character_dir.join("Clothing");
 
     if !clothing_dir.exists() {
@@ -414,25 +410,22 @@ async fn change_avatar_skin(
         .to_string();
     }
 
-    let current_config = crate::infra::loader::config::load_runtime_config(
-        &crate::infra::loader::paths::get_config_dir(),
-    )
-    .unwrap_or_default();
-    let selected_path = match select_skin_candidate(
-        &candidates,
-        &character_dir,
-        &current_config.companion.skin,
-        skin_name,
-    ) {
-        Ok(path) => path,
-        Err(error) => {
-            return serde_json::json!({
-                "success": false,
-                "error": error,
-            })
-            .to_string()
-        }
-    };
+    let current_skin = runtime
+        .wardrobe_state
+        .read()
+        .map(|state| state.effective_skin.clone())
+        .unwrap_or_default();
+    let selected_path =
+        match select_skin_candidate(&candidates, &character_dir, &current_skin, skin_name) {
+            Ok(path) => path,
+            Err(error) => {
+                return serde_json::json!({
+                    "success": false,
+                    "error": error,
+                })
+                .to_string()
+            }
+        };
 
     let rel_path = match relative_skin_path(&character_dir, &selected_path) {
         Some(path) => path,
@@ -445,14 +438,7 @@ async fn change_avatar_skin(
         }
     };
 
-    let mut result = match crate::runtime::settings::config::apply_skin_change(
-        vfs_mount,
-        event_bus,
-        active_character_id,
-        &rel_path,
-    )
-    .await
-    {
+    let mut result = match runtime.commit_skin_direct(&rel_path).await {
         Ok(result) => result,
         Err(error) => {
             return serde_json::json!({
@@ -496,11 +482,9 @@ pub(crate) fn set_system_volume_for_capability(volume_percent: i32) -> String {
 
 pub(crate) async fn change_avatar_skin_for_capability(
     skin_name: &str,
-    event_bus: &crate::interface::bus::EventBus,
-    vfs_mount: &crate::infra::vfs::VfsMount,
-    active_character_id: &str,
+    runtime: &crate::runtime::AppRuntime,
 ) -> String {
-    change_avatar_skin(skin_name, event_bus, vfs_mount, active_character_id).await
+    change_avatar_skin(skin_name, runtime).await
 }
 
 pub(crate) fn open_elaina_browser_for_capability(
