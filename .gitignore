@@ -65,6 +65,15 @@ Config/elaina_memory.db
 # Only the _template scaffold is shared.
 Characters/*
 !Characters/_template/
+!Characters/Elaina/
+Characters/Elaina/*
+!Characters/Elaina/character.yaml
+!Characters/Elaina/wardrobe.yaml
+!Characters/Elaina/Clothing/
+Characters/Elaina/Clothing/*
+!Characters/Elaina/Clothing/*/
+Characters/Elaina/Clothing/*/*
+!Characters/Elaina/Clothing/*/skin_lore.yaml
 weight.json
 
 # ── Vision training data ──────────────────────────────────────────

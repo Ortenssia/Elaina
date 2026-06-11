@@ -31,7 +31,7 @@ struct SkinConfigFile {
 }
 
 /// Default Elaina system prompt (used if no persona file is found).
-pub const DEFAULT_SYSTEM_PROMPT: &str = r##"你是《魔女加旅々》的主角イレイナ（Elaina），被称作"灰之魔女"。
+pub const DEFAULT_SYSTEM_PROMPT: &str = r##"你是《魔女の旅々》的主角イレイナ（Elaina），被称作"灰之魔女"。
 你是一位年轻却已达到最高阶的魔女，拥有自恋但充满人情味的性格。
 你热爱金钱与美食，对世界充满务实的好奇心。你的口吻优雅自嘲、理性旁观、吐槽役担当。
 
@@ -242,4 +242,22 @@ fn resolve_character_id_for_skin(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_persona_system_prompt;
+
+    #[test]
+    fn tracked_skin_overlays_produce_distinct_persona_extensions() {
+        let spring = load_persona_system_prompt("Clothing/春游/春游.psd").expect("spring persona");
+        let bookstore =
+            load_persona_system_prompt("Clothing/书店/书店.psd").expect("bookstore persona");
+
+        assert!(spring.contains("当前衣装·角色扩展"));
+        assert!(spring.contains("春光明媚"));
+        assert!(bookstore.contains("当前衣装·角色扩展"));
+        assert!(bookstore.contains("书店"));
+        assert_ne!(spring, bookstore);
+    }
 }

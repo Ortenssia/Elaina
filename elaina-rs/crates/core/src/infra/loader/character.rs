@@ -438,18 +438,26 @@ mod tests {
             assert_eq!(desc.name, "Elaina");
             assert!(!desc.system_prompt.is_empty());
             assert!(desc.languages.contains(&"zh".to_string()));
-            assert!(desc.system_prompt.contains("Persona Directory Extensions"));
-            assert!(desc.persona_files.iter().any(|file| file == "elaina.yaml"));
-            assert!(!desc
-                .persona_files
-                .iter()
-                .any(|file| file.ends_with("_generated.md")));
+            if char_dir.join("Persona").join("elaina.yaml").exists() {
+                assert!(desc.system_prompt.contains("Persona Directory Extensions"));
+                assert!(desc.persona_files.iter().any(|file| file == "elaina.yaml"));
+                assert!(!desc
+                    .persona_files
+                    .iter()
+                    .any(|file| file.ends_with("_generated.md")));
+            }
 
             let character = Character::new(desc);
             assert_eq!(character.id(), "character.elaina");
-            assert_eq!(character.active_outfit().id, "default");
+            assert!(!character.active_outfit().id.is_empty());
+            assert!(character
+                .active_outfit()
+                .render_config
+                .model_path
+                .replace('\\', "/")
+                .contains("/Clothing/"));
             assert_eq!(character.expression_for_mood("Normal"), "idle");
-            assert_eq!(character.health().status, CharacterHealthStatus::Ready);
+            assert_ne!(character.health().status, CharacterHealthStatus::Broken);
         }
     }
 
@@ -475,69 +483,60 @@ mod tests {
     #[test]
     fn test_every_selectable_skin_has_persona_overlay() {
         let root = get_project_root();
-        let clothing_dir = root.join("Characters").join("Elaina").join("Clothing");
-        if !clothing_dir.exists() {
-            return;
+        let char_dir = root.join("Characters").join("Elaina");
+        let desc = CharacterDescriptor::load_from_dir(&char_dir)
+            .expect("tracked Elaina character descriptor must load");
+        assert!(
+            !desc.wardrobe.is_empty(),
+            "Elaina wardrobe must not be empty"
+        );
+
+        let mut ids = std::collections::HashSet::new();
+        let mut model_paths = std::collections::HashSet::new();
+        let mut prompts = std::collections::HashSet::new();
+        for outfit in &desc.wardrobe {
+            assert!(
+                ids.insert(outfit.id.clone()),
+                "duplicate outfit id: {}",
+                outfit.id
+            );
+            let model_path = outfit.render_config.model_path.replace('\\', "/");
+            assert!(
+                model_paths.insert(model_path.clone()),
+                "duplicate outfit model path: {}",
+                model_path
+            );
+            let relative = model_path
+                .strip_prefix("Characters/Elaina/")
+                .expect("Elaina outfit path must stay under Characters/Elaina");
+            let overlay_path = char_dir
+                .join(
+                    std::path::Path::new(relative)
+                        .parent()
+                        .expect("skin parent"),
+                )
+                .join("skin_lore.yaml");
+            let raw = std::fs::read_to_string(&overlay_path).unwrap_or_else(|error| {
+                panic!(
+                    "missing overlay for {} at {}: {error}",
+                    outfit.id,
+                    overlay_path.display()
+                )
+            });
+            let yaml: serde_yaml::Value =
+                serde_yaml::from_str(&raw).expect("skin_lore.yaml must be valid YAML");
+            let prompt = yaml
+                .get("skin_prompt")
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| panic!("{} must define a non-empty skin_prompt", outfit.id));
+            assert!(
+                prompts.insert(prompt.to_string()),
+                "{} duplicates another skin_prompt",
+                outfit.id
+            );
         }
-        let mut missing_overlays: Vec<String> = Vec::new();
-        let mut missing_psd: Vec<String> = Vec::new();
-        let mut valid_count = 0u32;
-
-        if let Ok(entries) = std::fs::read_dir(&clothing_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if !path.is_dir() {
-                    continue;
-                }
-                let dir_name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-
-                // Check PSD exists
-                let has_psd = std::fs::read_dir(&path)
-                    .ok()
-                    .map(|entries| {
-                        entries.flatten().any(|e| {
-                            e.path()
-                                .extension()
-                                .map(|ext| ext.eq_ignore_ascii_case("psd"))
-                                .unwrap_or(false)
-                        })
-                    })
-                    .unwrap_or(false);
-                if !has_psd {
-                    missing_psd.push(dir_name.clone());
-                    continue;
-                }
-
-                // Check skin_lore.yaml, persona.yaml, or skin.yaml exists
-                let overlay_candidates = ["skin_lore.yaml", "persona.yaml", "skin.yaml"];
-                let has_overlay = overlay_candidates
-                    .iter()
-                    .any(|candidate| path.join(candidate).exists());
-                if !has_overlay {
-                    missing_overlays.push(dir_name);
-                } else {
-                    valid_count += 1;
-                }
-            }
-        }
-
-        assert!(
-            missing_psd.is_empty(),
-            "Skin directories without PSD files: {:?}",
-            missing_psd
-        );
-        assert!(
-            missing_overlays.is_empty(),
-            "Skin directories without persona overlay (skin_lore.yaml / persona.yaml / skin.yaml): {:?}",
-            missing_overlays
-        );
-        assert!(
-            valid_count > 0,
-            "At least one valid skin with PSD and overlay should exist"
-        );
     }
 
     #[test]
@@ -545,54 +544,49 @@ mod tests {
         let root = get_project_root();
         let clothing_dir = root.join("Characters").join("Elaina").join("Clothing");
         let char_dir = root.join("Characters").join("Elaina");
-        if !clothing_dir.exists() || !char_dir.exists() {
-            return;
-        }
-
-        // Collect actual clothing directories on disk
+        let desc = CharacterDescriptor::load_from_dir(&char_dir)
+            .expect("tracked Elaina character descriptor must load");
         let mut disk_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
         if let Ok(entries) = std::fs::read_dir(&clothing_dir) {
             for entry in entries.flatten() {
-                if entry.path().is_dir() {
+                let path = entry.path();
+                let has_psd = std::fs::read_dir(&path)
+                    .ok()
+                    .map(|files| {
+                        files.flatten().any(|file| {
+                            file.path()
+                                .extension()
+                                .map(|ext| ext.eq_ignore_ascii_case("psd"))
+                                .unwrap_or(false)
+                        })
+                    })
+                    .unwrap_or(false);
+                if path.is_dir() && has_psd {
                     if let Some(name) = entry.file_name().to_str() {
                         disk_dirs.insert(name.to_string());
                     }
                 }
             }
         }
+        if disk_dirs.is_empty() {
+            return;
+        }
 
-        // Collect wardrobe descriptor model_path directories
-        let desc = CharacterDescriptor::load_from_dir(&char_dir).unwrap();
-        let mut descriptor_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut legacy_entries: Vec<String> = Vec::new();
+        let mut descriptor_dirs: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
 
         for outfit in &desc.wardrobe {
             let model_path = outfit.render_config.model_path.replace('\\', "/");
-            // Extract the directory name between "Clothing/" and the filename
             if let Some(clothing_part) = model_path.split("/Clothing/").nth(1) {
                 if let Some(dir) = clothing_part.split('/').next() {
-                    if !disk_dirs.contains(dir) {
-                        legacy_entries.push(format!("{} -> {}", outfit.id, model_path));
-                    }
                     descriptor_dirs.insert(dir.to_string());
                 }
             }
         }
 
-        // Non-legacy descriptors should match disk
-        if !legacy_entries.is_empty() {
-            // Known legacy: 'default' references Default/default.psd which has no directory
-            // This is a known technical debt item — planned for resolution
-            eprintln!("WARNING: Legacy wardrobe descriptors without disk directory: {:?}", legacy_entries);
-        }
-
-        // Every disk directory should have a matching wardrobe descriptor
-        for dir in &disk_dirs {
-            assert!(
-                descriptor_dirs.contains(dir.as_str()),
-                "Skin directory '{}' has no matching wardrobe.yaml descriptor",
-                dir
-            );
-        }
+        assert_eq!(
+            descriptor_dirs, disk_dirs,
+            "wardrobe.yaml descriptors must exactly match locally installed PSD skin directories"
+        );
     }
 }

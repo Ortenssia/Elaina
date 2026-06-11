@@ -1,0 +1,225 @@
+- id: school_uniform
+  name: SchoolUniform
+  display_name: 学院制服
+  skin_lore: |
+    这是充满青春朝气的学院制服，带有一丝学者的严谨与干练。
+  render_config:
+    model_path: Characters/Elaina/Clothing/学院私服/学院私服.psd
+  hit_zones:
+    - id: head
+      name: 头部
+      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
+      reaction_type: voice
+    - id: body
+      name: 身体
+      reaction_type: dialogue
+      dialogue_keys: ["touch_body_school"]
+  voice_groups:
+    headpat: ["headpat_normal_1", "headpat_normal_2"]
+    click: ["click_normal_1"]
+    idle: ["idle_normal_1", "idle_normal_2"]
+  lore_scope: ["school", "study"]
+  expression_overrides: {}
+
+- id: spring_outing
+  name: SpringOuting
+  display_name: 春游
+  skin_lore: |
+    轻便的春日出游装扮，适合踏青散步。
+  render_config:
+    model_path: Characters/Elaina/Clothing/春游/春游.psd
+  hit_zones:
+    - id: head
+      name: 头部
+      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
+      reaction_type: voice
+  voice_groups:
+    headpat: ["headpat_friendly_1", "headpat_friendly_2"]
+    idle: ["idle_friendly_1", "idle_friendly_2"]
+  lore_scope: ["spring", "nature"]
+  expression_overrides: {}
+
+- id: sea_breeze
+  name: SeaBreeze
+  display_name: 海风
+  skin_lore: |
+    海边的清凉装扮，带着海风的咸味。
+  render_config:
+    model_path: Characters/Elaina/Clothing/海风/海风.psd
+  hit_zones:
+    - id: head
+      name: 头部
+      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
+      reaction_type: voice
+  voice_groups:
+    headpat: ["headpat_friendly_1"]
+    idle: ["idle_friendly_1"]
+  lore_scope: ["sea", "beach"]
+  expression_overrides: {}
+
+- id: cafe
+  name: Cafe
+  display_name: 咖啡店
+  skin_lore: |
+    咖啡店的服务生装扮，优雅而亲切。
+  render_config:
+    model_path: Characters/Elaina/Clothing/咖啡店/咖啡店.psd
+  hit_zones:
+    - id: head
+      name: 头部
+      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
+      reaction_type: voice
+    - id: badge
+      name: 围裙
+      rect: { x: 0.3, y: 0.4, width: 0.4, height: 0.15 }
+      reaction_type: voice
+  voice_groups:
+    headpat: ["headpat_normal_1"]
+    badge: ["badge_friendly_1"]
+    idle: ["idle_normal_1"]
+  lore_scope: ["cafe", "service"]
+  expression_overrides: {}
+
+- id: off_shoulder
+  name: OffShoulder
+  display_name: 露肩
+  skin_lore: |
+    略带性感的露肩装扮。
+  render_config:
+    model_path: Characters/Elaina/Clothing/露肩/露肩.psd
+  hit_zones:
+    - id: head
+      name: 头部
+      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
+      reaction_type: voice
+  voice_groups:
+    headpat: ["headpat_sweet_1", "headpat_sweet_2"]
+    idle: ["idle_sweet_1"]
+  lore_scope: []
+  expression_overrides: {}
+
+- id: autumn_outing
+  name: AutumnOuting
+  display_name: 秋游
+  skin_lore: |
+    温暖的秋日装扮，适合落叶散步。
+  render_config:
+    model_path: Characters/Elaina/Clothing/秋游/秋游.psd
+  hit_zones:
+    - id: head
+      name: 头部
+      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
+      reaction_type: voice
+  voice_groups:
+    headpat: ["headpat_friendly_1"]
+    idle: ["idle_friendly_1"]
+  lore_scope: ["autumn", "nature"]
+  expression_overrides: {}
+
+- id: bookstore
+  name: Bookstore
+  display_name: 书店
+  skin_lore: |
+    书店店员装扮，充满书香气息。
+  render_config:
+    model_path: Characters/Elaina/Clothing/书店/书店.psd
+  hit_zones:
+    - id: head
+      name: 头部
+      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
+      reaction_type: voice
+  voice_groups:
+    headpat: ["headpat_normal_1"]
+    idle: ["idle_normal_1"]
+  lore_scope: ["books", "reading"]
+  expression_overrides: {}
+
+- id: casual
+  name: Casual
+  display_name: 私服
+  skin_lore: |
+    日常私服装扮，轻松自在。
+  render_config:
+    model_path: Characters/Elaina/Clothing/私服/私服.psd
+  hit_zones:
+    - id: head
+      name: 头部
+      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
+      reaction_type: voice
+  voice_groups:
+    headpat: ["headpat_normal_1", "headpat_normal_2"]
+    idle: ["idle_normal_1", "idle_normal_2"]
+  lore_scope: ["daily", "casual"]
+  expression_overrides: {}
+
+- id: evening
+  name: Evening
+  display_name: 晚间
+  skin_lore: |
+    晚间的居家装扮，舒适放松。
+  render_config:
+    model_path: Characters/Elaina/Clothing/晚间/晚间.psd
+  hit_zones:
+    - id: head
+      name: 头部
+      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
+      reaction_type: voice
+  voice_groups:
+    headpat: ["headpat_sweet_1"]
+    idle: ["idle_sweet_1", "idle_sweet_2"]
+  lore_scope: ["night", "home"]
+  expression_overrides: {}
+
+- id: modern_city
+  name: ModernCity
+  display_name: 现代都市立绘
+  skin_lore: |
+    现代都市风格的立绘装扮。
+  render_config:
+    model_path: Characters/Elaina/Clothing/现代都市立绘/现代都市立绘.psd
+  hit_zones:
+    - id: head
+      name: 头部
+      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
+      reaction_type: voice
+  voice_groups:
+    headpat: ["headpat_normal_1"]
+    idle: ["idle_normal_1"]
+  lore_scope: ["city", "modern"]
+  expression_overrides: {}
+
+- id: lavender
+  name: Lavender
+  display_name: 薰衣草少女
+  skin_lore: |
+    薰衣草色调的浪漫少女装扮。
+  render_config:
+    model_path: Characters/Elaina/Clothing/薰衣草少女/薰衣草少女.psd
+  hit_zones:
+    - id: head
+      name: 头部
+      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
+      reaction_type: voice
+  voice_groups:
+    headpat: ["headpat_sweet_1", "headpat_sweet_2"]
+    idle: ["idle_sweet_1"]
+  lore_scope: ["romantic", "lavender"]
+  expression_overrides: {}
+
+- id: swimsuit
+  name: Swimsuit
+  display_name: 泳装
+  skin_lore: |
+    清凉的泳装装扮。
+  render_config:
+    model_path: Characters/Elaina/Clothing/泳装/泳装.psd
+  hit_zones:
+    - id: head
+      name: 头部
+      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
+      reaction_type: voice
+  voice_groups:
+    headpat: ["headpat_sweet_1"]
+    idle: ["idle_sweet_1"]
+  lore_scope: ["beach", "swimming"]
+  expression_overrides: {}

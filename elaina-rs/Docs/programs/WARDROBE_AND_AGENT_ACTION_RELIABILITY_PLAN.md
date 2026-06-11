@@ -1290,4 +1290,38 @@ still need the runtime transaction remediation below.
 **Remaining risks/follow-up:** Canonical skin Persona overlays are still ignored
 runtime assets and must become tracked, clean-checkout inputs before release.
 
+**Commit:** `823a09e fix(wardrobe): unify runtime transaction ownership`
+
+#### Remediation C result
+
+**Changed:**
+- The canonical Elaina character descriptor, wardrobe descriptor, and all 12
+  skin-specific `skin_lore.yaml` overlays are now tracked while PSD, cache,
+  voice, database, and other user/runtime assets remain ignored.
+- The stale `Default/default.psd` wardrobe entry was removed, leaving exactly
+  the 12 locally installed selectable skins.
+- The clean-checkout integrity gate now requires every descriptor to have a
+  valid, non-empty, unique Persona overlay and rejects duplicate outfit IDs or
+  model paths.
+- When local PSD assets are installed, an additional gate requires the
+  descriptor set to exactly match the installed skin directories.
+- Persona regression coverage proves two tracked skins produce distinct active
+  prompt extensions.
+
+**Verified:**
+- Targeted overlay, descriptor-to-disk, and distinct-Persona tests: passed.
+- The first full core run exposed an obsolete hard-coded `default` outfit
+  assertion; the assertion was corrected to validate the selected tracked
+  outfit without requiring ignored local Persona or expression assets.
+- `cargo test -p elaina-core`: 437 passed, 7 ignored.
+- `cargo check --workspace`: passed.
+- `git diff --check`: passed.
+
+**Real-run result:** Pending final native lifecycle acceptance.
+
+**Startup sync result:** Deferred until final native lifecycle acceptance.
+
+**Remaining risks/follow-up:** Final Web and native builds plus native lifecycle
+acceptance remain before Startup artifacts can be synchronized.
+
 **Commit:** Pending.
