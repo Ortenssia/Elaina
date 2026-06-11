@@ -234,8 +234,8 @@ For each capability: verify that the actual side effect occurred (not just the L
 - **Commit**: Pending.
 
 ### Step 2: Runtime event emission
-- **Changed**: Pending implementation.
-- **Verified**: Pending implementation.
+- **Changed**: `runtime/mod.rs:562-612` — wrapped `capability.execute()` with ObjectEvent emissions: `capability_started` before, `capability_finished` on Ok, `capability_failed` on Err. Events carry `capability_id` in payload → frontend `objectOperationRole()` classifies as `"agent"` → bubbles appear.
+- **Verified**: `cargo build` ok, `cargo test -p elaina-core --lib` — 389 passed
 - **Commit**: Pending.
 
 ### Step 3: Remove web_search shortcut

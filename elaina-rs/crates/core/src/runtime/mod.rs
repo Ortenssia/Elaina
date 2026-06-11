@@ -560,7 +560,24 @@ impl AppRuntime {
             if let Some(handler) = obj.as_command_handler() {
                 handler.handle_command(command.clone()).await?
             } else if let Some(capability) = self.registry.get_capability(target_id)? {
-                let output = capability
+                // ── Emit capability lifecycle: started ─────────────────
+                self.event_bus.emit_object(
+                    ObjectEvent::new(
+                        new_protocol_id("evt_cap"),
+                        "runtime.elaina",
+                        EventKind::OutputDelta,
+                    )
+                    .with_target(target_id.clone())
+                    .with_status(OperationStatus::Started)
+                    .with_correlation(command.correlation_id.clone().unwrap_or_default())
+                    .with_causation(command.id.clone())
+                    .with_payload(serde_json::json!({
+                        "capability_id": target_id,
+                        "event": "capability_started",
+                    })),
+                );
+
+                let exec_result = capability
                     .execute(CapabilityInput {
                         payload: command.payload.clone(),
                         context: serde_json::json!({
@@ -573,8 +590,49 @@ impl AppRuntime {
                             "security": decision.to_context_value(),
                         }),
                     })
-                    .await?;
-                CommandResult::finished(&command, output.payload)
+                    .await;
+
+                match exec_result {
+                    Ok(output) => {
+                        // ── Emit capability lifecycle: finished ────────
+                        self.event_bus.emit_object(
+                            ObjectEvent::new(
+                                new_protocol_id("evt_cap"),
+                                "runtime.elaina",
+                                EventKind::OutputDelta,
+                            )
+                            .with_target(target_id.clone())
+                            .with_status(OperationStatus::Finished)
+                            .with_correlation(command.correlation_id.clone().unwrap_or_default())
+                            .with_causation(command.id.clone())
+                            .with_payload(serde_json::json!({
+                                "capability_id": target_id,
+                                "event": "capability_finished",
+                            })),
+                        );
+                        CommandResult::finished(&command, output.payload)
+                    }
+                    Err(error) => {
+                        // ── Emit capability lifecycle: failed ──────────
+                        self.event_bus.emit_object(
+                            ObjectEvent::new(
+                                new_protocol_id("evt_cap"),
+                                "runtime.elaina",
+                                EventKind::OutputDelta,
+                            )
+                            .with_target(target_id.clone())
+                            .with_status(OperationStatus::Failed)
+                            .with_correlation(command.correlation_id.clone().unwrap_or_default())
+                            .with_causation(command.id.clone())
+                            .with_error(ProtocolError::from(&error))
+                            .with_payload(serde_json::json!({
+                                "capability_id": target_id,
+                                "event": "capability_failed",
+                            })),
+                        );
+                        return Err(error);
+                    }
+                }
             } else {
                 return Err(AppError::Unsupported(format!(
                     "Object {} does not handle commands",
