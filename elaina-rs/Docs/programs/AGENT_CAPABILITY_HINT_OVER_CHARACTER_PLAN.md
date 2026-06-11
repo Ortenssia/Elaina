@@ -349,34 +349,34 @@ Runtime verification:
 
 ## Result Record
 
-### Step 1: capabilityLabels.ts
-- **Changed**: Created `Web/src/Service/capabilityLabels.ts` — 25 capability entries with label, emoji, category, and color helpers.
-- **Verified**: `npx tsc --noEmit` — no errors.
-- **Problems encountered**: None.
-- **Remaining risks**: None for this step.
-- **Commit**: capabilityLabels.ts added.
+### Summary
+Three-step implementation completed: (1) capability label mapping, (2) event detection + state wiring, (3) CapabilityBubble UI components.
 
-### Step 2: Event detection + state wiring
-- **Changed**: 
-  - `objectEvents.ts` — added `"agent"` role; classify `capability.*` events (excluding internal runtime ones)
-  - `objectRuntimeState.ts` — added `activeCapabilityOps` tracking, `capabilityEvent` and `clearAllCapabilityBubbles` effects; agent event → label lookup
-  - `useCompanionEventBridge.ts` — added `addCapabilityBubble`, `dismissCapabilityBubble`, `clearAllCapabilityBubbles` callbacks; handle `capabilityEvent` / `clearAllCapabilityBubbles` in trackObjectEvent
-  - `App.tsx` — added `activeCapabilityBubbles` Map state, add/dismiss/clear callbacks with sector scatter, max-6 cap, staggered dismiss; wired to event bridge and stage binding
-  - `useCompanionStageBinding.ts` — accept and pass through `activeCapabilityBubbles`
-  - `CompanionStage.tsx` — added `activeCapabilityBubbles` to Model interface
-- **Verified**: `npx tsc --noEmit` — no errors.
-- **Problems encountered**: None.
-- **Remaining risks**: Actual capability event shapes from backend need runtime verification.
-- **Commit**: objectEvents, objectRuntimeState, useCompanionEventBridge, App, useCompanionStageBinding, CompanionStage updated.
+| Step | Commit | Description |
+|---|---|---|
+| 1 | `eb97ac6` | `capabilityLabels.ts` — 25 capability entries with label, emoji, category, color |
+| 2 | `0dc1cb2` | Event detection: `objectEvents` + `objectRuntimeState` + `useCompanionEventBridge` + `App` state |
+| 3 | `c052f78` | `CapabilityBubble` + `CapabilityBubbleContainer` + wiring in `CompanionStage` |
 
-### Step 3: CapabilityBubble UI
-- **Changed**:
-  - `CapabilityBubble.tsx` (new) — individual glass-morphism bubble: polar-coordinate positioning, `animate-scaleUp` entrance, `animate-magicFloat` while visible, category-colored border, minimum 800ms display
-  - `CapabilityBubbleContainer.tsx` (new) — lifecycle manager: tracks active + dismissing bubbles, renders overlay inside mascot wrapper
-  - `CompanionStage.tsx` — wired `CapabilityBubbleContainer` inside mascot `DraggableWrapper`, visible when `statusText === "thinking"` and not `mascotOnlyCapture`
-  - `App.tsx` — updated to use `CapabilityBubbleData` type from shared module
-  - `useCompanionStageBinding.ts` — updated type to match `CapabilityBubbleData`
-- **Verified**: `npx tsc --noEmit` — no errors.
-- **Problems encountered**: Type mismatch between inline ActiveBubble and CapabilityBubbleData; resolved by sharing the type from CapabilityBubble.
-- **Remaining risks**: Runtime positioning accuracy within mascot bounding box; polar coordinates assume center-based layout.
-- **Commit**: CapabilityBubble, CapabilityBubbleContainer created; CompanionStage, App, useCompanionStageBinding updated.
+### Files Changed
+| File | Change |
+|---|---|
+| `Web/src/Service/capabilityLabels.ts` | **New** — capability ID → label/emoji/category mapping |
+| `Web/src/Service/objectEvents.ts` | Added `"agent"` role, classify `capability.*` events |
+| `Web/src/Service/objectRuntimeState.ts` | Added `activeCapabilityOps`, `capabilityEvent`, `clearAllCapabilityBubbles` |
+| `Web/src/Service/useCompanionEventBridge.ts` | Added bubble lifecycle callbacks + handling |
+| `Web/src/Service/useCompanionStageBinding.ts` | Accept `activeCapabilityBubbles` param |
+| `Web/src/UI/CapabilityBubble.tsx` | **New** — individual glass-morphism bubble component |
+| `Web/src/UI/CapabilityBubbleContainer.tsx` | **New** — bubble lifecycle container |
+| `Web/src/UI/CompanionStage.tsx` | Wired container inside mascot wrapper |
+| `Web/src/App.tsx` | Added `activeCapabilityBubbles` state, add/dismiss/clear callbacks |
+
+### Verification
+- `npx tsc --noEmit` — passed (all 3 steps)
+- `cargo check` — passed
+- Runtime verification: pending (requires running the app with actual capability-triggering dialogue)
+
+### Remaining Risks
+- Actual capability event shapes from backend need runtime verification — some capability invocations may not emit `capability_id` in payload or may use different event formats
+- Bubble positioning within mascot bounding box at different scales needs visual QA
+- The sector scatter uses `[...next.keys()].length` which counts post-insertion; this works but could use refinement for truly even distribution
