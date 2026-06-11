@@ -244,6 +244,6 @@ For each capability: verify that the actual side effect occurred (not just the L
 - **Commit**: Pending.
 
 ### Step 4: TTS fallback
-- **Changed**: Pending implementation.
-- **Verified**: Pending implementation.
+- **Changed**: `service.rs:593-601` — added voice_text fallback: when `parse_bilingual` produces empty voice_text (plain-text tool-call response without bilingual markers), use raw content as voice_text so TTS still works.
+- **Verified**: `cargo build` ok, `cargo test -p elaina-core --lib` — 389 passed
 - **Commit**: Pending.

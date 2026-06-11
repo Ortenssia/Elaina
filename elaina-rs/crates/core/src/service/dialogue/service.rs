@@ -593,6 +593,15 @@ impl DialogueService {
             if !prompt.mood.is_empty() && reply.mood == "Normal" {
                 reply.mood = prompt.mood;
             }
+
+            // Fallback: when LLM returns a plain-text response (e.g. after
+            // tool_call like web_search) without 【JA】/【ZH】 markers,
+            // parse_bilingual may produce empty voice_text. Use the raw
+            // content so TTS still has something to speak.
+            if reply.voice_text.trim().is_empty() && !content.trim().is_empty() {
+                reply.voice_text = content.trim().to_string();
+            }
+
             let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
             let _ = pipeline.process(&mut reply);
 
