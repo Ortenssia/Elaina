@@ -639,6 +639,8 @@ verify -> update this record -> commit "fix(lumos): reconcile intent task lifecy
 
 ### Phase 5: V5.8 Simulation, Resource, Recovery, And Release Evidence
 
+Status: Complete.
+
 1. Add a deterministic simulation harness that advances a seeded LifeState
    through at least 30 simulated days without sleeping.
 2. Model representative schedules:
@@ -1050,7 +1052,34 @@ Remaining risks/follow-up:
     `2AF5F7E0F9793380AB86C9E089618253A27603C53C1A6F11D159370A503BC151`,
     and the reconciled canonical state has SHA-256
     `DC0133DDC9F175A236661CFCE28EC8CEC634AC7DDD5743AA4283F41CCA20407A`.
-- V5 Phases 5-7 remain pending.
+- Phase 5 complete:
+  - `lumos_release_smoke` runs two isolated, deterministic 30-day simulations
+    from fixed inputs without sleeping and writes versioned JSON evidence;
+  - the simulation covers daily interaction, a three-day absence and return,
+    editor-focused periods, compliments, criticism, successful and failed
+    tasks, and low-energy evenings;
+  - all 11 invariants passed with stable durable hash
+    `0471A88E8B7EB78D`, 83 generated intents, and a maximum of three intents in
+    one day;
+  - four growth markers produced a bounded `+1` expression priority influence;
+  - three relationship milestones produced exactly three one-time
+    acknowledgement intents;
+  - the environment model reached confidence `1.0` from 14 retained observed
+    days, while history/session capacities remained bounded;
+  - the 12-calendar-month diary retention smoke removed one expired artifact
+    and its assets while preserving the current artifact;
+  - migration, corrupt-state recovery, and backup/restore passed the
+    `life-state-durable-v1-f64-12dp` byte-equivalence projection;
+  - debug evidence measured 3337 ms and a 7,901,184-byte process working set
+    for two isolated 30-day simulations;
+  - evidence was written to
+    `Data/Runtime/release_evidence/lumos_v5_release_20260611_124647.json`;
+  - workspace tests passed with 415 core tests, seven existing external soak
+    tests ignored, and two Tauri tests passed; workspace check, Web release
+    gate, and production Web build passed;
+  - the real LifeState SHA-256 remained
+    `DC0133DDC9F175A236661CFCE28EC8CEC634AC7DDD5743AA4283F41CCA20407A`.
+- V5 Phases 6-7 remain pending.
 - `V6_ROADMAP.md` must not be created as the active roadmap until the V5 exit
   gate passes.
 - Stardust architecture names are conceptual until the V6 roadmap reviews the
@@ -1065,6 +1094,6 @@ Commits:
 - Phase 2: Ready to commit as `fix(lumos): complete diary task lifecycle`.
 - Phase 3: Ready to commit as `feat(lumos): connect environment context to intent policy`.
 - Phase 4: Ready to commit as `fix(lumos): reconcile intent task lifecycles`.
-- Phase 5: Pending implementation.
+- Phase 5: Ready to commit as `test(lumos): add v5.8 release evidence`.
 - Phase 6: Pending implementation.
 - Phase 7: Pending implementation.

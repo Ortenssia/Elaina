@@ -3,7 +3,7 @@
 // See Docs/OBJECT_ARCHITECTURE_STATUS.md#file-length-guidelines for the split policy.
 
 pub mod agent_profile;
-mod diary;
+pub(crate) mod diary;
 mod executor;
 pub mod helpers;
 mod readiness_gate;

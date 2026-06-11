@@ -1,5 +1,7 @@
-use chrono::Utc;
+use chrono::{DateTime, Datelike, Utc};
 use regex::Regex;
+use serde::Serialize;
+use std::path::Path;
 
 use crate::domain::life::narrative::LumosTaskKind;
 use crate::domain::life::time_awareness::TimeContext;
@@ -327,6 +329,13 @@ impl AppRuntime {
             Some(&custom_filestem),
         )
         .map_err(crate::AppError::Other)?;
+        let retention_months = self
+            .lumos
+            .read()
+            .map(|engine| engine.config.diary_retention_months)
+            .unwrap_or(12);
+        enforce_diary_retention(&diary_dir, Utc::now(), retention_months)
+            .map_err(crate::AppError::Other)?;
 
         // 8. Synthesize narration audio
         let narration_task_id = {
@@ -608,6 +617,73 @@ fn diary_day_number() -> u32 {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct DiaryRetentionResult {
+    pub retention_months: u32,
+    pub inspected: usize,
+    pub removed_artifacts: usize,
+    pub removed_asset_directories: usize,
+}
+
+pub(crate) fn enforce_diary_retention(
+    diary_dir: &Path,
+    now: DateTime<Utc>,
+    retention_months: u32,
+) -> std::result::Result<DiaryRetentionResult, String> {
+    let retention_months = retention_months.max(1);
+    let mut result = DiaryRetentionResult {
+        retention_months,
+        inspected: 0,
+        removed_artifacts: 0,
+        removed_asset_directories: 0,
+    };
+    if !diary_dir.exists() {
+        return Ok(result);
+    }
+    let entries = std::fs::read_dir(diary_dir)
+        .map_err(|error| format!("read diary artifact directory: {error}"))?;
+    for entry in entries.filter_map(std::result::Result::ok) {
+        let path = entry.path();
+        if !path.is_file() || path.extension().and_then(|value| value.to_str()) != Some("md") {
+            continue;
+        }
+        result.inspected += 1;
+        let content = std::fs::read_to_string(&path)
+            .map_err(|error| format!("read diary artifact '{}': {error}", path.display()))?;
+        let Some(created_at) = content.lines().find_map(|line| {
+            line.strip_prefix("Created: ")
+                .and_then(|value| DateTime::parse_from_rfc3339(value.trim()).ok())
+                .map(|value| value.with_timezone(&Utc))
+        }) else {
+            continue;
+        };
+        let age_months =
+            (now.year() - created_at.year()) * 12 + now.month() as i32 - created_at.month() as i32;
+        if age_months < retention_months as i32 {
+            continue;
+        }
+        let asset_dir = path
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .and_then(|stem| stem.rsplit("Day").next())
+            .filter(|suffix| suffix.chars().all(|ch| ch.is_ascii_digit()))
+            .map(|day| diary_dir.join("assets").join(format!("Day{day}")));
+        std::fs::remove_file(&path)
+            .map_err(|error| format!("remove expired diary '{}': {error}", path.display()))?;
+        result.removed_artifacts += 1;
+        if let Some(asset_dir) = asset_dir.filter(|path| path.is_dir()) {
+            std::fs::remove_dir_all(&asset_dir).map_err(|error| {
+                format!(
+                    "remove expired diary assets '{}': {error}",
+                    asset_dir.display()
+                )
+            })?;
+            result.removed_asset_directories += 1;
+        }
+    }
+    Ok(result)
+}
+
 fn season_chinese(ctx: &TimeContext) -> &'static str {
     match ctx.season {
         crate::domain::life::time_awareness::Season::Spring => "春",
@@ -707,5 +783,37 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.0, "learned something");
         assert_eq!(parsed.1, vec!["one", "two", "three"]);
+    }
+
+    #[test]
+    fn diary_retention_keeps_configured_calendar_months() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_diary_retention_{}",
+            crate::interface::new_protocol_id("root")
+        ));
+        let assets = root.join("assets");
+        std::fs::create_dir_all(assets.join("Day1")).unwrap();
+        std::fs::create_dir_all(assets.join("Day2")).unwrap();
+        std::fs::write(
+            root.join("魔女の日記Day1.md"),
+            "# old\n\nKind: diary\nCreated: 2025-01-15T00:00:00Z\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("魔女の日記Day2.md"),
+            "# current\n\nKind: diary\nCreated: 2026-01-15T00:00:00Z\n",
+        )
+        .unwrap();
+        let now = DateTime::parse_from_rfc3339("2026-01-20T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let result = enforce_diary_retention(&root, now, 12).unwrap();
+
+        assert_eq!(result.removed_artifacts, 1);
+        assert!(!root.join("魔女の日記Day1.md").exists());
+        assert!(!assets.join("Day1").exists());
+        assert!(root.join("魔女の日記Day2.md").exists());
+        assert!(assets.join("Day2").exists());
     }
 }

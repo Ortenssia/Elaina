@@ -360,6 +360,11 @@ impl super::AppRuntime {
                 }),
             ),
             readiness_check(
+                "lumos_v5_release_evidence_surface",
+                true,
+                crate::ops::lumos_release::lumos_release_manifest(),
+            ),
+            readiness_check(
                 "environment_awareness",
                 {
                     let read_result = self.handle_settings_read(

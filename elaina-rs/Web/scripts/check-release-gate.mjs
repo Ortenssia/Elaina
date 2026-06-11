@@ -13,6 +13,7 @@ const files = {
   statusDoc: read("Docs", "OBJECT_ARCHITECTURE_STATUS.md"),
   commandBus: read("Web", "src", "Service", "commandBus.ts"),
   runtimeSettings: read("crates", "core", "src", "runtime", "settings", "read.rs"),
+  runtimeRelease: read("crates", "core", "src", "runtime", "settings", "release.rs"),
   runtimeGate: read("crates", "core", "src", "runtime", "readiness_gate.rs"),
   releaseGate: read("crates", "core", "src", "ops", "release_gate.rs"),
   proactiveOs: read("crates", "core", "src", "service", "proactive_os.rs"),
@@ -29,6 +30,8 @@ const files = {
   v3Release: read("crates", "core", "src", "ops", "v3_release.rs"),
   v4Release: read("crates", "core", "src", "ops", "v4_release.rs"),
   v4Smoke: read("crates", "core", "src", "bin", "v4_release_smoke.rs"),
+  lumosRelease: read("crates", "core", "src", "ops", "lumos_release.rs"),
+  lumosSmoke: read("crates", "core", "src", "bin", "lumos_release_smoke.rs"),
   semanticEvents: read("crates", "core", "src", "interface", "semantic_events.rs"),
   scheduler: read("crates", "core", "src", "infra", "scheduler.rs"),
   supervisor: read("crates", "core", "src", "infra", "supervisor", "mod.rs"),
@@ -49,7 +52,7 @@ const files = {
   ttsProviderSmoke: read("crates", "core", "src", "bin", "tts_provider_smoke.rs"),
 };
 // Combined runtime surface �?was runtime.rs before v3.2 modularization
-files.runtime = files.runtimeSettings + files.runtimeGate;
+files.runtime = files.runtimeSettings + files.runtimeRelease + files.runtimeGate;
 
 const violations = [];
 const legacySpeechModeKey = ["tts_speech_", "mode"].join("");
@@ -419,6 +422,22 @@ if (!files.lifeSettings.includes("force_life_tick") || !files.lifeSettings.inclu
 }
 if (!files.settingsLumos.includes("onForceLifeTick") || !files.settingsLumos.includes("onResetLifeState")) {
   violations.push("v5.8 OS Console must include ForceTick and ResetState UI buttons");
+}
+for (const marker of [
+  "lumos-v5.8-30day-release-evidence",
+  "lumos-simulation-v1",
+  "build_lumos_release_evidence",
+  "migration_recovery_restore",
+]) {
+  if (!files.lumosRelease.includes(marker)) {
+    violations.push(`v5.8 release evidence must include ${marker}`);
+  }
+}
+if (!files.runtime.includes('"lumos_release_manifest"') || !files.runtime.includes("lumos_v5_release_evidence_surface")) {
+  violations.push("v5.8 readiness must expose the Lumos release evidence manifest");
+}
+if (!files.lumosSmoke.includes("write_lumos_release_evidence") || !files.packageJson.includes('"smoke:lumos-release"')) {
+  violations.push("v5.8 Lumos smoke must write deterministic release evidence");
 }
 
 if (!files.packageJson.includes('"check:tts-regression"')) {

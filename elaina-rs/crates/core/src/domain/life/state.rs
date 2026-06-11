@@ -124,10 +124,16 @@ pub struct LifeConfig {
     /// The local hour of the day when diary generation is triggered.
     #[serde(default = "default_diary_hour")]
     pub diary_generation_hour: u32,
+    #[serde(default = "default_diary_retention_months")]
+    pub diary_retention_months: u32,
 }
 
 fn default_diary_hour() -> u32 {
     21
+}
+
+fn default_diary_retention_months() -> u32 {
+    12
 }
 
 impl Default for LifeConfig {
@@ -139,6 +145,7 @@ impl Default for LifeConfig {
             enabled: true,
             tick_interval_seconds: 60,
             diary_generation_hour: 21,
+            diary_retention_months: 12,
         }
     }
 }

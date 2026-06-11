@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_GROWTH_MARKERS: usize = 128;
 pub const MAX_LUMOS_TASK_ITEMS: usize = 256;
+pub const MAX_GROWTH_PRIORITY_BONUS: i32 = 6;
 
 /// A growth marker record that represents an extracted trait or learned detail
 /// from Elaina's self-reflection.
@@ -81,6 +82,23 @@ impl LifeNarrativeState {
         }
         self.growth_markers = deduplicated;
     }
+
+    pub fn behavior_influence(&self) -> GrowthBehaviorInfluence {
+        let marker_count = self.growth_markers.len();
+        GrowthBehaviorInfluence {
+            marker_count,
+            maturity: (marker_count as f64 / 24.0).clamp(0.0, 1.0),
+            expression_priority_bonus: (marker_count / 4).min(MAX_GROWTH_PRIORITY_BONUS as usize)
+                as i32,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct GrowthBehaviorInfluence {
+    pub marker_count: usize,
+    pub maturity: f64,
+    pub expression_priority_bonus: i32,
 }
 
 fn normalize_marker(text: &str) -> String {
@@ -136,6 +154,16 @@ impl LumosTaskQueue {
     /// Ensure one task exists for a date/kind. Failed tasks are moved back to
     /// pending only while retry budget remains.
     pub fn ensure_task(&mut self, kind: LumosTaskKind, day_number: u32, date: &str) -> bool {
+        self.ensure_task_at(kind, day_number, date, Utc::now())
+    }
+
+    pub fn ensure_task_at(
+        &mut self,
+        kind: LumosTaskKind,
+        day_number: u32,
+        date: &str,
+        now: DateTime<Utc>,
+    ) -> bool {
         if let Some(item) = self
             .items
             .iter_mut()
@@ -146,12 +174,11 @@ impl LumosTaskQueue {
             }
             if item.status == LumosTaskStatus::Failed && item.retry_count < item.max_retries {
                 item.status = LumosTaskStatus::Pending;
-                item.updated_at = Utc::now();
+                item.updated_at = now;
                 return true;
             }
             return false;
         }
-        let now = Utc::now();
         self.items.push(LumosTaskItem {
             id: format!("lumos-{}-{}", now.timestamp_millis(), self.items.len()),
             kind,
@@ -169,11 +196,20 @@ impl LumosTaskQueue {
     }
 
     pub fn claim_pending(&mut self, kind: &LumosTaskKind, date: &str) -> Option<String> {
+        self.claim_pending_at(kind, date, Utc::now())
+    }
+
+    pub fn claim_pending_at(
+        &mut self,
+        kind: &LumosTaskKind,
+        date: &str,
+        now: DateTime<Utc>,
+    ) -> Option<String> {
         let item = self.items.iter_mut().find(|item| {
             item.kind == *kind && item.date == date && item.status == LumosTaskStatus::Pending
         })?;
         item.status = LumosTaskStatus::Running;
-        item.updated_at = Utc::now();
+        item.updated_at = now;
         Some(item.id.clone())
     }
 
@@ -187,21 +223,29 @@ impl LumosTaskQueue {
 
     /// Mark an item as Done.
     pub fn mark_done(&mut self, id: &str) {
+        self.mark_done_at(id, Utc::now());
+    }
+
+    pub fn mark_done_at(&mut self, id: &str, now: DateTime<Utc>) {
         if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
             item.status = LumosTaskStatus::Done;
             item.last_error = None;
-            item.updated_at = Utc::now();
+            item.updated_at = now;
         }
     }
 
     /// Mark an item as Failed, recording the error. Retry count is incremented
     /// only if the item was previously Running.
     pub fn mark_failed(&mut self, id: &str, error: String) {
+        self.mark_failed_at(id, error, Utc::now());
+    }
+
+    pub fn mark_failed_at(&mut self, id: &str, error: String, now: DateTime<Utc>) {
         if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
             item.status = LumosTaskStatus::Failed;
             item.retry_count = item.retry_count.saturating_add(1);
             item.last_error = Some(error);
-            item.updated_at = Utc::now();
+            item.updated_at = now;
         }
         self.enforce_capacity();
     }
@@ -335,5 +379,19 @@ mod tests {
             narrative.add_growth_marker(&format!("marker {index}"), Utc::now());
         }
         assert_eq!(narrative.growth_markers.len(), MAX_GROWTH_MARKERS);
+    }
+
+    #[test]
+    fn growth_markers_have_bounded_behavior_influence() {
+        let mut narrative = LifeNarrativeState::default();
+        let before = narrative.behavior_influence();
+        for index in 0..40 {
+            narrative.add_growth_marker(&format!("growth {index}"), Utc::now());
+        }
+        let after = narrative.behavior_influence();
+
+        assert_eq!(before.expression_priority_bonus, 0);
+        assert_eq!(after.expression_priority_bonus, MAX_GROWTH_PRIORITY_BONUS);
+        assert!((0.0..=1.0).contains(&after.maturity));
     }
 }

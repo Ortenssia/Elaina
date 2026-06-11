@@ -11,6 +11,8 @@ pub struct LifeIntentState {
     pub active: Vec<LifeIntent>,
     pub history: Vec<LifeIntentHistoryEntry>,
     pub max_history: usize,
+    #[serde(default)]
+    pub acknowledged_relationship_milestone_ids: Vec<String>,
 }
 
 impl Default for LifeIntentState {
@@ -20,6 +22,7 @@ impl Default for LifeIntentState {
             active: Vec::new(),
             history: Vec::new(),
             max_history: DEFAULT_INTENT_HISTORY_CAPACITY,
+            acknowledged_relationship_milestone_ids: Vec::new(),
         }
     }
 }
@@ -37,6 +40,7 @@ impl LifeIntentState {
 
     pub fn tick(&mut self, state: &LifeState, now: DateTime<Utc>) -> Vec<LifeIntent> {
         let expired = self.expire_due(now);
+        self.add_relationship_milestone_acknowledgement(state, now);
         for candidate in evaluate_life_intents(state, now) {
             if self
                 .active
@@ -55,6 +59,53 @@ impl LifeIntentState {
         });
         self.enforce_capacity();
         expired
+    }
+
+    fn add_relationship_milestone_acknowledgement(
+        &mut self,
+        state: &LifeState,
+        now: DateTime<Utc>,
+    ) {
+        if self
+            .active
+            .iter()
+            .any(|intent| intent.kind == LifeIntentKind::ShareThought)
+        {
+            return;
+        }
+        let Some(milestone) = state.relationship.milestones.iter().find(|milestone| {
+            !self
+                .acknowledged_relationship_milestone_ids
+                .iter()
+                .any(|id| id == &milestone.id)
+        }) else {
+            return;
+        };
+        let rhythm = state.time_context.rhythm_profile();
+        self.active.push(build_intent(
+            LifeIntentKind::ShareThought,
+            74,
+            now,
+            3_600,
+            SourceParts {
+                mood: state.emotion.mood_label().to_string(),
+                dominant_need: state.needs.dominant(),
+                energy_label: state.energy.label().to_string(),
+                energy_level: state.energy.level,
+                time_phase: format!("{:?}", state.time_context.phase),
+                rhythm_id: rhythm.id.to_string(),
+                relationship_phase: state.relationship.phase.as_str().to_string(),
+                reason: format!(
+                    "relationship milestone '{}' permits one bounded acknowledgement",
+                    milestone.id
+                ),
+            },
+        ));
+        self.acknowledged_relationship_milestone_ids
+            .push(milestone.id.clone());
+        if self.acknowledged_relationship_milestone_ids.len() > 32 {
+            self.acknowledged_relationship_milestone_ids.remove(0);
+        }
     }
 
     pub fn mark_queued(
@@ -376,9 +427,10 @@ pub fn evaluate_life_intents(state: &LifeState, now: DateTime<Utc>) -> Vec<LifeI
     }
 
     if state.needs.expression > 0.78 && state.energy.level > 0.35 {
+        let growth = state.narrative.behavior_influence();
         intents.push(build_intent(
             LifeIntentKind::ShareThought,
-            66,
+            66 + growth.expression_priority_bonus,
             now,
             5_400,
             SourceParts {
@@ -389,7 +441,10 @@ pub fn evaluate_life_intents(state: &LifeState, now: DateTime<Utc>) -> Vec<LifeI
                 time_phase: format!("{:?}", state.time_context.phase),
                 rhythm_id: rhythm.id.to_string(),
                 relationship_phase: relationship_phase.clone(),
-                reason: "expression need is high enough to want a short thought".into(),
+                reason: format!(
+                    "expression need is high enough to want a short thought; growth bonus={}",
+                    growth.expression_priority_bonus
+                ),
             },
         ));
     }
@@ -625,5 +680,49 @@ mod tests {
             serde_json::to_value(first).unwrap(),
             serde_json::to_value(second).unwrap()
         );
+    }
+
+    #[test]
+    fn relationship_milestone_produces_at_most_one_acknowledgement() {
+        let now = Utc::now();
+        let mut state = base_state(now);
+        state.relationship.record_compliment(now);
+        let mut intents = LifeIntentState::default();
+
+        intents.tick(&state, now);
+        let acknowledgement = intents
+            .active
+            .iter()
+            .find(|intent| {
+                intent
+                    .source_state
+                    .reason
+                    .contains("relationship milestone")
+            })
+            .cloned()
+            .unwrap();
+        intents.mark_suppressed(&acknowledgement.id, "test", now);
+        intents.tick(&state, now + Duration::minutes(1));
+
+        assert_eq!(
+            intents
+                .history
+                .iter()
+                .filter(|entry| {
+                    entry
+                        .intent
+                        .source_state
+                        .reason
+                        .contains("relationship milestone")
+                })
+                .count(),
+            1
+        );
+        assert!(intents.active.iter().all(|intent| {
+            !intent
+                .source_state
+                .reason
+                .contains("relationship milestone")
+        }));
     }
 }

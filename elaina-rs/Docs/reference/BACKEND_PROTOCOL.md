@@ -340,6 +340,7 @@ Current important `settings_read` scopes:
 | `life_narrative` | Growth markers, latest reflection summary, and diary artifact records. |
 | `environment_awareness` | Permission-gated presence, classified screen context, and bounded activity patterns. |
 | `lumos_task_queue` | Persistent diary/narration task lifecycle with date, status, retry count, and last error. |
+| `lumos_release_manifest` | V5.8 deterministic simulation evidence ID, version, required invariants, and smoke command. |
 | `memory_profile` | Memora-backed memory layer profile. |
 | `security_audit_log` | Protected command/capability decisions. |
 | `security_grants` | User-approved persistent capability grants. |
