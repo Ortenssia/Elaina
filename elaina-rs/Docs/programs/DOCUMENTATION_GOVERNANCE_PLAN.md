@@ -211,3 +211,10 @@ Result:
 - Remaining risk: the protocol is strict. Future updates must keep planning
   records concise so the process controls engineering risk without becoming
   ceremony.
+
+### 2026-06-11: Deployment Rule
+
+Added to `ENGINEERING_GUIDE.md` Build Constraints section: after every plan execution,
+build both debug and release Tauri binaries and copy them to `startup/` at the project
+root. This ensures the launcher (`启动Rust版本.bat`, `魔女の工房.bat`) runs the latest
+build. Previously this step was implicit and easy to forget, causing stale binaries.

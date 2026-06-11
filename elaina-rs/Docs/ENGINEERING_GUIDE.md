@@ -168,6 +168,19 @@ stat elaina-rs/Web/dist/index.html
 For Rust-only changes, `cargo build -p elaina-core` is sufficient and avoids the
 slow `npm run build` step (sub-second vs ~30s).
 
+**Deployment rule**: After every plan execution, both debug and release builds must be
+produced and deployed to the startup directory:
+```bash
+cd elaina-rs/crates/tauri
+cargo build                  # debug
+cargo build --release        # release
+cp target/release/elaina-tauri.exe ../../startup/elaina-tauri.exe
+cp target/debug/elaina-tauri.exe   ../../startup/elaina-tauri-debug.exe
+```
+The `startup/` directory at the project root contains the launcher entry points
+(`启动Rust版本.bat`, `魔女の工房.bat`). Failing to deploy here means the launcher
+runs a stale binary and the latest changes are invisible.
+
 ## Gate Selection
 
 | Touch area | Minimum gate |
