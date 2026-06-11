@@ -5,9 +5,15 @@ use crate::{AppError, Result};
 use super::super::helpers::*;
 
 impl super::super::AppRuntime {
-    pub(super) fn dispatch_scheduler_read(&self, scope: &str, _command: &AppCommand) -> Option<Result<serde_json::Value>> {
+    pub(super) fn dispatch_scheduler_read(
+        &self,
+        scope: &str,
+        _command: &AppCommand,
+    ) -> Option<Result<serde_json::Value>> {
         match scope {
-            "scheduler_jobs" => Some(serde_json::to_value(self.scheduler.list()).map_err(AppError::from)),
+            "scheduler_jobs" => {
+                Some(serde_json::to_value(self.scheduler.list()).map_err(AppError::from))
+            }
             "scheduler_state" => Some(Ok(serde_json::json!({
                 "version": "scheduler-state-v1",
                 "state_path": self.scheduler_state_path.clone(),
@@ -17,7 +23,11 @@ impl super::super::AppRuntime {
         }
     }
 
-    pub(super) async fn dispatch_scheduler_write(&self, action: &str, command: &AppCommand) -> Option<Result<serde_json::Value>> {
+    pub(super) async fn dispatch_scheduler_write(
+        &self,
+        action: &str,
+        command: &AppCommand,
+    ) -> Option<Result<serde_json::Value>> {
         match action {
             "enable_scheduler_job" => {
                 let id = payload_str(command, "id").ok()?;
@@ -35,7 +45,11 @@ impl super::super::AppRuntime {
             }
             "run_scheduler_job" => {
                 let id = payload_str(command, "id").ok()?;
-                let execute = command.payload.get("execute").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                let execute = command
+                    .payload
+                    .get("execute")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
                 Some(self.enqueue_scheduler_job(command, id, execute).await)
             }
             "tick_scheduler" => Some(self.tick_scheduler(command).await),

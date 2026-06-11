@@ -35,8 +35,7 @@ impl super::super::AppRuntime {
                     .and_then(serde_json::Value::as_u64)
                     .unwrap_or(50) as usize;
 
-                let mut list =
-                    crate::service::coding_agent::store::list_sessions(include_archived);
+                let mut list = crate::service::coding_agent::store::list_sessions(include_archived);
                 if list.sessions.len() > limit {
                     list.sessions.truncate(limit);
                 }
@@ -47,17 +46,14 @@ impl super::super::AppRuntime {
                     Ok(id) => id,
                     Err(e) => return Some(Err(e)),
                 };
-                let detail =
-                    crate::service::coding_agent::store::get_session(id);
+                let detail = crate::service::coding_agent::store::get_session(id);
                 Some(Ok(serde_json::to_value(&detail).unwrap_or_default()))
             }
             "coding_agent_recovery_status" => {
-                let sessions_dir =
-                    crate::service::coding_agent::store::sessions_dir();
-                let summary =
-                    crate::infra::coding_agent::restart_recovery::recovery_status_summary(
-                        &sessions_dir,
-                    );
+                let sessions_dir = crate::service::coding_agent::store::sessions_dir();
+                let summary = crate::infra::coding_agent::restart_recovery::recovery_status_summary(
+                    &sessions_dir,
+                );
                 Some(Ok(summary))
             }
             _ => None,

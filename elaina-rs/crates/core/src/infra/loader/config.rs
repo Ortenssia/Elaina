@@ -668,10 +668,25 @@ mod tests {
         let yaml = serde_yaml::to_string(&config).unwrap();
         let reloaded: CompanionConfig = serde_yaml::from_str(&yaml).unwrap();
 
-        assert_eq!(reloaded.display_primary_language, config.display_primary_language);
-        assert_eq!(reloaded.display_subtitle_enabled, config.display_subtitle_enabled);
-        assert_eq!(reloaded.display_subtitle_language, config.display_subtitle_language);
-        assert_eq!(reloaded.display_emotion_decoration, config.display_emotion_decoration);
-        assert_eq!(reloaded.tts_cross_engine_fallback, config.tts_cross_engine_fallback);
+        assert_eq!(
+            reloaded.display_primary_language,
+            config.display_primary_language
+        );
+        assert_eq!(
+            reloaded.display_subtitle_enabled,
+            config.display_subtitle_enabled
+        );
+        assert_eq!(
+            reloaded.display_subtitle_language,
+            config.display_subtitle_language
+        );
+        assert_eq!(
+            reloaded.display_emotion_decoration,
+            config.display_emotion_decoration
+        );
+        assert_eq!(
+            reloaded.tts_cross_engine_fallback,
+            config.tts_cross_engine_fallback
+        );
     }
 }

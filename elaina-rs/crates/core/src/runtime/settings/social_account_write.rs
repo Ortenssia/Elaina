@@ -108,12 +108,9 @@ impl super::super::AppRuntime {
             .unwrap_or_default();
 
         let allow_long_term_memory = match memory_policy {
-            SocialMemoryPolicy::NoLongTermMemoryWithoutOptIn => {
-                false
-            }
+            SocialMemoryPolicy::NoLongTermMemoryWithoutOptIn => false,
             SocialMemoryPolicy::TrustedPrivateSummary => {
-                event.risk.trusted_sender
-                    && event.conversation_type == ConversationType::Dm
+                event.risk.trusted_sender && event.conversation_type == ConversationType::Dm
             }
             SocialMemoryPolicy::PerConversationOptIn => {
                 // Check if this specific conversation has opted in
@@ -144,7 +141,10 @@ impl super::super::AppRuntime {
                 .repo
                 .trim_social_inbox(&event.connector_id, excess as usize)
             {
-                tracing::warn!("Failed to trim social inbox for {}: {e}", event.connector_id);
+                tracing::warn!(
+                    "Failed to trim social inbox for {}: {e}",
+                    event.connector_id
+                );
             }
         }
 
@@ -268,10 +268,7 @@ impl super::super::AppRuntime {
         self.repo.save_social_draft(&draft)?;
 
         // Update outbound counter in connector status
-        if let Ok(Some(mut status)) = self
-            .repo
-            .get_social_connector_status(&draft.connector_id)
-        {
+        if let Ok(Some(mut status)) = self.repo.get_social_connector_status(&draft.connector_id) {
             status.outbound_sent = status.outbound_sent.saturating_add(1);
             let _ = self.repo.save_social_connector_status(&status);
         }
@@ -335,13 +332,17 @@ impl super::super::AppRuntime {
 
     // ── Sidecar audit entry ingestion ──────────────────────────────
 
-    fn save_social_audit_from_sidecar(&self, entry: &SocialAuditEntry) -> Result<serde_json::Value> {
+    fn save_social_audit_from_sidecar(
+        &self,
+        entry: &SocialAuditEntry,
+    ) -> Result<serde_json::Value> {
         // Bound-check before append
         if let Ok(count) = self.repo.count_social_audit(&entry.connector_id) {
             if count >= DEFAULT_AUDIT_MAX_ENTRIES as u64 {
-                let _ = self
-                    .repo
-                    .trim_social_audit(&entry.connector_id, count.saturating_sub(DEFAULT_AUDIT_MAX_ENTRIES as u64 - 1) as usize);
+                let _ = self.repo.trim_social_audit(
+                    &entry.connector_id,
+                    count.saturating_sub(DEFAULT_AUDIT_MAX_ENTRIES as u64 - 1) as usize,
+                );
             }
         }
         self.repo.save_social_audit_entry(entry)?;
@@ -376,10 +377,10 @@ impl super::super::AppRuntime {
         // Bound-check before append
         if let Ok(count) = self.repo.count_social_audit(connector_id) {
             if count >= DEFAULT_AUDIT_MAX_ENTRIES as u64 {
-                if let Err(e) = self
-                    .repo
-                    .trim_social_audit(connector_id, count.saturating_sub(DEFAULT_AUDIT_MAX_ENTRIES as u64 - 1) as usize)
-                {
+                if let Err(e) = self.repo.trim_social_audit(
+                    connector_id,
+                    count.saturating_sub(DEFAULT_AUDIT_MAX_ENTRIES as u64 - 1) as usize,
+                ) {
                     tracing::warn!("Failed to trim social audit for {connector_id}: {e}");
                 }
             }

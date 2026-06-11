@@ -167,7 +167,9 @@ impl CodingToolAdapter for CodexAdapter {
                 Ok(daemon) => Some(daemon.pid),
                 Err(e) => {
                     // Daemon spawn failed — fall back to SessionProcess.
-                    tracing::warn!("Codex control daemon spawn failed: {e} — falling back to session process");
+                    tracing::warn!(
+                        "Codex control daemon spawn failed: {e} — falling back to session process"
+                    );
                     let sp = std::sync::Arc::new(SessionProcess::new(
                         process::format_command_line(&program, &spawn_args),
                         log_path.clone(),

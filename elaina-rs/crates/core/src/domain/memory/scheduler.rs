@@ -1,6 +1,6 @@
-use crate::interface::{DialogueTurn, LoreEntry, UserFact};
-use crate::infra::loader::config::MemoryConfig;
 use crate::domain::memory::models::MemoryContext;
+use crate::infra::loader::config::MemoryConfig;
+use crate::interface::{DialogueTurn, LoreEntry, UserFact};
 
 pub struct TokenEstimator;
 

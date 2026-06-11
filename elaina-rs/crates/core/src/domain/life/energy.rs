@@ -50,7 +50,11 @@ impl EnergyLevel {
     /// Update energy based on elapsed time and current hour.
     /// During recharge hours, energy increases. During drain hours, it decreases.
     pub fn update(&mut self, config: &EnergyConfig, elapsed_seconds: f64, current_hour: u8) {
-        let is_recharge = is_recharge_hour(current_hour, config.recharge_start_hour, config.drain_start_hour);
+        let is_recharge = is_recharge_hour(
+            current_hour,
+            config.recharge_start_hour,
+            config.drain_start_hour,
+        );
 
         if is_recharge {
             self.level = (self.level + config.recharge_per_second * elapsed_seconds).min(1.0);

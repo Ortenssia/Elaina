@@ -8,23 +8,50 @@ use crate::{AppError, Result};
 use super::super::helpers::payload_str;
 
 impl super::super::AppRuntime {
-    pub(super) fn handle_settings_read_body(&self, command: &AppCommand) -> Result<serde_json::Value> {
+    pub(super) fn handle_settings_read_body(
+        &self,
+        command: &AppCommand,
+    ) -> Result<serde_json::Value> {
         let scope = payload_str(command, "scope")?;
 
         // Delegate to domain scope files in priority order.
-        if let Some(result) = self.dispatch_platform_compatibility_read(scope, command) { return result; }
-        if let Some(result) = self.dispatch_config_read(scope, command) { return result; }
+        if let Some(result) = self.dispatch_platform_compatibility_read(scope, command) {
+            return result;
+        }
+        if let Some(result) = self.dispatch_config_read(scope, command) {
+            return result;
+        }
 
-        if let Some(result) = self.dispatch_character_read(scope, command) { return result; }
-        if let Some(result) = self.dispatch_memory_read(scope, command) { return result; }
-        if let Some(result) = self.dispatch_scheduler_read(scope, command) { return result; }
-        if let Some(result) = self.dispatch_tasks_read(scope, command) { return result; }
-        if let Some(result) = self.dispatch_diagnostics_read(scope, command) { return result; }
-        if let Some(result) = self.dispatch_agent_profiles_read(scope, command) { return result; }
-        if let Some(result) = self.dispatch_life_read(scope, command) { return result; }
-        if let Some(result) = self.dispatch_release_read(scope, command) { return result; }
-        if let Some(result) = self.dispatch_coding_agent_read(scope, command) { return result; }
-        if let Some(result) = self.dispatch_social_account_read(scope, command) { return result; }
+        if let Some(result) = self.dispatch_character_read(scope, command) {
+            return result;
+        }
+        if let Some(result) = self.dispatch_memory_read(scope, command) {
+            return result;
+        }
+        if let Some(result) = self.dispatch_scheduler_read(scope, command) {
+            return result;
+        }
+        if let Some(result) = self.dispatch_tasks_read(scope, command) {
+            return result;
+        }
+        if let Some(result) = self.dispatch_diagnostics_read(scope, command) {
+            return result;
+        }
+        if let Some(result) = self.dispatch_agent_profiles_read(scope, command) {
+            return result;
+        }
+        if let Some(result) = self.dispatch_life_read(scope, command) {
+            return result;
+        }
+        if let Some(result) = self.dispatch_release_read(scope, command) {
+            return result;
+        }
+        if let Some(result) = self.dispatch_coding_agent_read(scope, command) {
+            return result;
+        }
+        if let Some(result) = self.dispatch_social_account_read(scope, command) {
+            return result;
+        }
 
         // Catch-all: scopes that cross domains or are handled inline.
         match scope {

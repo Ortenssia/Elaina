@@ -66,10 +66,7 @@ pub struct PlanCard {
 }
 
 impl CodingSessionPlan {
-    pub fn from_detection(
-        detection: &CodingIntentDetection,
-        workspace_root: &str,
-    ) -> Self {
+    pub fn from_detection(detection: &CodingIntentDetection, workspace_root: &str) -> Self {
         let adapter = detection
             .preferred_adapter
             .clone()
@@ -90,10 +87,7 @@ impl CodingSessionPlan {
             network_purpose: None,
             requires_visible_approval: true,
             confidence: detection.confidence.clone(),
-            user_message: detection
-                .extracted_goal
-                .clone()
-                .unwrap_or_default(),
+            user_message: detection.extracted_goal.clone().unwrap_or_default(),
             card: Some(card),
         }
     }

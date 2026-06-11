@@ -379,7 +379,9 @@ impl ExternalProcessSupervisor {
                     *proc.last_error.write().unwrap() =
                         Some(format!("Exited with status {status:?}"));
                     event_bus.emit(crate::interface::event_types::AppEvent::Ui(
-                        crate::interface::event_types::UiEvent::ExternalProcessCrashed { id: id.clone() },
+                        crate::interface::event_types::UiEvent::ExternalProcessCrashed {
+                            id: id.clone(),
+                        },
                     ));
                     *proc.pid.write().unwrap() = None;
                     *guard = None;

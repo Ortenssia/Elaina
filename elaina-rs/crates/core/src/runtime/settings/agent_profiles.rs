@@ -42,9 +42,13 @@ impl super::super::AppRuntime {
     ) -> Option<Result<serde_json::Value>> {
         match action {
             "upsert_agent_profile" => {
-                let profile: AgentProfile = match serde_json::from_value(command.payload.get("profile").cloned().unwrap_or_default()) {
+                let profile: AgentProfile = match serde_json::from_value(
+                    command.payload.get("profile").cloned().unwrap_or_default(),
+                ) {
                     Ok(p) => p,
-                    Err(e) => return Some(Err(AppError::Parse(format!("Invalid agent profile: {e}")))),
+                    Err(e) => {
+                        return Some(Err(AppError::Parse(format!("Invalid agent profile: {e}"))))
+                    }
                 };
                 Some(
                     self.agent_profile_store
@@ -72,7 +76,9 @@ impl super::super::AppRuntime {
                 let profiles_json = payload_str(command, "profiles").ok()?;
                 let legacy: Vec<AgentProfile> = match serde_json::from_str(profiles_json) {
                     Ok(p) => p,
-                    Err(e) => return Some(Err(AppError::Parse(format!("Invalid profiles JSON: {e}")))),
+                    Err(e) => {
+                        return Some(Err(AppError::Parse(format!("Invalid profiles JSON: {e}"))))
+                    }
                 };
                 let existing = match self.agent_profile_store.list() {
                     Ok(list) => list,

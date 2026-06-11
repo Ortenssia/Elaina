@@ -3,10 +3,10 @@ use serde::{Deserialize, Serialize};
 
 use super::emotion::{EmotionConfig, EmotionEventKind, EmotionVector};
 use super::energy::{EnergyConfig, EnergyLevel};
+use super::environment::EnvironmentState;
 use super::intent::LifeIntentState;
 use super::internal_monologue::InternalMonologue;
 use super::narrative::{LifeNarrativeState, LumosTaskQueue};
-use super::environment::EnvironmentState;
 use super::needs::{NeedConfig, NeedVector};
 use super::relationship::RelationshipModel;
 use super::time_awareness::TimeContext;

@@ -1,10 +1,10 @@
-use crate::interface::LoreEntry;
-use crate::infra::database::MemoryRepo;
-use crate::infra::loader::config::MemoryConfig;
 use crate::domain::memory::models::MemoryContext;
 use crate::domain::memory::scheduler::{WorkingMemoryBudget, WorkingMemoryScheduler};
-use crate::service::memory::semantic_retriever::SemanticMemoryRetriever;
+use crate::infra::database::MemoryRepo;
+use crate::infra::loader::config::MemoryConfig;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
+use crate::interface::LoreEntry;
+use crate::service::memory::semantic_retriever::SemanticMemoryRetriever;
 use crate::Result;
 
 pub struct LoreBudget {

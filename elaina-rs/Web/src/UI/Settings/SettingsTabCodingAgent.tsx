@@ -58,7 +58,7 @@ function StartSessionFormInner({
           className={settingsInput}
           value={local.workspaceRoot}
           onChange={(e) => setLocal({ ...local, workspaceRoot: e.target.value })}
-          placeholder="F:/Elaina"
+          placeholder="Project root or absolute path"
         />
       </label>
       <label className="flex flex-col gap-1">

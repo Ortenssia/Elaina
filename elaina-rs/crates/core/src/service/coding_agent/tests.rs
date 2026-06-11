@@ -257,7 +257,11 @@ mod integration_tests {
         let wt_path = Path::new(snap.worktree_path.as_ref().unwrap());
 
         // Make a real change in the worktree
-        make_worktree_change(wt_path, "src/lib.rs", "pub fn hello() -> &'static str { \"hi\" }");
+        make_worktree_change(
+            wt_path,
+            "src/lib.rs",
+            "pub fn hello() -> &'static str { \"hi\" }",
+        );
 
         // Collect diff — should find the changed file
         let summary = crate::infra::coding_agent::diff::collect_diff(wt_path).unwrap();
@@ -270,7 +274,8 @@ mod integration_tests {
 
         // Clean up session
         let adapter = registry.get("fake").unwrap();
-        rt.block_on(adapter.cancel_session(&snap.session_id)).unwrap();
+        rt.block_on(adapter.cancel_session(&snap.session_id))
+            .unwrap();
 
         // Verify main checkout still clean
         assert!(!repo_dir.join("src/lib.rs").exists());
@@ -470,8 +475,7 @@ mod integration_tests {
 
     #[test]
     fn dangerous_command_approval_records_without_blocking() {
-        let tmp =
-            std::env::temp_dir().join(format!("elaina_ca_danger_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("elaina_ca_danger_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
@@ -525,8 +529,7 @@ mod integration_tests {
 
     #[test]
     fn merge_to_base_approval_transitions_to_finished() {
-        let tmp =
-            std::env::temp_dir().join(format!("elaina_ca_merge_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("elaina_ca_merge_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
@@ -554,14 +557,8 @@ mod integration_tests {
         .unwrap();
 
         // Grant merge approval
-        store::record_approval_decision_from(
-            &tmp,
-            "cs_merge",
-            true,
-            "merge_to_base",
-            "confirmed",
-        )
-        .unwrap();
+        store::record_approval_decision_from(&tmp, "cs_merge", true, "merge_to_base", "confirmed")
+            .unwrap();
 
         let detail = store::get_session_from(&tmp, "cs_merge");
         let s = detail.session.unwrap();
@@ -609,9 +606,9 @@ mod integration_tests {
         let session = detail.session.unwrap();
         assert_eq!(session.status.as_str(), "running");
         // pid lives in the raw session.json (adapter-owned field), not the typed DTO
-        let raw: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(session_dir.join("session.json")).unwrap(),
-        ).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(session_dir.join("session.json")).unwrap())
+                .unwrap();
         assert_eq!(raw["pid"], 99999);
 
         // After a "restart", the stale PID is still recorded.
@@ -620,18 +617,14 @@ mod integration_tests {
         // This test verifies the data shape is correct for that scan.
         // The stored snapshot still has the control result metadata needed
         // for the restart recovery scan to determine reattachability.
-        assert!(
-            raw["last_control_result"]["reattachable"].as_bool()
-                == Some(false)
-        );
+        assert!(raw["last_control_result"]["reattachable"].as_bool() == Some(false));
 
         let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn all_store_approval_kinds_produce_correct_status_transitions() {
-        let tmp =
-            std::env::temp_dir().join(format!("elaina_ca_all_kinds_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("elaina_ca_all_kinds_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 

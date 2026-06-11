@@ -1,6 +1,6 @@
-use elaina_core::interface::{CapabilityDescriptor, ObjectMetadata, ProviderDescriptor};
 use elaina_core::infra::loader::character::CharacterCatalog;
 use elaina_core::infra::loader::paths::get_characters_dir;
+use elaina_core::interface::{CapabilityDescriptor, ObjectMetadata, ProviderDescriptor};
 use tauri::State;
 
 use crate::ManagedAppState;
@@ -93,11 +93,12 @@ pub fn switch_character(
     }
 
     ctx.runtime.set_active_character_id(&character_id);
-    ctx.event_bus.emit(elaina_core::interface::event_types::AppEvent::Ui(
-        elaina_core::interface::event_types::UiEvent::CharacterChanged {
-            id: character_id.clone(),
-        },
-    ));
+    ctx.event_bus
+        .emit(elaina_core::interface::event_types::AppEvent::Ui(
+            elaina_core::interface::event_types::UiEvent::CharacterChanged {
+                id: character_id.clone(),
+            },
+        ));
 
     Ok(serde_json::json!({
         "success": true,

@@ -115,12 +115,10 @@ impl Capability for WorldArtifactWriteCapability {
                 .get("content")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let source_url = input
-                .payload
-                .get("source_url")
-                .and_then(Value::as_str);
+            let source_url = input.payload.get("source_url").and_then(Value::as_str);
 
-            let result = super::world_artifacts::write_world_artifact(kind, title, content, source_url);
+            let result =
+                super::world_artifacts::write_world_artifact(kind, title, content, source_url);
             Ok(CapabilityOutput {
                 payload: json!({ "result": result }),
                 artifacts: vec![],
@@ -561,19 +559,29 @@ impl WebSearchCapability {
 }
 
 impl Default for WebSearchCapability {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AppObject for WebSearchCapability {
-    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
 }
 
 impl Capability for WebSearchCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
         Box::pin(async move {
-            let query = input.payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let query = input
+                .payload
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let result = super::web_search::web_search(query).await;
             Ok(CapabilityOutput {
                 payload: json!({ "result": result }),
@@ -631,19 +639,29 @@ impl WebPageReadCapability {
 }
 
 impl Default for WebPageReadCapability {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AppObject for WebPageReadCapability {
-    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
 }
 
 impl Capability for WebPageReadCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
         Box::pin(async move {
-            let url = input.payload.get("url").and_then(Value::as_str).unwrap_or("");
+            let url = input
+                .payload
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let result = super::web_search::read_web_page(url).await;
             Ok(CapabilityOutput {
                 payload: json!({ "result": result }),
@@ -684,7 +702,9 @@ impl WebLinkExtractCapability {
                     "type": "object",
                     "properties": { "result": { "type": "string" } }
                 }),
-                description: "Extracts public http/https links from a page without executing JavaScript.".into(),
+                description:
+                    "Extracts public http/https links from a page without executing JavaScript."
+                        .into(),
                 extra: json!({
                     "source": "system.agent",
                     "sensitivity": "sensitive",
@@ -701,19 +721,29 @@ impl WebLinkExtractCapability {
 }
 
 impl Default for WebLinkExtractCapability {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AppObject for WebLinkExtractCapability {
-    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
 }
 
 impl Capability for WebLinkExtractCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
         Box::pin(async move {
-            let url = input.payload.get("url").and_then(Value::as_str).unwrap_or("");
+            let url = input
+                .payload
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let result = super::web_search::extract_web_links(url).await;
             Ok(CapabilityOutput {
                 payload: json!({ "result": result }),
@@ -772,19 +802,29 @@ impl WebClipToWorldCapability {
 }
 
 impl Default for WebClipToWorldCapability {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AppObject for WebClipToWorldCapability {
-    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
 }
 
 impl Capability for WebClipToWorldCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
         Box::pin(async move {
-            let url = input.payload.get("url").and_then(Value::as_str).unwrap_or("");
+            let url = input
+                .payload
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let note = input.payload.get("note").and_then(Value::as_str);
             let result = super::web_search::clip_web_page_to_world(url, note).await;
             Ok(CapabilityOutput {
@@ -846,15 +886,29 @@ impl BrowserOpenCapability {
 }
 
 impl AppObject for BrowserOpenCapability {
-    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
 }
 
 impl Capability for BrowserOpenCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
-        let url = input.payload.get("url").and_then(Value::as_str).unwrap_or("").to_string();
-        let title = input.payload.get("title").and_then(Value::as_str).unwrap_or("Elaina 观测镜").to_string();
+        let url = input
+            .payload
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let title = input
+            .payload
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Elaina 观测镜")
+            .to_string();
         let bus = self.event_bus.clone();
         Box::pin(async move {
             let result = super::tools::open_elaina_browser_for_capability(&url, &title, &bus);
@@ -909,11 +963,15 @@ impl BrowserCloseCapability {
 }
 
 impl AppObject for BrowserCloseCapability {
-    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
 }
 
 impl Capability for BrowserCloseCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
         let bus = self.event_bus.clone();
@@ -969,15 +1027,21 @@ impl BrowserClearCacheCapability {
 }
 
 impl Default for BrowserClearCacheCapability {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AppObject for BrowserClearCacheCapability {
-    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
 }
 
 impl Capability for BrowserClearCacheCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
 
     fn execute<'a>(&'a self, _input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
         Box::pin(async move {
@@ -1052,19 +1116,29 @@ impl FileReadCapability {
 }
 
 impl Default for FileReadCapability {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AppObject for FileReadCapability {
-    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
 }
 
 impl Capability for FileReadCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
         Box::pin(async move {
-            let filepath = input.payload.get("filepath").and_then(Value::as_str).unwrap_or("");
+            let filepath = input
+                .payload
+                .get("filepath")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let result = super::tools::read_file_for_capability(filepath);
             Ok(CapabilityOutput {
                 payload: json!({ "result": result }),
@@ -1125,19 +1199,29 @@ impl SystemVolumeCapability {
 }
 
 impl Default for SystemVolumeCapability {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AppObject for SystemVolumeCapability {
-    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
 }
 
 impl Capability for SystemVolumeCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
         Box::pin(async move {
-            let volume_percent = input.payload.get("volume_percent").and_then(Value::as_i64).unwrap_or(50) as i32;
+            let volume_percent = input
+                .payload
+                .get("volume_percent")
+                .and_then(Value::as_i64)
+                .unwrap_or(50) as i32;
             let result = super::tools::set_system_volume_for_capability(volume_percent);
             Ok(CapabilityOutput {
                 payload: json!({ "result": result }),
@@ -1200,14 +1284,23 @@ impl AvatarSkinCapability {
 }
 
 impl AppObject for AvatarSkinCapability {
-    fn metadata(&self) -> &ObjectMetadata { &self.metadata }
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
 }
 
 impl Capability for AvatarSkinCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor { &self.descriptor }
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
-        let skin_name = input.payload.get("skin_name").and_then(Value::as_str).unwrap_or("").to_string();
+        let skin_name = input
+            .payload
+            .get("skin_name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let bus = self.event_bus.clone();
         Box::pin(async move {
             let result = super::tools::change_avatar_skin_for_capability(&skin_name, &bus);

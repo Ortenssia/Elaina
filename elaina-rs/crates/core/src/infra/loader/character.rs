@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub use crate::interface::character_types::{
-    BehaviorDescriptor, CharacterDescriptor, ExpressionMap, HitRect, HitZone,
-    OutfitDescriptor, OutfitRenderConfig, OutfitVoiceGroups, VoiceDescriptor,
+    BehaviorDescriptor, CharacterDescriptor, ExpressionMap, HitRect, HitZone, OutfitDescriptor,
+    OutfitRenderConfig, OutfitVoiceGroups, VoiceDescriptor,
 };
 
 impl CharacterDescriptor {
@@ -424,9 +424,9 @@ fn character_health(desc: &CharacterDescriptor) -> CharacterHealth {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infra::loader::paths::get_project_root;
     use crate::interface::character::CharacterObject;
     use crate::interface::object::AppObject;
-    use crate::infra::loader::paths::get_project_root;
 
     #[test]
     fn test_load_character_descriptor() {

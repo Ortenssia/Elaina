@@ -2,8 +2,8 @@
 //!
 //! Stores accumulated growth markers, diary metadata, and reflection summaries.
 
-use serde::{Deserialize, Serialize};
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 
 /// A growth marker record that represents an extracted trait or learned detail
 /// from Elaina's self-reflection.
@@ -96,13 +96,11 @@ impl LumosTaskQueue {
 
     /// Get the next Failed item eligible for retry.
     pub fn next_retryable(&self, kind: &LumosTaskKind) -> Option<&LumosTaskItem> {
-        self.items
-            .iter()
-            .find(|item| {
-                item.kind == *kind
-                    && item.status == LumosTaskStatus::Failed
-                    && item.retry_count < item.max_retries
-            })
+        self.items.iter().find(|item| {
+            item.kind == *kind
+                && item.status == LumosTaskStatus::Failed
+                && item.retry_count < item.max_retries
+        })
     }
 
     /// Mark an item as Running.

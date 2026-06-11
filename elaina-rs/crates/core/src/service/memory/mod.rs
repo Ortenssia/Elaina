@@ -20,11 +20,11 @@ use serde_json::Value;
 use crate::domain::memory::scheduler::WorkingMemoryBudget;
 use crate::infra::database::MemoryRepo;
 use crate::infra::loader::config::RuntimeConfig;
+use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
     ObjectMetadata, ObjectType,
 };
-use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 
 pub use context_builder::LoreBudget;
@@ -143,8 +143,12 @@ impl MemoryService {
 
     pub async fn generate_lore_from_seed(&self, seed_word: &str) -> Result<Value> {
         if let Some(client) = self.clients.get(&self.config.reason_primary.provider) {
-            lore_builder::generate_lore_from_seed(client, &self.config.reason_primary.model, seed_word)
-                .await
+            lore_builder::generate_lore_from_seed(
+                client,
+                &self.config.reason_primary.model,
+                seed_word,
+            )
+            .await
         } else {
             Err(crate::AppError::NotFound(
                 "No primary reasoning client configured".into(),
@@ -154,8 +158,12 @@ impl MemoryService {
 
     pub async fn extract_lore_from_text(&self, raw_text: &str) -> Result<Value> {
         if let Some(client) = self.clients.get(&self.config.reason_primary.provider) {
-            lore_builder::extract_lore_from_text(client, &self.config.reason_primary.model, raw_text)
-                .await
+            lore_builder::extract_lore_from_text(
+                client,
+                &self.config.reason_primary.model,
+                raw_text,
+            )
+            .await
         } else {
             Err(crate::AppError::NotFound(
                 "No primary reasoning client configured".into(),

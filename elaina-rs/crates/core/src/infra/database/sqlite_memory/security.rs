@@ -154,7 +154,6 @@ fn command_kind_key(kind: &CommandKind) -> Result<String> {
     serde_json::to_string(kind).map_err(Into::into)
 }
 
-
 fn row_to_security_grant(row: &rusqlite::Row<'_>) -> rusqlite::Result<SecurityGrant> {
     let scope_text: String = row.get(6)?;
     let scope_json = serde_json::from_str(&scope_text).unwrap_or_else(|_| serde_json::json!({}));

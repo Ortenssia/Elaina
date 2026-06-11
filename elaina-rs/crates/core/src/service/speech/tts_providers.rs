@@ -289,7 +289,8 @@ pub async fn synthesize_gpt_sovits(
         tracing::warn!("GPT-SoVITS server unreachable at port 9880.");
         return Err(crate::AppError::Api(
             "GPT-SoVITS service is not reachable (port 9880). \
-             Please start the service in Settings > TTS.".into(),
+             Please start the service in Settings > TTS."
+                .into(),
         ));
     }
 
@@ -297,9 +298,7 @@ pub async fn synthesize_gpt_sovits(
     let lang = if language.is_empty() { "ja" } else { language };
 
     // ── Step 3: Validate reference audio before synthesis ──
-    let ref_size = std::fs::metadata(ref_audio)
-        .map(|m| m.len())
-        .unwrap_or(0);
+    let ref_size = std::fs::metadata(ref_audio).map(|m| m.len()).unwrap_or(0);
     if ref_size < 1024 {
         return Err(crate::AppError::Api(format!(
             "Reference audio at {} is missing or too small ({} bytes). \
@@ -310,10 +309,7 @@ pub async fn synthesize_gpt_sovits(
     }
     let transcript_path = ref_audio.with_file_name(format!(
         "{}_transcript.txt",
-        ref_audio
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
+        ref_audio.file_stem().and_then(|s| s.to_str()).unwrap_or("")
     ));
     if !transcript_path.exists() {
         tracing::warn!(
@@ -335,12 +331,12 @@ pub async fn synthesize_gpt_sovits(
             // For Chinese/English chunks, no kana check needed.
             let chunk_lang = detect_chunk_language(chunk, lang);
             if chunk_lang == "ja"
-                && !chunk
-                    .chars()
-                    .any(|c| matches!(c,
+                && !chunk.chars().any(|c| {
+                    matches!(c,
                         '\u{3040}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}'
                         | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}'
-                    ))
+                    )
+                })
             {
                 return false;
             }
@@ -523,7 +519,9 @@ async fn ensure_gpt_sovits_weights(
     let sovits_result = if gpt_result.is_ok() {
         weight_update_with_diagnostics(&client, provider, "sovits", &set_sovits_url).await
     } else {
-        Err(format!("GPT weight activation failed; SoVITS not attempted"))
+        Err(format!(
+            "GPT weight activation failed; SoVITS not attempted"
+        ))
     };
 
     if gpt_result.is_err() || sovits_result.is_err() {
@@ -795,7 +793,10 @@ mod tests {
 
     #[test]
     fn chunk_language_japanese_with_kanji_and_kana() {
-        assert_eq!(detect_chunk_language("今日はAIについて話します。", "ja"), "ja");
+        assert_eq!(
+            detect_chunk_language("今日はAIについて話します。", "ja"),
+            "ja"
+        );
     }
 
     #[test]
@@ -811,7 +812,10 @@ mod tests {
 
     #[test]
     fn chunk_language_pure_english() {
-        assert_eq!(detect_chunk_language("Hello, how are you today?", "ja"), "en");
+        assert_eq!(
+            detect_chunk_language("Hello, how are you today?", "ja"),
+            "en"
+        );
     }
 
     #[test]
@@ -843,7 +847,11 @@ mod tests {
         let text = "你好。今天天气真好！我们去散步吧？";
         let chunks = split_text_for_tts(text, 200);
         // Each sentence should be preserved as a complete unit
-        assert_eq!(chunks.len(), 1, "short multi-sentence text should fit in one chunk");
+        assert_eq!(
+            chunks.len(),
+            1,
+            "short multi-sentence text should fit in one chunk"
+        );
         assert!(chunks[0].contains("你好。"));
         assert!(chunks[0].contains("今天天气真好！"));
         assert!(chunks[0].contains("我们去散步吧？"));
@@ -892,17 +900,17 @@ mod tests {
         // must agree on all four kana blocks.
         let test_chars = [
             // Hiragana
-            ('あ', true),  // U+3042
-            ('ん', true),  // U+3093
+            ('あ', true), // U+3042
+            ('ん', true), // U+3093
             // Katakana
-            ('ア', true),  // U+30A2
-            ('ン', true),  // U+30F3
+            ('ア', true), // U+30A2
+            ('ン', true), // U+30F3
             // Katakana Phonetic Extensions
-            ('ㇰ', true),  // U+31F0
-            ('ㇿ', true),  // U+31FF
+            ('ㇰ', true), // U+31F0
+            ('ㇿ', true), // U+31FF
             // Halfwidth Katakana
-            ('ｦ', true),  // U+FF66
-            ('ﾝ', true),  // U+FF9D (halfwidth N)
+            ('ｦ', true), // U+FF66
+            ('ﾝ', true), // U+FF9D (halfwidth N)
             // Non-kana
             ('你', false),
             ('A', false),
@@ -911,7 +919,8 @@ mod tests {
             let result = has_japanese_kana(&ch.to_string());
             assert_eq!(
                 result, expected,
-                "has_japanese_kana('{ch}' U+{:04X}) should be {expected}", ch as u32
+                "has_japanese_kana('{ch}' U+{:04X}) should be {expected}",
+                ch as u32
             );
         }
     }
@@ -995,9 +1004,11 @@ fn detect_chunk_language(chunk: &str, configured_lang: &str) -> &'static str {
     let mut latin_count: usize = 0;
 
     for ch in chunk.chars() {
-        if matches!(ch, '\u{3040}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}') {
+        if matches!(ch, '\u{3040}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}')
+        {
             kana_count += 1;
-        } else if matches!(ch, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}') {
+        } else if matches!(ch, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}')
+        {
             han_count += 1;
         } else if ch.is_ascii_alphabetic() {
             latin_count += 1;

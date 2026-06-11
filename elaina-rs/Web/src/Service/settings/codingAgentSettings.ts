@@ -115,7 +115,7 @@ export function useCodingAgentSettings({
 
   const openStartSessionForm = () => {
     const defaultRoot = platformCompatibility?.asset_scope_root ||
-      (platformCompatibility?.os === "linux" ? "~/Elaina" : "F:/Elaina");
+      (platformCompatibility?.os === "linux" ? "~/Elaina" : ".");
     setStartSessionForm({
       goal: "Inspect the workspace and report status.",
       workspaceRoot: defaultRoot,
@@ -128,7 +128,7 @@ export function useCodingAgentSettings({
     if (!form.goal.trim()) return;
     const adapter = form.adapter.trim() || "fake";
     const defaultRoot = platformCompatibility?.asset_scope_root ||
-      (platformCompatibility?.os === "linux" ? "~/Elaina" : "F:/Elaina");
+      (platformCompatibility?.os === "linux" ? "~/Elaina" : ".");
     if (adapter !== "fake") {
       const approved = await confirmAction(
         `启动 ${adapter} 将从专属 worktree 运行。变更操作仍会先请求确认。`,

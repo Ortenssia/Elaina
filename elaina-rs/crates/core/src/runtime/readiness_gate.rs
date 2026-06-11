@@ -1,15 +1,15 @@
 use super::helpers::*;
 
-use crate::interface::command::{AppCommand, CommandKind};
 use crate::infra::loader::character::CharacterCatalog;
 use crate::infra::loader::paths::get_characters_dir;
-use crate::ops::diagnostics::build_diagnostics_bundle;
-use crate::service::memory::profile_builder::build_memory_profile;
-use crate::service::proactive_os::build_proactive_os_snapshot;
-use crate::ops::release_gate::{v3_transition_framework, v3_transition_framework_is_wired};
 use crate::infra::scheduler::SchedulerStore;
+use crate::interface::command::{AppCommand, CommandKind};
+use crate::ops::diagnostics::build_diagnostics_bundle;
+use crate::ops::release_gate::{v3_transition_framework, v3_transition_framework_is_wired};
 use crate::ops::v3_release::build_v3_release_gate_snapshot;
 use crate::ops::v4_release::build_v4_release_gate_snapshot;
+use crate::service::memory::profile_builder::build_memory_profile;
+use crate::service::proactive_os::build_proactive_os_snapshot;
 use crate::{AppError, Result};
 
 impl super::AppRuntime {

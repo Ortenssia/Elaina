@@ -16,10 +16,7 @@ pub trait SocialAccountLedger: Send + Sync {
 
     // ── Connector status ────────────────────────────────────────────
     fn save_social_connector_status(&self, status: &ConnectorStatus) -> Result<()>;
-    fn get_social_connector_status(
-        &self,
-        connector_id: &str,
-    ) -> Result<Option<ConnectorStatus>>;
+    fn get_social_connector_status(&self, connector_id: &str) -> Result<Option<ConnectorStatus>>;
     fn delete_social_connector(&self, connector_id: &str) -> Result<()>;
 
     // ── Inbox events ────────────────────────────────────────────────

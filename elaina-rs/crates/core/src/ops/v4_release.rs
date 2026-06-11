@@ -2,11 +2,11 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::path::PathBuf;
 
+use crate::infra::loader::paths::get_project_root;
 use crate::interface::{
     semantic_event_schema_manifest, semantic_event_surface_is_v4_ready,
     v4_required_semantic_event_types,
 };
-use crate::infra::loader::paths::get_project_root;
 use crate::ops::v3_release::V3ReleaseGateSnapshot;
 use crate::{AppError, Result};
 
@@ -337,7 +337,9 @@ fn resolve_release_evidence_dir(primary: &PathBuf) -> Result<(PathBuf, Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::loader::character::{CharacterHealth, CharacterHealthStatus, CharacterSummary};
+    use crate::infra::loader::character::{
+        CharacterHealth, CharacterHealthStatus, CharacterSummary,
+    };
     use crate::ops::diagnostics::build_diagnostics_bundle;
     use crate::ops::release_gate::v3_transition_framework;
     use crate::ops::v3_release::build_v3_release_gate_snapshot;

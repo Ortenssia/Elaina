@@ -1,4 +1,6 @@
-use crate::interface::character_types::{CharacterDescriptor, HitZone, OutfitDescriptor, OutfitVoiceGroups};
+use crate::interface::character_types::{
+    CharacterDescriptor, HitZone, OutfitDescriptor, OutfitVoiceGroups,
+};
 use crate::interface::object::AppObject;
 
 pub trait CharacterObject: AppObject {

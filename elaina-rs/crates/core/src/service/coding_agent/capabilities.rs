@@ -1198,7 +1198,9 @@ async fn execute_dep_or_danger_command(
 
             let parts: Vec<&str> = cmd.split_whitespace().collect();
             if parts.is_empty() {
-                return Err(crate::AppError::Other("Empty command in approval context".into()));
+                return Err(crate::AppError::Other(
+                    "Empty command in approval context".into(),
+                ));
             }
             let program = parts[0];
             let args: Vec<String> = parts[1..].iter().map(|&s| s.to_string()).collect();

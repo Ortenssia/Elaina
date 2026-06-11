@@ -3,8 +3,8 @@ use regex::Regex;
 
 use crate::domain::life::narrative::GrowthMarker;
 use crate::domain::life::time_awareness::TimeContext;
-use crate::service::agent::world_artifacts::write_world_artifact_record;
 use crate::runtime::AppRuntime;
+use crate::service::agent::world_artifacts::write_world_artifact_record;
 use crate::Result;
 
 /// HTML diary template with Elaina's theme.
@@ -145,7 +145,10 @@ impl AppRuntime {
     /// Asynchronously generates Elaina's daily diary in HTML format with per-sentence
     /// mood/speed annotation, self-reflection, and TTS narration synthesis.
     pub async fn generate_diary_async(&self, today_str: String) -> Result<()> {
-        tracing::info!("Starting daily diary and reflection generation for {}", today_str);
+        tracing::info!(
+            "Starting daily diary and reflection generation for {}",
+            today_str
+        );
 
         let day_number = diary_day_number();
 
@@ -247,9 +250,13 @@ impl AppRuntime {
         })?;
 
         // 5. Generate Diary Content
-        let raw_content = client.chat(&route.model, system_prompt, &user_prompt).await?;
+        let raw_content = client
+            .chat(&route.model, system_prompt, &user_prompt)
+            .await?;
         if raw_content.is_empty() || raw_content.contains("[empty response]") {
-            return Err(crate::AppError::Other("Empty response received for diary generation".into()));
+            return Err(crate::AppError::Other(
+                "Empty response received for diary generation".into(),
+            ));
         }
 
         // 6. Wrap in HTML template
@@ -303,9 +310,9 @@ impl AppRuntime {
         }
 
         // 9. Reflection prompting
-        let reflection_summary =
-            self.diary_reflection(client, &route.model, &raw_content, &monologue_context)
-                .await;
+        let reflection_summary = self
+            .diary_reflection(client, &route.model, &raw_content, &monologue_context)
+            .await;
 
         // 10. Update LifeState
         if let Ok(mut engine) = self.lumos.write() {
@@ -344,9 +351,15 @@ impl AppRuntime {
 }
 "#;
 
-        let reflection_user = format!("日记内容：\n{}\n\n内心独白：\n{}", diary_content, monologue_context);
+        let reflection_user = format!(
+            "日记内容：\n{}\n\n内心独白：\n{}",
+            diary_content, monologue_context
+        );
 
-        let Ok(reflection_json_str) = client.chat(model, reflection_system, &reflection_user).await else {
+        let Ok(reflection_json_str) = client
+            .chat(model, reflection_system, &reflection_user)
+            .await
+        else {
             return "今天是一个特别的日子，伊蕾娜记录了她的日常并进行了深刻的反思。".to_string();
         };
 
@@ -414,11 +427,9 @@ impl AppRuntime {
                 "voice_language": lang,
             });
 
-            let result = self.synthesize_speech_with_params(
-                &seg.text,
-                &seg.mood,
-                Some(params),
-            ).await;
+            let result = self
+                .synthesize_speech_with_params(&seg.text, &seg.mood, Some(params))
+                .await;
 
             match result {
                 Ok(wav_path) => wav_paths.push(std::path::PathBuf::from(wav_path)),
@@ -497,10 +508,8 @@ impl AppRuntime {
 
 /// Parse `<span data-mood="..." data-speed="...">text</span>` from diary content.
 fn parse_annotated_spans(html: &str) -> Vec<NarratedSegment> {
-    let re = Regex::new(
-        r#"<span\s+data-mood="([^"]*)"\s+data-speed="([^"]*)"\s*>(.*?)</span>"#,
-    )
-    .expect("span regex should compile");
+    let re = Regex::new(r#"<span\s+data-mood="([^"]*)"\s+data-speed="([^"]*)"\s*>(.*?)</span>"#)
+        .expect("span regex should compile");
     let mut segments = Vec::new();
     for cap in re.captures_iter(html) {
         let mood = cap.get(1).map(|m| m.as_str()).unwrap_or("Normal");
@@ -535,10 +544,7 @@ fn concatenate_wav_files(
     } else {
         // Write narration manifest: list of WAV paths in order
         let manifest_path = output.with_extension("json");
-        let segments: Vec<String> = wav_paths
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect();
+        let segments: Vec<String> = wav_paths.iter().map(|p| p.display().to_string()).collect();
         let manifest = serde_json::json!({
             "version": "elaina.diary.narration.v1",
             "segments": segments,

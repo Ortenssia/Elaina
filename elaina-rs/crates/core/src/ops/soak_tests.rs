@@ -1,10 +1,15 @@
 #[cfg(test)]
 mod soak_tests {
+    use std::sync::Arc;
+
+    use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
     use crate::infra::loader::bootstrap::bootstrap;
     use crate::infra::loader::config::RuntimeConfig;
+    use crate::infra::vfs::VfsMount;
     use crate::interface::bus::EventBus;
     use crate::interface::command::{AppCommand, CommandHandler, CommandKind};
     use crate::interface::new_protocol_id;
+    use crate::runtime::AppRuntime;
     use crate::service::speech::tts_providers::synthesize_style_bert;
     use crate::service::speech::tts_wav::looks_like_audio;
 
@@ -198,14 +203,24 @@ mod soak_tests {
     #[tokio::test]
     async fn soak_scheduler_tick_cycle() {
         let (event_bus, _rx) = EventBus::new(128);
-        let ctx = bootstrap(event_bus).await.unwrap();
+        let test_root = std::env::temp_dir().join(format!(
+            "elaina_scheduler_soak_{}",
+            crate::interface::new_protocol_id("root")
+        ));
+        let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
+        let runtime = AppRuntime::new_with_root(
+            RuntimeConfig::default(),
+            repo,
+            event_bus,
+            Arc::new(VfsMount::new()),
+            &test_root,
+        );
 
-        let tasks_before = ctx.runtime.tasks.list().len();
-        let plans_before = ctx.runtime.action_plans.list().len();
+        let tasks_before = runtime.tasks.list().len();
+        let plans_before = runtime.action_plans.list().len();
 
         for i in 0..5 {
-            let result = ctx
-                .runtime
+            let result = runtime
                 .tick_scheduler_from_system("interval", Some(10))
                 .await;
             assert!(
@@ -218,15 +233,17 @@ mod soak_tests {
         }
 
         assert_eq!(
-            ctx.runtime.tasks.list().len(),
+            runtime.tasks.list().len(),
             tasks_before,
-            "scheduler tick cycle leaked tasks"
+            "scheduler created an interval task before it was due"
         );
         assert_eq!(
-            ctx.runtime.action_plans.list().len(),
+            runtime.action_plans.list().len(),
             plans_before,
-            "scheduler tick cycle leaked action plans"
+            "scheduler created an interval action plan before it was due"
         );
+
+        let _ = std::fs::remove_dir_all(test_root);
     }
 
     #[tokio::test]

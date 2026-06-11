@@ -9,16 +9,12 @@
 use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 
-use crate::domain::life::emotion::{
-    standard_emotion_events, EmotionEvent, EmotionEventKind,
-};
+use crate::domain::life::emotion::{standard_emotion_events, EmotionEvent, EmotionEventKind};
 use crate::domain::life::intent::{LifeIntent, LifeIntentStatus};
+use crate::domain::life::internal_monologue::{MonologueEntry, MonologueKind, MonologueStateRef};
 use crate::domain::life::interruption::{
     evaluate_interruption, InterruptionImpact, InterruptionPolicyContext, InterruptionPolicyMode,
     InterruptionRequest,
-};
-use crate::domain::life::internal_monologue::{
-    MonologueEntry, MonologueKind, MonologueStateRef,
 };
 use crate::domain::life::needs::{
     standard_need_satisfactions, DominantNeed, NeedSatisfaction, NeedSatisfactionKind,
@@ -270,9 +266,7 @@ impl LumosEngine {
 
     pub fn record_interruption(&mut self, request: InterruptionRequest) -> InterruptionImpact {
         let now = Utc::now();
-        if request.kind
-            != crate::domain::life::interruption::InterruptionKind::DirectSend
-        {
+        if request.kind != crate::domain::life::interruption::InterruptionKind::DirectSend {
             return evaluate_interruption(&InterruptionPolicyContext {
                 request: &request,
                 mood: self.state.emotion.mood_label(),
@@ -361,7 +355,9 @@ impl LumosEngine {
         let cue = self.state.interruption_cue.take()?;
         // Persist the cleared state
         if let Err(error) = life_persistence::save_life_state(&self.state, &self.state_path) {
-            tracing::warn!("Failed to persist life state after consuming interruption cue: {error}");
+            tracing::warn!(
+                "Failed to persist life state after consuming interruption cue: {error}"
+            );
         }
         let consecutive_note = if cue.consecutive_count > 1 {
             format!(", consecutive {}", cue.consecutive_count)
@@ -958,10 +954,7 @@ mod tests {
     fn close_friend_relationship_changes_dialogue_style() {
         let world_dir = test_world_dir("relationship_style");
         let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
-        engine
-            .state
-            .relationship
-            .force_metrics_for_test(75.0, 75.0);
+        engine.state.relationship.force_metrics_for_test(75.0, 75.0);
         let snapshot = engine.snapshot();
 
         assert_eq!(snapshot["relationship"]["phase"], "close_friend");
@@ -1037,8 +1030,11 @@ mod tests {
                 "capacity_test",
             );
         }
-        life_persistence::save_life_state(&engine.state, &world_dir.join("Life").join("life_state.json"))
-            .expect("persist monologue");
+        life_persistence::save_life_state(
+            &engine.state,
+            &world_dir.join("Life").join("life_state.json"),
+        )
+        .expect("persist monologue");
 
         let restored = LumosEngine::new(&world_dir, LifeConfig::default());
         assert_eq!(restored.state.internal_monologue.entries.len(), 200);
@@ -1100,15 +1096,39 @@ mod tests {
         let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
 
         engine.record_emotion_event(EmotionEventKind::UserInterruption);
-        assert_eq!(engine.state.interruption_cue.as_ref().unwrap().consecutive_count, 1);
+        assert_eq!(
+            engine
+                .state
+                .interruption_cue
+                .as_ref()
+                .unwrap()
+                .consecutive_count,
+            1
+        );
 
         // Second interruption within 30 seconds
         engine.record_emotion_event(EmotionEventKind::UserInterruption);
-        assert_eq!(engine.state.interruption_cue.as_ref().unwrap().consecutive_count, 2);
+        assert_eq!(
+            engine
+                .state
+                .interruption_cue
+                .as_ref()
+                .unwrap()
+                .consecutive_count,
+            2
+        );
 
         // Third interruption within 30 seconds
         engine.record_emotion_event(EmotionEventKind::UserInterruption);
-        assert_eq!(engine.state.interruption_cue.as_ref().unwrap().consecutive_count, 3);
+        assert_eq!(
+            engine
+                .state
+                .interruption_cue
+                .as_ref()
+                .unwrap()
+                .consecutive_count,
+            3
+        );
     }
 
     #[test]
@@ -1121,7 +1141,12 @@ mod tests {
         engine.record_emotion_event(EmotionEventKind::UserInterruption);
 
         assert_eq!(
-            engine.state.interruption_cue.as_ref().unwrap().consecutive_count,
+            engine
+                .state
+                .interruption_cue
+                .as_ref()
+                .unwrap()
+                .consecutive_count,
             2
         );
     }
@@ -1132,7 +1157,15 @@ mod tests {
         let mut engine = LumosEngine::new(&world_dir, LifeConfig::default());
 
         engine.record_emotion_event(EmotionEventKind::UserInterruption);
-        assert_eq!(engine.state.interruption_cue.as_ref().unwrap().consecutive_count, 1);
+        assert_eq!(
+            engine
+                .state
+                .interruption_cue
+                .as_ref()
+                .unwrap()
+                .consecutive_count,
+            1
+        );
 
         // Manually age the persistent recent-interruption timestamp.
         if let Some(recent) = engine.state.recent_interruption.as_mut() {
@@ -1140,6 +1173,14 @@ mod tests {
         }
 
         engine.record_emotion_event(EmotionEventKind::UserInterruption);
-        assert_eq!(engine.state.interruption_cue.as_ref().unwrap().consecutive_count, 1);
+        assert_eq!(
+            engine
+                .state
+                .interruption_cue
+                .as_ref()
+                .unwrap()
+                .consecutive_count,
+            1
+        );
     }
 }

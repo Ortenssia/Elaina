@@ -119,9 +119,8 @@ impl McpAdapter {
             }
         }
 
-        Err(last_error.unwrap_or_else(|| {
-            AppError::Api("MCP bridge request failed after all retries".into())
-        }))
+        Err(last_error
+            .unwrap_or_else(|| AppError::Api("MCP bridge request failed after all retries".into())))
     }
 
     fn failed_snapshot(

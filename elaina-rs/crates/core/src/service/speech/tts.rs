@@ -209,21 +209,32 @@ impl TtsService {
         let cache_path = self.cache_dir.join(&cache_key);
 
         // Always log every synthesis request (before cache check)
-        if let Ok(log_dir) = std::env::var("ELAINA_TTS_LOG_DIR")
-            .or_else(|_| Ok::<String, std::env::VarError>(crate::infra::loader::paths::get_project_root()
-                .join("Data/Runtime")
-                .to_string_lossy()
-                .to_string()))
-        {
+        if let Ok(log_dir) = std::env::var("ELAINA_TTS_LOG_DIR").or_else(|_| {
+            Ok::<String, std::env::VarError>(
+                crate::infra::loader::paths::get_project_root()
+                    .join("Data/Runtime")
+                    .to_string_lossy()
+                    .to_string(),
+            )
+        }) {
             let log_path = std::path::PathBuf::from(&log_dir).join("tts_synthesis.log");
-            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+            {
                 use std::io::Write;
                 let _ = writeln!(
                     file,
                     "{}|provider={}|lang={}|mood={}|text_len={}|ref={}|cached={}|text={}",
                     chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S"),
-                    provider, voice_lang, mood, clean.len(), ref_audio.display(),
-                    cache_path.exists() && cache_path.metadata().map(|m| m.len()).unwrap_or(0) > 1024,
+                    provider,
+                    voice_lang,
+                    mood,
+                    clean.len(),
+                    ref_audio.display(),
+                    cache_path.exists()
+                        && cache_path.metadata().map(|m| m.len()).unwrap_or(0) > 1024,
                     clean
                 );
             }
@@ -317,15 +328,18 @@ impl TtsService {
                         provider,
                         primary_err,
                         fallback_provider,
-                        if fallback_model.is_empty() { "default" } else { fallback_model }
+                        if fallback_model.is_empty() {
+                            "default"
+                        } else {
+                            fallback_model
+                        }
                     );
 
                     let fallback_provider_id = format!("provider.{fallback_provider}");
-                    let fallback_result = if let Ok(Some(obj)) =
-                        self.registry.get_object(&fallback_provider_id)
-                    {
-                        if let Some(tts_prov) = obj.as_tts_provider() {
-                            let ctx =
+                    let fallback_result =
+                        if let Ok(Some(obj)) = self.registry.get_object(&fallback_provider_id) {
+                            if let Some(tts_prov) = obj.as_tts_provider() {
+                                let ctx =
                                 crate::infra::providers::tts_provider_trait::TtsSynthesisContext {
                                     text: &clean,
                                     mood,
@@ -336,17 +350,17 @@ impl TtsService {
                                     voice_descriptor: self.voice_desc.as_ref(),
                                     cancellation_flag: cancellation_flag.clone(),
                                 };
-                            tts_prov.synthesize(ctx).await
+                                tts_prov.synthesize(ctx).await
+                            } else {
+                                Err(crate::AppError::Config(format!(
+                                    "Object {fallback_provider_id} does not implement TtsProvider"
+                                )))
+                            }
                         } else {
                             Err(crate::AppError::Config(format!(
-                                "Object {fallback_provider_id} does not implement TtsProvider"
+                                "Fallback TTS provider '{fallback_provider_id}' not registered"
                             )))
-                        }
-                    } else {
-                        Err(crate::AppError::Config(format!(
-                            "Fallback TTS provider '{fallback_provider_id}' not registered"
-                        )))
-                    };
+                        };
 
                     match fallback_result {
                         Ok(b) => {
@@ -356,16 +370,16 @@ impl TtsService {
                                 b.len()
                             );
                             // Notify frontend about the engine switch via UI event.
-                            let _ = self.event_bus.emit(
-                                crate::interface::event_types::AppEvent::Ui(
-                                    crate::interface::event_types::UiEvent::StatusChanged {
-                                        status: format!(
-                                            "tts_fallback:{}->{}:{}",
-                                            provider, fallback_provider, voice_lang
-                                        ),
-                                    },
-                                ),
-                            );
+                            let _ =
+                                self.event_bus
+                                    .emit(crate::interface::event_types::AppEvent::Ui(
+                                        crate::interface::event_types::UiEvent::StatusChanged {
+                                            status: format!(
+                                                "tts_fallback:{}->{}:{}",
+                                                provider, fallback_provider, voice_lang
+                                            ),
+                                        },
+                                    ));
                             (b, fallback_provider, true)
                         }
                         Err(fallback_err) => {

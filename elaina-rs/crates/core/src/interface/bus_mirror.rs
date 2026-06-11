@@ -207,12 +207,22 @@ pub(crate) fn mirror_multimodal_event(
                 "model_status": model_status,
                 "switch_allowed": switch_allowed,
             });
-            if let Some(ref p) = previous_provider { payload["previous_provider"] = serde_json::json!(p); }
-            if let Some(ref p) = active_provider { payload["active_provider"] = serde_json::json!(p); }
-            if let Some(ref p) = rollback_status { payload["rollback_status"] = serde_json::json!(p); }
-            if let Some(ref p) = error_code { payload["error_code"] = serde_json::json!(p); }
-            if let Some(ref p) = error_message { payload["error_message"] = serde_json::json!(p); }
-            
+            if let Some(ref p) = previous_provider {
+                payload["previous_provider"] = serde_json::json!(p);
+            }
+            if let Some(ref p) = active_provider {
+                payload["active_provider"] = serde_json::json!(p);
+            }
+            if let Some(ref p) = rollback_status {
+                payload["rollback_status"] = serde_json::json!(p);
+            }
+            if let Some(ref p) = error_code {
+                payload["error_code"] = serde_json::json!(p);
+            }
+            if let Some(ref p) = error_message {
+                payload["error_message"] = serde_json::json!(p);
+            }
+
             (
                 "engine.multimodal",
                 EventKind::OutputDelta,

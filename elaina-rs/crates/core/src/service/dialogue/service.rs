@@ -1271,14 +1271,60 @@ fn detect_language_override(user_prompt: &str) -> Option<&'static str> {
     let lower = user_prompt.to_lowercase();
     let patterns: &[(&[&str], &str)] = &[
         // Chinese
-        (&["说中文", "用中文说", "中文回复", "说中国话", "用中文"], "zh"),
-        (&["speak chinese", "reply in chinese", "talk in chinese", "use chinese"], "zh"),
+        (
+            &["说中文", "用中文说", "中文回复", "说中国话", "用中文"],
+            "zh",
+        ),
+        (
+            &[
+                "speak chinese",
+                "reply in chinese",
+                "talk in chinese",
+                "use chinese",
+            ],
+            "zh",
+        ),
         // Japanese
-        (&["日本語で話して", "日本語で", "にほんごで", "日本語で話す", "日本語しゃべって"], "ja"),
-        (&["speak japanese", "reply in japanese", "talk in japanese", "use japanese"], "ja"),
+        (
+            &[
+                "日本語で話して",
+                "日本語で",
+                "にほんごで",
+                "日本語で話す",
+                "日本語しゃべって",
+            ],
+            "ja",
+        ),
+        (
+            &[
+                "speak japanese",
+                "reply in japanese",
+                "talk in japanese",
+                "use japanese",
+            ],
+            "ja",
+        ),
         // English
-        (&["说英语", "用英语说", "用英文说", "英语回复", "英文回复", "说英文"], "en"),
-        (&["speak english", "reply in english", "talk in english", "use english"], "en"),
+        (
+            &[
+                "说英语",
+                "用英语说",
+                "用英文说",
+                "英语回复",
+                "英文回复",
+                "说英文",
+            ],
+            "en",
+        ),
+        (
+            &[
+                "speak english",
+                "reply in english",
+                "talk in english",
+                "use english",
+            ],
+            "en",
+        ),
     ];
     for (keywords, lang) in patterns {
         for keyword in *keywords {
@@ -1306,7 +1352,9 @@ fn has_negation_before(haystack: &str, keyword_pos: usize) -> bool {
     }
     // English negation words — check against raw prefix (includes trailing space
     // as natural word boundary, avoiding "notify" matching "not ")
-    let en_negators = ["don't ", "dont ", "do not ", "not ", "no ", "never ", "stop "];
+    let en_negators = [
+        "don't ", "dont ", "do not ", "not ", "no ", "never ", "stop ",
+    ];
     for n in &en_negators {
         if prefix.ends_with(n) {
             return true;
@@ -1535,7 +1583,10 @@ mod tests {
         assert_eq!(detect_language_override("用中文说"), Some("zh"));
         assert_eq!(detect_language_override("中文回复"), Some("zh"));
         assert_eq!(detect_language_override("speak chinese"), Some("zh"));
-        assert_eq!(detect_language_override("reply in chinese please"), Some("zh"));
+        assert_eq!(
+            detect_language_override("reply in chinese please"),
+            Some("zh")
+        );
     }
 
     #[test]
@@ -1551,7 +1602,10 @@ mod tests {
         assert_eq!(detect_language_override("说英语"), Some("en"));
         assert_eq!(detect_language_override("用英文说"), Some("en"));
         assert_eq!(detect_language_override("speak english"), Some("en"));
-        assert_eq!(detect_language_override("reply in english please"), Some("en"));
+        assert_eq!(
+            detect_language_override("reply in english please"),
+            Some("en")
+        );
     }
 
     #[test]

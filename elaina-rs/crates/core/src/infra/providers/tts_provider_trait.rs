@@ -1,10 +1,10 @@
-use crate::interface::provider::Provider;
 use crate::infra::loader::voice_descriptor::VoiceDescriptor;
+use crate::interface::provider::Provider;
 use crate::Result;
 use futures::future::BoxFuture;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 pub struct TtsSynthesisContext<'a> {
     pub text: &'a str,
@@ -18,9 +18,6 @@ pub struct TtsSynthesisContext<'a> {
 }
 
 pub trait TtsProvider: Provider {
-    fn synthesize<'a>(
-        &'a self,
-        ctx: TtsSynthesisContext<'a>,
-    ) -> BoxFuture<'a, Result<Vec<u8>>>;
+    fn synthesize<'a>(&'a self, ctx: TtsSynthesisContext<'a>) -> BoxFuture<'a, Result<Vec<u8>>>;
     fn supported_languages(&self) -> Vec<String>;
 }

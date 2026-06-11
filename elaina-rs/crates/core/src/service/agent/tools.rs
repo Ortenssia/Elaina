@@ -237,7 +237,10 @@ fn set_system_volume(volume_percent: i32) -> String {
             Ok(output) => {
                 if output.status.success() {
                     let out_str = String::from_utf8_lossy(&output.stdout);
-                    let readback_val = out_str.trim().parse::<f32>().ok()
+                    let readback_val = out_str
+                        .trim()
+                        .parse::<f32>()
+                        .ok()
                         .map(|v| (v * 100.0).round() as i32)
                         .unwrap_or(val);
                     format!(
@@ -263,7 +266,10 @@ fn set_system_volume(volume_percent: i32) -> String {
             let _ = std::process::Command::new("wpctl")
                 .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
                 .status();
-            return format!("Success: Linux system volume adjusted to approximately {}% via wpctl (PipeWire).", val);
+            return format!(
+                "Success: Linux system volume adjusted to approximately {}% via wpctl (PipeWire).",
+                val
+            );
         }
 
         if find_command("pactl").is_some() {
@@ -285,7 +291,10 @@ fn set_system_volume(volume_percent: i32) -> String {
             let _ = std::process::Command::new("amixer")
                 .args(["sset", "Master", "unmute"])
                 .status();
-            return format!("Success: Linux system volume adjusted to approximately {}% via amixer.", val);
+            return format!(
+                "Success: Linux system volume adjusted to approximately {}% via amixer.",
+                val
+            );
         }
 
         format!("Error: no volume control backend (wpctl, pactl, amixer) found on Linux. Target volume: {}%", val)

@@ -250,7 +250,9 @@ fn release_evidence_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::loader::character::{CharacterHealth, CharacterHealthStatus, CharacterSummary};
+    use crate::infra::loader::character::{
+        CharacterHealth, CharacterHealthStatus, CharacterSummary,
+    };
     use crate::ops::diagnostics::build_diagnostics_bundle;
     use crate::ops::release_gate::v3_transition_framework;
 

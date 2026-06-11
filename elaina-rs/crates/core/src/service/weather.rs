@@ -45,11 +45,7 @@ impl WeatherService {
         lon: f64,
         imperial: bool,
     ) -> Result<WeatherConditions> {
-        let temp_unit = if imperial {
-            "fahrenheit"
-        } else {
-            "celsius"
-        };
+        let temp_unit = if imperial { "fahrenheit" } else { "celsius" };
 
         let url = format!(
             "https://api.open-meteo.com/v1/forecast\
@@ -73,9 +69,7 @@ impl WeatherService {
             .map_err(|e| crate::AppError::Other(format!("Weather API parse failed: {e}")))?;
 
         let current = body["current"].clone();
-        let weather_code = current["weather_code"]
-            .as_i64()
-            .unwrap_or(0);
+        let weather_code = current["weather_code"].as_i64().unwrap_or(0);
 
         Ok(WeatherConditions {
             temperature: current["temperature_2m"].as_f64().unwrap_or(0.0),

@@ -3,12 +3,12 @@ use std::collections::HashMap;
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
 
+use crate::infra::loader::config::RuntimeConfig;
+use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
     ObjectMetadata, ObjectType,
 };
-use crate::infra::loader::config::RuntimeConfig;
-use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 
 pub struct VisionService {

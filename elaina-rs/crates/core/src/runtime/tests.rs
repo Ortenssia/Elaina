@@ -272,7 +272,10 @@ async fn polite_stop_and_synthesis_replacement_have_zero_relationship_impact() {
     let before = runtime.life_state_snapshot().unwrap();
     let before_visible_intimacy = runtime.runtime_status().unwrap()["intimacy"].clone();
 
-    for (index, kind) in ["polite_stop", "synthesis_replaced"].into_iter().enumerate() {
+    for (index, kind) in ["polite_stop", "synthesis_replaced"]
+        .into_iter()
+        .enumerate()
+    {
         let command = AppCommand::new(
             format!("cmd_non_relationship_interrupt_{index}"),
             "ui.frontend",

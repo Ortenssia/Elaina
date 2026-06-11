@@ -19,11 +19,7 @@ fn main() {
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         let log_path = log_dir.join("elaina.log");
-        if let Ok(file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-        {
+        if let Ok(file) = OpenOptions::new().create(true).append(true).open(&log_path) {
             tracing_subscriber::fmt()
                 .with_max_level(tracing::Level::INFO)
                 .with_target(false)
@@ -36,4 +32,3 @@ fn main() {
 
     elaina_tauri::run()
 }
-

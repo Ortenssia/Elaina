@@ -1,9 +1,9 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::domain::task::{ActionPlan, TaskRecord};
 use crate::infra::database::models::SecurityGrant;
 use crate::infra::scheduler::{ScheduleTrigger, SchedulerJob, SchedulerJobStatus};
-use crate::domain::task::{ActionPlan, TaskRecord};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -299,8 +299,8 @@ fn grant_is_expired(grant: &SecurityGrant, now: DateTime<Utc>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::scheduler::SchedulerJob;
     use crate::domain::task::ActionStepStatus;
+    use crate::infra::scheduler::SchedulerJob;
 
     fn job(id: &str, auto_execute: bool, required_capabilities: Vec<String>) -> SchedulerJob {
         let now = Utc::now();

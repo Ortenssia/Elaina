@@ -1,11 +1,11 @@
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
 
+use crate::infra::loader::config::RuntimeConfig;
 use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
     ObjectMetadata, ObjectType,
 };
-use crate::infra::loader::config::RuntimeConfig;
 use crate::Result;
 use base64::Engine;
 
@@ -195,7 +195,8 @@ fn extract_text(value: &serde_json::Value) -> String {
     // 3. If it's an object, check structure.
     if let Some(obj) = value.as_object() {
         // First check choices under output or root
-        let choices = obj.get("output")
+        let choices = obj
+            .get("output")
             .and_then(|o| o.get("choices"))
             .or_else(|| obj.get("choices"));
 
@@ -214,7 +215,9 @@ fn extract_text(value: &serde_json::Value) -> String {
                                         for part in content_arr {
                                             if let Some(part_obj) = part.as_object() {
                                                 for key in ["text", "transcript", "sentence"] {
-                                                    if let Some(v) = part_obj.get(key).and_then(|v| v.as_str()) {
+                                                    if let Some(v) =
+                                                        part_obj.get(key).and_then(|v| v.as_str())
+                                                    {
                                                         if !v.trim().is_empty() {
                                                             return v.to_string();
                                                         }

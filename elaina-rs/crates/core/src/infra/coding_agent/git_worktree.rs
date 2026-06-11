@@ -77,7 +77,13 @@ pub fn create_worktree(
         .map_err(|e| {
             // Clean up the branch if worktree creation fails.
             let _ = Command::new("git")
-                .args(["-C", &workspace_root.to_string_lossy(), "branch", "-D", &branch])
+                .args([
+                    "-C",
+                    &workspace_root.to_string_lossy(),
+                    "branch",
+                    "-D",
+                    &branch,
+                ])
                 .output();
             AppError::Io(std::io::Error::new(
                 std::io::ErrorKind::Other,
@@ -88,9 +94,17 @@ pub fn create_worktree(
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let _ = Command::new("git")
-            .args(["-C", &workspace_root.to_string_lossy(), "branch", "-D", &branch])
+            .args([
+                "-C",
+                &workspace_root.to_string_lossy(),
+                "branch",
+                "-D",
+                &branch,
+            ])
             .output();
-        return Err(AppError::Other(format!("git worktree add failed: {stderr}")));
+        return Err(AppError::Other(format!(
+            "git worktree add failed: {stderr}"
+        )));
     }
 
     Ok(WorktreeInfo {
@@ -111,7 +125,9 @@ pub fn remove_worktree(
     let worktree_path = sessions_root.join(session_id).join("worktree");
 
     // Verify the worktree path is inside sessions_root (safety check).
-    let canonical_sessions = sessions_root.canonicalize().unwrap_or_else(|_| sessions_root.to_path_buf());
+    let canonical_sessions = sessions_root
+        .canonicalize()
+        .unwrap_or_else(|_| sessions_root.to_path_buf());
     let canonical_worktree = worktree_path.canonicalize();
     if let Ok(ref wt) = canonical_worktree {
         if !wt.starts_with(&canonical_sessions) {
@@ -138,7 +154,13 @@ pub fn remove_worktree(
 
     // Delete the branch.
     let _ = Command::new("git")
-        .args(["-C", &workspace_root.to_string_lossy(), "branch", "-D", &branch])
+        .args([
+            "-C",
+            &workspace_root.to_string_lossy(),
+            "branch",
+            "-D",
+            &branch,
+        ])
         .output();
 
     Ok(())
@@ -147,7 +169,13 @@ pub fn remove_worktree(
 /// Get the currently checked-out branch name (or "HEAD").
 fn get_current_branch(repo_root: &Path) -> Result<String> {
     let output = Command::new("git")
-        .args(["-C", &repo_root.to_string_lossy(), "rev-parse", "--abbrev-ref", "HEAD"])
+        .args([
+            "-C",
+            &repo_root.to_string_lossy(),
+            "rev-parse",
+            "--abbrev-ref",
+            "HEAD",
+        ])
         .output()
         .map_err(|e| AppError::Io(e))?;
 
@@ -177,7 +205,9 @@ mod tests {
         let sessions_root = PathBuf::from("/tmp/elaina/sessions");
         let worktree_path = PathBuf::from("/etc/passwd");
         if let Ok(wt) = worktree_path.canonicalize() {
-            let sr = sessions_root.canonicalize().unwrap_or_else(|_| sessions_root.clone());
+            let sr = sessions_root
+                .canonicalize()
+                .unwrap_or_else(|_| sessions_root.clone());
             if !wt.starts_with(&sr) {
                 // This is the safety check path — worktree outside sessions root.
                 assert!(!wt.starts_with(&sr));

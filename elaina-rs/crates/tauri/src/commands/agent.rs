@@ -9,9 +9,7 @@ use tauri::State;
 use crate::ManagedAppState;
 
 #[tauri::command]
-pub fn get_agent_profiles(
-    state: State<'_, ManagedAppState>,
-) -> Result<Vec<AgentProfile>, String> {
+pub fn get_agent_profiles(state: State<'_, ManagedAppState>) -> Result<Vec<AgentProfile>, String> {
     let state = state
         .lock()
         .map_err(|e| format!("App state lock poisoned: {e}"))?;
@@ -19,7 +17,10 @@ pub fn get_agent_profiles(
         .app_context
         .as_ref()
         .ok_or_else(|| "App context not initialized".to_string())?;
-    ctx.runtime.agent_profile_store.list().map_err(|e| e.to_string())
+    ctx.runtime
+        .agent_profile_store
+        .list()
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -34,14 +35,14 @@ pub fn upsert_agent_profile(
         .app_context
         .as_ref()
         .ok_or_else(|| "App context not initialized".to_string())?;
-    ctx.runtime.agent_profile_store.upsert(profile).map_err(|e| e.to_string())
+    ctx.runtime
+        .agent_profile_store
+        .upsert(profile)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn delete_agent_profile(
-    state: State<'_, ManagedAppState>,
-    id: String,
-) -> Result<(), String> {
+pub fn delete_agent_profile(state: State<'_, ManagedAppState>, id: String) -> Result<(), String> {
     let state = state
         .lock()
         .map_err(|e| format!("App state lock poisoned: {e}"))?;
@@ -49,7 +50,10 @@ pub fn delete_agent_profile(
         .app_context
         .as_ref()
         .ok_or_else(|| "App context not initialized".to_string())?;
-    ctx.runtime.agent_profile_store.delete(&id).map_err(|e| e.to_string())
+    ctx.runtime
+        .agent_profile_store
+        .delete(&id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -64,7 +68,10 @@ pub fn set_active_agent_profile(
         .app_context
         .as_ref()
         .ok_or_else(|| "App context not initialized".to_string())?;
-    ctx.runtime.agent_profile_store.set_active(&id).map_err(|e| e.to_string())
+    ctx.runtime
+        .agent_profile_store
+        .set_active(&id)
+        .map_err(|e| e.to_string())
 }
 
 /// One-time migration: merge agent profiles from frontend localStorage.

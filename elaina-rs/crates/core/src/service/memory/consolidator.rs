@@ -1,7 +1,7 @@
 use serde_json::Value;
 
-use crate::infra::database::MemoryRepo;
 use crate::domain::memory::rules::{clamp_intimacy, normalize_mood, sanitize_memory_key};
+use crate::infra::database::MemoryRepo;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::Result;
 

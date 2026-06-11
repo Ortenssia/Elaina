@@ -17,13 +17,12 @@ dependencies = [
 
 [tool.pytest.ini_options]
 testpaths = ["Tool/debug"]
-pythonpath = ["elaina-py/Core"]
 cache_dir = "Tool/build/cache/pytest"
 
 [tool.ruff]
 target-version = "py311"
 line-length = 100
-src = ["elaina-py/Core", "Tool"]
+src = ["Tool"]
 exclude = [
   ".codegraph",
   ".conda",
@@ -38,7 +37,4 @@ exclude = [
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 ignore = ["E501"]
-
-[tool.setuptools.packages.find]
-where = ["elaina-py/Core"]
 

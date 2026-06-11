@@ -1,9 +1,9 @@
 use serde::Deserialize;
 use std::path::Path;
 
-use crate::interface::character::CharacterObject;
 use crate::infra::loader::character::CharacterDescriptor;
 use crate::infra::loader::paths::get_project_root;
+use crate::interface::character::CharacterObject;
 use crate::Result;
 
 #[derive(Debug, Deserialize, Default)]

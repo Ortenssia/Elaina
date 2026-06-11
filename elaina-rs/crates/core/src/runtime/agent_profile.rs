@@ -253,7 +253,9 @@ mod tests {
     #[test]
     fn get_profile_by_id() {
         let store = test_store();
-        store.upsert(test_profile("agent.test.two")).expect("upsert");
+        store
+            .upsert(test_profile("agent.test.two"))
+            .expect("upsert");
         let found = store.get("agent.test.two").expect("get");
         assert!(found.is_some());
         assert_eq!(found.unwrap().label, "Test agent.test.two");
@@ -262,7 +264,9 @@ mod tests {
     #[test]
     fn delete_profile() {
         let store = test_store();
-        store.upsert(test_profile("agent.test.del")).expect("upsert");
+        store
+            .upsert(test_profile("agent.test.del"))
+            .expect("upsert");
         store.delete("agent.test.del").expect("delete");
         let list = store.list().expect("list");
         assert!(list.is_empty());
@@ -280,7 +284,9 @@ mod tests {
     #[test]
     fn ensure_default_profile_when_not_empty_does_nothing() {
         let store = test_store();
-        store.upsert(test_profile("agent.custom.one")).expect("upsert");
+        store
+            .upsert(test_profile("agent.custom.one"))
+            .expect("upsert");
         store.ensure_default_profile().expect("ensure");
         let list = store.list().expect("list");
         assert_eq!(list.len(), 1); // still 1, not 2
@@ -290,12 +296,12 @@ mod tests {
     #[test]
     fn profiles_survive_restart() {
         let store = test_store();
-        store.upsert(test_profile("agent.test.persist")).expect("upsert");
+        store
+            .upsert(test_profile("agent.test.persist"))
+            .expect("upsert");
 
         // Simulate restart: create a new store pointing to the SAME file
-        let store2 = JsonAgentProfileStore::new(
-            store.file_path.parent().unwrap(),
-        );
+        let store2 = JsonAgentProfileStore::new(store.file_path.parent().unwrap());
         store2.load().expect("load");
         let list = store2.list().expect("list");
         assert_eq!(list.len(), 1);

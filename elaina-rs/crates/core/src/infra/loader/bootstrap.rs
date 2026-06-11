@@ -134,11 +134,12 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     let system_prompt = load_persona_system_prompt(&config.companion.skin)?;
 
     let repo_dyn = repo.clone() as Arc<dyn MemoryRepo>;
-    let runtime = Arc::new(AppRuntime::new(
+    let runtime = Arc::new(AppRuntime::new_with_root(
         config.clone(),
         repo_dyn,
         event_bus.clone(),
         vfs_mount.clone(),
+        &root,
     ));
     // Ensure the default agent profile exists on first boot.
     if let Err(error) = runtime.agent_profile_store.ensure_default_profile() {
@@ -430,9 +431,8 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
 
     // ── Coding-agent restart recovery: scan orphaned sessions ──────────
     // Only runs when coding_sessions directory exists (no-op on first run).
-    let recovered = crate::infra::coding_agent::restart_recovery::recover_orphaned_sessions(
-        &sessions_dir,
-    );
+    let recovered =
+        crate::infra::coding_agent::restart_recovery::recover_orphaned_sessions(&sessions_dir);
     if !recovered.is_empty() {
         tracing::info!(
             "Coding-agent restart recovery: {} orphaned session(s) recovered",

@@ -64,13 +64,12 @@ impl ControlDaemon {
     /// Write a message to the daemon's stdin, returning the write result.
     pub async fn write_message(&self, text: &str) -> Result<()> {
         let mut guard = self.child.lock().await;
-        let child = guard
-            .as_mut()
-            .ok_or_else(|| crate::AppError::Other("Control daemon child handle was dropped".into()))?;
-        let stdin = child
-            .stdin
-            .as_mut()
-            .ok_or_else(|| crate::AppError::Other("Control daemon stdin was not captured".into()))?;
+        let child = guard.as_mut().ok_or_else(|| {
+            crate::AppError::Other("Control daemon child handle was dropped".into())
+        })?;
+        let stdin = child.stdin.as_mut().ok_or_else(|| {
+            crate::AppError::Other("Control daemon stdin was not captured".into())
+        })?;
         stdin.write_all(text.as_bytes()).await?;
         stdin.write_all(b"\n").await?;
         Ok(())
@@ -105,15 +104,14 @@ impl ControlDaemon {
                     // the session is still running (don't clobber cancelled/failed).
                     let snap_path = session_dir.join("session.json");
                     if let Ok(raw) = fs::read_to_string(&snap_path) {
-                        if let Ok(mut snap) =
-                            serde_json::from_str::<CodingSessionSnapshot>(&raw)
-                        {
+                        if let Ok(mut snap) = serde_json::from_str::<CodingSessionSnapshot>(&raw) {
                             if snap.status == "running" {
                                 snap.status = "finished".into();
                                 snap.updated_at = Utc::now().to_rfc3339();
                                 snap.last_heartbeat = Some(Utc::now().to_rfc3339());
                                 snap.pid = None;
-                                if let Err(e) = control::write_session_snapshot(&session_dir, &snap) {
+                                if let Err(e) = control::write_session_snapshot(&session_dir, &snap)
+                                {
                                     tracing::warn!(
                                         "Failed to write terminal session snapshot for {}: {e}",
                                         daemon.session_id

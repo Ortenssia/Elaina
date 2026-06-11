@@ -77,9 +77,15 @@ pub enum MultimodalEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error_message: Option<String>,
     },
-    AsrResult { text: String },
-    VisionResult { summary: String },
-    LipSync { mouth_open: f64 },
+    AsrResult {
+        text: String,
+    },
+    VisionResult {
+        summary: String,
+    },
+    LipSync {
+        mouth_open: f64,
+    },
     AudioPlaybackStarted,
     AudioPlaybackFinished,
 }

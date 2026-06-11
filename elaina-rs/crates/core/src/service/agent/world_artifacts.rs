@@ -3,7 +3,14 @@ use std::path::{Component, Path, PathBuf};
 
 const ARTIFACTS_DIR: &str = "Artifacts";
 const MAX_ARTIFACT_BYTES: u64 = 512 * 1024;
-const ALLOWED_KINDS: [&str; 6] = ["note", "web_clip", "drawing", "observation", "draft", "diary"];
+const ALLOWED_KINDS: [&str; 6] = [
+    "note",
+    "web_clip",
+    "drawing",
+    "observation",
+    "draft",
+    "diary",
+];
 
 #[derive(Debug, Clone)]
 struct WorldArtifactEntry {
@@ -59,8 +66,11 @@ pub fn write_world_artifact_record(
 }
 
 pub fn list_world_artifacts(kind: Option<&str>, limit: usize) -> String {
-    match list_world_artifacts_in_world(&crate::infra::loader::paths::get_elaina_world_dir(), kind, limit)
-    {
+    match list_world_artifacts_in_world(
+        &crate::infra::loader::paths::get_elaina_world_dir(),
+        kind,
+        limit,
+    ) {
         Ok(entries) => {
             if entries.is_empty() {
                 return "No Elaina World artifacts found under Characters/Elaina/World/Artifacts."
@@ -122,7 +132,10 @@ pub fn search_world_artifacts(query: &str, kind: Option<&str>, limit: usize) -> 
 pub fn build_world_artifact_context(
     payload: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    build_world_artifact_context_in_world(&crate::infra::loader::paths::get_elaina_world_dir(), payload)
+    build_world_artifact_context_in_world(
+        &crate::infra::loader::paths::get_elaina_world_dir(),
+        payload,
+    )
 }
 
 pub fn read_world_artifact(path: &str) -> String {
@@ -644,8 +657,9 @@ mod tests {
     #[test]
     fn rejects_unknown_or_path_like_kind() {
         let world_dir = test_world_dir("kind");
-        let error = write_world_artifact_in_world(&world_dir, "../note", "Title", "Body", None, None)
-            .expect_err("reject traversal-like kind");
+        let error =
+            write_world_artifact_in_world(&world_dir, "../note", "Title", "Body", None, None)
+                .expect_err("reject traversal-like kind");
         assert!(error.contains("kind must be one of"));
     }
 
@@ -680,8 +694,9 @@ mod tests {
         let world_dir = test_world_dir("collision");
         let first = write_world_artifact_in_world(&world_dir, "draft", "Same", "First", None, None)
             .expect("first write");
-        let second = write_world_artifact_in_world(&world_dir, "draft", "Same", "Second", None, None)
-            .expect("second write");
+        let second =
+            write_world_artifact_in_world(&world_dir, "draft", "Same", "Second", None, None)
+                .expect("second write");
 
         assert_ne!(first, second);
         assert!(read_world_artifact_in_world(&world_dir, &first)

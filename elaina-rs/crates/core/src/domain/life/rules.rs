@@ -93,7 +93,10 @@ pub fn need_value(needs: NeedVector, need: DominantNeed) -> f64 {
     }
 }
 
-pub fn rhythm_weighted_dominant_need(needs: NeedVector, rhythm: DailyRhythmProfile) -> DominantNeed {
+pub fn rhythm_weighted_dominant_need(
+    needs: NeedVector,
+    rhythm: DailyRhythmProfile,
+) -> DominantNeed {
     let weighted = [
         (
             DominantNeed::Curiosity,
@@ -128,11 +131,15 @@ pub fn effect_label_for_emotion_event(kind: EmotionEventKind) -> &'static str {
         EmotionEventKind::InteractionBurst => "interaction burst raised arousal",
         EmotionEventKind::EveningWindDown => "evening wind-down reduced arousal",
         EmotionEventKind::MorningWakeUp => "morning wake-up raised alertness",
-        EmotionEventKind::UserInterruption => "user interruption lowered valence and increased arousal",
+        EmotionEventKind::UserInterruption => {
+            "user interruption lowered valence and increased arousal"
+        }
     }
 }
 
-pub fn monologue_for_emotion_event(kind: EmotionEventKind) -> Option<(MonologueKind, &'static str)> {
+pub fn monologue_for_emotion_event(
+    kind: EmotionEventKind,
+) -> Option<(MonologueKind, &'static str)> {
     match kind {
         EmotionEventKind::UserCompliment => Some((
             MonologueKind::Reflection,

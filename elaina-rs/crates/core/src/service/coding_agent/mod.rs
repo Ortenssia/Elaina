@@ -8,11 +8,11 @@
 
 pub mod adapter_registry;
 pub mod approval;
-pub mod session;
-pub mod store;
 pub mod capabilities;
 pub mod events;
 pub mod runner;
+pub mod session;
+pub mod store;
 
 #[cfg(test)]
 mod tests;

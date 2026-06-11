@@ -9,26 +9,26 @@
 
 pub mod emotion;
 pub mod energy;
+pub mod environment;
 pub mod intent;
-pub mod interruption;
 pub mod internal_monologue;
+pub mod interruption;
+pub mod narrative;
 pub mod needs;
 pub mod relationship;
 pub mod rules;
 pub mod state;
 pub mod time_awareness;
-pub mod narrative;
-pub mod environment;
 
 // Re-export state types for backward compatibility during migration.
+pub use environment::{ActivityPatterns, EnvironmentState, UserPresence};
+pub use narrative::{GrowthMarker, LifeNarrativeState};
 pub use rules::{
     classify_dialogue_emotion_event, dialogue_style_for_state, effect_label_for_emotion_event,
-    expression_id_for_mood, monologue_for_emotion_event, need_value,
-    rhythm_weighted_dominant_need, voice_tone_for_mood,
+    expression_id_for_mood, monologue_for_emotion_event, need_value, rhythm_weighted_dominant_need,
+    voice_tone_for_mood,
 };
 pub use state::{LifeConfig, LifeEventRecord, LifeState};
-pub use narrative::{GrowthMarker, LifeNarrativeState};
-pub use environment::{UserPresence, EnvironmentState, ActivityPatterns};
 
 #[cfg(test)]
 mod tests {
@@ -65,10 +65,14 @@ mod tests {
         assert_eq!(state.presence, super::environment::UserPresence::Active);
         assert!(!state.permission_granted);
         assert_eq!(state.activity_patterns.hourly_active_ticks.len(), 24);
-        
+
         let serialized = serde_json::to_string(&state).unwrap();
-        let deserialized: super::environment::EnvironmentState = serde_json::from_str(&serialized).unwrap();
-        assert_eq!(deserialized.presence, super::environment::UserPresence::Active);
+        let deserialized: super::environment::EnvironmentState =
+            serde_json::from_str(&serialized).unwrap();
+        assert_eq!(
+            deserialized.presence,
+            super::environment::UserPresence::Active
+        );
     }
 
     #[test]

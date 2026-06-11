@@ -2,8 +2,8 @@ use std::sync::Arc;
 use tokio::sync::broadcast;
 
 use super::bus_mirror::*;
-use super::event_types::AppEvent;
 use super::event::ObjectEvent;
+use super::event_types::AppEvent;
 use super::new_protocol_id;
 
 #[derive(Clone)]

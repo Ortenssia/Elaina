@@ -191,9 +191,16 @@ pub fn ensure_psd_cache(skin_path_relative: &str) -> Result<()> {
 /// falling back to the system `python` if the bundled environment is not available.
 fn resolve_python_exe(root: &Path) -> std::path::PathBuf {
     #[cfg(target_os = "windows")]
-    let relative = Path::new(".conda").join("envs").join("Elaina").join("python.exe");
+    let relative = Path::new(".conda")
+        .join("envs")
+        .join("Elaina")
+        .join("python.exe");
     #[cfg(not(target_os = "windows"))]
-    let relative = Path::new(".conda").join("envs").join("Elaina").join("bin").join("python");
+    let relative = Path::new(".conda")
+        .join("envs")
+        .join("Elaina")
+        .join("bin")
+        .join("python");
 
     let bundled = root.join(&relative);
     if bundled.exists() {
@@ -237,8 +244,7 @@ fn ensure_psd_dependencies(root: &Path) -> Result<()> {
     );
 
     let mut cmd = std::process::Command::new(&python_exe);
-    cmd.args(["-m", "pip", "install", "-r"])
-        .arg(&requirements);
+    cmd.args(["-m", "pip", "install", "-r"]).arg(&requirements);
 
     #[cfg(target_os = "windows")]
     {
@@ -246,9 +252,9 @@ fn ensure_psd_dependencies(root: &Path) -> Result<()> {
         cmd.creation_flags(0x08000000);
     }
 
-    let output = cmd.output().map_err(|e| {
-        crate::AppError::Other(format!("Failed to run pip install: {}", e))
-    })?;
+    let output = cmd
+        .output()
+        .map_err(|e| crate::AppError::Other(format!("Failed to run pip install: {}", e)))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

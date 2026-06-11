@@ -17,9 +17,6 @@ pub fn get_project_root() -> PathBuf {
         {
             return ancestor.to_path_buf();
         }
-        if ancestor.join("elaina-py").is_dir() && ancestor.join("Config").is_dir() {
-            return ancestor.to_path_buf();
-        }
     }
     if let Ok(dir) = std::env::var("ELAINA_ROOT") {
         return PathBuf::from(dir);

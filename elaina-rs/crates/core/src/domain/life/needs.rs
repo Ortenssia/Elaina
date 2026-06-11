@@ -50,7 +50,7 @@ impl Default for NeedConfig {
             curiosity_growth_per_second: 0.00003,
             expression_growth_per_second: 0.000025,
             connection_growth_per_second: 0.00004, // connection builds faster
-            rest_growth_per_second: 0.00002,        // rest builds slowly
+            rest_growth_per_second: 0.00002,       // rest builds slowly
             max_need: 1.0,
         }
     }
@@ -84,13 +84,14 @@ pub enum NeedSatisfactionKind {
 impl NeedVector {
     /// Grow needs over elapsed time (deprivation).
     pub fn grow(&mut self, config: &NeedConfig, elapsed_seconds: f64) {
-        self.curiosity =
-            (self.curiosity + config.curiosity_growth_per_second * elapsed_seconds).min(config.max_need);
+        self.curiosity = (self.curiosity + config.curiosity_growth_per_second * elapsed_seconds)
+            .min(config.max_need);
         self.expression = (self.expression + config.expression_growth_per_second * elapsed_seconds)
             .min(config.max_need);
         self.connection = (self.connection + config.connection_growth_per_second * elapsed_seconds)
             .min(config.max_need);
-        self.rest = (self.rest + config.rest_growth_per_second * elapsed_seconds).min(config.max_need);
+        self.rest =
+            (self.rest + config.rest_growth_per_second * elapsed_seconds).min(config.max_need);
     }
 
     /// Satisfy needs (reduce toward 0.0).
@@ -134,9 +135,7 @@ impl NeedVector {
             DominantNeed::Connection if self.connection > 0.6 => {
                 "connecting: wants to interact and feel close"
             }
-            DominantNeed::Rest if self.rest > 0.6 => {
-                "tired: prefers quiet, passive presence"
-            }
+            DominantNeed::Rest if self.rest > 0.6 => "tired: prefers quiet, passive presence",
             DominantNeed::Curiosity => "mildly curious",
             DominantNeed::Expression => "mildly expressive",
             DominantNeed::Connection => "open to connection",

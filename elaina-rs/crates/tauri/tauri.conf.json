@@ -29,13 +29,9 @@
         "enable": true,
         "scope": {
           "allow": [
-            "E:/Elaina/**/*",
-            "e:/Elaina/**/*",
-            "C:/Users/20476/Pictures/Elaina/**/*",
-            "c:/Users/20476/Pictures/Elaina/**/*",
             "$HOME/Elaina/**/*",
             "$DOCUMENT/Elaina/**/*",
-            "$PICTURES/Elaina/**/*"
+            "$PICTURE/Elaina/**/*"
           ]
         }
       }

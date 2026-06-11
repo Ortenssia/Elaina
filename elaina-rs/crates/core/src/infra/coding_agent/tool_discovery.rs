@@ -31,11 +31,7 @@ pub fn find_command(name: &str) -> Option<PathBuf> {
                 }
             } else {
                 for ext in &extensions {
-                    let normalized_ext = if ext.starts_with('.') {
-                        &ext[1..]
-                    } else {
-                        ext
-                    };
+                    let normalized_ext = if ext.starts_with('.') { &ext[1..] } else { ext };
                     let file_path = path.join(format!("{}.{}", name, normalized_ext));
                     if file_path.is_file() {
                         candidates.push(file_path);
@@ -98,28 +94,6 @@ pub fn command_invocation(path: &Path) -> (String, Vec<String>) {
     }
 
     (path.to_string_lossy().to_string(), Vec::new())
-}
-
-fn paths_from_stdout(stdout: &[u8]) -> Vec<PathBuf> {
-    String::from_utf8_lossy(stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(PathBuf::from)
-        .collect()
-}
-
-#[cfg(target_os = "windows")]
-fn find_with_powershell(name: &str) -> Vec<PathBuf> {
-    let script = format!(
-        "Get-Command {} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source",
-        name
-    );
-    std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-Command", &script])
-        .output()
-        .map(|output| paths_from_stdout(&output.stdout))
-        .unwrap_or_default()
 }
 
 fn preferred_command_path(candidates: Vec<PathBuf>) -> Option<PathBuf> {

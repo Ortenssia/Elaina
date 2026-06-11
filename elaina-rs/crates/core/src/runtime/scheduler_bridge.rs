@@ -1,12 +1,12 @@
 use super::helpers::*;
 use chrono::Utc;
 
+use crate::domain::life::intent::{LifeIntent, LifeIntentKind};
+use crate::domain::task::{ActionPlan, ActionStep, ActionStepStatus};
+use crate::infra::scheduler::{reset_steps_for_run, SchedulerJobStatus};
 use crate::interface::command::AppCommand;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus};
-use crate::domain::life::intent::{LifeIntent, LifeIntentKind};
 use crate::service::proactive_os::{proactive_policy_allows_auto_execute, ProactiveModeId};
-use crate::infra::scheduler::{reset_steps_for_run, SchedulerJobStatus};
-use crate::domain::task::{ActionPlan, ActionStep, ActionStepStatus};
 use crate::{AppError, Result};
 
 impl super::AppRuntime {

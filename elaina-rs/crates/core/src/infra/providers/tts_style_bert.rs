@@ -50,10 +50,7 @@ impl Provider for TtsStyleBert {
 }
 
 impl TtsProvider for TtsStyleBert {
-    fn synthesize<'a>(
-        &'a self,
-        ctx: TtsSynthesisContext<'a>,
-    ) -> BoxFuture<'a, Result<Vec<u8>>> {
+    fn synthesize<'a>(&'a self, ctx: TtsSynthesisContext<'a>) -> BoxFuture<'a, Result<Vec<u8>>> {
         Box::pin(async move {
             crate::service::speech::tts_providers::synthesize_style_bert(
                 ctx.text,

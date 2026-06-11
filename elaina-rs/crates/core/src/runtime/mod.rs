@@ -3,6 +3,7 @@
 // See Docs/OBJECT_ARCHITECTURE_STATUS.md#file-length-guidelines for the split policy.
 
 pub mod agent_profile;
+mod diary;
 mod executor;
 pub mod helpers;
 mod readiness_gate;
@@ -11,12 +12,26 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod tts_scan;
-mod diary;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
+use crate::domain::life::{
+    classify_dialogue_emotion_event,
+    emotion::EmotionEventKind,
+    intent::LifeIntentStatus,
+    internal_monologue::MonologueKind,
+    interruption::{InterruptionImpact, InterruptionKind, InterruptionRequest},
+    LifeConfig,
+};
+use crate::domain::memory::rules::classify_intimacy_level;
+use crate::domain::task::{ActionPlanStore, TaskStore};
+use crate::engine::life::LumosEngine;
 use crate::infra::database::MemoryRepo;
+use crate::infra::loader::character::CharacterCatalog;
+use crate::infra::loader::config::RuntimeConfig;
+use crate::infra::loader::paths::get_project_root;
+use crate::infra::scheduler::SchedulerStore;
 use crate::interface::bus::EventBus;
 use crate::interface::capability::CapabilityInput;
 use crate::interface::command::{AppCommand, CommandHandler, CommandKind, CommandResult};
@@ -24,21 +39,8 @@ use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
 use crate::interface::registry::ObjectRegistry;
 use crate::interface::security::SecurityDecision;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus, ProtocolError};
-use crate::infra::loader::character::CharacterCatalog;
-use crate::infra::loader::config::RuntimeConfig;
-use crate::infra::loader::paths::{get_characters_dir, get_config_dir, get_elaina_world_dir, get_project_root};
-use crate::domain::life::{
-    classify_dialogue_emotion_event, emotion::EmotionEventKind, intent::LifeIntentStatus,
-    internal_monologue::MonologueKind,
-    interruption::{InterruptionImpact, InterruptionKind, InterruptionRequest},
-    LifeConfig,
-};
-use crate::domain::memory::rules::classify_intimacy_level;
-use crate::engine::life::LumosEngine;
 use crate::service::coding_agent::adapter_registry::AdapterRegistry;
 use crate::service::proactive_os::ProactiveModeId;
-use crate::infra::scheduler::SchedulerStore;
-use crate::domain::task::{ActionPlanStore, TaskStore};
 use crate::{AppError, Result};
 
 use crate::interface::security::SecurityGuard;
@@ -77,7 +79,20 @@ impl AppRuntime {
         event_bus: EventBus,
         vfs_mount: Arc<crate::infra::vfs::VfsMount>,
     ) -> Self {
-        let catalog = CharacterCatalog::scan(get_characters_dir());
+        Self::new_with_root(config, repo, event_bus, vfs_mount, &get_project_root())
+    }
+
+    pub fn new_with_root(
+        config: RuntimeConfig,
+        repo: Arc<dyn MemoryRepo>,
+        event_bus: EventBus,
+        vfs_mount: Arc<crate::infra::vfs::VfsMount>,
+        project_root: &std::path::Path,
+    ) -> Self {
+        let characters_dir = project_root.join("Characters");
+        let elaina_world_dir = characters_dir.join("Elaina").join("World");
+        let config_dir = project_root.join("Config");
+        let catalog = CharacterCatalog::scan(&characters_dir);
         let default_id = catalog.first_id().unwrap_or_else(|| "elaina".to_string());
         let task_records = repo.list_task_records().unwrap_or_else(|error| {
             tracing::warn!("Failed to restore task records: {error}");
@@ -87,10 +102,10 @@ impl AppRuntime {
             tracing::warn!("Failed to restore action plans: {error}");
             Vec::new()
         });
-        let scheduler_state_path = get_elaina_world_dir()
+        let scheduler_state_path = elaina_world_dir
             .join("Runtime")
             .join("scheduler_state.json");
-        let legacy_scheduler_state_path = get_project_root()
+        let legacy_scheduler_state_path = project_root
             .join("Data")
             .join("Runtime")
             .join("scheduler_state.json");
@@ -115,10 +130,8 @@ impl AppRuntime {
         if let Err(error) = scheduler.persist_to_file(&scheduler_state_path) {
             tracing::warn!("Failed to initialize scheduler state file: {error}");
         }
-        let lumos = LumosEngine::new(&get_elaina_world_dir(), LifeConfig::default());
-        let agent_profile_store = Arc::new(JsonAgentProfileStore::new(
-            &get_config_dir(),
-        ));
+        let lumos = LumosEngine::new(&elaina_world_dir, LifeConfig::default());
+        let agent_profile_store = Arc::new(JsonAgentProfileStore::new(&config_dir));
         if let Err(error) = agent_profile_store.load() {
             tracing::warn!("Failed to load agent profiles, starting fresh: {error}");
         }
@@ -188,7 +201,9 @@ impl AppRuntime {
             if tokio::runtime::Handle::try_current().is_ok() {
                 tokio::spawn(async move {
                     if let Err(error) = self_clone.generate_diary_async(today_str).await {
-                        tracing::error!("Failed to generate daily diary and self-reflection: {error}");
+                        tracing::error!(
+                            "Failed to generate daily diary and self-reflection: {error}"
+                        );
                     }
                 });
             } else {
@@ -203,7 +218,7 @@ impl AppRuntime {
             // Update environment state
             let idle_ms = win_sensing::get_system_idle_ms();
             let prev_presence = engine.state.environment.presence;
-            
+
             let current_presence = if idle_ms >= 300_000 {
                 crate::domain::life::environment::UserPresence::Away
             } else if prev_presence == crate::domain::life::environment::UserPresence::Away {
@@ -213,13 +228,15 @@ impl AppRuntime {
             } else {
                 crate::domain::life::environment::UserPresence::Active
             };
-            
+
             engine.state.environment.presence = current_presence;
             let now_utc = chrono::Utc::now();
-            if current_presence == crate::domain::life::environment::UserPresence::Active || current_presence == crate::domain::life::environment::UserPresence::Returning {
+            if current_presence == crate::domain::life::environment::UserPresence::Active
+                || current_presence == crate::domain::life::environment::UserPresence::Returning
+            {
                 engine.state.environment.last_active_at = now_utc;
             }
-            
+
             // Get local hour
             let (utc_offset_minutes, local_hour_u8) = {
                 let time_ctx = &engine.state.time_context;
@@ -232,10 +249,20 @@ impl AppRuntime {
             let local_hour = local_now.hour() as usize;
 
             // Increment activity patterns
-            engine.state.environment.activity_patterns.total_observed_ticks += 1;
-            if current_presence == crate::domain::life::environment::UserPresence::Active || current_presence == crate::domain::life::environment::UserPresence::Returning {
+            engine
+                .state
+                .environment
+                .activity_patterns
+                .total_observed_ticks += 1;
+            if current_presence == crate::domain::life::environment::UserPresence::Active
+                || current_presence == crate::domain::life::environment::UserPresence::Returning
+            {
                 if local_hour < 24 {
-                    engine.state.environment.activity_patterns.hourly_active_ticks[local_hour] += 1;
+                    engine
+                        .state
+                        .environment
+                        .activity_patterns
+                        .hourly_active_ticks[local_hour] += 1;
                 }
             }
 
@@ -243,11 +270,28 @@ impl AppRuntime {
             if engine.state.environment.permission_granted {
                 if let Some(title) = win_sensing::get_focused_window_title() {
                     let title_lower = title.to_lowercase();
-                    let classification = if title_lower.contains("visual studio") || title_lower.contains("code") || title_lower.contains("rustrover") || title_lower.contains("clion") || title_lower.contains("rider") || title_lower.contains("eclipse") || title_lower.contains("idea") {
+                    let classification = if title_lower.contains("visual studio")
+                        || title_lower.contains("code")
+                        || title_lower.contains("rustrover")
+                        || title_lower.contains("clion")
+                        || title_lower.contains("rider")
+                        || title_lower.contains("eclipse")
+                        || title_lower.contains("idea")
+                    {
                         "Editor".to_string()
-                    } else if title_lower.contains("steam") || title_lower.contains("game") || title_lower.contains("genshin") || title_lower.contains("minecraft") || title_lower.contains("cyberpunk") {
+                    } else if title_lower.contains("steam")
+                        || title_lower.contains("game")
+                        || title_lower.contains("genshin")
+                        || title_lower.contains("minecraft")
+                        || title_lower.contains("cyberpunk")
+                    {
                         "Game".to_string()
-                    } else if title_lower.contains("chrome") || title_lower.contains("edge") || title_lower.contains("firefox") || title_lower.contains("opera") || title_lower.contains("browser") {
+                    } else if title_lower.contains("chrome")
+                        || title_lower.contains("edge")
+                        || title_lower.contains("firefox")
+                        || title_lower.contains("opera")
+                        || title_lower.contains("browser")
+                    {
                         "Browser".to_string()
                     } else {
                         "Other".to_string()
@@ -269,13 +313,16 @@ impl AppRuntime {
             let diary_gen_hour = engine.config.diary_generation_hour;
             let last_diary_date = engine.state.narrative.last_diary_date.clone();
 
-            let diary_due = local_hour_u8 >= diary_gen_hour as u8 && last_diary_date.as_ref() != Some(&today_str);
+            let diary_due = local_hour_u8 >= diary_gen_hour as u8
+                && last_diary_date.as_ref() != Some(&today_str);
 
             if diary_due {
                 engine.state.narrative.last_diary_date = Some(today_str.clone());
             }
 
-            if let Err(e) = crate::infra::life_persistence::save_life_state(&engine.state, &engine.state_path) {
+            if let Err(e) =
+                crate::infra::life_persistence::save_life_state(&engine.state, &engine.state_path)
+            {
                 tracing::warn!("Failed to persist life state: {e}");
             }
 
@@ -442,8 +489,7 @@ impl AppRuntime {
         }
 
         // ── Sensitivity: dangerous + agent.* → always require grant ──
-        if sensitivity.as_deref() == Some("dangerous")
-            && command.source.starts_with("agent.") {
+        if sensitivity.as_deref() == Some("dangerous") && command.source.starts_with("agent.") {
             decision.protected = true;
             if !is_system_source {
                 decision.allowed = false;
@@ -736,7 +782,7 @@ impl CommandHandler for AppRuntime {
 #[cfg(target_os = "windows")]
 mod win_sensing {
     use std::ffi::c_void;
-    
+
     #[repr(C)]
     struct LASTINPUTINFO {
         cb_size: u32,

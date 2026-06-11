@@ -1,10 +1,11 @@
 use std::sync::{Arc, Mutex};
 
-use elaina_core::interface::event_types::AppEvent;
-use elaina_core::interface::bus::EventBus;
-use elaina_core::runtime::AppRuntime;
 use elaina_core::infra::loader::bootstrap::bootstrap;
 use elaina_core::infra::loader::bootstrap::AppContext;
+use elaina_core::infra::loader::paths::get_project_root;
+use elaina_core::interface::bus::EventBus;
+use elaina_core::interface::event_types::AppEvent;
+use elaina_core::runtime::AppRuntime;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::Emitter;
@@ -120,7 +121,9 @@ fn get_cpu_usage_linux() -> u32 {
         let content = std::fs::read_to_string("/proc/stat").ok()?;
         let first_line = content.lines().next()?;
         let mut parts = first_line.split_whitespace();
-        if parts.next()? != "cpu" { return None; }
+        if parts.next()? != "cpu" {
+            return None;
+        }
         let mut user = 0u64;
         let mut nice = 0u64;
         let mut system = 0u64;
@@ -129,15 +132,31 @@ fn get_cpu_usage_linux() -> u32 {
         let mut irq = 0u64;
         let mut softirq = 0u64;
         let mut steal = 0u64;
-        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { user = v; }
-        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { nice = v; }
-        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { system = v; }
-        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { idle = v; }
-        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { iowait = v; }
-        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { irq = v; }
-        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { softirq = v; }
-        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) { steal = v; }
-        
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) {
+            user = v;
+        }
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) {
+            nice = v;
+        }
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) {
+            system = v;
+        }
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) {
+            idle = v;
+        }
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) {
+            iowait = v;
+        }
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) {
+            irq = v;
+        }
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) {
+            softirq = v;
+        }
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) {
+            steal = v;
+        }
+
         let idle_ticks = idle + iowait;
         let total_ticks = user + nice + system + idle_ticks + irq + softirq + steal;
         Some((idle_ticks, total_ticks))
@@ -188,7 +207,9 @@ fn get_app_mem_mb_linux() -> u32 {
     if let Ok(content) = std::fs::read_to_string("/proc/self/statm") {
         if let Some(first) = content.split_whitespace().next() {
             if let Ok(pages) = first.parse::<u64>() {
-                let resident_pages = content.split_whitespace().nth(1)
+                let resident_pages = content
+                    .split_whitespace()
+                    .nth(1)
                     .and_then(|s| s.parse::<u64>().ok())
                     .unwrap_or(pages);
                 return ((resident_pages * 4096) / (1024 * 1024)) as u32;
@@ -216,7 +237,10 @@ fn get_gpu_stats_linux() -> (u32, u32, String) {
     use elaina_core::infra::coding_agent::tool_discovery::find_command;
     if find_command("nvidia-smi").is_some() {
         if let Ok(output) = std::process::Command::new("nvidia-smi")
-            .args(["--query-gpu=utilization.gpu,temperature.gpu,name", "--format=csv,noheader,nounits"])
+            .args([
+                "--query-gpu=utilization.gpu,temperature.gpu,name",
+                "--format=csv,noheader,nounits",
+            ])
             .output()
         {
             if output.status.success() {
@@ -228,14 +252,14 @@ fn get_gpu_stats_linux() -> (u32, u32, String) {
                         let gpu_util = parts[0].parse::<u32>().unwrap_or(0);
                         let gpu_temp = parts[1].parse::<u32>().unwrap_or(0);
                         let gpu_name = parts.get(2).copied().unwrap_or("NVIDIA GPU").to_string();
-                        
+
                         let gpu_json = serde_json::json!([{
                             "name": gpu_name,
                             "kind": "dedicated",
                             "utilization": gpu_util,
                             "temperature": gpu_temp
                         }]);
-                        
+
                         return (gpu_util, gpu_temp, gpu_json.to_string());
                     }
                 }
@@ -349,7 +373,10 @@ async fn get_system_stats() -> std::result::Result<String, String> {
         let cpu_temp = get_cpu_temp_linux();
         let (gpu, gpu_temp, gpu_json) = get_gpu_stats_linux();
 
-        return Ok(format!("{}|{}|{}|{}|{}|{}|{}", cpu, mem, app_mem, cpu_temp, gpu, gpu_temp, gpu_json));
+        return Ok(format!(
+            "{}|{}|{}|{}|{}|{}|{}",
+            cpu, mem, app_mem, cpu_temp, gpu, gpu_temp, gpu_json
+        ));
     }
 
     #[cfg(all(not(target_os = "windows"), not(target_os = "linux")))]
@@ -423,6 +450,13 @@ pub fn run() {
         }))
         .setup(move |app| {
             let app_handle = app.handle().clone();
+
+            if let Err(error) = app
+                .asset_protocol_scope()
+                .allow_directory(get_project_root(), true)
+            {
+                tracing::warn!("Failed to register project asset scope: {error}");
+            }
 
             if let Ok(mut state) = app_handle.state::<ManagedAppState>().lock() {
                 state.window_manager = Some(Arc::new(window_manager::WindowManager::new(

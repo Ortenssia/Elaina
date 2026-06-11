@@ -31,9 +31,8 @@ impl SocialAccountLedger for SQLiteMemoryRepository {
 
     fn get_social_connector_policy(&self, connector_id: &str) -> Result<Option<ConnectorPolicy>> {
         let conn = self.lock_conn();
-        let mut stmt = conn.prepare(
-            "SELECT policy_json FROM social_connector_policy WHERE connector_id = ?1",
-        )?;
+        let mut stmt = conn
+            .prepare("SELECT policy_json FROM social_connector_policy WHERE connector_id = ?1")?;
         let result: Option<String> = stmt
             .query_row(params![connector_id], |row| row.get(0))
             .optional()?;
@@ -78,9 +77,8 @@ impl SocialAccountLedger for SQLiteMemoryRepository {
 
     fn get_social_connector_status(&self, connector_id: &str) -> Result<Option<ConnectorStatus>> {
         let conn = self.lock_conn();
-        let mut stmt = conn.prepare(
-            "SELECT status_json FROM social_connector_status WHERE connector_id = ?1",
-        )?;
+        let mut stmt = conn
+            .prepare("SELECT status_json FROM social_connector_status WHERE connector_id = ?1")?;
         let result: Option<String> = stmt
             .query_row(params![connector_id], |row| row.get(0))
             .optional()?;
@@ -213,9 +211,7 @@ impl SocialAccountLedger for SQLiteMemoryRepository {
 
     fn get_social_draft(&self, draft_id: &str) -> Result<Option<SocialOutboundDraft>> {
         let conn = self.lock_conn();
-        let mut stmt = conn.prepare(
-            "SELECT draft_json FROM social_drafts WHERE draft_id = ?1",
-        )?;
+        let mut stmt = conn.prepare("SELECT draft_json FROM social_drafts WHERE draft_id = ?1")?;
         let result: Option<String> = stmt
             .query_row(params![draft_id], |row| row.get(0))
             .optional()?;

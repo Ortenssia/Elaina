@@ -44,8 +44,8 @@ if (!processContent.includes("cmd.process_group(0)")) {
 
 // 5. Verify coding-agent settings fallback is present
 const codingAgentSettingsContent = read("Web", "src", "Service", "settings", "codingAgentSettings.ts");
-if (!codingAgentSettingsContent.includes('platformCompatibility?.os === "linux" ? "~/Elaina" : "F:/Elaina"')) {
-  violations.push("codingAgentSettings.ts must dynamically default the workspace root to ~/Elaina on Linux");
+if (!codingAgentSettingsContent.includes('platformCompatibility?.os === "linux" ? "~/Elaina" : "."')) {
+  violations.push("codingAgentSettings.ts must use a Linux home fallback and a portable non-Linux fallback");
 }
 
 if (violations.length > 0) {

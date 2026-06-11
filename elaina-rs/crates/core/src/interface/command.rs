@@ -402,9 +402,7 @@ fn validate_mobile_target(target: &str, kind: &CommandKind) -> Result<()> {
         CommandKind::SettingsRead => target == "runtime.elaina",
         // SettingsWrite is allowed for social-account audit/logging actions
         // dispatched from the connector sidecar.
-        CommandKind::SettingsWrite => {
-            target == "runtime.elaina"
-        }
+        CommandKind::SettingsWrite => target == "runtime.elaina",
         CommandKind::Custom(kind) => {
             // coding_agent_* capabilities from mobile/social sources
             target.starts_with("capability.coding_agent_") && kind.starts_with("coding_agent_")

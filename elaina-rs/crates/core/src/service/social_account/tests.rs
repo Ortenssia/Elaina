@@ -6,18 +6,18 @@
 
 #[cfg(test)]
 mod e2e_tests {
-    use crate::infra::database::MemoryRepo;
     use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
+    use crate::infra::database::MemoryRepo;
     use crate::interface::command::{
         validate_mobile_settings_write_action, CommandKind, MobileCommandEnvelope,
     };
     use crate::interface::protocol::default_protocol_version;
     use crate::interface::social_account::{
         ConnectorPolicy, ConnectorRateLimits, ConnectorStatus, ConversationType, DraftStatus,
-        ExternalVisibility, OutboundPolicy, SocialApprovalKind,
-        SocialAuditAction, SocialAuditEntry, SocialCommandCategory, SocialDraftAudit,
-        SocialEventRisk, SocialInboundEvent, SocialMemoryPolicy, SocialOutboundDraft,
-        SocialSlashCommand, DEFAULT_INBOX_MAX_EVENTS,
+        ExternalVisibility, OutboundPolicy, SocialApprovalKind, SocialAuditAction,
+        SocialAuditEntry, SocialCommandCategory, SocialDraftAudit, SocialEventRisk,
+        SocialInboundEvent, SocialMemoryPolicy, SocialOutboundDraft, SocialSlashCommand,
+        DEFAULT_INBOX_MAX_EVENTS,
     };
     use crate::runtime::AppRuntime;
     use std::sync::Arc;
@@ -26,8 +26,7 @@ mod e2e_tests {
 
     /// Build a minimal AppRuntime backed by an in-memory SQLite database.
     fn make_runtime() -> AppRuntime {
-        let repo: Arc<dyn MemoryRepo> =
-            Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
+        let repo: Arc<dyn MemoryRepo> = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
         let (event_bus, _rx) = crate::interface::bus::EventBus::new(128);
         let vfs_mount = Arc::new(crate::infra::vfs::VfsMount::new());
         let config = Default::default();
@@ -46,7 +45,10 @@ mod e2e_tests {
             SocialSlashCommand::parse("coding fix the bug"),
             Some(SocialSlashCommand::Coding)
         );
-        assert_eq!(SocialSlashCommand::parse("status"), Some(SocialSlashCommand::Status));
+        assert_eq!(
+            SocialSlashCommand::parse("status"),
+            Some(SocialSlashCommand::Status)
+        );
         assert_eq!(
             SocialSlashCommand::parse("status cs_123"),
             Some(SocialSlashCommand::Status)
@@ -67,7 +69,10 @@ mod e2e_tests {
             SocialSlashCommand::parse("diff cs_1"),
             Some(SocialSlashCommand::Diff)
         );
-        assert_eq!(SocialSlashCommand::parse("help"), Some(SocialSlashCommand::Help));
+        assert_eq!(
+            SocialSlashCommand::parse("help"),
+            Some(SocialSlashCommand::Help)
+        );
         // Unknown commands
         assert_eq!(SocialSlashCommand::parse("unknown"), None);
         assert_eq!(SocialSlashCommand::parse(""), None);
@@ -160,7 +165,9 @@ mod e2e_tests {
         };
 
         // Parse envelope with test auth token
-        let command = envelope.into_app_command_with_auth(TEST_AUTH_TOKEN).unwrap();
+        let command = envelope
+            .into_app_command_with_auth(TEST_AUTH_TOKEN)
+            .unwrap();
         assert_eq!(command.source, "mobile.social.qq_bot_elaina_lab");
         assert_eq!(command.target, "capability.coding_agent_start_session");
         assert_eq!(command.payload["requested_from"], "mobile"); // set by into_app_command_with_auth
@@ -192,7 +199,9 @@ mod e2e_tests {
                 }
             }),
         };
-        let command = envelope.into_app_command_with_auth(TEST_AUTH_TOKEN).unwrap();
+        let command = envelope
+            .into_app_command_with_auth(TEST_AUTH_TOKEN)
+            .unwrap();
         assert_eq!(command.kind, CommandKind::SettingsWrite);
     }
 
@@ -233,7 +242,10 @@ mod e2e_tests {
         assert_eq!(loaded.platform, "qq");
         assert!(loaded.enabled);
         assert_eq!(loaded.allowed_senders, vec!["user_test"]);
-        assert_eq!(loaded.memory_policy, SocialMemoryPolicy::NoLongTermMemoryWithoutOptIn);
+        assert_eq!(
+            loaded.memory_policy,
+            SocialMemoryPolicy::NoLongTermMemoryWithoutOptIn
+        );
 
         // List connector ids
         let ids = runtime.repo.list_social_connector_ids().unwrap();
@@ -256,10 +268,7 @@ mod e2e_tests {
             memory_policy: SocialMemoryPolicy::NoLongTermMemoryWithoutOptIn,
             rate_limits: ConnectorRateLimits::default(),
         };
-        runtime
-            .repo
-            .save_social_connector_policy(&policy)
-            .unwrap();
+        runtime.repo.save_social_connector_policy(&policy).unwrap();
 
         // Ingest an inbound event
         let event = SocialInboundEvent {
@@ -286,10 +295,7 @@ mod e2e_tests {
         runtime.repo.save_social_inbox_event(&event).unwrap();
 
         // Read inbox
-        let inbox = runtime
-            .repo
-            .list_social_inbox("qq_bot_elaina_lab")
-            .unwrap();
+        let inbox = runtime.repo.list_social_inbox("qq_bot_elaina_lab").unwrap();
         assert_eq!(inbox.len(), 1);
         assert_eq!(inbox[0].event_id, "qq_evt_test_001");
         assert_eq!(inbox[0].conversation_type, ConversationType::Group);
@@ -320,10 +326,7 @@ mod e2e_tests {
             memory_policy: SocialMemoryPolicy::NoLongTermMemoryWithoutOptIn,
             rate_limits: ConnectorRateLimits::default(),
         };
-        runtime
-            .repo
-            .save_social_connector_policy(&policy)
-            .unwrap();
+        runtime.repo.save_social_connector_policy(&policy).unwrap();
 
         // Create a draft
         let draft = SocialOutboundDraft {
@@ -410,10 +413,7 @@ mod e2e_tests {
             outbound_sent: 0,
             error: None,
         };
-        runtime
-            .repo
-            .save_social_connector_status(&status)
-            .unwrap();
+        runtime.repo.save_social_connector_status(&status).unwrap();
 
         let loaded = runtime
             .repo
@@ -436,10 +436,7 @@ mod e2e_tests {
             .get_social_connector_status("qq_bot_elaina_lab")
             .unwrap()
             .unwrap();
-        assert_eq!(
-            reloaded.error.as_deref(),
-            Some("Connection timeout")
-        );
+        assert_eq!(reloaded.error.as_deref(), Some("Connection timeout"));
     }
 
     #[test]
@@ -461,10 +458,7 @@ mod e2e_tests {
 
         runtime.repo.save_social_audit_entry(&entry).unwrap();
 
-        let audit = runtime
-            .repo
-            .list_social_audit("qq_bot_elaina_lab")
-            .unwrap();
+        let audit = runtime.repo.list_social_audit("qq_bot_elaina_lab").unwrap();
         assert_eq!(audit.len(), 1);
         assert_eq!(audit[0].action, SocialAuditAction::EventReceived);
         assert_eq!(audit[0].reason, "Inbound event received");
@@ -542,10 +536,7 @@ mod e2e_tests {
             memory_policy: SocialMemoryPolicy::default(),
             rate_limits: ConnectorRateLimits::default(),
         };
-        runtime
-            .repo
-            .save_social_connector_policy(&policy)
-            .unwrap();
+        runtime.repo.save_social_connector_policy(&policy).unwrap();
 
         // Even a trusted private DM event should NOT go to long-term memory
         // under the default policy
@@ -575,10 +566,7 @@ mod e2e_tests {
             memory_policy: SocialMemoryPolicy::TrustedPrivateSummary,
             rate_limits: ConnectorRateLimits::default(),
         };
-        runtime
-            .repo
-            .save_social_connector_policy(&policy)
-            .unwrap();
+        runtime.repo.save_social_connector_policy(&policy).unwrap();
 
         let loaded = runtime
             .repo
@@ -607,10 +595,7 @@ mod e2e_tests {
             memory_policy: SocialMemoryPolicy::default(),
             rate_limits: ConnectorRateLimits::default(),
         };
-        runtime
-            .repo
-            .save_social_connector_policy(&policy)
-            .unwrap();
+        runtime.repo.save_social_connector_policy(&policy).unwrap();
 
         let status = ConnectorStatus {
             connector_id: "qq_temp_conn".into(),
@@ -624,10 +609,7 @@ mod e2e_tests {
             outbound_sent: 0,
             error: None,
         };
-        runtime
-            .repo
-            .save_social_connector_status(&status)
-            .unwrap();
+        runtime.repo.save_social_connector_status(&status).unwrap();
 
         // Ingest an event to create inbox + audit data
         let event = SocialInboundEvent {
@@ -651,7 +633,10 @@ mod e2e_tests {
         // Delete the connector
         runtime.repo.purge_social_inbox("qq_temp_conn").unwrap();
         runtime.repo.purge_social_drafts("qq_temp_conn").unwrap();
-        runtime.repo.delete_social_connector("qq_temp_conn").unwrap();
+        runtime
+            .repo
+            .delete_social_connector("qq_temp_conn")
+            .unwrap();
 
         // Verify cleanup
         let policy_after = runtime
@@ -666,10 +651,7 @@ mod e2e_tests {
             .unwrap();
         assert!(status_after.is_none());
 
-        let inbox_after = runtime
-            .repo
-            .count_social_inbox("qq_temp_conn")
-            .unwrap();
+        let inbox_after = runtime.repo.count_social_inbox("qq_temp_conn").unwrap();
         assert_eq!(inbox_after, 0);
     }
 
@@ -737,7 +719,11 @@ mod e2e_tests {
         runtime.repo.save_social_draft(&draft).unwrap();
 
         // Happy path: Pending → Approved
-        let mut d = runtime.repo.get_social_draft("draft_sm_test").unwrap().unwrap();
+        let mut d = runtime
+            .repo
+            .get_social_draft("draft_sm_test")
+            .unwrap()
+            .unwrap();
         assert_eq!(d.status, DraftStatus::Pending);
         d.status = DraftStatus::Approved;
         runtime.repo.save_social_draft(&d).unwrap();
@@ -770,7 +756,11 @@ mod e2e_tests {
             status: DraftStatus::Pending,
         };
         runtime.repo.save_social_draft(&draft2).unwrap();
-        let mut d2 = runtime.repo.get_social_draft("draft_sm_reject").unwrap().unwrap();
+        let mut d2 = runtime
+            .repo
+            .get_social_draft("draft_sm_reject")
+            .unwrap()
+            .unwrap();
         d2.status = DraftStatus::Rejected;
         runtime.repo.save_social_draft(&d2).unwrap();
         assert_eq!(

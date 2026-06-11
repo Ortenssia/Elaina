@@ -160,32 +160,32 @@ pub fn parse_bilingual(raw: &str, target_voice_lang: &str) -> ParsedReply {
         voice.clone()
     } else {
         match voice_language.as_str() {
-        "zh" => {
-            if zh.is_empty() {
-                ja.clone()
-            } else {
-                zh.clone()
+            "zh" => {
+                if zh.is_empty() {
+                    ja.clone()
+                } else {
+                    zh.clone()
+                }
             }
-        }
-        "en" => {
-            if en.is_empty() {
-                if !zh.is_empty() {
+            "en" => {
+                if en.is_empty() {
+                    if !zh.is_empty() {
+                        zh.clone()
+                    } else {
+                        ja.clone()
+                    }
+                } else {
+                    en.clone()
+                }
+            }
+            _ => {
+                if ja.is_empty() {
                     zh.clone()
                 } else {
                     ja.clone()
                 }
-            } else {
-                en.clone()
             }
         }
-        _ => {
-            if ja.is_empty() {
-                zh.clone()
-            } else {
-                ja.clone()
-            }
-        }
-    }
     };
     let action_labels = action_text
         .split(',')
@@ -432,8 +432,8 @@ impl BilingualStreamParser {
 
 fn strip_partial_tag(s: &str) -> String {
     let possible_prefixes = [
-        "【MOOD", "【JA", "【ZH", "【EN", "[MOOD", "[JA", "[ZH", "[EN", "JA:", "JP:", "ZH:", "CN:", "EN:", "US:", "日文:",
-        "日语:", "中文:", "国语:", "英文:", "英语:",
+        "【MOOD", "【JA", "【ZH", "【EN", "[MOOD", "[JA", "[ZH", "[EN", "JA:", "JP:", "ZH:", "CN:",
+        "EN:", "US:", "日文:", "日语:", "中文:", "国语:", "英文:", "英语:",
     ];
     for prefix in &possible_prefixes {
         if s.ends_with(prefix) {

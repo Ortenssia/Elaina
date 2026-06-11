@@ -3,9 +3,7 @@
 //!         social_account_drafts, social_account_audit
 
 use crate::interface::command::AppCommand;
-use crate::interface::social_account::{
-    SocialAuditEntry, SocialInboundEvent, SocialOutboundDraft,
-};
+use crate::interface::social_account::{SocialAuditEntry, SocialInboundEvent, SocialOutboundDraft};
 use crate::{AppError, Result};
 
 use super::super::helpers::payload_str;
@@ -68,22 +66,28 @@ impl super::super::AppRuntime {
 
     /// Read bounded inbox for a connector.
     fn read_social_account_inbox(&self, connector_id: &str) -> Result<serde_json::Value> {
-        let events: Vec<SocialInboundEvent> =
-            self.repo.list_social_inbox(connector_id).unwrap_or_default();
+        let events: Vec<SocialInboundEvent> = self
+            .repo
+            .list_social_inbox(connector_id)
+            .unwrap_or_default();
         Ok(serde_json::to_value(events).map_err(AppError::from)?)
     }
 
     /// Read drafts for a connector.
     fn read_social_account_drafts(&self, connector_id: &str) -> Result<serde_json::Value> {
-        let drafts: Vec<SocialOutboundDraft> =
-            self.repo.list_social_drafts(connector_id).unwrap_or_default();
+        let drafts: Vec<SocialOutboundDraft> = self
+            .repo
+            .list_social_drafts(connector_id)
+            .unwrap_or_default();
         Ok(serde_json::to_value(drafts).map_err(AppError::from)?)
     }
 
     /// Read audit trail for a connector.
     fn read_social_account_audit(&self, connector_id: &str) -> Result<serde_json::Value> {
-        let entries: Vec<SocialAuditEntry> =
-            self.repo.list_social_audit(connector_id).unwrap_or_default();
+        let entries: Vec<SocialAuditEntry> = self
+            .repo
+            .list_social_audit(connector_id)
+            .unwrap_or_default();
         Ok(serde_json::to_value(entries).map_err(AppError::from)?)
     }
 }

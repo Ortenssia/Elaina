@@ -1,8 +1,8 @@
 use chrono::Utc;
+use elaina_core::infra::loader::bootstrap::bootstrap;
 use elaina_core::interface::bus::EventBus;
 use elaina_core::interface::command::{AppCommand, CommandKind};
 use elaina_core::interface::CommandHandler;
-use elaina_core::infra::loader::bootstrap::bootstrap;
 
 #[tokio::main]
 async fn main() -> elaina_core::Result<()> {

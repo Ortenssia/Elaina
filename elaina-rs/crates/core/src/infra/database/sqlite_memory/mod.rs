@@ -2,8 +2,8 @@ mod security;
 mod social_account;
 mod task;
 
-use security::query_as_json;
 use rusqlite::params;
+use security::query_as_json;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -324,7 +324,6 @@ impl MemoryRepo for SQLiteMemoryRepository {
         }))
     }
 
-
     fn clear_memory(
         &self,
         dialogue_history: bool,
@@ -554,7 +553,6 @@ impl AppObject for SQLiteMemoryRepository {
         &self.metadata
     }
 }
-
 
 #[cfg(test)]
 mod tests {

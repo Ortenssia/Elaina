@@ -103,7 +103,9 @@ pub fn recover_orphaned_sessions(sessions_root: &Path) -> Vec<SessionRecoveryRes
 }
 
 /// Attempt to recover a single session from its session.json.
-fn recover_session(session_file: &Path) -> Result<SessionRecoveryResult, Box<dyn std::error::Error>> {
+fn recover_session(
+    session_file: &Path,
+) -> Result<SessionRecoveryResult, Box<dyn std::error::Error>> {
     let raw = fs::read_to_string(session_file)?;
     let mut session: Value = serde_json::from_str(&raw)?;
     let snapshot: CodingSessionSnapshot = serde_json::from_str(&raw)?;
@@ -216,10 +218,7 @@ fn recover_session(session_file: &Path) -> Result<SessionRecoveryResult, Box<dyn
             }),
         );
     }
-    fs::write(
-        session_file,
-        serde_json::to_string_pretty(&session)?,
-    )?;
+    fs::write(session_file, serde_json::to_string_pretty(&session)?)?;
 
     Ok(SessionRecoveryResult {
         session_id,
@@ -267,7 +266,8 @@ mod tests {
 
     #[test]
     fn recovery_skips_terminal_sessions() {
-        let tmp = std::env::temp_dir().join(format!("elaina_ca_recovery_term_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("elaina_ca_recovery_term_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
@@ -296,7 +296,8 @@ mod tests {
 
     #[test]
     fn recovery_detects_dead_pid() {
-        let tmp = std::env::temp_dir().join(format!("elaina_ca_recovery_dead_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("elaina_ca_recovery_dead_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
@@ -337,10 +338,9 @@ mod tests {
         );
 
         // Verify session.json was updated.
-        let updated: Value = serde_json::from_str(
-            &fs::read_to_string(running_dir.join("session.json")).unwrap(),
-        )
-        .unwrap();
+        let updated: Value =
+            serde_json::from_str(&fs::read_to_string(running_dir.join("session.json")).unwrap())
+                .unwrap();
         assert_eq!(updated["status"], "failed");
         assert_eq!(updated["terminal_cause"]["kind"], "lost_process");
         assert!(updated.get("recovery").is_some());
@@ -350,7 +350,8 @@ mod tests {
 
     #[test]
     fn recovery_detects_no_pid_session() {
-        let tmp = std::env::temp_dir().join(format!("elaina_ca_recovery_nopid_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("elaina_ca_recovery_nopid_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 

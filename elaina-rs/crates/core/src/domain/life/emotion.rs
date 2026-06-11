@@ -16,8 +16,8 @@ pub struct EmotionVector {
 impl Default for EmotionVector {
     fn default() -> Self {
         Self {
-            valence: 0.2,  // slightly positive baseline
-            arousal: 0.3,  // calm but alert
+            valence: 0.2, // slightly positive baseline
+            arousal: 0.3, // calm but alert
         }
     }
 }

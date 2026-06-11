@@ -103,4 +103,3 @@ pub fn session_cancelled_event(
         "adapter": adapter_id,
     }))
 }
-
