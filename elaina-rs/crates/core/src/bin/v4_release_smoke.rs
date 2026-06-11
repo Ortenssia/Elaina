@@ -1,5 +1,6 @@
 use chrono::Utc;
 use elaina_core::infra::loader::bootstrap::bootstrap;
+use elaina_core::infra::loader::paths::require_live_state_smoke_opt_in;
 use elaina_core::interface::bus::EventBus;
 use elaina_core::interface::command::{AppCommand, CommandKind};
 use elaina_core::interface::CommandHandler;
@@ -11,6 +12,7 @@ async fn main() -> elaina_core::Result<()> {
         .with_target(false)
         .init();
 
+    require_live_state_smoke_opt_in("v4_release_smoke")?;
     let (event_bus, _rx) = EventBus::new(128);
     let context = bootstrap(event_bus).await?;
     let command = AppCommand::new(

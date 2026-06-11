@@ -32,11 +32,12 @@ async fn main() -> Result<()> {
 
     let (event_bus, _rx) = EventBus::new(16);
     let repo = Arc::new(SQLiteMemoryRepository::new_in_memory()?);
-    let runtime = AppRuntime::new(
+    let runtime = AppRuntime::new_with_root(
         RuntimeConfig::default(),
         repo,
         event_bus,
         Arc::new(VfsMount::new()),
+        &root,
     );
 
     let discovered = scan_plugins(&root)?;

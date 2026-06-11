@@ -30,7 +30,11 @@ mod e2e_tests {
         let (event_bus, _rx) = crate::interface::bus::EventBus::new(128);
         let vfs_mount = Arc::new(crate::infra::vfs::VfsMount::new());
         let config = Default::default();
-        AppRuntime::new(config, repo, event_bus, vfs_mount)
+        let root = std::env::temp_dir().join(format!(
+            "elaina_social_account_test_{}",
+            crate::interface::new_protocol_id("root")
+        ));
+        AppRuntime::new_with_root(config, repo, event_bus, vfs_mount, &root)
     }
 
     // ── DTO round-trip tests ───────────────────────────────────────────

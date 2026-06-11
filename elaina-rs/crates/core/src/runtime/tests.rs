@@ -162,18 +162,60 @@ impl CommandHandler for AsyncAcceptedHandler {
 }
 
 fn test_runtime() -> (Arc<AppRuntime>, tokio::sync::broadcast::Receiver<AppEvent>) {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_runtime_test_{}",
+        crate::interface::new_protocol_id("root")
+    ));
+    test_runtime_at(&root)
+}
+
+fn test_runtime_at(
+    root: &std::path::Path,
+) -> (Arc<AppRuntime>, tokio::sync::broadcast::Receiver<AppEvent>) {
     let (event_bus, rx) = EventBus::new(16);
     let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
-    let runtime = Arc::new(AppRuntime::new(
+    let runtime = Arc::new(AppRuntime::new_with_root(
         RuntimeConfig::default(),
         repo,
         event_bus,
         Arc::new(crate::infra::vfs::VfsMount::new()),
+        root,
     ));
     runtime
         .scheduler
         .set_enabled("idle_proactive_greeting", true);
     (runtime, rx)
+}
+
+#[test]
+fn runtime_fixture_does_not_touch_production_style_life_state() {
+    let parent = std::env::temp_dir().join(format!(
+        "elaina_runtime_isolation_{}",
+        crate::interface::new_protocol_id("root")
+    ));
+    let live_state = parent
+        .join("live")
+        .join("Characters")
+        .join("Elaina")
+        .join("World")
+        .join("Life")
+        .join("life_state.json");
+    std::fs::create_dir_all(live_state.parent().unwrap()).unwrap();
+    let sentinel = b"{\"sentinel\":\"production-state\"}";
+    std::fs::write(&live_state, sentinel).unwrap();
+
+    let (runtime, _rx) = test_runtime_at(&parent.join("fixture"));
+    runtime.tick_lumos();
+
+    assert_eq!(std::fs::read(&live_state).unwrap(), sentinel);
+    assert!(parent
+        .join("fixture")
+        .join("Characters")
+        .join("Elaina")
+        .join("World")
+        .join("Life")
+        .join("life_state.json")
+        .exists());
 }
 
 #[test]
@@ -1259,11 +1301,16 @@ async fn runtime_restores_tasks_and_action_plans_from_repo() {
         .await
         .unwrap();
 
-    let restored = AppRuntime::new(
+    let restored_root = std::env::temp_dir().join(format!(
+        "elaina_runtime_restore_test_{}",
+        crate::interface::new_protocol_id("root")
+    ));
+    let restored = AppRuntime::new_with_root(
         RuntimeConfig::default(),
         runtime.repo.clone(),
         runtime.event_bus.clone(),
         Arc::new(crate::infra::vfs::VfsMount::new()),
+        &restored_root,
     );
 
     assert!(restored.tasks.get("task_persist").is_some());

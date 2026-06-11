@@ -37,6 +37,20 @@ pub fn get_elaina_world_dir() -> PathBuf {
     get_characters_dir().join("Elaina").join("World")
 }
 
+/// Full-bootstrap smoke tools can touch live scheduler, database, or LifeState
+/// files. Require an explicit opt-in so ordinary smoke runs remain non-live.
+pub fn require_live_state_smoke_opt_in(smoke_name: &str) -> crate::Result<()> {
+    let allowed = std::env::var("ELAINA_ALLOW_LIVE_STATE_SMOKE")
+        .map(|value| value == "1")
+        .unwrap_or(false);
+    if allowed {
+        return Ok(());
+    }
+    Err(crate::AppError::Other(format!(
+        "{smoke_name} uses the live project root; set ELAINA_ALLOW_LIVE_STATE_SMOKE=1 to run it deliberately"
+    )))
+}
+
 pub fn list_available_skins() -> Vec<(String, String)> {
     let clothing = get_characters_dir().join("Elaina").join("Clothing");
     let mut skins = Vec::new();
