@@ -239,8 +239,8 @@ For each capability: verify that the actual side effect occurred (not just the L
 - **Commit**: Pending.
 
 ### Step 3: Remove web_search shortcut
-- **Changed**: Pending implementation.
-- **Verified**: Pending implementation.
+- **Changed**: `service.rs:482-532` — removed direct `web_search()` call and `search_keywords` list. Web search now happens through LLM tool_call → `dispatch_capability_via_runtime` → Runtime ObjectEvent → frontend bubble.
+- **Verified**: `cargo build` ok, `cargo test -p elaina-core --lib` — 389 passed
 - **Commit**: Pending.
 
 ### Step 4: TTS fallback

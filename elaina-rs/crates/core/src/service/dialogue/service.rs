@@ -480,47 +480,6 @@ impl DialogueService {
         let has_tool_intent = tool_keywords.iter().any(|kw| prompt_lower.contains(kw));
 
         if has_tool_intent {
-            let mut final_audio_context = audio_context.to_string();
-
-            // Check for web search intent
-            let search_keywords = vec![
-                "搜索",
-                "上网",
-                "联网",
-                "查一下",
-                "查找",
-                "网络",
-                "网页",
-                "网站",
-                "新闻",
-                "最新",
-                "当前",
-                "今天",
-                "现在",
-                "资料",
-                "来源",
-                "链接",
-                "价格",
-                "天气",
-                "search",
-                "web",
-                "internet",
-                "latest",
-                "news",
-            ];
-            let has_search_intent = search_keywords.iter().any(|kw| prompt_lower.contains(kw));
-            if has_search_intent {
-                let search_result = crate::service::agent::tools::web_search(user_prompt).await;
-                if !search_result.starts_with("Error") && !search_result.is_empty() {
-                    final_audio_context = format!(
-                        "{}\n\n[网络搜索结果]\n{}",
-                        final_audio_context, search_result
-                    )
-                    .trim()
-                    .to_string();
-                }
-            }
-
             let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
             let prompt = build_dialogue_prompt(
                 &config,
@@ -528,7 +487,7 @@ impl DialogueService {
                 &mem_ctx,
                 user_prompt,
                 vision_context,
-                &final_audio_context,
+                audio_context,
             );
 
             // Build the LLM-facing tool list only from governed capabilities.
