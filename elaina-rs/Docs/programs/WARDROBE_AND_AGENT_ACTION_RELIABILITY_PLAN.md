@@ -3,7 +3,7 @@
 ## Status
 
 - Plan date: 2026-06-12
-- State: Close-out remediation in progress
+- State: Implementation and build complete; native visual acceptance blocked
 - Owner surfaces: Settings, companion runtime state, dialogue routing, agent capabilities
 - Related historical plan: `AGENT_CAPABILITY_RUNTIME_FIX_PLAN.md`
 
@@ -652,3 +652,65 @@ Final close-out must record:
 ### Commit
 
 - Commit: `fix(dialogue): stream governed tool responses`
+
+## Close-out Update 4: Final Build and Runtime Evidence
+
+### Completed
+
+- Rebuilt the Web client and all protocol, managed-window, speech lifecycle,
+  release, Linux compatibility, and core-boundary gates passed.
+- Rebuilt both native Tauri artifacts:
+  - debug:
+    `E:\Elaina\elaina-rs\target\debug\elaina-tauri.exe`
+  - release:
+    `E:\Elaina\elaina-rs\target\release\elaina-tauri.exe`
+- Launched the exact debug artifact from the workspace root. A visible launch
+  remained alive for the full 60-second observation interval, emitted no
+  stderr, and logged normal isolated WebView2 initialization.
+- Verified the persisted `agent.elaina.default` profile contains both
+  `capability.change_avatar_skin` and `capability.read_system_time`.
+
+### Final Verification
+
+- `npm run build`: passed.
+- `cargo check --workspace`: passed.
+- `cargo tauri build --debug`: passed.
+- `cargo tauri build`: passed.
+- `cargo test -p elaina-core`: 425 passed, 7 ignored.
+- Debug SHA-256:
+  `2CEDADB95A834148EA00FCF03C5863E887F4C7EEE91355A2225880C59759B0FE`.
+- Release SHA-256:
+  `F3EE071A55D06A1C4A834F11454F5B98F7AA8B8E6368A82A8C543C63CADC1F27`.
+- Accepted process path for the runtime smoke:
+  `E:\Elaina\elaina-rs\target\debug\elaina-tauri.exe`.
+
+### Native Acceptance Blocker
+
+- Windows Computer Use failed during bootstrap because its bundled
+  `@oai/sky` package does not export the required internal Windows client
+  subpath.
+- Therefore no reliable UI clicks or screenshots could be performed for:
+  visible Settings wardrobe replacement, Save/reopen/restart appearance,
+  agent-triggered visible replacement, exact displayed system time, or
+  progressive token rendering.
+- These scenarios remain explicitly unverified rather than being inferred from
+  build or backend evidence.
+
+### Startup Decision
+
+- Startup debug remains at SHA-256
+  `8F1C9FBD15F00877ABA5B210C73CF3FC4130D3486C6ADACBC837F3F67D6BDA62`.
+- Startup release remains at SHA-256
+  `8EE92029C73025ACF40CD93D6C6EF9C9B70D26FE7759333FA3892D6C889C129B`.
+- Both differ from the newly built sources.
+- Startup synchronization is intentionally deferred because the engineering
+  guide requires native acceptance before deployment. Copying the binaries now
+  would turn an unverified visual/runtime result into the default startup
+  version.
+
+### Close-out Commits
+
+- `60292d9` `fix(agent): migrate safe default profile capabilities`
+- `0024d9a` `fix(wardrobe): unify authoritative skin changes`
+- `ee5234b` `fix(dialogue): stream governed tool responses`
+- Final evidence record: `docs(runtime): record wardrobe close-out evidence`
