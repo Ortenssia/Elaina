@@ -335,23 +335,126 @@ fn select_skin_candidate(
             .ok_or_else(|| "No valid skin assets are available".to_string());
     }
 
-    candidates
-        .iter()
-        .find(|path| {
-            let folder_name = path
+    // Load wardrobe descriptors to check explicit aliases/display names/keywords
+    let wardrobe =
+        crate::infra::loader::character::CharacterDescriptor::load_from_dir(character_dir)
+            .map(|desc| desc.wardrobe)
+            .unwrap_or_default();
+
+    // Helper to extract the relative path and find the corresponding OutfitDescriptor
+    let find_outfit = |candidate: &std::path::Path| {
+        let candidate_folder = candidate
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .map(|name| name.to_string_lossy().to_lowercase())?;
+        wardrobe.iter().find(|outfit| {
+            std::path::Path::new(&outfit.render_config.model_path)
                 .parent()
                 .and_then(|parent| parent.file_name())
-                .map(|name| name.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            let file_name = path
-                .file_name()
-                .map(|name| name.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            folder_name.contains(&requested) || file_name.contains(&requested)
+                .map(|name| name.to_string_lossy().to_lowercase() == candidate_folder)
+                .unwrap_or(false)
         })
-        .cloned()
-        .ok_or_else(|| {
-            let available_names: Vec<String> = candidates
+    };
+
+    // Rank 1: Exact folder name match
+    let mut rank1_matches = Vec::new();
+    // Rank 2: Exact filename stem match
+    let mut rank2_matches = Vec::new();
+    // Rank 3: Explicit configured alias/name/display_name/keyword match
+    let mut rank3_matches = Vec::new();
+    // Rank 4: Unique normalized fuzzy/substring match
+    let mut rank4_matches = Vec::new();
+
+    for candidate in candidates {
+        let folder_name = candidate
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .map(|name| name.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let file_stem = candidate
+            .file_stem()
+            .map(|name| name.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+
+        if folder_name == requested {
+            rank1_matches.push(candidate.clone());
+        }
+        if file_stem == requested {
+            rank2_matches.push(candidate.clone());
+        }
+
+        if let Some(outfit) = find_outfit(candidate) {
+            let id = outfit.id.trim().to_lowercase();
+            let name = outfit.name.trim().to_lowercase();
+            let display_name = outfit.display_name.trim().to_lowercase();
+            if id == requested
+                || name == requested
+                || display_name == requested
+                || outfit
+                    .keywords
+                    .iter()
+                    .any(|k| k.trim().to_lowercase() == requested)
+            {
+                rank3_matches.push(candidate.clone());
+            }
+
+            if folder_name.contains(&requested)
+                || file_stem.contains(&requested)
+                || id.contains(&requested)
+                || name.contains(&requested)
+                || display_name.contains(&requested)
+                || outfit
+                    .keywords
+                    .iter()
+                    .any(|k| k.trim().to_lowercase().contains(&requested))
+            {
+                rank4_matches.push(candidate.clone());
+            }
+        } else {
+            if folder_name.contains(&requested) || file_stem.contains(&requested) {
+                rank4_matches.push(candidate.clone());
+            }
+        }
+    }
+
+    if !rank1_matches.is_empty() {
+        if rank1_matches.len() == 1 {
+            return Ok(rank1_matches[0].clone());
+        } else {
+            return Err(format!(
+                "Ambiguous match: multiple exact folder names match '{}'",
+                requested_skin
+            ));
+        }
+    }
+
+    if !rank2_matches.is_empty() {
+        if rank2_matches.len() == 1 {
+            return Ok(rank2_matches[0].clone());
+        } else {
+            return Err(format!(
+                "Ambiguous match: multiple exact filename stems match '{}'",
+                requested_skin
+            ));
+        }
+    }
+
+    if !rank3_matches.is_empty() {
+        if rank3_matches.len() == 1 {
+            return Ok(rank3_matches[0].clone());
+        } else {
+            return Err(format!(
+                "Ambiguous match: multiple explicit aliases match '{}'",
+                requested_skin
+            ));
+        }
+    }
+
+    if !rank4_matches.is_empty() {
+        if rank4_matches.len() == 1 {
+            return Ok(rank4_matches[0].clone());
+        } else {
+            let matches_names: Vec<String> = rank4_matches
                 .iter()
                 .filter_map(|path| {
                     path.parent()
@@ -359,12 +462,28 @@ fn select_skin_candidate(
                         .map(|name| name.to_string_lossy().into_owned())
                 })
                 .collect();
-            format!(
-                "No matching skin found for '{}'. Available skins: {:?}",
+            return Err(format!(
+                "Ambiguous match for '{}': multiple options match. Did you mean one of: {:?}",
                 requested_skin.trim(),
-                available_names
-            )
+                matches_names
+            ));
+        }
+    }
+
+    // No matches found
+    let available_names: Vec<String> = candidates
+        .iter()
+        .filter_map(|path| {
+            path.parent()
+                .and_then(|parent| parent.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
         })
+        .collect();
+    Err(format!(
+        "No matching skin found for '{}'. Available skins: {:?}",
+        requested_skin.trim(),
+        available_names
+    ))
 }
 
 async fn change_avatar_skin(skin_name: &str, runtime: &crate::runtime::AppRuntime) -> String {
@@ -415,7 +534,23 @@ async fn change_avatar_skin(skin_name: &str, runtime: &crate::runtime::AppRuntim
         .read()
         .map(|state| state.effective_skin.clone())
         .unwrap_or_default();
-    let selected_path =
+    let selected_path = if skin_name == "back" {
+        let prev = runtime
+            .wardrobe_state
+            .read()
+            .map(|state| state.previous_committed_skin.clone())
+            .unwrap_or_default();
+        match prev {
+            Some(skin) => character_dir.join(skin),
+            None => {
+                return serde_json::json!({
+                    "success": false,
+                    "error": "No previous committed skin to go back to",
+                })
+                .to_string();
+            }
+        }
+    } else {
         match select_skin_candidate(&candidates, &character_dir, &current_skin, skin_name) {
             Ok(path) => path,
             Err(error) => {
@@ -425,7 +560,8 @@ async fn change_avatar_skin(skin_name: &str, runtime: &crate::runtime::AppRuntim
                 })
                 .to_string()
             }
-        };
+        }
+    };
 
     let rel_path = match relative_skin_path(&character_dir, &selected_path) {
         Some(path) => path,
@@ -449,13 +585,14 @@ async fn change_avatar_skin(skin_name: &str, runtime: &crate::runtime::AppRuntim
         }
     };
 
-    let skin_stem = selected_path
-        .file_stem()
+    let skin_name = selected_path
+        .parent()
+        .and_then(|parent| parent.file_name())
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
 
-    result["skin_name"] = serde_json::Value::String(skin_stem);
+    result["skin_name"] = serde_json::Value::String(skin_name);
     result.to_string()
 }
 
@@ -599,9 +736,15 @@ mod tests {
     use super::{relative_skin_path, select_skin_candidate};
     use std::path::PathBuf;
 
+    fn get_test_character_dir() -> PathBuf {
+        crate::infra::loader::paths::get_project_root()
+            .join("Characters")
+            .join("Elaina")
+    }
+
     #[test]
     fn unspecified_skin_selects_a_different_portable_path() {
-        let character_dir = PathBuf::from("Characters").join("Elaina");
+        let character_dir = get_test_character_dir();
         let current = character_dir.join("Clothing").join("书店").join("书店.psd");
         let alternate = character_dir
             .join("Clothing")
@@ -621,7 +764,7 @@ mod tests {
 
     #[test]
     fn named_skin_matches_folder_name() {
-        let character_dir = PathBuf::from("Characters").join("Elaina");
+        let character_dir = get_test_character_dir();
         let expected = character_dir
             .join("Clothing")
             .join("咖啡店")
@@ -636,5 +779,56 @@ mod tests {
                 .expect("named selection"),
             expected
         );
+    }
+
+    #[test]
+    fn overlapping_names_prefer_exact_match() {
+        let character_dir = get_test_character_dir();
+        let exact_skin = character_dir.join("Clothing").join("私服").join("私服.psd");
+        let overlap_skin = character_dir
+            .join("Clothing")
+            .join("学院私服")
+            .join("学院私服.psd");
+        let candidates = vec![overlap_skin, exact_skin.clone()];
+
+        // Requesting "私服" should exactly match the "私服" folder, not "学院私服"
+        let selected = select_skin_candidate(&candidates, &character_dir, "", "私服")
+            .expect("exact selection");
+        assert_eq!(selected, exact_skin);
+    }
+
+    #[test]
+    fn ambiguous_fuzzy_matches_rejected() {
+        let character_dir = get_test_character_dir();
+        let skin1 = character_dir.join("Clothing").join("私服").join("私服.psd");
+        let skin2 = character_dir
+            .join("Clothing")
+            .join("学院私服")
+            .join("学院私服.psd");
+        let candidates = vec![skin1, skin2];
+
+        // Requesting "私" matches both "私服" and "学院私服" fuzzy, so it's ambiguous
+        let result = select_skin_candidate(&candidates, &character_dir, "", "私");
+        assert!(result.is_err());
+        let err_msg = result.err().unwrap();
+        assert!(err_msg.contains("Ambiguous match"));
+    }
+
+    #[test]
+    fn alias_configured_matches_resolved() {
+        let character_dir = get_test_character_dir();
+        // "学院制服" is the display_name of "school_uniform", whose model_path is ".../学院私服/学院私服.psd"
+        let expected = character_dir
+            .join("Clothing")
+            .join("学院私服")
+            .join("学院私服.psd");
+        let candidates = vec![
+            character_dir.join("Clothing").join("私服").join("私服.psd"),
+            expected.clone(),
+        ];
+
+        let selected = select_skin_candidate(&candidates, &character_dir, "", "学院制服")
+            .expect("alias selection");
+        assert_eq!(selected, expected);
     }
 }

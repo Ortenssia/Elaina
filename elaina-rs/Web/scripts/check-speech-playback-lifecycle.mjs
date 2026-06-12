@@ -18,6 +18,14 @@ import {
   splitVoiceSyncSegments,
   voiceSyncRevealCount,
 } from "../src/Service/voiceSyncReveal.ts";
+import {
+  CAPABILITY_BUBBLE_MAX_ACTIVE_MS,
+  CAPABILITY_BUBBLE_MIN_VISIBLE_MS,
+  CAPABILITY_BUBBLE_TERMINAL_VISIBLE_MS,
+  capabilityBubbleRemovalDelay,
+} from "../src/Service/capabilityBubbleLifecycle.ts";
+import { acceptsVoiceTextOutcome } from "../src/Service/voiceTextOutcome.ts";
+import { objectCapabilityOperationId } from "../src/Service/objectEvents.ts";
 
 const run = (...events) =>
   events.reduce(transitionSpeechPlaybackPhase, "idle");
@@ -162,6 +170,28 @@ assert.equal(voiceSyncRevealCount(revealSegments.length, 1.7, 9), 2);
 assert.equal(voiceSyncRevealCount(revealSegments.length, 3, 9), 2);
 assert.equal(voiceSyncRevealCount(revealSegments.length, 6, 9), 3);
 assert.equal(voiceSyncRevealCount(revealSegments.length, 9, 9), 3);
+
+assert.equal(
+  capabilityBubbleRemovalDelay(1000, 1100),
+  CAPABILITY_BUBBLE_MIN_VISIBLE_MS - 100,
+);
+assert.equal(
+  capabilityBubbleRemovalDelay(1000, 5000),
+  CAPABILITY_BUBBLE_TERMINAL_VISIBLE_MS,
+);
+assert.equal(CAPABILITY_BUBBLE_MAX_ACTIVE_MS, 15000);
+
+assert.equal(acceptsVoiceTextOutcome("turn-1", "turn-1"), true);
+assert.equal(acceptsVoiceTextOutcome("turn-old", "turn-new"), false);
+assert.equal(acceptsVoiceTextOutcome("turn-late", null), false);
+assert.equal(acceptsVoiceTextOutcome(undefined, "turn-1"), true);
+assert.equal(
+  objectCapabilityOperationId({
+    id: "evt-1",
+    causation_id: "cmd-capability-1",
+  }),
+  "cmd-capability-1",
+);
 
 const bubbleScroll = { scrollTop: 0, scrollHeight: 480 };
 followLatestBubbleText(bubbleScroll);

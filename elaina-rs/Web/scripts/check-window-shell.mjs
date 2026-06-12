@@ -176,6 +176,14 @@ if (!/isFullScreenOverlay:\s*showSettings\s*\|\|\s*showPlatform\s*\|\|\s*loading
   violations.push("Main overlay hit-region expression changed; review window state separation");
 }
 
+if (!/settings:\s*\{[\s\S]*?width:\s*700,[\s\S]*?height:\s*580,[\s\S]*?always_on_top:\s*false/.test(files.managedWindows)) {
+  violations.push("settings window must remain compact and non-topmost");
+}
+
+if (!/platform:\s*\{[\s\S]*?always_on_top:\s*true/.test(files.managedWindows)) {
+  violations.push("dialogue platform topmost behavior changed unexpectedly");
+}
+
 if (violations.length > 0) {
   console.error("Window shell check failed:");
   for (const violation of violations) {

@@ -2194,3 +2194,553 @@ Remaining risks/follow-up:
   closest supported style while preserving the outfit speed and style weight.
 
 Commit: `fix(wardrobe): align outfit personas with artwork`.
+
+## Agent Action, Capability Feedback, And Voice Completion Remediation (2026-06-12)
+
+### Purpose
+
+Close the remaining user-visible reliability gaps found after the wardrobe and
+outfit-profile work:
+
+1. The Settings window must not unintentionally block interaction with the rest
+   of the desktop because its transparent always-on-top WebView covers the
+   physical screen.
+2. An exact outfit request such as `私服` must select that outfit rather than a
+   longer name such as `学院私服`.
+3. Follow-up commands such as `再换另外一套` must execute the governed wardrobe
+   capability instead of continuing with unsupported role-play narration.
+4. A governed capability invocation must produce a dedicated, perceptible
+   activity bubble.
+5. Voice-synchronized dialogue must wait for an explicit voice outcome rather
+   than silently falling back to a complete Chinese text bubble after a fixed
+   short timeout.
+
+### Architecture Context
+
+Documents read before this remediation:
+
+- `Docs/README.md`
+- `Docs/ENGINEERING_GUIDE.md`
+- This active planning record
+
+Applicable constraints:
+
+- Capability admission remains owned by the active `AgentProfile`, and
+  execution remains governed by `AppRuntime`.
+- Deterministic product commands may resolve intent before model planning, but
+  they must not bypass capability authorization, lifecycle events, or audit.
+- Durable wardrobe and speech state remains backend/runtime-owned. Frontend
+  state is a disposable projection.
+- TTS completion must use typed lifecycle outcomes rather than timing guesses.
+- Window behavior must remain portable and expose deliberate platform fallback
+  instead of assuming Windows-only transparency or input semantics.
+- Every implementation step requires scoped verification, a result-record
+  update, and a commit before the next step starts.
+
+### Diagnosis Baseline
+
+#### Confirmed
+
+1. `select_skin_candidate` sorts candidates and returns the first folder or
+   filename containing the requested text. In ordinal order, `学院私服` precedes
+   `私服`, so requesting `私服` deterministically selects the wrong outfit.
+2. Existing wardrobe tests cover a unique named match and an unspecified
+   alternative, but not overlapping names or ambiguous fuzzy matches.
+3. Every governed dialogue turn receives the admitted tool schemas, but
+   execution occurs only when the model emits `tool_calls`. A no-tool model
+   response immediately continues as ordinary dialogue.
+4. Short-term assistant history is reconstructed with `ACTION=none`; previous
+   tool calls, tool results, and the selected outfit are not represented as
+   reliable action state for follow-up phrases.
+5. Runtime evidence for `再换另外一套` shows ordinary synthesized role-play that
+   invents an unavailable pale-blue dress rather than a wardrobe capability
+   result.
+6. Capability start events add a bubble, but capability completion schedules
+   removal after 300 ms. The first dialogue token also clears every capability
+   bubble, and the container is visible only while status is `thinking`.
+7. The component-local `MIN_DISPLAY = 800` code does not control parent removal
+   and therefore does not enforce a minimum visible duration.
+8. The backend emits dialogue `StreamFinished` before voice validation and any
+   asynchronous rewrite complete.
+9. The frontend waits 1.8 seconds for `voice_text_ready`; timeout, empty voice
+   text, speech failure, cancellation, or an empty WAV all converge on
+   `revealFullText()` without a distinct user-visible reason.
+10. The Settings managed window is transparent, resizable, always on top, and
+    fills its entire WebView with pointer-active content. At common high-DPI
+    scaling its physical bounds can cover most or all of the screen, and
+    transparent pixels still receive input.
+
+#### Uncertainty To Resolve During Implementation
+
+- The reported Settings symptom may mean either that the separate Settings
+  window blocks clicks to applications behind it or that controls inside the
+  Settings window become unresponsive except for Quit. No Elaina process was
+  running during diagnosis, so native interaction must distinguish these two
+  cases before selecting the final window fix.
+- Model providers may differ in how reliably they follow imperative tool-use
+  instructions. The product must not rely on provider-specific obedience for
+  unambiguous local commands.
+- Some voice rewrite operations may legitimately exceed 1.8 seconds. Runtime
+  instrumentation must record whether current skips are caused by rewrite
+  latency, empty validated text, synthesis failure, stale operation identity,
+  or empty audio output.
+
+### Scope
+
+In scope:
+
+- Settings managed-window input ownership and native click behavior.
+- Exact, alias, ambiguous, and unspecified wardrobe selection semantics.
+- Deterministic routing for explicit wardrobe commands and contextual follow-up
+  phrases while retaining governed capability execution.
+- Preservation of recent capability results needed to resolve `再`, `另一套`,
+  `换回去`, and similar action follow-ups.
+- Capability bubble lifecycle and minimum visible duration.
+- Explicit voice-ready, voice-skipped, and voice-failed completion semantics.
+- Diagnostic logging and regression coverage for every voice fallback reason.
+- Full frontend/core builds, native Windows acceptance, both formal TTS-engine
+  checks, and Startup synchronization after acceptance.
+
+Out of scope:
+
+- Adding new clothing assets or renaming existing outfit directories.
+- Broad autonomous planning or unrestricted natural-language command parsing.
+- Letting deterministic intent routing bypass `AgentProfile` or `AppRuntime`.
+- Redesigning the complete Settings visual layout.
+- Changing outfit persona content or profile-editing behavior.
+- Replacing the current TTS providers or retraining voice models.
+
+### Affected Surfaces
+
+| Surface | Planned responsibility |
+|---|---|
+| `Web/src/Service/managedWindows.ts` | Define Settings window bounds and input/topmost behavior deliberately |
+| `Web/src/App.tsx` | Host Settings and capability bubbles without premature removal or silent voice fallback |
+| `Web/src/UI/SettingsPanel.tsx` | Preserve working internal controls under the selected window-input strategy |
+| `crates/core/src/service/agent/tools.rs` | Rank exact outfit matches before aliases or fuzzy matches |
+| `crates/core/src/service/agent/capabilities.rs` | Make wardrobe tool semantics explicit for exact and alternative requests |
+| `crates/core/src/service/dialogue/service.rs` | Route unambiguous wardrobe commands and coordinate explicit voice outcomes |
+| `crates/core/src/service/dialogue/chat_runner.rs` | Preserve model planning for ambiguous requests without treating no-tool narration as executed action |
+| `crates/core/src/service/dialogue/prompt_builder.rs` | Represent recent action/tool state required for contextual follow-ups |
+| `crates/core/src/service/memory/context_builder.rs` | Supply bounded recent action context without promoting UI state to durable truth |
+| `Web/src/Service/objectRuntimeState.ts` | Keep capability lifecycle independent from the first dialogue token |
+| `Web/src/Service/useCompanionEventBridge.ts` | Consume explicit voice outcomes and capability lifecycle |
+| `Web/src/UI/CapabilityBubble.tsx` | Render capability-specific progress and terminal feedback |
+| `Web/src/UI/CapabilityBubbleContainer.tsx` | Enforce minimum visibility and exit timing at the owning level |
+| `Web/src/UI/CompanionStage.tsx` | Render capability feedback independently from generic `thinking` status |
+| `Web/src/Service/useCompanionDialogueStream.ts` | Reveal full text only after an explicit no-voice or failure outcome |
+| `Web/scripts/check-window-shell.mjs` | Guard the selected Settings input/window contract |
+| `Web/scripts/check-speech-playback-lifecycle.mjs` | Guard voice outcome and delayed-rewrite behavior |
+
+Before changing shared dialogue, capability, or event symbols, use CodeGraph
+impact queries to confirm the complete caller and consumer set.
+
+### Target Behavior
+
+#### Settings Window
+
+- Opening Settings keeps every Settings control usable.
+- The user can interact with applications outside the visible Settings panel
+  when the product design expects non-modal behavior.
+- Transparent or rounded visual margins do not create an invisible full-screen
+  input blocker.
+- Closing, Escape, preview cancellation, and reopen behavior remain intact.
+- The implementation records supported/degraded behavior for platforms where
+  transparent click-through semantics differ.
+
+#### Wardrobe Commands
+
+- `换私服` selects the exact `私服` outfit.
+- `换学院私服` selects `学院私服`.
+- Exact canonical name wins over aliases and substring matches.
+- A unique alias or unique fuzzy match may resolve automatically.
+- Multiple fuzzy matches return an explicit ambiguity result rather than
+  choosing the first sorted path.
+- `再换另外一套` chooses a different valid outfit from the current effective
+  skin and executes through `capability.change_avatar_skin`.
+- The assistant may describe only the canonical capability result and must not
+  invent an outfit that is absent from the runtime wardrobe inventory.
+
+#### Capability Feedback
+
+- A capability-specific bubble appears on start with the registered label.
+- Fast synchronous operations remain visible for a configured minimum duration.
+- Success, failure, and cancellation have distinguishable terminal feedback.
+- Dialogue tokens do not globally clear active or terminal capability bubbles.
+- Bubble cleanup remains bounded and cannot leave permanent stale entries.
+
+#### Voice Completion
+
+- Dialogue display completion and voice completion are separate typed states.
+- Voice-sync mode waits for `ready`, `skipped`, or `failed`; it does not infer
+  failure solely from a 1.8-second timeout.
+- A rewrite may continue for a bounded operation deadline while the UI displays
+  a clear synthesis/preparation state.
+- `skipped` carries a reason such as empty candidate or unsupported language.
+- `failed` carries a reason such as rewrite failure, provider failure, stale
+  operation, invalid/empty WAV, or playback failure.
+- Fallback to full text remains available, but it occurs only after an explicit
+  terminal outcome and is accompanied by concise user-visible feedback.
+- A late voice result cannot start playback after the turn has already reached a
+  terminal no-voice state.
+
+### Implementation Direction And Commit Cadence
+
+#### Step 1: Reproduce And Correct Settings Input Ownership
+
+1. Build and launch the exact current artifact.
+2. Distinguish between external click blocking and internal Settings control
+   failure using real mouse interaction.
+3. Inspect actual logical/physical window bounds and DPI scaling.
+4. Choose the smallest portable correction:
+   - constrain the window to the visible panel and remove invisible margins;
+   - make the window non-topmost when persistent topmost behavior is not needed;
+   - or use an explicit platform window-input adapter for transparent
+     click-through regions.
+5. Preserve drag regions, close interception, preview cancellation, and reopen.
+6. Add a window-shell regression that asserts the chosen contract instead of
+   merely asserting that a managed window exists.
+
+Verification:
+
+```text
+npm --prefix Web run check:window-shell
+npm --prefix Web run build
+cargo check --workspace
+```
+
+Native scenario:
+
+- Open Settings.
+- Click every footer/header control.
+- Click an application visibly outside the Settings panel.
+- Move, resize, close, reopen, press Escape, and repeat at the active Windows
+  DPI scale.
+
+Commit checkpoint:
+
+- Update this record with the observed symptom category and final strategy.
+- Commit before Step 2.
+- Suggested commit: `fix(settings): restore non-modal window input`
+
+#### Step 2: Make Wardrobe Resolution Exact And Ambiguity-Safe
+
+1. Normalize the requested name and candidate canonical names.
+2. Rank matches in this order:
+   - exact folder name;
+   - exact filename stem;
+   - explicit configured alias;
+   - unique normalized fuzzy match.
+3. Reject ambiguous fuzzy matches with the canonical available names.
+4. Keep empty `skin_name` semantics as "choose a different valid outfit",
+   excluding the normalized current effective skin.
+5. Return canonical outfit identity and path in the capability result.
+6. Add table-driven tests for `私服`, `学院私服`, partial aliases, ambiguity,
+   current-skin exclusion, one-outfit inventory, and no-outfit inventory.
+
+Verification:
+
+```text
+cargo test -p elaina-core service::agent::tools::tests -- --nocapture
+cargo check --workspace
+git diff --check
+```
+
+Commit checkpoint:
+
+- Update this record with the final matching table and tests.
+- Commit before Step 3.
+- Suggested commit: `fix(wardrobe): prefer exact outfit matches`
+
+#### Step 3: Route Explicit And Follow-Up Wardrobe Intent Reliably
+
+1. Add a narrow deterministic intent resolver for explicit local wardrobe
+   commands. It must produce capability arguments, not execute side effects.
+2. Resolve direct canonical outfit requests to `skin_name`.
+3. Resolve "another/different outfit" follow-ups to an empty `skin_name` only
+   when recent action context or the current effective skin establishes a
+   wardrobe antecedent.
+4. Preserve recent structured tool results or an equivalent bounded action
+   summary in the next planning turn; do not rewrite all assistant history as
+   `ACTION=none`.
+5. Dispatch the resolved command through the same governed capability adapter,
+   profile validation, runtime lifecycle, and audit path used by model tool
+   calls.
+6. Leave ambiguous conversation to normal model planning.
+7. If an imperative wardrobe request reaches model planning and produces no
+   tool call, do not allow a fabricated success narrative; return an explicit
+   no-action/clarification result.
+8. Add regression cases for `换私服`, `换学院私服`, `换一套衣服`,
+   `再换另外一套`, `换回刚才那套`, negation, questions about clothing, and
+   ordinary chat.
+
+Verification:
+
+```text
+cargo test -p elaina-core <wardrobe intent tests> -- --nocapture
+cargo test -p elaina-core governed_tool_planning_is_keyword_independent -- --nocapture
+cargo test -p elaina-core
+cargo check --workspace
+```
+
+Runtime scenarios:
+
+- Run each phrase through the active configured model.
+- Record capability start/result events, canonical selected path, visible canvas
+  change, and assistant reply.
+- Confirm that no unavailable outfit is narrated.
+
+Commit checkpoint:
+
+- Update this record with routing behavior and provider observations.
+- Commit before Step 4.
+- Suggested commit: `fix(agent): execute contextual wardrobe commands`
+
+#### Step 4: Give Capability Bubbles An Independent Lifecycle
+
+1. Move minimum-display and maximum-lifetime ownership to the parent/container
+   that controls removal.
+2. Track capability bubbles by operation ID rather than only capability ID so
+   repeated operations do not overwrite or dismiss each other incorrectly.
+3. Remove the dependency on generic `statusText === "thinking"`.
+4. Stop dialogue token events from clearing all capability bubbles.
+5. Represent started, succeeded, failed, and cancelled states with concise
+   dedicated text and styling.
+6. Enforce a minimum visible duration for fast operations and a bounded terminal
+   display duration.
+7. Add deterministic fake-timer tests or a focused frontend lifecycle check for
+   synchronous completion, overlapping operations, dialogue-start overlap,
+   failure, cancellation, and cleanup.
+
+Verification:
+
+```text
+npm --prefix Web run check:speech-lifecycle
+npm --prefix Web run build
+git diff --check
+```
+
+Native scenarios:
+
+- Execute system time and wardrobe capabilities.
+- Confirm each dedicated bubble is readable, reaches its terminal state, and
+  disappears after the configured interval.
+- Trigger a dialogue token immediately after capability completion and confirm
+  the bubble remains visible for its minimum duration.
+
+Commit checkpoint:
+
+- Update this record with observed durations and screenshots.
+- Commit before Step 5.
+- Suggested commit: `fix(ui): preserve capability activity feedback`
+
+#### Step 5: Replace Voice Timeout Guessing With Explicit Outcomes
+
+1. Define or refine the semantic event contract so each dialogue turn produces
+   exactly one terminal voice outcome:
+   - `voice_text_ready`;
+   - `voice_text_skipped`;
+   - `voice_text_failed`.
+2. Emit `skipped` for intentional preflight rejection with a stable reason.
+3. Emit `failed` when rewrite, synthesis, provider response, WAV validation, or
+   playback preparation fails.
+4. Give asynchronous rewrite an operation identity and bounded backend deadline.
+5. Do not emit an empty `voice_text_ready` as implicit failure.
+6. Update the frontend gate to wait for the terminal semantic outcome instead of
+   the fixed 1.8-second timer.
+7. Preserve turn and speech operation identity checks so late results cannot
+   attach to a newer turn.
+8. On skipped/failed outcome, reveal complete display text once and show a
+   concise voice-status notice without retry loops.
+9. Add structured logs for candidate language, validation result, rewrite
+   duration, synthesis dispatch, provider result, WAV validation, and terminal
+   reason without logging secrets.
+
+Verification:
+
+```text
+cargo test -p elaina-core <voice preflight and rewrite tests> -- --nocapture
+npm --prefix Web run check:speech-lifecycle
+npm --prefix Web run build
+cargo test -p elaina-core
+cargo check --workspace
+git diff --check
+```
+
+Required timing matrix:
+
+| Scenario | Expected outcome |
+|---|---|
+| Valid Japanese candidate | `ready`, synthesis starts, voice-sync reveal begins on playback |
+| Rewrite completes after more than 1.8 seconds but before deadline | Still `ready`; no early full-text fallback |
+| Rewrite returns invalid or empty text | `failed` with rewrite reason; one text fallback |
+| Empty display-derived candidate | `skipped` with empty-candidate reason |
+| Provider synthesis error | `failed` with provider reason |
+| Empty or invalid WAV | `failed` with audio-validation reason |
+| Late result from previous turn | Ignored as stale; current turn remains unchanged |
+
+Commit checkpoint:
+
+- Update this record with the event contract, timing evidence, and remaining
+  provider risks.
+- Commit before Step 6.
+- Suggested commit: `fix(tts): await explicit voice completion`
+
+#### Step 6: Full Acceptance, TTS Matrix, And Startup Sync
+
+Run the release gates:
+
+```text
+npm --prefix Web run build
+cargo check --workspace
+cargo test -p elaina-core
+cargo tauri build --debug
+cargo tauri build
+git diff --check
+```
+
+Native Windows acceptance:
+
+| Scenario | Required observation |
+|---|---|
+| Settings external interaction | Applications outside the visible panel remain clickable as designed |
+| Settings internal interaction | All controls, close, Escape, save, preview, and cache refresh remain usable |
+| `换私服` | Exact `私服` path is selected |
+| `换学院私服` | Exact `学院私服` path is selected |
+| `再换另外一套` | A different valid outfit is selected through the capability |
+| Capability feedback | Dedicated start and terminal bubble is readable |
+| Slow voice rewrite | No premature complete-Chinese fallback |
+| Voice failure | One explicit failure notice and one complete-text fallback |
+| Normal conversation | No spurious wardrobe capability call |
+
+TTS provider matrix:
+
+| Provider | Required proof |
+|---|---|
+| Style-Bert-VITS2-JPEXTRA | Valid speech succeeds; forced preflight/rewrite and provider-failure cases reach the correct terminal outcome |
+| GPT-SoVITS-V2ProPlus | Valid speech succeeds; forced preflight/rewrite and provider-failure cases reach the correct terminal outcome |
+| Provider fallback | Operation identity and terminal reason remain correct after fallback |
+
+After native acceptance:
+
+1. Synchronize debug and release executables through the documented Startup
+   deployment path.
+2. Compare built and Startup SHA-256 hashes.
+3. Launch the Startup release artifact and repeat one Settings, one wardrobe,
+   one capability-bubble, and one voice scenario.
+4. Record process path, hashes, provider/model identities, timestamps,
+   screenshots, and observed results in this record.
+
+Commit checkpoint:
+
+- Update the complete result record.
+- Commit the acceptance evidence before unrelated work.
+- Suggested commit: `test(runtime): accept agent action and voice reliability`
+
+### Risks And Rollback
+
+| Risk | Mitigation |
+|---|---|
+| Deterministic intent resolver grows into an unrestricted parser | Limit it to explicit local capability commands with table-driven tests and a fail-closed result |
+| Follow-up resolution uses stale history | Bind action context to session, operation, and canonical capability result |
+| Exact matching breaks established aliases | Keep aliases explicit and test them after exact canonical names |
+| Capability bubbles obstruct the companion UI | Keep them pointer-transparent, bounded, and operation-scoped |
+| Removing the 1.8-second timeout leaves a turn waiting forever | Enforce a backend operation deadline that emits a typed failed outcome |
+| New voice events break older consumers | Migrate backend and frontend in one commit or retain a compatibility adapter until all consumers are verified |
+| Settings click-through differs across platforms | Put platform behavior behind a window compatibility adapter and report degraded/unsupported status |
+| Startup deploys an unaccepted artifact | Keep Startup sync blocked until native interaction and both TTS-provider checks pass |
+
+Each step is independently revertible. Do not restore substring-first wardrobe
+matching, narration-as-action behavior, global capability-bubble clearing, or
+frontend timeout guessing as rollback shortcuts.
+
+### Result Record
+
+Changed:
+
+- Settings is now a compact `700 x 580` non-topmost managed window; the
+  dialogue platform retains its intentional topmost behavior.
+- Wardrobe selection now ranks exact folder and filename matches before
+  descriptor aliases and unique fuzzy matches. Ambiguous fuzzy matches fail
+  explicitly instead of selecting the first sorted path.
+- Deterministic wardrobe commands use the active character's `wardrobe.yaml`
+  names, IDs, display names, keywords, and model-path folder names. There is no
+  hard-coded outfit inventory in dialogue routing.
+- `换私服`, `换学院私服`, configured aliases, `再换另外一套`,
+  `换一套不同的衣服`, and `换回刚才那套` have focused regression coverage.
+  Negated, interrogative, and ordinary descriptive text does not execute the
+  capability.
+- Previous committed wardrobe state is retained so governed `back` changes can
+  restore the prior outfit. Capability execution still requires the active
+  `AgentProfile` and `AppRuntime`.
+- Capability feedback is keyed by the unique command causation ID, remains
+  visible independently from generic thinking status, shows terminal state for
+  a bounded duration, and is not cleared by the first dialogue token.
+- Voice completion now has typed `voice_text_ready`,
+  `voice_text_skipped`, and `voice_text_failed` semantic outcomes with
+  `turn_id`. Rewrite has a six-second backend deadline with distinct timeout,
+  provider-failure, and invalid-rewrite reasons.
+- The frontend accepts only the active turn's voice outcome, handles terminal
+  events whether they arrive before or after `StreamFinished`, falls back to
+  text without retrying TTS, and retains a 15-second protocol watchdog only for
+  a missing terminal event.
+- Coding-agent planning replies now pass through the same voice validation and
+  semantic completion path. Assistant history no longer fabricates tool actions
+  from narrated text.
+
+Verified:
+
+- `cargo fmt --all -- --check`: passed.
+- `git diff --check`: passed.
+- `npm --prefix Web run build`: passed, including protocol, window-shell,
+  speech-lifecycle, release-gate, Linux-compatibility, core-boundary, TypeScript,
+  and Vite checks.
+- `cargo test -p elaina-core`: passed, `460 passed`, `7 ignored`.
+- `cargo check --workspace`: passed.
+- `cargo tauri build --debug`: passed. Debug executable:
+  `target/debug/elaina-tauri.exe`, SHA-256
+  `A8ED2309C40C7C98033611B9D467D931EA036F2885A9DC5615DE38D37A9164C8`.
+- `cargo tauri build`: passed. Release executable:
+  `target/release/elaina-tauri.exe`, SHA-256
+  `906049FC3A358F0EB3E24C9442FEF1D8AC1169B1B9CCB144D130F8805A326A24`.
+- Release MSI and NSIS bundles were generated successfully.
+
+Real-run result:
+
+- The release executable remained alive throughout a monitored 60-second
+  startup smoke.
+- `Style-Bert-VITS2-JPEXTRA` synthesized Japanese successfully with
+  `fallback_used=false`; evidence:
+  `Data/Runtime/release_evidence/tts_provider_smoke_20260612_153539.json`.
+- `GPT-SoVITS-V2ProPlus` activated the configured
+  `Elaina_v2ProPlus-e15.ckpt | Elaina_v2ProPlus_e10_s1530.pth` weights and
+  synthesized Japanese successfully with `fallback_used=false`; evidence:
+  `Data/Runtime/release_evidence/tts_provider_smoke_20260612_153706.json`.
+- Native Settings clicks, wardrobe commands, and capability-bubble visuals
+  could not be automated in this environment, so those observations remain
+  covered by structural checks and deterministic tests rather than claimed as
+  completed native interaction.
+
+Startup sync result:
+
+- Not performed. The engineering guide requires native visual acceptance before
+  replacing Startup artifacts, and the Windows automation connection failed
+  before a screenshot or click could be captured.
+
+Problems encountered:
+
+- The bundled Computer Use client failed during setup with:
+  `Package subpath './dist/project/cua/sky_js/src/targets/windows/internal/computer_use_client_base.js' is not defined by "exports"`.
+- Rust incremental builds emitted non-fatal hard-link warnings on the current
+  filesystem and copied cache files instead.
+
+Remaining risks/follow-up:
+
+- Perform one manual/native pass for Settings outside-click behavior, exact and
+  follow-up wardrobe commands, terminal capability bubbles, and voice-failure
+  notice once the Computer Use runtime is repaired.
+- Keep Startup synchronization blocked until that native pass succeeds; then
+  copy the accepted release artifact, compare SHA-256 hashes, and repeat one
+  wardrobe and one voice scenario from Startup.
+
+Commit: `fix(runtime): close agent action and voice reliability`.

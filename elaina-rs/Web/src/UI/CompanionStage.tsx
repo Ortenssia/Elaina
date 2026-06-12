@@ -621,7 +621,6 @@ export default function CompanionStage(props: CompanionStageProps) {
           {!mascotOnlyCapture && (
             <CapabilityBubbleContainer
               activeCapabilities={activeCapabilityBubbles}
-              visible={statusText === "thinking"}
             />
           )}
           <MascotCanvas

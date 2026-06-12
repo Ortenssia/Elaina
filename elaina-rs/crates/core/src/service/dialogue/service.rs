@@ -276,6 +276,103 @@ impl DialogueService {
             }
         }
 
+        // Check for deterministic wardrobe intent.
+        let wardrobe_catalog = wardrobe_catalog_for_runtime(self.runtime.as_ref());
+        if let Some(intent) = parse_wardrobe_intent(user_prompt, &wardrobe_catalog) {
+            let registry = self.registry.clone();
+            let runtime = self.runtime.clone();
+            let profile = self
+                .agent_profile_store
+                .as_ref()
+                .and_then(|store| store.active().ok().flatten());
+
+            let skin_name_arg = match &intent {
+                WardrobeIntent::ChangeTo(name) => name.clone(),
+                WardrobeIntent::ChangeBack => "back".to_string(),
+            };
+
+            let parsed_args = serde_json::json!({ "skin_name": skin_name_arg });
+            let execution_result = dispatch_dialogue_tool_call(
+                registry,
+                runtime,
+                profile,
+                "change_avatar_skin".to_string(),
+                parsed_args,
+            )
+            .await;
+
+            let (zh, ja) = if let Ok(parsed_res) =
+                serde_json::from_str::<serde_json::Value>(&execution_result)
+            {
+                if parsed_res["success"].as_bool() == Some(true) {
+                    let skin_name = parsed_res["skin_name"].as_str().unwrap_or("新衣服");
+                    match &intent {
+                        WardrobeIntent::ChangeBack => (
+                            format!("好啦，我已经换回{}啦！", skin_name),
+                            format!("はーい、元の{}に着替え直しました！", skin_name),
+                        ),
+                        _ => (
+                            format!("好啦，我已经换上{}啦！你看，这套怎么样？", skin_name),
+                            format!(
+                                "はーい、{}に着替えましたよ！どうですか、似合っていますか？",
+                                skin_name
+                            ),
+                        ),
+                    }
+                } else {
+                    let err = parsed_res["error"].as_str().unwrap_or("未知错误");
+                    (
+                        format!("换装失败了呢，因为：{}", err),
+                        format!("着替えに失敗しました：{}", err),
+                    )
+                }
+            } else {
+                (
+                    format!("换装出现异常：{}", execution_result),
+                    format!("着替え中にエラーが発生しました：{}", execution_result),
+                )
+            };
+
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
+                action: "none".to_string(),
+            }));
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
+                text: zh.clone(),
+            }));
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
+                text: ja.clone(),
+            }));
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
+
+            self.memory_service
+                .consolidate_async(user_prompt.to_string(), ja.clone(), zh.clone());
+
+            let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
+                display_zh: zh.clone(),
+                display_ja: ja.clone(),
+                display_en: "".to_string(),
+                voice_text: match config.companion.tts_speech_language.as_str() {
+                    "zh" => zh.clone(),
+                    _ => ja.clone(),
+                },
+                voice_language: config.companion.tts_speech_language.clone(),
+                mood: "Normal".to_string(),
+                action_labels: Vec::new(),
+                raw: format!("ZH: {}\nJA: {}", zh, ja),
+                metadata: std::collections::HashMap::new(),
+                ja_text: ja.clone(),
+                zh_text: zh.clone(),
+                action_text: "none".to_string(),
+            };
+            let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
+            let _ = pipeline.process(&mut reply);
+            let defer_voice =
+                validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
+            emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0, defer_voice);
+
+            return Ok(());
+        }
+
         // Check for deterministic system volume intent
         if let Some(intent) = parse_volume_intent(user_prompt) {
             let current_vol = crate::service::agent::tools::get_system_volume().unwrap_or(30);
@@ -458,7 +555,30 @@ impl DialogueService {
             }));
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
             self.memory_service
-                .consolidate_async(user_prompt.to_string(), zh, ja);
+                .consolidate_async(user_prompt.to_string(), ja.clone(), zh.clone());
+
+            let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
+                display_zh: zh.clone(),
+                display_ja: ja.clone(),
+                display_en: String::new(),
+                voice_text: match config.companion.tts_speech_language.as_str() {
+                    "zh" => zh.clone(),
+                    _ => ja.clone(),
+                },
+                voice_language: config.companion.tts_speech_language.clone(),
+                mood: "Normal".to_string(),
+                action_labels: Vec::new(),
+                raw: format!("ZH: {}\nJA: {}", zh, ja),
+                metadata: HashMap::new(),
+                ja_text: ja,
+                zh_text: zh,
+                action_text: "none".to_string(),
+            };
+            let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
+            let _ = pipeline.process(&mut reply);
+            let defer_voice =
+                validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
+            emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0, defer_voice);
             return Ok(());
         }
 
@@ -883,7 +1003,7 @@ fn emit_semantic_events(
         reply: reply.clone(),
         correlation_id: correlation_id.clone(),
     }));
-    if !defer_voice {
+    if !defer_voice && !reply.voice_text.is_empty() {
         event_bus.emit(AppEvent::Semantic(SemanticEvent::VoiceTextReady {
             text: reply.voice_text.clone(),
             mood: reply.mood.clone(),
@@ -996,10 +1116,16 @@ fn validate_and_rewrite_voice_text(
             reply.voice_text = cleaned;
             false
         }
-        VoiceTextValidationResult::SkipEmpty { .. }
-        | VoiceTextValidationResult::SkipLanguageMismatch { .. }
-        | VoiceTextValidationResult::SkipMixedLanguage { .. } => {
+        VoiceTextValidationResult::SkipEmpty { reason }
+        | VoiceTextValidationResult::SkipLanguageMismatch { reason }
+        | VoiceTextValidationResult::SkipMixedLanguage { reason } => {
             reply.voice_text.clear();
+            let correlation_id = event_bus.correlation_id().unwrap_or_default();
+            event_bus.emit(AppEvent::Semantic(SemanticEvent::VoiceTextSkipped {
+                reason,
+                turn_id: correlation_id.clone(),
+                correlation_id,
+            }));
             false
         }
         VoiceTextValidationResult::RewriteRequired {
@@ -1021,26 +1147,55 @@ fn validate_and_rewrite_voice_text(
                     "content": text_to_rewrite
                 })];
 
-                let mut final_text = String::new();
-                if let Some(client) = clients.get(&provider) {
-                    if let Ok(res) = client
-                        .chat_agent(&model, &prompt, &messages, None, Some(512))
-                        .await
-                    {
-                        if let Some(content) = res["choices"][0]["message"]["content"].as_str() {
-                            let rw = content.trim();
-                            if let VoiceTextValidationResult::Ready(cleaned) =
-                                validate_rewritten_voice_text(rw, &target_language)
+                let rewrite_future = async {
+                    if let Some(client) = clients.get(&provider) {
+                        if let Ok(res) = client
+                            .chat_agent(&model, &prompt, &messages, None, Some(512))
+                            .await
+                        {
+                            if let Some(content) = res["choices"][0]["message"]["content"].as_str()
                             {
-                                final_text = cleaned;
+                                return Some(content.trim().to_string());
                             }
                         }
                     }
-                }
-                event_bus_clone.emit(AppEvent::Semantic(SemanticEvent::VoiceTextReady {
-                    text: final_text,
-                    mood,
-                    language: target_language,
+                    None
+                };
+
+                let rewrite_result =
+                    tokio::time::timeout(std::time::Duration::from_secs(6), rewrite_future).await;
+
+                let failure_reason = match rewrite_result {
+                    Ok(Some(rewritten)) => {
+                        if let VoiceTextValidationResult::Ready(cleaned) =
+                            validate_rewritten_voice_text(&rewritten, &target_language)
+                        {
+                            if !cleaned.is_empty() {
+                                event_bus_clone.emit(AppEvent::Semantic(
+                                    SemanticEvent::VoiceTextReady {
+                                        text: cleaned,
+                                        mood,
+                                        language: target_language,
+                                        turn_id: correlation_id.clone(),
+                                        correlation_id,
+                                    },
+                                ));
+                                return;
+                            }
+                        }
+                        "tts.voice_text.rewrite_invalid"
+                    }
+                    Ok(None) => "tts.voice_text.rewrite_provider_failed",
+                    Err(_) => "tts.voice_text.rewrite_timeout",
+                };
+
+                tracing::warn!(
+                    "Voice text rewrite failed for turn {}: {}",
+                    correlation_id,
+                    failure_reason
+                );
+                event_bus_clone.emit(AppEvent::Semantic(SemanticEvent::VoiceTextFailed {
+                    reason: failure_reason.to_string(),
                     turn_id: correlation_id.clone(),
                     correlation_id,
                 }));
@@ -1048,6 +1203,158 @@ fn validate_and_rewrite_voice_text(
             true
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum WardrobeIntent {
+    ChangeTo(String),
+    ChangeBack,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct WardrobeCatalogEntry {
+    canonical_name: String,
+    aliases: Vec<String>,
+}
+
+fn wardrobe_catalog_for_runtime(runtime: Option<&Weak<AppRuntime>>) -> Vec<WardrobeCatalogEntry> {
+    let Some(runtime) = runtime.and_then(Weak::upgrade) else {
+        return Vec::new();
+    };
+    let character_dir = crate::infra::loader::paths::get_project_root()
+        .join("Characters")
+        .join(runtime.get_active_character_id());
+    let descriptor =
+        match crate::infra::loader::character::CharacterDescriptor::load_from_dir(&character_dir) {
+            Ok(descriptor) => descriptor,
+            Err(error) => {
+                tracing::warn!(
+                    "Failed to load wardrobe catalog from {}: {}",
+                    character_dir.display(),
+                    error
+                );
+                return Vec::new();
+            }
+        };
+
+    descriptor
+        .wardrobe
+        .into_iter()
+        .filter_map(|outfit| {
+            let canonical_name = std::path::Path::new(&outfit.render_config.model_path)
+                .parent()
+                .and_then(std::path::Path::file_name)
+                .map(|name| name.to_string_lossy().trim().to_string())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| outfit.display_name.trim().to_string());
+            if canonical_name.is_empty() {
+                return None;
+            }
+
+            let mut aliases = vec![
+                canonical_name.clone(),
+                outfit.id,
+                outfit.name,
+                outfit.display_name,
+            ];
+            aliases.extend(outfit.keywords);
+            aliases.retain(|alias| !alias.trim().is_empty());
+            aliases.sort_by_key(|alias| std::cmp::Reverse(alias.chars().count()));
+            aliases.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+
+            Some(WardrobeCatalogEntry {
+                canonical_name,
+                aliases,
+            })
+        })
+        .collect()
+}
+
+fn parse_wardrobe_intent(prompt: &str, catalog: &[WardrobeCatalogEntry]) -> Option<WardrobeIntent> {
+    let p = prompt.trim().to_lowercase();
+
+    let is_question = ['?', '？'].iter().any(|mark| p.contains(*mark))
+        || [
+            "为什么",
+            "怎么换",
+            "如何换",
+            "是不是",
+            "要不要",
+            "换什么",
+            "穿什么",
+        ]
+        .iter()
+        .any(|pattern| p.contains(pattern));
+    let is_negated = [
+        "不要换",
+        "别换",
+        "不用换",
+        "不想换",
+        "不许换",
+        "禁止换",
+        "请勿换",
+        "不要穿",
+        "别穿",
+        "不用穿",
+        "不想穿",
+        "不是让你换",
+        "没让你换",
+    ]
+    .iter()
+    .any(|pattern| p.contains(pattern));
+    if is_question || is_negated {
+        return None;
+    }
+
+    if ["换回", "穿回", "上一套", "刚才那套", "之前那套"]
+        .iter()
+        .any(|pattern| p.contains(pattern))
+    {
+        return Some(WardrobeIntent::ChangeBack);
+    }
+
+    let has_action = ["换", "穿", "换装", "更换"]
+        .iter()
+        .any(|action| p.contains(action));
+    if !has_action {
+        return None;
+    }
+
+    let mut aliases: Vec<(&str, &str)> = catalog
+        .iter()
+        .flat_map(|entry| {
+            entry
+                .aliases
+                .iter()
+                .map(|alias| (alias.as_str(), entry.canonical_name.as_str()))
+        })
+        .collect();
+    aliases.sort_by_key(|(alias, _)| std::cmp::Reverse(alias.chars().count()));
+    for (alias, canonical_name) in aliases {
+        if p.contains(&alias.to_lowercase()) {
+            return Some(WardrobeIntent::ChangeTo(canonical_name.to_string()));
+        }
+    }
+
+    let has_general_target = [
+        "衣服",
+        "装扮",
+        "服饰",
+        "外套",
+        "裙子",
+        "一套",
+        "另一套",
+        "另外一套",
+        "别的",
+        "其他",
+    ]
+    .iter()
+    .any(|target| p.contains(target));
+    if has_general_target {
+        return Some(WardrobeIntent::ChangeTo(String::new()));
+    }
+
+    None
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1293,6 +1600,75 @@ mod tests {
             );
         }
     }
+
+    fn sample_wardrobe_catalog() -> Vec<WardrobeCatalogEntry> {
+        vec![
+            WardrobeCatalogEntry {
+                canonical_name: "私服".into(),
+                aliases: vec!["私服".into(), "Casual".into(), "casual".into()],
+            },
+            WardrobeCatalogEntry {
+                canonical_name: "学院私服".into(),
+                aliases: vec!["学院私服".into(), "学院制服".into(), "SchoolUniform".into()],
+            },
+            WardrobeCatalogEntry {
+                canonical_name: "测试新装".into(),
+                aliases: vec!["测试新装".into(), "仅配置别名".into()],
+            },
+        ]
+    }
+
+    #[test]
+    fn wardrobe_intent_prefers_specific_dynamic_aliases() {
+        let catalog = sample_wardrobe_catalog();
+        assert_eq!(
+            parse_wardrobe_intent("换私服", &catalog),
+            Some(WardrobeIntent::ChangeTo("私服".into()))
+        );
+        assert_eq!(
+            parse_wardrobe_intent("换学院私服", &catalog),
+            Some(WardrobeIntent::ChangeTo("学院私服".into()))
+        );
+        assert_eq!(
+            parse_wardrobe_intent("请换成仅配置别名", &catalog),
+            Some(WardrobeIntent::ChangeTo("测试新装".into()))
+        );
+    }
+
+    #[test]
+    fn wardrobe_intent_supports_follow_up_and_back_commands() {
+        let catalog = sample_wardrobe_catalog();
+        for prompt in ["再换另外一套", "换一套不同的衣服", "穿别的衣服"] {
+            assert_eq!(
+                parse_wardrobe_intent(prompt, &catalog),
+                Some(WardrobeIntent::ChangeTo(String::new())),
+                "prompt should request a different outfit: {prompt}"
+            );
+        }
+        assert_eq!(
+            parse_wardrobe_intent("换回刚才那套", &catalog),
+            Some(WardrobeIntent::ChangeBack)
+        );
+    }
+
+    #[test]
+    fn wardrobe_intent_rejects_negation_questions_and_chat() {
+        let catalog = sample_wardrobe_catalog();
+        for prompt in [
+            "不要换私服",
+            "我不是让你换衣服",
+            "你觉得我应该换私服吗？",
+            "要不要换学院私服",
+            "这套私服很好看",
+        ] {
+            assert_eq!(
+                parse_wardrobe_intent(prompt, &catalog),
+                None,
+                "prompt should not execute wardrobe capability: {prompt}"
+            );
+        }
+    }
+
     use crate::infra::database::models::LoreEntry;
     use serde_json::json;
 
@@ -1419,6 +1795,7 @@ mod tests {
                         assert_eq!(correlation_id, "turn_semantic");
                         seen.push("expression");
                     }
+                    _ => {}
                 }
             }
         }

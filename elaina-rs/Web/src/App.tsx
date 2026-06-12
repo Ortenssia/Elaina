@@ -31,6 +31,11 @@ import { useConfirmable } from "./UI/Settings/useConfirmable";
 import type { CompanionSpeechStopAction } from "./UI/SpeechBubble";
 import { commandBus } from "./Service/commandBus";
 import type { CapabilityBubbleData } from "./UI/CapabilityBubble";
+import {
+  CAPABILITY_BUBBLE_MAX_ACTIVE_MS,
+  CAPABILITY_BUBBLE_TERMINAL_VISIBLE_MS,
+  capabilityBubbleRemovalDelay,
+} from "./Service/capabilityBubbleLifecycle";
 
 const BUILD_MARK = "rs-ui-2026-05-26-voice-interactive";
 
@@ -83,11 +88,11 @@ export function MainWindow() {
   // ── Capability bubbles (agent能力气泡) ────────────────────────────
   const [activeCapabilityBubbles, setActiveCapabilityBubbles] = useState<Map<string, CapabilityBubbleData>>(new Map());
 
-  const addCapabilityBubble = useCallback((capabilityId: string, label: string, emoji: string) => {
+  const addCapabilityBubble = useCallback((capabilityId: string, label: string, emoji: string, operationId: string) => {
     setActiveCapabilityBubbles((prev) => {
       const next = new Map(prev);
       // Max 6 visible bubbles; if exceeded, remove oldest
-      if (next.size >= 6 && !next.has(capabilityId)) {
+      if (next.size >= 6 && !next.has(operationId)) {
         let oldestKey = "";
         let oldestTime = Infinity;
         for (const [k, v] of next) {
@@ -102,44 +107,95 @@ export function MainWindow() {
       const sectorIndex = [...next.keys()].length % 8;
       const baseAngle = (sectorIndex / 8) * Math.PI * 2;
       const jitter = (Math.random() - 0.5) * 0.4; // ±~23°
-      next.set(capabilityId, {
-        id: `${capabilityId}_${Date.now()}`,
+      next.set(operationId, {
+        id: operationId,
         capabilityId,
         label,
         emoji,
         angle: baseAngle + jitter,
         distance: 90 + Math.random() * 70, // 90-160px from center
         spawnedAt: Date.now(),
+        status: "started",
       });
+      window.setTimeout(() => {
+        setActiveCapabilityBubbles((current) => {
+          const active = current.get(operationId);
+          if (!active || active.status !== "started") return current;
+          const terminalAt = Date.now();
+          const updated = new Map(current);
+          updated.set(operationId, {
+            ...active,
+            status: "failed",
+            finishedAt: terminalAt,
+          });
+          window.setTimeout(() => {
+            setActiveCapabilityBubbles((latest) => {
+              const expired = new Map(latest);
+              expired.delete(operationId);
+              return expired;
+            });
+          }, CAPABILITY_BUBBLE_TERMINAL_VISIBLE_MS);
+          return updated;
+        });
+      }, CAPABILITY_BUBBLE_MAX_ACTIVE_MS);
       return next;
     });
   }, []);
 
-  const dismissCapabilityBubble = useCallback((capabilityId: string) => {
-    // Remove after a brief grace period so exit animation plays
-    setTimeout(() => {
-      setActiveCapabilityBubbles((prev) => {
-        const next = new Map(prev);
-        next.delete(capabilityId);
-        return next;
+  const dismissCapabilityBubble = useCallback((
+    _capabilityId: string,
+    operationId: string,
+    phase: "finished" | "failed" | "cancelled" = "finished"
+  ) => {
+    setActiveCapabilityBubbles((prev) => {
+      const bubble = prev.get(operationId);
+      if (!bubble) return prev;
+
+      const now = Date.now();
+      const delay = capabilityBubbleRemovalDelay(bubble.spawnedAt, now);
+
+      const next = new Map(prev);
+      next.set(operationId, {
+        ...bubble,
+        status: phase,
+        finishedAt: now,
       });
-    }, 300);
+
+      setTimeout(() => {
+        setActiveCapabilityBubbles((current) => {
+          const updated = new Map(current);
+          updated.delete(operationId);
+          return updated;
+        });
+      }, delay);
+
+      return next;
+    });
   }, []);
 
   const clearAllCapabilityBubbles = useCallback(() => {
-    // Dismiss all bubbles with staggered timing for visual appeal
-    const bubbles = activeCapabilityBubbles;
-    let delay = 0;
-    for (const [key] of bubbles) {
-      setTimeout(() => {
-        setActiveCapabilityBubbles((prev) => {
-          const next = new Map(prev);
-          next.delete(key);
-          return next;
-        });
-      }, delay);
-      delay += 80;
-    }
+    setActiveCapabilityBubbles((prev) => {
+      const next = new Map(prev);
+      const now = Date.now();
+      for (const [operationId, bubble] of next) {
+        if (bubble.status === "started") {
+          next.set(operationId, {
+            ...bubble,
+            status: "cancelled",
+            finishedAt: now,
+          });
+          const delay = capabilityBubbleRemovalDelay(bubble.spawnedAt, now);
+          setTimeout(() => {
+            setActiveCapabilityBubbles((current) => {
+              const updated = new Map(current);
+              updated.delete(operationId);
+              return updated;
+            });
+          }, delay);
+        }
+      }
+      return next;
+    });
   }, []);
 
   const expression = useCompanionExpressionController();

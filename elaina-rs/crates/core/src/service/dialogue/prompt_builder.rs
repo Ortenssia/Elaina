@@ -166,6 +166,10 @@ pub fn build_dialogue_prompt_with_time_context(
             9. 如果你无法组织日语或英语，也必须输出可朗读、语义一致的内容，不能用占位符");
     }
 
+    system_prompt.push_str("\n\n## 行为控制与工具调用约束 (CRITICAL)\n\
+        - 如果用户指示你进行「换装/换衣服/更换皮肤」、「读取系统时间/现在几点/日期时间」或「调整系统音量/静音」，你必须且只能通过调用对应的工具能力来完成。如 `change_avatar_skin`、`read_system_time`、`set_system_volume`。\n\
+        - 严禁在大模型文本回复中凭空虚构、幻想或编造动作已成功的描述（例如声称“我已经换好衣服了”或“现在是XX点XX分”），如果工具调用因故未触发，你必须向用户如实解释无法执行或请求澄清，禁止假装执行成功。");
+
     let messages = build_messages(memory_context, &user_payload);
 
     DialoguePrompt {

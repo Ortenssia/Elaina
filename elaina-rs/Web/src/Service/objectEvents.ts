@@ -50,3 +50,7 @@ export const objectOperationRole = (event: ObjectEventEnvelope): ObjectOperation
 export const objectOperationId = (event: ObjectEventEnvelope) => {
   return event.correlation_id || event.id;
 };
+
+export const objectCapabilityOperationId = (event: ObjectEventEnvelope) => {
+  return event.causation_id || event.id;
+};

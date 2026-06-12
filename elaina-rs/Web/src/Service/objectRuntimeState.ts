@@ -4,6 +4,7 @@ import {
   isObjectOperationStarted,
   isObjectOperationTerminal,
   objectEventMessage,
+  objectCapabilityOperationId,
   objectOperationId,
   objectOperationRole,
   type ObjectOperationRole,
@@ -14,7 +15,7 @@ export interface ObjectRuntimeState {
   activeDialogueOperationIds: Set<string>;
   activeMediaOperationIds: Set<string>;
   activeSpeechOperationIds: Set<string>;
-  activeCapabilityOps: Set<string>; // capability IDs in-flight during thinking
+  activeCapabilityOps: Set<string>; // operation IDs for in-flight capabilities
   renderObjects: Map<string, Record<string, unknown>>;
 }
 
@@ -70,8 +71,9 @@ export const applyObjectRuntimeEvent = (
   state: ObjectRuntimeState,
   event: ObjectEventEnvelope,
 ): ObjectRuntimeEffect => {
-  const operationId = objectOperationId(event);
   const role = objectOperationRole(event);
+  const operationId =
+    role === "agent" ? objectCapabilityOperationId(event) : objectOperationId(event);
   const payload = event.payload ?? {};
   const eventName = typeof payload.event === "string" ? payload.event : "";
 
@@ -106,7 +108,7 @@ export const applyObjectRuntimeEvent = (
       const capabilityId = typeof payload.capability_id === "string" ? payload.capability_id : "";
       const labelInfo = getCapabilityLabel(capabilityId);
       if (labelInfo && capabilityId) {
-        state.activeCapabilityOps.add(capabilityId);
+        state.activeCapabilityOps.add(operationId);
         return {
           operationId,
           role,
@@ -129,15 +131,15 @@ export const applyObjectRuntimeEvent = (
         if (text === "思考中...") {
           return { operationId, role, phase: "delta", dialogueBeginMood: "Normal" };
         }
-        return { operationId, role, phase: "delta", zhText: text, statusText: "responding", clearAllCapabilityBubbles: true };
+        return { operationId, role, phase: "delta", zhText: text, statusText: "responding" };
       }
       if (eventName === "ja_sentence") {
         const text = typeof payload.text === "string" ? payload.text : "";
-        return { operationId, role, phase: "delta", jaText: text, statusText: "responding", clearAllCapabilityBubbles: true };
+        return { operationId, role, phase: "delta", jaText: text, statusText: "responding" };
       }
       if (eventName === "en_token") {
         const text = typeof payload.text === "string" ? payload.text : "";
-        return { operationId, role, phase: "delta", enText: text, statusText: "responding", clearAllCapabilityBubbles: true };
+        return { operationId, role, phase: "delta", enText: text, statusText: "responding" };
       }
       if (eventName === "action_changed") {
         const action = typeof payload.action === "string" ? payload.action : "none";
@@ -245,9 +247,7 @@ export const applyObjectRuntimeEvent = (
 
   if (role === "agent") {
     const capabilityId = typeof payload.capability_id === "string" ? payload.capability_id : "";
-    if (capabilityId) {
-      state.activeCapabilityOps.delete(capabilityId);
-    }
+    state.activeCapabilityOps.delete(operationId);
     const labelInfo = getCapabilityLabel(capabilityId);
     return {
       operationId,

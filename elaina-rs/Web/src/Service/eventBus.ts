@@ -23,7 +23,16 @@ export interface ObjectEventEnvelope {
 }
 
 export interface SemanticEventPayload {
-  event_type: "message_raw_received" | "reply_parsed" | "world_info_injected" | "action_extracted" | "voice_text_ready" | "expression_changed" | string;
+  event_type:
+    | "message_raw_received"
+    | "reply_parsed"
+    | "world_info_injected"
+    | "action_extracted"
+    | "voice_text_ready"
+    | "voice_text_skipped"
+    | "voice_text_failed"
+    | "expression_changed"
+    | string;
   payload: any;
 }
 

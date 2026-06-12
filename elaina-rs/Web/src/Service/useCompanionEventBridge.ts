@@ -6,6 +6,7 @@ import {
   acceptsSpeechPlayback,
   acceptsSpeechPlaybackCompletion,
 } from "./speechPlaybackIdentity";
+import { acceptsVoiceTextOutcome } from "./voiceTextOutcome";
 import type { TtsServiceStatus } from "./tts";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 
@@ -60,15 +61,15 @@ interface CompanionEventBridgeOptions {
   statusText: string;
   setTtsServices?: (services: TtsServiceStatus[]) => void;
   submitUserPrompt?: (text: string, options?: DialogueTextOptions) => Promise<void> | void;
-  addCapabilityBubble?: (capabilityId: string, label: string, emoji: string) => void;
-  dismissCapabilityBubble?: (capabilityId: string) => void;
+  addCapabilityBubble?: (capabilityId: string, label: string, emoji: string, operationId: string) => void;
+  dismissCapabilityBubble?: (capabilityId: string, operationId: string, phase: "finished" | "failed" | "cancelled") => void;
   clearAllCapabilityBubbles?: () => void;
   onSkinChanged?: (path: string, isPreview: boolean) => void;
   onSkinCacheRefreshed?: (path: string) => void;
   onCharacterChanged?: (id: string) => void;
 }
 
-const VOICE_TEXT_READY_TIMEOUT_MS = 1800;
+const VOICE_OUTCOME_WATCHDOG_MS = 15000;
 
 export const useCompanionEventBridge = ({
   audio,
@@ -177,9 +178,9 @@ export const useCompanionEventBridge = ({
     if (effect.capabilityEvent) {
       const { phase: capPhase, capabilityId, label, emoji } = effect.capabilityEvent;
       if (capPhase === "started") {
-        addCapabilityBubble?.(capabilityId, label, emoji);
+        addCapabilityBubble?.(capabilityId, label, emoji, effect.operationId);
       } else {
-        dismissCapabilityBubble?.(capabilityId);
+        dismissCapabilityBubble?.(capabilityId, effect.operationId, capPhase as "finished" | "failed" | "cancelled");
       }
     }
     if (effect.clearAllCapabilityBubbles) {
@@ -247,7 +248,7 @@ export const useCompanionEventBridge = ({
     }
     if (effect.streamFinished) {
       streamOpenRef.current = false;
-      if (latestVoiceTextRef.current?.text) {
+      if (latestVoiceTextRef.current) {
         finishPendingDialogueTurn(latestVoiceTextRef.current);
       } else {
         clearPendingVoiceFinish();
@@ -255,8 +256,9 @@ export const useCompanionEventBridge = ({
         pendingVoiceFinishTimerRef.current = window.setTimeout(() => {
           pendingVoiceFinishTimerRef.current = null;
           if (!awaitingVoiceTextRef.current) return;
-          finishPendingDialogueTurn();
-        }, VOICE_TEXT_READY_TIMEOUT_MS);
+          showSystemNotice("语音结果等待超时，已改为显示文字。", 5000);
+          finishPendingDialogueTurn({ text: "" });
+        }, VOICE_OUTCOME_WATCHDOG_MS);
       }
     }
     if (effect.role === "memory" && (effect.mood || typeof effect.intimacy === "number")) {
@@ -268,6 +270,9 @@ export const useCompanionEventBridge = ({
     }
     if (effect.role === "speech" && (effect.phase === "failed" || effect.phase === "cancelled")) {
       dialogueStream.revealFullText();
+      if (effect.phase === "failed") {
+        showSystemNotice(effect.message || "语音合成失败，已显示文字。", 5000);
+      }
     }
     if (effect.ttsWavPath !== undefined) {
       const activeTurnId = dialogueStream.getCurrentTurnId();
@@ -387,12 +392,35 @@ export const useCompanionEventBridge = ({
         if (event.event_type === "voice_text_ready") {
           const p = event.payload;
           const text = typeof p?.text === "string" ? p.text.trim() : "";
-          if (streamOpenRef.current || awaitingVoiceTextRef.current) {
+          const eventTurnId = typeof p?.turn_id === "string" ? p.turn_id : undefined;
+          if (
+            acceptsVoiceTextOutcome(eventTurnId, dialogueStream.getCurrentTurnId())
+            && (streamOpenRef.current || awaitingVoiceTextRef.current)
+          ) {
             const voiceOverride: VoiceTextOverride = { text };
             if (typeof p?.mood === "string") voiceOverride.mood = p.mood;
             latestVoiceTextRef.current = voiceOverride;
             if (awaitingVoiceTextRef.current) {
               finishPendingDialogueTurn(voiceOverride);
+            }
+          }
+        }
+        if (event.event_type === "voice_text_skipped" || event.event_type === "voice_text_failed") {
+          const p = event.payload;
+          const eventTurnId = typeof p?.turn_id === "string" ? p.turn_id : undefined;
+          if (
+            acceptsVoiceTextOutcome(eventTurnId, dialogueStream.getCurrentTurnId())
+            && (streamOpenRef.current || awaitingVoiceTextRef.current)
+          ) {
+            const failed = event.event_type === "voice_text_failed";
+            const noVoiceOutcome: VoiceTextOverride = { text: "" };
+            latestVoiceTextRef.current = noVoiceOutcome;
+            showSystemNotice(
+              failed ? "语音准备失败，已显示文字。" : "本轮语音已跳过。",
+              5000,
+            );
+            if (awaitingVoiceTextRef.current) {
+              finishPendingDialogueTurn(noVoiceOutcome);
             }
           }
         }

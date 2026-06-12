@@ -42,6 +42,18 @@ pub enum SemanticEvent {
         turn_id: String,
         correlation_id: String,
     },
+    VoiceTextSkipped {
+        reason: String,
+        #[serde(default)]
+        turn_id: String,
+        correlation_id: String,
+    },
+    VoiceTextFailed {
+        reason: String,
+        #[serde(default)]
+        turn_id: String,
+        correlation_id: String,
+    },
     ExpressionChanged {
         expression: String,
         mood: String,
@@ -58,6 +70,8 @@ impl SemanticEvent {
             SemanticEvent::WorldInfoInjected { .. } => "WorldInfoInjected",
             SemanticEvent::ActionExtracted { .. } => "ActionExtracted",
             SemanticEvent::VoiceTextReady { .. } => "VoiceTextReady",
+            SemanticEvent::VoiceTextSkipped { .. } => "VoiceTextSkipped",
+            SemanticEvent::VoiceTextFailed { .. } => "VoiceTextFailed",
             SemanticEvent::ExpressionChanged { .. } => "ExpressionChanged",
         }
     }
@@ -114,7 +128,19 @@ pub fn semantic_event_schema_manifest() -> Vec<SemanticEventSchema> {
             event_type: "VoiceTextReady",
             schema_id: "elaina.semantic.voice_text_ready",
             schema_version: SEMANTIC_EVENT_SCHEMA_VERSION,
-            required_fields: vec!["text", "mood", "language", "correlation_id"],
+            required_fields: vec!["text", "mood", "language", "turn_id", "correlation_id"],
+        },
+        SemanticEventSchema {
+            event_type: "VoiceTextSkipped",
+            schema_id: "elaina.semantic.voice_text_skipped",
+            schema_version: SEMANTIC_EVENT_SCHEMA_VERSION,
+            required_fields: vec!["reason", "turn_id", "correlation_id"],
+        },
+        SemanticEventSchema {
+            event_type: "VoiceTextFailed",
+            schema_id: "elaina.semantic.voice_text_failed",
+            schema_version: SEMANTIC_EVENT_SCHEMA_VERSION,
+            required_fields: vec!["reason", "turn_id", "correlation_id"],
         },
         SemanticEventSchema {
             event_type: "ExpressionChanged",
@@ -144,6 +170,8 @@ fn schema_id_for_event_type(event_type: &str) -> &'static str {
         "WorldInfoInjected" => "elaina.semantic.world_info_injected",
         "ActionExtracted" => "elaina.semantic.action_extracted",
         "VoiceTextReady" => "elaina.semantic.voice_text_ready",
+        "VoiceTextSkipped" => "elaina.semantic.voice_text_skipped",
+        "VoiceTextFailed" => "elaina.semantic.voice_text_failed",
         "ExpressionChanged" => "elaina.semantic.expression_changed",
         _ => "elaina.semantic.unknown",
     }
@@ -183,5 +211,33 @@ mod tests {
         assert_eq!(event.event_type(), "VoiceTextReady");
         assert_eq!(schema.id, "elaina.semantic.voice_text_ready");
         assert_eq!(schema.version, SEMANTIC_EVENT_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn voice_terminal_events_serialize_with_turn_identity() {
+        for event in [
+            SemanticEvent::VoiceTextSkipped {
+                reason: "tts.voice_text.empty".to_string(),
+                turn_id: "turn_terminal".to_string(),
+                correlation_id: "turn_terminal".to_string(),
+            },
+            SemanticEvent::VoiceTextFailed {
+                reason: "tts.voice_text.rewrite_timeout".to_string(),
+                turn_id: "turn_terminal".to_string(),
+                correlation_id: "turn_terminal".to_string(),
+            },
+        ] {
+            let value = serde_json::to_value(event).expect("semantic event should serialize");
+            assert_eq!(value["payload"]["turn_id"], "turn_terminal");
+            assert_eq!(value["payload"]["correlation_id"], "turn_terminal");
+            assert!(
+                matches!(
+                    value["event_type"].as_str(),
+                    Some("voice_text_skipped" | "voice_text_failed")
+                ),
+                "unexpected terminal event type: {}",
+                value["event_type"]
+            );
+        }
     }
 }

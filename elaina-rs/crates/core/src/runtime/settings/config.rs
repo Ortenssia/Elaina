@@ -39,6 +39,7 @@ pub struct WardrobeState {
     pub effective_skin: String,
     pub preview_session: Option<PreviewSession>,
     pub revision: u64,
+    pub previous_committed_skin: Option<String>,
 }
 
 impl WardrobeState {
@@ -48,6 +49,7 @@ impl WardrobeState {
             effective_skin: initial_skin,
             preview_session: None,
             revision: 0,
+            previous_committed_skin: None,
         }
     }
 }
@@ -216,6 +218,9 @@ impl super::super::AppRuntime {
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
             let invalidated_preview = state.preview_session.is_some();
+            if state.committed_skin != normalized {
+                state.previous_committed_skin = Some(state.committed_skin.clone());
+            }
             state.committed_skin = normalized.clone();
             state.effective_skin = normalized.clone();
             state.preview_session = None;
@@ -557,6 +562,9 @@ impl super::super::AppRuntime {
                         validate_preview_session(&state, preview_token, baseline_revision)
                     {
                         return Some(Err(error));
+                    }
+                    if state.committed_skin != normalized {
+                        state.previous_committed_skin = Some(state.committed_skin.clone());
                     }
                     state.committed_skin = normalized.clone();
                     state.effective_skin = normalized.clone();
