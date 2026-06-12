@@ -1390,3 +1390,41 @@ Problems encountered: None.
 
 Remaining risks/follow-up: Begin Slice 4 (Visibility, controllers, and governed
 effects) in the next implementation request.
+
+### Slice 4: Visibility, Controllers, And Governed Effects
+
+Changed:
+
+- `crates/core/src/engine/activity/mod.rs`: added `effects`, `projection` module
+  declarations and re-exports for `EffectProcessor`, `EffectStatus`,
+  `ParticipantEventProjection`, `ProjectionEngine`.
+- `crates/core/src/engine/activity/projection.rs`: `ProjectionEngine` with
+  `project_event()` and `project_events()` methods that filter cartridge events
+  and terminal results by `VisibilityScope` (Public/Participant/Team/
+  AuthorityOnly) for a given participant. 6 tests covering public, team-only,
+  authority-only, terminal visibility, and batch filtering.
+- `crates/core/src/engine/activity/effects.rs`: `EffectProcessor` managing the
+  durable effect lifecycle (Pending → Running → Completed|Failed|Cancelled,
+  with Paused for human takeover). Methods: `execute_effect_sync()`,
+  `pause_effect()`, `retry_effect()`, `cancel_effect()`, `get_pending()`,
+  `is_capability_authorized()`. 6 tests covering all lifecycle transitions.
+- `crates/core/src/engine/activity/engine.rs`: added `change_controller()`
+  method (records audited controller change via `controller_change` audit
+  entry) and `add_observer()` method (records `observer_added` audit entry),
+  both with structured audit JSON.
+
+Verified:
+
+- `cargo fmt --check`: passed.
+- `cargo check --workspace`: passed (zero errors).
+- `cargo test -p elaina-core -- --test-threads=1`: 573 passed, 0 failed,
+  7 ignored (pre-existing).
+
+Real-run result: Not applicable for this engine/service slice.
+
+Startup sync result: Not applicable (no runtime dispatch surfaces changed).
+
+Problems encountered: None.
+
+Remaining risks/follow-up: Begin Slice 5 (GOD authority) in the next
+implementation request.

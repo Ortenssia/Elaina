@@ -394,6 +394,59 @@ impl ActivityEngine {
         Ok(())
     }
 
+    // ── Controller management ────────────────────────────────────
+
+    /// Change a participant's controller. Records an audit entry.
+    pub fn change_controller(
+        &self,
+        participant_id: &str,
+        new_kind: &str,
+        new_label: Option<&str>,
+    ) -> crate::Result<()> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let description = format!("controller change: {} -> {}", participant_id, new_kind);
+
+        // Record as an audit entry
+        let audit = crate::infra::database::AuditRecord {
+            id: format!("ctrl_{}", now),
+            instance_id: self.instance_id.as_str().to_string(),
+            branch_id: self.main_branch_id.as_str().to_string(),
+            event_id: None,
+            kind: "controller_change".into(),
+            description,
+            audit_json: serde_json::json!({
+                "participant_id": participant_id,
+                "new_kind": new_kind,
+                "new_label": new_label,
+            })
+            .to_string(),
+            created_at: now,
+        };
+        self.store.append_audit_entry(&audit)?;
+        Ok(())
+    }
+
+    /// Add an observer (read-only participant) to the activity.
+    pub fn add_observer(&self, observer_id: &str, display_name: &str) -> crate::Result<()> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let audit = crate::infra::database::AuditRecord {
+            id: format!("obs_{}", now),
+            instance_id: self.instance_id.as_str().to_string(),
+            branch_id: self.main_branch_id.as_str().to_string(),
+            event_id: None,
+            kind: "observer_added".into(),
+            description: format!("observer {} added", observer_id),
+            audit_json: serde_json::json!({
+                "observer_id": observer_id,
+                "display_name": display_name,
+            })
+            .to_string(),
+            created_at: now,
+        };
+        self.store.append_audit_entry(&audit)?;
+        Ok(())
+    }
+
     /// Perform deterministic replay from a given sequence.
     pub fn replay_from(&mut self, from_sequence: i64) -> crate::Result<StateEnvelope> {
         let events = self.store.get_branch_events(

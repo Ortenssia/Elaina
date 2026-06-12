@@ -17,12 +17,18 @@
 //!    framework, not the cartridge
 //! 4. **Replay/Recovery**: deterministic replay from checkpoints or
 //!    the full event log
+//! 5. **Visibility projections**: participant-specific event and state views
+//! 6. **Durable effects**: effect lifecycle, retry, pause, and takeover
 
+mod effects;
 mod engine;
+mod projection;
 mod randomness;
 mod window;
 
+pub use effects::{EffectProcessor, EffectStatus};
 pub use engine::{ActivityEngine, ProcessActionResult};
+pub use projection::{ParticipantEventProjection, ProjectionEngine};
 pub use randomness::{
     CsprngRandomProvider, RandomProvider, ReplayRandomProvider, SeededRandomProvider,
 };
