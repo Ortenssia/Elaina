@@ -30,7 +30,7 @@ resources outside this workspace.
 | Runtime state | Long-lived state belongs to runtime objects, domain models, repositories, or World storage, not ad hoc UI state. |
 | Capabilities | Sensitive operations are registered, described, authorized, audited, and exposed through stable capability names. |
 | Lumos | The completed V5 life-simulation runtime: needs, emotion, rhythm, relationship, narrative, environment, and LifeIntent surfaces evolve together. See [Docs/archive/V5_ROADMAP.md](Docs/archive/V5_ROADMAP.md). |
-| Stardust | The active V6 route for durable focused conversation, multi-participant rooms, governed agent use, and standardized mini-games. See [Docs/programs/V6_ROADMAP.md](Docs/programs/V6_ROADMAP.md). |
+| Stardust | The active V6 route for a discrete-event LLM game framework, Activity runtime, governed prompt assembly, and native packages. See [Docs/programs/V6_ROADMAP.md](Docs/programs/V6_ROADMAP.md). |
 | Platform support | Desktop features report `supported`, `degraded`, `unsupported`, or `unknown` instead of pretending every OS has equal semantics. The `linux_compatibility` gate records this policy. |
 | Documentation | Current engineering authority lives in [Docs/README.md](Docs/README.md); historical plans live under `Docs/archive/`. |
 
@@ -77,7 +77,7 @@ documents are read only when their contracts are touched.
 | [Docs/reference/CORE_INTERNAL_BOUNDARY_STANDARD.md](Docs/reference/CORE_INTERNAL_BOUNDARY_STANDARD.md) | Ownership and dependency rules for `crates/core`. |
 | [Docs/reference/BACKEND_PROTOCOL.md](Docs/reference/BACKEND_PROTOCOL.md) | Backend command/settings protocol and payload shape. |
 | [Docs/archive/V5_ROADMAP.md](Docs/archive/V5_ROADMAP.md) | Completed Lumos/Life OS release record and acceptance evidence. |
-| [Docs/programs/V6_ROADMAP.md](Docs/programs/V6_ROADMAP.md) | Active Stardust route for focused conversation, rooms, agents, and activities. |
+| [Docs/programs/V6_ROADMAP.md](Docs/programs/V6_ROADMAP.md) | Active Stardust route for Activity runtime, game cartridges, prompt assembly, and native packages. |
 | [Docs/reference/LIFE_OS_TECHNICAL.md](Docs/reference/LIFE_OS_TECHNICAL.md) | Runtime behavior of Lumos and Life OS surfaces. |
 | [Docs/reference/LINUX_COMPATIBILITY_PLAN.md](Docs/reference/LINUX_COMPATIBILITY_PLAN.md) | Linux platform policy, WebKitGTK notes, and compatibility evidence. |
 | [Docs/programs/DOCUMENTATION_GOVERNANCE_PLAN.md](Docs/programs/DOCUMENTATION_GOVERNANCE_PLAN.md) | Planning and results for documentation-system changes. |

@@ -56,9 +56,9 @@ Latest full project-health verification: 2026-06-11.
 - Lumos v5 is complete and preserved in
   [V5_ROADMAP.md](./archive/V5_ROADMAP.md).
 - The active product route is
-  [V6_ROADMAP.md](./programs/V6_ROADMAP.md): Stardust adds durable focused
-  conversation, multi-participant rooms, governed agent use, and standardized
-  activities without replacing Lumos.
+  [V6_ROADMAP.md](./programs/V6_ROADMAP.md): Stardust adds a discrete-event LLM
+  game framework, governed Activity runtime, native prompt/packaging, and
+  game cartridge system without replacing Lumos.
 
 ### Coding Agents And Control Surfaces
 
@@ -103,7 +103,7 @@ Latest full project-health verification: 2026-06-11.
 | [SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./programs/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) | Continue settings information architecture and product polish. |
 | [SOCIAL_ACCOUNT_AGENT_PLAN.md](./programs/SOCIAL_ACCOUNT_AGENT_PLAN.md) | Complete external QQ/social credential smoke and productization. |
 | [TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md](./programs/TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md) | Own the still-open end-to-end TTS acceptance matrix. |
-| [V6_ROADMAP.md](./programs/V6_ROADMAP.md) | Build Stardust focused conversation, multi-participant rooms, governed agent use, and standardized activities. |
+| [V6_ROADMAP.md](./programs/V6_ROADMAP.md) | Build Stardust Activity runtime, game cartridges, governed prompt assembly, and native packages. |
 
 ## Known Release Risks
 

@@ -406,11 +406,11 @@ if (!files.readme.includes("Docs/archive/V5_ROADMAP.md")) {
 
 for (const marker of [
   "V6 Stardust",
-  "V6.0 Conversation Foundation",
-  "V6.1 Focused Conversation",
-  "V6.2 Agent-Capable Conversation",
-  "V6.3 Multi-Participant Rooms",
-  "V6.4 Standardized Activities",
+  "V6.0 Activity Runtime Foundation",
+  "V6.1 Authoritative Werewolf Cartridge",
+  "V6.2 Authoritative TRPG And Content Runtime",
+  "V6.3 Durable Conversation And Multi-Participant Rooms",
+  "V6.4 Agent-Capable Conversation And Activity Ecosystem",
   "V6.5 Stardust Release Candidate",
   "dialogue_history",
   "roomMessages",

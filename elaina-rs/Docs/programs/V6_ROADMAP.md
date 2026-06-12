@@ -6,238 +6,994 @@ Status: active.
 
 Baseline: `object-architecture-v5.8.0`
 
+Planning update: 2026-06-13.
+
 Historical Lumos release record:
 [V5_ROADMAP.md](../archive/V5_ROADMAP.md)
 
-## Product Target
+## Purpose
 
-Stardust is the durable social and interactive surface for focused
-long-running dialogue, multi-participant rooms, and standardized mini-games.
-Conversations can be browsed, searched, revised with provenance, branched,
-resumed, and connected to governed agent capabilities without bypassing
-security, privacy, memory, or Lumos boundaries.
+Stardust is Elaina's unified durable platform for conversations, participants,
+LLM-driven activities, governed effects, and shared history. V6 begins with a
+real game framework because the current TRPG and Werewolf surfaces do not yet
+share a durable authoritative runtime.
 
-V6 does not replace Lumos. Lumos remains the bounded inner-life and intention
-system. Stardust gives conversations and shared activities durable identity,
-history, recovery, and governed execution.
+The first V6 product priority is a discrete-event LLM game framework that:
 
-## Evidence Inherited From V5
+- lets LLMs interpret intent, portray characters, make participant decisions,
+  generate governed content, and narrate committed facts;
+- keeps rules, legal actions, random results, hidden information, state
+  transitions, and terminal results authoritative in Rust;
+- supports different kinds of games through versioned rule cartridges rather
+  than embedding TRPG concepts in the shared platform;
+- remains playable through structured actions when LLM services are
+  unavailable;
+- preserves every accepted rule action as a durable, replayable, branchable,
+  and auditable event history.
 
-V6 starts from these verified constraints:
+V6 does not replace Lumos, Memora, World, the object protocol, or capability
+governance. Lumos remains the bounded inner-life and relationship system.
+Memora governs retrieved and accepted long-term memory. Stardust owns the
+durable social and activity platform around them.
 
-- `LifeState` is versioned, atomically persisted, recoverable, and migration
-  aware.
-- Deterministic simulation and protocol-level acceptance harnesses exist.
-- Narrative, intent, environment, relationship, and growth histories are
-  bounded.
-- Recovery and degraded states are explicit rather than silently ignored.
-- Proactive behavior records explainable reasons.
-- Runtime actions flow through protocol, security, task, capability, approval,
-  action-plan, cancellation, and audit boundaries.
-- Memora owns retrieved memory, World owns durable artifacts, and Lumos owns
-  private internal state and bounded public projections.
+## Architecture Context
 
-## Current Migration Sources
+This plan is governed by:
 
-V6.0 must migrate, not discard, the current surfaces:
+- `Docs/README.md`: V6 Stardust is the active product route.
+- `Docs/ENGINEERING_GUIDE.md`: plan-first changes, portable paths, explicit
+  compatibility behavior, real-run verification, Startup synchronization, and
+  one verified commit per small implementation update are mandatory.
+- This roadmap: Stardust Activity, prompt assembly, game adaptation, and V6
+  release sequencing are planned here to avoid parallel plans drifting apart.
 
-| Current surface | Current authority | V6 destination |
+## Current Diagnosis / Baseline
+
+Confirmed current behavior:
+
+- `Web/src/UI/DialoguePlatform.tsx` owns current room messages and generic game
+  state in React and persists active TRPG or Werewolf sessions to
+  `elaina_saved_game_session` in browser `localStorage`.
+- `Web/src/dialogues/trpgRules.ts` provides a small HP, SAN, inventory, and dice
+  model. The LLM GM can currently request state changes through text markers,
+  and the mode has no authoritative objective or terminal-result contract.
+- `Web/src/dialogues/werewolfRules.ts`,
+  `Web/src/Service/werewolfTurnService.ts`, and
+  `Web/src/UI/GameCartridge/WerewolfCartridge.tsx` contain substantially more
+  game logic, but authority, random choices, phase handling, hidden state, and
+  persistence remain frontend-owned.
+- `Web/src/dialogues/agents.ts` contains frontend-hard-coded
+  SillyTavern-inspired character fields, per-game personality prompts, and
+  system prompts.
+- `crates/core/src/infra/database/sqlite_dialogue.rs` and
+  `crates/core/src/infra/database/sqlite_lore.rs` provide existing dialogue and
+  lore persistence surfaces, but there is no Rust `domain/activity` authority
+  yet.
+- The existing V6 roadmap identified `dialogue_history`, React `roomMessages`,
+  `elaina_saved_game_session`, and the TypeScript game rules as migration
+  sources. Those sources must remain readable until migration evidence is
+  accepted.
+
+Planning conclusion:
+
+- TRPG is currently an LLM-guided roleplay scene rather than a complete game.
+- Werewolf contains useful rule behavior but is not yet a durable,
+  deterministic, authoritative cartridge.
+- Building a generic lifecycle shell around those implementations would
+  preserve their core defects. V6.0 must establish the Stardust Activity
+  runtime first, prove it through neutral test cartridges, and only then adapt
+  the existing games.
+
+## Product And Architecture Decisions
+
+The following decisions are fixed for V6 unless a later planning update
+explicitly revises them.
+
+### Stardust Is The Unified Platform
+
+Activity is a first-class Stardust subsystem. It must reuse Stardust identity,
+event infrastructure, persistence, permissions, effect orchestration, and
+recovery contracts. It must not create a separate identity system, permission
+system, event store, or product shell.
+
+Stardust uses one event infrastructure with separate linked domain streams:
+
+- `ConversationStream`: messages, revisions, branches, and conversation
+  projections.
+- `ActivityStream`: actions, deterministic transitions, checkpoints, and
+  terminal results.
+- `EffectStream`: LLM and governed external-effect requests and outcomes.
+- `AuditStream`: GOD, authorization, migration, and sensitive operations.
+
+Cross-stream work uses correlation IDs, idempotent consumers, and a
+transactional outbox. Activity facts commit locally before narration or other
+effects. A GOD mutation and its audit record are the exception: both must
+commit atomically or neither may commit.
+
+### Stable Activity Runtime, Independent Rule Cartridges
+
+The common runtime owns only concepts that apply across discrete-event games:
+
+- activity identity and lifecycle;
+- participants, observers, controllers, and permissions;
+- typed actions and action windows;
+- validation, ordering, atomic transition commits, and idempotence;
+- logical time, deadlines, governed random input, and terminal-result
+  envelopes;
+- visibility projections, event streams, checkpoints, branches, replay,
+  migration, recovery, and faults;
+- governed effects, LLM action parsing, GOD authority, and renderer contracts.
+
+Specific game semantics belong to cartridges. Shared core code must not know
+about HP, SAN, wolves, cards, chess pieces, quests, or other game-specific
+state.
+
+V6 supports discrete-event LLM games. Real-time physics, high-frequency action
+simulation, rhythm-game judgment, and frame-level competitive synchronization
+are outside the Activity runtime. An external real-time engine may submit
+bounded result events to Stardust.
+
+### Rust Is The Only Rule Authority
+
+Authoritative Activity state and rule execution live in Rust. React renders a
+participant-visible projection, displays legal actions, and submits intents.
+It never owns true game state, hidden information, legal-action decisions, or
+terminal results.
+
+Built-in cartridges use trusted Rust implementations plus declarative content
+packs. V6 does not create a universal rules DSL. Third-party executable rule
+cartridges and WASM sandboxing are deferred; V6 may import data-only content
+packages.
+
+Each cartridge keeps strong internal Rust types. At framework boundaries,
+state is an opaque, versioned, deterministically serialized payload with a
+content hash. The common framework stores and verifies the payload but does
+not interpret game-specific fields.
+
+Rule transitions must be pure and deterministic. They cannot directly call an
+LLM, network, filesystem, wall clock, or random generator. A transition
+receives validated actions and framework-provided inputs, then returns new
+state, cartridge events, window changes, effect requests, and an optional
+terminal result.
+
+### LLM Responsibility Boundary
+
+LLMs may:
+
+- parse natural-language player input into candidate typed actions;
+- choose actions as a participant controller using only that participant's
+  visible projection and current legal actions;
+- portray characters and produce narration for committed facts;
+- generate content proposals that a cartridge validates and commits;
+- interpret GOD text into a structured proposal.
+
+LLMs may not:
+
+- directly modify authoritative state;
+- invent executable rules during play;
+- decide whether an action is legal;
+- choose or alter committed random results;
+- read complete authority state or another participant's secrets;
+- turn narration into a rule fact without a separate accepted action or GOD
+  command.
+
+Rules commit before narration. A failed narration request never rolls back a
+committed game fact. A cartridge must provide basic deterministic event text so
+the game remains understandable without narration. A cartridge is not required
+to provide an automated fallback decision strategy for an unavailable LLM
+controller. The default failure behavior is to pause, allow retry, and offer
+human takeover. Random substitution is forbidden unless the cartridge
+explicitly declares it.
+
+### Typed Actions And Natural-Language Input
+
+Every executable action must conform to a cartridge-declared typed
+`ActionSchema`. Buttons, specialized renderers, natural-language input, LLM
+controllers, and GOD extensions all converge on structured intents before
+validation.
+
+Natural-language parsing receives only:
+
+- the current player message;
+- explicitly referenced recent messages or facts;
+- the current participant-visible projection;
+- the current action window;
+- the currently legal action schemas.
+
+It does not receive complete conversation history, full authority state,
+another participant's secrets, private Lumos monologue, unrestricted Memora
+content, or GOD authority context.
+
+Unique low-risk interpretations may execute directly. Ambiguous or
+high-impact interpretations require preview and confirmation. Parse failure
+requests clarification and creates no Activity event. Structured UI actions do
+not require an LLM and remain available when models are offline.
+
+### GOD Authority
+
+GOD is a governed game-world authority, not a system-security bypass.
+
+- The unique command delimiters are `⟦...⟧`.
+- A dedicated GOD UI and shortcut generate the delimiters. The shortcut wraps
+  selected text or inserts an empty pair with the cursor inside.
+- GOD input is separate from ordinary messages. Inputs containing GOD
+  delimiters enter a dedicated preview flow and are never mixed with dialogue
+  or normal actions.
+- Delimiters must be complete, non-empty, and non-nested. Malformed input is
+  rejected and preserved as a draft. Quoted delimiter text is inert.
+- Only an authorized human may submit GOD input. LLM output, narration,
+  imported text, and ordinary quoted text cannot trigger it.
+- An LLM may interpret GOD text into a `GodIntent`; Stardust authorizes it,
+  previews it, and the Activity runtime or cartridge validates and executes it.
+- Multiple commands form an ordered atomic batch. Any failed authorization or
+  validation rejects the entire batch.
+- Low-risk mutations may execute after preview. High-risk mutations, including
+  finishing a game or changing history, require confirmation and a pre-command
+  checkpoint.
+- GOD may override gameplay rules, but never platform security, privacy,
+  structural validity, event ordering, version integrity, hash integrity, or
+  audit requirements.
+- `GodMutate` and `GodObserve` are separate permissions. Single-human local
+  play enables them by default but allows either to be disabled per activity.
+- Every accepted GOD batch creates durable audit evidence and permanently marks
+  the branch as `GodModified`. The mark cannot be removed through GOD.
+- Changing the past creates a new branch from a checkpoint. Existing history
+  is never edited or deleted.
+
+### Event Sourcing, Determinism, And Branching
+
+The authoritative source of truth is an immutable Activity event log.
+Checkpoints are rebuild accelerators, not competing authority.
+
+A single action transition commits atomically:
+
+```text
+ValidatedAction
++ RandomResults
++ CartridgeEvents
++ ResultingStateHash
++ ActionWindowChanges
++ optional TerminalResult
+```
+
+Every action carries a unique `ActionId`; retrying it returns the original
+result and never executes twice. Each `ActivityInstance + BranchId` has a
+continuous transactionally assigned sequence. IDs and timestamps do not
+determine rule order.
+
+Each event records:
+
+- event ID and branch sequence;
+- previous event hash;
+- canonical payload hash;
+- resulting authoritative state hash;
+- actor, visibility, cartridge/version identity, and correlation IDs.
+
+Rules use deterministic logical time. Wall-clock deadlines are managed by
+Stardust and become rule facts only through recorded timeout events.
+Authoritative calculations use integers, fixed-point values, rational values,
+or another explicitly deterministic representation; ungoverned floating-point
+rule calculations are prohibited.
+
+Original replay always reuses committed events, random results, generated
+content, and narration revisions. A new branch defaults to an independent
+random stream, while diagnostic/test branches may explicitly inherit the
+parent stream. Random requests are named and supplied by Stardust; cartridges
+do not generate randomness directly.
+
+### Lifecycle, Sessions, Participants, And Windows
+
+The shared lifecycle is:
+
+```text
+Draft -> Lobby -> Running <-> Paused -> Finished
+                           \-> Faulted
+unfinished state --------------------> Abandoned
+```
+
+`Finished` freezes rule state on the main branch. Narration completion,
+governed memory candidates, export, archival, audit, and permitted secret
+reveal records may continue afterward. Continuing play requires a branch from
+before the terminal event or a cartridge-defined sequel Activity instance.
+
+An `ActivityInstance` may span multiple `PlaySession` records. Closing the app
+or pausing play ends or suspends a session, not the Activity instance.
+
+One Stardust conversation may link multiple activities, but V6 allows only one
+`Running` activity per conversation. Activities and conversations remain
+separately durable and explicitly linked. Paused activities allow normal
+conversation, but messages do not become game actions unless explicitly
+submitted after resume. Rule actions and conversation messages use separate
+timelines linked by stable IDs.
+
+Participants have stable identity; controllers may change through audited
+events without replacing the participant. Supported controller states are
+human, LLM, none/waiting, and an optional cartridge-defined scripted
+controller. The protocol supports multiple humans, but V6 product scope is one
+local human plus LLM participants. Networked human multiplayer is deferred.
+
+Cartridges declare participant membership policy:
+
+- fixed after start;
+- changeable only at checkpoints;
+- dynamically changeable.
+
+The protocol supports observers. V6.0 implements a minimal public read-only
+observer projection; richer spectator interfaces are deferred.
+
+Action windows are:
+
+- sequential;
+- simultaneous sealed submission followed by one resolution;
+- reaction.
+
+Cartridges declare deadlines and timeout behavior per window: no deadline,
+auto-pass, declared default action, controller choice, forfeit, or a custom
+policy. An unavailable LLM does not silently trigger a random action.
+
+Each Activity instance uses a single serialized write queue with expected state
+version and action-window checks. Different Activity instances may run in
+parallel. Stale actions are rejected explicitly rather than automatically
+applied to a newer state.
+
+### Visibility And Secret Isolation
+
+Hidden information is protected by backend projection, not by asking a model
+to keep a secret. The baseline visibility scopes are:
+
+- public;
+- a specific participant;
+- a specific team;
+- authority-only.
+
+One authoritative event may produce different deterministic projections for
+different observers. An LLM and renderer receive only the requesting
+participant's projection. `GodObserve` uses a separate audited authority view.
+Cartridges define whether and when terminal play reveals secrets.
+
+### Effects, Capabilities, And Recovery
+
+Cartridges declare required and optional external capabilities. The exact
+capabilities vary by game. Built-in trusted cartridges may request broader
+capabilities, but no cartridge receives default full permission. Content packs
+cannot request executable capabilities. Third-party executable cartridges, when
+supported later, must use sandboxed governed interfaces.
+
+External effects are never invoked inside a pure rule transition:
+
+```text
+EffectRequested -> EffectCompleted | EffectFailed | EffectCancelled
+```
+
+Requests are durable and idempotent. Restart checks existing results before
+retrying. Revoking a capability immediately blocks new requests and cancels
+pending work where possible. Optional capability loss enters an explicit
+degraded mode; required capability loss pauses the activity until the user
+reauthorizes, migrates, or abandons it.
+
+An unreadable state, missing cartridge version, broken event chain, state hash
+mismatch, or ambiguous migration enters `Faulted`. Faulted activities reject
+new rule actions, preserve original evidence, and allow diagnosis, dependency
+repair, read-only inspection, or recovery into a new branch. GOD cannot bypass
+integrity failures.
+
+### Prompt Profile, Character Configuration, And World Book
+
+Stardust provides one governed, versioned prompt assembly engine. Cartridges
+must not build unrestricted complete prompts independently.
+
+The standard assembly order is:
+
+1. Stardust platform security, permission, privacy, and authority boundaries.
+2. Participant-visible committed Activity facts.
+3. Output contract and current legal `ActionSchema`.
+4. cartridge Prompt Profile.
+5. character core profile and selected Prompt Modules.
+6. character-cartridge and optional character-cartridge-role profiles.
+7. visible World Book matches.
+8. governed memory and bounded conversation context.
+9. current action window, explicitly referenced context, and user input.
+
+Only the first three layers are immutable platform/authority constraints.
+Creative "pre-prompt" or "jailbreak-style" roleplay instructions are supported
+as versioned `PromptModule` content, but cannot obtain capabilities, GOD
+authority, secrets, or rule authority.
+
+Configuration uses composition rather than character-to-character inheritance:
+
+```text
+Platform Policy
+-> Cartridge Prompt Profile
+-> shared Prompt Modules / Output Profile / World Book Binding Sets
+-> Character Profile
+-> Character-Cartridge Profile
+-> optional Character-Cartridge-Role Profile
+-> Activity Participant Binding snapshot
+```
+
+Each participant binding freezes the exact configuration versions and hashes
+used by an Activity. Updating a character, module, World Book, or binding does
+not silently alter an active Activity. Adoption requires an explicit migration
+or a new branch.
+
+Character settings may independently configure:
+
+- pre-prompt modules and ordering;
+- World Book bindings, groups, priority overrides, and visibility;
+- cartridge-specific personality and decision strategy;
+- optional role-specific strategy within a cartridge;
+- language and output format;
+- model capability requirements and resource preferences;
+- prompt and World Book token budgets;
+- governed memory scope.
+
+The LLM receives the resolved behavior, not configuration-system metadata such
+as module names, priority values, or token budgets.
+
+World Book packages are immutable shared content. Characters store independent
+bindings and overrides rather than copies. Trigger types are:
+
+- always;
+- keyword or regular-expression match;
+- authoritative state predicate;
+- Activity event;
+- semantic retrieval;
+- manual or GOD-governed activation.
+
+World Book assembly uses explicit namespaces, insertion slots, visibility
+checks, priorities, exclusive groups, and token budgets. Conflicts never
+silently use "last write wins." Recursive triggering is allowed with entry
+deduplication, a default maximum depth of three, visibility checks at every
+level, cycle diagnostics, and a shared token budget.
+
+Each LLM request records a lightweight assembly trace: module and entry IDs,
+versions, trigger reasons, token counts, exclusions, and an assembly hash.
+Full prompt material is generated only on demand in a Prompt Inspector.
+Inspector access to secrets requires `GodObserve` and creates audit evidence.
+
+Prompt budget priority is deterministic:
+
+- never trim platform boundaries, visible rule facts, current action schemas,
+  or the current user input;
+- preserve character core identity, key cartridge guidance, current-scene
+  World Book entries, and explicitly referenced history before enhancements;
+- drop complete lower-priority semantic candidates, examples, style
+  enhancements, and older summaries as whole modules;
+- pause and request a larger model or smaller context if the minimum safe
+  prompt cannot fit.
+
+### Native Packages And SillyTavern Compatibility
+
+V6.0 supports Stardust-native versioned import/export packages:
+
+- `CharacterPackage`;
+- `PromptModulePackage`;
+- `WorldBookPackage`;
+- `ContentPackPackage`;
+- `StardustBundle`, which records a composition of packages without flattening
+  them into one unmaintainable file.
+
+Packages have stable IDs, versions, content hashes, authorship/source metadata,
+and dependency manifests. Hashes are required. Signatures are optional and
+prove origin only; they never grant capabilities, GOD, secret access, or higher
+prompt priority. Package content is immutable. Importing a new version never
+silently overwrites or upgrades an active binding.
+
+SillyTavern character-card and World Info compatibility import is a V6.5
+deliverable, not a V6.0 deliverable. V6.0 must provide stable native schemas and
+conversion extension points so V6.5 can import common static Character Card
+V2/V3 fields, image-embedded cards, prompt fields, examples, World Info
+triggers, ordering, scan depth, insertion positions, recursive behavior, and
+safe common variables. Arbitrary scripts, plugins, ungoverned replacement
+chains, and privilege-bypassing prompt behavior remain unsupported.
+
+### Memory, Relationship, And Diagnostics
+
+Complete Activity history remains in the Activity archive. At PlaySession or
+terminal boundaries, Stardust may produce governed memory and relationship
+impact candidates. Memora and Lumos decide whether to accept them. Candidates
+must retain Activity provenance, important choices, GOD involvement, and
+relevant source-event references. Hidden roles, private prompt content, full
+model prompts, mechanical noise, and full reasoning do not enter long-term
+memory by default.
+
+Cross-Activity strategy learning is an optional reviewable experience module.
+It never silently rewrites a character card, prompt module, or cartridge rules.
+Fairness-sensitive cartridges may prohibit it.
+
+Optional `DecisionTrace` records public action rationale, participant-private
+strategy summaries, and diagnostic metadata such as legal actions and retry
+outcomes. It never stores or requests full hidden chain-of-thought.
+
+Full prompts and raw model replies are optional private diagnostic data with a
+retention policy. Durable replay facts retain model identity, request summary,
+visible-input references, structured output, selected narration revision, and
+hashes without requiring permanent full-context storage.
+
+## Shared Identity And Contract Vocabulary
+
+The shared Stardust vocabulary includes:
+
+- `ConversationId`, `MessageId`, `RevisionId`, and conversation `BranchId`;
+- `ActivityInstanceId`, Activity `BranchId`, `PlaySessionId`, `CheckpointId`,
+  and `ActionWindowId`;
+- `ParticipantId`, `ControllerBinding`, `ObserverBinding`, team identity, and
+  visibility scope;
+- `ActionId`, `ActionSchema`, `ActionIntent`, `ValidatedAction`, and
+  `ActivityEvent`;
+- `EffectId`, `CorrelationId`, `AuditId`, `GodCommandBatch`, and
+  `TerminalResult`;
+- `CartridgeId`, `RulesetVersion`, `StateSchemaVersion`, `ContentPackVersion`,
+  and `FrameworkApiVersion`;
+- `CharacterProfile`, `PromptProfile`, `PromptModule`,
+  `CharacterCartridgeProfile`, `CharacterCartridgeRoleProfile`,
+  `WorldBook`, and participant configuration snapshot.
+
+Conversation and Activity branches are separate identities with explicit links.
+Editing or branching conversation history never silently edits Activity facts,
+and branching Activity history never silently rewrites conversation history.
+
+## Target Ownership And Affected Surfaces
+
+Planned Rust ownership:
+
+- `crates/core/src/domain/activity/`: pure lifecycle, participants, actions,
+  windows, visibility, terminal results, events, branches, checkpoints, logical
+  time, faults, and cartridge contracts.
+- `crates/core/src/engine/activity/`: deterministic transition host, action
+  serialization, projections, random-input coordination, replay, state hashes,
+  prompt assembly, and test-cartridge harness.
+- `crates/core/src/service/activity/`: Stardust orchestration for natural
+  language parsing, effects, capability requests, participant controllers,
+  memory candidates, and conversation linkage.
+- `crates/core/src/infra/database/`: SQLite Activity event, checkpoint, package,
+  prompt-profile, World Book, and migration repositories.
+- `crates/core/src/runtime/`: AppRuntime operations and dispatch integration.
+- `crates/core/src/interface/`: versioned Activity protocol operations and
+  projections.
+
+Planned frontend ownership:
+
+- `Web/src/UI/DialoguePlatform.tsx`: becomes a Stardust shell that consumes
+  runtime-owned conversation and Activity projections.
+- `Web/src/UI/GameCartridge/GameCartridge.ts`: becomes a renderer and intent
+  submission contract, not a rules interface.
+- `Web/src/UI/GameCartridge/TrpgCartridge.tsx` and
+  `Web/src/UI/GameCartridge/WerewolfCartridge.tsx`: remain legacy migration
+  sources until their formal cartridge adaptation milestones.
+- `Web/src/dialogues/agents.ts`: becomes a legacy character-card migration
+  source for native Character/Profile packages.
+- `Web/src/Service/gameService.ts`,
+  `Web/src/Service/gameTurnService.ts`, and
+  `Web/src/Service/werewolfTurnService.ts`: remain legacy behavior references
+  until rules and orchestration move to Rust.
+- New Stardust Activity UI surfaces will provide lifecycle controls, legal
+  actions, participant projections, pause/resume, checkpoint/branch controls,
+  GOD input and preview, package/profile settings, and on-demand Prompt
+  Inspector.
+
+Planned governed migration sources:
+
+| Current surface | Current authority | Destination |
 |---|---|---|
-| SQLite `dialogue_history` | Durable dialogue rows grouped by `session_id` | Versioned conversation/message records with stable participant identity |
-| `DialoguePlatform.tsx` `roomMessages` | React state | Runtime-owned room timeline |
-| `elaina_saved_game_session` | Browser `localStorage` | Runtime-owned activity instance and checkpoint |
-| TRPG and Werewolf TypeScript rules | Frontend services and cartridges | Versioned activity adapters behind a common lifecycle contract |
-| Social-account `conversation_id` | Connector-local external thread identity | Explicit external-link record, never an implicit room merge |
+| SQLite `dialogue_history` | durable dialogue rows grouped by `session_id` | versioned Stardust conversation/message records |
+| `DialoguePlatform.tsx` `roomMessages` | React state | linked conversation timeline |
+| `elaina_saved_game_session` | browser `localStorage` | imported legacy Activity snapshot |
+| TRPG TypeScript state/rules | frontend services and renderer | V6.2 Rust TRPG cartridge |
+| Werewolf TypeScript state/rules | frontend services and renderer | V6.1 Rust Werewolf cartridge |
+| `agents.ts` character prompts | frontend source constants | native Character/Profile packages |
+| SQLite lore/world-book rows | existing lore repository | versioned governed World Book packages and bindings |
 
-Migration must be additive and idempotent. Legacy data remains readable until
-the migrated destination is verified and rollback evidence exists.
+All migration is additive, idempotent, and reversible until accepted. Legacy
+data and readers remain available until migrated identities, counts, ordering,
+visibility, hashes, and rollback evidence pass.
 
-## Shared Identity Model
+## V6.0 Activity Runtime Foundation
 
-Focused dialogue, rooms, and activities use one durable identity vocabulary:
+Goal: establish Stardust's authoritative discrete-event Activity runtime,
+governed LLM and prompt foundation, and neutral consistency evidence before
+adapting any production game.
 
-- `ConversationId`: durable container for a focused dialogue or room.
-- `ParticipantId`: stable actor identity scoped by provider and character/user
-  provenance.
-- `MessageId`: immutable message identity.
-- `RevisionId`: immutable content revision with editor, reason, and timestamp.
-- `BranchId`: ordered alternate continuation from a checkpoint.
-- `CheckpointId`: bounded context and restart recovery anchor.
-- `ActivityInstanceId`: durable game/activity instance linked to a
-  conversation.
-- `AgentRunId`: governed capability invocation attributed to a conversation,
-  participant, and initiating message.
+## Scope
 
-Edits never destructively replace a message. The active revision pointer may
-change, while prior revisions and affected branches remain inspectable.
+### V6.0 In Scope
 
-## Ownership Boundaries
+- Stardust Activity domain and protocol contracts.
+- Rust cartridge host and trusted built-in cartridge trait.
+- Strong cartridge state with opaque deterministic framework envelopes.
+- Lifecycle, participants, observers, controllers, membership policies,
+  sessions, action schemas, action windows, logical time, and terminal-result
+  envelopes.
+- Per-Activity serialized writes, state versions, atomic action transitions,
+  action idempotence, event hashes, state hashes, checkpoints, branches,
+  deterministic replay, recovery, and `Faulted`.
+- Participant-specific projections and secret isolation.
+- Governed random streams.
+- Durable effect requests, cancellation, retry, pause, and human takeover.
+- Generic natural-language-to-action pipeline with ambiguity and risk
+  confirmation.
+- GOD delimiter parsing, shortcut generation, permissions, risk preview,
+  atomic batches, audit, branching, and permanent branch marking.
+- Versioned native Character, Prompt Module, World Book, Content Pack, and
+  Bundle schemas, hashes, binding snapshots, import, and export.
+- Character-, cartridge-, role-, and Activity-specific configuration layers.
+- Governed prompt assembly, World Book matching, deterministic prompt budgets,
+  lightweight tracing, and on-demand Prompt Inspector.
+- Generic Activity UI and trusted renderer interface.
+- A compatibility import channel for `elaina_saved_game_session` snapshots
+  without pretending that legacy rules already satisfy the new runtime.
+- Neutral hidden test cartridges and release-gate evidence.
 
-- `domain/conversation` owns pure conversation, participant, message, revision,
-  branch, checkpoint, and ordering rules.
-- `domain/activity` owns activity manifest, lifecycle, action, visibility,
-  result, replay, and migration rules.
-- `engine/conversation` owns bounded context assembly, checkpoint policy, and
-  deterministic speaker arbitration.
-- `service/conversation` coordinates Memora retrieval, model calls, and
-  conversation-linked agent runs.
-- `infra` owns SQLite repositories, migrations, backup, restore, and external
-  provider adapters.
-- `runtime` exposes operations through `AppRuntime` and existing protocol,
-  security, capability, task, approval, cancellation, and audit boundaries.
-- React renders projections and sends intents; it is not authoritative storage.
-- Activity renderers display legal actions and state projections; they do not
-  decide secret visibility or authoritative transitions.
+### V6.0 Out Of Scope
 
-## Privacy And Context Rules
+- Production adaptation of Werewolf or TRPG.
+- Third-party executable rules, WASM cartridge execution, and a universal rule
+  DSL.
+- Real-time action games.
+- Networked human multiplayer and complex spectator UI.
+- SillyTavern card and World Info import.
+- Full conversation-history productization, agent-capable conversation, and
+  external social-room expansion beyond the minimum Activity linkage contract.
 
-- Private Lumos monologue is never a general conversation input.
-- Raw environmental titles, diary prose, participant-local secrets, private
-  roles, provider context, and capability grants are not shared implicitly.
-- Long conversations use bounded recent context plus versioned summaries,
-  checkpoints, and Memora retrieval with source attribution.
-- Revision and branch context records exactly which message versions were used.
-- External providers receive only the minimum participant-visible projection.
-- Every conversation-linked agent invocation records capability, approval,
-  progress, cancellation, result attribution, and audit identity.
+## V6.0 Definition Of Done
 
-## Milestones
+V6.0 is complete only when all of the following are true:
 
-### V6.0 Conversation Foundation
+- Stardust Activity is the only authoritative source for a V6.0 test activity.
+- React restart, process restart, duplicate command retry, stale action retry,
+  and interrupted effect recovery preserve or reject state correctly.
+- The same initial state and ordered event history produce the same terminal
+  state and hashes across supported platforms.
+- Participant projections never expose another participant's private or
+  team-only facts.
+- A structured action path remains usable without any LLM.
+- Natural-language input can produce, clarify, preview, validate, and commit a
+  typed action without bypassing cartridge validation.
+- GOD `⟦...⟧` commands are separate from dialogue, authorized, risk-reviewed,
+  auditable, structurally valid, atomic, branch-aware, and permanently marked.
+- Package and participant-binding versions remain stable during an Activity.
+- Prompt assembly respects visibility, deterministic budgets, conflict rules,
+  and performance budgets.
+- Missing rules, corrupt payloads, broken hashes, and ambiguous migrations stop
+  in `Faulted` without overwriting evidence.
+- All neutral test cartridges pass the consistency suite before a production
+  game adaptation begins.
 
-Goal: establish one durable source of truth before expanding UI behavior.
+## Performance Budgets
 
-Deliverables:
+Measured on the supported local desktop baseline and excluding model inference:
 
-- Versioned schemas for conversations, participants, messages, revisions,
-  branches, checkpoints, activities, and migrations.
-- SQLite repository and transactional ordering rules.
-- Idempotent migration from `dialogue_history`.
-- Import path for React `roomMessages` and
-  `elaina_saved_game_session` snapshots.
-- AppRuntime protocol operations for create, read, append, revise, branch,
-  checkpoint, resume, and archive.
-- Deterministic persistence, migration, restart, ordering, backup, restore, and
-  corrupt-state evidence.
+| Operation | V6.0 target |
+|---|---|
+| Prompt assembly | P95 below 20 ms |
+| World Book retrieval and selection | P95 below 50 ms |
+| Prompt Inspector trace overhead | below 2 ms or 5 percent of assembly time |
+| Structured action submission to accepted/rejected result | P95 below 100 ms |
 
-Acceptance:
+Optional semantic retrieval or diagnostic expansion may degrade explicitly when
+over budget. Rule actions, security checks, visibility checks, and structural
+validation may not be skipped for performance.
 
-- One authoritative runtime store serves focused dialogue, rooms, and
-  activities.
-- Re-running migration creates no duplicate conversation, message, participant,
-  or activity identities.
-- Restart preserves ordering, active revision, branch heads, checkpoints, and
-  activity links.
-- Legacy data remains recoverable until migration evidence is accepted.
+## V6.0 Execution Plan And Commit Cadence
 
-### V6.1 Focused Conversation
+Every slice below is a separate small implementation update. Before editing
+code, update this record with the exact slice scope and real-run scenario.
+After implementation, run scoped verification, record results and problems in
+this document, then commit before starting the next slice.
 
-Goal: provide a sustainable long-running conversation mode.
+### Slice 0: Synchronize Roadmap And Release Governance
 
-Deliverables:
+Direction:
 
-- Browse and paginate complete conversation history.
-- Search by text, participant, time, branch, activity, and agent-run linkage.
-- Edit through immutable revisions with visible provenance.
-- Branch, regenerate, compare, select, and resume alternate continuations.
-- Bounded context assembly with checkpoint and summary provenance.
-- Restart recovery for drafts, streaming turns, pending agent work, and branch
-  selection.
+- Update release-gate milestone markers and current status references so V6.0
+  Activity Runtime Foundation is the active first milestone.
+- Preserve the archived V5 record and document the roadmap transition.
 
-Acceptance:
+Affected surfaces:
 
-- A long conversation can be closed, restarted, searched, edited, branched, and
-  resumed without losing provenance.
-- Context size remains bounded as history grows.
-- Editing an old message never silently rewrites unrelated branch history.
+- `Docs/programs/V6_ROADMAP.md`
+- `Docs/OBJECT_ARCHITECTURE_STATUS.md`
+- `Docs/PRERELEASE_CHECKLIST.md`
+- `Web/scripts/check-release-gate.mjs`
 
-### V6.2 Agent-Capable Conversation
+Verification:
 
-Goal: let a focused conversation invoke agent abilities without creating a
-privileged shortcut.
+```text
+npm --prefix Web run check:release-gate
+repository-local Markdown link check
+git diff --check
+```
 
-Deliverables:
+Commit checkpoint: verify, update this record, and commit before Slice 1.
 
-- Conversation-linked capability discovery.
-- Explicit approval records and visible requested scope.
-- Progress, cancellation, timeout, result, artifact, and failure records.
-- Attribution from agent run to participant, message, branch, and capability.
-- Restart recovery for pending and running work.
+### Slice 1: Activity Domain And Cartridge Contracts
 
-Acceptance:
+Direction:
 
-- No agent operation executes outside existing security and capability policy.
-- Cancellation and terminal outcomes are idempotent and visible in history.
-- Agent output cannot be mistaken for a participant-authored message.
+- Add pure Activity lifecycle, identity, participant/controller, observer,
+  visibility, action-schema, action-window, logical-time, event-envelope,
+  terminal-result, fault, and cartridge contracts.
+- Add deterministic canonical serialization and strong cartridge-state
+  envelope contracts without persistence or UI.
 
-### V6.3 Multi-Participant Rooms
+Affected surfaces:
 
-Goal: support durable rooms with humans, characters, providers, and agents.
+- `crates/core/src/domain/activity/`
+- `crates/core/src/domain/mod.rs`
+- focused domain unit tests
 
-Deliverables:
+Verification:
 
-- Durable membership, role, join/leave, mute, mention, reply, and permission
-  records.
-- Deterministic speaker arbitration and turn-order evidence.
-- Participant-specific visible context and secret isolation.
-- Provider delivery, retry, deduplication, offline, and degraded-state handling.
-- External social thread linking without identity collapse.
+```text
+cargo fmt --check
+cargo check --workspace
+cargo test -p elaina-core activity -- --test-threads=1
+```
 
-Acceptance:
+Commit checkpoint: verify, update this record, and commit before Slice 2.
 
-- Restart preserves room membership, ordering, replies, mentions, and pending
-  delivery.
-- The same event cannot create duplicate messages after provider retry.
-- A participant cannot receive another participant's private memory, secret
-  role, provider context, or capability grant.
+### Slice 2: Activity Event Store, Transactions, And Recovery
 
-### V6.4 Standardized Activities
+Direction:
 
-Goal: make mini-games durable cartridges rather than frontend-only special
-cases.
+- Add SQLite repositories and migrations for instances, branches, events,
+  checkpoints, play sessions, effect records, audits, package identities, and
+  participant-binding snapshots.
+- Implement per-branch continuous sequence, canonical event hashes, resulting
+  state hashes, action idempotence, transactional outbox, atomic GOD/audit
+  binding, backup, restore, and explicit fault detection.
 
-Deliverables:
+Affected surfaces:
 
-- Common manifest for activity identity, version, participants, renderer,
-  capabilities, visibility, and migration.
-- Lifecycle: create, lobby, start, act, pause, checkpoint, resume, finish,
-  abandon, and replay.
-- Typed action protocol with authoritative validation and deterministic
-  transition records.
-- Persistence, migration, save/resume, result, replay, and renderer contracts.
-- Migrate TRPG first, then Werewolf, preserving current player-facing behavior
-  while moving authority out of React and `localStorage`.
+- `crates/core/src/infra/database/`
+- `crates/core/src/infra/database/migrations.rs`
+- repository fixtures and recovery tests
 
-Acceptance:
+Verification:
 
-- TRPG and Werewolf use the same participant/message/activity identity model.
-- Invalid or secret-revealing actions are rejected before renderer publication.
-- A saved activity resumes after restart and can replay to the same terminal
-  result from the same ordered actions.
+```text
+cargo fmt --check
+cargo check --workspace
+cargo test -p elaina-core activity -- --test-threads=1
+cargo test -p elaina-core database -- --test-threads=1
+```
 
-### V6.5 Stardust Release Candidate
+Commit checkpoint: verify, update this record, and commit before Slice 3.
 
-Goal: close migration and release the durable social surface.
+### Slice 3: Deterministic Runtime, Windows, Randomness, And Replay
 
-Deliverables:
+Direction:
 
-- Prototype migration evidence and rollback path.
-- Long-history resource and bounded-context evidence.
-- Multi-participant ordering, retry, privacy, and provider-failure evidence.
-- Activity migration, restart, replay, and corrupt-state recovery evidence.
-- Native Windows acceptance, documentation truth, release evidence, and Startup
-  artifact synchronization.
+- Add the per-Activity serialized command processor, expected-state-version
+  checks, three action-window modes, timeout policies, governed named random
+  input, logical time, atomic transitions, checkpoints, branches, replay, and
+  `Faulted` recovery behavior.
+- Prove that cross-Activity work can run concurrently without allowing
+  concurrent writes within one Activity.
 
-Acceptance:
+Affected surfaces:
 
-- No unresolved V6 P0/P1 defect remains.
-- Long-history, revision, branch, restart, ordering, agent cancellation, and
-  activity replay gates pass.
-- Release and Startup artifacts match by SHA-256.
+- `crates/core/src/engine/activity/`
+- `crates/core/src/service/activity/`
+- deterministic fixtures and concurrency tests
 
-## Verification Strategy
+Verification:
 
-Every milestone must add deterministic automated evidence before UI expansion:
+```text
+cargo fmt --check
+cargo check --workspace
+cargo test -p elaina-core activity -- --test-threads=1
+```
+
+Commit checkpoint: verify, update this record, and commit before Slice 4.
+
+### Slice 4: Visibility, Controllers, And Governed Effects
+
+Direction:
+
+- Implement participant-specific deterministic projections, team and authority
+  visibility, observers, controller changes, durable effects, capability
+  declaration/authorization, revocation, retry, pause, and human takeover.
+- Ensure LLM and renderers cannot request full authority state.
+
+Affected surfaces:
+
+- `crates/core/src/domain/activity/`
+- `crates/core/src/engine/activity/`
+- `crates/core/src/service/activity/`
+- existing capability, security, task, cancellation, and audit integration
+
+Verification:
+
+```text
+cargo fmt --check
+cargo check --workspace
+cargo test -p elaina-core activity -- --test-threads=1
+cargo test -p elaina-core security -- --test-threads=1
+```
+
+Commit checkpoint: verify, update this record, and commit before Slice 5.
+
+### Slice 5: GOD Authority
+
+Direction:
+
+- Implement strict `⟦...⟧` parsing, quote-safe inert display, permission split,
+  LLM interpretation request, preview, risk classification, confirmation,
+  pre-command checkpoint, ordered atomic batch, cartridge extension hooks,
+  branch creation for history changes, audit binding, and permanent
+  `GodModified` marking.
+
+Affected surfaces:
+
+- `crates/core/src/domain/activity/`
+- `crates/core/src/service/activity/`
+- Activity protocol and audit integration
+- focused parser, permission, transaction, and branch tests
+
+Verification:
+
+```text
+cargo fmt --check
+cargo check --workspace
+cargo test -p elaina-core activity -- --test-threads=1
+cargo test -p elaina-core security -- --test-threads=1
+```
+
+Commit checkpoint: verify, update this record, and commit before Slice 6.
+
+### Slice 6: Native Character, Prompt, World Book, And Package Foundation
+
+Direction:
+
+- Add immutable native package schemas, hashes, optional signature metadata,
+  package dependencies, import/export, character/profile composition,
+  character-cartridge and role-specific profiles, World Book bindings,
+  participant configuration snapshots, and explicit migration.
+- Add governed prompt slots, World Book triggers, visibility checks,
+  exclusive-group conflict detection, bounded recursion, deterministic token
+  budgeting, lightweight traces, and on-demand Prompt Inspector data.
+
+Affected surfaces:
+
+- `crates/core/src/domain/` prompt/profile/package contracts
+- `crates/core/src/engine/` prompt assembly and World Book selection
+- `crates/core/src/service/dialogue/`
+- `crates/core/src/service/activity/`
+- `crates/core/src/infra/database/sqlite_lore.rs` and new package repositories
+- character and lore migration fixtures
+
+Verification:
+
+```text
+cargo fmt --check
+cargo check --workspace
+cargo test -p elaina-core prompt -- --test-threads=1
+cargo test -p elaina-core activity -- --test-threads=1
+```
+
+Commit checkpoint: verify, update this record, and commit before Slice 7.
+
+### Slice 7: Natural-Language Action Pipeline
+
+Direction:
+
+- Add platform-owned prompt construction for natural-language action parsing
+  from minimum visible context and current `ActionSchema`.
+- Implement structured candidate output, ambiguity handling, impact
+  classification, confirmation, revalidation, parse diagnostics, and
+  model-unavailable behavior.
+- Ensure every accepted action returns to the same deterministic cartridge
+  validation and transition path used by structured UI actions.
+
+Affected surfaces:
+
+- `crates/core/src/service/activity/`
+- existing model-provider adapters
+- Activity protocol operations
+- parser fixtures covering clear, ambiguous, illegal, secret-seeking, and
+  adversarial inputs
+
+Verification:
+
+```text
+cargo fmt --check
+cargo check --workspace
+cargo test -p elaina-core activity -- --test-threads=1
+```
+
+Commit checkpoint: verify, update this record, and commit before Slice 8.
+
+### Slice 8: Neutral Test Cartridges And Consistency Gate
+
+Direction:
+
+- Add hidden development/test cartridges for sequential turns, simultaneous
+  secrets, governed effects, GOD behavior, and corruption/fault recovery.
+- Add deterministic fixtures, fixed random streams, expected terminal hashes,
+  restart tests, branch tests, privacy tests, and performance evidence.
+- Keep test cartridges hidden from the normal game lobby.
+
+Affected surfaces:
+
+- `crates/core/src/engine/activity/` test-cartridge harness
+- `crates/core/src/bin/` Activity smoke/evidence binary where appropriate
+- `Web/scripts/check-release-gate.mjs`
+- release evidence under the existing runtime evidence location
+
+Verification:
+
+```text
+cargo fmt --check
+cargo check --workspace
+cargo test --workspace -- --test-threads=1
+npm --prefix Web run check:release-gate
+```
+
+Commit checkpoint: verify, update this record, and commit before Slice 9.
+
+### Slice 9: Generic Stardust Activity UI
+
+Direction:
+
+- Add generic lifecycle, legal-action, projection, session, pause/resume,
+  checkpoint, branch, observer, fault, GOD input/preview, package/profile
+  settings, and on-demand Prompt Inspector interfaces.
+- Redefine frontend cartridge components as trusted renderers that consume only
+  participant projections and submit typed intents.
+- Provide a complete generic renderer fallback for a cartridge without a
+  specialized renderer.
+
+Affected surfaces:
+
+- `Web/src/UI/DialoguePlatform.tsx`
+- `Web/src/UI/GameCartridge/GameCartridge.ts`
+- new Stardust Activity UI/controller modules
+- `Web/src/Service/commandBus.ts`
+- Activity protocol integration
+
+Verification:
+
+```text
+npm --prefix Web run build
+cargo check --workspace
+npm --prefix Web run check:release-gate
+```
+
+Real-run verification:
+
+- launch the exact rebuilt Windows artifact;
+- create and complete the sequential test activity through generic UI;
+- submit a structured action without an LLM;
+- submit and confirm a GOD batch using the shortcut;
+- pause, close, restart, resume, branch, and inspect the resulting projections;
+- verify secrets remain absent from another participant view;
+- record visible evidence and Startup artifact hash.
+
+Commit checkpoint: verify, update this record, sync Startup, and commit before
+Slice 10.
+
+### Slice 10: Legacy Snapshot Import And V6.0 Closure
+
+Direction:
+
+- Add an additive, idempotent import channel for
+  `elaina_saved_game_session`, current room messages, legacy character prompt
+  data, and lore references without claiming legacy TypeScript rules are
+  replayable V6 cartridges.
+- Preserve legacy data and clearly mark imported snapshots as legacy,
+  migration-pending, or read-only where required.
+- Close V6.0 only after all consistency, performance, native UI, recovery,
+  documentation, release, and Startup evidence passes.
+
+Affected surfaces:
+
+- Activity migration services and repositories
+- `Web/src/UI/DialoguePlatform.tsx` legacy import trigger/projection
+- current legacy game and character surfaces as read-only migration inputs
+- release evidence and current-status documents
+
+Verification:
 
 ```text
 cargo fmt --check
@@ -249,47 +1005,253 @@ repository-local Markdown link check
 git diff --check
 ```
 
-Milestone-specific evidence must cover:
+Real-run verification:
 
-- persistence, migration, duplicate prevention, restart, backup, and restore;
-- message ordering and revision/branch provenance;
-- bounded long-history context and retrieval attribution;
-- participant privacy and secret visibility;
-- capability approval, progress, cancellation, result, and audit linkage;
-- activity action validation, migration, deterministic replay, and recovery;
-- exact Windows executable startup and Startup artifact hash.
+- import a representative legacy saved session without deleting the source;
+- restart and verify the imported identity, projection, and migration status;
+- run the complete generic Activity lifecycle and fault-recovery scenarios;
+- verify debug, release, and Startup artifacts as required by the engineering
+  guide.
 
-## Rollback Rules
+Commit checkpoint: verify, update this record with V6.0 release evidence,
+update current status, sync Startup, and commit before V6.1.
 
-- Never delete legacy `dialogue_history` or local game saves during initial
-  migration.
-- Write migrations through versioned, idempotent transactions with backup and
-  restore evidence.
-- Keep old readers available until migrated counts, identities, ordering, and
-  hashes are accepted.
-- If ordering, identity, provenance, or secret visibility is ambiguous, stop the
-  migration and report a degraded state.
-- Feature flags may disable Stardust projections, but must not fork a second
-  authoritative store.
+## Later V6 Milestones
 
-## Non-Goals
+### V6.1 Authoritative Werewolf Cartridge
 
-- Replacing Lumos, Memora, World, the object protocol, or capability governance.
-- A new model stack solely for Stardust.
-- Unbounded autonomous execution.
-- Frontend-owned authoritative rooms or game rules.
-- Cross-device expansion before local persistence, recovery, privacy, and
-  ordering contracts are stable.
+Goal: adapt Werewolf as the first production cartridge after the Activity
+consistency gate passes.
 
-## First Execution Slice
+Deliverables:
 
-V6.0 begins with schema and migration evidence, not UI redesign:
+- strong Rust role, phase, action, hidden-information, vote, night-resolution,
+  special-role, reveal, and terminal-result rules;
+- explicit rule variants and setup schema;
+- participant-specific projections and sealed simultaneous night windows;
+- deterministic AI-controller action requests without random silent fallback;
+- migration/import of supported legacy Werewolf saves;
+- specialized trusted renderer backed only by Activity projections.
 
-1. Define conversation and activity domain contracts.
-2. Add repository migrations and deterministic fixtures.
-3. Import `dialogue_history` into the new identity model.
-4. Add snapshot import for `roomMessages` and
-   `elaina_saved_game_session`.
-5. Expose read-only runtime projections.
-6. Prove restart, ordering, idempotence, backup, and restore.
-7. Only then move append/edit/branch and activity actions to the runtime.
+Acceptance:
+
+- every legal and illegal action is enforced by the Rust cartridge;
+- no role or team secret appears in an unauthorized projection or prompt;
+- the same event log replays to the same terminal result and hashes;
+- the game remains operable through structured actions if narration is
+  unavailable.
+
+### V6.2 Authoritative TRPG And Content Runtime
+
+Goal: replace the current open-ended roleplay scene with a complete playable
+TRPG cartridge and governed dynamic content pipeline.
+
+Deliverables:
+
+- explicit character attributes, skills, resources, checks, objectives,
+  encounters, damage, recovery, failure, terminal results, and content schemas;
+- validated dynamic NPC, map, quest, item, and encounter proposals;
+- structured and natural-language action parity;
+- cartridge-defined content packs, branches, long-running Activity instances,
+  and multiple PlaySessions;
+- migration/import of supported legacy TRPG saves.
+
+Acceptance:
+
+- LLM narration cannot directly alter HP, SAN, inventory, objectives, or
+  terminal results;
+- generated content becomes playable only after cartridge validation and a
+  committed content event;
+- at least one complete module can be started, paused, resumed, branched, won
+  or lost, and replayed deterministically.
+
+### V6.3 Durable Conversation And Multi-Participant Rooms
+
+Goal: expand the minimum Stardust conversation linkage into the full durable
+conversation and room product.
+
+Deliverables:
+
+- versioned conversations, participants, messages, revisions, conversation
+  branches, checkpoints, search, and bounded context;
+- durable membership, mentions, replies, permissions, delivery, retry,
+  deduplication, offline, and degraded-state handling;
+- explicit links among conversation messages, Activity actions, effects, and
+  audit records;
+- social-account external-thread linking without identity collapse.
+
+Acceptance:
+
+- long conversations and rooms survive restart, search, revision, branching,
+  retry, and provider failure without losing provenance or secrets;
+- one conversation may link multiple activities while only one is Running.
+
+### V6.4 Agent-Capable Conversation And Activity Ecosystem
+
+Goal: allow Stardust conversations and Activities to invoke governed agent
+abilities and share native packages without privileged shortcuts.
+
+Deliverables:
+
+- conversation- and Activity-linked capability discovery, approval, progress,
+  cancellation, timeout, result, artifact, failure, and audit records;
+- native package browsing, dependency inspection, import/export, and trust
+  presentation;
+- governed Activity memory and relationship candidate review;
+- richer observers and Activity archive/replay interfaces.
+
+Acceptance:
+
+- no agent operation executes outside existing policy;
+- cancellation and terminal outcomes are idempotent and visible;
+- imported packages cannot inherit local capabilities or GOD permissions.
+
+### V6.5 Stardust Release Candidate And SillyTavern Compatibility
+
+Goal: close migration, complete compatibility import, and release the unified
+Stardust platform.
+
+Deliverables:
+
+- SillyTavern Character Card V2/V3 and World Info static-semantic import,
+  image-card extraction, conversion reports, original-source preservation, and
+  compatibility fixtures;
+- unsupported-script and unsafe-extension rejection evidence;
+- final Activity, prompt, World Book, package, conversation, room, capability,
+  recovery, and migration evidence;
+- native Windows acceptance, documentation truth, release evidence, and
+  Startup artifact synchronization.
+
+Acceptance:
+
+- no unresolved V6 P0/P1 defect remains;
+- SillyTavern imports produce deterministic native packages with explicit
+  conversion limitations;
+- long-history, revision, branching, restart, ordering, activity replay,
+  secret isolation, GOD audit, prompt assembly, effect cancellation, and
+  corrupt-state recovery gates pass;
+- release and Startup artifacts match by SHA-256.
+
+## Verification Strategy
+
+Every implementation slice must select the narrowest covering checks and then
+run the broader milestone gates before closure:
+
+```text
+cargo fmt --check
+cargo check --workspace
+cargo test --workspace -- --test-threads=1
+npm --prefix Web run check:release-gate
+npm --prefix Web run build
+repository-local Markdown link check
+git diff --check
+```
+
+Milestone evidence must independently cover:
+
+- lifecycle and terminal transitions;
+- typed actions, stale actions, duplicate actions, and atomic failure;
+- sequential, simultaneous, and reaction windows;
+- deterministic random input, logical time, replay, branch behavior, and state
+  hashes;
+- persistence, migration, duplicate prevention, restart, backup, restore, and
+  corrupt-state handling;
+- visibility projections, participant secrets, team secrets, observers, and
+  `GodObserve`;
+- GOD parsing, malformed delimiters, permissions, risk confirmation, atomic
+  batches, audit, branching, and permanent marking;
+- effect authorization, revocation, retry, cancellation, pause, and takeover;
+- structured UI actions without an LLM;
+- natural-language clear, ambiguous, illegal, adversarial, and secret-seeking
+  inputs;
+- package version locks, prompt composition, World Book conflicts, recursion,
+  visibility, token budgets, and performance;
+- exact Windows executable startup, native UI interaction, and Startup artifact
+  hash.
+
+## Rollback And Risks
+
+- **Over-generalization risk:** keep game-specific state out of shared
+  contracts. Neutral test cartridges must prove framework behavior before
+  production adaptation.
+- **Event-store complexity:** introduce event persistence, replay, and
+  checkpoint behavior before UI migration. Never maintain two writable
+  authoritative stores.
+- **Prompt-system scope risk:** V6.0 implements native schemas and governed
+  assembly, not full SillyTavern compatibility. Compatibility remains V6.5.
+- **Performance risk:** traces and Inspector details are lazy. Optional semantic
+  retrieval degrades explicitly before it can block a rule action.
+- **Secret-leak risk:** all projections and prompt assembly occur from backend
+  visibility rules. Prompt instructions are never treated as a privacy
+  boundary.
+- **GOD ambiguity risk:** GOD uses a dedicated input path, strict delimiters,
+  preview, confirmation, structural validation, audit, and branching.
+- **Migration risk:** preserve `dialogue_history`, `roomMessages`,
+  `elaina_saved_game_session`, existing character prompts, and lore sources
+  until additive import evidence and rollback pass.
+- **Version retention risk:** any rules, content, prompt, World Book, or package
+  version referenced by an Activity must remain available. Security-blocked
+  versions become read-only rather than silently upgraded.
+- **Cross-platform determinism risk:** canonical serialization, integer/fixed
+  calculations, and recorded inputs must be verified on supported platforms.
+- **LLM availability risk:** structured actions remain usable. An unavailable
+  participant controller pauses for retry or human takeover unless the
+  cartridge explicitly declares another policy.
+- **Scope risk:** network multiplayer, real-time games, third-party executable
+  cartridges, and a generic rules DSL remain outside V6.
+
+## Roadmap Transition Record
+
+This plan supersedes the earlier sequencing in which **V6.0 Conversation
+Foundation** preceded the game runtime and **V6.4 Standardized Activities**
+contained the first shared mini-game contract. Those goals remain part of
+Stardust, but Activity Runtime Foundation is now the first V6 implementation
+milestone and the broader conversation product follows the authoritative game
+foundation.
+
+## First Implementation Slice
+
+The next implementation request must execute only Slice 0:
+
+1. synchronize release and current-status documentation with this roadmap;
+2. update the release gate to recognize the new milestone names and required
+   Activity markers;
+3. run documentation links, release-gate, and diff checks;
+4. record results here and commit before beginning Activity domain code.
+
+## Result Record
+
+### Slice 0: Synchronize Roadmap And Release Governance
+
+Changed:
+
+- `Docs/programs/V6_ROADMAP.md`: updated Result Record for Slice 0 completion.
+- `Docs/OBJECT_ARCHITECTURE_STATUS.md`: updated active product route description
+  to reflect the discrete-event LLM game framework and Activity runtime direction.
+- `Docs/PRERELEASE_CHECKLIST.md`: no changes needed — checklist references are
+  general enough to cover the new milestone structure.
+- `Web/scripts/check-release-gate.mjs`: replaced superseded milestone markers
+  (`V6.0 Conversation Foundation`, `V6.1 Focused Conversation`,
+  `V6.2 Agent-Capable Conversation`, `V6.3 Multi-Participant Rooms`,
+  `V6.4 Standardized Activities`) with the new V6 roadmap names
+  (`V6.0 Activity Runtime Foundation`, `V6.1 Authoritative Werewolf Cartridge`,
+  `V6.2 Authoritative TRPG And Content Runtime`,
+  `V6.3 Durable Conversation And Multi-Participant Rooms`,
+  `V6.4 Agent-Capable Conversation And Activity Ecosystem`).
+- `README.md`: updated Stardust description and doc map to match new roadmap
+  direction.
+
+Verified:
+
+- `npm --prefix Web run check:release-gate`: passed.
+- repository-local Markdown link check: passed (no broken local file references).
+- `git diff --check`: passed (CRLF warnings only, expected on Windows).
+
+Real-run result: Not applicable for this documentation-only update.
+
+Startup sync result: Not applicable for this documentation-only update.
+
+Problems encountered: None.
+
+Remaining risks/follow-up: Begin Slice 1 (Activity domain and cartridge
+contracts) in the next implementation request.
