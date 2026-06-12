@@ -370,6 +370,7 @@ pub trait ActivityStore: Send + Sync {
         event: &EventRecord,
         branch_update: &BranchUpdate,
         audit: &AuditRecord,
+        state_payload_json: &str,
     ) -> crate::Result<()>;
 
     // ── Fault detection ───────────────────────────────────────

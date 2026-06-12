@@ -1900,3 +1900,49 @@ Remaining risks/follow-up: GOD atomic state mutation, prompt assembly, legacy
 import, full gates, and desktop acceptance remain open.
 
 Commit: `fix(activity): connect runtime and generic UI`.
+
+### Closure Repair Update 3: Governed Atomic GOD Authority
+
+Changed:
+
+- Added a deterministic cartridge GOD state-mutation hook; unsupported
+  mutations now reject instead of fabricating state.
+- Replaced per-intent GOD commits with validation and pure state calculation
+  for the complete ordered batch followed by one event/store transaction.
+- GOD transactions now persist authoritative instance state, branch head,
+  permanent `GodModified` marking, and one audit record atomically.
+- High-risk previews now create a valid checkpoint from current state, bind to
+  an expected state hash, and reject stale execution.
+- Added direct-user UI authority checks and explicit high-risk confirmation in
+  the runtime protocol.
+- Added replay support for `god.batch` events plus a public non-secret
+  `god_modified` marker.
+- Added structured GOD mutation support to the neutral counter cartridge.
+
+Verified:
+
+- `cargo check -p elaina-core --quiet`: passed.
+- `cargo test -p elaina-core service::god -- --test-threads=1`: 23 passed,
+  0 failed.
+- `cargo test -p elaina-core activity -- --test-threads=1 --quiet`: 151
+  passed, 0 failed.
+- `cargo test -p elaina-core runtime::tests -- --test-threads=1 --quiet`: 36
+  passed, 0 failed.
+- `cargo test -p elaina-core runtime_god_batch_requires_user_confirmation_and_replays_after_restart -- --test-threads=1`:
+  1 passed, 0 failed.
+- `npm --prefix Web run build`: passed.
+- `cargo fmt --check` and `git diff --check`: passed.
+
+Real-run result: Pending final desktop acceptance.
+
+Startup sync result: Pending final V6.0 closure build.
+
+Problems encountered: Existing GOD events used fake hashes and could not be
+replayed as Activity events. GOD batches are now represented as deterministic
+`god.batch` Activity events whose intents are reapplied by the cartridge during
+replay.
+
+Remaining risks/follow-up: Legacy import, prompt assembly, full gates, and
+desktop acceptance remain open.
+
+Commit: `fix(activity): make GOD batches governed and atomic`.

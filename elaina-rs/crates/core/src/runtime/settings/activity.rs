@@ -9,6 +9,7 @@ use crate::engine::activity::{
 use crate::interface::command::AppCommand;
 use crate::service::activity::builtin::resolve_builtin_cartridge;
 use crate::service::activity::ActivityService;
+use crate::service::god::{GodExecutionResult, GodService};
 use crate::service::migration::{LegacyGameSessionSnapshot, LegacyImportService};
 use crate::{AppError, Result};
 
@@ -43,6 +44,8 @@ impl super::super::AppRuntime {
             "activity_create_checkpoint" => Some(self.activity_create_checkpoint(command)),
             "activity_retry_effect" => Some(self.activity_retry_effect(command)),
             "activity_cancel_effect" => Some(self.activity_cancel_effect(command)),
+            "activity_god_preview" => Some(self.activity_god_preview(command)),
+            "activity_god_execute" => Some(self.activity_god_execute(command)),
             "legacy_import_saved_game" => Some(self.legacy_import_saved_game(command)),
             _ => None,
         }
@@ -132,6 +135,103 @@ impl super::super::AppRuntime {
         let effect_id = payload_str(command, "effect_id")?;
         EffectProcessor::new(self.activity_store.clone(), "").cancel_effect(effect_id)?;
         Ok(serde_json::Value::Null)
+    }
+
+    fn activity_god_preview(&self, command: &AppCommand) -> Result<serde_json::Value> {
+        ensure_god_authority(command)?;
+        let instance_id = payload_str(command, "instance_id")?;
+        let input = payload_str(command, "input")?;
+        let service = GodService::new(self.activity_store.clone());
+        let parsed = service.parse(input);
+        if !parsed.errors.is_empty() {
+            return Err(AppError::Parse(parsed.errors.join("; ")));
+        }
+        let preview = self.with_activity_engine(instance_id, |engine| {
+            service
+                .preview(
+                    instance_id,
+                    engine.main_branch_id().as_str(),
+                    &parsed.commands,
+                    Some(engine.cartridge()),
+                )
+                .map_err(AppError::Other)
+        })?;
+        self.pending_god_batches
+            .lock()
+            .map_err(|_| AppError::Other("Pending GOD batch registry lock poisoned".into()))?
+            .insert(instance_id.to_string(), preview.clone());
+        Ok(serde_json::json!({
+            "summary": preview.summary,
+            "requires_confirmation": preview.requires_confirmation,
+            "checkpoint_id": preview.checkpoint_id.map(|id| id.as_str().to_string()),
+        }))
+    }
+
+    fn activity_god_execute(&self, command: &AppCommand) -> Result<serde_json::Value> {
+        ensure_god_authority(command)?;
+        let instance_id = payload_str(command, "instance_id")?;
+        let preview = self
+            .pending_god_batches
+            .lock()
+            .map_err(|_| AppError::Other("Pending GOD batch registry lock poisoned".into()))?
+            .get(instance_id)
+            .cloned()
+            .ok_or_else(|| AppError::NotFound("No previewed GOD batch is pending".into()))?;
+        if preview.requires_confirmation
+            && !command.payload["confirmation"].as_bool().unwrap_or(false)
+        {
+            return Err(AppError::PermissionDenied(
+                "High-risk GOD batches require explicit confirmation".into(),
+            ));
+        }
+        let current = self
+            .activity_store
+            .get_instance(instance_id)?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Activity instance '{instance_id}' not found"))
+            })?;
+        if current.state_content_hash != preview.expected_state_hash {
+            return Err(AppError::Other(
+                "GOD preview is stale because Activity state changed; preview again".into(),
+            ));
+        }
+
+        let service = GodService::new(self.activity_store.clone());
+        let result = self.with_activity_engine(instance_id, |engine| {
+            let result = service
+                .execute_batch(
+                    instance_id,
+                    engine.main_branch_id().as_str(),
+                    &preview.intents,
+                    Some(engine.cartridge()),
+                )
+                .map_err(AppError::Other)?;
+            if matches!(result, GodExecutionResult::Executed { .. }) {
+                engine.load()?;
+            }
+            Ok(result)
+        })?;
+        self.pending_god_batches
+            .lock()
+            .map_err(|_| AppError::Other("Pending GOD batch registry lock poisoned".into()))?
+            .remove(instance_id);
+
+        Ok(match result {
+            GodExecutionResult::Executed {
+                branch_id,
+                event_ids,
+                is_god_modified,
+            } => serde_json::json!({
+                "kind": "executed",
+                "branch_id": branch_id,
+                "event_ids": event_ids,
+                "is_god_modified": is_god_modified,
+            }),
+            GodExecutionResult::Rejected { reasons } => {
+                serde_json::json!({"kind": "rejected", "reasons": reasons})
+            }
+            GodExecutionResult::Cancelled => serde_json::json!({"kind": "cancelled"}),
+        })
     }
 
     fn legacy_import_saved_game(&self, command: &AppCommand) -> Result<serde_json::Value> {
@@ -344,4 +444,13 @@ fn participant_id(command: &AppCommand) -> ParticipantId {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("user"),
     )
+}
+
+fn ensure_god_authority(command: &AppCommand) -> Result<()> {
+    if command.source != "ui.frontend" {
+        return Err(AppError::PermissionDenied(
+            "GOD authority is reserved for direct user interface commands".into(),
+        ));
+    }
+    Ok(())
 }

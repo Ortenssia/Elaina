@@ -599,6 +599,7 @@ impl ActivityStore for SqliteActivityRepository {
         event: &EventRecord,
         branch_update: &BranchUpdate,
         audit: &AuditRecord,
+        state_payload_json: &str,
     ) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
@@ -639,6 +640,18 @@ impl ActivityStore for SqliteActivityRepository {
                 branch_update.event_hash,
                 branch_update.state_hash,
                 branch_update.branch_id,
+            ],
+        )?;
+
+        tx.execute(
+            "UPDATE activity_instances
+             SET state_payload_json = ?1, state_content_hash = ?2, updated_at = ?3
+             WHERE id = ?4",
+            params![
+                state_payload_json,
+                branch_update.state_hash,
+                event.committed_at,
+                event.instance_id,
             ],
         )?;
 
@@ -1420,12 +1433,14 @@ mod tests {
         };
 
         store
-            .transactional_god_mutation(&event, &branch_update, &audit)
+            .transactional_god_mutation(&event, &branch_update, &audit, r#"{"god":true}"#)
             .unwrap();
 
         // Verify branch is god-modified
         let branch = store.get_branch("god_test.main").unwrap().unwrap();
         assert!(branch.is_god_modified);
+        let instance = store.get_instance("god_test").unwrap().unwrap();
+        assert_eq!(instance.state_payload_json, r#"{"god":true}"#);
 
         // Verify audit entry
         let entries = store.get_audit_entries("god_test").unwrap();

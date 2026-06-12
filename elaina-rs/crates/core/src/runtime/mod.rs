@@ -70,6 +70,7 @@ pub struct AppRuntime {
     pub wardrobe_operation: Arc<tokio::sync::Mutex<()>>,
     pub(crate) activity_store: Arc<dyn ActivityStore>,
     pub(crate) activity_engines: Mutex<HashMap<String, crate::engine::activity::ActivityEngine>>,
+    pub(crate) pending_god_batches: Mutex<HashMap<String, crate::service::god::GodPreview>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -181,6 +182,7 @@ impl AppRuntime {
             wardrobe_operation: Arc::new(tokio::sync::Mutex::new(())),
             activity_store,
             activity_engines: Mutex::new(HashMap::new()),
+            pending_god_batches: Mutex::new(HashMap::new()),
         };
         runtime.reconcile_queued_life_intents_on_startup();
         runtime

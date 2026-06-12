@@ -261,11 +261,12 @@ export const activityProtocol = {
   /** Execute a previously previewed GOD batch. */
   godExecute: async (
     instance_id: ActivityInstanceId,
+    confirmation = true,
   ): Promise<GodExecutionResult> => {
     log("godExecute", instance_id);
     return dispatchProtocolPayload(
       "runtime.elaina", "settings_write",
-      { action: "activity_god_execute", instance_id },
+      { action: "activity_god_execute", instance_id, confirmation },
     ) as Promise<GodExecutionResult>;
   },
 

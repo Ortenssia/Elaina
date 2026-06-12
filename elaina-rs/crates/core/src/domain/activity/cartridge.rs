@@ -496,6 +496,18 @@ pub trait Cartridge: Send + Sync {
     fn validate_god_intent(&self, _intent: &GodIntent) -> Result<(), String> {
         Ok(())
     }
+
+    /// Apply a validated GOD intent to authoritative cartridge state.
+    ///
+    /// The operation must be pure and deterministic. Unsupported GOD
+    /// mutations are rejected by default instead of fabricating state.
+    fn apply_god_intent(
+        &self,
+        _intent: &GodIntent,
+        _state: &StateEnvelope,
+    ) -> Result<StateEnvelope, String> {
+        Err("This cartridge does not support GOD state mutation".into())
+    }
 }
 
 /// Risk level of a GOD command.

@@ -17,9 +17,15 @@ pub mod parser;
 use std::sync::Arc;
 
 use chrono::Utc;
+use sha2::{Digest, Sha256};
 
-use crate::domain::activity::{Cartridge, CheckpointId, GodIntent, GodRisk};
-use crate::infra::database::{ActivityStore, AuditRecord, BranchRecord, BranchUpdate, EventRecord};
+use crate::domain::activity::{
+    cartridge::to_canonical_json, ActionIntent, ActivityEvent, Cartridge, CartridgeEvent,
+    CheckpointId, GodIntent, GodRisk, LogicalTime, StateEnvelope, ValidatedAction, VisibilityScope,
+};
+use crate::infra::database::{
+    ActivityStore, AuditRecord, BranchUpdate, CheckpointRecord, EventRecord,
+};
 use parser::{GodCommand, GodParseResult, GodParser};
 
 /// The result of previewing a GOD batch.
@@ -33,6 +39,8 @@ pub struct GodPreview {
     pub summary: String,
     /// Checkpoint ID created before execution (None if no checkpoint needed).
     pub checkpoint_id: Option<CheckpointId>,
+    /// State hash the preview was calculated against.
+    pub expected_state_hash: String,
 }
 
 /// Result of executing a GOD batch.
@@ -78,7 +86,7 @@ impl GodService {
     }
 
     /// Preview a parsed GOD batch: interpret commands, classify risk,
-    /// create pre-command checkpoint for high-risk.
+    /// and create a valid pre-command checkpoint for high-risk operations.
     pub fn preview(
         &self,
         instance_id: &str,
@@ -89,6 +97,11 @@ impl GodService {
         if commands.is_empty() {
             return Err("No GOD commands to preview".into());
         }
+        let instance = self
+            .store
+            .get_instance(instance_id)
+            .map_err(|e| format!("Failed to get Activity instance: {e}"))?
+            .ok_or_else(|| format!("Activity instance '{instance_id}' not found"))?;
 
         let mut intents = Vec::new();
         let mut has_high_risk = false;
@@ -115,33 +128,26 @@ impl GodService {
         // Create checkpoint for high-risk operations
         let checkpoint_id = if has_high_risk {
             let now = Utc::now().to_rfc3339();
-            let cp_id = CheckpointId::new(format!("god_cp_{}", Utc::now().timestamp()));
-
-            // Get current state from latest event
+            let cp_id = CheckpointId::new(crate::interface::new_protocol_id("god_cp"));
             let last_event = self
                 .store
                 .get_last_event(branch_id)
                 .map_err(|e| format!("Failed to get last event: {}", e))?;
 
-            let state_hash = last_event
+            let event_hash = last_event
                 .as_ref()
-                .map(|e| e.resulting_state_hash.clone())
+                .map(|e| e.canonical_payload_hash.clone())
                 .unwrap_or_default();
 
-            let event_id = last_event
-                .as_ref()
-                .map(|e| e.id.clone())
-                .unwrap_or_default();
-
-            let cp = crate::infra::database::CheckpointRecord {
+            let cp = CheckpointRecord {
                 id: cp_id.as_str().to_string(),
                 instance_id: instance_id.to_string(),
                 branch_id: branch_id.to_string(),
-                sequence: last_event.as_ref().map(|e| e.sequence).unwrap_or(0),
-                state_hash,
-                event_hash: event_id,
+                sequence: last_event.as_ref().map(|e| e.sequence).unwrap_or(-1),
+                state_hash: instance.state_content_hash.clone(),
+                event_hash,
                 logical_time: last_event.as_ref().map(|e| e.logical_time).unwrap_or(0),
-                state_snapshot_json: "{}".into(), // simplified
+                state_snapshot_json: instance.state_payload_json.clone(),
                 created_at: now,
             };
             self.store
@@ -157,6 +163,7 @@ impl GodService {
             requires_confirmation: has_high_risk,
             summary: summaries.join("; "),
             checkpoint_id,
+            expected_state_hash: instance.state_content_hash,
         })
     }
 
@@ -174,91 +181,154 @@ impl GodService {
             });
         }
 
+        let instance = self
+            .store
+            .get_instance(instance_id)
+            .map_err(|e| format!("Failed to get Activity instance: {e}"))?
+            .ok_or_else(|| format!("Activity instance '{instance_id}' not found"))?;
+        let cartridge = match cartridge {
+            Some(cartridge) => cartridge,
+            None => {
+                return Ok(GodExecutionResult::Rejected {
+                    reasons: vec!["A cartridge is required for GOD state mutation".into()],
+                });
+            }
+        };
+        let payload: serde_json::Value = serde_json::from_str(&instance.state_payload_json)
+            .map_err(|e| format!("Failed to parse current Activity state: {e}"))?;
+        let mut next_state = StateEnvelope::new(cartridge.cartridge_id(), payload).with_versions(
+            cartridge.ruleset_version(),
+            cartridge.state_schema_version(),
+        );
+        if next_state.content_hash != instance.state_content_hash {
+            return Err("Current Activity state hash does not match persisted state".into());
+        }
+
         let mut reasons = Vec::new();
-        let mut event_ids = Vec::new();
+        for intent in intents {
+            if let Err(reason) = cartridge.validate_god_intent(intent) {
+                reasons.push(format!("Command '{}': {}", intent.summary, reason));
+            }
+        }
+        if !reasons.is_empty() {
+            return Ok(GodExecutionResult::Rejected { reasons });
+        }
 
         for intent in intents {
-            // Validate through cartridge if available
-            if let Some(c) = cartridge {
-                // Create a minimal validated action for validation
-                if let Err(reason) = c.validate_god_intent(&intent) {
-                    reasons.push(format!("Command '{}': {}", intent.summary, reason));
-                    continue;
+            next_state = match cartridge.apply_god_intent(intent, &next_state) {
+                Ok(state) => state,
+                Err(reason) => {
+                    return Ok(GodExecutionResult::Rejected {
+                        reasons: vec![format!("Command '{}': {}", intent.summary, reason)],
+                    });
                 }
-            }
-
-            // Build event record
-            let now = Utc::now().to_rfc3339();
-            let event_id = format!("god_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
-            let event_record = EventRecord {
-                id: event_id.clone(),
-                instance_id: instance_id.to_string(),
-                branch_id: branch_id.to_string(),
-                sequence: 0, // will be set by store
-                previous_event_hash: None,
-                resulting_state_hash: format!("god_state_{}", &event_id),
-                canonical_payload_hash: format!("god_payload_{}", &event_id),
-                action_id: format!("god_action_{}", &event_id),
-                actor: "god".into(),
-                visibility: "authority_only".into(),
-                logical_time: 0,
-                event_json: serde_json::json!({
-                    "god_intent": intent,
-                })
-                .to_string(),
-                committed_at: now.clone(),
             };
-
-            // Create audit entry
-            let audit_record = AuditRecord {
-                id: format!("audit_{}", &event_id),
-                instance_id: instance_id.to_string(),
-                branch_id: branch_id.to_string(),
-                event_id: Some(event_record.id.clone()),
-                kind: "god_mutate".into(),
-                description: format!("GOD: {}", intent.summary),
-                audit_json: serde_json::json!({
-                    "intent": intent,
-                    "risk": if intent.risk == GodRisk::High { "high" } else { "low" },
-                })
-                .to_string(),
-                created_at: now,
-            };
-
-            let branch_update = BranchUpdate {
-                branch_id: branch_id.to_string(),
-                event_hash: event_id.clone(),
-                state_hash: event_record.resulting_state_hash.clone(),
-                event_count: 1,
-            };
-
-            // Execute atomically
-            if let Err(e) =
-                self.store
-                    .transactional_god_mutation(&event_record, &branch_update, &audit_record)
-            {
-                reasons.push(format!("Failed to commit '{}': {}", intent.summary, e));
-            } else {
-                event_ids.push(event_record.id);
-            }
         }
 
-        if event_ids.is_empty() {
-            Ok(GodExecutionResult::Rejected { reasons })
-        } else if !reasons.is_empty() {
-            // Partial success
-            Ok(GodExecutionResult::Executed {
-                branch_id: branch_id.to_string(),
-                event_ids,
-                is_god_modified: true,
-            })
-        } else {
-            Ok(GodExecutionResult::Executed {
-                branch_id: branch_id.to_string(),
-                event_ids,
-                is_god_modified: true,
-            })
-        }
+        let last_event = self
+            .store
+            .get_last_event(branch_id)
+            .map_err(|e| format!("Failed to get last event: {e}"))?;
+        let previous_event_hash = last_event
+            .as_ref()
+            .map(|event| event.canonical_payload_hash.clone());
+        let sequence = last_event.as_ref().map_or(0, |event| event.sequence + 1);
+        let logical_time = LogicalTime::new(sequence as u64);
+        let action_id = crate::interface::new_protocol_id("god_action");
+        let action = ValidatedAction::new(
+            action_id.clone(),
+            ActionIntent::new("god.batch", "god", serde_json::json!({"intents": intents}))
+                .with_action_id(action_id.clone()),
+            "god_authority",
+            logical_time,
+        );
+        let public_marker = CartridgeEvent::new(
+            "god_modified",
+            serde_json::json!({
+                "summary": intents.iter().map(|intent| intent.summary.as_str()).collect::<Vec<_>>(),
+                "command_count": intents.len(),
+            }),
+            VisibilityScope::Public,
+        );
+        let canonical_payload_hash = format!(
+            "{:X}",
+            Sha256::digest(to_canonical_json(&serde_json::json!({
+                "action": action,
+                "branch_id": branch_id,
+                "sequence": sequence,
+                "previous_event_hash": previous_event_hash,
+                "resulting_state_hash": next_state.content_hash,
+                "cartridge_events": [&public_marker],
+                "window_changes": [],
+                "terminal_result": null,
+            })))
+        );
+        let activity_event = ActivityEvent::new(
+            action,
+            branch_id,
+            sequence as u64,
+            logical_time,
+            VisibilityScope::Public,
+            previous_event_hash.clone(),
+            next_state.content_hash.clone(),
+            canonical_payload_hash.clone(),
+        )
+        .with_cartridge_events(vec![public_marker]);
+        let now = Utc::now().to_rfc3339();
+        let event_id = crate::interface::new_protocol_id("god_event");
+        let event_record = EventRecord {
+            id: event_id.clone(),
+            instance_id: instance_id.to_string(),
+            branch_id: branch_id.to_string(),
+            sequence,
+            previous_event_hash,
+            resulting_state_hash: next_state.content_hash.clone(),
+            canonical_payload_hash: canonical_payload_hash.clone(),
+            action_id,
+            actor: "god".into(),
+            visibility: serde_json::to_string(&VisibilityScope::Public)
+                .map_err(|e| e.to_string())?,
+            logical_time: logical_time.value() as i64,
+            event_json: serde_json::to_string(&activity_event).map_err(|e| e.to_string())?,
+            committed_at: now.clone(),
+        };
+        let branch_update = BranchUpdate {
+            branch_id: branch_id.to_string(),
+            event_hash: canonical_payload_hash,
+            state_hash: next_state.content_hash.clone(),
+            event_count: sequence + 1,
+        };
+        let audit_record = AuditRecord {
+            id: crate::interface::new_protocol_id("god_audit"),
+            instance_id: instance_id.to_string(),
+            branch_id: branch_id.to_string(),
+            event_id: Some(event_id.clone()),
+            kind: "god_mutate".into(),
+            description: format!(
+                "GOD batch: {}",
+                intents
+                    .iter()
+                    .map(|intent| intent.summary.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            audit_json: serde_json::json!({"intents": intents}).to_string(),
+            created_at: now,
+        };
+        self.store
+            .transactional_god_mutation(
+                &event_record,
+                &branch_update,
+                &audit_record,
+                &serde_json::to_string(&next_state.payload).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| format!("Failed to commit GOD batch: {e}"))?;
+
+        Ok(GodExecutionResult::Executed {
+            branch_id: branch_id.to_string(),
+            event_ids: vec![event_id],
+            is_god_modified: true,
+        })
     }
 
     /// Get audit entries for an instance.
@@ -285,21 +355,6 @@ impl GodService {
         // Try to use the cartridge's GOD interpretation
         cartridge.interpret_god_text(text)
     }
-
-    /// Classify the risk level of a GOD intent.
-    fn classify_risk(intent: &GodIntent) -> GodRisk {
-        // Known low-risk patterns
-        let low_risk_keywords = [
-            "reveal", "show", "display", "peek", "observe", "set", "adjust", "modify",
-        ];
-
-        let text = intent.summary.to_lowercase();
-        if low_risk_keywords.iter().any(|k| text.contains(k)) {
-            GodRisk::Low
-        } else {
-            GodRisk::High
-        }
-    }
 }
 
 #[cfg(test)]
@@ -309,7 +364,7 @@ mod tests {
         ActionSchema, ActionWindow, CartridgeId, MembershipPolicy, StateEnvelope, TransitionOutput,
         WindowMode,
     };
-    use crate::infra::database::sqlite_activity::SqliteActivityRepository;
+    use crate::infra::database::{sqlite_activity::SqliteActivityRepository, BranchRecord};
 
     struct TestGodCartridge;
 
@@ -324,7 +379,8 @@ mod tests {
             crate::domain::activity::StateSchemaVersion::new("1.0.0")
         }
         fn initial_state(&self) -> StateEnvelope {
-            StateEnvelope::new("test.god", serde_json::json!({}))
+            StateEnvelope::new("test.god", serde_json::json!({"god_commands": 0}))
+                .with_versions(self.ruleset_version(), self.state_schema_version())
         }
         fn action_schemas(&self) -> Vec<ActionSchema> {
             vec![ActionSchema::new(
@@ -366,6 +422,20 @@ mod tests {
             }
             Ok(())
         }
+        fn apply_god_intent(
+            &self,
+            intent: &GodIntent,
+            state: &StateEnvelope,
+        ) -> Result<StateEnvelope, String> {
+            if intent.payload.get("interpreted").and_then(|v| v.as_str()) == Some("fail apply") {
+                return Err("apply failure requested".into());
+            }
+            let count = state.payload["god_commands"].as_i64().unwrap_or(0) + 1;
+            Ok(
+                StateEnvelope::new("test.god", serde_json::json!({"god_commands": count}))
+                    .with_versions(self.ruleset_version(), self.state_schema_version()),
+            )
+        }
     }
 
     fn make_service() -> (GodService, Arc<dyn ActivityStore>) {
@@ -376,14 +446,15 @@ mod tests {
 
     fn setup_instance(store: &Arc<dyn ActivityStore>, id: &str) -> (String, String) {
         let now = chrono::Utc::now().to_rfc3339();
+        let state = TestGodCartridge.initial_state();
         let instance = crate::infra::database::ActivityInstanceRecord {
             id: id.to_string(),
             lifecycle_state: "running".into(),
             cartridge_id: "test.god".into(),
             ruleset_version: "1.0.0".into(),
             state_schema_version: "1.0.0".into(),
-            state_payload_json: "{}".into(),
-            state_content_hash: "init".into(),
+            state_payload_json: serde_json::to_string(&state.payload).unwrap(),
+            state_content_hash: state.content_hash.clone(),
             main_branch_id: format!("{}.main", id),
             created_at: now.clone(),
             updated_at: now,
@@ -476,6 +547,14 @@ mod tests {
         let audits = service.get_audit_entries(&instance_id).unwrap();
         assert!(!audits.is_empty());
         assert!(audits.iter().any(|a| a.kind == "god_mutate"));
+        assert_eq!(
+            store
+                .get_instance(&instance_id)
+                .unwrap()
+                .unwrap()
+                .state_payload_json,
+            r#"{"god_commands":1}"#
+        );
     }
 
     #[test]
@@ -499,6 +578,42 @@ mod tests {
             }
             _ => panic!("Expected Rejected"),
         }
+        assert_eq!(store.get_branch_event_count(&branch_id).unwrap(), 0);
+        assert!(
+            !store
+                .get_branch(&branch_id)
+                .unwrap()
+                .unwrap()
+                .is_god_modified
+        );
+    }
+
+    #[test]
+    fn execute_god_batch_is_atomic_when_later_apply_fails() {
+        let (service, store) = make_service();
+        let (instance_id, branch_id) = setup_instance(&store, "atomic_god");
+        let cartridge = TestGodCartridge;
+        let parsed = service.parse("⟦reveal roles⟧ ⟦fail apply⟧");
+        let preview = service
+            .preview(&instance_id, &branch_id, &parsed.commands, Some(&cartridge))
+            .unwrap();
+
+        let result = service
+            .execute_batch(&instance_id, &branch_id, &preview.intents, Some(&cartridge))
+            .unwrap();
+        assert!(matches!(result, GodExecutionResult::Rejected { .. }));
+        assert_eq!(store.get_branch_event_count(&branch_id).unwrap(), 0);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(
+                &store
+                    .get_instance(&instance_id)
+                    .unwrap()
+                    .unwrap()
+                    .state_payload_json
+            )
+            .unwrap(),
+            serde_json::json!({"god_commands": 0})
+        );
     }
 
     #[test]

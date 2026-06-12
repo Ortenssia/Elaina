@@ -2,8 +2,8 @@
 
 use crate::domain::activity::{
     ActionSchema, ActionWindow, ActionWindowChange, Cartridge, CartridgeEvent, CartridgeId,
-    MembershipPolicy, ParticipantId, StateEnvelope, TerminalResult, TransitionInput,
-    TransitionOutput, VisibilityScope, WindowChangeKind, WindowMode,
+    GodIntent, GodRisk, MembershipPolicy, ParticipantId, StateEnvelope, TerminalResult,
+    TransitionInput, TransitionOutput, VisibilityScope, WindowChangeKind, WindowMode,
 };
 
 pub const COUNTER_CARTRIDGE_ID: &str = "stardust.counter";
@@ -124,6 +124,45 @@ impl Cartridge for CounterCartridge {
             ));
         }
         output
+    }
+
+    fn interpret_god_text(&self, text: &str) -> GodIntent {
+        let parts = text.split_whitespace().collect::<Vec<_>>();
+        let parsed = match parts.as_slice() {
+            ["set", field @ ("counter" | "target"), value] => value
+                .parse::<i64>()
+                .ok()
+                .map(|value| serde_json::json!({"field": field, "value": value})),
+            _ => None,
+        };
+        GodIntent {
+            schema_id: "counter.set".into(),
+            payload: parsed.unwrap_or_else(|| serde_json::json!({"raw": text})),
+            summary: text.to_string(),
+            risk: GodRisk::High,
+        }
+    }
+
+    fn validate_god_intent(&self, intent: &GodIntent) -> Result<(), String> {
+        let field = intent.payload["field"]
+            .as_str()
+            .ok_or_else(|| "Use 'set counter <integer>' or 'set target <integer>'".to_string())?;
+        if !matches!(field, "counter" | "target") || !intent.payload["value"].is_i64() {
+            return Err("Counter GOD mutation has an invalid field or value".into());
+        }
+        Ok(())
+    }
+
+    fn apply_god_intent(
+        &self,
+        intent: &GodIntent,
+        state: &StateEnvelope,
+    ) -> Result<StateEnvelope, String> {
+        self.validate_god_intent(intent)?;
+        let mut payload = state.payload.clone();
+        payload[intent.payload["field"].as_str().unwrap()] = intent.payload["value"].clone();
+        Ok(StateEnvelope::new(COUNTER_CARTRIDGE_ID, payload)
+            .with_versions(self.ruleset_version(), self.state_schema_version()))
     }
 }
 

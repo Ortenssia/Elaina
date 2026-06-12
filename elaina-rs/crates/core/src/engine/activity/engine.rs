@@ -455,6 +455,10 @@ impl ActivityEngine {
         self.cartridge.cartridge_id()
     }
 
+    pub fn cartridge(&self) -> &dyn Cartridge {
+        self.cartridge.as_ref()
+    }
+
     pub fn action_schemas(&self) -> Vec<crate::domain::activity::ActionSchema> {
         self.cartridge.action_schemas()
     }
@@ -558,21 +562,14 @@ impl ActivityEngine {
 
         for event in &events {
             let activity_event: ActivityEvent = serde_json::from_str(&event.event_json)?;
-            let trans_input = TransitionInput::new(
-                &activity_event.action,
-                &state,
-                &activity_event.action.random_results,
-                activity_event.logical_time,
-            );
-
-            let output = self.cartridge.apply(trans_input);
-            if output.new_state.content_hash != event.resulting_state_hash {
+            let next = self.replay_event_state(&activity_event, &state)?;
+            if next.content_hash != event.resulting_state_hash {
                 return Err(crate::AppError::Other(format!(
                     "Replay state hash mismatch at sequence {}",
                     event.sequence
                 )));
             }
-            state = output.new_state;
+            state = next;
         }
 
         self.logical_time = LogicalTimeSource::at(branch.event_count as u64);
@@ -669,13 +666,7 @@ impl ActivityEngine {
 
             for event in &events {
                 let activity_event: ActivityEvent = serde_json::from_str(&event.event_json)?;
-                let input = TransitionInput::new(
-                    &activity_event.action,
-                    &state,
-                    &activity_event.action.random_results,
-                    activity_event.logical_time,
-                );
-                let next = self.cartridge.apply(input).new_state;
+                let next = self.replay_event_state(&activity_event, &state)?;
                 if next.content_hash != event.resulting_state_hash {
                     return Err(crate::AppError::Other(format!(
                         "Replay state hash mismatch at sequence {}",
@@ -687,6 +678,40 @@ impl ActivityEngine {
         }
 
         Ok(state)
+    }
+
+    fn replay_event_state(
+        &self,
+        event: &ActivityEvent,
+        state: &StateEnvelope,
+    ) -> crate::Result<StateEnvelope> {
+        if event.action.intent.schema_id == "god.batch" {
+            let intents: Vec<crate::domain::activity::GodIntent> = serde_json::from_value(
+                event
+                    .action
+                    .intent
+                    .payload
+                    .get("intents")
+                    .cloned()
+                    .ok_or_else(|| crate::AppError::Parse("GOD batch is missing intents".into()))?,
+            )?;
+            let mut next = state.clone();
+            for intent in &intents {
+                next = self
+                    .cartridge
+                    .apply_god_intent(intent, &next)
+                    .map_err(crate::AppError::Other)?;
+            }
+            return Ok(next);
+        }
+
+        let input = TransitionInput::new(
+            &event.action,
+            state,
+            &event.action.random_results,
+            event.logical_time,
+        );
+        Ok(self.cartridge.apply(input).new_state)
     }
 }
 

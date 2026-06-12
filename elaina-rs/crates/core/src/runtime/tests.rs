@@ -1755,3 +1755,149 @@ async fn runtime_stardust_product_path_is_idempotent_and_restores_after_restart(
     drop(restored);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn runtime_god_batch_requires_user_confirmation_and_replays_after_restart() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_stardust_god_{}",
+        crate::interface::new_protocol_id("root")
+    ));
+    let instance_id = "runtime_god_counter";
+    let (runtime, _rx) = test_runtime_at(&root);
+    runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_god_activity_create",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_create",
+                "instance_id": instance_id,
+                "cartridge_id": "stardust.counter"
+            })),
+        )
+        .await
+        .unwrap();
+
+    let unauthorized = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_god_unauthorized",
+                "agent.game",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_god_preview",
+                "instance_id": instance_id,
+                "input": "⟦set counter 7⟧"
+            })),
+        )
+        .await;
+    assert!(matches!(
+        unauthorized,
+        Err(crate::AppError::PermissionDenied(_))
+    ));
+
+    let preview = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_god_preview",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_god_preview",
+                "instance_id": instance_id,
+                "input": "⟦set counter 7⟧ ⟦set target 9⟧"
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(preview.payload["requires_confirmation"], true);
+    assert!(preview.payload["checkpoint_id"].is_string());
+
+    let denied = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_god_execute_denied",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_god_execute",
+                "instance_id": instance_id,
+                "confirmation": false
+            })),
+        )
+        .await;
+    assert!(matches!(denied, Err(crate::AppError::PermissionDenied(_))));
+    assert_eq!(
+        runtime
+            .activity_store
+            .get_branch_event_count(&format!("{instance_id}.main"))
+            .unwrap(),
+        0
+    );
+
+    let executed = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_god_execute_confirmed",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_god_execute",
+                "instance_id": instance_id,
+                "confirmation": true
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(executed.payload["kind"], "executed");
+    assert_eq!(executed.payload["event_ids"].as_array().unwrap().len(), 1);
+
+    let stored = runtime
+        .activity_store
+        .get_instance(instance_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stored.state_payload_json).unwrap(),
+        serde_json::json!({"counter": 7, "target": 9})
+    );
+    drop(runtime);
+
+    let (restored, _rx) = test_runtime_at(&root);
+    let view = restored
+        .handle_command(
+            AppCommand::new(
+                "cmd_god_read_restored",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsRead,
+            )
+            .with_payload(serde_json::json!({
+                "scope": "activity_view",
+                "instance_id": instance_id,
+                "participant_id": "user"
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(view.payload["is_god_modified"], true);
+    assert_eq!(view.payload["recent_events"][0]["schema_id"], "god.batch");
+    assert_eq!(
+        view.payload["recent_events"][0]["visible_cartridge_events"][0]["kind"],
+        "god_modified"
+    );
+
+    drop(restored);
+    let _ = std::fs::remove_dir_all(root);
+}
