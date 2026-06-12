@@ -142,7 +142,10 @@ impl AppRuntime {
         if let Err(error) = agent_profile_store.load() {
             tracing::warn!("Failed to load agent profiles, starting fresh: {error}");
         }
-        let activity_path = project_root.join("Data").join("stardust_activity.db");
+        let activity_path = project_root
+            .join("Data")
+            .join("Runtime")
+            .join("stardust_activity.db");
         let activity_store: Arc<dyn ActivityStore> =
             match crate::infra::database::sqlite_activity::SqliteActivityRepository::new(
                 &activity_path.to_string_lossy(),

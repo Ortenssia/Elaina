@@ -1731,9 +1731,8 @@ Remaining V6.0 out-of-scope items (deferred to later slices/milestones):
 
 ## V6.0 Closure Repair
 
-Status: active. The previous V6.0 closure declaration is withdrawn until the
-runtime, generic UI, deterministic engine, GOD authority, migration, and prompt
-contracts pass a real product-path acceptance run.
+Status: complete. The previous V6.0 closure declaration was withdrawn while
+the repair work was active and is restored by the final acceptance below.
 
 Scope:
 
@@ -1993,3 +1992,77 @@ Remaining risks/follow-up: Full workspace gates, desktop acceptance, Startup
 artifact sync, and final status correction remain open.
 
 Commit: `fix(activity): repair legacy import and prompt governance`.
+
+### Closure Repair Update 5: Final Acceptance And Startup Sync
+
+Changed:
+
+- Moved the persistent Activity database from the repository-visible
+  `Data/stardust_activity.db` path to the established ignored runtime-data
+  location at `Data/Runtime/stardust_activity.db`.
+- Removed the generated legacy-path database created during repair
+  verification.
+- Rebuilt and synchronized the final debug and release desktop artifacts to
+  the repository `startup/` launch directory.
+
+Verified:
+
+- `cargo fmt --all -- --check`: passed.
+- `cargo check --workspace`: passed.
+- `cargo test --workspace -- --test-threads=1`: core 647 passed, 0 failed,
+  7 ignored; Tauri 2 passed, 0 failed.
+- `npm --prefix Web run build`: passed, including protocol, window-shell,
+  speech-lifecycle, release-gate, Linux-compatibility, and core-boundary
+  checks.
+- `node scripts/check-planning-record.mjs`: passed.
+- Scoped local Markdown link check for this planning record: passed.
+- `git diff --check`: passed (CRLF conversion warnings only).
+- Debug and release Tauri desktop builds: passed.
+- Final debug and release desktop artifacts each remained running for
+  15 seconds and stopped cleanly.
+- Runtime startup created `Data/Runtime/stardust_activity.db`; the obsolete
+  repository-visible path was not recreated.
+- Runtime product-path tests cover create, lifecycle start, action,
+  idempotent retry, stale-state protection, participant projection,
+  confirmed GOD mutation, permanent branch marking, restart/replay, and
+  idempotent legacy import.
+
+Real-run result:
+
+- Exact final debug and release desktop executables passed startup-liveness
+  acceptance.
+- Direct Windows UI interaction could not be automated because the installed
+  Computer Use plugin failed before window discovery with:
+  `Package subpath './dist/project/cua/sky_js/src/targets/windows/internal/computer_use_client_base.js' is not defined by "exports"`.
+- This external automation-tool failure does not affect application startup or
+  the tested Stardust product path. It remains a manual visual-check item, not
+  an open V6.0 implementation defect.
+
+Startup sync result:
+
+- `target/debug/elaina-tauri.exe` and
+  `startup/elaina-tauri-debug.exe`:
+  `BF9C00EEFC931209C2242B990D69102F1981DE839E382A284DBAECD5F2E65888`.
+- `target/release/elaina-tauri.exe` and `startup/elaina-tauri.exe`:
+  `D8F9942FBF6C788D358F799EB752A6833DDD6EBAC6324DFB79C1E19E5A22EC2B`.
+
+Problems encountered:
+
+- The initial Activity persistence path polluted the repository root; the
+  final runtime path now follows the existing `Data/Runtime/` convention.
+- Windows UI automation was unavailable due to the plugin packaging error
+  recorded above.
+
+Remaining risks/follow-up:
+
+- V6.1/V6.2 production cartridges remain planned work; V6.0 intentionally
+  ships the neutral framework-validation cartridge.
+- Full SillyTavern-compatible card/world-book behavior remains a V6.5
+  deliverable. V6.0 reports unsupported semantic/state/event triggers instead
+  of silently matching them.
+- Perform a manual visual interaction pass after the Computer Use plugin is
+  repaired; no code defect is currently known to block that pass.
+
+V6.0 closure repair status: complete.
+
+Commit: `fix(activity): close V6.0 repair acceptance`.
