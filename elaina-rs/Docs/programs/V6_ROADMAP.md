@@ -1255,3 +1255,53 @@ Problems encountered: None.
 
 Remaining risks/follow-up: Begin Slice 1 (Activity domain and cartridge
 contracts) in the next implementation request.
+
+### Slice 1: Activity Domain And Cartridge Contracts
+
+Changed:
+
+- `crates/core/Cargo.toml`: added `sha2` dependency for state content hashing.
+- `crates/core/src/domain/mod.rs`: added `pub mod activity;`.
+- `crates/core/src/domain/activity/mod.rs`: new module with shared identity
+  types (`ActivityInstanceId`, `BranchId`, `PlaySessionId`, `CheckpointId`,
+  `ActionWindowId`, `CorrelationId`, `EffectId`), `ActivityLifecycleState`
+  (Draft → Lobby → Running ↔ Paused → Finished | Faulted → Abandoned),
+  `CanonicalBytes` trait for deterministic serialization, and re-exports from
+  all submodules.
+- `crates/core/src/domain/activity/time.rs`: `LogicalTime`, `LogicalTimeSource`,
+  `TickCount` — deterministic logical time with thread-safe monotonic source.
+- `crates/core/src/domain/activity/participant.rs`: `ParticipantId`, `TeamId`,
+  `ControllerKind` (Human/Llm/None/Scripted), `ControllerBinding`, `Participant`,
+  `Observer`, `Team`, `VisibilityScope` (Public/Participant/Team/AuthorityOnly),
+  `MembershipPolicy` (FixedAfterStart/CheckpointOnly/Dynamic).
+- `crates/core/src/domain/activity/action.rs`: `ActionId`, `ActionSchema`,
+  `ActionWindow`, `WindowMode` (Sequential/SimultaneousSealed/Reaction),
+  `DeadlinePolicy` (None/AutoPass/DeclaredDefault/ControllerChoice/Forfeit/Custom),
+  `ActionIntent`, `ValidatedAction`, `RandomResult`, `ActionWindowChange`,
+  `WindowChangeKind`.
+- `crates/core/src/domain/activity/event.rs`: `EventId`, `ActivityEvent` (full
+  event body with hashes, sequence, visibility, cartridge events, terminal
+  result), `EventEnvelope`, `Checkpoint`, `Branch`.
+- `crates/core/src/domain/activity/fault.rs`: `FaultKind`
+  (UnreadableState/MissingCartridgeVersion/BrokenEventChain/StateHashMismatch/
+  AmbiguousMigration/InternalError), `FaultContext`, `FaultRecovery`.
+- `crates/core/src/domain/activity/cartridge.rs`: `CartridgeId`, `RulesetVersion`,
+  `StateSchemaVersion`, `StateEnvelope` (opaque versioned payload with
+  deterministic content hash), `TerminalResult`, `CapabilityDeclaration`,
+  `CartridgeEvent`, `EffectRequest`, `TransitionInput`, `TransitionOutput`,
+  `Cartridge` trait (validate + apply), `DomainError`.
+
+Verified:
+
+- `cargo fmt --check`: passed.
+- `cargo check --workspace`: passed (zero errors, zero warnings in new code).
+- `cargo test -p elaina-core activity -- --test-threads=1`: 63 passed, 0 failed.
+
+Real-run result: Not applicable for this pure-domain-contract slice.
+
+Startup sync result: Not applicable (no runtime or startup surfaces changed).
+
+Problems encountered: None.
+
+Remaining risks/follow-up: Begin Slice 2 (Activity event store, transactions,
+and recovery) in the next implementation request.
