@@ -237,6 +237,12 @@ pub enum VisibilityScope {
     AuthorityOnly,
 }
 
+impl Default for VisibilityScope {
+    fn default() -> Self {
+        Self::Public
+    }
+}
+
 impl VisibilityScope {
     pub fn is_visible_to(&self, participant: &ParticipantId, teams: &[TeamId]) -> bool {
         match self {

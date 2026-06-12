@@ -20,6 +20,7 @@ pub mod action;
 pub mod cartridge;
 pub mod event;
 pub mod fault;
+pub mod package;
 pub mod participant;
 pub mod time;
 
@@ -380,6 +381,12 @@ pub use cartridge::{
 };
 pub use event::{ActivityEvent, Branch, Checkpoint, EventEnvelope, EventId};
 pub use fault::{FaultContext, FaultKind, FaultRecovery};
+pub use package::{
+    CharacterCartridgeProfile, CharacterCore, CharacterPackage, ContentHash, ContentPackPackage,
+    InsertionPosition, PackageId, PackageVersion, ParticipantBindingSnapshot, PromptModulePackage,
+    PromptModuleRef, PromptSlot, StardustBundle, TriggerPattern, WorldBookBinding, WorldBookEntry,
+    WorldBookPackage,
+};
 pub use participant::{
     ControllerBinding, ControllerKind, MembershipPolicy, Observer, Participant, ParticipantId,
     Team, TeamId, VisibilityScope,

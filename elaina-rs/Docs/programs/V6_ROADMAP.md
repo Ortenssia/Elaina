@@ -1464,3 +1464,44 @@ Problems encountered: None.
 
 Remaining risks/follow-up: Begin Slice 6 (Native character, prompt, World Book,
 and package foundation) in the next implementation request.
+
+### Slice 6: Native Character, Prompt, World Book, And Package Foundation
+
+Changed:
+
+- `crates/core/src/domain/activity/package.rs`: new module with all native
+  Stardust package schemas — `PackageId`, `PackageVersion`, `ContentHash`,
+  `PackageMetadata`, `CharacterPackage`, `CharacterCore`, `PromptModulePackage`,
+  `PromptSlot` (PrePolicy/PostPolicy/PostCharacter/PreInput/PostInput),
+  `WorldBookPackage`, `WorldBookEntry`, `TriggerPattern` (Always/Keyword/
+  StatePredicate/ActivityEvent/Semantic), `InsertionPosition`,
+  `ContentPackPackage`, `StardustBundle`, `CharacterCartridgeProfile`,
+  `ParticipantBindingSnapshot`, `WorldBookBinding`. 5 tests.
+- `crates/core/src/domain/activity/mod.rs`: added `pub mod package;` and
+  re-exports for all package types.
+- `crates/core/src/domain/activity/participant.rs`: added `Default` impl for
+  `VisibilityScope` (defaults to `Public`).
+- `crates/core/src/engine/activity/prompt.rs`: `PromptAssembler` implementing
+  the standard 9-layer governed assembly order with deterministic token
+  budgets (`PromptBudget`), visibility-filtered World Book matching,
+  `PromptAssemblyTrace` with per-entry trigger reasons and budget exclusions,
+  and `match_world_book()` for keyword-triggered entry selection sorted by
+  priority. 7 tests including prompt assembly, world book matching, visibility
+  filtering, budget trimming, priority sorting, and trace hash computation.
+- `crates/core/src/engine/activity/mod.rs`: added `prompt` module and re-exports.
+
+Verified:
+
+- `cargo fmt --check`: passed.
+- `cargo check --workspace`: passed.
+- `cargo test -p elaina-core -- --test-threads=1`: 607 passed, 0 failed,
+  7 ignored (pre-existing).
+
+Real-run result: Not applicable for this domain/engine slice.
+
+Startup sync result: Not applicable (no runtime dispatch surfaces changed).
+
+Problems encountered: None.
+
+Remaining risks/follow-up: Begin Slice 7 (Natural-language action pipeline) in
+the next implementation request.

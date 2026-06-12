@@ -23,12 +23,16 @@
 mod effects;
 mod engine;
 mod projection;
+mod prompt;
 mod randomness;
 mod window;
 
 pub use effects::{EffectProcessor, EffectStatus};
 pub use engine::{ActivityEngine, ProcessActionResult};
 pub use projection::{ParticipantEventProjection, ProjectionEngine};
+pub use prompt::{
+    AssembledPrompt, PromptAssembler, PromptAssemblyTrace, PromptBudget, PromptComponent,
+};
 pub use randomness::{
     CsprngRandomProvider, RandomProvider, ReplayRandomProvider, SeededRandomProvider,
 };
