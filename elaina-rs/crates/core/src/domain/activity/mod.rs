@@ -372,7 +372,7 @@ impl CanonicalBytes for String {
 // ---------------------------------------------------------------------------
 pub use action::{
     ActionId, ActionIntent, ActionSchema, ActionWindow, ActionWindowChange, DeadlinePolicy,
-    RandomResult, ValidatedAction, WindowChangeKind, WindowMode,
+    RandomRequest, RandomResult, ValidatedAction, WindowChangeKind, WindowMode,
 };
 pub use cartridge::{
     CapabilityDeclaration, Cartridge, CartridgeEvent, CartridgeId, DomainError, DomainResult,

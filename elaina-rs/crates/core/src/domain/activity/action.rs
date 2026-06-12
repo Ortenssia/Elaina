@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-use super::participant::ParticipantId;
+use super::participant::{ParticipantId, VisibilityScope};
 use super::time::LogicalTime;
 
 // ---------------------------------------------------------------------------
@@ -57,6 +57,14 @@ pub struct ActionSchema {
     pub description: String,
     /// JSON Schema describing the expected payload shape.
     pub payload_schema: serde_json::Value,
+    /// Visibility of the action envelope itself. Secret actions must not expose
+    /// their schema or actor through participant projections.
+    #[serde(default)]
+    pub visibility: VisibilityScope,
+    /// Named random inputs that Stardust must commit before the cartridge
+    /// transition executes.
+    #[serde(default)]
+    pub random_requests: Vec<RandomRequest>,
 }
 
 impl ActionSchema {
@@ -69,7 +77,19 @@ impl ActionSchema {
             id: id.into(),
             description: description.into(),
             payload_schema,
+            visibility: VisibilityScope::Public,
+            random_requests: Vec::new(),
         }
+    }
+
+    pub fn with_visibility(mut self, visibility: VisibilityScope) -> Self {
+        self.visibility = visibility;
+        self
+    }
+
+    pub fn with_random_requests(mut self, requests: Vec<RandomRequest>) -> Self {
+        self.random_requests = requests;
+        self
     }
 }
 
@@ -163,6 +183,9 @@ impl ActionWindow {
 /// validated by the cartridge before becoming a `ValidatedAction`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionIntent {
+    /// Stable client-generated identity used for idempotent retries.
+    #[serde(default)]
+    pub action_id: Option<ActionId>,
     /// The schema this intent targets.
     pub schema_id: String,
     /// Who submitted the intent.
@@ -170,7 +193,11 @@ pub struct ActionIntent {
     /// The structured payload matching the schema.
     pub payload: serde_json::Value,
     /// Optional correlation ID for cross-stream tracing.
+    #[serde(default)]
     pub correlation_id: Option<super::CorrelationId>,
+    /// State hash observed by the submitter. A mismatch rejects stale actions.
+    #[serde(default)]
+    pub expected_state_hash: Option<String>,
 }
 
 impl ActionIntent {
@@ -180,17 +207,37 @@ impl ActionIntent {
         payload: serde_json::Value,
     ) -> Self {
         Self {
+            action_id: None,
             schema_id: schema_id.into(),
             actor: actor.into(),
             payload,
             correlation_id: None,
+            expected_state_hash: None,
         }
+    }
+
+    pub fn with_action_id(mut self, action_id: impl Into<ActionId>) -> Self {
+        self.action_id = Some(action_id.into());
+        self
     }
 
     pub fn with_correlation(mut self, cid: super::CorrelationId) -> Self {
         self.correlation_id = Some(cid);
         self
     }
+
+    pub fn with_expected_state_hash(mut self, hash: impl Into<String>) -> Self {
+        self.expected_state_hash = Some(hash.into());
+        self
+    }
+}
+
+/// A governed random input declared by an action schema.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RandomRequest {
+    Integer { name: String, max: u64 },
+    Permutation { name: String, size: usize },
 }
 
 /// A named random result supplied by Stardust during an action transition.
@@ -331,7 +378,36 @@ mod tests {
         );
         assert_eq!(intent.schema_id, "submit_vote");
         assert_eq!(intent.actor.as_str(), "alice");
+        assert!(intent.action_id.is_none());
         assert!(intent.correlation_id.is_none());
+        assert!(intent.expected_state_hash.is_none());
+    }
+
+    #[test]
+    fn action_intent_retry_contract() {
+        let intent = ActionIntent::new("move", "alice", serde_json::json!({}))
+            .with_action_id("client_action_1")
+            .with_expected_state_hash("state_1");
+        assert_eq!(
+            intent.action_id.as_ref().unwrap().as_str(),
+            "client_action_1"
+        );
+        assert_eq!(intent.expected_state_hash.as_deref(), Some("state_1"));
+    }
+
+    #[test]
+    fn action_schema_declares_visibility_and_randomness() {
+        let schema = ActionSchema::new("roll", "Roll", serde_json::json!({}))
+            .with_visibility(VisibilityScope::Participant(ParticipantId::new("alice")))
+            .with_random_requests(vec![RandomRequest::Integer {
+                name: "d6".into(),
+                max: 6,
+            }]);
+        assert!(matches!(
+            schema.visibility,
+            VisibilityScope::Participant(ref id) if id.as_str() == "alice"
+        ));
+        assert_eq!(schema.random_requests.len(), 1);
     }
 
     #[test]

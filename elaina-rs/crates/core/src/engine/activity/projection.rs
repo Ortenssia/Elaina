@@ -5,9 +5,7 @@
 //! information is protected by backend projection, not by asking a
 //! model to keep a secret.
 
-use crate::domain::activity::{
-    ActivityEvent, BranchId, CartridgeEvent, EventEnvelope, ParticipantId, TeamId, VisibilityScope,
-};
+use crate::domain::activity::{ActivityEvent, CartridgeEvent, ParticipantId, TeamId};
 
 /// The visible projection of an activity event for a specific participant.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -39,7 +37,10 @@ impl ProjectionEngine {
         event: &ActivityEvent,
         participant: &ParticipantId,
         teams: &[TeamId],
-    ) -> ParticipantEventProjection {
+    ) -> Option<ParticipantEventProjection> {
+        if !event.visibility.is_visible_to(participant, teams) {
+            return None;
+        }
         let visible_cartridge_events: Vec<CartridgeEvent> = event
             .cartridge_events
             .iter()
@@ -47,24 +48,18 @@ impl ProjectionEngine {
             .cloned()
             .collect();
 
-        let terminal_visible = event.terminal_result.as_ref().map_or(false, |tr| {
-            event.visibility.is_visible_to(participant, teams)
-        });
+        let terminal_visible = event.terminal_result.is_some();
 
-        ParticipantEventProjection {
+        Some(ParticipantEventProjection {
             event_id: event.action.id.as_str().to_string(),
             sequence: event.sequence,
             schema_id: event.action.intent.schema_id.clone(),
             actor: event.action.intent.actor.as_str().to_string(),
             visible_cartridge_events,
-            has_terminal_result: event.terminal_result.is_some(),
-            terminal_result: if terminal_visible {
-                event.terminal_result.clone()
-            } else {
-                None
-            },
+            has_terminal_result: terminal_visible && event.terminal_result.is_some(),
+            terminal_result: event.terminal_result.clone(),
             logical_time: event.logical_time.value(),
-        }
+        })
     }
 
     /// Filter a list of events to produce participant-visible projections.
@@ -75,7 +70,7 @@ impl ProjectionEngine {
     ) -> Vec<ParticipantEventProjection> {
         events
             .iter()
-            .map(|e| Self::project_event(e, participant, teams))
+            .filter_map(|e| Self::project_event(e, participant, teams))
             .collect()
     }
 
@@ -91,13 +86,10 @@ impl ProjectionEngine {
     /// Determine whether a branch's GodModified status is visible.
     pub fn is_god_modified_visible(
         is_god_modified: bool,
-        participant: &ParticipantId,
+        _participant: &ParticipantId,
         _teams: &[TeamId],
     ) -> bool {
-        // GodModified is only visible to the authority participant
-        // or if explicitly marked public. For now, only authority can see it.
-        let _ = participant;
-        false
+        is_god_modified
     }
 }
 
@@ -105,7 +97,8 @@ impl ProjectionEngine {
 mod tests {
     use super::*;
     use crate::domain::activity::{
-        ActionId, ActionIntent, ActionWindowChange, LogicalTime, ValidatedAction, VisibilityScope,
+        ActionId, ActionIntent, ActionWindowChange, BranchId, LogicalTime, ValidatedAction,
+        VisibilityScope,
     };
 
     fn make_event(
@@ -151,7 +144,7 @@ mod tests {
             false,
         );
         let alice = ParticipantId::new("alice");
-        let projection = ProjectionEngine::project_event(&event, &alice, &[]);
+        let projection = ProjectionEngine::project_event(&event, &alice, &[]).unwrap();
 
         assert_eq!(projection.actor, "alice");
         assert_eq!(projection.visible_cartridge_events.len(), 1);
@@ -166,7 +159,7 @@ mod tests {
             false,
         );
         let alice = ParticipantId::new("alice");
-        let projection = ProjectionEngine::project_event(&event, &alice, &[]);
+        let projection = ProjectionEngine::project_event(&event, &alice, &[]).unwrap();
 
         assert_eq!(projection.visible_cartridge_events.len(), 0);
     }
@@ -184,13 +177,13 @@ mod tests {
 
         // Wolf can see it
         let wolf = ParticipantId::new("wolf");
-        let proj_wolf = ProjectionEngine::project_event(&event, &wolf, &[wolves.clone()]);
+        let proj_wolf = ProjectionEngine::project_event(&event, &wolf, &[wolves.clone()]).unwrap();
         assert_eq!(proj_wolf.visible_cartridge_events.len(), 1);
 
         // Villager cannot
         let villager = ParticipantId::new("villager");
         let proj_villager = ProjectionEngine::project_event(&event, &villager, &[villagers]);
-        assert_eq!(proj_villager.visible_cartridge_events.len(), 0);
+        assert!(proj_villager.is_none());
     }
 
     #[test]
@@ -198,7 +191,7 @@ mod tests {
         // Public visibility terminal
         let event = make_event("e4", VisibilityScope::Public, VisibilityScope::Public, true);
         let alice = ParticipantId::new("alice");
-        let projection = ProjectionEngine::project_event(&event, &alice, &[]);
+        let projection = ProjectionEngine::project_event(&event, &alice, &[]).unwrap();
         assert!(projection.terminal_result.is_some());
 
         // AuthorityOnly visibility terminal
@@ -209,8 +202,7 @@ mod tests {
             true,
         );
         let projection_auth = ProjectionEngine::project_event(&event_authority, &alice, &[]);
-        assert!(projection_auth.terminal_result.is_none());
-        assert!(projection_auth.has_terminal_result); // knows something happened
+        assert!(projection_auth.is_none());
     }
 
     #[test]

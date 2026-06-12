@@ -469,12 +469,14 @@ fn consistency_privacy_visibility() {
     ]);
 
     // Alice should only see the public event
-    let alice_proj = ProjectionEngine::project_event(&event, &ParticipantId::new("alice"), &[]);
+    let alice_proj =
+        ProjectionEngine::project_event(&event, &ParticipantId::new("alice"), &[]).unwrap();
     assert_eq!(alice_proj.visible_cartridge_events.len(), 1);
     assert_eq!(alice_proj.visible_cartridge_events[0].kind, "public_event");
 
     // Wolf should see public + their own secret
-    let wolf_proj = ProjectionEngine::project_event(&event, &ParticipantId::new("wolf"), &[]);
+    let wolf_proj =
+        ProjectionEngine::project_event(&event, &ParticipantId::new("wolf"), &[]).unwrap();
     assert_eq!(wolf_proj.visible_cartridge_events.len(), 2);
 }
 

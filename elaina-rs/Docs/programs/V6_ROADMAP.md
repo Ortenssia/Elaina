@@ -1818,3 +1818,40 @@ Rollback/follow-up risks:
   treating it as matched.
 - V6.0 remains open if desktop interaction or restart/replay acceptance cannot
   be completed.
+
+### Closure Repair Update 1: Deterministic Activity Core
+
+Changed:
+
+- Added stable client action IDs and expected-state hashes to `ActionIntent`.
+- Added action-envelope visibility and governed random requests to
+  `ActionSchema`.
+- Repaired action idempotence, stale-action rejection, event sequencing,
+  canonical event hash chaining, governed random collection, and transactional
+  instance-state persistence.
+- Repaired lifecycle transition validation, checkpoint sequence/hash handling,
+  replay chain/state-hash verification, and participant projection filtering.
+- Added regression coverage for duplicate retries, stale actions, random input
+  recording, event chaining, and invalid lifecycle transitions.
+
+Verified:
+
+- `cargo fmt --all -- --check`: passed.
+- `cargo check -p elaina-core`: passed.
+- `cargo test -p elaina-core activity -- --test-threads=1`: 150 passed,
+  0 failed.
+- `git diff --check`: passed (CRLF conversion warnings only).
+
+Real-run result: Pending runtime integration update.
+
+Startup sync result: Pending final V6.0 closure build.
+
+Problems encountered: The original engine consumed logical time before action
+acceptance and did not persist current state in the event transaction; both
+were corrected in this update.
+
+Remaining risks/follow-up: Activity protocol/runtime ownership, GOD atomic
+state mutation, prompt assembly, legacy import, full gates, and desktop
+acceptance remain open.
+
+Commit: `fix(activity): repair deterministic core`.

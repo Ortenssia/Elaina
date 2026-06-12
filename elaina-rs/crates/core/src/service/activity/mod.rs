@@ -102,8 +102,8 @@ mod tests {
     use super::*;
     use crate::domain::activity::{
         ActionIntent, ActionSchema, ActionWindow, ActionWindowChange, CartridgeId,
-        MembershipPolicy, StateEnvelope, TransitionInput, TransitionOutput, WindowChangeKind,
-        WindowMode,
+        MembershipPolicy, RandomRequest, StateEnvelope, TransitionInput, TransitionOutput,
+        WindowChangeKind, WindowMode,
     };
     use crate::engine::activity::{ProcessActionResult, SeededRandomProvider};
     use crate::infra::database::sqlite_activity::SqliteActivityRepository;
@@ -127,7 +127,14 @@ mod tests {
             StateEnvelope::new("test.ping", serde_json::json!({"pings": 0}))
         }
         fn action_schemas(&self) -> Vec<ActionSchema> {
-            vec![ActionSchema::new("ping", "Ping", serde_json::json!({}))]
+            vec![
+                ActionSchema::new("ping", "Ping", serde_json::json!({})).with_random_requests(
+                    vec![RandomRequest::Integer {
+                        name: "ping_roll".into(),
+                        max: 100,
+                    }],
+                ),
+            ]
         }
         fn membership_policy(&self) -> MembershipPolicy {
             MembershipPolicy::FixedAfterStart
@@ -299,5 +306,95 @@ mod tests {
         let schemas = service.cartridge_schemas(&cartridge);
         assert_eq!(schemas.len(), 1);
         assert_eq!(schemas[0].id, "ping");
+    }
+
+    #[test]
+    fn duplicate_client_action_is_idempotent() {
+        let service = make_service();
+        let mut engine = service
+            .create_activity("duplicate_test", Box::new(PingCartridge))
+            .unwrap();
+        engine.transition_lifecycle("running").unwrap();
+
+        let intent = ActionIntent::new("ping", "alice", serde_json::json!({}))
+            .with_action_id("client_ping_1");
+        assert!(matches!(
+            engine.process_action(intent.clone()).unwrap(),
+            ProcessActionResult::Accepted { .. }
+        ));
+        assert!(matches!(
+            engine.process_action(intent).unwrap(),
+            ProcessActionResult::Duplicate { .. }
+        ));
+    }
+
+    #[test]
+    fn stale_expected_state_is_rejected() {
+        let service = make_service();
+        let mut engine = service
+            .create_activity("stale_test", Box::new(PingCartridge))
+            .unwrap();
+        engine.transition_lifecycle("running").unwrap();
+        let initial_hash = engine.current_state().unwrap().content_hash.clone();
+
+        engine
+            .process_action(
+                ActionIntent::new("ping", "alice", serde_json::json!({})).with_action_id("fresh"),
+            )
+            .unwrap();
+        let stale = engine
+            .process_action(
+                ActionIntent::new("ping", "alice", serde_json::json!({}))
+                    .with_action_id("stale")
+                    .with_expected_state_hash(initial_hash),
+            )
+            .unwrap();
+        assert!(matches!(
+            stale,
+            ProcessActionResult::Rejected { ref reason } if reason.contains("stale action")
+        ));
+    }
+
+    #[test]
+    fn committed_events_are_chained_and_randomness_is_recorded() {
+        let store: Arc<dyn ActivityStore> =
+            Arc::new(SqliteActivityRepository::new_in_memory().unwrap());
+        let random: Arc<dyn RandomProvider> = Arc::new(SeededRandomProvider::new(42));
+        let service = ActivityService::new(store.clone(), random);
+        let mut engine = service
+            .create_activity("chain_test", Box::new(PingCartridge))
+            .unwrap();
+        engine.transition_lifecycle("running").unwrap();
+
+        for id in ["chain_1", "chain_2"] {
+            engine
+                .process_action(
+                    ActionIntent::new("ping", "alice", serde_json::json!({})).with_action_id(id),
+                )
+                .unwrap();
+        }
+
+        assert!(service
+            .verify_chain("chain_test.main", 0)
+            .unwrap()
+            .is_empty());
+        let events = store.get_branch_events("chain_test.main", 0, 10).unwrap();
+        assert_eq!(
+            events[1].previous_event_hash.as_deref(),
+            Some(events[0].canonical_payload_hash.as_str())
+        );
+        let activity_event: crate::domain::activity::ActivityEvent =
+            serde_json::from_str(&events[0].event_json).unwrap();
+        assert_eq!(activity_event.action.random_results.len(), 1);
+    }
+
+    #[test]
+    fn invalid_lifecycle_transition_is_rejected() {
+        let service = make_service();
+        let engine = service
+            .create_activity("invalid_lifecycle", Box::new(PingCartridge))
+            .unwrap();
+        assert!(engine.transition_lifecycle("paused").is_err());
+        assert!(engine.transition_lifecycle("unknown").is_err());
     }
 }

@@ -360,6 +360,7 @@ pub trait ActivityStore: Send + Sync {
         event: &EventRecord,
         branch_update: &BranchUpdate,
         effects: &[EffectRecord],
+        state_payload_json: &str,
     ) -> crate::Result<()>;
 
     /// Atomically commit a GOD mutation: append event, update

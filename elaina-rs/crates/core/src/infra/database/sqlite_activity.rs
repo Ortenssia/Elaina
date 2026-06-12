@@ -511,6 +511,7 @@ impl ActivityStore for SqliteActivityRepository {
         event: &EventRecord,
         branch_update: &BranchUpdate,
         effects: &[EffectRecord],
+        state_payload_json: &str,
     ) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
@@ -550,6 +551,18 @@ impl ActivityStore for SqliteActivityRepository {
                 branch_update.event_hash,
                 branch_update.state_hash,
                 branch_update.branch_id,
+            ],
+        )?;
+
+        tx.execute(
+            "UPDATE activity_instances
+             SET state_payload_json = ?1, state_content_hash = ?2, updated_at = ?3
+             WHERE id = ?4",
+            params![
+                state_payload_json,
+                branch_update.state_hash,
+                event.committed_at,
+                event.instance_id,
             ],
         )?;
 
@@ -661,7 +674,18 @@ impl ActivityStore for SqliteActivityRepository {
              ORDER BY sequence ASC",
         )?;
         let mut faults = Vec::new();
-        let mut prev_canonical_hash: Option<String> = None;
+        let mut prev_canonical_hash: Option<String> = if from_sequence > 0 {
+            conn.query_row(
+                "SELECT canonical_payload_hash FROM activity_events
+                 WHERE branch_id = ?1 AND sequence < ?2
+                 ORDER BY sequence DESC LIMIT 1",
+                params![branch_id, from_sequence],
+                |row| row.get(0),
+            )
+            .ok()
+        } else {
+            None
+        };
 
         let rows = stmt.query_map(params![branch_id, from_sequence], |row| {
             let id: String = row.get(0)?;
@@ -692,11 +716,9 @@ impl ActivityStore for SqliteActivityRepository {
                         ));
                     }
                 }
-            } else if prev_hash.is_some() && from_sequence > 0 {
-                // First event in our range shouldn't have a prev_hash
-                // unless from_sequence == 0 (truly the first event)
+            } else if prev_hash.is_some() {
                 faults.push(format!(
-                    "seq {} ({}): has prev_hash but no expected hash (before range)",
+                    "seq {} ({}): first event has unexpected prev_hash",
                     seq, id
                 ));
             }
@@ -746,11 +768,16 @@ impl ActivityStore for SqliteActivityRepository {
                 ));
             }
 
-            // Verify checkpoint event_hash references an existing event
+            if seq < 0 {
+                continue;
+            }
+
+            // Verify checkpoint event_hash references the corresponding event
+            // canonical hash.
             let event_exists: bool = conn
                 .query_row(
                     "SELECT COUNT(*) FROM activity_events
-                 WHERE branch_id = ?1 AND sequence = ?2 AND id = ?3",
+                 WHERE branch_id = ?1 AND sequence = ?2 AND canonical_payload_hash = ?3",
                     params![branch_id, seq, cp_event_hash],
                     |row| row.get::<_, i64>(0),
                 )
@@ -1344,7 +1371,7 @@ mod tests {
         }];
 
         store
-            .transactional_append_event(&event, &branch_update, &effects)
+            .transactional_append_event(&event, &branch_update, &effects, r#"{"value":1}"#)
             .unwrap();
 
         // Verify event exists
@@ -1358,6 +1385,10 @@ mod tests {
         // Verify effects created
         let pending = store.get_pending_effects("tx_test").unwrap();
         assert_eq!(pending.len(), 1);
+
+        let instance = store.get_instance("tx_test").unwrap().unwrap();
+        assert_eq!(instance.state_payload_json, r#"{"value":1}"#);
+        assert_eq!(instance.state_content_hash, "tx_state_hash");
     }
 
     #[test]

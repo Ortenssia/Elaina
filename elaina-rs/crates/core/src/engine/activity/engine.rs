@@ -15,9 +15,10 @@ use std::sync::Arc;
 use chrono::Utc;
 
 use crate::domain::activity::{
-    ActionId, ActionIntent, ActivityEvent, ActivityInstanceId, BranchId, Cartridge, CheckpointId,
-    LogicalTime, LogicalTimeSource, RandomResult, StateEnvelope, TerminalResult, TransitionInput,
-    TransitionOutput, ValidatedAction,
+    cartridge::to_canonical_json, ActionId, ActionIntent, ActivityEvent, ActivityInstanceId,
+    ActivityLifecycleState, BranchId, Cartridge, CheckpointId, LogicalTime, LogicalTimeSource,
+    RandomRequest, RandomResult, StateEnvelope, TerminalResult, TransitionInput, TransitionOutput,
+    ValidatedAction,
 };
 use crate::infra::database::{
     ActivityStore, BranchRecord, BranchUpdate, CheckpointRecord, EffectRecord, EventRecord,
@@ -53,7 +54,6 @@ pub struct ActivityEngine {
     cartridge: Box<dyn Cartridge>,
     store: Arc<dyn ActivityStore>,
     window_manager: ActionWindowManager,
-    #[allow(dead_code)]
     random_provider: Arc<dyn RandomProvider>,
     logical_time: LogicalTimeSource,
     current_state: Option<StateEnvelope>,
@@ -188,14 +188,16 @@ impl ActivityEngine {
     /// Process an action intent through the deterministic pipeline.
     pub fn process_action(&mut self, intent: ActionIntent) -> crate::Result<ProcessActionResult> {
         // 1. Check idempotence
-        if let Some(existing) = self.store.get_event_by_action_id(
-            self.instance_id.as_str(),
-            &intent.schema_id, // Note: real impl uses ActionId, simplified here
-        )? {
-            return Ok(ProcessActionResult::Duplicate {
-                event_id: existing.id,
-                sequence: existing.sequence,
-            });
+        if let Some(action_id) = &intent.action_id {
+            if let Some(existing) = self
+                .store
+                .get_event_by_action_id(self.instance_id.as_str(), action_id.as_str())?
+            {
+                return Ok(ProcessActionResult::Duplicate {
+                    event_id: existing.id,
+                    sequence: existing.sequence,
+                });
+            }
         }
 
         // 2. Check lifecycle — must be Running
@@ -236,13 +238,32 @@ impl ActivityEngine {
             .current_state
             .as_ref()
             .ok_or_else(|| crate::AppError::Other("No state loaded".into()))?;
+        if let Some(expected) = &intent.expected_state_hash {
+            if expected != &state.content_hash {
+                return Ok(ProcessActionResult::Rejected {
+                    reason: format!(
+                        "stale action: expected state hash {}, current state hash {}",
+                        expected, state.content_hash
+                    ),
+                });
+            }
+        }
 
-        // 5. Assign logical time and get random inputs
-        let logical_time = self.logical_time.tick();
+        // 5. Assign the next committed sequence/logical time. Rejected actions
+        // do not consume logical time.
+        let last_event = self.store.get_last_event(self.main_branch_id.as_str())?;
+        let previous_event_hash = last_event
+            .as_ref()
+            .map(|event| event.canonical_payload_hash.clone());
+        let sequence = last_event.as_ref().map_or(0, |event| event.sequence + 1);
+        let logical_time = LogicalTime::new(sequence as u64);
         let random_results = self.collect_random_results(&intent);
 
         // 6. Build validated action
-        let action_id = ActionId::new(format!("act_{}", logical_time.value()));
+        let action_id = intent
+            .action_id
+            .clone()
+            .unwrap_or_else(|| ActionId::new(format!("act_{}", logical_time.value())));
         let action = ValidatedAction::new(
             action_id.clone(),
             intent.clone(),
@@ -261,8 +282,16 @@ impl ActivityEngine {
         let apply_input = TransitionInput::new(&action, state, &random_results, logical_time);
         let output = self.cartridge.apply(apply_input);
 
-        // 9. Compute hashes
-        let canonical_payload_hash = self.compute_event_hash(&action, &output);
+        // 9. Compute the chained canonical event hash.
+        let canonical_payload_hash =
+            self.compute_event_hash(&action, &output, previous_event_hash.as_deref(), sequence);
+        let visibility = self
+            .cartridge
+            .action_schemas()
+            .into_iter()
+            .find(|schema| schema.id == intent.schema_id)
+            .map(|schema| schema.visibility)
+            .unwrap_or(crate::domain::activity::VisibilityScope::AuthorityOnly);
 
         // 10. Record the action in the window
         self.window_manager.record_action(&window.id, &intent.actor);
@@ -271,10 +300,10 @@ impl ActivityEngine {
         let activity_event = ActivityEvent::new(
             action,
             self.main_branch_id.clone(),
-            self.logical_time.peek().value() as u64,
+            sequence as u64,
             logical_time,
-            crate::domain::activity::VisibilityScope::Public, // simplified
-            None,                                             // prev hash — set by store layer
+            visibility.clone(),
+            previous_event_hash.clone(),
             output.new_state.content_hash.clone(),
             canonical_payload_hash.clone(),
         )
@@ -290,13 +319,13 @@ impl ActivityEngine {
             id: format!("evt_{}", logical_time.value()),
             instance_id: self.instance_id.as_str().to_string(),
             branch_id: self.main_branch_id.as_str().to_string(),
-            sequence: logical_time.value() as i64,
-            previous_event_hash: None,
+            sequence,
+            previous_event_hash,
             resulting_state_hash: output.new_state.content_hash.clone(),
             canonical_payload_hash,
             action_id: action_id.as_str().to_string(),
             actor: intent.actor.as_str().to_string(),
-            visibility: "public".to_string(),
+            visibility: serde_json::to_string(&visibility)?,
             logical_time: logical_time.value() as i64,
             event_json,
             committed_at: now.clone(),
@@ -304,9 +333,9 @@ impl ActivityEngine {
 
         let branch_update = BranchUpdate {
             branch_id: self.main_branch_id.as_str().to_string(),
-            event_hash: event_record.id.clone(),
+            event_hash: event_record.canonical_payload_hash.clone(),
             state_hash: output.new_state.content_hash.clone(),
-            event_count: logical_time.value() as i64 + 1,
+            event_count: sequence + 1,
         };
 
         let effects: Vec<EffectRecord> = output
@@ -327,10 +356,16 @@ impl ActivityEngine {
             })
             .collect();
 
-        self.store
-            .transactional_append_event(&event_record, &branch_update, &effects)?;
+        let state_payload_json = serde_json::to_string(&output.new_state.payload)?;
+        self.store.transactional_append_event(
+            &event_record,
+            &branch_update,
+            &effects,
+            &state_payload_json,
+        )?;
 
         // 13. Update in-memory state
+        self.logical_time = LogicalTimeSource::at((sequence + 1) as u64);
         self.current_state = Some(output.new_state.clone());
 
         // 14. Update lifecycle if terminal
@@ -367,18 +402,19 @@ impl ActivityEngine {
         let cp_id = CheckpointId::new(format!("cp_{}", logical_time.value()));
 
         let last_event = self.store.get_last_event(self.main_branch_id.as_str())?;
-        let event_id = last_event
+        let event_hash = last_event
             .as_ref()
-            .map(|e| e.id.clone())
+            .map(|e| e.canonical_payload_hash.clone())
             .unwrap_or_default();
+        let sequence = last_event.as_ref().map_or(-1, |event| event.sequence);
 
         let checkpoint = CheckpointRecord {
             id: cp_id.as_str().to_string(),
             instance_id: self.instance_id.as_str().to_string(),
             branch_id: self.main_branch_id.as_str().to_string(),
-            sequence: logical_time.value() as i64,
+            sequence,
             state_hash: state.content_hash.clone(),
-            event_hash: event_id,
+            event_hash,
             logical_time: logical_time.value() as i64,
             state_snapshot_json: serde_json::to_string(&state.payload)?,
             created_at: Utc::now().to_rfc3339(),
@@ -389,9 +425,30 @@ impl ActivityEngine {
 
     /// Transition the lifecycle state.
     pub fn transition_lifecycle(&self, target: &str) -> crate::Result<()> {
+        let instance = self
+            .store
+            .get_instance(self.instance_id.as_str())?
+            .ok_or_else(|| crate::AppError::NotFound("Instance not found".into()))?;
+        let current = parse_lifecycle(&instance.lifecycle_state)?;
+        let target = parse_lifecycle(target)?;
+        current
+            .transition_to(&target)
+            .map_err(crate::AppError::Other)?;
         self.store
-            .update_instance_lifecycle(self.instance_id.as_str(), target)?;
+            .update_instance_lifecycle(self.instance_id.as_str(), lifecycle_name(&target))?;
         Ok(())
+    }
+
+    pub fn current_state(&self) -> Option<&StateEnvelope> {
+        self.current_state.as_ref()
+    }
+
+    pub fn instance_id(&self) -> &ActivityInstanceId {
+        &self.instance_id
+    }
+
+    pub fn main_branch_id(&self) -> &BranchId {
+        &self.main_branch_id
     }
 
     // ── Controller management ────────────────────────────────────
@@ -449,53 +506,49 @@ impl ActivityEngine {
 
     /// Perform deterministic replay from a given sequence.
     pub fn replay_from(&mut self, from_sequence: i64) -> crate::Result<StateEnvelope> {
-        let events = self.store.get_branch_events(
-            self.main_branch_id.as_str(),
-            from_sequence,
-            10000, // effectively unlimited
-        )?;
-
-        // Reset state to before from_sequence
-        let mut state = if from_sequence == 0 {
-            self.cartridge.initial_state()
-        } else {
-            // Try to restore from checkpoint
-            let cp = self
-                .store
-                .get_latest_checkpoint(self.main_branch_id.as_str())?;
-            match cp {
-                Some(cp) if cp.sequence <= from_sequence => {
-                    let payload: serde_json::Value = serde_json::from_str(&cp.state_snapshot_json)?;
-                    StateEnvelope::new(self.cartridge.cartridge_id(), payload).with_versions(
-                        self.cartridge.ruleset_version(),
-                        self.cartridge.state_schema_version(),
-                    )
-                }
-                _ => {
-                    // Fall back to initial state and replay all
-                    self.cartridge.initial_state()
-                }
-            }
-        };
-
-        // Also reset logical time
-        self.logical_time = LogicalTimeSource::at(from_sequence as u64);
+        if from_sequence < 0 {
+            return Err(crate::AppError::Parse(
+                "Replay sequence must be non-negative".into(),
+            ));
+        }
+        let faults = self
+            .store
+            .verify_event_chain(self.main_branch_id.as_str(), from_sequence)?;
+        if !faults.is_empty() {
+            return Err(crate::AppError::Other(format!(
+                "Activity event chain is invalid: {}",
+                faults.join("; ")
+            )));
+        }
+        let branch = self
+            .store
+            .get_branch(self.main_branch_id.as_str())?
+            .ok_or_else(|| crate::AppError::NotFound("Branch not found".into()))?;
+        let events =
+            self.store
+                .get_branch_events(self.main_branch_id.as_str(), 0, branch.event_count)?;
+        let mut state = self.cartridge.initial_state();
 
         for event in &events {
             let activity_event: ActivityEvent = serde_json::from_str(&event.event_json)?;
-            let logical_time = self.logical_time.tick();
-
             let trans_input = TransitionInput::new(
                 &activity_event.action,
                 &state,
                 &activity_event.action.random_results,
-                logical_time,
+                activity_event.logical_time,
             );
 
             let output = self.cartridge.apply(trans_input);
+            if output.new_state.content_hash != event.resulting_state_hash {
+                return Err(crate::AppError::Other(format!(
+                    "Replay state hash mismatch at sequence {}",
+                    event.sequence
+                )));
+            }
             state = output.new_state;
         }
 
+        self.logical_time = LogicalTimeSource::at(branch.event_count as u64);
         self.current_state = Some(state.clone());
         Ok(state)
     }
@@ -503,22 +556,59 @@ impl ActivityEngine {
     // ── Private helpers ─────────────────────────────────────────
 
     fn collect_random_results(&self, intent: &ActionIntent) -> Vec<RandomResult> {
-        // Cartridges specify random needs through schema metadata.
-        // For simplicity, return an empty vec — real cartridges declare
-        // their random needs in action schemas.
-        let _ = intent;
-        Vec::new()
+        self.cartridge
+            .action_schemas()
+            .into_iter()
+            .find(|schema| schema.id == intent.schema_id)
+            .map(|schema| {
+                schema
+                    .random_requests
+                    .into_iter()
+                    .filter_map(|request| match request {
+                        RandomRequest::Integer { name, max } if max > 0 => {
+                            Some(self.random_provider.random_int(&name, max))
+                        }
+                        RandomRequest::Permutation { name, size } if size > 0 => {
+                            Some(self.random_provider.random_permutation(&name, size))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
-    fn compute_event_hash(&self, action: &ValidatedAction, output: &TransitionOutput) -> String {
+    fn compute_event_hash(
+        &self,
+        action: &ValidatedAction,
+        output: &TransitionOutput,
+        previous_event_hash: Option<&str>,
+        sequence: i64,
+    ) -> String {
         use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        hasher.update(action.id.as_str().as_bytes());
-        hasher.update(output.new_state.content_hash.as_bytes());
-        format!("{:X}", hasher.finalize())
+        let payload = serde_json::json!({
+            "action": action,
+            "branch_id": self.main_branch_id.as_str(),
+            "sequence": sequence,
+            "previous_event_hash": previous_event_hash,
+            "resulting_state_hash": output.new_state.content_hash,
+            "cartridge_events": output.cartridge_events,
+            "window_changes": output.window_changes,
+            "terminal_result": output.terminal_result,
+        });
+        format!("{:X}", Sha256::digest(to_canonical_json(&payload)))
     }
 
     fn rebuild_state(&self, branch: &BranchRecord) -> crate::Result<StateEnvelope> {
+        let faults = self
+            .store
+            .verify_event_chain(self.main_branch_id.as_str(), 0)?;
+        if !faults.is_empty() {
+            return Err(crate::AppError::Other(format!(
+                "Activity event chain is invalid: {}",
+                faults.join("; ")
+            )));
+        }
         // Start from latest checkpoint
         let cp = self
             .store
@@ -531,6 +621,12 @@ impl ActivityEngine {
                     self.cartridge.ruleset_version(),
                     self.cartridge.state_schema_version(),
                 );
+                if s.content_hash != cp.state_hash {
+                    return Err(crate::AppError::Other(format!(
+                        "Checkpoint {} state hash mismatch",
+                        cp.id
+                    )));
+                }
                 (s, cp.sequence + 1)
             }
             None => (self.cartridge.initial_state(), 0),
@@ -544,21 +640,43 @@ impl ActivityEngine {
                 branch.event_count,
             )?;
 
-            let lt = LogicalTimeSource::at(from_sequence as u64);
             for event in &events {
                 let activity_event: ActivityEvent = serde_json::from_str(&event.event_json)?;
-                let logical_time = lt.tick();
                 let input = TransitionInput::new(
                     &activity_event.action,
                     &state,
                     &activity_event.action.random_results,
-                    logical_time,
+                    activity_event.logical_time,
                 );
-                state = self.cartridge.apply(input).new_state;
+                let next = self.cartridge.apply(input).new_state;
+                if next.content_hash != event.resulting_state_hash {
+                    return Err(crate::AppError::Other(format!(
+                        "Replay state hash mismatch at sequence {}",
+                        event.sequence
+                    )));
+                }
+                state = next;
             }
         }
 
         Ok(state)
+    }
+}
+
+fn parse_lifecycle(value: &str) -> crate::Result<ActivityLifecycleState> {
+    serde_json::from_value(serde_json::Value::String(value.to_string()))
+        .map_err(|_| crate::AppError::Parse(format!("Unknown Activity lifecycle state '{value}'")))
+}
+
+fn lifecycle_name(value: &ActivityLifecycleState) -> &'static str {
+    match value {
+        ActivityLifecycleState::Draft => "draft",
+        ActivityLifecycleState::Lobby => "lobby",
+        ActivityLifecycleState::Running => "running",
+        ActivityLifecycleState::Paused => "paused",
+        ActivityLifecycleState::Finished => "finished",
+        ActivityLifecycleState::Faulted => "faulted",
+        ActivityLifecycleState::Abandoned => "abandoned",
     }
 }
 
