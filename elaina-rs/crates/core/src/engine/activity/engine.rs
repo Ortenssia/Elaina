@@ -451,6 +451,33 @@ impl ActivityEngine {
         &self.main_branch_id
     }
 
+    pub fn cartridge_id(&self) -> crate::domain::activity::CartridgeId {
+        self.cartridge.cartridge_id()
+    }
+
+    pub fn action_schemas(&self) -> Vec<crate::domain::activity::ActionSchema> {
+        self.cartridge.action_schemas()
+    }
+
+    pub fn participants(&self) -> Vec<crate::domain::activity::ParticipantId> {
+        let mut participants = Vec::new();
+        for window in self.cartridge.action_windows() {
+            for participant in window.participants {
+                if !participants.contains(&participant) {
+                    participants.push(participant);
+                }
+            }
+        }
+        participants
+    }
+
+    pub fn active_window_for(
+        &self,
+        participant: &crate::domain::activity::ParticipantId,
+    ) -> Option<crate::domain::activity::ActionWindow> {
+        self.window_manager.active_window_for(participant).cloned()
+    }
+
     // ── Controller management ────────────────────────────────────
 
     /// Change a participant's controller. Records an audit entry.

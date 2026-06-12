@@ -7,6 +7,7 @@ use crate::{AppError, Result};
 
 use super::helpers::*;
 
+mod activity;
 mod agent_profiles;
 mod character;
 mod coding_agent;

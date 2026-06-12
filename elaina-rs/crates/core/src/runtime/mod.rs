@@ -13,8 +13,9 @@ pub(crate) mod settings;
 mod tests;
 mod tts_scan;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use crate::domain::life::{
     classify_dialogue_emotion_event,
@@ -27,7 +28,7 @@ use crate::domain::life::{
 use crate::domain::memory::rules::classify_intimacy_level;
 use crate::domain::task::{ActionPlanStore, TaskStore};
 use crate::engine::life::LumosEngine;
-use crate::infra::database::MemoryRepo;
+use crate::infra::database::{ActivityStore, MemoryRepo};
 use crate::infra::loader::character::CharacterCatalog;
 use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::loader::paths::get_project_root;
@@ -67,6 +68,8 @@ pub struct AppRuntime {
     pub adapter_registry: Arc<AdapterRegistry>,
     pub wardrobe_state: Arc<RwLock<WardrobeState>>,
     pub wardrobe_operation: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) activity_store: Arc<dyn ActivityStore>,
+    pub(crate) activity_engines: Mutex<HashMap<String, crate::engine::activity::ActivityEngine>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -138,6 +141,23 @@ impl AppRuntime {
         if let Err(error) = agent_profile_store.load() {
             tracing::warn!("Failed to load agent profiles, starting fresh: {error}");
         }
+        let activity_path = project_root.join("Data").join("stardust_activity.db");
+        let activity_store: Arc<dyn ActivityStore> =
+            match crate::infra::database::sqlite_activity::SqliteActivityRepository::new(
+                &activity_path.to_string_lossy(),
+            ) {
+                Ok(store) => Arc::new(store),
+                Err(error) => {
+                    tracing::error!(
+                        "Failed to open persistent Stardust Activity store at {}: {error}; using in-memory degraded store",
+                        activity_path.display()
+                    );
+                    Arc::new(
+                        crate::infra::database::sqlite_activity::SqliteActivityRepository::new_in_memory()
+                            .expect("in-memory Activity store must initialize"),
+                    )
+                }
+            };
         let runtime = Self {
             metadata: ObjectMetadata::new("runtime.elaina", ObjectType::Runtime, "Elaina Runtime"),
             registry: Arc::new(ObjectRegistry::new()),
@@ -159,6 +179,8 @@ impl AppRuntime {
                 config.companion.skin.clone(),
             ))),
             wardrobe_operation: Arc::new(tokio::sync::Mutex::new(())),
+            activity_store,
+            activity_engines: Mutex::new(HashMap::new()),
         };
         runtime.reconcile_queued_life_intents_on_startup();
         runtime

@@ -1611,3 +1611,147 @@ async fn runtime_restores_tasks_and_action_plans_from_repo() {
     assert!(restored.tasks.get("task_persist").is_some());
     assert!(restored.action_plans.get("plan_persist").is_some());
 }
+
+#[tokio::test]
+async fn runtime_stardust_product_path_is_idempotent_and_restores_after_restart() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_stardust_runtime_{}",
+        crate::interface::new_protocol_id("root")
+    ));
+    let instance_id = "runtime_counter";
+    let (runtime, _rx) = test_runtime_at(&root);
+
+    let created = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_activity_create",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_create",
+                "instance_id": instance_id,
+                "cartridge_id": "stardust.counter",
+                "participant_id": "user"
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.payload["lifecycle_state"], "lobby");
+    assert_eq!(created.payload["cartridge_id"], "stardust.counter");
+
+    runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_activity_start",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_transition",
+                "instance_id": instance_id,
+                "target": "running"
+            })),
+        )
+        .await
+        .unwrap();
+
+    let before = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_activity_read_before",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsRead,
+            )
+            .with_payload(serde_json::json!({
+                "scope": "activity_view",
+                "instance_id": instance_id,
+                "participant_id": "user"
+            })),
+        )
+        .await
+        .unwrap();
+    assert!(before.payload["legal_schemas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|schema| schema["id"] == "increment"));
+    let initial_hash = before.payload["state_content_hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let increment = serde_json::json!({
+        "action": "activity_submit_action",
+        "instance_id": instance_id,
+        "intent": {
+            "action_id": "runtime_increment_1",
+            "schema_id": "increment",
+            "actor": "user",
+            "payload": {"amount": 1},
+            "expected_state_hash": initial_hash
+        }
+    });
+    let accepted = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_activity_increment",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(increment.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(accepted.payload["schema_id"], "increment");
+    assert_eq!(
+        accepted.payload["visible_cartridge_events"][0]["payload"]["counter"],
+        1
+    );
+
+    let duplicate = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_activity_increment_retry",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(increment),
+        )
+        .await
+        .unwrap();
+    assert_eq!(duplicate.payload["duplicate"], true);
+    drop(runtime);
+
+    let (restored, _rx) = test_runtime_at(&root);
+    let view = restored
+        .handle_command(
+            AppCommand::new(
+                "cmd_activity_read_restored",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsRead,
+            )
+            .with_payload(serde_json::json!({
+                "scope": "activity_view",
+                "instance_id": instance_id,
+                "participant_id": "user"
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(view.payload["lifecycle_state"], "running");
+    assert_ne!(view.payload["state_content_hash"], initial_hash);
+    assert_eq!(
+        view.payload["recent_events"][0]["visible_cartridge_events"][0]["payload"]["counter"],
+        1
+    );
+
+    drop(restored);
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -10,6 +10,8 @@ import { getCartridge } from "./GameCartridge/GameSlot";
 import { DialogueHistory } from "./DialoguePlatform/DialogueHistory";
 import { DialogueInput } from "./DialoguePlatform/DialogueInput";
 import type { CartridgeProps } from "./GameCartridge/GameCartridge";
+import StardustActivityPanel from "./StardustActivityPanel";
+import activityProtocol from "../Service/activityProtocol";
 
 export interface DialogueMessage {
   id: string;
@@ -39,7 +41,8 @@ export default function DialoguePlatform({ actions, model }: Props) {
   const { show } = model;
   const { onClose } = actions;
   // Navigation: "history" | "lobby" | "game"
-  const [view, setView] = useState<"history" | "lobby" | "game">("lobby");
+  const [view, setView] = useState<"history" | "lobby" | "game" | "stardust">("lobby");
+  const [stardustInstanceId, setStardustInstanceId] = useState<string | null>(null);
   const [gameMode, setGameMode] = useState<GameMode>("free_chat");
 
   // History states
@@ -221,6 +224,18 @@ export default function DialoguePlatform({ actions, model }: Props) {
     scrollToBottom();
   };
 
+  const handleStartStardust = async () => {
+    const instanceId = `stardust_${Date.now()}`;
+    try {
+      await activityProtocol.createActivity(instanceId, "stardust.counter");
+      setStardustInstanceId(instanceId);
+      setView("stardust");
+      playClickSound();
+    } catch (error) {
+      console.error("Failed to create Stardust Activity:", error);
+    }
+  };
+
   const fetchAgentResponse = async (agentId: string, customSystemPrompt: string, history: DialogueMessage[]): Promise<string> => {
     setTypingAgent(agentId);
     
@@ -360,7 +375,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
           <span className="text-2xl animate-starShimmer" data-tauri-drag-region>✨</span>
           <div data-tauri-drag-region>
             <h3 className="text-lg font-bold bg-gradient-to-r from-[var(--elaina-gold)] to-[var(--elaina-primary-light)] bg-clip-text text-transparent drop-shadow-md" data-tauri-drag-region>
-              {view === "lobby" ? "星辰之屑 (小游戏大厅)" : view === "history" ? "星屑之忆 (往昔记忆)" : `星辰之屑对话大厅 - ${activeCartridge.name}`}
+              {view === "lobby" ? "星辰之屑 (小游戏大厅)" : view === "history" ? "星屑之忆 (往昔记忆)" : view === "stardust" ? "Stardust V6 Activity" : `星辰之屑对话大厅 - ${activeCartridge.name}`}
             </h3>
             <p className="text-xs text-[var(--elaina-text-muted)] mt-0.5" data-tauri-drag-region>
               {view === "lobby" ? "与魔女们一起跑团、玩狼人杀、开启群聊派对" : view === "history" ? "翻阅以前和你产生的直接回忆" : "这是一个类似于 Silly Tavern 的沉浸式多代理对话 environments"}
@@ -369,6 +384,14 @@ export default function DialoguePlatform({ actions, model }: Props) {
         </div>
 
         <div className="flex items-center gap-3 relative z-10" data-no-drag>
+          {view === "lobby" && (
+            <button
+              onClick={handleStartStardust}
+              className="px-3 py-1.5 text-xs bg-cyan-950/40 border border-cyan-400/40 text-cyan-200 rounded-xl hover:bg-cyan-900/60 transition-all font-medium"
+            >
+              Stardust V6
+            </button>
+          )}
           {view !== "lobby" && (
             <button
               onClick={() => setView("lobby")}
@@ -444,6 +467,15 @@ export default function DialoguePlatform({ actions, model }: Props) {
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {view === "stardust" && stardustInstanceId && (
+        <div className="flex-1 min-h-0 overflow-y-auto p-5">
+          <StardustActivityPanel
+            instanceId={stardustInstanceId}
+            participantId="user"
+          />
         </div>
       )}
 

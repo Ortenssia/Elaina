@@ -1855,3 +1855,48 @@ state mutation, prompt assembly, legacy import, full gates, and desktop
 acceptance remain open.
 
 Commit: `fix(activity): repair deterministic core`.
+
+### Closure Repair Update 2: Runtime And Generic UI Integration
+
+Changed:
+
+- Added a runtime-owned persistent Activity store and serialized per-instance
+  engine registry.
+- Added settings protocol operations for Activity creation, lifecycle
+  transition, action submission, projected views/history, checkpoints,
+  effects, branches, and legacy import status.
+- Added the neutral `stardust.counter` built-in cartridge as a complete
+  framework/product-path acceptance Activity.
+- Mounted the generic Stardust Activity panel in the current dialogue product
+  surface and added participant-aware reads plus client action IDs and expected
+  state hashes.
+- Added a runtime product-path regression test covering create, start, action,
+  duplicate retry, persistent state, restart, lazy cartridge reload, and
+  participant event projection.
+
+Verified:
+
+- `cargo check -p elaina-core --quiet`: passed.
+- `cargo test -p elaina-core runtime_stardust_product_path_is_idempotent_and_restores_after_restart -- --test-threads=1`:
+  1 passed, 0 failed.
+- `cargo test -p elaina-core runtime::tests -- --test-threads=1 --quiet`:
+  35 passed, 0 failed.
+- `npm --prefix Web run build`: passed, including protocol, release-gate,
+  Linux compatibility, and core-boundary checks.
+- `cargo fmt --check`: passed.
+- `git diff --check`: passed (CRLF conversion warnings only).
+
+Real-run result: Pending final desktop acceptance after GOD, prompt, and legacy
+repair.
+
+Startup sync result: Pending final V6.0 closure build.
+
+Problems encountered: The action submission API intentionally returns a
+participant event projection rather than exposing authoritative state. The
+product-path test was corrected to assert the visible cartridge event and
+persistent state hash.
+
+Remaining risks/follow-up: GOD atomic state mutation, prompt assembly, legacy
+import, full gates, and desktop acceptance remain open.
+
+Commit: `fix(activity): connect runtime and generic UI`.

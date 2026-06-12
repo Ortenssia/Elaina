@@ -61,9 +61,11 @@ export interface ActionWindowView {
 // ── Action intents ───────────────────────────────────────────────
 
 export interface ActionIntentPayload {
+  action_id?: ActionId;
   schema_id: string;
   actor: ParticipantId;
   payload: Record<string, unknown>;
+  expected_state_hash?: string;
 }
 
 export interface ValidatedActionView {
@@ -103,6 +105,7 @@ export interface ActivityInstanceView {
   recent_events: EventProjection[];
   branch_id: BranchId;
   is_god_modified: boolean;
+  state_content_hash: string;
 }
 
 // ── GOD types ────────────────────────────────────────────────────
@@ -164,11 +167,12 @@ export const activityProtocol = {
   /** Get the current view of an Activity instance. */
   getActivityView: async (
     instance_id: ActivityInstanceId,
+    participant_id: ParticipantId = "user",
   ): Promise<ActivityInstanceView | null> => {
     log("getActivityView", instance_id);
     return dispatchProtocolPayload(
       "runtime.elaina", "settings_read",
-      { scope: "activity_view", instance_id },
+      { scope: "activity_view", instance_id, participant_id },
     ) as Promise<ActivityInstanceView | null>;
   },
 
@@ -201,11 +205,12 @@ export const activityProtocol = {
   /** Get legal action schemas for the current window. */
   getLegalSchemas: async (
     instance_id: ActivityInstanceId,
+    participant_id: ParticipantId = "user",
   ): Promise<ActionSchemaView[]> => {
     log("getLegalSchemas", instance_id);
     return dispatchProtocolPayload(
       "runtime.elaina", "settings_read",
-      { scope: "activity_legal_schemas", instance_id },
+      { scope: "activity_legal_schemas", instance_id, participant_id },
     ) as Promise<ActionSchemaView[]>;
   },
 
@@ -215,11 +220,12 @@ export const activityProtocol = {
   getEventHistory: async (
     instance_id: ActivityInstanceId,
     limit?: number,
+    participant_id: ParticipantId = "user",
   ): Promise<EventProjection[]> => {
     log("getEventHistory", { instance_id, limit });
     return dispatchProtocolPayload(
       "runtime.elaina", "settings_read",
-      { scope: "activity_event_history", instance_id, limit: limit ?? 20 },
+      { scope: "activity_event_history", instance_id, limit: limit ?? 20, participant_id },
     ) as Promise<EventProjection[]>;
   },
 

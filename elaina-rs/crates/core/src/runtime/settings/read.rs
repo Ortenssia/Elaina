@@ -18,6 +18,9 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_platform_compatibility_read(scope, command) {
             return result;
         }
+        if let Some(result) = self.dispatch_activity_read(scope, command) {
+            return result;
+        }
         if let Some(result) = self.dispatch_config_read(scope, command) {
             return result;
         }

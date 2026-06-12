@@ -4,6 +4,7 @@
 //! managing, and driving Activity instances. It coordinates the
 //! engine, store, random provider, and lifecycle.
 
+pub mod builtin;
 pub mod parser;
 
 use std::sync::Arc;

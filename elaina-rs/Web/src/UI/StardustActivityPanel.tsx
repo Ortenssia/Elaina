@@ -68,7 +68,7 @@ export function StardustActivityPanel({
 
   const refreshView = useCallback(async () => {
     try {
-      const v = await activityProtocol.getActivityView(instanceId);
+      const v = await activityProtocol.getActivityView(instanceId, participantId);
       setView(v);
       setError(null);
     } catch (e) {
@@ -76,7 +76,7 @@ export function StardustActivityPanel({
     } finally {
       setLoading(false);
     }
-  }, [instanceId]);
+  }, [instanceId, participantId]);
 
   useEffect(() => {
     refreshView();
@@ -129,6 +129,7 @@ export function StardustActivityPanel({
   // ── Action submission ──────────────────────────────────────────
 
   const submitAction = async (schemaId: string) => {
+    if (!view) return;
     try {
       let payload: Record<string, unknown> = {};
       try {
@@ -137,9 +138,11 @@ export function StardustActivityPanel({
         // Use empty payload on parse error
       }
       const intent: ActionIntentPayload = {
+        action_id: `action_${crypto.randomUUID()}`,
         schema_id: schemaId,
         actor: participantId,
         payload,
+        expected_state_hash: view.state_content_hash,
       };
       const result = await activityProtocol.submitAction(instanceId, intent);
       if ("rejected" in result) {
