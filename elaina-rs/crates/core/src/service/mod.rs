@@ -2,6 +2,7 @@ pub mod activity;
 pub mod agent;
 pub mod coding_agent;
 pub mod dialogue;
+pub mod god;
 pub mod media;
 pub mod memory;
 pub mod proactive_os;

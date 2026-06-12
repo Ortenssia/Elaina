@@ -1428,3 +1428,39 @@ Problems encountered: None.
 
 Remaining risks/follow-up: Begin Slice 5 (GOD authority) in the next
 implementation request.
+
+### Slice 5: GOD Authority
+
+Changed:
+
+- `crates/core/src/domain/activity/cartridge.rs`: added `GodIntent` and `GodRisk`
+  types, added `interpret_god_text()` and `validate_god_intent()` methods to
+  the `Cartridge` trait with default implementations (returns high risk, accepts
+  all commands).
+- `crates/core/src/domain/activity/mod.rs`: re-exported `GodIntent`, `GodRisk`.
+- `crates/core/src/service/mod.rs`: added `pub mod god;`.
+- `crates/core/src/service/god/parser.rs`: `GodParser` with strict `⟦...⟧`
+  delimiter parsing — detects unclosed, empty, nested, and stray delimiters,
+  collects inert text segments, supports shortcut generation (wrap/empty).
+  13 parser tests covering all error cases.
+- `crates/core/src/service/god/mod.rs`: `GodService` — `parse()`, `preview()`
+  (interpret commands via cartridge, classify risk, create pre-command
+  checkpoint for high-risk), `execute_batch()` (validate through cartridge,
+  atomic commit with `transactional_god_mutation`, audit binding, permanent
+  `GodModified` branch marking). 9 integration tests.
+
+Verified:
+
+- `cargo fmt --check`: passed.
+- `cargo check --workspace`: passed.
+- `cargo test -p elaina-core -- --test-threads=1`: 595 passed, 0 failed,
+  7 ignored (pre-existing).
+
+Real-run result: Not applicable for this service-only slice.
+
+Startup sync result: Not applicable (no runtime dispatch surfaces changed).
+
+Problems encountered: None.
+
+Remaining risks/follow-up: Begin Slice 6 (Native character, prompt, World Book,
+and package foundation) in the next implementation request.

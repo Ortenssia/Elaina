@@ -375,8 +375,8 @@ pub use action::{
 };
 pub use cartridge::{
     CapabilityDeclaration, Cartridge, CartridgeEvent, CartridgeId, DomainError, DomainResult,
-    EffectRequest, RulesetVersion, StateEnvelope, StateSchemaVersion, TerminalResult,
-    TransitionInput, TransitionOutput,
+    EffectRequest, GodIntent, GodRisk, RulesetVersion, StateEnvelope, StateSchemaVersion,
+    TerminalResult, TransitionInput, TransitionOutput,
 };
 pub use event::{ActivityEvent, Branch, Checkpoint, EventEnvelope, EventId};
 pub use fault::{FaultContext, FaultKind, FaultRecovery};

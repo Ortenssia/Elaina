@@ -476,6 +476,48 @@ pub trait Cartridge: Send + Sync {
     /// This is the core deterministic rule function. It must not have
     /// side effects beyond the returned `TransitionOutput`.
     fn apply(&self, input: TransitionInput) -> TransitionOutput;
+
+    // ── GOD authority hooks (optional, with defaults) ───────────
+
+    /// Interpret a raw GOD text into a structured intent.
+    /// Override this to add cartridge-specific GOD interpretation.
+    fn interpret_god_text(&self, text: &str) -> GodIntent {
+        GodIntent {
+            schema_id: "god.command".into(),
+            payload: serde_json::json!({"raw": text}),
+            summary: text.to_string(),
+            risk: GodRisk::High,
+        }
+    }
+
+    /// Validate a GOD intent before execution.
+    /// Override this to add cartridge-specific GOD validation.
+    /// Return `Err(reason)` to reject the command.
+    fn validate_god_intent(&self, _intent: &GodIntent) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Risk level of a GOD command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GodRisk {
+    /// Low risk — executes after preview without extra confirmation.
+    Low,
+    /// High risk — requires explicit confirmation and pre-command checkpoint.
+    High,
+}
+
+/// A structured GOD intent produced by LLM interpretation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GodIntent {
+    /// Which action schema this intent targets.
+    pub schema_id: String,
+    /// The structured payload matching the schema.
+    pub payload: serde_json::Value,
+    /// Human-readable summary of what this command does.
+    pub summary: String,
+    /// Risk level.
+    pub risk: GodRisk,
 }
 
 /// Shared result for the domain module.
