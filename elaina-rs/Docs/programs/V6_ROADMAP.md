@@ -1305,3 +1305,45 @@ Problems encountered: None.
 
 Remaining risks/follow-up: Begin Slice 2 (Activity event store, transactions,
 and recovery) in the next implementation request.
+
+### Slice 2: Activity Event Store, Transactions, And Recovery
+
+Changed:
+
+- `crates/core/src/infra/database/migrations.rs`: added `0014_activity_store`
+  migration creating 9 tables: `activity_instances`, `activity_branches`,
+  `activity_events`, `activity_checkpoints`, `activity_play_sessions`,
+  `activity_effect_records`, `activity_audit`, `activity_package_identities`,
+  `activity_participant_bindings` with indexes, UNIQUE constraints for
+  action idempotence (instance_id + action_id) and continuous sequence
+  (branch_id + sequence).
+- `crates/core/src/infra/database/mod.rs`: added `pub mod sqlite_activity;`,
+  9 record types (`ActivityInstanceRecord`, `BranchRecord`, `BranchUpdate`,
+  `EventRecord`, `CheckpointRecord`, `PlaySessionRecord`, `EffectRecord`,
+  `AuditRecord`), and the `ActivityStore` trait with 27 methods covering
+  instance lifecycle, branches, events, checkpoints, play sessions, effects,
+  audit, transactional operations (`transactional_append_event`,
+  `transactional_god_mutation`), and fault detection (`verify_event_chain`,
+  `verify_checkpoint_integrity`).
+- `crates/core/src/infra/database/sqlite_activity.rs`: new file with
+  `SqliteActivityRepository` implementing the full `ActivityStore` trait
+  using `Mutex<rusqlite::Connection>`, WAL mode, shared migration system.
+  Includes 21 unit tests covering all CRUD paths, UNIQUE constraint
+  idempotence, branch cascading deletes, transactional outbox semantics,
+  GOD mutation atomic commit, and event chain verification.
+
+Verified:
+
+- `cargo fmt --check`: passed.
+- `cargo check --workspace`: passed.
+- `cargo test -p elaina-core activity -- --test-threads=1`: 84 passed, 0 failed.
+- `cargo test -p elaina-core database -- --test-threads=1`: 24 passed, 0 failed.
+
+Real-run result: Not applicable for this infrastructure-only slice.
+
+Startup sync result: Not applicable (no runtime or startup surfaces changed).
+
+Problems encountered: None.
+
+Remaining risks/follow-up: Begin Slice 3 (Deterministic runtime, windows,
+randomness, and replay) in the next implementation request.

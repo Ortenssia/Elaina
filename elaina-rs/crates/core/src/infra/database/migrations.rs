@@ -258,6 +258,125 @@ const MIGRATIONS: &[Migration] = &[
         "seed_world_book",
         seed_world_book_if_empty,
     ),
+    Migration::Steps(
+        "0014_activity_store",
+        &[
+            "CREATE TABLE IF NOT EXISTS activity_instances (
+                id TEXT PRIMARY KEY,
+                lifecycle_state TEXT NOT NULL,
+                cartridge_id TEXT NOT NULL,
+                ruleset_version TEXT NOT NULL,
+                state_schema_version TEXT NOT NULL,
+                state_payload_json TEXT NOT NULL,
+                state_content_hash TEXT NOT NULL,
+                main_branch_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );",
+            "CREATE TABLE IF NOT EXISTS activity_branches (
+                id TEXT PRIMARY KEY,
+                instance_id TEXT NOT NULL,
+                parent_branch_id TEXT,
+                fork_sequence INTEGER,
+                is_god_modified INTEGER NOT NULL DEFAULT 0,
+                event_count INTEGER NOT NULL DEFAULT 0,
+                last_event_hash TEXT,
+                last_state_hash TEXT,
+                created_at_logical_time INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            );",
+            "CREATE INDEX IF NOT EXISTS idx_activity_branches_instance
+             ON activity_branches(instance_id);",
+            "CREATE TABLE IF NOT EXISTS activity_events (
+                id TEXT PRIMARY KEY,
+                instance_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                previous_event_hash TEXT,
+                resulting_state_hash TEXT NOT NULL,
+                canonical_payload_hash TEXT NOT NULL,
+                action_id TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                visibility TEXT NOT NULL,
+                logical_time INTEGER NOT NULL,
+                event_json TEXT NOT NULL,
+                committed_at TEXT NOT NULL,
+                UNIQUE(branch_id, sequence),
+                UNIQUE(instance_id, action_id)
+            );",
+            "CREATE INDEX IF NOT EXISTS idx_activity_events_branch
+             ON activity_events(branch_id, sequence);",
+            "CREATE INDEX IF NOT EXISTS idx_activity_events_instance_action
+             ON activity_events(instance_id, action_id);",
+            "CREATE TABLE IF NOT EXISTS activity_checkpoints (
+                id TEXT PRIMARY KEY,
+                instance_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                state_hash TEXT NOT NULL,
+                event_hash TEXT NOT NULL,
+                logical_time INTEGER NOT NULL,
+                state_snapshot_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );",
+            "CREATE INDEX IF NOT EXISTS idx_activity_checkpoints_branch
+             ON activity_checkpoints(branch_id, sequence);",
+            "CREATE TABLE IF NOT EXISTS activity_play_sessions (
+                id TEXT PRIMARY KEY,
+                instance_id TEXT NOT NULL,
+                participant_id TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                ended_at TEXT
+            );",
+            "CREATE INDEX IF NOT EXISTS idx_activity_sessions_instance
+             ON activity_play_sessions(instance_id);",
+            "CREATE TABLE IF NOT EXISTS activity_effect_records (
+                id TEXT PRIMARY KEY,
+                instance_id TEXT NOT NULL,
+                event_id TEXT NOT NULL,
+                capability TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                result_json TEXT,
+                error_text TEXT,
+                correlation_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );",
+            "CREATE INDEX IF NOT EXISTS idx_activity_effects_pending
+             ON activity_effect_records(instance_id, status);",
+            "CREATE TABLE IF NOT EXISTS activity_audit (
+                id TEXT PRIMARY KEY,
+                instance_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                event_id TEXT,
+                kind TEXT NOT NULL,
+                description TEXT NOT NULL,
+                audit_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );",
+            "CREATE INDEX IF NOT EXISTS idx_activity_audit_instance
+             ON activity_audit(instance_id, created_at);",
+            "CREATE TABLE IF NOT EXISTS activity_package_identities (
+                id TEXT PRIMARY KEY,
+                package_type TEXT NOT NULL,
+                version TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            );",
+            "CREATE TABLE IF NOT EXISTS activity_participant_bindings (
+                instance_id TEXT NOT NULL,
+                participant_id TEXT NOT NULL,
+                controller_kind TEXT NOT NULL,
+                controller_label TEXT,
+                team_id TEXT,
+                binding_snapshot_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (instance_id, participant_id)
+            );",
+        ],
+    ),
 ];
 
 fn seed_world_book_if_empty(conn: &Connection) -> SqlResult<()> {
