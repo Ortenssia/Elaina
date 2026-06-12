@@ -1505,3 +1505,44 @@ Problems encountered: None.
 
 Remaining risks/follow-up: Begin Slice 7 (Natural-language action pipeline) in
 the next implementation request.
+
+### Slice 7: Natural-Language Action Pipeline
+
+Changed:
+
+- `crates/core/src/service/activity/parser.rs`: new module implementing the
+  full NL-to-structured-action pipeline:
+  - `NaturalLanguageActionParser` with `build_parse_prompt()` — constructs a
+    platform-owned prompt from minimum visible context (current participant,
+    legal `ActionSchema` list with descriptions, visible projection summary,
+    user input). Prompt excludes full conversation history, other participant
+    secrets, and unrestricted state.
+  - `parse_with_llm()` — accepts an LLM callback for NL interpretation,
+    returns `ParseResult` with candidates, ambiguity flag, impact
+    classification, and diagnostics.
+  - `parse_structured()` — deterministic keyword/verb matching for simple
+    inputs (works without LLM). Matches schema IDs and verb prefixes
+    ("I vote...", "pass", etc.).
+  - `classify_impact()` — classifies as High (finish/end/reset/eliminate),
+    Medium (reveal/modify/override + ambiguous), or Low.
+  - `format_preview()` — formats candidates for confirmation UI.
+  - 11 parser tests covering prompt construction, keyword matching, verb
+    matching, LLM mock, impact classification (high/medium/low/ambiguous),
+    preview formatting, error diagnostics, and unrecognized input.
+- `crates/core/src/service/activity/mod.rs`: added `pub mod parser;`.
+
+Verified:
+
+- `cargo fmt --check`: passed.
+- `cargo check --workspace`: passed.
+- `cargo test -p elaina-core -- --test-threads=1`: 619 passed, 0 failed,
+  7 ignored (pre-existing).
+
+Real-run result: Not applicable for this service-only slice.
+
+Startup sync result: Not applicable (no runtime dispatch surfaces changed).
+
+Problems encountered: None.
+
+Remaining risks/follow-up: Begin Slice 8 (Neutral test cartridges and
+consistency gate) in the next implementation request.

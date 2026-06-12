@@ -4,6 +4,8 @@
 //! managing, and driving Activity instances. It coordinates the
 //! engine, store, random provider, and lifecycle.
 
+pub mod parser;
+
 use std::sync::Arc;
 
 use crate::domain::activity::{ActionSchema, ActivityInstanceId, Cartridge};
