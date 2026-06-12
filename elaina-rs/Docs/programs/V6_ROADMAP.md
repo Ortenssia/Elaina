@@ -1347,3 +1347,46 @@ Problems encountered: None.
 
 Remaining risks/follow-up: Begin Slice 3 (Deterministic runtime, windows,
 randomness, and replay) in the next implementation request.
+
+### Slice 3: Deterministic Runtime, Windows, Randomness, And Replay
+
+Changed:
+
+- `crates/core/Cargo.toml`: added `rand = "0.8"` dependency.
+- `crates/core/src/engine/mod.rs`: added `pub mod activity;`.
+- `crates/core/src/engine/activity/mod.rs`: new module re-exporting
+  `ActivityEngine`, `ProcessActionResult`, `CsprngRandomProvider`,
+  `ReplayRandomProvider`, `SeededRandomProvider`, `RandomProvider`.
+- `crates/core/src/engine/activity/engine.rs`: `ActivityEngine` — per-Instance
+  serialized command processor implementing the full deterministic pipeline:
+  action validation, window checks, idempotence check, cartridge transition,
+  hash computation, transactional persist, window updates, lifecycle
+  transitions, replay, and checkpoint creation.
+- `crates/core/src/engine/activity/window.rs`: `ActionWindowManager` tracking
+  three window modes (Sequential, SimultaneousSealed, Reaction) with turn
+  tracking, submission collection, and window lifecycle (Open/Close/Update).
+- `crates/core/src/engine/activity/randomness.rs`: `RandomProvider` trait and
+  three implementations — `CsprngRandomProvider` (StdRng-from-entropy for live
+  play), `ReplayRandomProvider` (pre-recorded values), and `SeededRandomProvider`
+  (LCG-based deterministic for testing).
+- `crates/core/src/service/activity/mod.rs`: `ActivityService` providing the
+  high-level API for creating, loading, and driving Activity instances through
+  the engine. Includes 6 integration tests (create/process, reject, checkpoint,
+  replay, lifecycle transitions, schema query).
+- `crates/core/src/service/mod.rs`: added `pub mod activity;`.
+
+Verified:
+
+- `cargo fmt --check`: passed.
+- `cargo check --workspace`: passed (zero warnings in new code).
+- `cargo test -p elaina-core activity -- --test-threads=1`: 101 passed, 0 failed.
+
+Real-run result: Not applicable for this engine-and-service slice.
+
+Startup sync result: Not applicable (no runtime dispatch or startup surfaces
+changed).
+
+Problems encountered: None.
+
+Remaining risks/follow-up: Begin Slice 4 (Visibility, controllers, and governed
+effects) in the next implementation request.

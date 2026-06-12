@@ -1,0 +1,28 @@
+//! Deterministic Activity runtime engine.
+//!
+//! This module implements the per-Activity serialized command processor,
+//! action window management, governed randomness, and replay machinery.
+//!
+//! ## Architecture
+//!
+//! Each `ActivityInstance` runs in its own `ActivityEngine`, ensuring
+//! serialized writes within one instance and parallel execution across
+//! instances. The engine coordinates:
+//!
+//! 1. **Action processing**: validate → window check → cartridge transition
+//!    → hash → persist → update windows
+//! 2. **Window management**: sequential turns, simultaneous sealed
+//!    submissions, and reaction windows
+//! 3. **Random input**: governed named random values supplied by the
+//!    framework, not the cartridge
+//! 4. **Replay/Recovery**: deterministic replay from checkpoints or
+//!    the full event log
+
+mod engine;
+mod randomness;
+mod window;
+
+pub use engine::{ActivityEngine, ProcessActionResult};
+pub use randomness::{
+    CsprngRandomProvider, RandomProvider, ReplayRandomProvider, SeededRandomProvider,
+};
