@@ -1946,3 +1946,50 @@ Remaining risks/follow-up: Legacy import, prompt assembly, full gates, and
 desktop acceptance remain open.
 
 Commit: `fix(activity): make GOD batches governed and atomic`.
+
+### Closure Repair Update 4: Legacy Import And Prompt Governance
+
+Changed:
+
+- Legacy saved-game snapshots now accept both the frontend's camelCase shape
+  and the native snake_case shape.
+- Legacy imports now derive a stable ID from snapshot content, making repeated
+  imports idempotent without deleting the localStorage source.
+- Legacy message event IDs are instance-scoped and carry real canonical hash
+  chaining; imported branch heads and state hashes are populated correctly.
+- Removed the frontend helper that deleted the legacy saved-game source after
+  import.
+- Prompt assembly now consumes resolved PromptModule packages, inserts their
+  content by governed slot and ordering, and traces budget exclusions.
+- Added per-character PromptModule resolution so separate character cards can
+  enable and reorder shared modules without mutating the shared package.
+- World Book matching now supports the V6.0 safe subset of always,
+  keyword/regex, visibility, priority, result bounds, and exclusive groups,
+  while reporting unsupported state/event/semantic triggers.
+- Memory-context trimming now preserves UTF-8 character boundaries.
+
+Verified:
+
+- `cargo check -p elaina-core --quiet`: passed.
+- `cargo test -p elaina-core engine::activity::prompt -- --test-threads=1`:
+  10 passed, 0 failed.
+- `cargo test -p elaina-core service::migration -- --test-threads=1`: 6
+  passed, 0 failed.
+- `cargo test -p elaina-core runtime_legacy_import_accepts_frontend_shape_and_is_idempotent -- --test-threads=1`:
+  1 passed, 0 failed.
+- `npm --prefix Web run build`: passed.
+- `cargo fmt --check` and `git diff --check`: passed.
+
+Real-run result: Pending final desktop acceptance.
+
+Startup sync result: Pending final V6.0 closure build.
+
+Problems encountered: The legacy frontend stores `gameMode`, `roomMessages`,
+`trpgState`, and `werewolfState`, while the importer originally accepted only
+snake_case. Prompt assembly also accepted references with no module content,
+so those modules could never be inserted.
+
+Remaining risks/follow-up: Full workspace gates, desktop acceptance, Startup
+artifact sync, and final status correction remain open.
+
+Commit: `fix(activity): repair legacy import and prompt governance`.

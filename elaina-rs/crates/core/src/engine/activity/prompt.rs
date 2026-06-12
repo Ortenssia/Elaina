@@ -14,13 +14,13 @@
 //! 8. Governed memory and bounded conversation context
 //! 9. Current action window, explicitly referenced context, user input
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use crate::domain::activity::package::{
-    CharacterCartridgeProfile, CharacterCore, InsertionPosition, ParticipantBindingSnapshot,
-    PromptModuleRef, PromptSlot, TriggerPattern, WorldBookBinding, WorldBookEntry,
+    CharacterCartridgeProfile, CharacterCore, CharacterPackage, PromptModulePackage, PromptSlot,
+    TriggerPattern, WorldBookEntry,
 };
-use crate::domain::activity::participant::{ParticipantId, TeamId, VisibilityScope};
+use crate::domain::activity::participant::{ParticipantId, TeamId};
 
 /// A single assembled prompt component with metadata.
 #[derive(Debug, Clone)]
@@ -88,6 +88,36 @@ impl Default for PromptBudget {
 pub struct PromptAssembler;
 
 impl PromptAssembler {
+    /// Resolve the modules enabled by one character card, preserving the
+    /// card-specific ordering override without modifying shared packages.
+    pub fn resolve_prompt_modules(
+        character: &CharacterPackage,
+        available: &[PromptModulePackage],
+    ) -> Vec<PromptModulePackage> {
+        let mut resolved = character
+            .prompt_modules
+            .iter()
+            .filter(|reference| reference.enabled)
+            .filter_map(|reference| {
+                available
+                    .iter()
+                    .find(|module| {
+                        module.metadata.id == reference.module_id
+                            && module.metadata.version == reference.version
+                    })
+                    .cloned()
+                    .map(|mut module| {
+                        if let Some(ordering) = reference.ordering_override {
+                            module.ordering = ordering;
+                        }
+                        module
+                    })
+            })
+            .collect::<Vec<_>>();
+        resolved.sort_by_key(|module| module.ordering);
+        resolved
+    }
+
     /// Assemble a prompt for a given participant and context.
     #[allow(clippy::too_many_arguments)]
     pub fn assemble(
@@ -95,7 +125,7 @@ impl PromptAssembler {
         activity_facts: &str,
         output_contract: &str,
         character: &CharacterCore,
-        prompt_modules: &[PromptModuleRef],
+        prompt_modules: &[PromptModulePackage],
         cartridge_profile: Option<&CharacterCartridgeProfile>,
         world_book_entries: &[WorldBookEntry],
         memory_context: &str,
@@ -124,6 +154,14 @@ impl PromptAssembler {
             excluded: false,
         });
         total_tokens += policy_tokens;
+        append_prompt_modules(
+            &mut components,
+            &mut trace_entries,
+            &mut total_tokens,
+            prompt_modules,
+            PromptSlot::PrePolicy,
+            budget.max_total,
+        );
 
         // 2. Activity facts
         if !activity_facts.is_empty() {
@@ -155,6 +193,14 @@ impl PromptAssembler {
             });
             total_tokens += contract_tokens;
         }
+        append_prompt_modules(
+            &mut components,
+            &mut trace_entries,
+            &mut total_tokens,
+            prompt_modules,
+            PromptSlot::PostPolicy,
+            budget.max_total,
+        );
 
         // 4. Character core (never trimmed)
         let character_text = format!(
@@ -196,6 +242,14 @@ impl PromptAssembler {
                 total_tokens += profile_tokens;
             }
         }
+        append_prompt_modules(
+            &mut components,
+            &mut trace_entries,
+            &mut total_tokens,
+            prompt_modules,
+            PromptSlot::PostCharacter,
+            budget.max_total,
+        );
 
         // 6. World Book entries with visibility filtering
         let visible_entries: Vec<&WorldBookEntry> = world_book_entries
@@ -237,6 +291,14 @@ impl PromptAssembler {
             });
             total_tokens += wb_tokens;
         }
+        append_prompt_modules(
+            &mut components,
+            &mut trace_entries,
+            &mut total_tokens,
+            prompt_modules,
+            PromptSlot::PreInput,
+            budget.max_total,
+        );
 
         // 7. Memory context (trimmed to budget)
         if !memory_context.is_empty() {
@@ -244,7 +306,7 @@ impl PromptAssembler {
             let context = if mem_tokens > budget.max_context {
                 let ratio = budget.max_context as f64 / mem_tokens as f64;
                 let trim_len = (memory_context.len() as f64 * ratio) as usize;
-                let trimmed = &memory_context[..trim_len.min(memory_context.len())];
+                let trimmed = trim_to_char_boundary(memory_context, trim_len);
                 format!("{}...[trimmed]", trimmed)
             } else {
                 memory_context.to_string()
@@ -284,6 +346,14 @@ impl PromptAssembler {
             });
             total_tokens += input_tokens;
         }
+        append_prompt_modules(
+            &mut components,
+            &mut trace_entries,
+            &mut total_tokens,
+            prompt_modules,
+            PromptSlot::PostInput,
+            budget.max_total,
+        );
 
         // Build final text
         let text: Vec<&str> = components.iter().map(|c| c.content.as_str()).collect();
@@ -316,7 +386,19 @@ impl PromptAssembler {
         teams: &[TeamId],
         max_depth: u32,
     ) -> Vec<&'a WorldBookEntry> {
+        Self::match_world_book_report(entries, input, participant, teams, max_depth).entries
+    }
+
+    /// Match the V6.0 safe trigger subset and report unsupported trigger kinds.
+    pub fn match_world_book_report<'a>(
+        entries: &'a [WorldBookEntry],
+        input: &str,
+        participant: &ParticipantId,
+        teams: &[TeamId],
+        max_depth: u32,
+    ) -> WorldBookMatchReport<'a> {
         let mut matched = Vec::new();
+        let mut unsupported_triggers = Vec::new();
         let input_lower = input.to_lowercase();
 
         for entry in entries {
@@ -328,24 +410,117 @@ impl PromptAssembler {
             // Check triggers
             let triggered = entry.triggers.iter().any(|trigger| match trigger {
                 TriggerPattern::Always => true,
-                TriggerPattern::Keyword(kw) => input_lower.contains(&kw.to_lowercase()),
-                TriggerPattern::StatePredicate(_) => false, // evaluated by cartridge
-                TriggerPattern::ActivityEvent(_) => false,  // evaluated by engine
-                TriggerPattern::Semantic(_) => false,       // requires embeddings
+                TriggerPattern::Keyword(pattern) => keyword_or_regex_matches(pattern, &input_lower),
+                TriggerPattern::StatePredicate(_) => {
+                    unsupported_triggers.push(format!("{}:state_predicate", entry.key));
+                    false
+                }
+                TriggerPattern::ActivityEvent(_) => {
+                    unsupported_triggers.push(format!("{}:activity_event", entry.key));
+                    false
+                }
+                TriggerPattern::Semantic(_) => {
+                    unsupported_triggers.push(format!("{}:semantic", entry.key));
+                    false
+                }
             });
 
             if triggered {
                 matched.push(entry);
-                if matched.len() as u32 >= max_depth {
-                    break;
-                }
             }
         }
 
-        // Sort by priority (higher first)
         matched.sort_by(|a, b| b.priority.cmp(&a.priority));
-        matched
+        let mut exclusive_groups = HashSet::new();
+        matched.retain(|entry| {
+            entry
+                .exclusive_group
+                .as_ref()
+                .map(|group| exclusive_groups.insert(group.clone()))
+                .unwrap_or(true)
+        });
+        matched.truncate(max_depth as usize);
+        unsupported_triggers.sort();
+        unsupported_triggers.dedup();
+        WorldBookMatchReport {
+            entries: matched,
+            unsupported_triggers,
+        }
     }
+}
+
+/// Result of safe World Book matching, including unsupported trigger diagnostics.
+pub struct WorldBookMatchReport<'a> {
+    pub entries: Vec<&'a WorldBookEntry>,
+    pub unsupported_triggers: Vec<String>,
+}
+
+fn append_prompt_modules(
+    components: &mut Vec<PromptComponent>,
+    trace: &mut Vec<PromptTraceEntry>,
+    total_tokens: &mut u64,
+    modules: &[PromptModulePackage],
+    slot: PromptSlot,
+    max_total: u64,
+) {
+    let mut selected = modules
+        .iter()
+        .filter(|module| module.slot == slot)
+        .collect::<Vec<_>>();
+    selected.sort_by_key(|module| module.ordering);
+    for module in selected {
+        let tokens = estimate_tokens(&module.content);
+        let source = format!("prompt_module.{}", module.metadata.id.as_str());
+        let excluded = total_tokens.saturating_add(tokens) > max_total;
+        trace.push(PromptTraceEntry {
+            slot: prompt_slot_name(&slot).into(),
+            source: source.clone(),
+            token_count: tokens,
+            trigger_reason: "enabled_for_character".into(),
+            excluded,
+        });
+        if !excluded {
+            components.push(PromptComponent {
+                slot: slot.clone(),
+                content: module.content.clone(),
+                source,
+                token_count: tokens,
+            });
+            *total_tokens += tokens;
+        }
+    }
+}
+
+fn prompt_slot_name(slot: &PromptSlot) -> &'static str {
+    match slot {
+        PromptSlot::PrePolicy => "pre_policy",
+        PromptSlot::PostPolicy => "post_policy",
+        PromptSlot::PostCharacter => "post_character",
+        PromptSlot::PreInput => "pre_input",
+        PromptSlot::PostInput => "post_input",
+    }
+}
+
+fn keyword_or_regex_matches(pattern: &str, input_lower: &str) -> bool {
+    if let Some(regex) = pattern
+        .strip_prefix('/')
+        .and_then(|value| value.strip_suffix('/'))
+    {
+        return regex::RegexBuilder::new(regex)
+            .case_insensitive(true)
+            .build()
+            .map(|regex| regex.is_match(input_lower))
+            .unwrap_or(false);
+    }
+    input_lower.contains(&pattern.to_lowercase())
+}
+
+fn trim_to_char_boundary(text: &str, max_bytes: usize) -> &str {
+    let mut end = max_bytes.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// Rough token estimation (chars / 4).
@@ -357,7 +532,9 @@ fn estimate_tokens(text: &str) -> u64 {
 mod tests {
     use super::*;
     use crate::domain::activity::package::{
-        CharacterCartridgeProfile, CharacterCore, PackageId, PackageVersion, WorldBookEntry,
+        CharacterCore, CharacterPackage, ContentHash, InsertionPosition, PackageId,
+        PackageMetadata, PackageVersion, PromptModulePackage, PromptModuleRef, PromptSlot,
+        WorldBookEntry,
     };
     use crate::domain::activity::VisibilityScope;
 
@@ -371,6 +548,29 @@ mod tests {
             alternate_greetings: vec![],
             tags: vec![],
             notes: "".into(),
+        }
+    }
+
+    fn sample_module(
+        id: &str,
+        content: &str,
+        slot: PromptSlot,
+        ordering: i32,
+    ) -> PromptModulePackage {
+        PromptModulePackage {
+            metadata: PackageMetadata {
+                id: PackageId::new(id),
+                version: PackageVersion::new("1.0.0"),
+                content_hash: ContentHash::new("test"),
+                signature: None,
+                name: id.into(),
+                description: String::new(),
+                dependencies: vec![],
+                created_at: "2026-01-01T00:00:00Z".into(),
+            },
+            content: content.into(),
+            slot,
+            ordering,
         }
     }
 
@@ -539,5 +739,134 @@ mod tests {
         );
         assert!(!result.trace.assembly_hash.is_empty());
         assert!(result.trace.total_token_count > 0);
+    }
+
+    #[test]
+    fn prompt_modules_are_inserted_by_slot_and_order() {
+        let modules = vec![
+            sample_module("late", "LATE MODULE", PromptSlot::PostCharacter, 20),
+            sample_module("early", "EARLY MODULE", PromptSlot::PostCharacter, 10),
+        ];
+        let result = PromptAssembler::assemble(
+            "policy",
+            "",
+            "",
+            &sample_character(),
+            &modules,
+            None,
+            &[],
+            "",
+            "input",
+            &ParticipantId::new("alice"),
+            &[],
+            &PromptBudget::default(),
+        );
+        assert!(
+            result.text.find("EARLY MODULE").unwrap() < result.text.find("LATE MODULE").unwrap()
+        );
+        assert!(result
+            .trace
+            .entries
+            .iter()
+            .any(|entry| entry.source == "prompt_module.early" && !entry.excluded));
+    }
+
+    #[test]
+    fn utf8_context_trimming_keeps_character_boundaries() {
+        let context = "伊蕾娜".repeat(1000);
+        let result = PromptAssembler::assemble(
+            "policy",
+            "",
+            "",
+            &sample_character(),
+            &[],
+            None,
+            &[],
+            &context,
+            "",
+            &ParticipantId::new("alice"),
+            &[],
+            &PromptBudget {
+                max_context: 10,
+                ..PromptBudget::default()
+            },
+        );
+        assert!(result.text.contains("[trimmed]"));
+    }
+
+    #[test]
+    fn world_book_safe_subset_reports_unsupported_and_honors_exclusive_groups() {
+        let entries = vec![
+            WorldBookEntry {
+                key: "high".into(),
+                content: "high".into(),
+                triggers: vec![TriggerPattern::Keyword("/ap+le/".into())],
+                insertion_position: InsertionPosition::InContext,
+                priority: 100,
+                group: None,
+                exclusive_group: Some("fruit".into()),
+                visibility: VisibilityScope::Public,
+            },
+            WorldBookEntry {
+                key: "low".into(),
+                content: "low".into(),
+                triggers: vec![TriggerPattern::Always],
+                insertion_position: InsertionPosition::InContext,
+                priority: 10,
+                group: None,
+                exclusive_group: Some("fruit".into()),
+                visibility: VisibilityScope::Public,
+            },
+            WorldBookEntry {
+                key: "semantic".into(),
+                content: "unsupported".into(),
+                triggers: vec![TriggerPattern::Semantic("fruit".into())],
+                insertion_position: InsertionPosition::InContext,
+                priority: 200,
+                group: None,
+                exclusive_group: None,
+                visibility: VisibilityScope::Public,
+            },
+        ];
+        let report = PromptAssembler::match_world_book_report(
+            &entries,
+            "APPLE",
+            &ParticipantId::new("alice"),
+            &[],
+            10,
+        );
+        assert_eq!(
+            report
+                .entries
+                .iter()
+                .map(|entry| entry.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["high"]
+        );
+        assert_eq!(report.unsupported_triggers, vec!["semantic:semantic"]);
+    }
+
+    #[test]
+    fn character_cards_resolve_independent_prompt_module_settings() {
+        let available = vec![
+            sample_module("shared", "SHARED", PromptSlot::PostCharacter, 50),
+            sample_module("other", "OTHER", PromptSlot::PostCharacter, 20),
+        ];
+        let character = CharacterPackage {
+            metadata: available[0].metadata.clone(),
+            character: sample_character(),
+            prompt_modules: vec![PromptModuleRef {
+                module_id: PackageId::new("shared"),
+                version: PackageVersion::new("1.0.0"),
+                enabled: true,
+                ordering_override: Some(5),
+            }],
+            world_book_bindings: vec![],
+        };
+        let resolved = PromptAssembler::resolve_prompt_modules(&character, &available);
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].metadata.id.as_str(), "shared");
+        assert_eq!(resolved[0].ordering, 5);
+        assert_eq!(available[0].ordering, 50);
     }
 }

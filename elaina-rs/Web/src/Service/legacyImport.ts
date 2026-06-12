@@ -26,6 +26,14 @@ export interface LegacySnapshot {
   saved_at?: string;
 }
 
+interface RawLegacySnapshot extends Partial<LegacySnapshot> {
+  gameMode?: string;
+  roomMessages?: LegacySnapshot["room_messages"];
+  trpgState?: unknown;
+  werewolfState?: unknown;
+  savedAt?: string;
+}
+
 // ── Detection ────────────────────────────────────────────────────
 
 const STORAGE_KEY = "elaina_saved_game_session";
@@ -45,13 +53,13 @@ export function readLegacySavedGame(): LegacySnapshot | null {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
 
-    const parsed = JSON.parse(raw) as Partial<LegacySnapshot>;
+    const parsed = JSON.parse(raw) as RawLegacySnapshot;
     return {
-      game_mode: parsed.game_mode ?? "unknown",
-      room_messages: parsed.room_messages ?? [],
-      trpg_state: parsed.trpg_state,
-      werewolf_state: parsed.werewolf_state,
-      saved_at: parsed.saved_at,
+      game_mode: parsed.game_mode ?? parsed.gameMode ?? "unknown",
+      room_messages: parsed.room_messages ?? parsed.roomMessages ?? [],
+      trpg_state: parsed.trpg_state ?? parsed.trpgState,
+      werewolf_state: parsed.werewolf_state ?? parsed.werewolfState,
+      saved_at: parsed.saved_at ?? parsed.savedAt,
     };
   } catch (e) {
     console.error("[LegacyImport] Failed to read saved game:", e);
@@ -73,15 +81,6 @@ export async function importLegacySavedGame(
       snapshot,
     },
   ) as Promise<LegacyImportResult>;
-}
-
-/** Clear the legacy saved game from localStorage after successful import. */
-export function clearLegacySavedGame(): void {
-  try {
-    localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    // Ignore if localStorage is unavailable
-  }
 }
 
 // ── Legacy character prompt data ─────────────────────────────────

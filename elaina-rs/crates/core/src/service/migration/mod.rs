@@ -13,10 +13,9 @@
 use std::sync::Arc;
 
 use chrono::Utc;
+use sha2::{Digest, Sha256};
 
-use crate::domain::activity::{
-    ActivityInstanceId, ActivityLifecycleState, BranchId, Cartridge, StateEnvelope, TerminalResult,
-};
+use crate::domain::activity::{cartridge::to_canonical_json, ActivityInstanceId, BranchId};
 use crate::infra::database::{
     ActivityInstanceRecord, ActivityStore, AuditRecord, BranchRecord, EventRecord,
 };
@@ -34,18 +33,19 @@ use crate::Result;
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LegacyGameSessionSnapshot {
     /// The game mode identifier.
+    #[serde(alias = "gameMode")]
     pub game_mode: String,
     /// Room messages from the dialogue.
-    #[serde(default)]
+    #[serde(default, alias = "roomMessages")]
     pub room_messages: Vec<LegacyMessage>,
     /// TRPG-specific state.
-    #[serde(default)]
+    #[serde(default, alias = "trpgState")]
     pub trpg_state: Option<serde_json::Value>,
     /// Werewolf-specific state.
-    #[serde(default)]
+    #[serde(default, alias = "werewolfState")]
     pub werewolf_state: Option<serde_json::Value>,
     /// When the snapshot was originally created.
-    #[serde(default)]
+    #[serde(default, alias = "savedAt")]
     pub saved_at: Option<String>,
 }
 
@@ -116,8 +116,91 @@ impl LegacyImportService {
         snapshot: LegacyGameSessionSnapshot,
     ) -> Result<LegacyImportResult> {
         let now = Utc::now().to_rfc3339();
-        let instance_id = ActivityInstanceId::new(format!("legacy.{}.{}", snapshot.game_mode, now));
+        let snapshot_value = serde_json::to_value(&snapshot)?;
+        let snapshot_hash = format!("{:X}", Sha256::digest(to_canonical_json(&snapshot_value)));
+        let safe_mode = snapshot
+            .game_mode
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>();
+        let instance_id =
+            ActivityInstanceId::new(format!("legacy.{}.{}", safe_mode, &snapshot_hash[..16]));
         let branch_id = BranchId::new(format!("{}.main", instance_id.as_str()));
+        if let Some(existing) = self.store.get_instance(instance_id.as_str())? {
+            let branch = self
+                .store
+                .get_main_branch(instance_id.as_str())?
+                .ok_or_else(|| {
+                    crate::AppError::Other(format!(
+                        "Legacy import '{}' is incomplete: main branch missing",
+                        instance_id.as_str()
+                    ))
+                })?;
+            if branch.event_count != snapshot.room_messages.len() as i64 {
+                return Err(crate::AppError::Other(format!(
+                    "Legacy import '{}' is incomplete: expected {} messages, found {}",
+                    instance_id.as_str(),
+                    snapshot.room_messages.len(),
+                    branch.event_count
+                )));
+            }
+            return Ok(LegacyImportResult {
+                instance_id: existing.id,
+                messages_imported: snapshot.room_messages.len(),
+                has_legacy_game_state: snapshot.trpg_state.is_some()
+                    || snapshot.werewolf_state.is_some(),
+                status: ImportStatus::LegacyImported,
+            });
+        }
+
+        let state_payload = serde_json::json!({
+            "legacy": true,
+            "source_snapshot_hash": snapshot_hash,
+            "source_saved_at": snapshot.saved_at,
+            "game_mode": snapshot.game_mode,
+            "trpg_state": snapshot.trpg_state,
+            "werewolf_state": snapshot.werewolf_state,
+            "migration_status": "migration_pending",
+            "imported_at": now,
+        });
+        let state_content_hash = format!("{:X}", Sha256::digest(to_canonical_json(&state_payload)));
+        let mut events = Vec::new();
+        let mut previous_event_hash: Option<String> = None;
+        for (i, msg) in snapshot.room_messages.iter().enumerate() {
+            let event_payload = serde_json::json!({
+                "legacy_message": true,
+                "sender": msg.sender,
+                "text": msg.text,
+                "timestamp": msg.timestamp,
+                "sequence": i,
+                "previous_event_hash": previous_event_hash,
+            });
+            let canonical_payload_hash =
+                format!("{:X}", Sha256::digest(to_canonical_json(&event_payload)));
+            let event_id = format!("{}.legacy_msg_{}", instance_id.as_str(), i);
+            events.push(EventRecord {
+                id: event_id.clone(),
+                instance_id: instance_id.as_str().to_string(),
+                branch_id: branch_id.as_str().to_string(),
+                sequence: i as i64,
+                previous_event_hash: previous_event_hash.clone(),
+                resulting_state_hash: state_content_hash.clone(),
+                canonical_payload_hash: canonical_payload_hash.clone(),
+                action_id: event_id,
+                actor: msg.sender.clone(),
+                visibility: "\"public\"".into(),
+                logical_time: i as i64,
+                event_json: event_payload.to_string(),
+                committed_at: msg.timestamp.clone().unwrap_or_else(|| now.clone()),
+            });
+            previous_event_hash = Some(canonical_payload_hash);
+        }
 
         // Create the Activity instance in Faulted state (non-playable legacy)
         let instance = ActivityInstanceRecord {
@@ -126,16 +209,8 @@ impl LegacyImportService {
             cartridge_id: format!("legacy.{}", snapshot.game_mode),
             ruleset_version: "0.0.0".into(),
             state_schema_version: "0.0.0".into(),
-            state_payload_json: serde_json::json!({
-                "legacy": true,
-                "game_mode": snapshot.game_mode,
-                "trpg_state": snapshot.trpg_state,
-                "werewolf_state": snapshot.werewolf_state,
-                "migration_status": "migration_pending",
-                "imported_at": now,
-            })
-            .to_string(),
-            state_content_hash: "LEGACY_IMPORT".into(),
+            state_payload_json: state_payload.to_string(),
+            state_content_hash: state_content_hash.clone(),
             main_branch_id: branch_id.as_str().to_string(),
             created_at: now.clone(),
             updated_at: now.clone(),
@@ -150,46 +225,21 @@ impl LegacyImportService {
             fork_sequence: None,
             is_god_modified: false,
             event_count: snapshot.room_messages.len() as i64,
-            last_event_hash: None,
-            last_state_hash: None,
+            last_event_hash: previous_event_hash,
+            last_state_hash: Some(state_content_hash),
             created_at_logical_time: 0,
             created_at: now.clone(),
         };
         self.store.create_branch(&branch)?;
 
         // Import messages as read-only events
-        for (i, msg) in snapshot.room_messages.iter().enumerate() {
-            let event = EventRecord {
-                id: format!("legacy_msg_{}", i),
-                instance_id: instance_id.as_str().to_string(),
-                branch_id: branch_id.as_str().to_string(),
-                sequence: i as i64,
-                previous_event_hash: if i > 0 {
-                    Some(format!("legacy_msg_{}", i - 1))
-                } else {
-                    None
-                },
-                resulting_state_hash: "LEGACY".into(),
-                canonical_payload_hash: format!("legacy_payload_{}", i),
-                action_id: format!("legacy_msg_{}", i),
-                actor: msg.sender.clone(),
-                visibility: "public".into(),
-                logical_time: i as i64,
-                event_json: serde_json::json!({
-                    "legacy_message": true,
-                    "sender": msg.sender,
-                    "text": msg.text,
-                    "timestamp": msg.timestamp,
-                })
-                .to_string(),
-                committed_at: msg.timestamp.clone().unwrap_or_else(|| now.clone()),
-            };
+        for event in &events {
             self.store.append_event(&event)?;
         }
 
         // Write audit entry marking the import
         let audit = AuditRecord {
-            id: format!("legacy_import_{}", now),
+            id: format!("{}.legacy_import", instance_id.as_str()),
             instance_id: instance_id.as_str().to_string(),
             branch_id: branch_id.as_str().to_string(),
             event_id: None,
@@ -373,5 +423,36 @@ mod tests {
             ImportStatus::ReadOnlyArchive.to_string(),
             "read_only_archive"
         );
+    }
+
+    #[test]
+    fn camel_case_snapshot_import_is_idempotent_and_chained() {
+        let service = make_service();
+        let snapshot: LegacyGameSessionSnapshot = serde_json::from_value(serde_json::json!({
+            "gameMode": "trpg",
+            "roomMessages": [
+                {"sender": "user", "text": "open the door"},
+                {"sender": "gm", "text": "the door opens"}
+            ],
+            "trpgState": {"hp": 12},
+            "savedAt": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+
+        let first = service.import_saved_game_session(snapshot.clone()).unwrap();
+        let second = service.import_saved_game_session(snapshot).unwrap();
+        assert_eq!(first.instance_id, second.instance_id);
+        let branch_id = format!("{}.main", first.instance_id);
+        let events = service.store.get_branch_events(&branch_id, 0, 10).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[1].previous_event_hash.as_deref(),
+            Some(events[0].canonical_payload_hash.as_str())
+        );
+        assert!(service
+            .store
+            .verify_event_chain(&branch_id, 0)
+            .unwrap()
+            .is_empty());
     }
 }
