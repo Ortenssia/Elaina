@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import url('https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;600;700&display=swap');
 
 :root {
   /* Elaina Theme Colors - Mystical Deep Space */
@@ -28,8 +29,8 @@ html, body, #root {
   width: 100vw;
   height: 100vh;
   overflow: hidden;
-  /* Use an elegant serif font for the fantasy travel vibe */
-  font-family: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', serif;
+  /* Use an elegant serif font for the fantasy travel vibe, with safe CJK fallbacks */
+  font-family: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', Georgia, system-ui, -apple-system, sans-serif;
   user-select: none;
 }
 

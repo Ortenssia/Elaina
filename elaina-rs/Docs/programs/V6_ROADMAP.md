@@ -1546,3 +1546,47 @@ Problems encountered: None.
 
 Remaining risks/follow-up: Begin Slice 8 (Neutral test cartridges and
 consistency gate) in the next implementation request.
+
+### Slice 8: Neutral Test Cartridges And Consistency Gate
+
+Changed:
+
+- `crates/core/src/engine/activity/mod.rs`: added `#[cfg(test)] mod test_cartridges;`.
+- `crates/core/src/engine/activity/test_cartridges.rs`: new hidden (test-only)
+  module with 3 test cartridges and comprehensive consistency tests:
+  - `CounterCartridge`: sequential counter with increment/decrement/reset
+    actions, used for state/sequence/replay consistency tests.
+  - `EffectsCartridge`: produces `EffectRequest` outputs for testing the
+    effect lifecycle (narration + dice capabilities, required + optional).
+  - `fixtures` sub-module: deterministic fixture helpers (`increment()`,
+    `validated_increment()`, `dice_result()`) with fixed values.
+  - 7 consistency tests:
+    * `consistency_sequential_increment`: 2 actions, verify state + replay
+    * `consistency_sequential_reset`: increment then reset to zero
+    * `consistency_effects_cartridge_requests_effects`: verify effects
+      are persisted to the store
+    * `consistency_replay_produces_same_hashes`: same event log produces
+      same content hashes across fresh engine instances
+    * `consistency_privacy_visibility`: mixed-visibility cartridge events
+      scoped correctly (public/participant/authority-only)
+    * `consistency_branch_creation_and_fork`: main branch + fork branch
+      creation
+    * `consistency_effects_cartridge_declares_capabilities`: capability
+      declaration verification (required vs optional)
+
+Verified:
+
+- `cargo fmt --check`: passed.
+- `cargo check --workspace`: passed.
+- `cargo test --workspace -- --test-threads=1`: 626 passed, 0 failed,
+  7 ignored (pre-existing).
+- `npm --prefix Web run check:release-gate`: passed.
+
+Real-run result: Not applicable for this test-only slice.
+
+Startup sync result: Not applicable (no runtime dispatch surfaces changed).
+
+Problems encountered: None.
+
+Remaining risks/follow-up: Begin Slice 9 (Generic Stardust Activity UI) in the
+next implementation request.

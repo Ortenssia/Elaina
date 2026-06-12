@@ -25,6 +25,8 @@ mod engine;
 mod projection;
 mod prompt;
 mod randomness;
+#[cfg(test)]
+mod test_cartridges;
 mod window;
 
 pub use effects::{EffectProcessor, EffectStatus};
