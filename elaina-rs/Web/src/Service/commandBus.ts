@@ -1077,7 +1077,7 @@ const newClientProtocolId = (prefix: string) => {
   return `${prefix}_${Date.now()}_${commandCounter}`;
 };
 
-const dispatchProtocolCommand = async <TPayload = unknown>(
+export const dispatchProtocolCommand = async <TPayload = unknown>(
   target: string,
   kind: CommandKind,
   payload: Record<string, unknown>,
@@ -1100,7 +1100,7 @@ const dispatchProtocolCommand = async <TPayload = unknown>(
   return result;
 };
 
-const dispatchProtocolPayload = async <TPayload>(
+export const dispatchProtocolPayload = async <TPayload>(
   target: string,
   kind: CommandKind,
   payload: Record<string, unknown>,

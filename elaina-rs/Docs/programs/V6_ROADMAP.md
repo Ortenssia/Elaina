@@ -1590,3 +1590,43 @@ Problems encountered: None.
 
 Remaining risks/follow-up: Begin Slice 9 (Generic Stardust Activity UI) in the
 next implementation request.
+
+### Slice 9: Generic Stardust Activity UI
+
+Changed:
+
+- `Web/src/Service/commandBus.ts`: exported `dispatchProtocolCommand` and
+  `dispatchProtocolPayload` for use by the activity protocol module.
+- `Web/src/Service/activityProtocol.ts`: new module with full TypeScript
+  types mirroring the Rust domain contracts (`ActivityInstanceView`,
+  `EventProjection`, `ActionSchemaView`, `GodPreview`, `EffectView`, etc.)
+  and all Activity protocol operations (`createActivity`, `getActivityView`,
+  `transitionLifecycle`, `submitAction`, `getEventHistory`, `createCheckpoint`,
+  `godPreview`, `godExecute`, `getPendingEffects`, `retryEffect`,
+  `cancelEffect`, `listBranches`).
+- `Web/src/UI/StardustActivityPanel.tsx`: new React component providing a
+  complete generic Activity UI shell:
+  - Lifecycle controls (start/pause/resume/checkpoint)
+  - Participant list with controller kind and team indicators
+  - Observer support (read-only mode hides action submission)
+  - Action window display with legal schema selector and payload editor
+  - Custom renderer slot (`renderer` prop for cartridge-specific UIs)
+  - Event projection log with visibility-filtered cartridge events
+  - GOD input with delimiter shortcut button, preview, and confirmation
+  - Pending effects panel with retry/cancel controls
+  - Auto-polling for view updates (5s) and effects (10s)
+
+Verified:
+
+- `npm --prefix Web run build`: passed (tsc + protocol + release-gate + vite).
+- `cargo check --workspace`: passed.
+- `npm --prefix Web run check:release-gate`: passed.
+
+Real-run result: Not applicable (no Windows artifact build in this slice).
+
+Startup sync result: Not applicable (no runtime dispatch surfaces changed).
+
+Problems encountered: None.
+
+Remaining risks/follow-up: Begin Slice 10 (Legacy snapshot import and V6.0
+closure) in the next implementation request.
