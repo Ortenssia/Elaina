@@ -1728,3 +1728,93 @@ Remaining V6.0 out-of-scope items (deferred to later slices/milestones):
 - Agent-capable conversations (V6.4)
 - SillyTavern compatibility import (V6.5)
 - Networked multiplayer, real-time games, WASM cartridge execution
+
+## V6.0 Closure Repair
+
+Status: active. The previous V6.0 closure declaration is withdrawn until the
+runtime, generic UI, deterministic engine, GOD authority, migration, and prompt
+contracts pass a real product-path acceptance run.
+
+Scope:
+
+- Connect Activity and legacy-import protocol operations to `AppRuntime`.
+- Mount the generic Stardust Activity UI in the current product surface.
+- Repair action idempotence, optimistic state-version checks, governed
+  randomness, event hash chaining, replay verification, lifecycle validation,
+  and participant projections.
+- Make GOD execution authorized, explicitly confirmed where required,
+  state-changing, and atomic across an ordered batch.
+- Repair legacy localStorage shape compatibility without deleting source data.
+- Complete the V6.0 prompt-module path and the safe subset of World Book
+  matching promised by the framework contract.
+
+Affected surfaces:
+
+- `crates/core/src/domain/activity/`
+- `crates/core/src/engine/activity/`
+- `crates/core/src/infra/database/`
+- `crates/core/src/runtime/`
+- `crates/core/src/service/activity/`
+- `crates/core/src/service/god/`
+- `crates/core/src/service/migration/`
+- `Web/src/Service/`
+- `Web/src/UI/`
+- V6 release/status documentation
+
+Path/OS compatibility check:
+
+- No new hard-coded filesystem paths.
+- Activity persistence continues to use the configured runtime database.
+- UI and protocol behavior must remain platform-neutral.
+- Windows debug and release artifacts must be rebuilt, real-run verified, and
+  synchronized to the repository Startup launch directory.
+
+Implementation steps:
+
+1. Add runtime-owned Activity services, cartridge resolution, settings
+   read/write dispatch, and legacy-import dispatch; mount the generic UI.
+2. Repair deterministic action processing, concurrency/idempotence, event
+   chaining, replay, random input, lifecycle validation, and secret projection.
+3. Replace per-command GOD commits with one authorized and confirmed atomic
+   state transition batch with a valid checkpoint and audit record.
+4. Repair legacy snapshot compatibility and prompt/World Book assembly gaps.
+5. Add product-path and regression tests, then run full automated and desktop
+   acceptance.
+
+Verification:
+
+```text
+cargo fmt --check
+cargo check --workspace
+cargo test --workspace -- --test-threads=1
+npm --prefix Web run build
+npm --prefix Web run check:release-gate
+git diff --check
+repository-local Markdown link check
+```
+
+Real-run plan:
+
+- Build the exact Windows desktop artifact.
+- Open Stardust Activity from the product UI.
+- Create and complete a neutral test Activity through runtime protocol calls.
+- Verify duplicate and stale actions are rejected or deduplicated.
+- Execute a confirmed GOD batch and verify atomic state change, checkpoint,
+  audit, and permanent branch marking.
+- Restart and verify replay, projection secrecy, and legacy import.
+
+Startup sync plan:
+
+- Build debug and release Tauri artifacts.
+- Copy the verified artifacts to the repository `startup/` launch directory
+  using the documented deployment path.
+
+Rollback/follow-up risks:
+
+- Runtime-owned cartridge registration is intentionally limited to neutral
+  V6.0 cartridges until V6.1/V6.2 production cartridges are implemented.
+- Semantic World Book matching remains deferred because it requires an
+  embedding provider; V6.0 must report it as unsupported rather than silently
+  treating it as matched.
+- V6.0 remains open if desktop interaction or restart/replay acceptance cannot
+  be completed.
