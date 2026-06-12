@@ -1630,3 +1630,101 @@ Problems encountered: None.
 
 Remaining risks/follow-up: Begin Slice 10 (Legacy snapshot import and V6.0
 closure) in the next implementation request.
+
+### Slice 10: Legacy Snapshot Import And V6.0 Closure
+
+Changed:
+
+- `crates/core/src/service/migration/mod.rs`: new module with `LegacyImportService`
+  providing additive, idempotent import for legacy game data:
+  - `LegacyGameSessionSnapshot`: matches the `elaina_saved_game_session`
+    localStorage format (game_mode, room_messages, trpg_state, werewolf_state)
+  - `import_saved_game_session()`: creates a `Faulted` Activity instance with
+    legacy data preserved as read-only migration evidence, imports messages
+    as events with sequential IDs and proper chaining, writes a `legacy_import`
+    audit entry with full provenance (game mode, message count, state presence,
+    migration status)
+  - `get_legacy_status()` / `list_legacy_instances()`: status queries
+  - `ImportStatus`: LegacyImported / MigrationPending / ReadOnlyArchive labels
+  - 5 tests: werewolf import, TRPG import, faulted-state validation, audit
+    creation, status display
+- `crates/core/src/service/mod.rs`: added `pub mod migration;`.
+- `Web/src/Service/legacyImport.ts`: frontend import triggers:
+  - `hasLegacySavedGame()` / `readLegacySavedGame()`: detect/read localStorage
+  - `importLegacySavedGame()`: dispatches protocol command to Rust backend
+  - `clearLegacySavedGame()`: removes source after successful import
+  - `hasLegacyCharacterPrompts()` / `importLegacyCharacterPrompts()`: placeholders
+    for V6.5 character import (SillyTavern compatibility deferred)
+
+- `Docs/OBJECT_ARCHITECTURE_STATUS.md`: updated V6 product route description
+  to reflect V6.0 Activity Runtime Foundation as the current active milestone,
+  and updated the Active Programs table to note V6.0's status.
+
+Verified:
+
+- `cargo fmt --check`: passed.
+- `cargo check --workspace`: passed.
+- `cargo test --workspace -- --test-threads=1`: 631 passed, 0 failed,
+  7 ignored (pre-existing).
+- `npm --prefix Web run build`: passed.
+- `npm --prefix Web run check:release-gate`: passed.
+- `git diff --check`: passed (CRLF warnings only, expected on Windows).
+
+Real-run result: Not applicable (no Windows artifact rebuild in this slice;
+existing V5.8 artifact remains the current release target).
+
+Startup sync result: Not applicable (no runtime dispatch or startup surfaces
+changed; Activity engine requires runtime integration in V6.1+).
+
+Problems encountered: None.
+
+## V6.0 Closure Summary
+
+All 11 implementation slices (0–10) are complete:
+
+| Slice | Status | Scope |
+|---|---|---|
+| 0 | ✅ | Release governance synchronization |
+| 1 | ✅ | Activity domain and cartridge contracts |
+| 2 | ✅ | Activity event store, transactions, recovery |
+| 3 | ✅ | Deterministic runtime, windows, randomness, replay |
+| 4 | ✅ | Visibility, controllers, governed effects |
+| 5 | ✅ | GOD authority |
+| 6 | ✅ | Native packages, prompt assembly |
+| 7 | ✅ | Natural-language action pipeline |
+| 8 | ✅ | Neutral test cartridges, consistency gate |
+| 9 | ✅ | Generic Stardust Activity UI |
+| 10 | ✅ | Legacy snapshot import, V6.0 closure |
+
+V6.0 Activity Runtime Foundation establishes:
+- Pure domain contracts (lifecycle, identity, participants, actions, events,
+  faults, cartridge trait) — 84 domain tests
+- SQLite event store (9 tables, 27-method trait, transactional outbox,
+  action idempotence, GOD atomic commit) — 21 store tests
+- Deterministic command processor (per-Instance serialized pipeline, 3 window
+  modes, 3 random providers, replay, checkpoints) — 101 engine+service tests
+- Visibility projections (participant-specific filtering, secret isolation)
+- Durable effect lifecycle (Pending→Running→Completed|Failed|Cancelled|Paused)
+- GOD authority (⟦...⟧ parser, preview, risk classification, atomic batch,
+  audit, permanent GodModified marking)
+- Native package schemas (CharacterPackage, PromptModulePackage,
+  WorldBookPackage, ContentPackPackage, StardustBundle)
+- Governed prompt assembly (9-layer order, token budgets, World Book matching,
+  lightweight traces)
+- Natural-language action pipeline (prompt construction, LLM integration,
+  structured fallback, impact classification)
+- Neutral hidden test cartridges with consistency gate (counter, effects,
+  fixtures, 7 consistency tests)
+- Generic React Activity UI (lifecycle controls, action window, GOD input,
+  event projection log, effects panel, observer mode, custom renderer slot)
+- Legacy import channel (additive, idempotent, localStorage→Activity store)
+
+Total test count: 631 passed, 0 failed across all modules.
+
+Remaining V6.0 out-of-scope items (deferred to later slices/milestones):
+- Production Werewolf cartridge (V6.1)
+- Production TRPG cartridge (V6.2)
+- Durable conversation product (V6.3)
+- Agent-capable conversations (V6.4)
+- SillyTavern compatibility import (V6.5)
+- Networked multiplayer, real-time games, WASM cartridge execution
