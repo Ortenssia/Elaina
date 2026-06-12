@@ -2052,3 +2052,145 @@ Remaining risks/follow-up:
   store.
 
 Commit: `feat(wardrobe): apply editable outfit voice profiles`.
+
+## Visual-Alignment Persona Revision (2026-06-12)
+
+### Plan
+
+Scope:
+
+- Rewrite all 12 Elaina outfit profiles from the visible PSD composite rather
+  than extrapolating a complete location from the outfit name.
+- Give Modern City an explicit cold, aloof, mature, sharp-tongued persona with
+  restrained disdain, matching its glasses, crossed arms, fitted office outfit,
+  and displeased expression.
+- Remove duplicate runtime persona injection while preserving
+  `wardrobe.yaml` lore as a compatibility fallback for outfits without a
+  sidecar profile.
+
+Affected surfaces:
+
+- `Characters/Elaina/Clothing/*/skin_lore.yaml`
+- `crates/core/src/infra/loader/persona.rs`
+- Persona loader regression tests
+- This planning record
+
+Path/OS compatibility check:
+
+- No production paths or platform behavior change.
+- Continue resolving profiles through the existing character and skin path
+  loaders.
+
+Implementation steps:
+
+1. Replace invented backgrounds and occupations with visible clothing,
+   accessories, expression, posture, and interaction tendencies.
+2. Rebalance outfit voice baselines to match the visible delivery while keeping
+   explicit turn emotions authoritative.
+3. Make a non-empty sidecar profile the canonical persona overlay and use
+   `wardrobe.yaml` lore only when no usable sidecar profile exists.
+4. Add regression coverage proving the canonical sidecar is injected once and
+   the wardrobe fallback still works.
+
+Verification:
+
+- Parse all 12 profile YAML files and assert non-empty, distinct prompts with
+  finite voice parameters in supported ranges.
+- Run focused persona and outfit-profile tests.
+- Run `cargo test -p elaina-core`.
+- Run `cargo check --workspace`.
+- Run `git diff --check`.
+
+Real-run plan:
+
+- Build the debug and release application.
+- Start the exact release artifact and confirm successful bootstrap.
+- Native visual interaction remains subject to the availability of the Windows
+  Computer Use plugin.
+
+Startup sync plan:
+
+- Synchronize Startup artifacts only after native interaction acceptance, as
+  required by the engineering guide.
+
+Rollback/follow-up risks:
+
+- Outfit names remain historical asset identifiers even when the visible
+  costume does not literally depict the named venue.
+- TTS providers with limited style inventories may fall back to Neutral while
+  preserving speed and supported parameters.
+- Removing duplicate injection changes prompt wording but not the persisted
+  profile schema.
+
+### Result Record
+
+Changed:
+
+- Rewrote all 12 tracked `skin_lore.yaml` profiles from the visible PSD
+  composites, describing clothing, accessories, posture, expression, and
+  interaction tendency without inventing off-canvas venues or props.
+- Made Modern City explicitly a cold "ice beauty" and sharp-tongued mature
+  persona with restrained disdain. Its voice baseline is now `Proud`,
+  `speed=0.94`, and `style_weight=1.35`.
+- Updated the concise compatibility summaries in `wardrobe.yaml` and corrected
+  the café outfit's obsolete apron/service metadata.
+- Made a usable sidecar profile canonical during persona assembly, with
+  `wardrobe.yaml` lore retained only as fallback. This removes the previous
+  duplicate generic-plus-sidecar injection.
+- Added regression coverage for all tracked profile loading, Modern City
+  persona wording, sidecar precedence, wardrobe fallback, and the Modern City
+  TTS delivery baseline.
+
+Verified:
+
+- Parsed all 12 profile YAML files: 12 non-empty distinct prompts, supported
+  moods, finite speed/style values, and all 12 wardrobe entries present.
+- Focused persona and outfit-profile tests passed.
+- `cargo test -p elaina-core`: 453 passed, 0 failed, 7 ignored.
+- `cargo check --workspace` passed.
+- `cargo fmt --all -- --check` passed.
+- `git diff --check` passed.
+- `cargo tauri build --debug` and `cargo tauri build` passed, including the
+  frontend protocol, window-shell, speech-lifecycle, release, Linux
+  compatibility, core-boundary, and Vite gates.
+
+Real-run result:
+
+- The exact release artifact started and remained alive/responding through the
+  30-second bootstrap observation.
+- Native wardrobe interaction and subjective voice comparison could not be
+  completed because no callable Computer Use control tool was available in
+  this session.
+- The Modern City profile-to-TTS path is covered by the new resolver regression
+  test; no live Modern City engine synthesis was claimed.
+
+Startup sync result:
+
+- Deliberately deferred under repository policy because native interaction
+  acceptance is still unavailable.
+- No Startup artifact was overwritten.
+- Built release SHA-256:
+  `B7DBE4BE4B4B5B8B2958857BFAF0F3D119CF93B6420413725D619093D61D9B03`;
+  current Startup release SHA-256:
+  `8EE92029C73025ACF40CD93D6C6EF9C9B70D26FE7759333FA3892D6C889C129B`.
+- Built debug SHA-256:
+  `73768A82978BDC4894F78DEE313371B5BA4FA5B69CCCE6013BA7092A3DB5A442`;
+  current Startup debug SHA-256:
+  `8F1C9FBD15F00877ABA5B210C73CF3FC4130D3486C6ADACBC837F3F67D6BDA62`.
+
+Problems encountered:
+
+- One focused test still asserted the old bookstore wording; it was updated to
+  assert the new artwork-aligned profile and the suite passed.
+- External vision-model inspection returned an invalid API-key response, so the
+  audit used direct full-resolution PSD composites instead.
+- Native automation remained unavailable through the installed tool surface.
+
+Remaining risks/follow-up:
+
+- One native wardrobe click-through and subjective audible comparison remain
+  before Startup deployment.
+- Providers with a limited style inventory may still map `Proud` to their
+  closest supported style while preserving the outfit speed and style weight.
+
+Commit: `fix(wardrobe): align outfit personas with artwork`.

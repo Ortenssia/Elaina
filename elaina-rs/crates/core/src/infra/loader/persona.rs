@@ -30,6 +30,29 @@ struct SkinConfigFile {
     description: String,
 }
 
+fn load_skin_config_lore(skin_dir: &Path) -> Option<String> {
+    for candidate in ["skin_lore.yaml", "persona.yaml", "skin.yaml"] {
+        let config_path = skin_dir.join(candidate);
+        if !config_path.exists() {
+            continue;
+        }
+
+        let content = std::fs::read_to_string(config_path).ok()?;
+        let config = serde_yaml::from_str::<SkinConfigFile>(&content).ok()?;
+        return [config.skin_prompt, config.system_prompt, config.description]
+            .into_iter()
+            .find(|value| !value.trim().is_empty());
+    }
+    None
+}
+
+fn resolve_outfit_lore(skin_dir: &Path, wardrobe_fallback: &str) -> Option<String> {
+    load_skin_config_lore(skin_dir).or_else(|| {
+        let fallback = wardrobe_fallback.trim();
+        (!fallback.is_empty()).then(|| fallback.to_string())
+    })
+}
+
 /// Default Elaina system prompt (used if no persona file is found).
 pub const DEFAULT_SYSTEM_PROMPT: &str = r##"你是《魔女の旅々》的主角イレイナ（Elaina），被称作"灰之魔女"。
 你是一位年轻却已达到最高阶的魔女，拥有自恋但充满人情味的性格。
@@ -69,53 +92,12 @@ pub fn load_persona_system_prompt(skin_path: &str) -> Result<String> {
         });
 
         if let Some(outfit) = active_outfit {
-            let mut extra = String::new();
-            if !outfit.skin_lore.is_empty() {
-                extra.push_str(&format!(
-                    "当前装扮: {}\n{}\n",
-                    outfit.display_name, outfit.skin_lore
-                ));
-            }
-
             let skin_dir = Path::new(skin_path).parent().unwrap_or(Path::new(""));
             let skin_abs = root.join("Characters").join(&active_id).join(skin_dir);
-            let skin_config_candidates = ["skin_lore.yaml", "persona.yaml", "skin.yaml"];
-            for candidate in &skin_config_candidates {
-                let config_path = skin_abs.join(candidate);
-                if config_path.exists() {
-                    if let Ok(content) = std::fs::read_to_string(&config_path) {
-                        if let Ok(scf) = serde_yaml::from_str::<SkinConfigFile>(&content) {
-                            let lore = if !scf.skin_prompt.is_empty() {
-                                scf.skin_prompt
-                            } else if !scf.system_prompt.is_empty() {
-                                scf.system_prompt
-                            } else {
-                                scf.description
-                            };
-                            if !lore.is_empty() {
-                                let skin_name = skin_dir
-                                    .file_name()
-                                    .map(|s| s.to_string_lossy().to_string())
-                                    .unwrap_or_default();
-                                if extra.is_empty() {
-                                    extra = format!("当前装扮: {}\n{}\n", skin_name, lore);
-                                } else {
-                                    extra.push_str(&format!(
-                                        "\n服装场景: {}\n{}\n",
-                                        skin_name, lore
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    break;
-                }
-            }
-
-            if !extra.is_empty() {
+            if let Some(lore) = resolve_outfit_lore(&skin_abs, &outfit.skin_lore) {
                 return Ok(format!(
-                    "{}\n\n## 当前衣装·角色扩展 (Active Skin Persona Extension)\n{}",
-                    desc.system_prompt, extra
+                    "{}\n\n## 当前衣装·角色扩展 (Active Skin Persona Extension)\n当前装扮: {}\n{}\n",
+                    desc.system_prompt, outfit.display_name, lore
                 ));
             }
         }
@@ -139,10 +121,12 @@ pub fn load_persona_system_prompt(skin_path: &str) -> Result<String> {
             });
 
             if let Some(outfit) = active_outfit {
-                if !outfit.skin_lore.is_empty() {
+                let skin_dir = Path::new(skin_path).parent().unwrap_or(Path::new(""));
+                let skin_abs = root.join("Characters").join("Elaina").join(skin_dir);
+                if let Some(lore) = resolve_outfit_lore(&skin_abs, &outfit.skin_lore) {
                     return Ok(format!(
                         "{}\n\n## 当前衣装·角色扩展 (Active Skin Persona Extension)\n当前装扮: {}\n{}\n",
-                        desc.system_prompt, outfit.display_name, outfit.skin_lore
+                        desc.system_prompt, outfit.display_name, lore
                     ));
                 }
             }
@@ -178,33 +162,15 @@ pub fn load_persona_system_prompt(skin_path: &str) -> Result<String> {
     let skin_dir = Path::new(skin_path).parent().unwrap_or(Path::new(""));
     let skin_abs = root.join("Characters").join("Elaina").join(skin_dir);
 
-    let skin_config_candidates = ["skin_lore.yaml", "persona.yaml", "skin.yaml"];
-    for candidate in &skin_config_candidates {
-        let config_path = skin_abs.join(candidate);
-        if config_path.exists() {
-            if let Ok(content) = std::fs::read_to_string(&config_path) {
-                if let Ok(scf) = serde_yaml::from_str::<SkinConfigFile>(&content) {
-                    let lore = if !scf.skin_prompt.is_empty() {
-                        scf.skin_prompt
-                    } else if !scf.system_prompt.is_empty() {
-                        scf.system_prompt
-                    } else {
-                        scf.description
-                    };
-                    if !lore.is_empty() {
-                        let skin_name = skin_dir
-                            .file_name()
-                            .map(|s| s.to_string_lossy().to_string())
-                            .unwrap_or_default();
-                        return Ok(format!(
-                            "{}\n\n## 当前衣装·角色扩展 (Active Skin Persona Extension)\n当前装扮: {}\n{}\n",
-                            base_prompt, skin_name, lore
-                        ));
-                    }
-                }
-            }
-            break;
-        }
+    if let Some(lore) = load_skin_config_lore(&skin_abs) {
+        let skin_name = skin_dir
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        return Ok(format!(
+            "{}\n\n## 当前衣装·角色扩展 (Active Skin Persona Extension)\n当前装扮: {}\n{}\n",
+            base_prompt, skin_name, lore
+        ));
     }
 
     Ok(base_prompt)
@@ -246,18 +212,55 @@ fn resolve_character_id_for_skin(
 
 #[cfg(test)]
 mod tests {
-    use super::load_persona_system_prompt;
+    use super::{load_persona_system_prompt, resolve_outfit_lore};
+    use std::fs;
 
     #[test]
     fn tracked_skin_overlays_produce_distinct_persona_extensions() {
         let spring = load_persona_system_prompt("Clothing/春游/春游.psd").expect("spring persona");
         let bookstore =
             load_persona_system_prompt("Clothing/书店/书店.psd").expect("bookstore persona");
+        let modern = load_persona_system_prompt("Clothing/现代都市立绘/现代都市立绘.psd")
+            .expect("modern city persona");
 
         assert!(spring.contains("当前衣装·角色扩展"));
-        assert!(spring.contains("春光明媚"));
+        assert!(spring.contains("蓝灰色长袖上衣"));
+        assert!(!spring.contains("轻便的春日出游装扮"));
         assert!(bookstore.contains("当前衣装·角色扩展"));
-        assert!(bookstore.contains("书店"));
+        assert!(bookstore.contains("手里拿着一本书"));
+        assert!(!bookstore.contains("书店店员装扮"));
+        assert!(modern.contains("高冷的冰山美人"));
+        assert!(modern.contains("毒舌御姐"));
+        assert!(modern.contains("嫌弃"));
         assert_ne!(spring, bookstore);
+    }
+
+    #[test]
+    fn sidecar_persona_is_canonical_and_wardrobe_lore_is_fallback_only() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_persona_sidecar_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).expect("create test skin directory");
+        fs::write(
+            root.join("skin_lore.yaml"),
+            "skin_prompt: canonical sidecar persona\n",
+        )
+        .expect("write sidecar");
+
+        let selected =
+            resolve_outfit_lore(&root, "legacy wardrobe persona").expect("sidecar persona");
+        assert_eq!(selected, "canonical sidecar persona");
+
+        fs::remove_file(root.join("skin_lore.yaml")).expect("remove sidecar");
+        let fallback =
+            resolve_outfit_lore(&root, "legacy wardrobe persona").expect("wardrobe fallback");
+        assert_eq!(fallback, "legacy wardrobe persona");
+
+        let _ = fs::remove_dir_all(root);
     }
 }

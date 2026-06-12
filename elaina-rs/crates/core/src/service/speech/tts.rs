@@ -1053,6 +1053,18 @@ mod tests {
     }
 
     #[test]
+    fn modern_city_profile_drives_cold_voice_baseline() {
+        let profile = crate::infra::loader::outfit_profile::load_outfit_profile(
+            "Clothing/现代都市立绘/现代都市立绘.psd",
+        )
+        .expect("modern city profile");
+        let (speed, style_weight, mood) = resolve_outfit_delivery(Some(&profile), "Neutral");
+        assert_eq!(mood, "Proud");
+        assert_eq!(speed, Some(0.94));
+        assert_eq!(style_weight, Some(1.35));
+    }
+
+    #[test]
     fn fnv1a_64_known_vector() {
         // FNV-1a 64-bit: empty input → 0xcbf29ce484222325
         assert_eq!(fnv1a_64(b""), 0xcbf29ce484222325);

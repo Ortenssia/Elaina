@@ -442,8 +442,7 @@ mod tests {
         let bookstore =
             load_outfit_profile("Clothing/书店/书店.psd").expect("bookstore profile should load");
         assert!(!bookstore.skin_prompt.is_empty());
-        assert_eq!(bookstore.description, "书店场景");
-        // Bookstore now has a voice profile with default_mood: Gentle
+        assert_eq!(bookstore.description, "知性阅读系私服");
         let bv = bookstore.voice.expect("bookstore voice profile");
         assert_eq!(bv.default_mood, "Gentle");
 
@@ -451,9 +450,17 @@ mod tests {
             load_outfit_profile("Clothing/春游/春游.psd").expect("spring profile should load");
         assert!(!spring.skin_prompt.is_empty());
         assert!(!spring.description.is_empty());
-        // Spring outing has a voice profile with default_mood: Happy
         let sv = spring.voice.expect("spring voice profile");
-        assert_eq!(sv.default_mood, "Happy");
+        assert_eq!(sv.default_mood, "Gentle");
+
+        let modern = load_outfit_profile("Clothing/现代都市立绘/现代都市立绘.psd")
+            .expect("modern city profile should load");
+        assert!(modern.skin_prompt.contains("冰山美人"));
+        assert!(modern.skin_prompt.contains("毒舌御姐"));
+        let mv = modern.voice.expect("modern city voice profile");
+        assert_eq!(mv.default_mood, "Proud");
+        assert_eq!(mv.speed, 0.94);
+        assert_eq!(mv.style_weight, 1.35);
     }
 
     #[test]
