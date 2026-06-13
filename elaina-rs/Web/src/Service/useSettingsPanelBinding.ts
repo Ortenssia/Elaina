@@ -27,11 +27,11 @@ export const useSettingsPanelBinding = ({
   const searcher = new URLSearchParams(window.location.search);
   const windowTarget = hash || searcher.get("window") || "main";
 
-  // Wrap close to cancel wardrobe preview before closing
-  const handleClose = useCallback(async () => {
-    await settings.appearance.cancelWardrobePreview();
+  // Close coordinator handles preview cancellation and terminal destruction.
+  // This binding only routes to the coordinator — no duplicate cancellation.
+  const handleClose = useCallback(() => {
     onClose();
-  }, [settings.appearance, onClose]);
+  }, [onClose]);
 
   const model: SettingsPanelModel = {
     showSettings: showSettings || windowTarget === "settings",

@@ -210,10 +210,15 @@ if (cancelInApp + cancelInBinding + cancelInPanel > 1) {
 //    established in the skin-change listener and useManagedWindowController.
 //    The current effect omits this guard, creating a race where the then()
 //    callback writes to unlisten after the component has unmounted.
-const effects = files.app.split("useEffect(() => {");
-const closeRequestEffect = effects.find((eff) => eff.includes("onCloseRequested"));
-if (closeRequestEffect && !closeRequestEffect.includes("disposed")) {
-  violations.push("Settings onCloseRequested listener must use a disposal-safe async registration pattern with a disposed flag");
+//    Search for the actual method call, not a comment reference.
+const onCloseReqMethodIdx = files.app.indexOf("getCurrentWebviewWindow().onCloseRequested");
+if (onCloseReqMethodIdx >= 0) {
+  // Walk backward from the method call to find the enclosing useEffect's
+  // 'disposed' declaration in the effect preamble.
+  const contextAround = files.app.substring(Math.max(0, onCloseReqMethodIdx - 300), onCloseReqMethodIdx + 500);
+  if (!contextAround.includes("disposed")) {
+    violations.push("Settings onCloseRequested listener must use a disposal-safe async registration pattern with a disposed flag");
+  }
 }
 
 // 4. A window layer coordination mechanism must prevent the companion main

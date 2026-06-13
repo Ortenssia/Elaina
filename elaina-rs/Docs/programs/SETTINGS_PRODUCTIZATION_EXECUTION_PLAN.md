@@ -800,7 +800,20 @@ npm --prefix Web run build
 git diff --check
 ```
 
-Native scenario:
+Automated result (2026-06-13):
+
+- `npm run build` fails only at check 4 (layer coordination — deferred to Step 3).
+- Checks 1-3 now pass:
+  - Check 1 (close/destroy): onCloseRequested now calls destroy() not close().
+  - Check 2 (duplicate cancel): cancelWardrobePreview removed from binding,
+    owned once by closeSettings.
+  - Check 3 (disposal-safety): onCloseRequested registration has disposed guard
+    matching the established pattern in useManagedWindowController.
+- TypeScript compilation, protocol boundary, speech-lifecycle, release-gate,
+  linux-compat, and core-boundaries checks all pass.
+- Chunk-size warning remains as existing pre-existing issue.
+
+Native scenario (pending — requires Tauri build):
 
 - Open Settings.
 - Close through header `×`.
@@ -938,45 +951,62 @@ Commit checkpoint:
 
 Changed:
 
-- Extended `check-window-shell.mjs` with four structural guards that reject:
+- Step 1: Extended `check-window-shell.mjs` with four structural guards that
+  reject:
   - the intercepted Settings close path calling `close()` instead of `destroy()`;
   - duplicated `cancelWardrobePreview` across close entry points;
   - async `onCloseRequested` listener registration without a `disposed` guard;
   - missing window layer coordination between companion and Settings.
 - Added `useSettingsPanelBinding.ts` to the files read by the window-shell check.
+- Step 2: Introduced a single idempotent `closeSettings` coordinator in
+  `SettingsWindow` (App.tsx) that:
+  - owns the single `cancelWardrobePreview` call;
+  - terminates with `destroy()` instead of `close()`;
+  - routes all close entry points (header ×, footer 合上书本, Escape, native
+    close-request) through one function via a stable ref pattern.
+- Removed duplicate `cancelWardrobePreview` from `useSettingsPanelBinding.ts`.
+- Added `disposed` guard to `onCloseRequested` async registration.
+- Escape and onCloseRequested effects now use empty dependency arrays via the
+  ref pattern, preventing unnecessary re-registration.
 - Restored the Acceptance/Startup sync record from V6.0 to open status for the
   Settings close and layer defects.
 
 Verified:
 
-- `npm --prefix Web run check:window-shell` now fails with 4 violations:
-  ```
-  Window shell check failed:
-  - Settings onCloseRequested must call destroy(), not close(), to avoid recursive close cycles
-  - cancelWardrobePreview must be called exactly once in the unified close lifecycle, not duplicated across close entry points
-  - Settings onCloseRequested listener must use a disposal-safe async registration pattern with a disposed flag
-  - A window layer coordination mechanism must prevent the companion main window from obscuring Settings while Settings is open (current always_on_top: false check is insufficient)
-  ```
-- `npm --prefix Web run build` fails at the window-shell check stage.
-- Existing TypeScript compilation, protocol boundary, speech-lifecycle,
-  release-gate, linux-compat, and core-boundaries checks all pass.
+- Step 1 result: `check-window-shell` failed with 4 violations on the
+  pre-fix implementation (committed as
+  `test(settings): expose close and layer regressions`).
+- Step 2 result: `npm run build` fails only at check 4 (layer coordination,
+  deferred to Step 3). Checks 1-3 pass:
+  - Check 1 (close/destroy): onCloseRequested handler uses `destroy()`.
+  - Check 2 (duplicate cancel): `cancelWardrobePreview` appears once, in
+    `closeSettings`.
+  - Check 3 (disposal-safety): `onCloseRequested` registration has the
+    standard `disposed` guard.
+- TypeScript compilation, protocol boundary, speech-lifecycle, release-gate,
+  linux-compat, and core-boundaries checks all pass.
 
 Real-run result:
 
-- No native executable was rebuilt or launched during this check-only step.
+- No native executable was rebuilt or launched during this structural fix.
   Native interaction for close and layer acceptance remains open and is blocked
-  until Steps 2–3 provide a testable artifact.
+  until Steps 3–4 provide a testable artifact.
 
 Startup sync result: Blocked until native interaction acceptance passes.
 
 Problems encountered:
 
-- The initial regex in check 1 used a 200-character window between
+- The initial regex in Step 1 check 1 used a 200-character window between
   `onCloseRequested` and `.finally()`, which was too tight for the handler body;
   increased to 500.
-- The `cancelWardrobePreview` check (check 2) required adding
-  `useSettingsPanelBinding.ts` to the read-files list because the binding file
-  contains one of the three call sites.
+- The Step 1 `cancelWardrobePreview` check required adding
+  `useSettingsPanelBinding.ts` to the read-files list.
+- The Step 1 check 3 initially used `indexOf("onCloseRequested")` which matched
+  a comment reference before the actual method call; switched to
+  `indexOf("getCurrentWebviewWindow().onCloseRequested")`.
+- The pre-commit planning guard requires the planning record to be staged
+  alongside governed code files, even when the plan was updated and committed
+  in a prior step.
 
 Remaining risks/follow-up:
 - The structural checks only prove source-code intent; native interaction on
@@ -985,10 +1015,11 @@ Remaining risks/follow-up:
 - The existing `settings.always_on_top: false` check (line 179) still passes but
   is architecturally insufficient; it will be replaced by the layer coordination
   check in Step 3.
-- All Step 2–4 implementation work remains: unify close ownership, implement
-  layer coordination, build native artifacts, and complete native acceptance.
+- Step 3 (layer coordination) and Step 4 (native acceptance, startup sync)
+  remain.
+- The chunk-size warning from Vite is pre-existing.
 
-Commit: `test(settings): expose close and layer regressions`.
+Commit: `fix(settings): unify terminal close lifecycle`.
 
 ## Review Checklist
 

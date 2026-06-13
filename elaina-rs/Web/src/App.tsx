@@ -549,10 +549,31 @@ function SettingsWindow() {
     showSystemNotice: () => {},
     confirmAction,
   });
+
+  // ── Unified close coordinator ─────────────────────────────────────
+  // All close entry points (header ×, footer 合上书本, Escape, native
+  // close-request) route through this single function.
+  const closeSettings = React.useCallback(async () => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    try {
+      await settingsController.appearance.cancelWardrobePreview();
+    } catch (err) {
+      console.error("Settings: wardrobe preview cancellation failed:", err);
+      // Never trap the user in an unclosable Settings window.
+    }
+    // Use destroy() to terminate the window without emitting another
+    // close-request (close() would re-trigger onCloseRequested).
+    const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+    getCurrentWebviewWindow().destroy();
+  }, [settingsController.appearance]);
+
+  // Stable ref so effects never need to re-register on callback change.
+  const closeSettingsRef = React.useRef(closeSettings);
+  closeSettingsRef.current = closeSettings;
+
   const settingsPanel = useSettingsPanelBinding({
-    onClose: () => {
-      import("@tauri-apps/api/webviewWindow").then(({ getCurrentWebviewWindow }) => getCurrentWebviewWindow().close());
-    },
+    onClose: closeSettings,
     onSetSelectedSkinPath: setSelectedSkinPath,
     settings: settingsController,
     showSettings: true,
@@ -631,30 +652,37 @@ function SettingsWindow() {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        // Cancel any pending wardrobe preview before closing
-        settingsController.appearance.cancelWardrobePreview().then(() => {
-          import("@tauri-apps/api/webviewWindow").then(({ getCurrentWebviewWindow }) => getCurrentWebviewWindow().close());
-        });
+        closeSettingsRef.current();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [settingsController.appearance]);
+  }, []);
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
+
     void getCurrentWebviewWindow().onCloseRequested((event) => {
-      if (closingRef.current) return;
       event.preventDefault();
-      closingRef.current = true;
-      void settingsController.appearance
-        .cancelWardrobePreview()
-        .finally(() => getCurrentWebviewWindow().close());
-    }).then((cleanup) => {
-      unlisten = cleanup;
+      void closeSettingsRef.current();
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+        return;
+      }
+      unlisten = fn;
+    }).catch((error) => {
+      if (!disposed) {
+        console.warn("Settings: failed to register onCloseRequested listener:", error);
+      }
     });
-    return () => unlisten?.();
-  }, [settingsController.appearance]);
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   return (
     <div className="w-full h-full relative overflow-hidden bg-transparent pointer-events-auto">
