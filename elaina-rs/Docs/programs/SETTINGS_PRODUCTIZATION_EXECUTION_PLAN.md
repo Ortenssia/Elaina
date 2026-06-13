@@ -349,6 +349,13 @@ Introduce or harden:
 - Save and failure states are visible without relying only on system notices.
 - `npm run build` passes.
 
+Phase 3 completion note (2026-06-13): Shared form components
+(`SettingsToggle`, `SettingsSelect`, `SettingsTextInput`,
+`SettingsNumberInput`) added to `SettingsComponents.tsx`. No browser
+modal APIs remain in any settings tab or hook file — all destructive
+actions use the `confirmAction` / `useConfirmable` dialog pattern.
+`npm run build` passes.
+
 ### Stop Conditions
 
 Stop and review if:

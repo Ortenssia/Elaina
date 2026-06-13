@@ -341,3 +341,107 @@ export const SettingsDangerButton = ({
     {label}
   </button>
 );
+
+// ── Product-grade form controls ────────────────────────────────────
+
+/** Toggle switch for boolean settings, matching the dev-mode toggle style. */
+export const SettingsToggle = ({
+  label,
+  checked,
+  onChange,
+  disabled,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+}) => (
+  <label className={`flex items-center gap-2 cursor-pointer ${disabled ? "opacity-40" : ""}`}>
+    <div className="relative">
+      <input
+        type="checkbox"
+        className="sr-only"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <div className={`block w-8 h-4.5 rounded-full transition-colors ${checked ? "bg-[var(--elaina-gold)]" : "bg-black/40 border border-[var(--elaina-border-glass)]"}`} />
+      <div className={`absolute left-0.5 top-0.5 bg-white w-3.5 h-3.5 rounded-full transition-transform ${checked ? "translate-x-3.5" : ""}`} />
+    </div>
+    <span className="text-[10px] font-bold text-[var(--elaina-text-muted)]">{label}</span>
+  </label>
+);
+
+/** Styled select dropdown matching the settings input class. */
+export const SettingsSelect = ({
+  value,
+  onChange,
+  options,
+  disabled,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  options: { value: string; label: string }[];
+  disabled?: boolean;
+}) => (
+  <select
+    value={value}
+    onChange={(e) => onChange(e.target.value)}
+    disabled={disabled}
+    className={settingsInput}
+  >
+    {options.map((opt) => (
+      <option key={opt.value} value={opt.value}>{opt.label}</option>
+    ))}
+  </select>
+);
+
+/** Styled text input with optional placeholder. */
+export const SettingsTextInput = ({
+  value,
+  onChange,
+  placeholder,
+  disabled,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  disabled?: boolean;
+}) => (
+  <input
+    type="text"
+    value={value}
+    onChange={(e) => onChange(e.target.value)}
+    placeholder={placeholder}
+    disabled={disabled}
+    className={settingsInput}
+  />
+);
+
+/** Styled number input with min/max and step. */
+export const SettingsNumberInput = ({
+  value,
+  onChange,
+  min,
+  max,
+  step,
+  disabled,
+}: {
+  value: number;
+  onChange: (value: number) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  disabled?: boolean;
+}) => (
+  <input
+    type="number"
+    value={value}
+    onChange={(e) => onChange(Number(e.target.value))}
+    min={min}
+    max={max}
+    step={step}
+    disabled={disabled}
+    className={settingsInput}
+  />
+);
