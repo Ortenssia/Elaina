@@ -1,5 +1,6 @@
 import React from "react";
 import type { CapabilityDescriptor, SecurityAuditEntry, SecurityGrant } from "../../Service/commandBus";
+import { SettingsEmptyState } from "./SettingsComponents";
 
 interface SettingsTabSecurityProps {
   auditLog: SecurityAuditEntry[];
@@ -272,7 +273,9 @@ export const SettingsTabSecurity: React.FC<SettingsTabSecurityProps> = ({
       )}
 
       <div className="flex flex-col gap-2.5 max-h-[360px] overflow-y-auto pr-0.5 scrollbar-thin scrollbar-thumb-[var(--elaina-primary)]">
-        {auditLog.map((entry) => {
+        {auditLog.length === 0 ? (
+          <SettingsEmptyState message="还没有审计记录。点击「刷新审计账本」加载。" />
+        ) : auditLog.map((entry) => {
           const allowedSources = parseJsonText<string[]>(entry.allowed_sources, []);
           return (
             <div

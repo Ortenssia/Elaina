@@ -381,7 +381,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     >
       <h3
         data-tauri-drag-region
-        className="text-lg font-bold flex items-center justify-between border-b border-[var(--elaina-border-glass)] pb-3 text-[var(--elaina-gold)] drop-shadow-[0_0_8px_var(--elaina-gold-glow)] cursor-move select-none"
+        className="text-lg font-bold flex items-center justify-between border-b border-[var(--elaina-border-glass)] pb-3 text-[var(--elaina-gold)] drop-shadow-[0_0_8px_var(--elaina-gold-glow)] cursor-move select-none flex-wrap gap-2"
       >
         <div className="flex items-center gap-3" data-tauri-drag-region>
           <span className="text-[22px] animate-starShimmer" data-tauri-drag-region>✦</span>
@@ -416,8 +416,8 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         </div>
       </h3>
 
-      <div className="grid min-h-0 flex-1 grid-cols-[230px_minmax(0,1fr)] gap-4">
-        <aside className="min-h-0 overflow-y-auto rounded-2xl border border-white/10 bg-[#120d20]/55 p-3 shadow-[inset_0_0_24px_rgba(248,216,122,0.04)]">
+      <div className="grid min-h-0 flex-1 max-lg:grid-cols-1 lg:grid-cols-[230px_minmax(0,1fr)] gap-4">
+        <aside className="min-h-0 overflow-y-auto max-lg:max-h-48 rounded-2xl border border-white/10 bg-[#120d20]/55 p-3 shadow-[inset_0_0_24px_rgba(248,216,122,0.04)]">
           <div className="mb-3 rounded-xl border border-[var(--elaina-gold)]/20 bg-[var(--elaina-gold)]/10 px-3 py-2">
             <div className="text-xs font-bold text-[var(--elaina-gold)]">设定章节</div>
             <div className="text-[11px] leading-5 text-[var(--elaina-text-muted)]">像翻书一样切换，不把所有咒式摊在一页。</div>
