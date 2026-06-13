@@ -1092,6 +1092,87 @@ Remaining risks/follow-up:
 
 Commit: `fix(settings): close native window lifecycle repair`.
 
+### Acceptance Reopen: React Hook Order Crash
+
+Status: open. The prior native Settings acceptance is invalidated because it
+verified close/process behavior without verifying that Settings completed its
+first asynchronous render. User-supplied Windows screenshots on 2026-06-13
+show the synchronized build entering `AppErrorBoundary` with minified React
+error `#310` immediately after Settings opens.
+
+Confirmed diagnosis:
+
+- React error `#310` means the component rendered more hooks than during the
+  previous render.
+- `SettingsPanel` currently calls `useState`, returns early while
+  `runtimeConfig` is null, and only calls `useNavigationConfig` after the
+  asynchronous runtime configuration becomes available.
+- The initial null-config render and the later configured render therefore call
+  different hook counts and deterministically violate React's hook-order
+  contract.
+- Existing TypeScript, Vite, and window-shell checks do not detect this
+  lifecycle transition.
+- Because the synchronized Startup artifact visibly crashes, its prior
+  acceptance and the Settings repair completion claim are withdrawn until the
+  repair below passes.
+
+Repair scope:
+
+- Keep every `SettingsPanel` hook unconditional and before any early return.
+- Add a maintained window-shell/UI lifecycle guard that rejects moving the
+  navigation hook below the null-config early return.
+- Verify the null-config to configured transition without entering
+  `AppErrorBoundary`.
+- Re-run the complete Settings close, reopen, and companion-layer matrix after
+  successful rendering.
+- Rebuild debug and release artifacts. Do not replace Startup again until the
+  corrected release artifact completes the visual/native matrix.
+
+Implementation and commit cadence:
+
+1. Reopen this acceptance record and commit the diagnosis before changing code.
+   - Verification: `git diff --check`,
+     `node scripts/check-planning-record.mjs`.
+   - Commit: `docs(settings): reopen acceptance for React hook crash`.
+2. Add the focused regression guard and repair the unconditional hook order.
+   - Verification: `npm --prefix Web run check:window-shell`,
+     `npm --prefix Web run build`, `git diff --check`.
+   - Update this record and commit before full acceptance.
+   - Suggested commit: `fix(settings): preserve hook order during config load`.
+3. Build and interactively accept debug and release:
+   - Open Settings from a fresh runtime where `runtimeConfig` initially loads
+     asynchronously.
+   - Confirm the panel renders instead of showing `渲染错误`.
+   - Exercise header close, footer close, Escape, reopen, and companion layer
+     behavior.
+   - Repeat at least three open/close cycles.
+4. Only after Step 3 passes, synchronize Startup, compare SHA-256 hashes, launch
+   the Startup release artifact, and repeat the render/close/layer matrix.
+   - Update this record with exact evidence and commit the final result.
+
+Result record:
+
+Changed: Pending implementation.
+
+Verified:
+
+- User screenshots confirm the production/Startup rendering failure.
+- Static planning-record and current window-shell checks pass, demonstrating
+  that the existing checks do not cover the failing async render transition.
+
+Real-run result: Failed. Settings enters `AppErrorBoundary` with React `#310`.
+
+Startup sync result: Previous synchronization invalidated; blocked until the
+corrected Startup artifact passes the complete native matrix.
+
+Problems encountered: The previous acceptance treated process-level close
+behavior as sufficient and did not verify successful Settings rendering.
+
+Remaining risks/follow-up: Inspect other frontend components for hooks placed
+after conditional returns while adding the focused Settings regression guard.
+
+Commit: Pending implementation.
+
 ## Review Checklist
 
 For every PR or local change set:
