@@ -183,7 +183,7 @@ assert.equal(
   capabilityBubbleRemovalDelay(1000, 5000),
   CAPABILITY_BUBBLE_TERMINAL_VISIBLE_MS,
 );
-assert.equal(CAPABILITY_BUBBLE_MAX_ACTIVE_MS, 15000);
+assert.equal(CAPABILITY_BUBBLE_MAX_ACTIVE_MS, 45000);
 
 assert.equal(acceptsVoiceTextOutcome("turn-1", "turn-1"), true);
 assert.equal(acceptsVoiceTextOutcome("turn-old", "turn-new"), false);

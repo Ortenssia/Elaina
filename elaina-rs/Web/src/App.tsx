@@ -105,17 +105,11 @@ export function MainWindow() {
         }
         if (oldestKey) next.delete(oldestKey);
       }
-      // Sector-based scatter: 8 sectors, hash-based for deterministic but spread placement
-      const sectorIndex = [...next.keys()].length % 8;
-      const baseAngle = (sectorIndex / 8) * Math.PI * 2;
-      const jitter = (Math.random() - 0.5) * 0.4; // ±~23°
       next.set(operationId, {
         id: operationId,
         capabilityId,
         label,
         emoji,
-        angle: baseAngle + jitter,
-        distance: 90 + Math.random() * 70, // 90-160px from center
         spawnedAt: Date.now(),
         status: "started",
       });

@@ -618,11 +618,6 @@ export default function CompanionStage(props: CompanionStageProps) {
         label="看板娘"
       >
         <div className="relative w-full h-full">
-          {!mascotOnlyCapture && (
-            <CapabilityBubbleContainer
-              activeCapabilities={activeCapabilityBubbles}
-            />
-          )}
           <MascotCanvas
             key={`${currentSkinPath}:${skinRenderRevision}`}
             mouthOpenVal={mouthOpen}
@@ -633,6 +628,15 @@ export default function CompanionStage(props: CompanionStageProps) {
           />
         </div>
       </DraggableWrapper>
+
+      {!mascotOnlyCapture && (
+        <CapabilityBubbleContainer
+          activeCapabilities={activeCapabilityBubbles}
+          mascotRect={baseRects.mascot}
+          mascotOffset={layoutOffsets.mascot || { x: 0, y: 0 }}
+          viewportSize={viewportSize}
+        />
+      )}
 
       {!mascotOnlyCapture && (
       <DraggableWrapper

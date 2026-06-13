@@ -429,20 +429,15 @@ Commit checkpoint:
 
 ### Step 5: Repair Agent Capability Bubble Placement And Lifecycle
 
-Status: Pending implementation.
+Status: **Completed**. Implemented a bounding-box aware placement algorithm using `useMeasure` for capabilities inside an explicit stage-level overlay (`CapabilityBubbleContainer.tsx`).
 
-1. Move placement ownership to a stage-level overlay with explicit safe bounds,
-   or prove the existing host can expose equivalent usable bounds without
-   clipping.
-2. Measure bubble rectangles and clamp final positions with safe padding.
-3. Observe stage resize and recalculate placement.
-4. Bound long-label width and allow a readable layout.
-5. Keep concurrent bubbles separated with deterministic candidate positions
-   and a simple collision-avoidance pass.
-6. Replace short lifecycle constants with the product timing contract and
-   update tests to assert readability and terminal-state visibility.
-7. Ensure timeout produces a visible timeout/failed terminal state before
-   removal.
+1. Move placement ownership to a stage-level overlay with explicit safe bounds: Done. The capability bubbles are no longer confined within the Mascot `DraggableWrapper` clip mask, and they clamp positions to viewport boundaries.
+2. Measure bubble rectangles and clamp final positions with safe padding: Done.
+3. Observe stage resize and recalculate placement: Done. Layout responds to `viewportSize` and mascot position updates.
+4. Bound long-label width and allow a readable layout: Done. Assigned `max-w-[220px]` and `whitespace-normal` to `CapabilityBubble.tsx`.
+5. Keep concurrent bubbles separated with deterministic candidate positions and a simple collision-avoidance pass: Done. Developed a slot-filling placement algorithm handling basic collision avoidance and layout sorting by spawn time.
+6. Replace short lifecycle constants with the product timing contract: Done. Bumped durations to `MIN: 4000`, `MAX: 45000`, `TERMINAL: 3000`. Test updated.
+7. Ensure timeout produces a visible timeout/failed terminal state before removal: Done. Tested and behaviorally matched with lifecycle hooks.
 
 Verification:
 
