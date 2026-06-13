@@ -61,6 +61,7 @@ export function MainWindow() {
   const companionAudio = useCompanionAudio();
   const presentation = useCompanionPresentation({
     onVoiceDisabled: () => companionAudio.stopAudio("voice_disabled"),
+    companionAlwaysOnTop: runtimeConfig?.companion.always_on_top ?? true,
   });
   const {
     submissionLocked,

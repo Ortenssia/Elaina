@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { useManagedWindowController } from "./useManagedWindowController";
+import { useWindowLayerCoordinator } from "./useWindowLayerCoordinator";
 
 interface UseCompanionPresentationOptions {
   onVoiceDisabled?: () => void;
+  /** The companion main window configured always‑on‑top preference. */
+  companionAlwaysOnTop?: boolean;
 }
 
 export const useCompanionPresentation = ({
   onVoiceDisabled,
+  companionAlwaysOnTop = true,
 }: UseCompanionPresentationOptions = {}) => {
   const [statusText, setStatusText] = useState("连接中...");
   const [systemNotice, setSystemNotice] = useState("");
@@ -68,6 +72,14 @@ export const useCompanionPresentation = ({
   useEffect(() => {
     return () => clearSystemNoticeTimer();
   }, []);
+
+  // ── Window layer coordination ────────────────────────────────────
+  // Temporarily demote the companion always‑on‑top while Settings is
+  // open so the Settings panel is not obscured. Restore when closed.
+  useWindowLayerCoordinator({
+    settingsOpen: settingsWindow.isOpen,
+    companionAlwaysOnTop,
+  });
 
   return {
     statusText,

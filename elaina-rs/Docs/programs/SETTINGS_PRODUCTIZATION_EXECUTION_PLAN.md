@@ -857,7 +857,23 @@ cargo check --workspace
 git diff --check
 ```
 
-Native scenario:
+Automated result (2026-06-13):
+
+- **Policy**: temporarily demote the companion main window from always-on-top
+  while Settings is open; restore the user's configured state after Settings
+  closes.
+- Implemented via `useWindowLayerCoordinator` hook in
+  `Web/src/Service/useWindowLayerCoordinator.ts`, integrated into
+  `useCompanionPresentation.ts`.
+- `npm run build` passes with all checks (protocol, window-shell,
+  speech-lifecycle, release-gate, linux-compat, core-boundaries, Vite).
+- `cargo check --workspace` passes (pre-existing warnings unchanged).
+- `check-window-shell.mjs` updated: old `always_on_top: false` static check
+  replaced by the layer coordinator contract check.
+- `useWindowLayerCoordinator` captures the configured always-on-top preference
+  before demoting and restores it when Settings closes.
+
+Native scenario (pending — requires Tauri build):
 
 - Open Settings while companion always-on-top is enabled.
 - Confirm no companion, chat, badge, or control-bar surface appears above
@@ -968,6 +984,14 @@ Changed:
 - Added `disposed` guard to `onCloseRequested` async registration.
 - Escape and onCloseRequested effects now use empty dependency arrays via the
   ref pattern, preventing unnecessary re-registration.
+- Step 3: Created `useWindowLayerCoordinator` hook that temporarily demotes the
+  companion main window from always-on-top while Settings is open, then
+  restores the user's configured preference when Settings closes.
+- Integrated `useWindowLayerCoordinator` into `useCompanionPresentation.ts`,
+  passing `companionAlwaysOnTop` from the runtime config.
+- Updated `check-window-shell.mjs`: removed the insufficient
+  `settings.always_on_top: false` static check; the layer coordination check
+  (check 4) now validates the coordinator contract.
 - Restored the Acceptance/Startup sync record from V6.0 to open status for the
   Settings close and layer defects.
 
@@ -983,8 +1007,10 @@ Verified:
     `closeSettings`.
   - Check 3 (disposal-safety): `onCloseRequested` registration has the
     standard `disposed` guard.
-- TypeScript compilation, protocol boundary, speech-lifecycle, release-gate,
-  linux-compat, and core-boundaries checks all pass.
+- Step 3 result: all 4 window-shell checks pass. `npm run build` succeeds
+  (TypeScript, all checks, Vite). `cargo check --workspace` passes.
+- The old `settings.always_on_top: false` check replaced by the layer
+  coordinator contract check.
 
 Real-run result:
 
@@ -1004,6 +1030,9 @@ Problems encountered:
 - The Step 1 check 3 initially used `indexOf("onCloseRequested")` which matched
   a comment reference before the actual method call; switched to
   `indexOf("getCurrentWebviewWindow().onCloseRequested")`.
+- The Step 1 check 3 initially used `indexOf("onCloseRequested")` which matched
+  a comment reference before the actual method call; switched to
+  `indexOf("getCurrentWebviewWindow().onCloseRequested")`.
 - The pre-commit planning guard requires the planning record to be staged
   alongside governed code files, even when the plan was updated and committed
   in a prior step.
@@ -1012,14 +1041,14 @@ Remaining risks/follow-up:
 - The structural checks only prove source-code intent; native interaction on
   the debug/release/Startup artifacts remains the only definitive acceptance
   gate.
-- The existing `settings.always_on_top: false` check (line 179) still passes but
-  is architecturally insufficient; it will be replaced by the layer coordination
-  check in Step 3.
-- Step 3 (layer coordination) and Step 4 (native acceptance, startup sync)
-  remain.
+- Step 4 (native acceptance, startup sync) remains: build and launch Tauri
+  debug/release artifacts, run the full close/layer matrix with native
+  interaction, preserve evidence, and synchronize Startup.
 - The chunk-size warning from Vite is pre-existing.
+- The earlier TTS service startup/switching reliability issue and extension
+  capability display issue remain separate follow-up work.
 
-Commit: `fix(settings): unify terminal close lifecycle`.
+Commit: `fix(settings): coordinate native window layers`.
 
 ## Review Checklist
 
