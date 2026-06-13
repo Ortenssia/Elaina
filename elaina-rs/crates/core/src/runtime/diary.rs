@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::domain::life::narrative::LumosTaskKind;
 use crate::domain::life::time_awareness::TimeContext;
 use crate::runtime::AppRuntime;
-use crate::service::agent::world_artifacts::write_world_artifact_record;
+use crate::service::agent::world_artifacts::write_world_html_artifact_record;
 use crate::Result;
 
 /// HTML diary template with Elaina's theme.
@@ -303,6 +303,8 @@ impl AppRuntime {
             .unwrap_or_else(|| "Normal".to_string());
 
         let html_content = DIARY_HTML_TEMPLATE
+            .replace("{{", "{")
+            .replace("}}", "}")
             .replace("{N}", &day_number.to_string())
             .replace("{date}", &today_str)
             .replace("{day_of_week}", day_name_cn)
@@ -321,11 +323,10 @@ impl AppRuntime {
             .join("diary");
         let assets_dir = diary_dir.join("assets").join(format!("Day{}", day_number));
 
-        write_world_artifact_record(
+        write_world_html_artifact_record(
             "diary",
             &artifact_title,
             &html_content,
-            None,
             Some(&custom_filestem),
         )
         .map_err(crate::AppError::Other)?;
@@ -607,14 +608,47 @@ fn diary_day_number() -> u32 {
     let diary_dir = crate::infra::loader::paths::get_elaina_world_dir()
         .join("Artifacts")
         .join("diary");
-    if diary_dir.exists() {
-        std::fs::read_dir(&diary_dir)
-            .map(|entries| entries.filter_map(|e| e.ok()).count() as u32)
-            .unwrap_or(0)
-            + 1
-    } else {
-        1
+    next_diary_day_number(&diary_dir)
+}
+
+fn next_diary_day_number(diary_dir: &Path) -> u32 {
+    std::fs::read_dir(diary_dir)
+        .ok()
+        .into_iter()
+        .flat_map(|entries| entries.filter_map(std::result::Result::ok))
+        .filter_map(|entry| diary_day_from_path(&entry.path()))
+        .max()
+        .unwrap_or(0)
+        + 1
+}
+
+fn diary_day_from_path(path: &Path) -> Option<u32> {
+    if !matches!(
+        path.extension().and_then(|value| value.to_str()),
+        Some("md" | "html")
+    ) {
+        return None;
     }
+    path.file_stem()
+        .and_then(|value| value.to_str())
+        .and_then(|stem| stem.strip_prefix("魔女の日記Day"))
+        .and_then(|day| day.parse().ok())
+}
+
+fn artifact_created_at(content: &str) -> Option<DateTime<Utc>> {
+    let markdown_created_at = content.lines().find_map(|line| {
+        line.strip_prefix("Created: ")
+            .and_then(|value| DateTime::parse_from_rfc3339(value.trim()).ok())
+            .map(|value| value.with_timezone(&Utc))
+    });
+    markdown_created_at.or_else(|| {
+        let marker = r#"<meta name="elaina-artifact-created-at" content=""#;
+        let start = content.find(marker)? + marker.len();
+        let end = content[start..].find('"')? + start;
+        DateTime::parse_from_rfc3339(content[start..end].trim())
+            .ok()
+            .map(|value| value.with_timezone(&Utc))
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -644,17 +678,13 @@ pub(crate) fn enforce_diary_retention(
         .map_err(|error| format!("read diary artifact directory: {error}"))?;
     for entry in entries.filter_map(std::result::Result::ok) {
         let path = entry.path();
-        if !path.is_file() || path.extension().and_then(|value| value.to_str()) != Some("md") {
+        if !path.is_file() || diary_day_from_path(&path).is_none() {
             continue;
         }
         result.inspected += 1;
         let content = std::fs::read_to_string(&path)
             .map_err(|error| format!("read diary artifact '{}': {error}", path.display()))?;
-        let Some(created_at) = content.lines().find_map(|line| {
-            line.strip_prefix("Created: ")
-                .and_then(|value| DateTime::parse_from_rfc3339(value.trim()).ok())
-                .map(|value| value.with_timezone(&Utc))
-        }) else {
+        let Some(created_at) = artifact_created_at(&content) else {
             continue;
         };
         let age_months =
@@ -800,8 +830,8 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            root.join("魔女の日記Day2.md"),
-            "# current\n\nKind: diary\nCreated: 2026-01-15T00:00:00Z\n",
+            root.join("魔女の日記Day2.html"),
+            "<!DOCTYPE html><html><head><meta name=\"elaina-artifact-created-at\" content=\"2026-01-15T00:00:00Z\"></head><body>current</body></html>",
         )
         .unwrap();
         let now = DateTime::parse_from_rfc3339("2026-01-20T00:00:00Z")
@@ -813,7 +843,21 @@ mod tests {
         assert_eq!(result.removed_artifacts, 1);
         assert!(!root.join("魔女の日記Day1.md").exists());
         assert!(!assets.join("Day1").exists());
-        assert!(root.join("魔女の日記Day2.md").exists());
+        assert!(root.join("魔女の日記Day2.html").exists());
         assert!(assets.join("Day2").exists());
+    }
+
+    #[test]
+    fn diary_day_number_ignores_assets_and_uses_highest_artifact_day() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_diary_number_{}",
+            crate::interface::new_protocol_id("root")
+        ));
+        std::fs::create_dir_all(root.join("assets").join("Day14")).unwrap();
+        std::fs::write(root.join("魔女の日記Day11.html"), "<html></html>").unwrap();
+        std::fs::write(root.join("魔女の日記Day13.md"), "# diary").unwrap();
+        std::fs::write(root.join("unrelated.md"), "# unrelated").unwrap();
+
+        assert_eq!(next_diary_day_number(&root), 14);
     }
 }

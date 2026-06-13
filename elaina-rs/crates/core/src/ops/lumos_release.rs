@@ -620,7 +620,12 @@ fn verify_retention_contract(root: &Path) -> Result<LumosRetentionEvidence> {
     let result = enforce_diary_retention(&diary_dir, now, 12).map_err(AppError::Other)?;
     let kept_artifacts = std::fs::read_dir(&diary_dir)?
         .filter_map(std::result::Result::ok)
-        .filter(|entry| entry.path().extension().and_then(|value| value.to_str()) == Some("md"))
+        .filter(|entry| {
+            matches!(
+                entry.path().extension().and_then(|value| value.to_str()),
+                Some("md" | "html")
+            )
+        })
         .count();
     Ok(LumosRetentionEvidence {
         retention_months: result.retention_months,

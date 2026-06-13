@@ -480,7 +480,7 @@ export const SettingsTabLumos = ({
             <div className="grid gap-2 overflow-y-auto max-h-[360px] flex-1 pr-1">
               {lifeNarrative?.diaries && lifeNarrative.diaries.length > 0 ? (
                 lifeNarrative.diaries.map((diary) => {
-                  const datePart = diary.path.split("/").pop()?.replace(".md", "") ?? diary.title;
+                  const datePart = diary.path.split("/").pop()?.replace(/\.(?:md|html)$/i, "") ?? diary.title;
                   return (
                     <button
                       key={diary.path}
@@ -517,7 +517,7 @@ export const SettingsTabLumos = ({
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <div>
                 <h3 className="text-lg font-black text-[var(--elaina-gold)]">
-                  {selectedDiaryPath.split("/").pop()?.replace(".md", "") ?? "日记手札"}
+                  {selectedDiaryPath.split("/").pop()?.replace(/\.(?:md|html)$/i, "") ?? "日记手札"}
                 </h3>
                 <p className="mt-0.5 text-[10px] font-mono text-[var(--elaina-text-muted)]">
                   {compactPath(selectedDiaryPath)}

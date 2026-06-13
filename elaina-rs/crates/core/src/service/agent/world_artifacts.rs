@@ -26,6 +26,21 @@ struct WorldArtifactSearchHit {
     snippet: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ArtifactFormat {
+    Markdown,
+    Html,
+}
+
+impl ArtifactFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Markdown => "md",
+            Self::Html => "html",
+        }
+    }
+}
+
 pub fn write_world_artifact(
     kind: &str,
     title: &str,
@@ -62,6 +77,23 @@ pub fn write_world_artifact_record(
         content,
         source_url,
         custom_filestem,
+    )
+}
+
+pub fn write_world_html_artifact_record(
+    kind: &str,
+    title: &str,
+    content: &str,
+    custom_filestem: Option<&str>,
+) -> Result<String, String> {
+    write_world_artifact_in_world_with_format(
+        &crate::infra::loader::paths::get_elaina_world_dir(),
+        kind,
+        title,
+        content,
+        None,
+        custom_filestem,
+        ArtifactFormat::Html,
     )
 }
 
@@ -166,7 +198,7 @@ fn build_world_artifact_context_in_world(
                 Ok(serde_json::json!({
                     "path": path,
                     "kind": kind_from_artifact_path(path),
-                    "title": title_from_markdown(&content),
+                    "title": title_from_artifact(&content),
                     "content": content,
                 }))
             })
@@ -217,6 +249,26 @@ fn write_world_artifact_in_world(
     source_url: Option<&str>,
     custom_filestem: Option<&str>,
 ) -> Result<String, String> {
+    write_world_artifact_in_world_with_format(
+        world_dir,
+        kind,
+        title,
+        content,
+        source_url,
+        custom_filestem,
+        ArtifactFormat::Markdown,
+    )
+}
+
+fn write_world_artifact_in_world_with_format(
+    world_dir: &Path,
+    kind: &str,
+    title: &str,
+    content: &str,
+    source_url: Option<&str>,
+    custom_filestem: Option<&str>,
+    format: ArtifactFormat,
+) -> Result<String, String> {
     let kind = normalize_kind(kind)?;
     let title = title.trim();
     if title.is_empty() {
@@ -249,8 +301,13 @@ fn write_world_artifact_in_world(
             sanitize_title_for_file(title)
         )
     };
-    let path = unique_artifact_path(&kind_dir, &file_stem);
-    let body = render_artifact_markdown(&kind, title, content, source_url.as_deref(), now);
+    let path = unique_artifact_path(&kind_dir, &file_stem, format.extension());
+    let body = match format {
+        ArtifactFormat::Markdown => {
+            render_artifact_markdown(&kind, title, content, source_url.as_deref(), now)
+        }
+        ArtifactFormat::Html => render_artifact_html(&kind, title, content, now)?,
+    };
     std::fs::write(&path, body)
         .map_err(|error| format!("failed to write artifact file: {}", error))?;
 
@@ -285,7 +342,7 @@ fn list_world_artifacts_in_world(
             if !path.is_file() {
                 continue;
             }
-            if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
+            if !is_supported_artifact_file(&path) {
                 continue;
             }
 
@@ -502,12 +559,18 @@ fn kind_from_artifact_path(path: &str) -> Option<String> {
     }
 }
 
-fn title_from_markdown(content: &str) -> Option<String> {
-    content
+fn title_from_artifact(content: &str) -> Option<String> {
+    let markdown_title = content
         .lines()
         .find_map(|line| line.strip_prefix("# ").map(str::trim))
         .filter(|title| !title.is_empty())
-        .map(ToString::to_string)
+        .map(ToString::to_string);
+    markdown_title.or_else(|| {
+        let start = content.find("<title>")? + "<title>".len();
+        let end = content[start..].find("</title>")? + start;
+        let title = content[start..end].trim();
+        (!title.is_empty()).then(|| title.to_string())
+    })
 }
 
 fn normalize_kind(kind: &str) -> Result<String, String> {
@@ -584,23 +647,56 @@ fn render_artifact_markdown(
     body
 }
 
-fn unique_artifact_path(kind_dir: &Path, file_stem: &str) -> PathBuf {
-    let mut path = kind_dir.join(format!("{}.md", file_stem));
+fn render_artifact_html(
+    kind: &str,
+    title: &str,
+    content: &str,
+    created_at: DateTime<Utc>,
+) -> Result<String, String> {
+    let head_end = content
+        .find("<head>")
+        .map(|index| index + "<head>".len())
+        .ok_or_else(|| "HTML artifact must contain a <head> element".to_string())?;
+    let metadata = format!(
+        "\n<meta name=\"elaina-artifact-kind\" content=\"{}\">\n<meta name=\"elaina-artifact-title\" content=\"{}\">\n<meta name=\"elaina-artifact-created-at\" content=\"{}\">",
+        escape_html_attribute(kind),
+        escape_html_attribute(title),
+        created_at.to_rfc3339(),
+    );
+    let mut body = content.to_string();
+    body.insert_str(head_end, &metadata);
+    body.push('\n');
+    Ok(body)
+}
+
+fn escape_html_attribute(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn unique_artifact_path(kind_dir: &Path, file_stem: &str, extension: &str) -> PathBuf {
+    let mut path = kind_dir.join(format!("{}.{}", file_stem, extension));
     let mut counter = 1;
     while path.exists() {
-        path = kind_dir.join(format!("{}_{}.md", file_stem, counter));
+        path = kind_dir.join(format!("{}_{}.{}", file_stem, counter, extension));
         counter += 1;
     }
     path
 }
 
+fn is_supported_artifact_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("md" | "html")
+    )
+}
+
 fn read_artifact_title(path: &Path) -> Option<String> {
     let content = std::fs::read_to_string(path).ok()?;
-    content
-        .lines()
-        .find_map(|line| line.strip_prefix("# ").map(str::trim))
-        .filter(|title| !title.is_empty())
-        .map(str::to_string)
+    title_from_artifact(&content)
 }
 
 fn relative_artifact_path(world_dir: &Path, path: &Path) -> Result<String, String> {
@@ -652,6 +748,31 @@ mod tests {
         assert!(content.contains("# Example Page"));
         assert!(content.contains("Kind: web_clip"));
         assert!(content.contains("Source: https://example.com/page"));
+    }
+
+    #[test]
+    fn writes_and_lists_valid_html_artifact() {
+        let world_dir = test_world_dir("html");
+        let relative_path = write_world_artifact_in_world_with_format(
+            &world_dir,
+            "diary",
+            "Elaina's Diary",
+            "<!DOCTYPE html><html><head><title>Diary Day 1</title></head><body>Story</body></html>",
+            None,
+            Some("魔女の日記Day1"),
+            ArtifactFormat::Html,
+        )
+        .expect("write HTML artifact");
+
+        assert!(relative_path.ends_with("魔女の日記Day1.html"));
+        let content = read_world_artifact_in_world(&world_dir, &relative_path).expect("read");
+        assert!(content.starts_with("<!DOCTYPE html>"));
+        assert!(content.contains("elaina-artifact-created-at"));
+        assert!(!content.starts_with("# "));
+
+        let entries = list_world_artifacts_in_world(&world_dir, Some("diary"), 20).expect("list");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title, "Diary Day 1");
     }
 
     #[test]
