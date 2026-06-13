@@ -1173,19 +1173,53 @@ Verified:
 - Focused source scan found no additional direct null-return-then-hook pattern
   under `Web/src`.
 
-Real-run result: Previous Startup artifact failed with React `#310`; corrected
-debug/release native interaction remains pending.
+Real-run result:
 
-Startup sync result: Previous synchronization invalidated; blocked until the
-corrected Startup artifact passes the complete native matrix.
+- Previous Startup artifact failed with React `#310`.
+- Corrected debug and release executables rebuilt successfully on 2026-06-13:
+  - `target/debug/elaina-tauri.exe`
+  - `target/release/elaina-tauri.exe`
+- Full workspace verification passed:
+  - `cargo fmt --all -- --check`
+  - `cargo check --workspace`
+  - `cargo test --workspace -- --test-threads=1` (`elaina-core`: 647 passed,
+    7 ignored; `elaina-tauri`: 2 passed)
+  - `node scripts/check-planning-record.mjs`
+  - `git diff --check`
+- Native interaction acceptance remains pending. The Windows interaction helper
+  failed during connection setup with a bundled `@oai/sky` package-exports
+  error before Elaina could be operated. No alternative foreground input
+  automation was used, so the corrected build has not yet been visually proven
+  against the render, close, reopen, and layer matrix.
 
-Problems encountered: The previous acceptance treated process-level close
-behavior as sufficient and did not verify successful Settings rendering.
+Startup sync result:
 
-Remaining risks/follow-up: Build and interactively verify that the corrected
-Settings transition renders successfully before replacing Startup.
+- Previous synchronization remains invalidated.
+- Startup was intentionally not replaced because corrected native interaction
+  acceptance could not run.
+- Current artifact hashes differ, confirming that Startup still contains the
+  previously synchronized build:
+  - corrected release:
+    `1AD932B52573F3396D9A6040ACAB675C726D1A9629CC2E673E486DFDD1C07647`
+  - Startup release:
+    `A29D489F5EBFACB289FB99F94AC27FB9D18947B9780B19F35699ECE7BE47D035`
 
-Commit: `fix(settings): preserve hook order during config load`.
+Problems encountered:
+
+- The previous acceptance treated process-level close behavior as sufficient
+  and did not verify successful Settings rendering.
+- The current native acceptance attempt was blocked by the Windows interaction
+  helper before any application input could be issued.
+
+Remaining risks/follow-up:
+
+- Use a working Windows interaction session to verify that the corrected
+  Settings transition renders without `#310`.
+- Complete header close, footer close, Escape, reopen, repeated-cycle, and
+  companion-layer checks on debug and release.
+- Replace and verify Startup only after that matrix passes.
+
+Commit: `docs(settings): record blocked native acceptance`.
 
 ## Review Checklist
 
