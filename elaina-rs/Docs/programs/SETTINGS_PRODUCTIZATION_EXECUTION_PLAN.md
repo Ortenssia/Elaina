@@ -1221,6 +1221,91 @@ Remaining risks/follow-up:
 
 Commit: `docs(settings): record blocked native acceptance`.
 
+### Acceptance Reopen: Default Layout And Footer Actions
+
+Status: in progress. A user-supplied Windows screenshot on 2026-06-13 proves
+that the corrected Settings render still has three product regressions.
+
+Confirmed diagnosis:
+
+- The Phase 4 responsive grid uses `lg` (`1024px`) as the two-column threshold,
+  while the managed Settings window intentionally opens at `700x580`. The
+  default window therefore always collapses into the stacked narrow layout,
+  placing the full chapter list above the active settings page.
+- The unified close lifecycle calls `WebviewWindow.destroy()`, but
+  `crates/tauri/capabilities/default.json` grants `allow-close` and does not
+  grant `core:window:allow-destroy`. The visible close buttons reach an
+  unauthorized terminal operation.
+- `SettingsWindow` passes `showSystemNotice: () => {}` into
+  `useSettingsController`. The save action can run, but the Settings window
+  suppresses every success/failure notice, making `铭刻设定` appear inert.
+
+Scope:
+
+- Restore the compact default Settings window to a usable two-column chapter
+  and active-page layout.
+- Authorize the terminal `destroy()` operation used by the unified close
+  coordinator, await it, and expose close failures instead of silently
+  remaining open.
+- Render Settings-local operation notices so save success and failure are
+  visible inside the managed window.
+- Extend `check-window-shell.mjs` to guard the default layout, destroy
+  capability, and non-noop Settings notice channel.
+
+Affected surfaces:
+
+- `Web/src/UI/SettingsPanel.tsx`
+- `Web/src/App.tsx`
+- `Web/scripts/check-window-shell.mjs`
+- `crates/tauri/capabilities/default.json`
+
+Path/OS compatibility check:
+
+- No path behavior changes.
+- `core:window:allow-destroy` is a Tauri desktop capability and is declared for
+  the existing `main`, `settings`, and `platform` window set.
+- Layout behavior remains CSS-only and platform independent.
+
+Implementation steps:
+
+1. Restore the default compact window to a fixed two-column content grid.
+2. Add a Settings-local notice channel and render non-interactive feedback
+   above the footer actions.
+3. Grant and verify the Tauri destroy capability; await terminal destruction
+   and recover the close guard if destruction fails.
+4. Add maintained window-shell checks for all three regressions.
+
+Verification:
+
+- `npm --prefix Web run check:window-shell`
+- `npm --prefix Web run build`
+- `cargo check --workspace`
+- `cargo test --workspace -- --test-threads=1`
+- `node scripts/check-planning-record.mjs`
+- `git diff --check`
+
+Real-run plan:
+
+- Rebuild debug and release.
+- Open Settings at its default size and confirm the chapter list and active page
+  remain side by side.
+- Click `铭刻设定` and observe visible success/failure feedback.
+- Close with header `×`, footer `合上书本`, Escape, and native close; reopen
+  between each path.
+
+Startup sync plan:
+
+- Do not replace Startup until the corrected build completes the native
+  interaction matrix.
+
+Rollback/follow-up risks:
+
+- A working Windows interaction session is still required for final native
+  acceptance.
+- Very narrow user-resized Settings windows may require a dedicated compact
+  navigation design later; the broken default-size stacking behavior must not
+  be retained as that fallback.
+
 ## Review Checklist
 
 For every PR or local change set:
