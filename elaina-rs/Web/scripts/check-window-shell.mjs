@@ -9,6 +9,12 @@ const tauri = (...parts) =>
 const tauriConfig = JSON.parse(
   readFileSync(join(webRoot, "..", "crates", "tauri", "tauri.conf.json"), "utf8"),
 );
+const defaultCapability = JSON.parse(
+  readFileSync(
+    join(webRoot, "..", "crates", "tauri", "capabilities", "default.json"),
+    "utf8",
+  ),
+);
 
 const files = {
   app: src("App.tsx"),
@@ -195,6 +201,17 @@ if (!/settings:\s*\{[\s\S]*?width:\s*700,[\s\S]*?height:\s*580/.test(files.manag
   violations.push("settings window must remain compact (700x580)");
 }
 
+if (
+  !/grid-cols-\[230px_minmax\(0,1fr\)\]/.test(files.settingsPanel) ||
+  /max-lg:grid-cols-1/.test(files.settingsPanel)
+) {
+  violations.push("default compact Settings window must keep chapter navigation and active page in two columns");
+}
+
+if (!/noticeText=\{settingsNotice\}/.test(files.app) || /showSystemNotice:\s*\(\)\s*=>\s*\{\}/.test(files.app)) {
+  violations.push("Settings window must expose operation success and failure notices instead of using a no-op notice channel");
+}
+
 if (!/platform:\s*\{[\s\S]*?always_on_top:\s*true/.test(files.managedWindows)) {
   violations.push("dialogue platform topmost behavior changed unexpectedly");
 }
@@ -205,6 +222,14 @@ if (!/platform:\s*\{[\s\S]*?always_on_top:\s*true/.test(files.managedWindows)) {
 //    close request), but destroy() (which terminally closes the window).
 if (/onCloseRequested[\s\S]{0,500}\.finally\([\s\S]{0,100}\.close\(\)/.test(files.app)) {
   violations.push("Settings onCloseRequested must call destroy(), not close(), to avoid recursive close cycles");
+}
+
+if (!defaultCapability.permissions?.includes("core:window:allow-destroy")) {
+  violations.push("Settings terminal close uses destroy(), so the default Tauri capability must grant core:window:allow-destroy");
+}
+
+if (!/await\s+getCurrentWebviewWindow\(\)\.destroy\(\)/.test(files.app)) {
+  violations.push("Settings close coordinator must await terminal window destruction and expose failures");
 }
 
 // 2. cancelWardrobePreview must appear only once across all close entry

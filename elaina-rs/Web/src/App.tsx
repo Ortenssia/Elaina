@@ -541,15 +541,33 @@ export function MainWindow() {
 function SettingsWindow() {
   const runtime = useRuntimeSnapshot();
   const closingRef = React.useRef(false);
+  const noticeTimerRef = React.useRef<number | undefined>(undefined);
+  const [settingsNotice, setSettingsNotice] = useState("");
   const { setCurrentSkinPath, setRuntimeConfig, setSelectedSkinPath } = runtime;
   const { confirmAction, ConfirmDialog } = useConfirmable();
+  const showSettingsNotice = useCallback((text: string, durationMs = 3000) => {
+    setSettingsNotice(text);
+    if (noticeTimerRef.current !== undefined) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setSettingsNotice("");
+      noticeTimerRef.current = undefined;
+    }, durationMs);
+  }, []);
   const settingsController = useSettingsController({
     runtime,
     showSettings: true,
     setMascotMood: () => {},
-    showSystemNotice: () => {},
+    showSystemNotice: showSettingsNotice,
     confirmAction,
   });
+
+  useEffect(() => () => {
+    if (noticeTimerRef.current !== undefined) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+  }, []);
 
   // ── Unified close coordinator ─────────────────────────────────────
   // All close entry points (header ×, footer 合上书本, Escape, native
@@ -558,16 +576,21 @@ function SettingsWindow() {
     if (closingRef.current) return;
     closingRef.current = true;
     try {
-      await settingsController.appearance.cancelWardrobePreview();
+      try {
+        await settingsController.appearance.cancelWardrobePreview();
+      } catch (err) {
+        console.error("Settings: wardrobe preview cancellation failed:", err);
+        // Never trap the user in an unclosable Settings window.
+      }
+      // Use destroy() to terminate the window without emitting another
+      // close-request (close() would re-trigger onCloseRequested).
+      await getCurrentWebviewWindow().destroy();
     } catch (err) {
-      console.error("Settings: wardrobe preview cancellation failed:", err);
-      // Never trap the user in an unclosable Settings window.
+      closingRef.current = false;
+      console.error("Settings: failed to destroy managed window:", err);
+      showSettingsNotice(`无法合上设定书: ${err}`, 5000);
     }
-    // Use destroy() to terminate the window without emitting another
-    // close-request (close() would re-trigger onCloseRequested).
-    const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-    getCurrentWebviewWindow().destroy();
-  }, [settingsController.appearance]);
+  }, [settingsController.appearance, showSettingsNotice]);
 
   // Stable ref so effects never need to re-register on callback change.
   const closeSettingsRef = React.useRef(closeSettings);
@@ -690,6 +713,7 @@ function SettingsWindow() {
         sections={settingsPanel.sections}
         runtime={settingsPanel.runtime}
         settingsTab={settingsPanel.settingsTab}
+        noticeText={settingsNotice}
         registeredProviders={settingsPanel.registeredProviders}
         registeredCapabilities={settingsPanel.registeredCapabilities}
         platformCompatibility={settingsPanel.platformCompatibility}

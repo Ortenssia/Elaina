@@ -115,6 +115,7 @@ interface SettingsPanelProps {
   sections: SettingsSections;
   runtime: SettingsRuntimeData;
   settingsTab: SettingsTab;
+  noticeText?: string;
   registeredProviders: ProviderDescriptor[];
   registeredCapabilities: CapabilityDescriptor[];
   platformCompatibility: PlatformSupportSnapshot | null;
@@ -361,7 +362,7 @@ function renderTabContent(
 export default function SettingsPanel(props: SettingsPanelProps) {
   const [developerMode, setDeveloperMode] = useState(false);
   const {
-    sections, runtime, settingsTab,
+    sections, runtime, settingsTab, noticeText,
     registeredProviders, registeredCapabilities,
     platformCompatibility, ttsProviderMatrix, actions,
   } = props;
@@ -416,8 +417,8 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         </div>
       </h3>
 
-      <div className="grid min-h-0 flex-1 max-lg:grid-cols-1 lg:grid-cols-[230px_minmax(0,1fr)] gap-4">
-        <aside className="min-h-0 overflow-y-auto max-lg:max-h-48 rounded-2xl border border-white/10 bg-[#120d20]/55 p-3 shadow-[inset_0_0_24px_rgba(248,216,122,0.04)]">
+      <div className="grid min-h-0 flex-1 grid-cols-[230px_minmax(0,1fr)] gap-4">
+        <aside className="min-h-0 overflow-y-auto rounded-2xl border border-white/10 bg-[#120d20]/55 p-3 shadow-[inset_0_0_24px_rgba(248,216,122,0.04)]">
           <div className="mb-3 rounded-xl border border-[var(--elaina-gold)]/20 bg-[var(--elaina-gold)]/10 px-3 py-2">
             <div className="text-xs font-bold text-[var(--elaina-gold)]">设定章节</div>
             <div className="text-[11px] leading-5 text-[var(--elaina-text-muted)]">像翻书一样切换，不把所有咒式摊在一页。</div>
@@ -496,8 +497,18 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         </main>
       </div>
 
-      <div className="flex border-t border-[var(--elaina-border-glass)] pt-4 mt-auto justify-between gap-3">
+      {noticeText ? (
+        <div
+          className="pointer-events-none absolute bottom-[4.75rem] left-1/2 z-30 max-w-[80%] -translate-x-1/2 rounded-xl border border-[var(--elaina-border-glass)] bg-[#100b1d]/95 px-4 py-2 text-center text-xs font-semibold text-[var(--elaina-text-main)] shadow-xl"
+          role="status"
+        >
+          {noticeText}
+        </div>
+      ) : null}
+
+      <div className="relative z-20 flex border-t border-[var(--elaina-border-glass)] pt-4 mt-auto justify-between gap-3" data-no-drag>
         <button
+          type="button"
           onClick={actions.onSaveRuntimeConfig}
           disabled={!runtimeConfig}
           className="px-6 py-2 text-sm font-bold text-white bg-emerald-600/90 hover:bg-emerald-500 hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:hover:scale-100 rounded-xl transition-all duration-300 shadow-[0_4px_12px_rgba(5,150,105,0.3)] hover:shadow-[0_0_16px_rgba(16,185,129,0.5)] tracking-wider"
@@ -508,6 +519,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         <div className="flex gap-2">
           {!platformCompatibility?.tray_online && actions.onQuitApp && (
             <button
+              type="button"
               onClick={actions.onQuitApp}
               className="px-6 py-2 text-sm font-bold text-white bg-red-700/90 hover:bg-red-600 hover:scale-[1.02] active:scale-[0.98] rounded-xl transition-all duration-300 shadow-[0_4px_12px_rgba(220,38,38,0.3)] hover:shadow-[0_0_16px_rgba(239,68,68,0.5)] tracking-wider"
             >
@@ -516,6 +528,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
             </button>
           )}
           <button
+            type="button"
             onClick={actions.onClose}
             className="px-6 py-2 text-sm font-bold text-white bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] hover:brightness-110 hover:scale-[1.02] active:scale-[0.98] rounded-xl transition-all duration-300 shadow-[0_4px_12px_rgba(124,92,191,0.4)] hover:shadow-[0_0_20px_rgba(196,168,245,0.6)] tracking-wider"
           >

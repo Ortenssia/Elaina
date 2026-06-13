@@ -1223,8 +1223,9 @@ Commit: `docs(settings): record blocked native acceptance`.
 
 ### Acceptance Reopen: Default Layout And Footer Actions
 
-Status: in progress. A user-supplied Windows screenshot on 2026-06-13 proves
-that the corrected Settings render still has three product regressions.
+Status: implemented; native interaction acceptance pending. A user-supplied
+Windows screenshot on 2026-06-13 proves that the corrected Settings render
+still had three product regressions.
 
 Confirmed diagnosis:
 
@@ -1305,6 +1306,67 @@ Rollback/follow-up risks:
 - Very narrow user-resized Settings windows may require a dedicated compact
   navigation design later; the broken default-size stacking behavior must not
   be retained as that fallback.
+
+Result record:
+
+Changed:
+
+- Restored the managed Settings default layout to a fixed chapter/sidebar and
+  active-page two-column grid. Removed the `lg` breakpoint that incorrectly
+  treated the intentional `700px` default window as a narrow stacked layout.
+- Granted `core:window:allow-destroy`, awaited the terminal destroy operation,
+  refreshed the generated capability schema, and reset the close guard with a
+  visible notice if destruction fails.
+- Replaced the Settings managed window's no-op notice callback with a local,
+  timed notice channel. Save success/failure and close failure are now visible
+  inside Settings.
+- Kept the footer above scrollable content, marked footer controls as explicit
+  buttons, and made the operation notice non-interactive.
+- Extended `check-window-shell.mjs` to reject the broken default stacked
+  layout, a missing destroy capability, an unawaited terminal destroy, and a
+  no-op Settings notice channel.
+
+Verified:
+
+- `npm --prefix Web run check:window-shell`: passed.
+- `npm --prefix Web run build`: passed, including TypeScript, protocol,
+  window-shell, speech-lifecycle, release-gate, Linux-compatibility,
+  core-boundary, and Vite checks.
+- `cargo check --workspace`: passed with existing warnings.
+- `cargo test --workspace -- --test-threads=1`: passed (`elaina-core`: 647
+  passed, 7 ignored; `elaina-tauri`: 2 passed).
+- Corrected debug and release executables rebuilt successfully.
+
+Real-run result:
+
+- Native interaction acceptance remains pending. The Windows interaction
+  helper again failed during setup with its bundled `@oai/sky` package-exports
+  error before any Elaina input could be issued.
+- The new build has therefore not been claimed as manually click-tested.
+
+Startup sync result:
+
+- Not synchronized. Startup remains unchanged until the default-layout, save
+  feedback, and close/reopen matrix can be exercised through real native
+  interaction.
+
+Problems encountered:
+
+- The earlier close repair changed the terminal operation from `close()` to
+  `destroy()` but did not add the matching Tauri capability.
+- The earlier visual polish used a breakpoint larger than the managed window's
+  default width.
+- The Settings-specific controller suppressed all operation feedback through a
+  no-op notice callback.
+
+Remaining risks/follow-up:
+
+- Complete native debug/release acceptance when the Windows interaction helper
+  is available, then synchronize and verify Startup.
+- Design a deliberate narrow-window navigation mode separately if Settings
+  must support widths below its compact default.
+
+Commit: `fix(settings): restore usable layout and footer actions`.
 
 ## Review Checklist
 
