@@ -12,6 +12,7 @@ import { shouldArmLongHoverGreeting } from "../src/Service/hoverGreetingPolicy.t
 import {
   fetchedModelsForProvider,
   LOCAL_TTS_PROVIDERS,
+  normalizeEmotionDecorationStyle,
   preferredModelForProvider,
 } from "../src/Service/tts.ts";
 import {
@@ -140,6 +141,9 @@ assert.deepEqual(visibleIntimacyUpdates, [99.8]);
 assert.equal(shouldApplyVoiceSyncReveal("voice_sync"), true);
 assert.equal(shouldApplyVoiceSyncReveal("instant"), false);
 assert.equal(shouldApplyVoiceSyncReveal(undefined), false);
+assert.equal(normalizeEmotionDecorationStyle(undefined, true), "natural");
+assert.equal(normalizeEmotionDecorationStyle(undefined, false), "restrained");
+assert.equal(normalizeEmotionDecorationStyle("lively", false), "lively");
 
 const scannedTtsModels = {
   "style-bert-vits2-jpextra": ["Elaina/Elaina_e100_s41000", "default"],

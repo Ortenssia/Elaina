@@ -1,12 +1,14 @@
 import React from "react";
 import {
   INTERACTION_LANGUAGE_OPTIONS,
+  EMOTION_DECORATION_STYLE_OPTIONS,
   isGptSovitsProvider,
   parseGptSovitsModel,
   joinGptSovitsModel,
   gptWeightOptions,
   sovitsWeightOptions,
   normalizeTtsProvider,
+  normalizeEmotionDecorationStyle,
   ttsProviderLookupKeys,
   type RuntimeConfig,
   type ModelRoute,
@@ -1025,15 +1027,31 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 <option value="zh">中文</option>
                 <option value="en">English</option>
               </select>
-              <div className="text-[var(--elaina-text-muted)]">情绪修饰</div>
-              <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)]">
-                <input
-                  type="checkbox"
-                  checked={runtimeConfig.companion.display_emotion_decoration ?? true}
-                  onChange={(e) => onUpdateCompanion({ display_emotion_decoration: e.target.checked })}
-                />
-                <span>允许颜文字/Emoji/情绪词显示</span>
-              </label>
+              <div className="text-[var(--elaina-text-muted)]">情绪表达风格</div>
+              <div className="flex flex-col gap-1.5">
+                <select
+                  value={normalizeEmotionDecorationStyle(
+                    runtimeConfig.companion.emotion_decoration_style,
+                    runtimeConfig.companion.display_emotion_decoration ?? true,
+                  )}
+                  onChange={(e) => {
+                    const style = normalizeEmotionDecorationStyle(e.target.value);
+                    onUpdateCompanion({
+                      emotion_decoration_style: style,
+                      display_emotion_decoration: style !== "restrained",
+                    });
+                  }}
+                  className={modelInputClass}
+                  title="控制模型生成颜文字、Emoji 和情绪语气的积极程度"
+                >
+                  {EMOTION_DECORATION_STYLE_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+                <span className="text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+                  克制会清理修饰；自然会偶尔使用；活泼会在每次回复中加入 1-2 个合适的颜文字或 Emoji。
+                </span>
+              </div>
               <div className="text-[var(--elaina-text-muted)]">引擎回退</div>
               <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)]">
                 <input

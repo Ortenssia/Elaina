@@ -147,6 +147,10 @@ pub struct CompanionConfig {
     /// Whether to include emoji/kaomoji/emotional decorations in bubble text.
     #[serde(default = "default_true_bool")]
     pub display_emotion_decoration: bool,
+    /// Product-level emotion decoration style. Missing values use the legacy
+    /// display_emotion_decoration boolean for backward compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emotion_decoration_style: Option<String>,
     /// Whether to attempt fallback to a backup TTS engine when the primary fails.
     #[serde(default = "default_true_bool")]
     pub tts_cross_engine_fallback: bool,
@@ -174,7 +178,20 @@ impl Default for CompanionConfig {
             display_subtitle_enabled: true,
             display_subtitle_language: default_display_subtitle_language(),
             display_emotion_decoration: true,
+            emotion_decoration_style: Some("natural".into()),
             tts_cross_engine_fallback: true,
+        }
+    }
+}
+
+impl CompanionConfig {
+    pub fn effective_emotion_decoration_style(&self) -> &'static str {
+        match self.emotion_decoration_style.as_deref() {
+            Some("restrained") => "restrained",
+            Some("natural") => "natural",
+            Some("lively") => "lively",
+            _ if self.display_emotion_decoration => "natural",
+            _ => "restrained",
         }
     }
 }
@@ -470,6 +487,7 @@ companion:
   display_subtitle_enabled: true      # Show subtitle in bubble
   display_subtitle_language: ja       # Subtitle language (zh/ja/en)
   display_emotion_decoration: true    # Allow emoji/kaomoji in bubble
+  emotion_decoration_style: natural   # restrained/natural/lively
   interaction_language: zh
   interactive_mode: false
   mic_mode: quick
@@ -659,7 +677,34 @@ mod tests {
         assert!(config.display_subtitle_enabled);
         assert_eq!(config.display_subtitle_language, "ja");
         assert!(config.display_emotion_decoration);
+        assert_eq!(config.emotion_decoration_style, None);
+        assert_eq!(config.effective_emotion_decoration_style(), "natural");
         assert!(config.tts_cross_engine_fallback);
+    }
+
+    #[test]
+    fn legacy_emotion_decoration_false_resolves_to_restrained() {
+        let yaml = "display_emotion_decoration: false\n";
+        let config: CompanionConfig = serde_yaml::from_str(yaml).unwrap();
+
+        assert_eq!(config.emotion_decoration_style, None);
+        assert_eq!(config.effective_emotion_decoration_style(), "restrained");
+    }
+
+    #[test]
+    fn explicit_emotion_decoration_style_overrides_legacy_boolean() {
+        let yaml = "display_emotion_decoration: false\nemotion_decoration_style: lively\n";
+        let config: CompanionConfig = serde_yaml::from_str(yaml).unwrap();
+
+        assert_eq!(config.effective_emotion_decoration_style(), "lively");
+    }
+
+    #[test]
+    fn invalid_emotion_decoration_style_uses_legacy_boolean() {
+        let yaml = "display_emotion_decoration: true\nemotion_decoration_style: excessive\n";
+        let config: CompanionConfig = serde_yaml::from_str(yaml).unwrap();
+
+        assert_eq!(config.effective_emotion_decoration_style(), "natural");
     }
 
     #[test]
@@ -683,6 +728,14 @@ mod tests {
         assert_eq!(
             reloaded.display_emotion_decoration,
             config.display_emotion_decoration
+        );
+        assert_eq!(
+            reloaded.emotion_decoration_style,
+            config.emotion_decoration_style
+        );
+        assert_eq!(
+            reloaded.effective_emotion_decoration_style(),
+            config.effective_emotion_decoration_style()
         );
         assert_eq!(
             reloaded.tts_cross_engine_fallback,

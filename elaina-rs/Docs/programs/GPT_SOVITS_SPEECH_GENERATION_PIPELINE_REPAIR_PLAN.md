@@ -1770,3 +1770,154 @@ Commit:
 - Phase 5: `b01f807` — fix(tts): add per-engine model config, negation detection, and fallback audit fixes
 - Diagnostics + transcript: (to be committed)
 - Phase 6: feat: implement trilingual synthesis, subtitle UI, and fix app init race condition
+
+## Follow-up: Productize Emotion Decoration Generation
+
+Status:
+
+- Implemented; automated verification passed.
+
+Scope:
+
+- Replace the misleading display-only emotion-decoration toggle with a
+  three-level response style that controls both LLM generation and bubble
+  display.
+- Preserve compatibility with existing configurations that only contain
+  `display_emotion_decoration`.
+- Keep emoji, kaomoji, parenthetical reactions, and similar decorations out of
+  TTS voice text regardless of the selected display style.
+
+Product behavior:
+
+- `restrained`: do not generate decorations and strip any that still arrive in
+  display text.
+- `natural`: allow at most one context-appropriate decoration occasionally;
+  do not require one in every response.
+- `lively`: require one or two context-appropriate decorations in display
+  regions while keeping the response readable.
+
+Affected surfaces:
+
+- `CompanionConfig` serialization, defaults, compatibility resolution, and
+  tests.
+- Dialogue prompt construction for the three generation styles.
+- Frontend runtime config types, Settings UI, turn option freezing, and bubble
+  rendering.
+- Frontend structural regression checks for product labels and legacy-toggle
+  removal.
+
+Path/OS compatibility check:
+
+- No path or platform-specific behavior changes.
+- The new setting is a portable optional string field in the existing runtime
+  configuration.
+
+Implementation steps:
+
+1. Add an optional `emotion_decoration_style` field and resolve missing or
+   invalid values through the existing boolean setting.
+2. Inject an explicit generation contract into every dialogue prompt while
+   keeping `VOICE` decoration-free.
+3. Replace the checkbox with a `克制 / 自然 / 活泼` selector and explanatory
+   copy.
+4. Freeze the effective style at turn start and strip display decorations only
+   in restrained mode.
+5. Add backend and frontend regression coverage.
+
+Verification:
+
+- Focused config compatibility and prompt-builder tests.
+- Focused dialogue parser and TTS preflight tests.
+- `npm --prefix Web run build`.
+- `cargo check --workspace`.
+- Debug and release Tauri builds.
+- `git diff --check`.
+
+Real-run plan:
+
+- Launch the rebuilt desktop application and confirm the Settings selector is
+  present.
+- Exercise restrained, natural, and lively dialogue turns when native
+  interaction tooling is available.
+- Confirm display behavior changes while synthesized voice remains free of
+  decorations.
+
+Startup sync plan:
+
+- Do not synchronize Startup until native Settings and dialogue interaction
+  acceptance succeeds.
+
+Rollback/follow-up risks:
+
+- LLM compliance remains probabilistic in natural mode by design; lively mode
+  provides an explicit generation requirement for every display language.
+- Existing configurations with `display_emotion_decoration: false` must resolve
+  to restrained until the user selects a new style.
+- The legacy boolean remains temporarily serialized for compatibility and can
+  be removed only in a future schema migration.
+
+### Result Record
+
+Status:
+
+- Implemented and automated verification passed.
+- Native click-through acceptance remains blocked by the Windows automation
+  runtime, so Startup synchronization was intentionally not performed.
+
+Implemented:
+
+- Added the optional `emotion_decoration_style` setting with
+  `restrained / natural / lively` values.
+- Preserved legacy compatibility: an absent or invalid style resolves through
+  `display_emotion_decoration`, with `false` mapping to `restrained`.
+- Replaced the display-only checkbox with the product-facing
+  `克制 / 自然 / 活泼` selector.
+- Added explicit prompt contracts for all three styles and removed the older
+  ambiguous "emoji follows affinity" instruction.
+- Frozen the effective style at dialogue-turn start.
+- Kept natural and lively decorations in display text, while restrained mode
+  removes decorations that the model still emits.
+- Kept `VOICE` and the TTS preflight path decoration-free for every style.
+
+Verification results:
+
+- `cargo fmt --all -- --check`: passed.
+- `git diff --check -- elaina-rs`: passed.
+- `npm --prefix Web run check:tts-regression`: passed.
+- `npm --prefix Web run build`: passed.
+- `cargo check --workspace`: passed with pre-existing warnings.
+- `cargo test --workspace -- --test-threads=1`: passed
+  (`657 passed; 7 ignored`, plus `2 passed` in the Tauri test target).
+- `cargo build` from `crates/tauri`: passed.
+- `cargo build --release` from `crates/tauri`: passed.
+- The release executable remained alive through a 15-second startup smoke
+  check. The speech-service process tree created by that check was identified
+  and stopped afterward.
+
+Problems encountered:
+
+- A Node regression check could not directly import the TypeScript dialogue
+  module because its extensionless internal import is not supported by the
+  native Node loader. The check was kept structural, while runtime behavior is
+  covered by TypeScript compilation and Rust prompt/config tests.
+- Windows native interaction could not start because the bundled automation
+  runtime reported an `@oai/sky` package-export mismatch. No coordinate-based
+  fallback was used, so selector clicking, saving, closing, and a real lively
+  LLM turn are not claimed as accepted.
+
+Remaining risks:
+
+- Natural-mode decoration frequency remains probabilistic by product design.
+- Lively-mode compliance is strongly prompted but still depends on the selected
+  LLM following the response contract.
+- Native Settings interaction and a real dialogue turn should be rerun when
+  Windows automation is available.
+
+Startup sync:
+
+- Not synchronized. The existing Startup executable remains unchanged until
+  native Settings and dialogue acceptance succeeds.
+
+Commit name:
+
+- `feat(dialogue): add emotion expression styles`

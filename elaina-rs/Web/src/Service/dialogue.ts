@@ -1,4 +1,9 @@
-import { isGptSovitsProvider, isJapaneseOnlyTtsProvider } from "./tts";
+import {
+  isGptSovitsProvider,
+  isJapaneseOnlyTtsProvider,
+  normalizeEmotionDecorationStyle,
+  type EmotionDecorationStyle,
+} from "./tts";
 
 export const renderInteractionText = (
   _mode: string,
@@ -8,7 +13,7 @@ export const renderInteractionText = (
   primaryLang: string = "zh",
   subtitleEnabled: boolean = true,
   subtitleLang: string = "ja",
-  emotionDecoration: boolean = true,
+  emotionDecorationStyle: EmotionDecorationStyle | string = "natural",
 ): { text: string; subtitle?: string } => {
   let primaryText = primaryLang === "ja" ? ja || zh : primaryLang === "en" ? en || ja || zh : zh || ja;
   let subtitleText = subtitleLang === "ja" ? ja : subtitleLang === "en" ? en : zh;
@@ -17,7 +22,7 @@ export const renderInteractionText = (
   if (!subtitleEnabled) subtitleText = "";
   if (primaryText === subtitleText) subtitleText = "";
 
-  if (!emotionDecoration) {
+  if (normalizeEmotionDecorationStyle(emotionDecorationStyle) === "restrained") {
     primaryText = stripEmotion(primaryText);
     subtitleText = subtitleText ? stripEmotion(subtitleText) : "";
   }

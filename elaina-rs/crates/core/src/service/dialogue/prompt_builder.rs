@@ -141,6 +141,23 @@ pub fn build_dialogue_prompt_with_time_context(
         voice_language_label(voice_lang)
     ));
 
+    system_prompt.push_str("\n\n## 情绪表达风格\n");
+    match config.companion.effective_emotion_decoration_style() {
+        "restrained" => system_prompt.push_str(
+            "- 当前风格为「克制」。在【ZH】【JA】【EN】显示文本中不要使用 Emoji、颜文字、波浪号或括号式情绪/动作描写；用自然措辞表达情绪。\n\
+             - 【VOICE】同样不得包含上述修饰。",
+        ),
+        "lively" => system_prompt.push_str(
+            "- 当前风格为「活泼」。每次回复必须选择 1-2 种符合当前心情和亲密度的 Emoji 或颜文字，并在【ZH】【JA】【EN】三个显示段落中各自加入相同或语义对应的修饰；不要堆砌，不要影响可读性。\n\
+             - 可以使用简短情绪语气词，但动作仍应通过【ACTION】表达。\n\
+             - 【VOICE】必须保持纯朗读文本，不得包含 Emoji、颜文字、括号注释或动作描写。",
+        ),
+        _ => system_prompt.push_str(
+            "- 当前风格为「自然」。仅在情境、心情与亲密度合适时，偶尔在【ZH】【JA】【EN】显示文本中加入最多 1 个 Emoji 或颜文字；不要求每次出现，也不要堆砌。\n\
+             - 【VOICE】必须保持纯朗读文本，不得包含 Emoji、颜文字、括号注释或动作描写。",
+        ),
+    }
+
     if voice_lang == "en" {
         system_prompt.push_str("\n\n## 核心响应约束\n\
             1. 格式严格：【MOOD】→【ACTION】→【ZH】→【JA】→【EN】→【VOICE】；必须依次输出所有段。\n\
@@ -150,8 +167,7 @@ pub fn build_dialogue_prompt_with_time_context(
             5. 【EN】必须是一句或多句完整英语，字数60-120，字词和语义与【ZH】/【JA】保持完全一致\n\
             6. 【VOICE】是专门的语音输出区域：必须适合朗读，不含 Markdown、emoji、括号注释或动作描写；\
             语义与显示文本一致但措辞可独立组织；使用当前语音输出语言（英语）书写\n\
-            7. 表情符号基于好感度\n\
-            8. 如果你无法组织日语或英语，也必须输出可朗读、语义一致的内容，不能用占位符");
+            7. 如果你无法组织日语或英语，也必须输出可朗读、语义一致的内容，不能用占位符");
     } else {
         system_prompt.push_str("\n\n## 核心响应约束\n\
             1. 格式严格：【MOOD】→【ACTION】→【ZH】→【JA】→【EN】→【VOICE】；必须依次输出所有段。\n\
@@ -162,8 +178,7 @@ pub fn build_dialogue_prompt_with_time_context(
             6. 【EN】必须是一句或多句完整英语，字数60-120，字词和语义与【ZH】/【JA】保持完全一致\n\
             7. 【VOICE】是专门的语音输出区域：必须适合朗读，不含 Markdown、emoji、括号注释或动作描写；\
             语义与显示文本一致但措辞可独立组织；使用当前语音输出语言书写\n\
-            8. 表情符号基于好感度\n\
-            9. 如果你无法组织日语或英语，也必须输出可朗读、语义一致的内容，不能用占位符");
+            8. 如果你无法组织日语或英语，也必须输出可朗读、语义一致的内容，不能用占位符");
     }
 
     system_prompt.push_str("\n\n## 行为控制与工具调用约束 (CRITICAL)\n\
@@ -472,5 +487,58 @@ mod tests {
         );
 
         assert!(!prompt.system_prompt.contains("中断提示"));
+    }
+
+    #[test]
+    fn prompt_injects_restrained_emotion_decoration_contract() {
+        let mut config = RuntimeConfig::default();
+        config.companion.emotion_decoration_style = Some("restrained".into());
+        let prompt = build_dialogue_prompt_with_time_context(
+            &config,
+            "Base persona",
+            &empty_memory_context(),
+            "你好",
+            "",
+            "",
+            &TimeContext::default(),
+        );
+
+        assert!(prompt.system_prompt.contains("当前风格为「克制」"));
+        assert!(prompt.system_prompt.contains("不要使用 Emoji"));
+    }
+
+    #[test]
+    fn prompt_injects_natural_emotion_decoration_contract() {
+        let prompt = build_dialogue_prompt_with_time_context(
+            &RuntimeConfig::default(),
+            "Base persona",
+            &empty_memory_context(),
+            "你好",
+            "",
+            "",
+            &TimeContext::default(),
+        );
+
+        assert!(prompt.system_prompt.contains("当前风格为「自然」"));
+        assert!(prompt.system_prompt.contains("不要求每次出现"));
+    }
+
+    #[test]
+    fn prompt_injects_lively_emotion_decoration_contract() {
+        let mut config = RuntimeConfig::default();
+        config.companion.emotion_decoration_style = Some("lively".into());
+        let prompt = build_dialogue_prompt_with_time_context(
+            &config,
+            "Base persona",
+            &empty_memory_context(),
+            "你好",
+            "",
+            "",
+            &TimeContext::default(),
+        );
+
+        assert!(prompt.system_prompt.contains("当前风格为「活泼」"));
+        assert!(prompt.system_prompt.contains("必须选择 1-2 种"));
+        assert!(prompt.system_prompt.contains("三个显示段落中各自加入"));
     }
 }

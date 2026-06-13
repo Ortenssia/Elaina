@@ -36,6 +36,7 @@ import {
   CAPABILITY_BUBBLE_TERMINAL_VISIBLE_MS,
   capabilityBubbleRemovalDelay,
 } from "./Service/capabilityBubbleLifecycle";
+import { normalizeEmotionDecorationStyle } from "./Service/tts";
 
 const BUILD_MARK = "rs-ui-2026-05-26-voice-interactive";
 
@@ -282,7 +283,10 @@ export function MainWindow() {
     displayPrimaryLanguage: runtimeConfig?.companion.display_primary_language ?? "zh",
     displaySubtitleEnabled: runtimeConfig?.companion.display_subtitle_enabled ?? true,
     displaySubtitleLanguage: runtimeConfig?.companion.display_subtitle_language ?? "ja",
-    displayEmotionDecoration: runtimeConfig?.companion.display_emotion_decoration ?? true,
+    emotionDecorationStyle: normalizeEmotionDecorationStyle(
+      runtimeConfig?.companion.emotion_decoration_style,
+      runtimeConfig?.companion.display_emotion_decoration ?? true,
+    ),
   });
 
   const scheduleBubbleHide = (durationMs?: number) => {

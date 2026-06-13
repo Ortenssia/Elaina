@@ -28,6 +28,7 @@ export type TtsModelCatalogEntry =
     };
 
 export type InteractionLanguage = "zh" | "ja" | "bilingual";
+export type EmotionDecorationStyle = "restrained" | "natural" | "lively";
 
 
 export interface LanguageOption<T extends string> {
@@ -40,6 +41,22 @@ export const INTERACTION_LANGUAGE_OPTIONS: LanguageOption<InteractionLanguage>[]
   { value: "ja", label: "日语" },
   { value: "bilingual", label: "中日双语" },
 ];
+
+export const EMOTION_DECORATION_STYLE_OPTIONS: LanguageOption<EmotionDecorationStyle>[] = [
+  { value: "restrained", label: "克制" },
+  { value: "natural", label: "自然" },
+  { value: "lively", label: "活泼" },
+];
+
+export function normalizeEmotionDecorationStyle(
+  style?: string,
+  legacyEnabled: boolean = true,
+): EmotionDecorationStyle {
+  if (style === "restrained" || style === "natural" || style === "lively") {
+    return style;
+  }
+  return legacyEnabled ? "natural" : "restrained";
+}
 
 export interface ModelRoute {
   provider: string;
@@ -73,6 +90,7 @@ export interface CompanionConfig {
   display_subtitle_enabled?: boolean;
   display_subtitle_language?: string;
   display_emotion_decoration?: boolean;
+  emotion_decoration_style?: EmotionDecorationStyle;
   tts_cross_engine_fallback?: boolean;
   roast: {
     intervalMinutes: number;
@@ -229,7 +247,12 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
     tts_speech_language: config.companion.tts_speech_language || "ja",
     tts_provider_language_preferences: config.companion.tts_provider_language_preferences || {},
     response_display_mode: config.companion.response_display_mode || "voice_sync",
+    emotion_decoration_style: normalizeEmotionDecorationStyle(
+      config.companion.emotion_decoration_style,
+      config.companion.display_emotion_decoration ?? true,
+    ),
   };
+  companion.display_emotion_decoration = companion.emotion_decoration_style !== "restrained";
 
   if (LOCAL_TTS_PROVIDERS.includes(ttsProvider)) {
     const presetModels = TTS_MODEL_PRESETS[ttsProvider] ?? [];

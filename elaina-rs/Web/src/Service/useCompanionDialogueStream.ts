@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { bubbleDurationForText, currentSpeechText, renderInteractionText } from "./dialogue";
 import { shouldApplyVoiceSyncReveal } from "./responseDisplayMode";
 import { splitVoiceSyncSegments, voiceSyncRevealCount } from "./voiceSyncReveal";
+import type { EmotionDecorationStyle } from "./tts";
 
 interface CompanionDialogueBubbles {
   resetBubble: () => void;
@@ -32,7 +33,7 @@ interface CompanionDialogueStreamOptions {
   displayPrimaryLanguage: string;
   displaySubtitleEnabled: boolean;
   displaySubtitleLanguage: string;
-  displayEmotionDecoration: boolean;
+  emotionDecorationStyle: EmotionDecorationStyle;
 }
 
 interface FinishDialogueResult {
@@ -54,7 +55,7 @@ export const useCompanionDialogueStream = ({
   displayPrimaryLanguage,
   displaySubtitleEnabled,
   displaySubtitleLanguage,
-  displayEmotionDecoration,
+  emotionDecorationStyle,
 }: CompanionDialogueStreamOptions) => {
   const idleTimerRef = useRef<number | null>(null);
   const finalizedRef = useRef(true);
@@ -79,7 +80,7 @@ export const useCompanionDialogueStream = ({
     displayPrimaryLanguage,
     displaySubtitleEnabled,
     displaySubtitleLanguage,
-    displayEmotionDecoration,
+    emotionDecorationStyle,
   });
   const turnOptionsRef = useRef(optionsRef.current);
 
@@ -93,7 +94,7 @@ export const useCompanionDialogueStream = ({
       displayPrimaryLanguage,
       displaySubtitleEnabled,
       displaySubtitleLanguage,
-      displayEmotionDecoration,
+      emotionDecorationStyle,
     };
   }, [
     interactionLanguage,
@@ -104,7 +105,7 @@ export const useCompanionDialogueStream = ({
     displayPrimaryLanguage,
     displaySubtitleEnabled,
     displaySubtitleLanguage,
-    displayEmotionDecoration,
+    emotionDecorationStyle,
   ]);
 
   const clearIdleTimer = useCallback(() => {
@@ -157,7 +158,7 @@ export const useCompanionDialogueStream = ({
       turnOptionsRef.current.displayPrimaryLanguage,
       turnOptionsRef.current.displaySubtitleEnabled,
       turnOptionsRef.current.displaySubtitleLanguage,
-      turnOptionsRef.current.displayEmotionDecoration,
+      turnOptionsRef.current.emotionDecorationStyle,
     );
     bubbles.setBubbleText(text);
     bubbles.setBubbleSubtitleText(subtitle || "");
@@ -237,7 +238,7 @@ export const useCompanionDialogueStream = ({
         turnOptionsRef.current.displayPrimaryLanguage,
         turnOptionsRef.current.displaySubtitleEnabled,
         turnOptionsRef.current.displaySubtitleLanguage,
-        turnOptionsRef.current.displayEmotionDecoration,
+        turnOptionsRef.current.emotionDecorationStyle,
       );
       const speech = currentSpeechText(
         turnOptionsRef.current.ttsSpeechLanguage,
@@ -285,7 +286,7 @@ export const useCompanionDialogueStream = ({
       turnOptionsRef.current.displayPrimaryLanguage,
       turnOptionsRef.current.displaySubtitleEnabled,
       turnOptionsRef.current.displaySubtitleLanguage,
-      turnOptionsRef.current.displayEmotionDecoration,
+      turnOptionsRef.current.emotionDecorationStyle,
     );
     if (finalBubbleText) {
       bubbles.setBubbleText(finalBubbleText);
@@ -312,7 +313,7 @@ export const useCompanionDialogueStream = ({
       turnOptionsRef.current.displayPrimaryLanguage,
       turnOptionsRef.current.displaySubtitleEnabled,
       turnOptionsRef.current.displaySubtitleLanguage,
-      turnOptionsRef.current.displayEmotionDecoration,
+      turnOptionsRef.current.emotionDecorationStyle,
     );
     if (!finalBubbleText) return;
 

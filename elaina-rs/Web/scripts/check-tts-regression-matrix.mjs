@@ -30,6 +30,11 @@ const rustBehaviorTests = [
   "legacy_tts_mode_is_ignored_and_not_written_back",
   "style_bert_maps_product_voice_details_to_request_values",
   "style_bert_request_values_use_safe_defaults_and_clamps",
+  "legacy_emotion_decoration_false_resolves_to_restrained",
+  "explicit_emotion_decoration_style_overrides_legacy_boolean",
+  "prompt_injects_restrained_emotion_decoration_contract",
+  "prompt_injects_natural_emotion_decoration_contract",
+  "prompt_injects_lively_emotion_decoration_contract",
   "test_round_trip_preserves_fields",
 ];
 
@@ -51,6 +56,30 @@ for (const internalName of ["SDP Ratio", "Noise_W"]) {
   if (appearanceSettings.includes(internalName)) {
     throw new Error(`Settings UI exposes model-internal parameter name: ${internalName}`);
   }
+}
+
+const generalSettings = readFileSync(
+  fileURLToPath(new URL("../src/UI/Settings/SettingsTabGeneral.tsx", import.meta.url)),
+  "utf8",
+);
+for (const label of ["情绪表达风格", "克制", "自然", "活泼"]) {
+  if (!generalSettings.includes(label)) {
+    throw new Error(`Missing emotion-decoration product label: ${label}`);
+  }
+}
+if (generalSettings.includes("允许颜文字/Emoji/情绪词显示")) {
+  throw new Error("Legacy display-only emotion-decoration toggle is still exposed");
+}
+
+const dialogueDisplay = readFileSync(
+  fileURLToPath(new URL("../src/Service/dialogue.ts", import.meta.url)),
+  "utf8",
+);
+if (!dialogueDisplay.includes('normalizeEmotionDecorationStyle(emotionDecorationStyle) === "restrained"')) {
+  throw new Error("Restrained emotion style is not connected to display sanitization");
+}
+if (dialogueDisplay.includes("if (!emotionDecoration)")) {
+  throw new Error("Legacy boolean-only emotion display branch is still active");
 }
 
 console.log("\nTTS behavioral regression matrix passed.");
