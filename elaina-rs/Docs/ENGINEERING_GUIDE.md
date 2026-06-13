@@ -34,11 +34,14 @@ These rules apply before every code change.
    than treating automated checks as sufficient. Document-only updates may use
    documentation link checks and release gates instead.
 7. **Sync built startup executable**: after a successful Windows Tauri build,
-   copy or replace the built `.exe` in the configured Startup launch location so
-   the next user session runs the verified build. Resolve the Startup location
-   through platform path helpers or a documented deployment script; never hard
-   code a user profile path. On Linux or macOS, use the platform's equivalent
-   autostart/launch entry or record the feature as `unsupported` or `degraded`.
+   copy or replace the built `.exe` in the repository-root `Startup` deployment
+   directory so the project launcher runs the verified build. This is not the
+   Windows shell login Startup folder: never deploy Elaina through
+   `[Environment]::GetFolderPath("Startup")`, `$APPDATA/.../Programs/Startup`,
+   `shell:startup`, or an equivalent OS autostart location unless a separate,
+   explicit autostart feature plan requires it. Resolve the repository Startup
+   path through the documented deployment script or from the project root;
+   never hard-code a user profile path.
 
 ## Default Workflow
 
@@ -50,8 +53,9 @@ These rules apply before every code change.
 5. Run the smallest automated gate that covers the touched surface.
 6. For functional changes, rebuild and run the app to verify the behavior in
    practice.
-7. For successful Windows Tauri builds, sync the verified `.exe` to the Startup
-   launch location through a platform-aware path or script.
+7. For successful Windows Tauri builds, sync the verified `.exe` to the
+   repository-root `Startup` deployment directory through the documented
+   project path or script, never the Windows shell login Startup folder.
 8. Update the plan with results, problems, Startup sync status, and remaining
    risks.
 9. Commit the completed small update before beginning the next one.
@@ -181,6 +185,11 @@ cp target/debug/elaina-tauri.exe   ../../startup/elaina-tauri-debug.exe
 The `startup/` directory at the project root contains the launcher entry points
 (`启动Rust版本.bat`, `魔女の工房.bat`). Failing to deploy here means the launcher
 runs a stale binary and the latest changes are invisible.
+
+Do not copy Elaina executables into the Windows shell login Startup folder. The
+repository-root `Startup` deployment directory and the OS autostart folder are
+different concepts. An OS-login autostart feature requires a separate plan,
+correct working-directory/root configuration, and explicit user acceptance.
 
 ## Gate Selection
 
