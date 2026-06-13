@@ -592,6 +592,404 @@ Commit:
 
 - This commit: `feat(ui): implement customizable magical settings navigation layout`.
 
+## Follow-up: Settings Close Lifecycle And Native Window Layer Repair
+
+### Purpose
+
+Repair the P1 native Settings regressions confirmed on Windows:
+
+- The header close button, footer close button, and Escape path can leave the
+  Settings window permanently open.
+- The always-on-top companion main window renders above the non-topmost
+  Settings window, obscuring Settings controls.
+- Existing static checks preserve the incorrect window-layer contract and do
+  not verify a real close/reopen lifecycle.
+- Startup artifacts were synchronized even though native Settings interaction
+  remained unverified.
+
+Target behavior:
+
+```text
+Settings owns one deterministic close lifecycle.
+All close entry points cancel an active wardrobe preview once and then destroy
+the Settings window.
+While Settings is open, the companion main window cannot render above it.
+Startup synchronization and completion claims require native interaction
+acceptance, not process-liveness evidence alone.
+```
+
+### Architecture Context
+
+Documents governing this repair:
+
+- `Docs/ENGINEERING_GUIDE.md`
+  - Functional desktop changes require a rebuilt exact artifact and real local
+    interaction.
+  - Startup synchronization is blocked when required real interaction cannot
+    be completed.
+  - Every small implementation update requires scoped verification, a result
+    update in this record, and a commit before the next update.
+- This Settings productization plan
+  - Settings is a user-facing product surface; close and layering behavior must
+    remain predictable.
+- `Docs/programs/WARDROBE_AND_AGENT_ACTION_RELIABILITY_PLAN.md`
+  - Closing Settings must cancel an unsaved wardrobe preview.
+  - Native Settings close/reopen and input behavior remained explicitly
+    unverified after the earlier window change.
+- `Docs/programs/V6_ROADMAP.md`
+  - The final V6.0 closure record synchronized Startup while direct Windows UI
+    interaction remained unavailable. Implementation must correct that status
+    until this repair passes native acceptance.
+
+### Current Diagnosis / Baseline
+
+Confirmed evidence:
+
+1. Both visible Settings close buttons call `actions.onClose` in
+   `Web/src/UI/SettingsPanel.tsx`.
+2. `Web/src/Service/useSettingsPanelBinding.ts` waits for
+   `cancelWardrobePreview()` and then requests `getCurrentWebviewWindow().close()`.
+3. `SettingsWindow` in `Web/src/App.tsx` intercepts every close request,
+   prevents the default close, then requests `close()` again.
+4. The installed Tauri window API documents that `close()` emits another close
+   request, while `destroy()` force-closes without emitting another request.
+   The current implementation therefore creates a recursive close-request
+   lifecycle instead of a terminal close.
+5. The `onCloseRequested` effect depends on the render-created
+   `settingsController.appearance` object and lacks disposal-safe asynchronous
+   listener registration.
+6. `Web/src/Service/useWindowShell.ts` applies the configured/default
+   always-on-top state to the companion main window.
+7. `Web/src/Service/managedWindows.ts` explicitly creates Settings with
+   `always_on_top: false`.
+8. `Web/scripts/check-window-shell.mjs` requires Settings to remain non-topmost,
+   so the maintained static check preserves the companion-over-Settings
+   regression.
+9. The screenshots supplied on 2026-06-13 confirm both visible outcomes:
+   Settings cannot be closed through its close controls, and the companion
+   native window appears above Settings.
+10. The worktree was clean at diagnosis time.
+
+Uncertainty to resolve during implementation:
+
+- Whether Windows should temporarily demote the companion main window while
+  Settings is open, promote Settings while it is open, or apply both through a
+  single window-layer coordinator. The selected behavior must also define a
+  deliberate Linux/macOS fallback.
+- Whether a failed wardrobe-preview cancellation should display an error before
+  destruction or be logged while still allowing Settings to close. The
+  recommended default is to log/report the cancellation failure but never trap
+  the user in an unclosable Settings window.
+
+### Scope
+
+In scope:
+
+- Unify header close, footer close, Escape, and native close-request behavior.
+- Preserve one-attempt wardrobe-preview cancellation before teardown.
+- Replace recursive close requests with a terminal destruction path.
+- Make close execution idempotent and listener registration disposal-safe.
+- Establish a deliberate native layer policy between Settings and the companion
+  main window.
+- Replace the static check that preserves the incorrect non-topmost contract
+  with checks for the chosen close and layer coordination contracts.
+- Rebuild debug/release artifacts and complete real native close/layer
+  acceptance before Startup synchronization.
+- Correct the relevant V6.0 closure/status record if acceptance remains open.
+
+Out of scope:
+
+- Redesigning Settings visuals, navigation, forms, or dimensions.
+- Changing wardrobe preview/commit business semantics.
+- Changing Dialogue Platform or browser window layering except where a shared
+  coordinator requires explicit regression protection.
+- Broad changes to companion desktop-overlay click-through behavior.
+- Treating process startup or static checks as a substitute for native
+  interaction acceptance.
+
+### Affected Surfaces
+
+| Surface | Planned responsibility |
+|---|---|
+| `Web/src/App.tsx` | Own one idempotent Settings close lifecycle and native close interception |
+| `Web/src/Service/useSettingsPanelBinding.ts` | Route visible close actions into the unified close lifecycle without duplicating preview cancellation |
+| `Web/src/Service/settings/appearanceSettings.ts` | Preserve cancellation semantics and expose a result suitable for close-time reporting |
+| `Web/src/Service/useWindowShell.ts` | Coordinate companion main-window layer state while Settings is open |
+| `Web/src/Service/useCompanionPresentation.ts` | Expose Settings open/closed lifecycle needed by layer coordination |
+| `Web/src/Service/useManagedWindowController.ts` | Preserve accurate open/closed state and disposal-safe event listening |
+| `Web/src/Service/managedWindows.ts` | Define the selected Settings layer policy without contradicting the main window |
+| `crates/tauri/src/window_manager.rs` | Add an owning native-window operation only if frontend APIs cannot safely coordinate layer and destruction behavior |
+| `Web/scripts/check-window-shell.mjs` | Guard terminal close, listener cleanup, and non-obscuring layer policy |
+| `Docs/programs/V6_ROADMAP.md` | Correct closure/acceptance status and record final native evidence |
+| This planning record | Record each implementation result, problem, remaining risk, Startup status, and commit |
+
+### Constraints
+
+- Layer boundaries:
+  - UI buttons may request close but must not independently implement native
+    teardown.
+  - Wardrobe cancellation remains runtime-owned; UI coordinates it before
+    teardown.
+  - Native window layer/destruction behavior must have one owning abstraction.
+- Protocol contracts:
+  - Avoid adding a new backend protocol operation unless Tauri's existing
+    window APIs cannot express the selected portable behavior.
+  - If a protocol operation is added, update protocol checks and backend
+    documentation in the same implementation step.
+- Path handling:
+  - No new filesystem path behavior is required.
+- OS compatibility:
+  - Windows is the reported and mandatory acceptance platform.
+  - Linux/macOS behavior must be explicitly supported, degraded, or unsupported;
+    do not silently assume Windows z-order semantics.
+- Lifecycle:
+  - A cancellation error must not make Settings permanently unclosable.
+  - Repeated close requests must be idempotent.
+  - Listener registration and cleanup must remain safe when effects rerender or
+    unmount before asynchronous registration completes.
+- Release:
+  - Do not synchronize Startup or mark the repair complete until native
+    interaction acceptance succeeds.
+
+### Implementation Direction And Commit Cadence
+
+#### Step 1: Reopen Acceptance And Add Failing Lifecycle Guards
+
+1. Mark the relevant V6.0/Settings native acceptance as open before code
+   changes.
+2. Extend `check-window-shell.mjs` or add a focused maintained check that rejects:
+   - an intercepted Settings close path that calls `close()` again;
+   - duplicated preview cancellation across close entry points;
+   - async close-listener registration without disposal-safe cleanup;
+   - a layer policy where the topmost companion can obscure Settings.
+3. Keep the check structural and focused; native interaction remains mandatory.
+
+Verification:
+
+```text
+npm --prefix Web run check:window-shell
+node scripts/check-planning-record.mjs
+git diff --check
+```
+
+Expected pre-fix result: the strengthened window-shell check fails against the
+current implementation for the confirmed close and layer defects.
+
+Commit checkpoint:
+
+- Update this record with the failing checks and exact evidence.
+- Commit the plan/status/check update before beginning Step 2.
+- Suggested commit: `test(settings): expose close and layer regressions`.
+
+#### Step 2: Unify Settings Close Ownership
+
+1. Introduce one stable, idempotent Settings close coordinator.
+2. Route header close, footer close, Escape, and native close requests through
+   that coordinator.
+3. Cancel an active wardrobe preview once.
+4. After cancellation succeeds or fails, terminate the Settings window with the
+   force-destroy path rather than generating another close request.
+5. Record cancellation failures without trapping the window open.
+6. Make listener registration disposal-safe and use stable effect dependencies.
+
+Verification:
+
+```text
+npm --prefix Web run check:window-shell
+npm --prefix Web run build
+git diff --check
+```
+
+Native scenario:
+
+- Open Settings.
+- Close through header `×`.
+- Reopen and close through `合上书本`.
+- Reopen and close through Escape.
+- Reopen and issue repeated close inputs quickly.
+- Repeat with and without an active wardrobe preview.
+- Confirm every path closes exactly once and the committed skin is restored
+  when an unsaved preview exists.
+
+Commit checkpoint:
+
+- Update this record with automated and native results.
+- Commit before beginning Step 3.
+- Suggested commit: `fix(settings): unify terminal close lifecycle`.
+
+#### Step 3: Coordinate Native Window Layers
+
+1. Select and implement one explicit policy:
+   - recommended: while Settings is open, temporarily demote the companion main
+     window from always-on-top; restore the user's configured state after
+     Settings closes;
+   - alternative: promote Settings above the companion only while Settings is
+     open, if native testing proves this preserves desired desktop behavior.
+2. Keep Settings usable and non-modal relative to unrelated desktop
+   applications.
+3. Preserve Dialogue Platform and browser policies unless native regression
+   testing demonstrates a required change.
+4. Expose a clear degraded/unsupported result where a platform cannot guarantee
+   the selected layer behavior.
+5. Update the maintained window-shell check to guard the selected coordination
+   contract instead of requiring `settings.always_on_top: false` in isolation.
+
+Verification:
+
+```text
+npm --prefix Web run check:window-shell
+npm --prefix Web run check:linux-compat
+npm --prefix Web run build
+cargo check --workspace
+git diff --check
+```
+
+Native scenario:
+
+- Open Settings while companion always-on-top is enabled.
+- Confirm no companion, chat, badge, or control-bar surface appears above
+  Settings.
+- Move and resize Settings and repeat the observation.
+- Interact with an unrelated desktop application to confirm Settings remains
+  intentionally non-modal.
+- Close Settings and confirm the companion's original always-on-top preference
+  is restored.
+- Repeat with companion always-on-top disabled.
+
+Commit checkpoint:
+
+- Update this record with the selected policy and platform behavior.
+- Commit before beginning Step 4.
+- Suggested commit: `fix(settings): coordinate native window layers`.
+
+#### Step 4: Full Acceptance, Startup Sync, And Status Correction
+
+Run full gates:
+
+```text
+cargo fmt --all -- --check
+cargo check --workspace
+cargo test --workspace -- --test-threads=1
+npm --prefix Web run build
+node scripts/check-planning-record.mjs
+git diff --check
+```
+
+Build and real-run:
+
+1. Build exact debug and release Tauri artifacts.
+2. Launch the exact debug artifact and repeat the complete close/layer matrix.
+3. Launch the exact release artifact and repeat the complete close/layer matrix.
+4. Verify close/reopen at least three consecutive times per artifact.
+5. Preserve screenshots showing Settings unobscured and evidence that every
+   close path terminates the Settings window.
+6. Confirm no orphan Settings window/process remains after close.
+
+Startup synchronization:
+
+- Only after all native scenarios pass, synchronize debug and release artifacts
+  to the documented repository Startup location.
+- Compare source and Startup SHA-256 hashes.
+- Launch the Startup release artifact and repeat header close, footer close,
+  Escape close, reopen, and companion-layer checks.
+- If any native scenario cannot be completed, do not synchronize Startup and do
+  not mark this repair or V6.0 closure complete.
+
+Commit checkpoint:
+
+- Update this record and `Docs/programs/V6_ROADMAP.md` with exact commands,
+  observations, screenshots/evidence, hashes, Startup status, problems, and
+  remaining risks.
+- Commit the completed acceptance record.
+- Suggested commit: `fix(settings): close native window lifecycle repair`.
+
+### Verification Matrix
+
+| Scenario | Required observation |
+|---|---|
+| Header `×` | Preview cancellation runs at most once; Settings terminates |
+| Footer `合上书本` | Same lifecycle and result as header close |
+| Escape | Same lifecycle and result as visible close controls |
+| Native close request | Same lifecycle; no recursive close request |
+| Rapid repeated close | Idempotent; no duplicate cancellation or stuck window |
+| No active preview | Close does not issue unnecessary wardrobe mutation |
+| Active preview | Committed skin is restored before/while Settings terminates |
+| Cancellation failure | Error is recorded; Settings still terminates |
+| Companion topmost enabled | Companion never obscures Settings while open |
+| Companion topmost disabled | Settings behavior remains correct |
+| Settings close | Original companion layer preference is restored |
+| Reopen cycle | Settings can open/close/reopen repeatedly |
+| Unrelated desktop app | Selected non-modal interaction policy remains usable |
+| Debug/release/Startup | All three artifacts exhibit the same accepted behavior |
+
+### Risks And Rollback
+
+| Risk | Mitigation |
+|---|---|
+| Force destruction skips required preview cancellation | Await one cancellation attempt before destruction and cover active-preview close |
+| Runtime cancellation hangs | Bound or fail the cancellation request, report it, and preserve a terminal close path |
+| Companion layer state is restored incorrectly | Capture the configured state, not transient native state, and test enabled/disabled variants |
+| Settings becomes globally topmost and obstructive | Prefer temporary companion demotion and verify unrelated desktop interaction |
+| Effects register multiple close listeners | Use stable callbacks/dependencies and disposal-safe async registration |
+| Static checks pass while native behavior remains broken | Keep native debug, release, and Startup interaction as mandatory completion gates |
+| Startup receives another unaccepted artifact | Block synchronization until all native matrix rows pass |
+
+### Result Record
+
+Changed:
+
+- Extended `check-window-shell.mjs` with four structural guards that reject:
+  - the intercepted Settings close path calling `close()` instead of `destroy()`;
+  - duplicated `cancelWardrobePreview` across close entry points;
+  - async `onCloseRequested` listener registration without a `disposed` guard;
+  - missing window layer coordination between companion and Settings.
+- Added `useSettingsPanelBinding.ts` to the files read by the window-shell check.
+- Restored the Acceptance/Startup sync record from V6.0 to open status for the
+  Settings close and layer defects.
+
+Verified:
+
+- `npm --prefix Web run check:window-shell` now fails with 4 violations:
+  ```
+  Window shell check failed:
+  - Settings onCloseRequested must call destroy(), not close(), to avoid recursive close cycles
+  - cancelWardrobePreview must be called exactly once in the unified close lifecycle, not duplicated across close entry points
+  - Settings onCloseRequested listener must use a disposal-safe async registration pattern with a disposed flag
+  - A window layer coordination mechanism must prevent the companion main window from obscuring Settings while Settings is open (current always_on_top: false check is insufficient)
+  ```
+- `npm --prefix Web run build` fails at the window-shell check stage.
+- Existing TypeScript compilation, protocol boundary, speech-lifecycle,
+  release-gate, linux-compat, and core-boundaries checks all pass.
+
+Real-run result:
+
+- No native executable was rebuilt or launched during this check-only step.
+  Native interaction for close and layer acceptance remains open and is blocked
+  until Steps 2–3 provide a testable artifact.
+
+Startup sync result: Blocked until native interaction acceptance passes.
+
+Problems encountered:
+
+- The initial regex in check 1 used a 200-character window between
+  `onCloseRequested` and `.finally()`, which was too tight for the handler body;
+  increased to 500.
+- The `cancelWardrobePreview` check (check 2) required adding
+  `useSettingsPanelBinding.ts` to the read-files list because the binding file
+  contains one of the three call sites.
+
+Remaining risks/follow-up:
+- The structural checks only prove source-code intent; native interaction on
+  the debug/release/Startup artifacts remains the only definitive acceptance
+  gate.
+- The existing `settings.always_on_top: false` check (line 179) still passes but
+  is architecturally insufficient; it will be replaced by the layer coordination
+  check in Step 3.
+- All Step 2–4 implementation work remains: unify close ownership, implement
+  layer coordination, build native artifacts, and complete native acceptance.
+
+Commit: `test(settings): expose close and layer regressions`.
+
 ## Review Checklist
 
 For every PR or local change set:

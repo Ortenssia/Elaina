@@ -18,6 +18,7 @@ const files = {
   managedWindows: src("Service", "managedWindows.ts"),
   settingsGeneral: src("UI", "Settings", "SettingsTabGeneral.tsx"),
   settingsPanel: src("UI", "SettingsPanel.tsx"),
+  settingsPanelBinding: src("Service", "useSettingsPanelBinding.ts"),
   stageBinding: src("Service", "useCompanionStageBinding.ts"),
   presentation: src("Service", "useCompanionPresentation.ts"),
   windowShell: src("Service", "useWindowShell.ts"),
@@ -183,6 +184,50 @@ if (!/settings:\s*\{[\s\S]*?width:\s*700,[\s\S]*?height:\s*580,[\s\S]*?always_on
 if (!/platform:\s*\{[\s\S]*?always_on_top:\s*true/.test(files.managedWindows)) {
   violations.push("dialogue platform topmost behavior changed unexpectedly");
 }
+
+// ── Settings close lifecycle guards (Step 1 of close lifecycle repair) ─
+
+// 1. The onCloseRequested handler must not use close() (which emits another
+//    close request), but destroy() (which terminally closes the window).
+if (/onCloseRequested[\s\S]{0,500}\.finally\([\s\S]{0,100}\.close\(\)/.test(files.app)) {
+  violations.push("Settings onCloseRequested must call destroy(), not close(), to avoid recursive close cycles");
+}
+
+// 2. cancelWardrobePreview must appear only once across all close entry
+//    points.  The current code calls it from the binding handleClose (for
+//    header/footer buttons), from the Escape handler, and from the
+//    onCloseRequested handler — causing duplicate cancellation for
+//    button-initiated closes.
+const cancelInApp = (files.app.match(/cancelWardrobePreview/g) || []).length;
+const cancelInBinding = (files.settingsPanelBinding.match(/cancelWardrobePreview/g) || []).length;
+const cancelInPanel = (files.settingsPanel.match(/cancelWardrobePreview/g) || []).length;
+if (cancelInApp + cancelInBinding + cancelInPanel > 1) {
+  violations.push("cancelWardrobePreview must be called exactly once in the unified close lifecycle, not duplicated across close entry points");
+}
+
+// 3. The onCloseRequested async listener registration must guard against
+//    post-disposal resolution with a disposed flag, matching the pattern
+//    established in the skin-change listener and useManagedWindowController.
+//    The current effect omits this guard, creating a race where the then()
+//    callback writes to unlisten after the component has unmounted.
+const effects = files.app.split("useEffect(() => {");
+const closeRequestEffect = effects.find((eff) => eff.includes("onCloseRequested"));
+if (closeRequestEffect && !closeRequestEffect.includes("disposed")) {
+  violations.push("Settings onCloseRequested listener must use a disposal-safe async registration pattern with a disposed flag");
+}
+
+// 4. A window layer coordination mechanism must prevent the companion main
+//    window (always-on-top by default) from obscuring Settings while it is
+//    open.  Relying on settings.always_on_top: false alone is insufficient
+//    when the companion window has always-on-top enabled.
+const layerCoordinatorPattern =
+  /demoteCompanionOnSettings|coordinateWindowLayers|settingsLayerPolicy|useWindowLayerCoordinator|temporarilyDemoteCompanion/;
+const layerSearchSpace = files.windowShell + files.app + files.presentation + files.controller;
+if (!layerCoordinatorPattern.test(layerSearchSpace)) {
+  violations.push("A window layer coordination mechanism must prevent the companion main window from obscuring Settings while Settings is open (current always_on_top: false check is insufficient)");
+}
+
+// ── Result ────────────────────────────────────────────────────────────
 
 if (violations.length > 0) {
   console.error("Window shell check failed:");
