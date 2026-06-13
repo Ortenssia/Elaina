@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { bubbleDurationForText, currentSpeechText, renderInteractionText } from "./dialogue";
 import { shouldApplyVoiceSyncReveal } from "./responseDisplayMode";
-import { splitVoiceSyncSegments, voiceSyncRevealCount } from "./voiceSyncReveal";
+import { splitVoiceSyncSegments, voiceSyncRevealCounts } from "./voiceSyncReveal";
 import type { EmotionDecorationStyle } from "./tts";
 
 interface CompanionDialogueBubbles {
@@ -359,15 +359,14 @@ export const useCompanionDialogueStream = ({
     let updated = false;
 
     const segmentCount = revealedSegmentsRef.current.length + pendingSegmentsRef.current.length;
-    const targetCount = voiceSyncRevealCount(segmentCount, currentTime, duration);
-    while (pendingSegmentsRef.current.length > 0 && revealedSegmentsRef.current.length < targetCount) {
+    const subtitleSegmentCount = revealedSubtitleSegmentsRef.current.length + pendingSubtitleSegmentsRef.current.length;
+    const targetCounts = voiceSyncRevealCounts(segmentCount, subtitleSegmentCount, currentTime, duration);
+    while (pendingSegmentsRef.current.length > 0 && revealedSegmentsRef.current.length < targetCounts.primary) {
       revealedSegmentsRef.current.push(pendingSegmentsRef.current.shift()!);
       updated = true;
     }
 
-    const subtitleSegmentCount = revealedSubtitleSegmentsRef.current.length + pendingSubtitleSegmentsRef.current.length;
-    const subtitleTargetCount = voiceSyncRevealCount(subtitleSegmentCount, currentTime, duration);
-    while (pendingSubtitleSegmentsRef.current.length > 0 && revealedSubtitleSegmentsRef.current.length < subtitleTargetCount) {
+    while (pendingSubtitleSegmentsRef.current.length > 0 && revealedSubtitleSegmentsRef.current.length < targetCounts.subtitle) {
       revealedSubtitleSegmentsRef.current.push(pendingSubtitleSegmentsRef.current.shift()!);
       updated = true;
     }

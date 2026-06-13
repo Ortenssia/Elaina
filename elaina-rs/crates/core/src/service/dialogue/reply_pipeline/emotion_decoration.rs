@@ -6,13 +6,11 @@ use std::sync::LazyLock;
 
 // Kaomoji pattern inspired by tts_preflight.rs (strips anything in brackets plus emojis)
 // We only strip or detect these to determine if the model output has decorations.
-static EMOJI_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[\p{Emoji_Presentation}\p{Extended_Pictographic}]+").unwrap()
-});
+static EMOJI_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\p{Emoji_Presentation}\p{Extended_Pictographic}]+").unwrap());
 
-static KAOMOJI_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[(（][^()（）]+[)）]|[~～]+").unwrap()
-});
+static KAOMOJI_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[(（][^()（）]+[)）]|[~～]+").unwrap());
 
 pub struct EmotionDecoration {
     style: String,
@@ -44,20 +42,14 @@ impl ReplyProcessor for EmotionDecoration {
                 strip_decorations(&mut reply.display_en);
             }
             "lively" => {
-                let zh_has = has_decorations(&reply.display_zh);
-                let ja_has = has_decorations(&reply.display_ja);
-                let en_has = has_decorations(&reply.display_en);
-
-                if !zh_has && !ja_has && !en_has {
-                    let fallback = " (๑•̀ㅂ•́)و✧";
-                    if !reply.display_zh.is_empty() {
-                        reply.display_zh.push_str(fallback);
-                    }
-                    if !reply.display_ja.is_empty() {
-                        reply.display_ja.push_str(fallback);
-                    }
-                    if !reply.display_en.is_empty() {
-                        reply.display_en.push_str(fallback);
+                let fallback = " (๑•̀ㅂ•́)و✧";
+                for display_text in [
+                    &mut reply.display_zh,
+                    &mut reply.display_ja,
+                    &mut reply.display_en,
+                ] {
+                    if !display_text.is_empty() && !has_decorations(display_text) {
+                        display_text.push_str(fallback);
                     }
                 }
             }
@@ -127,7 +119,7 @@ mod tests {
     }
 
     #[test]
-    fn lively_skips_fallback_if_any_decoration_present() {
+    fn lively_guarantees_each_non_empty_display_field() {
         let processor = EmotionDecoration::new("lively");
         let mut reply = ParsedReply {
             display_zh: "你好呀".into(),
@@ -138,9 +130,9 @@ mod tests {
 
         processor.process(&mut reply).unwrap();
 
-        assert_eq!(reply.display_zh, "你好呀");
+        assert!(reply.display_zh.ends_with("(๑•̀ㅂ•́)و✧"));
         assert_eq!(reply.display_ja, "こんにちは 😊");
-        assert_eq!(reply.display_en, "Hello");
+        assert!(reply.display_en.ends_with("(๑•̀ㅂ•́)و✧"));
     }
 
     #[test]

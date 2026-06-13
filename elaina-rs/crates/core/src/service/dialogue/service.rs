@@ -186,7 +186,8 @@ impl DialogueService {
         }
 
         // Run post-processing pipeline
-        let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
+        let pipeline =
+            crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
         let _ = pipeline.process(&mut reply);
 
         // Async memory consolidation
@@ -273,7 +274,9 @@ impl DialogueService {
                     origin: origin.clone(),
                     tool_executed: false,
                 };
-                let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
+                let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(
+                    &self.config,
+                );
                 let _ = pipeline.process(&mut reply);
                 let defer_voice =
                     validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
@@ -375,7 +378,8 @@ impl DialogueService {
                 origin: origin.clone(),
                 tool_executed: false,
             };
-            let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
+            let pipeline =
+                crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
             let _ = pipeline.process(&mut reply);
             let defer_voice =
                 validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
@@ -490,7 +494,8 @@ impl DialogueService {
                 origin: origin.clone(),
                 tool_executed: false,
             };
-            let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
+            let pipeline =
+                crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
             let _ = pipeline.process(&mut reply);
             let defer_voice =
                 validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
@@ -595,7 +600,8 @@ impl DialogueService {
                 origin: origin.clone(),
                 tool_executed: false,
             };
-            let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
+            let pipeline =
+                crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
             let _ = pipeline.process(&mut reply);
             let defer_voice =
                 validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
@@ -842,10 +848,11 @@ impl DialogueService {
                 ja_text: final_ja.clone(),
                 zh_text: final_zh.clone(),
                 action_text: parsed.action_text,
-                origin: origin.clone(),
+                origin: resolve_turn_origin(origin.clone(), tool_executed),
                 tool_executed,
             };
-            let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
+            let pipeline =
+                crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
             let _ = pipeline.process(&mut final_reply);
             let defer_voice = validate_and_rewrite_voice_text(
                 &config,
@@ -1104,6 +1111,17 @@ fn derive_voice_text_candidate(
         "zh" => final_zh.to_string(),
         "en" => final_en.to_string(),
         _ => final_ja.to_string(),
+    }
+}
+
+fn resolve_turn_origin(
+    origin: crate::interface::reply::TurnOrigin,
+    tool_executed: bool,
+) -> crate::interface::reply::TurnOrigin {
+    if tool_executed {
+        crate::interface::reply::TurnOrigin::AgentAssisted
+    } else {
+        origin
     }
 }
 
@@ -1701,46 +1719,41 @@ mod tests {
         );
         // Prefers parsed voice_text over fallbacks
         assert_eq!(
-            derive_voice_text_candidate("explicit_voice", "ja_fallback", "zh_fallback", "en_fallback", "zh"),
+            derive_voice_text_candidate(
+                "explicit_voice",
+                "ja_fallback",
+                "zh_fallback",
+                "en_fallback",
+                "zh",
+            ),
             "explicit_voice"
         );
         assert_eq!(
-            derive_voice_text_candidate("explicit_voice", "ja_fallback", "zh_fallback", "en_fallback", "ja"),
+            derive_voice_text_candidate(
+                "explicit_voice",
+                "ja_fallback",
+                "zh_fallback",
+                "en_fallback",
+                "ja",
+            ),
             "explicit_voice"
         );
     }
 
     #[test]
-    fn parse_reply_with_origins() {
+    fn resolves_turn_origin_matrix() {
         use crate::interface::reply::TurnOrigin;
-        use crate::service::dialogue::reply_pipeline::ParsedReply;
 
         let scenarios = vec![
-            (TurnOrigin::Direct, false),
-            (TurnOrigin::Proactive, false),
-            (TurnOrigin::Vision, false),
-            (TurnOrigin::AgentAssisted, true),
+            (TurnOrigin::Direct, false, TurnOrigin::Direct),
+            (TurnOrigin::Proactive, false, TurnOrigin::Proactive),
+            (TurnOrigin::Vision, false, TurnOrigin::Vision),
+            (TurnOrigin::Direct, true, TurnOrigin::AgentAssisted),
+            (TurnOrigin::Vision, true, TurnOrigin::AgentAssisted),
         ];
 
-        for (origin, executed) in scenarios {
-            let reply = ParsedReply {
-                display_zh: "中文".into(),
-                display_ja: "日本語".into(),
-                display_en: "English".into(),
-                voice_text: "Voice".into(),
-                voice_language: "zh".into(),
-                mood: "Normal".into(),
-                action_labels: vec![],
-                raw: "raw".into(),
-                metadata: std::collections::HashMap::new(),
-                ja_text: "ja".into(),
-                zh_text: "zh".into(),
-                action_text: "none".into(),
-                origin: origin.clone(),
-                tool_executed: executed,
-            };
-            assert_eq!(reply.origin, origin);
-            assert_eq!(reply.tool_executed, executed);
+        for (origin, tool_executed, expected) in scenarios {
+            assert_eq!(resolve_turn_origin(origin, tool_executed), expected);
         }
     }
 

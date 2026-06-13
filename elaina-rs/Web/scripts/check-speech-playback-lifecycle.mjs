@@ -18,13 +18,17 @@ import {
 import {
   splitVoiceSyncSegments,
   voiceSyncRevealCount,
+  voiceSyncRevealCounts,
 } from "../src/Service/voiceSyncReveal.ts";
 import {
   CAPABILITY_BUBBLE_MAX_ACTIVE_MS,
   CAPABILITY_BUBBLE_MIN_VISIBLE_MS,
   CAPABILITY_BUBBLE_TERMINAL_VISIBLE_MS,
+  CAPABILITY_BUBBLE_MAX_VISIBLE,
   capabilityBubbleRemovalDelay,
+  shouldAddCapabilityBubble,
 } from "../src/Service/capabilityBubbleLifecycle.ts";
+import { calculateCapabilityBubblePositions } from "../src/Service/capabilityBubbleLayout.ts";
 import { acceptsVoiceTextOutcome } from "../src/Service/voiceTextOutcome.ts";
 import { objectCapabilityOperationId } from "../src/Service/objectEvents.ts";
 
@@ -174,6 +178,18 @@ assert.equal(voiceSyncRevealCount(revealSegments.length, 1.7, 9), 2);
 assert.equal(voiceSyncRevealCount(revealSegments.length, 3, 9), 2);
 assert.equal(voiceSyncRevealCount(revealSegments.length, 6, 9), 3);
 assert.equal(voiceSyncRevealCount(revealSegments.length, 9, 9), 3);
+assert.deepEqual(voiceSyncRevealCounts(3, 5, 4.5, 9), {
+  primary: 2,
+  subtitle: 3,
+});
+assert.deepEqual(voiceSyncRevealCounts(3, 0, 4.5, 9), {
+  primary: 2,
+  subtitle: 0,
+});
+assert.deepEqual(voiceSyncRevealCounts(3, 5, 4.5, 0), {
+  primary: 0,
+  subtitle: 0,
+});
 
 assert.equal(
   capabilityBubbleRemovalDelay(1000, 1100),
@@ -184,11 +200,58 @@ assert.equal(
   CAPABILITY_BUBBLE_TERMINAL_VISIBLE_MS,
 );
 assert.equal(CAPABILITY_BUBBLE_MAX_ACTIVE_MS, 45000);
+assert.equal(CAPABILITY_BUBBLE_MAX_VISIBLE, 6);
+assert.equal(shouldAddCapabilityBubble(5, false), true);
+assert.equal(shouldAddCapabilityBubble(6, false), false);
+assert.equal(shouldAddCapabilityBubble(6, true), true);
+
+const layoutBubbles = Array.from({ length: CAPABILITY_BUBBLE_MAX_VISIBLE }, (_, index) => ({
+  id: `bubble-${index}`,
+  spawnedAt: index,
+}));
+const layoutSizes = Object.fromEntries(
+  layoutBubbles.map(({ id }) => [id, { width: 160, height: 42 }]),
+);
+const layoutPositions = calculateCapabilityBubblePositions({
+  bubbles: layoutBubbles,
+  bubbleSizes: layoutSizes,
+  mascotCenterX: 640,
+  mascotCenterY: 360,
+  scale: 1,
+  viewportSize: { width: 1280, height: 720 },
+});
+assert.equal(Object.keys(layoutPositions).length, CAPABILITY_BUBBLE_MAX_VISIBLE);
+for (const bubble of layoutBubbles) {
+  const position = layoutPositions[bubble.id];
+  assert.ok(position.x >= 16);
+  assert.ok(position.y >= 16);
+  assert.ok(position.x + layoutSizes[bubble.id].width <= 1280 - 16);
+  assert.ok(position.y + layoutSizes[bubble.id].height <= 720 - 16);
+}
+const positionKeys = new Set(
+  Object.values(layoutPositions).map(({ x, y }) => `${x.toFixed(2)},${y.toFixed(2)}`),
+);
+assert.equal(positionKeys.size, CAPABILITY_BUBBLE_MAX_VISIBLE);
+for (let firstIndex = 0; firstIndex < layoutBubbles.length; firstIndex += 1) {
+  for (let secondIndex = firstIndex + 1; secondIndex < layoutBubbles.length; secondIndex += 1) {
+    const first = layoutPositions[layoutBubbles[firstIndex].id];
+    const second = layoutPositions[layoutBubbles[secondIndex].id];
+    const firstSize = layoutSizes[layoutBubbles[firstIndex].id];
+    const secondSize = layoutSizes[layoutBubbles[secondIndex].id];
+    const overlaps =
+      first.x < second.x + secondSize.width &&
+      first.x + firstSize.width > second.x &&
+      first.y < second.y + secondSize.height &&
+      first.y + firstSize.height > second.y;
+    assert.equal(overlaps, false);
+  }
+}
 
 assert.equal(acceptsVoiceTextOutcome("turn-1", "turn-1"), true);
 assert.equal(acceptsVoiceTextOutcome("turn-old", "turn-new"), false);
 assert.equal(acceptsVoiceTextOutcome("turn-late", null), false);
-assert.equal(acceptsVoiceTextOutcome(undefined, "turn-1"), true);
+assert.equal(acceptsVoiceTextOutcome(undefined, "turn-1"), false);
+assert.equal(acceptsVoiceTextOutcome("turn-1", null), false);
 assert.equal(
   objectCapabilityOperationId({
     id: "evt-1",

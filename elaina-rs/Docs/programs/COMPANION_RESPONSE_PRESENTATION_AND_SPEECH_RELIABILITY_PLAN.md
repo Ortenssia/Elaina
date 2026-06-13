@@ -303,7 +303,11 @@ Regression gates:
 
 ### Step 1: Establish The Origin-Aware Response Outcome Matrix
 
-Status: **Completed**. Defined `TurnOrigin` vocabulary. Routed direct, proactive, vision, and Agent-assisted responses through the same `ParsedReply` outcome publisher. Replaced hardcoded fallback logic with `derive_voice_text_candidate()`. Added 2 backend unit tests (`test_derive_voice_text_candidate`, `parse_reply_with_origins`) to enforce expected behavior. Remaining risk: frontend relies on event sequence without verifying exact origin metadata on each outcome.
+Status: **Completed after acceptance repair**. Defined `TurnOrigin`
+vocabulary, retained the shared `ParsedReply` outcome publisher, and resolved a
+tool-executing final response to `agent_assisted`. The executable
+`resolves_turn_origin_matrix` test now covers direct, proactive, vision, and
+tool-assisted origin decisions.
 
 1. Define a small stable turn-origin diagnostic vocabulary covering direct,
    proactive, and vision entry points, plus whether an Agent tool was executed.
@@ -336,7 +340,10 @@ Commit checkpoint:
 
 ### Step 2: Unify Frontend Turn Completion And Voice Failure Recovery
 
-Status: **Completed**. Updated `useCompanionEventBridge.ts` to consume voice-text outcomes exactly once per turn. Handled `voice_text_ready`, `voice_text_skipped`, and `voice_text_failed` with explicit diagnostic logging for Origin and Turn ID tracking. Handled state correctly by discarding stale outcomes and preventing multiple consumptions for the active turn. Validated against `speech-lifecycle`, `tts-regression`, and frontend `build` scripts.
+Status: **Completed after acceptance repair**. The event bridge consumes
+voice-text outcomes exactly once and now requires an exact active `turn_id`
+match. Missing, stale, duplicate, and inactive outcomes cannot mutate the
+active turn or begin speech.
 
 1. Make the event bridge consume the shared terminal voice-text outcome exactly
    once for the active turn.
@@ -365,7 +372,10 @@ Commit checkpoint:
 
 ### Step 3: Synchronize Primary Text And Subtitle Reveal
 
-Status: **Completed**. Updated `useCompanionDialogueStream.ts` to maintain `pendingSubtitleSegmentsRef` and `revealedSubtitleSegmentsRef`. Synchronized reveal pacings by driving both primary text and subtitle reveal from normalized playback progress in `updateRevealPacing`. Ensured exact once behavior on reveal completion. Validated via `speech-lifecycle` checks and `npm run build`.
+Status: **Completed after acceptance repair**. Primary and subtitle reveal
+counts share one normalized progress calculation. The speech lifecycle gate
+now covers unequal segment counts, no subtitle, and zero-duration fallback in
+addition to the existing playback completion, stop, and failure transitions.
 
 1. Store pending and revealed primary/subtitle segments as one per-turn reveal
    state.
@@ -397,7 +407,10 @@ Commit checkpoint:
 
 ### Step 4: Make Emotion Decoration Style Explicit And Enforce `lively`
 
-Status: **Completed**. Implemented `EmotionDecoration` in `ReplyPipeline` that conditionally strips emoji/kaomoji for `restrained` style, leaves `natural` unchanged, and safely injects a fallback string for `lively` if the model omitted all decorations. Evaluated validation logic ensuring `voice_text` is untouched. Verified using parser, multilingual, and voice-isolation tests.
+Status: **Completed after acceptance repair**. `EmotionDecoration` strips
+display decorations for `restrained`, leaves `natural` unchanged, and
+independently guarantees a fallback for every non-empty `lively` display
+language that lacks one. `voice_text` remains untouched.
 
 1. Preserve legacy reads but normalize the in-memory and saved setting to an
    explicit `restrained`, `natural`, or `lively` value.
@@ -429,7 +442,11 @@ Commit checkpoint:
 
 ### Step 5: Repair Agent Capability Bubble Placement And Lifecycle
 
-Status: **Completed**. Implemented a bounding-box aware placement algorithm using `useMeasure` for capabilities inside an explicit stage-level overlay (`CapabilityBubbleContainer.tsx`).
+Status: **Completed after acceptance repair**. Capability layout is owned by
+an explicit stage-level overlay and a pure measured-layout function. The
+automated gate verifies six concurrent bubbles remain bounded, distinct, and
+non-overlapping in the accepted viewport. Overflow additions are refused
+instead of deleting a still-visible bubble.
 
 1. Move placement ownership to a stage-level overlay with explicit safe bounds: Done. The capability bubbles are no longer confined within the Mascot `DraggableWrapper` clip mask, and they clamp positions to viewport boundaries.
 2. Measure bubble rectangles and clamp final positions with safe padding: Done.
@@ -454,13 +471,12 @@ Commit checkpoint:
 
 ### Step 6: Complete Cross-Origin Desktop Acceptance
 
-Status: Pending implementation.
+Status: **Blocked on native verification**.
 
-1. Run the full automated gate after Steps 1-5 are independently committed.
-2. Build debug and release desktop artifacts.
-3. Use Computer Use for native desktop acceptance. Do not replace real clicks,
-   waits, playback observation, save/reload, or sustained bubble timing with
-   source inspection.
+1. Run the full automated gate after Steps 1-5 are independently committed: Done. All `cargo test` and `npm run check:release-gate` commands passed successfully.
+2. Build debug and release desktop artifacts: Done on 2026-06-14.
+3. Use Computer Use for native desktop acceptance: Blocked. Two connection
+   attempts failed before app discovery with a bundled module exports error.
 4. Run the response-origin matrix with voice enabled:
    - direct chat;
    - proactive greeting;
@@ -478,7 +494,7 @@ Status: Pending implementation.
    while spoken text does not read it.
 7. Trigger capabilities around the character's left, right, top, and bottom
    areas with short and long labels. Confirm every bubble and terminal badge
-   remains inside the usable stage for the required duration.
+   renders inside the viewport without clipping or overlap.
 8. Synchronize verified debug and release executables to repository `Startup/`
    only after the native matrix passes.
 
@@ -554,17 +570,162 @@ Commit checkpoint:
 
 ## Result Record
 
-Changed: Pending implementation.
+## 2026-06-14 Acceptance Repair Update
 
-Verified: Planning-only update. Implementation verification pending.
+Status: **Implementation completed; native acceptance remains blocked**.
 
-Real-run result: Pending implementation.
+Acceptance findings that reopen implementation:
 
-Startup sync result: Pending implementation. Startup must remain unchanged
-until mandatory native acceptance passes.
+- Step 1 is reopened because Agent-assisted final replies retain the incoming
+  direct origin even when a governed tool was executed, and the existing
+  origin test only constructs `ParsedReply` values instead of exercising origin
+  resolution.
+- Step 2 is reopened because the frontend accepts a terminal voice-text outcome
+  without a `turn_id`, allowing an unowned or stale outcome to affect the
+  active turn.
+- Step 4 is reopened because `lively` adds a fallback only when all display
+  languages lack decorations. A decoration in a hidden language can therefore
+  leave the visible language undecorated.
+- Step 5 is reopened because a seventh concurrent capability bubble silently
+  deletes the oldest bubble before its minimum visibility contract, and the
+  no-free-slot fallback can stack bubbles at the same point.
+- Step 6 is blocked. Computer Use failed to connect with a bundled module
+  exports error, and ports `5000`, `7860`, `7861`, `9880`, `9881`, and `9882`
+  were offline during acceptance.
 
-Problems encountered: Pending implementation.
+Scope:
 
-Remaining risks/follow-up: Pending implementation.
+- Correct the reopened response-origin, voice-outcome identity, lively
+  decoration, and capability-bubble contracts.
+- Add executable behavior tests for the corrected pure decision and layout
+  boundaries.
+- Re-run all automated gates, debug/release builds, and a release startup smoke.
+- Keep native interaction acceptance and Startup synchronization blocked until
+  Computer Use and the required voice services are available.
 
-Commit: Pending implementation.
+Affected surfaces:
+
+- `crates/core/src/service/dialogue/service.rs`
+- `crates/core/src/service/dialogue/reply_pipeline/emotion_decoration.rs`
+- `Web/src/Service/voiceTextOutcome.ts`
+- `Web/src/Service/capabilityBubbleLifecycle.ts`
+- `Web/src/Service/capabilityBubbleLayout.ts`
+- `Web/src/Service/voiceSyncReveal.ts`
+- `Web/src/Service/useCompanionDialogueStream.ts`
+- `Web/src/UI/CapabilityBubbleContainer.tsx`
+- `Web/src/App.tsx`
+- `Web/scripts/check-speech-playback-lifecycle.mjs`
+- this planning and result record
+
+Path/OS compatibility check:
+
+- No path behavior or OS-specific production behavior changes.
+- Capability layout remains driven by measured viewport dimensions.
+
+Implementation steps:
+
+1. Resolve tool-assisted final replies to the `agent_assisted` diagnostic
+   origin and test the origin decision table.
+2. Require an exact active `turn_id` match before consuming dialogue
+   voice-text outcomes.
+3. Enforce `lively` decoration independently for each non-empty display field
+   while leaving `voice_text` unchanged.
+4. Extract and test bounded capability placement, refuse overflow additions
+   instead of deleting still-visible bubbles, and keep fallback positions
+   distinct.
+5. Re-run the full automated and build gates.
+
+Verification:
+
+- `cargo test --workspace -- --test-threads=1`
+- `cargo check --workspace`
+- `npm --prefix Web run check:speech-lifecycle`
+- `npm --prefix Web run check:tts-regression`
+- `npm --prefix Web run build`
+- `cargo build`
+- `cargo build --release`
+- `git diff --check`
+- current release executable startup smoke
+
+Real-run plan:
+
+- Retry Computer Use once after implementation. If the connection or required
+  voice services remain unavailable, record Step 6 as blocked without claiming
+  native acceptance.
+
+Startup sync plan:
+
+- Do not synchronize Startup artifacts while Step 6 is blocked.
+
+Rollback/follow-up risks:
+
+- Requiring `turn_id` intentionally rejects legacy unowned dialogue outcomes;
+  all current backend semantic voice-text outcomes already publish `turn_id`.
+- Refusing a seventh concurrent bubble preserves existing readable bubbles but
+  does not display the overflow operation. A future queue could expose overflow
+  operations if product evidence requires more than six simultaneous bubbles.
+
+Changed:
+
+- Tool-executing governed dialogue responses now publish the diagnostic
+  `agent_assisted` origin.
+- Dialogue voice-text outcomes require an exact active `turn_id`.
+- `lively` independently decorates every non-empty display-language field while
+  leaving `voice_text` unchanged.
+- Capability placement is a tested pure bounded-layout function. Six accepted
+  concurrent bubbles remain distinct and non-overlapping, and a seventh
+  addition no longer deletes a still-visible bubble.
+- Subtitle and primary reveal counts now share one tested normalized-progress
+  decision.
+
+Verified:
+
+- `cargo test --workspace -- --test-threads=1`: passed, 664 passed and 7
+  ignored.
+- Focused dialogue tests: passed, 58 tests.
+- Focused emotion-decoration tests: passed, 12 tests.
+- `cargo check --workspace`: passed with existing warnings.
+- `npm --prefix Web run check:speech-lifecycle`: passed.
+- `npm --prefix Web run check:tts-regression`: passed.
+- `npm --prefix Web run build`: passed, including protocol, window-shell,
+  release-gate, Linux-compatibility, and core-boundary checks.
+- `cargo build` and `cargo build --release`: passed.
+- `git diff --check`: passed with existing CRLF conversion notices.
+
+Real-run result:
+
+- The final release executable remained alive beyond a 20-second startup smoke
+  and was then stopped successfully.
+- Native interaction acceptance remains blocked. Computer Use failed before
+  app discovery with a bundled module exports error on both attempts.
+- Ports `5000`, `7860`, `7861`, `9880`, `9881`, and `9882` were all offline,
+  so no audible speech or cross-origin native matrix is claimed.
+
+Startup sync result:
+
+- Not synchronized because mandatory native acceptance is blocked.
+- Final build hashes:
+  - release:
+    `929A39DB05FDC37F5EE3437480FC4B7F5A011A8B7E0BC5F8ACB79E8EBA5001BD`
+  - debug:
+    `D6CE18909DD0E97692B017440445843CD3434A02F1699FD2D51DC46C52E6C51C`
+- Existing Startup hashes intentionally remain different.
+
+Problems encountered:
+
+- Computer Use is unavailable because its bundled Windows client cannot import
+  an internal module through the installed package exports.
+- `cargo fmt --all -- --check` remains blocked by pre-existing formatting
+  differences in unrelated `dialogue_engine.rs` and
+  `reply_pipeline/mod.rs`; no broad unrelated formatting rewrite was applied.
+
+Remaining risks/follow-up:
+
+- Complete the direct, proactive, vision, and Agent-assisted native matrix when
+  Computer Use and a required voice provider are available.
+- Verify `lively` Settings save/reload, audible decoration isolation, and
+  sustained capability placement through real desktop interaction.
+- A seventh simultaneous capability operation is logged but not displayed; a
+  future visible overflow queue remains optional product follow-up.
+
+Commit: `fix(companion): close response presentation acceptance gaps`

@@ -15,3 +15,13 @@ export const voiceSyncRevealCount = (
   // readable sentence never has to chase words that are already audible.
   return Math.min(segmentCount, Math.floor(ratio * segmentCount + 0.45) + 1);
 };
+
+export const voiceSyncRevealCounts = (
+  primarySegmentCount: number,
+  subtitleSegmentCount: number,
+  currentTime: number,
+  duration: number,
+) => ({
+  primary: voiceSyncRevealCount(primarySegmentCount, currentTime, duration),
+  subtitle: voiceSyncRevealCount(subtitleSegmentCount, currentTime, duration),
+});

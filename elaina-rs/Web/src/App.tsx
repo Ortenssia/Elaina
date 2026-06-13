@@ -35,6 +35,7 @@ import {
   CAPABILITY_BUBBLE_MAX_ACTIVE_MS,
   CAPABILITY_BUBBLE_TERMINAL_VISIBLE_MS,
   capabilityBubbleRemovalDelay,
+  shouldAddCapabilityBubble,
 } from "./Service/capabilityBubbleLifecycle";
 import { normalizeEmotionDecorationStyle } from "./Service/tts";
 
@@ -92,19 +93,11 @@ export function MainWindow() {
 
   const addCapabilityBubble = useCallback((capabilityId: string, label: string, emoji: string, operationId: string) => {
     setActiveCapabilityBubbles((prev) => {
-      const next = new Map(prev);
-      // Max 6 visible bubbles; if exceeded, remove oldest
-      if (next.size >= 6 && !next.has(operationId)) {
-        let oldestKey = "";
-        let oldestTime = Infinity;
-        for (const [k, v] of next) {
-          if (v.spawnedAt < oldestTime) {
-            oldestTime = v.spawnedAt;
-            oldestKey = k;
-          }
-        }
-        if (oldestKey) next.delete(oldestKey);
+      if (!shouldAddCapabilityBubble(prev.size, prev.has(operationId))) {
+        console.warn(`[CapabilityBubble] Rejected overflow bubble: ${operationId}`);
+        return prev;
       }
+      const next = new Map(prev);
       next.set(operationId, {
         id: operationId,
         capabilityId,
