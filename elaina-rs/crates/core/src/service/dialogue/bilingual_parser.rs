@@ -206,6 +206,8 @@ pub fn parse_bilingual(raw: &str, target_voice_lang: &str) -> ParsedReply {
         ja_text: ja,
         zh_text: zh,
         action_text,
+        origin: crate::interface::reply::TurnOrigin::Unknown,
+        tool_executed: false,
     }
 }
 

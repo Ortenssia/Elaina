@@ -206,6 +206,7 @@ impl DialogueService {
         user_prompt: &str,
         vision_context: &str,
         audio_context: &str,
+        origin: crate::interface::reply::TurnOrigin,
         event_bus: EventBus,
     ) -> Result<()> {
         let mut config = self.current_config();
@@ -254,10 +255,13 @@ impl DialogueService {
                     display_zh: zh.clone(),
                     display_ja: ja.clone(),
                     display_en: "".to_string(),
-                    voice_text: match config.companion.tts_speech_language.as_str() {
-                        "zh" => zh.clone(),
-                        _ => ja.clone(),
-                    },
+                    voice_text: derive_voice_text_candidate(
+                        "",
+                        &ja,
+                        &zh,
+                        "",
+                        &config.companion.tts_speech_language,
+                    ),
                     voice_language: config.companion.tts_speech_language.clone(),
                     mood: "Normal".to_string(),
                     action_labels: Vec::new(),
@@ -266,6 +270,8 @@ impl DialogueService {
                     ja_text: ja.clone(),
                     zh_text: zh.clone(),
                     action_text: "none".to_string(),
+                    origin: origin.clone(),
+                    tool_executed: false,
                 };
                 let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
                 let _ = pipeline.process(&mut reply);
@@ -351,10 +357,13 @@ impl DialogueService {
                 display_zh: zh.clone(),
                 display_ja: ja.clone(),
                 display_en: "".to_string(),
-                voice_text: match config.companion.tts_speech_language.as_str() {
-                    "zh" => zh.clone(),
-                    _ => ja.clone(),
-                },
+                voice_text: derive_voice_text_candidate(
+                    "",
+                    &ja,
+                    &zh,
+                    "",
+                    &config.companion.tts_speech_language,
+                ),
                 voice_language: config.companion.tts_speech_language.clone(),
                 mood: "Normal".to_string(),
                 action_labels: Vec::new(),
@@ -363,6 +372,8 @@ impl DialogueService {
                 ja_text: ja.clone(),
                 zh_text: zh.clone(),
                 action_text: "none".to_string(),
+                origin: origin.clone(),
+                tool_executed: false,
             };
             let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
             let _ = pipeline.process(&mut reply);
@@ -461,10 +472,13 @@ impl DialogueService {
                 display_zh: zh.clone(),
                 display_ja: ja.clone(),
                 display_en: "".to_string(),
-                voice_text: match config.companion.tts_speech_language.as_str() {
-                    "zh" => zh.clone(),
-                    _ => ja.clone(),
-                },
+                voice_text: derive_voice_text_candidate(
+                    "",
+                    &ja,
+                    &zh,
+                    "",
+                    &config.companion.tts_speech_language,
+                ),
                 voice_language: config.companion.tts_speech_language.clone(),
                 mood: "Normal".to_string(),
                 action_labels: Vec::new(),
@@ -473,6 +487,8 @@ impl DialogueService {
                 ja_text: ja.clone(),
                 zh_text: zh.clone(),
                 action_text: "none".to_string(),
+                origin: origin.clone(),
+                tool_executed: false,
             };
             let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
             let _ = pipeline.process(&mut reply);
@@ -561,10 +577,13 @@ impl DialogueService {
                 display_zh: zh.clone(),
                 display_ja: ja.clone(),
                 display_en: String::new(),
-                voice_text: match config.companion.tts_speech_language.as_str() {
-                    "zh" => zh.clone(),
-                    _ => ja.clone(),
-                },
+                voice_text: derive_voice_text_candidate(
+                    "",
+                    &ja,
+                    &zh,
+                    "",
+                    &config.companion.tts_speech_language,
+                ),
                 voice_language: config.companion.tts_speech_language.clone(),
                 mood: "Normal".to_string(),
                 action_labels: Vec::new(),
@@ -573,6 +592,8 @@ impl DialogueService {
                 ja_text: ja,
                 zh_text: zh,
                 action_text: "none".to_string(),
+                origin: origin.clone(),
+                tool_executed: false,
             };
             let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
             let _ = pipeline.process(&mut reply);
@@ -692,6 +713,7 @@ impl DialogueService {
                     active_model_route.as_deref(),
                 )
                 .await?;
+            let tool_executed = planning_result.executed_tool_calls > 0;
             tracing::debug!(
                 executed_tool_calls = planning_result.executed_tool_calls,
                 "Governed dialogue planning completed; starting final response stream"
@@ -801,11 +823,13 @@ impl DialogueService {
                 display_zh: final_zh.clone(),
                 display_ja: final_ja.clone(),
                 display_en: parsed.display_en.clone(),
-                voice_text: match config.companion.tts_speech_language.as_str() {
-                    "zh" => final_zh.clone(),
-                    "en" => parsed.display_en.clone(),
-                    _ => final_ja.clone(),
-                },
+                voice_text: derive_voice_text_candidate(
+                    &parsed.voice_text,
+                    &final_ja,
+                    &final_zh,
+                    &parsed.display_en,
+                    &config.companion.tts_speech_language,
+                ),
                 voice_language: config.companion.tts_speech_language.clone(),
                 mood: if parsed.mood == "Normal" && !prompt.mood.is_empty() {
                     prompt.mood
@@ -818,6 +842,8 @@ impl DialogueService {
                 ja_text: final_ja.clone(),
                 zh_text: final_zh.clone(),
                 action_text: parsed.action_text,
+                origin: origin.clone(),
+                tool_executed,
             };
             let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::new();
             let _ = pipeline.process(&mut final_reply);
@@ -1061,6 +1087,23 @@ fn emit_semantic_events(
             "bubble_tone".to_string(),
             serde_json::json!(resolved_val.bubble_tone),
         );
+    }
+}
+
+fn derive_voice_text_candidate(
+    parsed_voice_text: &str,
+    final_ja: &str,
+    final_zh: &str,
+    final_en: &str,
+    tts_language: &str,
+) -> String {
+    if !parsed_voice_text.is_empty() {
+        return parsed_voice_text.to_string();
+    }
+    match tts_language {
+        "zh" => final_zh.to_string(),
+        "en" => final_en.to_string(),
+        _ => final_ja.to_string(),
     }
 }
 
@@ -1636,6 +1679,72 @@ mod tests {
     }
 
     #[test]
+    fn test_derive_voice_text_candidate() {
+        // Fallback to final_zh
+        assert_eq!(
+            derive_voice_text_candidate("", "ja_fallback", "zh_fallback", "en_fallback", "zh"),
+            "zh_fallback"
+        );
+        // Fallback to final_en
+        assert_eq!(
+            derive_voice_text_candidate("", "ja_fallback", "zh_fallback", "en_fallback", "en"),
+            "en_fallback"
+        );
+        // Fallback to final_ja (default)
+        assert_eq!(
+            derive_voice_text_candidate("", "ja_fallback", "zh_fallback", "en_fallback", "ja"),
+            "ja_fallback"
+        );
+        assert_eq!(
+            derive_voice_text_candidate("", "ja_fallback", "zh_fallback", "en_fallback", "unknown"),
+            "ja_fallback"
+        );
+        // Prefers parsed voice_text over fallbacks
+        assert_eq!(
+            derive_voice_text_candidate("explicit_voice", "ja_fallback", "zh_fallback", "en_fallback", "zh"),
+            "explicit_voice"
+        );
+        assert_eq!(
+            derive_voice_text_candidate("explicit_voice", "ja_fallback", "zh_fallback", "en_fallback", "ja"),
+            "explicit_voice"
+        );
+    }
+
+    #[test]
+    fn parse_reply_with_origins() {
+        use crate::interface::reply::TurnOrigin;
+        use crate::service::dialogue::reply_pipeline::ParsedReply;
+
+        let scenarios = vec![
+            (TurnOrigin::Direct, false),
+            (TurnOrigin::Proactive, false),
+            (TurnOrigin::Vision, false),
+            (TurnOrigin::AgentAssisted, true),
+        ];
+
+        for (origin, executed) in scenarios {
+            let reply = ParsedReply {
+                display_zh: "中文".into(),
+                display_ja: "日本語".into(),
+                display_en: "English".into(),
+                voice_text: "Voice".into(),
+                voice_language: "zh".into(),
+                mood: "Normal".into(),
+                action_labels: vec![],
+                raw: "raw".into(),
+                metadata: std::collections::HashMap::new(),
+                ja_text: "ja".into(),
+                zh_text: "zh".into(),
+                action_text: "none".into(),
+                origin: origin.clone(),
+                tool_executed: executed,
+            };
+            assert_eq!(reply.origin, origin);
+            assert_eq!(reply.tool_executed, executed);
+        }
+    }
+
+    #[test]
     fn wardrobe_intent_supports_follow_up_and_back_commands() {
         let catalog = sample_wardrobe_catalog();
         for prompt in ["再换另外一套", "换一套不同的衣服", "穿别的衣服"] {
@@ -1743,6 +1852,8 @@ mod tests {
             ja_text: "もちろんです。".into(),
             zh_text: "当然。".into(),
             action_text: "raise_chin".into(),
+            origin: crate::interface::reply::TurnOrigin::Direct,
+            tool_executed: false,
         };
 
         emit_semantic_events(

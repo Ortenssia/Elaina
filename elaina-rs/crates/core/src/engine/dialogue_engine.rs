@@ -18,6 +18,7 @@ pub enum DialogueCommand {
         vision_context: String,
         audio_context: String,
         session_id: String,
+        origin: crate::interface::reply::TurnOrigin,
     },
     ProcessAudio {
         causation_id: String,
@@ -59,8 +60,9 @@ impl DialogueEngine {
                         vision_context,
                         audio_context,
                         session_id: _,
+                        origin,
                     } => {
-                        tracing::info!("DialogueEngine: processing text input");
+                        tracing::info!("DialogueEngine: processing text input from {:?}", origin);
                         let op_bus = event_bus.with_context(
                             "engine.dialogue",
                             Some("ui.frontend".into()),
@@ -84,6 +86,7 @@ impl DialogueEngine {
                                 &user_input,
                                 &vision_context,
                                 &audio_context,
+                                origin.clone(),
                                 op_bus.clone(),
                             )
                             .await
@@ -147,6 +150,7 @@ impl DialogueEngine {
                                         asr_text.trim(),
                                         "",
                                         asr_text.trim(),
+                                        crate::interface::reply::TurnOrigin::Direct,
                                         op_bus.clone(),
                                     )
                                     .await
@@ -270,7 +274,7 @@ impl DialogueEngine {
         text: &str,
         session_id: &str,
     ) {
-        self.send_text_with_context_tracked(causation_id, correlation_id, text, session_id, "", "");
+        self.send_text_with_context_tracked(causation_id, correlation_id, text, session_id, "", "", crate::interface::reply::TurnOrigin::Direct);
     }
 
     pub fn send_text_with_context_tracked(
@@ -281,6 +285,7 @@ impl DialogueEngine {
         session_id: &str,
         vision_context: &str,
         audio_context: &str,
+        origin: crate::interface::reply::TurnOrigin,
     ) {
         let _ = self.command_tx.send(DialogueCommand::ProcessText {
             causation_id,
@@ -289,6 +294,7 @@ impl DialogueEngine {
             vision_context: vision_context.to_string(),
             audio_context: audio_context.to_string(),
             session_id: session_id.to_string(),
+            origin,
         });
     }
 
@@ -365,6 +371,17 @@ impl CommandHandler for DialogueEngine {
                         .get("audio_context")
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
+                    let origin_str = command
+                        .payload
+                        .get("origin")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let origin = match origin_str {
+                        "proactive" => crate::interface::reply::TurnOrigin::Proactive,
+                        "vision" => crate::interface::reply::TurnOrigin::Vision,
+                        _ if !vision_context.is_empty() => crate::interface::reply::TurnOrigin::Vision,
+                        _ => crate::interface::reply::TurnOrigin::Direct,
+                    };
                     self.send_text_with_context_tracked(
                         command.id.clone(),
                         correlation_id,
@@ -372,6 +389,7 @@ impl CommandHandler for DialogueEngine {
                         session_id,
                         vision_context,
                         audio_context,
+                        origin,
                     );
                 }
                 crate::interface::CommandKind::DialogueSendAudio => {
