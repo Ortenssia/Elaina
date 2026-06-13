@@ -149,6 +149,20 @@ if (!/name="settings_developer_mode"/.test(files.settingsPanel)) {
   violations.push("Settings developer-mode control must have a stable form name");
 }
 
+const settingsRuntimeConfigGuard = files.settingsPanel.indexOf("if (!runtimeConfig) return null");
+const settingsNavigationHook = files.settingsPanel.indexOf(
+  "const navigationProps = useNavigationConfig(developerMode)",
+);
+if (
+  settingsRuntimeConfigGuard < 0 ||
+  settingsNavigationHook < 0 ||
+  settingsNavigationHook > settingsRuntimeConfigGuard
+) {
+  violations.push(
+    "Settings navigation hooks must run before the asynchronous runtimeConfig early return",
+  );
+}
+
 if (!/id="companion-chat-input"/.test(files.chatPanel) || !/name="companion_chat_input"/.test(files.chatPanel)) {
   violations.push("main companion chat input must have stable form identity");
 }

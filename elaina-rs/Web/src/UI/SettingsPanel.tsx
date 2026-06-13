@@ -366,10 +366,10 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     platformCompatibility, ttsProviderMatrix, actions,
   } = props;
   const { runtimeConfig } = runtime;
+  const navigationProps = useNavigationConfig(developerMode);
 
   if (!runtimeConfig) return null;
 
-  const navigationProps = useNavigationConfig(developerMode);
   const { chapters, getTabDef } = navigationProps;
 
   const currentTab = getTabDef(settingsTab);

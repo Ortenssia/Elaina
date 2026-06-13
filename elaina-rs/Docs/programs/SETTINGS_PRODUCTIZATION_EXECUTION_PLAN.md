@@ -1152,15 +1152,29 @@ Implementation and commit cadence:
 
 Result record:
 
-Changed: Pending implementation.
+Changed:
+
+- Moved `useNavigationConfig(developerMode)` before the asynchronous
+  `runtimeConfig` early return so `SettingsPanel` executes the same hook order
+  on its initial and configured renders.
+- Extended `check-window-shell.mjs` to reject placing the Settings navigation
+  hook below the null-config early return.
 
 Verified:
 
 - User screenshots confirm the production/Startup rendering failure.
 - Static planning-record and current window-shell checks pass, demonstrating
   that the existing checks do not cover the failing async render transition.
+- `npm --prefix Web run check:window-shell`: passed after adding the new
+  hook-order guard.
+- `npm --prefix Web run build`: passed, including TypeScript, protocol,
+  window-shell, speech-lifecycle, release-gate, Linux-compatibility,
+  core-boundary, and Vite checks.
+- Focused source scan found no additional direct null-return-then-hook pattern
+  under `Web/src`.
 
-Real-run result: Failed. Settings enters `AppErrorBoundary` with React `#310`.
+Real-run result: Previous Startup artifact failed with React `#310`; corrected
+debug/release native interaction remains pending.
 
 Startup sync result: Previous synchronization invalidated; blocked until the
 corrected Startup artifact passes the complete native matrix.
@@ -1168,10 +1182,10 @@ corrected Startup artifact passes the complete native matrix.
 Problems encountered: The previous acceptance treated process-level close
 behavior as sufficient and did not verify successful Settings rendering.
 
-Remaining risks/follow-up: Inspect other frontend components for hooks placed
-after conditional returns while adding the focused Settings regression guard.
+Remaining risks/follow-up: Build and interactively verify that the corrected
+Settings transition renders successfully before replacing Startup.
 
-Commit: Pending implementation.
+Commit: `fix(settings): preserve hook order during config load`.
 
 ## Review Checklist
 
