@@ -5065,6 +5065,145 @@ Commit:
 
 - Pending.
 
+### Step 37: Harden Style-Bert WebUI Local Startup Self-Check
+
+Status:
+
+- Planned for implementation and live verification.
+
+Scope:
+
+- Prevent inherited proxy environment variables from routing Style-Bert's
+  Gradio localhost startup self-check through an external or local proxy.
+- Preserve the existing WebUI host, port, offline Hugging Face behavior,
+  model configuration, and auto-launch behavior.
+
+Affected surfaces:
+
+- `Voice/Engines/Style-Bert-VITS2/app.py`
+- Repository-local Style-Bert WebUI and API launcher batch files under
+  `Startup/WebUI/`
+- This planning and result record
+
+Path/OS compatibility check:
+
+- The Python entry point must preserve existing `NO_PROXY` and `no_proxy`
+  entries and add `127.0.0.1`, `localhost`, and `::1` without hard-coded
+  workspace paths.
+- The repository-local Windows launchers may set the same process-local proxy
+  bypass before starting their Python child process.
+- No Tauri build or repository Startup executable synchronization is required
+  because this change affects the independent Python service and its launchers.
+
+Implementation steps:
+
+1. Add a small pre-import environment guard to the WebUI Python entry point
+   that merges localhost identities into both standard no-proxy variables.
+2. Add the same localhost proxy bypass to the repository-local WebUI and API
+   launcher environments.
+3. Leave Gradio theme warnings and offline model behavior unchanged because
+   they were observed to be non-fatal.
+
+Verification:
+
+- Prove with the Style-Bert venv's `httpx` that an inherited proxy can turn a
+  localhost request into HTTP 503 and that the bypass restores HTTP 200.
+- Compile the modified Python entry point.
+- Run `git diff --check` for the touched tracked files.
+- Launch the WebUI while deliberately supplying a proxy that returns HTTP 503;
+  verify the WebUI remains alive and
+  `/gradio_api/startup-events` returns HTTP 200.
+- Stop the verified test processes and confirm ports `7860` and `7861` are
+  released.
+
+Real-run plan:
+
+- Launch the real Style-Bert WebUI entry point with the current model/runtime
+  configuration and an intentionally hostile inherited proxy environment.
+- Poll the root page and startup-events endpoint, then verify the process stays
+  alive beyond startup.
+
+Startup sync plan:
+
+- Not applicable. No Tauri executable is changed.
+
+Rollback/follow-up risks:
+
+- The repair prevents proxy interception of localhost traffic but does not
+  suppress non-fatal Gradio 6 theme deprecation or offline-theme warnings.
+- A future failure that still returns 503 after the bypass must be diagnosed
+  as a separate server-side startup route failure rather than attributed to
+  proxy inheritance.
+
+### Result Record 37: Harden Style-Bert WebUI Local Startup Self-Check
+
+Changed:
+
+- Added a startup guard to the tracked Style-Bert WebUI Python entry point that
+  preserves existing no-proxy entries and adds `127.0.0.1`, `localhost`, and
+  `::1` before Gradio is imported.
+- Added the same process-local proxy bypass to the repository-local WebUI and
+  API launcher batch files.
+- Left ports, model selection, offline Hugging Face settings, Gradio theme,
+  and browser auto-launch behavior unchanged.
+
+Verified:
+
+- Ran an isolated test with the Style-Bert venv's installed `httpx`:
+  a deliberately inherited HTTP proxy changed a localhost startup-events
+  request into HTTP 503, while the localhost no-proxy bypass restored HTTP 200.
+- `venv/Scripts/python.exe -m py_compile app.py`: passed.
+- Nested Style-Bert repository `git diff --check -- app.py`: passed with only
+  the repository's existing CRLF conversion notice.
+- Outer workspace `git diff --check` for this planning record: passed with only
+  the repository's existing CRLF conversion notice.
+
+Real-run result:
+
+- Launched the real Style-Bert WebUI entry point with the current local
+  runtime configuration while deliberately setting `HTTP_PROXY`,
+  `HTTPS_PROXY`, and `ALL_PROXY` to an unreachable proxy and clearing inherited
+  no-proxy variables before process start.
+- The process remained alive beyond startup, the root page returned HTTP 200,
+  and `/gradio_api/startup-events` returned HTTP 200.
+- The test used `--no_autolaunch` only to avoid opening an acceptance browser
+  window; Gradio's failing startup-events self-check runs before browser
+  auto-launch and therefore followed the same repaired path.
+- After the acceptance process was stopped, ports `7860` and `7861` had no
+  remaining listeners.
+
+Startup sync result:
+
+- Not applicable. No Tauri executable changed.
+
+Problems encountered:
+
+- The original launch process's transient proxy environment was no longer
+  present during diagnosis, so its exact source cannot be named after the
+  fact. The failure mechanism was nevertheless reproduced exactly at the
+  `httpx` localhost request boundary and eliminated in the real WebUI run.
+- Gradio 6 continues to emit non-fatal warnings for theme arguments on
+  `Blocks`, and offline mode continues to prevent loading the remote
+  `NoCrypt/miku` theme. Both warnings were present during the successful run.
+- `Startup/` and `Voice/` are intentionally ignored by the outer workspace.
+  The launcher files were updated on disk, while the durable WebUI repair was
+  committed in the nested Style-Bert repository.
+
+Remaining risks/follow-up:
+
+- If a future startup-events failure occurs after localhost proxy bypass is
+  confirmed, capture the response body and server traceback because it will be
+  a different server-side failure.
+- The non-fatal Gradio 6 theme migration warnings can be cleaned up separately;
+  they are not part of this startup repair.
+
+Commit:
+
+- Nested Style-Bert-VITS2 repository:
+  `5d49096 fix-gradio-localhost-proxy-bypass`
+- Outer Elaina workspace:
+  `record-style-bert-webui-startup-503-repair`
+
 ### Result Record 36: Repair Provider Switching, Weight Discovery, And Voice-Synced Bubble Timing
 
 Changed:
