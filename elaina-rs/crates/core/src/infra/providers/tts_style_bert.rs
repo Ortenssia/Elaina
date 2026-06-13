@@ -60,6 +60,7 @@ impl TtsProvider for TtsStyleBert {
                 ctx.cancellation_flag.as_ref(),
                 ctx.speed,
                 ctx.style_weight,
+                ctx.style_bert_tuning,
             )
             .await
         })

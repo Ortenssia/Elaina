@@ -6,6 +6,23 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
+#[derive(Clone, Copy, Debug)]
+pub struct StyleBertVoiceTuning {
+    pub rhythm_variation: f64,
+    pub voice_variation: f64,
+    pub pause_variation: f64,
+}
+
+impl Default for StyleBertVoiceTuning {
+    fn default() -> Self {
+        Self {
+            rhythm_variation: 0.2,
+            voice_variation: 0.6,
+            pause_variation: 0.8,
+        }
+    }
+}
+
 pub struct TtsSynthesisContext<'a> {
     pub text: &'a str,
     pub mood: &'a str,
@@ -21,6 +38,8 @@ pub struct TtsSynthesisContext<'a> {
     /// Outfit style weight (Style-Bert only, clamped 0.0..2.0).
     /// Defaults to 1.2 when not set.
     pub style_weight: Option<f64>,
+    /// Optional semantic Style-Bert voice detail controls.
+    pub style_bert_tuning: Option<StyleBertVoiceTuning>,
 }
 
 pub trait TtsProvider: Provider {

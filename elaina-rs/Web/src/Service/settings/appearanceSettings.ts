@@ -15,6 +15,9 @@ export interface OutfitProfileData {
     default_mood: string;
     speed: number;
     style_weight: number;
+    rhythm_variation: number;
+    voice_variation: number;
+    pause_variation: number;
   } | null;
 }
 
@@ -244,7 +247,17 @@ export function useAppearanceSettings({
       if (!current) return current;
       const updated = {
         ...current,
-        voice: { ...(current.voice ?? { default_mood: "Neutral", speed: 1.0, style_weight: 1.2 }), ...patch },
+        voice: {
+          ...(current.voice ?? {
+            default_mood: "Neutral",
+            speed: 1.0,
+            style_weight: 1.2,
+            rhythm_variation: 0.2,
+            voice_variation: 0.6,
+            pause_variation: 0.8,
+          }),
+          ...patch,
+        },
       };
       setProfileStatus("dirty");
       setProfileErrorText("");

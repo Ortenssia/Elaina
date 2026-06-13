@@ -14,6 +14,8 @@ use crate::{AppError, Result};
 ///   `Scared`, `Surprised`) retain their turn mood.
 /// - `speed`: provider-neutral multiplier (clamped 0.75..1.25).
 /// - `style_weight`: applied only by Style-Bert (clamped 0.0..2.0).
+/// - `rhythm_variation`, `voice_variation`, and `pause_variation`: semantic
+///   Style-Bert detail controls with conservative bounded defaults.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutfitVoiceProfile {
     #[serde(default = "default_voice_mood")]
@@ -22,6 +24,12 @@ pub struct OutfitVoiceProfile {
     pub speed: f64,
     #[serde(default = "default_style_weight")]
     pub style_weight: f64,
+    #[serde(default = "default_rhythm_variation")]
+    pub rhythm_variation: f64,
+    #[serde(default = "default_voice_variation")]
+    pub voice_variation: f64,
+    #[serde(default = "default_pause_variation")]
+    pub pause_variation: f64,
 }
 
 /// Complete editable outfit persona and voice profile.
@@ -50,6 +58,18 @@ fn default_voice_speed() -> f64 {
 
 fn default_style_weight() -> f64 {
     1.2
+}
+
+fn default_rhythm_variation() -> f64 {
+    0.2
+}
+
+fn default_voice_variation() -> f64 {
+    0.6
+}
+
+fn default_pause_variation() -> f64 {
+    0.8
 }
 
 // ── Validation ──────────────────────────────────────────────────────────
@@ -92,6 +112,21 @@ impl OutfitVoiceProfile {
             self.style_weight.clamp(0.0, 2.0)
         } else {
             default_style_weight()
+        };
+        self.rhythm_variation = if self.rhythm_variation.is_finite() {
+            self.rhythm_variation.clamp(0.0, 1.0)
+        } else {
+            default_rhythm_variation()
+        };
+        self.voice_variation = if self.voice_variation.is_finite() {
+            self.voice_variation.clamp(0.1, 2.0)
+        } else {
+            default_voice_variation()
+        };
+        self.pause_variation = if self.pause_variation.is_finite() {
+            self.pause_variation.clamp(0.1, 2.0)
+        } else {
+            default_pause_variation()
         };
         self
     }
@@ -383,10 +418,16 @@ mod tests {
             default_mood: "Neutral".into(),
             speed: 5.0,
             style_weight: -1.0,
+            rhythm_variation: 2.0,
+            voice_variation: 0.0,
+            pause_variation: 3.0,
         }
         .sanitize();
         assert_eq!(p.speed, 1.25);
         assert_eq!(p.style_weight, 0.0);
+        assert_eq!(p.rhythm_variation, 1.0);
+        assert_eq!(p.voice_variation, 0.1);
+        assert_eq!(p.pause_variation, 2.0);
     }
 
     #[test]
@@ -395,6 +436,9 @@ mod tests {
             default_mood: "happy".into(),
             speed: 1.0,
             style_weight: 1.2,
+            rhythm_variation: 0.2,
+            voice_variation: 0.6,
+            pause_variation: 0.8,
         }
         .sanitize();
         assert_eq!(p.default_mood, "Happy");
@@ -403,6 +447,9 @@ mod tests {
             default_mood: "UnknownMood".into(),
             speed: 1.0,
             style_weight: 1.2,
+            rhythm_variation: 0.2,
+            voice_variation: 0.6,
+            pause_variation: 0.8,
         }
         .sanitize();
         assert_eq!(p.default_mood, "Neutral");
@@ -430,10 +477,16 @@ mod tests {
             default_mood: "Neutral".into(),
             speed: f64::NAN,
             style_weight: f64::INFINITY,
+            rhythm_variation: f64::NAN,
+            voice_variation: f64::INFINITY,
+            pause_variation: f64::NEG_INFINITY,
         }
         .sanitize();
         assert_eq!(p.speed, 1.0);
         assert_eq!(p.style_weight, 1.2);
+        assert_eq!(p.rhythm_variation, 0.2);
+        assert_eq!(p.voice_variation, 0.6);
+        assert_eq!(p.pause_variation, 0.8);
     }
 
     #[test]
@@ -479,6 +532,9 @@ mod tests {
                 default_mood: "Gentle".into(),
                 speed: 0.85,
                 style_weight: 1.0,
+                rhythm_variation: 0.35,
+                voice_variation: 0.55,
+                pause_variation: 0.75,
             }),
         };
 
@@ -491,6 +547,9 @@ mod tests {
         assert_eq!(voice.default_mood, "Gentle");
         assert!((voice.speed - 0.85).abs() < 1e-6);
         assert!((voice.style_weight - 1.0).abs() < 1e-6);
+        assert!((voice.rhythm_variation - 0.35).abs() < 1e-6);
+        assert!((voice.voice_variation - 0.55).abs() < 1e-6);
+        assert!((voice.pause_variation - 0.75).abs() < 1e-6);
     }
 
     #[test]
@@ -557,6 +616,9 @@ description: Bookstore scene
                 default_mood: "Proud".into(),
                 speed: 0.9,
                 style_weight: 1.5,
+                rhythm_variation: 0.2,
+                voice_variation: 0.6,
+                pause_variation: 0.8,
             }),
         };
 

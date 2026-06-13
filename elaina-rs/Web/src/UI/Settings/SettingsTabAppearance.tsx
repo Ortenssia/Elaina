@@ -2,7 +2,7 @@ import React from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { CharacterSummary } from "../../Service/commandBus";
 import type { OutfitProfileData, ProfileEditorStatus } from "../../Service/settings/appearanceSettings";
-import { isGptSovitsProvider } from "../../Service/tts";
+import { isGptSovitsProvider, isStyleBertProvider } from "../../Service/tts";
 
 interface SkinOption {
   name: string;
@@ -64,6 +64,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   const [basePath, setBasePath] = React.useState("");
   const profileEditorDisabled = profileStatus === "loading" || profileStatus === "saving";
   const isGptProvider = isGptSovitsProvider(currentProvider);
+  const usesStyleBert = isStyleBertProvider(currentProvider);
 
   React.useEffect(() => {
     import("../../Service/commandBus").then(({ commandBus }) => {
@@ -341,6 +342,74 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
                   </span>
                 )}
               </div>
+
+              {usesStyleBert && (
+                <div className="flex flex-col gap-3 rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-2.5">
+                  <div>
+                    <div className="text-[10px] font-bold text-[var(--elaina-text-main)]">声音细节</div>
+                    <div className="mt-0.5 text-[9px] leading-relaxed text-[var(--elaina-text-muted)] opacity-75">
+                      每套衣装独立保存。数值越高，变化越明显，但声音稳定性也会降低。
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] text-[var(--elaina-text-muted)]">
+                      节奏灵动度：{profileDraft.voice?.rhythm_variation?.toFixed(2) ?? "0.20"}
+                    </label>
+                    <input
+                      type="range"
+                      min="0.0"
+                      max="1.0"
+                      step="0.05"
+                      value={profileDraft.voice?.rhythm_variation ?? 0.2}
+                      onChange={(e) => onUpdateProfileVoiceDraft?.({ rhythm_variation: parseFloat(e.target.value) })}
+                      disabled={profileEditorDisabled}
+                      className="w-full accent-[var(--elaina-gold)]"
+                    />
+                    <span className="text-[9px] text-[var(--elaina-text-muted)] opacity-60">
+                      调整句子节奏的起伏；较低更稳定，较高更活泼。
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] text-[var(--elaina-text-muted)]">
+                      声线变化度：{profileDraft.voice?.voice_variation?.toFixed(2) ?? "0.60"}
+                    </label>
+                    <input
+                      type="range"
+                      min="0.1"
+                      max="2.0"
+                      step="0.05"
+                      value={profileDraft.voice?.voice_variation ?? 0.6}
+                      onChange={(e) => onUpdateProfileVoiceDraft?.({ voice_variation: parseFloat(e.target.value) })}
+                      disabled={profileEditorDisabled}
+                      className="w-full accent-[var(--elaina-gold)]"
+                    />
+                    <span className="text-[9px] text-[var(--elaina-text-muted)] opacity-60">
+                      调整每次生成时声音细节的变化程度。
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] text-[var(--elaina-text-muted)]">
+                      停顿变化度：{profileDraft.voice?.pause_variation?.toFixed(2) ?? "0.80"}
+                    </label>
+                    <input
+                      type="range"
+                      min="0.1"
+                      max="2.0"
+                      step="0.05"
+                      value={profileDraft.voice?.pause_variation ?? 0.8}
+                      onChange={(e) => onUpdateProfileVoiceDraft?.({ pause_variation: parseFloat(e.target.value) })}
+                      disabled={profileEditorDisabled}
+                      className="w-full accent-[var(--elaina-gold)]"
+                    />
+                    <span className="text-[9px] text-[var(--elaina-text-muted)] opacity-60">
+                      调整字词间隔和停顿的变化程度。
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
           </details>
 

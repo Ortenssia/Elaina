@@ -5204,6 +5204,180 @@ Commit:
 - Outer Elaina workspace:
   `record-style-bert-webui-startup-503-repair`
 
+### Step 38: Productize Per-Outfit Style-Bert Voice Detail Controls
+
+Status:
+
+- Planned for implementation and live verification.
+
+Scope:
+
+- Expose the useful Style-Bert inference controls as understandable per-outfit
+  voice settings instead of presenting model-internal parameter names.
+- Repair the existing outfit speed route so the intuitive product setting
+  actually reaches Style-Bert's inverse duration control.
+- Keep GPT-SoVITS behavior and settings unchanged.
+
+Product terminology:
+
+- `rhythm_variation` is displayed as `节奏灵动度`.
+- `voice_variation` is displayed as `声线变化度`.
+- `pause_variation` is displayed as `停顿变化度`.
+- Existing `speed` remains displayed as `语速`; a higher product value means
+  faster speech even though Style-Bert's underlying duration value is inverse.
+- Model-internal names such as SDP ratio, noise, noise-W, and length must not
+  appear in the ordinary Settings UI.
+
+Affected surfaces:
+
+- Per-outfit voice profile serialization, validation, and tests
+- Settings command payload types and appearance editor
+- TTS outfit resolution, cache identity, provider context, and Style-Bert HTTP
+  request construction
+- Focused TTS and frontend build gates
+
+Path/OS compatibility check:
+
+- No path behavior changes.
+- The added fields are provider-specific semantic values stored in the existing
+  portable per-outfit YAML profile.
+- Existing profiles remain compatible through serde defaults.
+
+Implementation steps:
+
+1. Extend the per-outfit voice profile with bounded semantic Style-Bert detail
+   controls and backward-compatible defaults.
+2. Show those controls only when Style-Bert is the selected provider, with
+   concise Chinese descriptions and no model-internal names.
+3. Carry the values through the provider context and map them to the Style-Bert
+   API at the final provider boundary.
+4. Convert intuitive speed to Style-Bert duration using an inverse multiplier
+   and include all effective detail controls in the audio cache identity.
+5. Add focused tests for defaults, clamping, semantic resolution, and request
+   parameter mapping.
+
+Verification:
+
+- Focused Rust outfit-profile and TTS provider tests
+- `npm --prefix Web run build`
+- `cargo check --workspace`
+- `cargo test --workspace -- --test-threads=1`
+- `git diff --check`
+
+Real-run plan:
+
+- Build debug and release artifacts.
+- Open Settings for a selected outfit while Style-Bert is active and confirm
+  the understandable controls are visible, editable, saved, and reloaded.
+- Start Style-Bert API, synthesize with changed values, and confirm the request
+  uses the mapped detail values and the corrected inverse speed value.
+- Switch to GPT-SoVITS and confirm Style-Bert-only detail controls are hidden
+  and do not affect its request path.
+
+Startup sync plan:
+
+- Synchronize debug and release Startup executables only after the native
+  interaction matrix passes.
+
+Rollback/follow-up risks:
+
+- Extreme values can reduce voice quality even when they are technically
+  valid; the UI uses conservative bounded ranges and explanatory copy.
+- Assist text and null-model mixing remain intentionally outside the ordinary
+  product UI because they are unstable, contextual, or require external model
+  assets.
+
+### Result Record 38: Productize Per-Outfit Style-Bert Voice Detail Controls
+
+Changed:
+
+- Added backward-compatible per-outfit semantic voice fields:
+  `rhythm_variation`, `voice_variation`, and `pause_variation`.
+- Added conservative defaults and backend clamps for all three controls.
+- Added a Style-Bert-only `声音细节` section to the outfit editor with the
+  understandable labels `节奏灵动度`, `声线变化度`, and `停顿变化度`.
+- Kept the controls hidden when the selected provider is not Style-Bert.
+- Carried the semantic values through the provider context and converted them
+  to Style-Bert request parameters only at the provider HTTP boundary.
+- Repaired outfit speed delivery for Style-Bert. The intuitive product speed
+  multiplier now becomes the engine's inverse duration value instead of being
+  sent under the unsupported `speed` query key.
+- Included the effective Style-Bert detail controls in the audio cache identity
+  so changed settings cannot incorrectly reuse an older WAV.
+- Extended the TTS regression matrix to cover profile persistence, request
+  mapping, safe defaults and clamps, required product labels, and absence of
+  model-internal names in the ordinary Settings UI.
+
+Verified:
+
+- `cargo fmt --all -- --check`: passed.
+- `npm --prefix Web run build`: passed, including TypeScript, protocol,
+  window-shell, speech-lifecycle, release-gate, Linux compatibility,
+  core-boundary, and Vite checks.
+- `npm --prefix Web run check:tts-regression`: passed.
+- Focused outfit-profile tests: 10 passed.
+- Focused Style-Bert request-value tests: passed.
+- `cargo check --workspace`: passed with existing warnings.
+- `cargo test --workspace -- --test-threads=1`: passed:
+  - `elaina-core`: 651 passed, 7 ignored.
+  - `elaina-tauri`: 2 passed.
+- Debug and release builds completed successfully.
+- `git diff --check`: passed with only existing CRLF conversion notices.
+
+Real-run result:
+
+- Started the real local Style-Bert API and ran the selected-provider smoke
+  path using the current Style-Bert model and current private-outfit profile.
+- Synthesis completed successfully with `fallback_used=false`; evidence:
+  `Data/Runtime/release_evidence/tts_provider_smoke_20260613_125907.json`.
+- The Style-Bert server log confirmed the current private-outfit speed `0.95`
+  was delivered as inverse duration `length=1.0526`, not the unsupported
+  `speed` key.
+- The same real request contained the mapped defaults
+  `sdp_ratio=0.20`, `noise=0.60`, and `noisew=0.80`.
+- The Style-Bert API and PyOpenJTalk worker were stopped after acceptance and
+  after the final desktop launch checks; ports `5000` and `7861` had no
+  remaining listeners.
+- The rebuilt debug and release desktop executables each remained alive beyond
+  a 20-second startup check and were then stopped.
+- Native Settings interaction acceptance is blocked. The required Computer Use
+  connection failed before app discovery with:
+  `Package subpath ... computer_use_client_base.js is not defined by exports`.
+  The Style-Bert control visibility, save/reload interaction, and GPT-SoVITS
+  hidden-state matrix are therefore not claimed as manually click-tested.
+
+Startup sync result:
+
+- Not synchronized. The corrected debug and release artifacts were built, but
+  Startup remains unchanged until native Settings interaction acceptance can
+  verify the visible controls, persistence, and provider-specific visibility.
+
+Problems encountered:
+
+- The first live smoke attempt invoked Cargo from the repository outer root and
+  stopped because no `Cargo.toml` exists there. All service processes were
+  cleaned up before retrying from the Rust workspace.
+- A second Japanese smoke attempt exposed an existing smoke-tool behavior: its
+  appended ASCII timestamp can make a short Japanese sentence fail mixed-
+  language preflight. A sufficiently long Japanese acceptance sentence passed
+  without changing that unrelated tool.
+- Existing Rust warnings and Windows incremental-cache hard-link warnings
+  remain unchanged.
+
+Remaining risks/follow-up:
+
+- Complete the native Settings matrix when Computer Use is available:
+  confirm the three product labels, edit/save/reload an outfit, switch to
+  GPT-SoVITS, and confirm Style-Bert-only details disappear.
+- Synchronize debug and release Startup executables only after that native
+  matrix passes.
+- Consider making the Japanese provider smoke cache-buster language-aware in a
+  separate repair so short Japanese smoke sentences are not rejected.
+
+Commit:
+
+- `feat(tts): productize Style-Bert voice details`
+
 ### Result Record 36: Repair Provider Switching, Weight Discovery, And Voice-Synced Bubble Timing
 
 Changed:

@@ -1,4 +1,5 @@
 use super::tts_wav::{combine_wav_chunks, looks_like_audio};
+use crate::infra::providers::tts_provider_trait::StyleBertVoiceTuning;
 use crate::Result;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -41,6 +42,7 @@ pub async fn synthesize_style_bert(
     cancellation_flag: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
     outfit_speed: Option<f64>,
     outfit_style_weight: Option<f64>,
+    outfit_tuning: Option<StyleBertVoiceTuning>,
 ) -> Result<Vec<u8>> {
     let requested_style = style_from_mood(mood).to_string();
     let mut style = requested_style.clone();
@@ -62,6 +64,8 @@ pub async fn synthesize_style_bert(
 
     let style_weight =
         outfit_style_weight.map_or("1.2".to_string(), |w| format!("{:.2}", w.clamp(0.0, 2.0)));
+    let (length, rhythm_variation, voice_variation, pause_variation) =
+        style_bert_request_values(&speed, outfit_tuning);
 
     let chunks = split_text_for_tts(text, 90)
         .into_iter()
@@ -111,7 +115,10 @@ pub async fn synthesize_style_bert(
             ("language", lang),
             ("style", style.as_str()),
             ("style_weight", style_weight.as_str()),
-            ("speed", speed.as_str()),
+            ("length", length.as_str()),
+            ("sdp_ratio", rhythm_variation.as_str()),
+            ("noise", voice_variation.as_str()),
+            ("noisew", pause_variation.as_str()),
             ("auto_split", "false"),
             ("split_interval", "0.18"),
         ];
@@ -792,6 +799,51 @@ mod tests {
     }
 
     #[test]
+    fn style_bert_maps_product_voice_details_to_request_values() {
+        let values = style_bert_request_values(
+            "1.25",
+            Some(StyleBertVoiceTuning {
+                rhythm_variation: 0.35,
+                voice_variation: 0.55,
+                pause_variation: 0.75,
+            }),
+        );
+        assert_eq!(values.0, "0.8000");
+        assert_eq!(values.1, "0.35");
+        assert_eq!(values.2, "0.55");
+        assert_eq!(values.3, "0.75");
+    }
+
+    #[test]
+    fn style_bert_request_values_use_safe_defaults_and_clamps() {
+        assert_eq!(
+            style_bert_request_values("invalid", None),
+            (
+                "1.0000".to_string(),
+                "0.20".to_string(),
+                "0.60".to_string(),
+                "0.80".to_string(),
+            )
+        );
+        assert_eq!(
+            style_bert_request_values(
+                "0.5",
+                Some(StyleBertVoiceTuning {
+                    rhythm_variation: 2.0,
+                    voice_variation: 0.0,
+                    pause_variation: 3.0,
+                }),
+            ),
+            (
+                "1.3333".to_string(),
+                "1.00".to_string(),
+                "0.10".to_string(),
+                "2.00".to_string(),
+            )
+        );
+    }
+
+    #[test]
     fn test_normalize_tts_provider() {
         assert_eq!(
             normalize_tts_provider("gpt-sovits-v2proplus").unwrap(),
@@ -1009,6 +1061,21 @@ fn speed_from_mood(mood: &str) -> &'static str {
     } else {
         "1.0"
     }
+}
+
+fn style_bert_request_values(
+    speed: &str,
+    tuning: Option<StyleBertVoiceTuning>,
+) -> (String, String, String, String) {
+    let speed = speed.parse::<f64>().unwrap_or(1.0).clamp(0.75, 1.25);
+    let length = (1.0 / speed).clamp(0.8, 1.3334);
+    let tuning = tuning.unwrap_or_default();
+    (
+        format!("{length:.4}"),
+        format!("{:.2}", tuning.rhythm_variation.clamp(0.0, 1.0)),
+        format!("{:.2}", tuning.voice_variation.clamp(0.1, 2.0)),
+        format!("{:.2}", tuning.pause_variation.clamp(0.1, 2.0)),
+    )
 }
 
 pub fn is_speakable_text(text: &str) -> bool {

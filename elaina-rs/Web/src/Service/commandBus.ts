@@ -1271,6 +1271,9 @@ export const commandBus = {
         default_mood: string;
         speed: number;
         style_weight: number;
+        rhythm_variation: number;
+        voice_variation: number;
+        pause_variation: number;
       } | null;
     }>("runtime.elaina", "settings_read", {
       scope: "outfit_profile",
@@ -1284,6 +1287,9 @@ export const commandBus = {
       default_mood: string;
       speed: number;
       style_weight: number;
+      rhythm_variation: number;
+      voice_variation: number;
+      pause_variation: number;
     } | null;
   }) =>
     dispatchProtocolCommand("runtime.elaina", "settings_write", {

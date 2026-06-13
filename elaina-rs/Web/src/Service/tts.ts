@@ -194,9 +194,13 @@ export function preferredModelForProvider(
   return modelOptions.find((model) => model !== "default") ?? modelOptions[0] ?? "default";
 }
 
-export function isJapaneseOnlyTtsProvider(provider?: string) {
+export function isStyleBertProvider(provider?: string) {
   const normalized = normalizeTtsProvider(provider ?? "").toLowerCase();
   return normalized.includes("style-bert-vits2");
+}
+
+export function isJapaneseOnlyTtsProvider(provider?: string) {
+  return isStyleBertProvider(provider);
 }
 
 const TTS_SPEECH_LANGUAGE_LABELS: Record<string, string> = {

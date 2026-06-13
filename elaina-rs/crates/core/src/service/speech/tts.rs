@@ -11,6 +11,7 @@ use super::tts_wav::looks_like_audio;
 
 use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::loader::outfit_profile::OutfitProfile;
+use crate::infra::providers::tts_provider_trait::StyleBertVoiceTuning;
 use crate::interface::{
     AppCommand, AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind,
     CapabilityOutput, CommandHandler, CommandKind, CommandResult, ObjectMetadata, ObjectType,
@@ -37,10 +38,20 @@ fn effective_skin_from_state(
 fn resolve_outfit_delivery(
     profile: Option<&OutfitProfile>,
     mood: &str,
-) -> (Option<f64>, Option<f64>, String) {
+) -> (
+    Option<f64>,
+    Option<f64>,
+    Option<StyleBertVoiceTuning>,
+    String,
+) {
     let voice = profile.and_then(|profile| profile.voice.as_ref());
     let speed = voice.map(|voice| voice.speed.clamp(0.75, 1.25));
     let style_weight = voice.map(|voice| voice.style_weight.clamp(0.0, 2.0));
+    let style_bert_tuning = voice.map(|voice| StyleBertVoiceTuning {
+        rhythm_variation: voice.rhythm_variation.clamp(0.0, 1.0),
+        voice_variation: voice.voice_variation.clamp(0.1, 2.0),
+        pause_variation: voice.pause_variation.clamp(0.1, 2.0),
+    });
     let neutral_like = mood.is_empty()
         || mood.eq_ignore_ascii_case("Normal")
         || mood.eq_ignore_ascii_case("Neutral")
@@ -54,7 +65,7 @@ fn resolve_outfit_delivery(
     } else {
         mood.to_string()
     };
-    (speed, style_weight, effective_mood)
+    (speed, style_weight, style_bert_tuning, effective_mood)
 }
 
 pub struct TtsService {
@@ -206,7 +217,13 @@ impl TtsService {
         let model_identity = config.tts_primary.model.clone();
 
         // ── Resolve outfit voice profile ──────────────────────────────
-        let (outfit_speed, outfit_style_weight, effective_mood, outfit_identity) = {
+        let (
+            outfit_speed,
+            outfit_style_weight,
+            outfit_style_bert_tuning,
+            effective_mood,
+            outfit_identity,
+        ) = {
             let skin = effective_skin_from_state(&self.wardrobe_state, &config.companion.skin);
             let active_character = (self.active_character_id)();
             let profile = if skin.is_empty() {
@@ -233,13 +250,19 @@ impl TtsService {
                 }
             };
 
-            let (speed, style_weight, effective_mood) =
+            let (speed, style_weight, style_bert_tuning, effective_mood) =
                 resolve_outfit_delivery(profile.as_ref(), mood);
             let outfit_identity = profile
                 .as_ref()
                 .map(|_| format!("|outfit={}", skin.replace('\\', "/")));
 
-            (speed, style_weight, effective_mood, outfit_identity)
+            (
+                speed,
+                style_weight,
+                style_bert_tuning,
+                effective_mood,
+                outfit_identity,
+            )
         };
 
         // Resolve ref_audio using effective_mood (which may include outfit default)
@@ -279,8 +302,14 @@ impl TtsService {
         }
 
         let ext = "wav";
+        let effective_style_bert_tuning = if provider == "style-bert-vits2-jpextra" {
+            outfit_style_bert_tuning
+        } else {
+            None
+        };
+        let cache_tuning = effective_style_bert_tuning.unwrap_or_default();
         let cache_seed = format!(
-            "{}|{}|{}|{}|{}|{}|{:.4}|{:.2}{}",
+            "{}|{}|{}|{}|{}|{}|{:.4}|{:.2}|{:.2}|{:.2}|{:.2}{}",
             provider,
             model_identity,
             voice_lang,
@@ -289,6 +318,9 @@ impl TtsService {
             ref_audio.to_string_lossy(),
             outfit_speed.unwrap_or(1.0),
             outfit_style_weight.unwrap_or(1.2),
+            cache_tuning.rhythm_variation,
+            cache_tuning.voice_variation,
+            cache_tuning.pause_variation,
             outfit_identity.unwrap_or_default(),
         );
         let cache_hash = fnv1a_64(cache_seed.as_bytes());
@@ -345,6 +377,7 @@ impl TtsService {
                     cancellation_flag: cancellation_flag.clone(),
                     speed: outfit_speed,
                     style_weight: outfit_style_weight,
+                    style_bert_tuning: effective_style_bert_tuning,
                 };
                 tts_prov.synthesize(ctx).await
             } else {
@@ -440,6 +473,7 @@ impl TtsService {
                                     cancellation_flag: cancellation_flag.clone(),
                                     speed: outfit_speed,
                                     style_weight: outfit_style_weight,
+                                    style_bert_tuning: effective_style_bert_tuning,
                                 };
                                 tts_prov.synthesize(ctx).await
                             } else {
@@ -1041,14 +1075,22 @@ mod tests {
                 default_mood: "Gentle".to_string(),
                 speed: 0.92,
                 style_weight: 1.0,
+                rhythm_variation: 0.3,
+                voice_variation: 0.5,
+                pause_variation: 0.7,
             }),
         };
-        let (speed, style_weight, mood) = resolve_outfit_delivery(Some(&profile), "Neutral");
+        let (speed, style_weight, tuning, mood) =
+            resolve_outfit_delivery(Some(&profile), "Neutral");
         assert_eq!(speed, Some(0.92));
         assert_eq!(style_weight, Some(1.0));
+        let tuning = tuning.expect("Style-Bert tuning");
+        assert_eq!(tuning.rhythm_variation, 0.3);
+        assert_eq!(tuning.voice_variation, 0.5);
+        assert_eq!(tuning.pause_variation, 0.7);
         assert_eq!(mood, "Gentle");
 
-        let (_, _, explicit_mood) = resolve_outfit_delivery(Some(&profile), "Angry");
+        let (_, _, _, explicit_mood) = resolve_outfit_delivery(Some(&profile), "Angry");
         assert_eq!(explicit_mood, "Angry");
     }
 
@@ -1058,7 +1100,7 @@ mod tests {
             "Clothing/现代都市立绘/现代都市立绘.psd",
         )
         .expect("modern city profile");
-        let (speed, style_weight, mood) = resolve_outfit_delivery(Some(&profile), "Neutral");
+        let (speed, style_weight, _, mood) = resolve_outfit_delivery(Some(&profile), "Neutral");
         assert_eq!(mood, "Proud");
         assert_eq!(speed, Some(0.94));
         assert_eq!(style_weight, Some(1.35));

@@ -363,6 +363,7 @@ async fn probe_route(
         cancellation_flag: None,
         speed: None,
         style_weight: None,
+        style_bert_tuning: None,
     };
     let bytes = tts_provider.synthesize(synthesis).await?;
     if !looks_like_audio(&bytes, "wav") {
