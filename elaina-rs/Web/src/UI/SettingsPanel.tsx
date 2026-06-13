@@ -1,50 +1,27 @@
 import { useState } from "react";
 import type {
-  CompanionConfig,
-  ModelRoute,
-  ProviderConfig,
   RuntimeConfig,
   TtsServiceStatus,
-  TtsModelCatalogEntry,
-  TravelerConfig,
   TtsProviderMatrixEntry,
-  TtsActivationState,
 } from "../Service/tts";
-import type { ClearScopes, NewLoreDraft, RouteKey, SettingsTab } from "../Service/settingsTypes";
+import type { SettingsTab } from "../Service/settingsTypes";
 import type {
-  StartSessionForm,
-  SendMessageForm,
-  ApproveStepForm,
-} from "../Service/settings/codingAgentSettings";
-import type {
-  ActionPlan,
   ProviderDescriptor,
   CapabilityDescriptor,
-  CharacterSummary,
-  CodingAgentArtifactsResult,
-  CodingAgentDiffSummary,
-  CodingAgentSession,
-  CodingAgentSessionDetail,
-  CodingAgentSessionList,
-  DiagnosticsBundle,
-  InternalMonologueSnapshot,
-  LifeIntentSnapshot,
-  LifeStateSnapshot,
-  LifeNarrativeSnapshot,
-  EnvironmentStateSnapshot,
-  MemoryProfile,
-  ProactiveModeId,
-  ProactiveOsSnapshot,
   PlatformSupportSnapshot,
-  ReadinessGate,
-  SchedulerJob,
-  SchedulerState,
-  SecurityAuditEntry,
-  SecurityGrant,
-  ServiceLogTail,
-  TaskRecord,
-  V3ReleaseGateSnapshot,
 } from "../Service/commandBus";
+import type {
+  SettingsModelsSection,
+  SettingsProvidersSection,
+  SettingsTtsSection,
+  SettingsMemorySection,
+  SettingsSecuritySection,
+  SettingsAppearanceSection,
+  SettingsSocialSection,
+  SettingsCodingAgentSection,
+  SettingsSystemSection,
+  SettingsLumosSection,
+} from "../Service/settings/settingsSectionTypes";
 import { SettingsTabGeneral } from "./Settings/SettingsTabGeneral";
 import { SettingsTabMemory } from "./Settings/SettingsTabMemory";
 import { SettingsTabAppearance } from "./Settings/SettingsTabAppearance";
@@ -57,6 +34,8 @@ import { SettingsTabSystemCore } from "./Settings/SettingsTabSystemCore";
 import { SettingsTabExtensions } from "./Settings/SettingsTabExtensions";
 import { SettingsTabSocialAccounts } from "./Settings/SettingsTabSocialAccounts";
 import { useNavigationConfig } from "./Settings/useNavigationConfig";
+
+// ── Shared data types (exported for the binding layer) ───────────────
 
 export interface MemoryCounts {
   dialogue_history: number;
@@ -87,247 +66,166 @@ export interface SkinOption {
   path: string;
 }
 
-export interface SettingsPanelModel {
-  showSettings: boolean;
-  settingsTab: SettingsTab;
+// ── Domain sections ──────────────────────────────────────────────────
+
+export interface SettingsSections {
+  models: SettingsModelsSection;
+  providers: SettingsProvidersSection;
+  tts: SettingsTtsSection;
+  memory: SettingsMemorySection;
+  security: SettingsSecuritySection;
+  appearance: SettingsAppearanceSection;
+  social: SettingsSocialSection;
+  codingAgent: SettingsCodingAgentSection;
+  system: SettingsSystemSection;
+  lumos: SettingsLumosSection;
+}
+
+// ── Runtime snapshot data (not owned by any section) ─────────────────
+
+export interface SettingsRuntimeData {
   runtimeConfig: RuntimeConfig | null;
   modelPresets: Record<string, string[]>;
   skins: SkinOption[];
   currentSkinPath: string;
   selectedSkinPath: string;
   memoryCounts: MemoryCounts;
-  clearScopes: ClearScopes;
   loreEntries: LoreEntry[];
-  newLore: NewLoreDraft;
   levelDesc: string;
   currentMood: string;
   intimacy: number;
   ttsServices: TtsServiceStatus[];
   ttsServiceBusy: string | null;
-  registeredProviders: ProviderDescriptor[];
-  registeredCapabilities: CapabilityDescriptor[];
-  fetchingState: Record<string, boolean>;
-  characters: CharacterSummary[];
-  activeCharacterId: string;
-  securityAuditLog: SecurityAuditEntry[];
-  securityGrants: SecurityGrant[];
-  readinessGate: ReadinessGate | null;
-  platformCompatibility: PlatformSupportSnapshot | null;
-  schedulerJobs: SchedulerJob[];
-  schedulerState: SchedulerState | null;
-  proactiveOs: ProactiveOsSnapshot | null;
-  diagnosticsBundle: DiagnosticsBundle | null;
-  lifeState: LifeStateSnapshot | null;
-  lifeNarrative: LifeNarrativeSnapshot | null;
-  environmentState: EnvironmentStateSnapshot | null;
-  lifeIntents: LifeIntentSnapshot | null;
-  internalMonologue: InternalMonologueSnapshot | null;
-  v3ReleaseGate: V3ReleaseGateSnapshot | null;
-  codingAgentSessions: CodingAgentSessionList | null;
-  codingAgentSessionDetail: CodingAgentSessionDetail | null;
-  codingAgentDiff: CodingAgentDiffSummary | null;
-  codingAgentArtifacts: CodingAgentArtifactsResult | null;
-  startSessionForm: StartSessionForm | null;
-  sendMessageForm: SendMessageForm | null;
-  approveStepForm: ApproveStepForm | null;
-  tasks: TaskRecord[];
-  actionPlans: ActionPlan[];
-  memoryProfile: MemoryProfile | null;
-  serviceLogTail: ServiceLogTail | null;
-  ttsProviderMatrix: TtsProviderMatrixEntry[];
-  ttsActivationState: TtsActivationState | null;
-  wardrobeStatus?: string;
-  wardrobeStatusText?: string;
-  // Outfit profile
-  profileDraft?: {
-    skin_prompt: string;
-    description: string;
-    voice?: {
-      default_mood: string;
-      speed: number;
-      style_weight: number;
-    } | null;
-  } | null;
-  profileStatus?: string;
-  profileErrorText?: string;
-  currentProvider?: string;
 }
 
-export interface SettingsPanelActions {
-    onClose: () => void;
-    onSetSettingsTab: (tab: SettingsTab) => void;
-    onSetSelectedSkinPath: (path: string) => void;
-    onSetClearScopes: (scopes: ClearScopes) => void;
-    onSetNewLore: (lore: NewLoreDraft) => void;
-    onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
-    onRouteProviderOptions: (key: RouteKey) => string[];
-    onRouteModelOptions: (key: RouteKey) => string[];
-    onUpdateProvider: (name: string, patch: Partial<ProviderConfig>) => void;
-    onAddProvider: (name: string) => void;
-    onDeleteProvider: (name: string) => void;
-    onRenameProvider: (oldName: string, newName: string) => void;
-    onFetchModels: (name: string, baseUrl: string, apiKey: string) => void;
-    onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
-    onUpdateTraveler: (patch: Partial<TravelerConfig>) => void;
-    onUpdateRoast: (patch: Partial<CompanionConfig["roast"]>) => void;
-    onSaveRuntimeConfig: () => void;
-    onSelectTtsProvider: (provider: string) => void;
-    onActivateTtsProvider: (provider: string, model: string, language: string) => void;
-    onRefreshTtsServices: () => void;
-    onStartAllTtsServices: () => void;
-    onStartTtsService: (service: string) => void;
-    onStopTtsService: (service: string) => void;
-    onRestartTtsService: (service: string) => void;
-    onRecoverFailedTtsServices: () => void;
-    onReadTtsServiceLogs: (service: string) => void;
-    onRefreshOsConsole: () => void;
-    onRefreshCodingAgentSessions: () => void;
-    onInspectCodingAgentSession: (sessionId: string) => void;
-    onStartCodingAgentSession: () => void;
-    onCancelCodingAgentSession: (session: CodingAgentSession) => void;
-    onDiscardCodingAgentSession: (session: CodingAgentSession) => void;
-    onSendCodingAgentMessage: (session: CodingAgentSession) => void;
-    onApproveCodingAgentStep: (session: CodingAgentSession, granted: boolean) => void;
-    onSubmitStartSession: (form: StartSessionForm) => void;
-    onCloseStartSessionForm: () => void;
-    onSubmitSendMessage: (form: SendMessageForm) => void;
-    onCloseSendMessageForm: () => void;
-    onSubmitApproveStep: (form: ApproveStepForm) => void;
-    onCloseApproveStepForm: () => void;
-    onRunSchedulerJob: (id: string) => void;
-    onEnableSchedulerJob: (id: string) => void;
-    onDisableSchedulerJob: (id: string) => void;
-    onTickScheduler: () => void;
-    onSetProactiveMode: (mode: ProactiveModeId) => void;
-    onWriteDiagnosticsBundle: () => void;
-    onWriteV3ReleaseEvidence: () => void;
-    onForceState: (newIntimacy: number | null, newMood: string | null) => void;
-    onSetSkin: (path: string) => void;
-    onRefreshSkinCache: (path: string) => Promise<void>;
-    onClearMemory: () => void;
-    onSaveLore: () => void;
-    onDeleteLore: (key: string) => void;
-    onSwitchCharacter: (characterId: string) => void;
-    onRefreshSecurityAuditLog: () => void;
-    onGrantSecurityCapability: (source: string, target: string, reason: string) => void;
-    onRevokeSecurityCapability: (source: string, target: string) => void;
-    onSetEnvironmentPermission: (granted: boolean) => void;
-    onForceLifeTick: () => void;
-    onResetLifeState: () => void;
-    onQuitApp?: () => void;
-    // Outfit profile
-    onUpdateProfileDraft?: (patch: Partial<{ skin_prompt: string; description: string }>) => void;
-    onUpdateProfileVoiceDraft?: (patch: Partial<{ default_mood: string; speed: number; style_weight: number }>) => void;
-    onSaveOutfitProfile?: () => void;
-    onDiscardProfileDraft?: () => void;
-    getTtsCatalogEntry: (provider: string) => TtsModelCatalogEntry | undefined;
+// ── Controller-level actions and shared read-only state ──────────────
+
+export interface SettingsControllerActions {
+  onClose: () => void;
+  onSetSettingsTab: (tab: SettingsTab) => void;
+  onSetSelectedSkinPath: (path: string) => void;
+  onSaveRuntimeConfig: () => void;
+  onQuitApp?: () => void;
+  onRefreshAll: () => Promise<void>;
+  onForceLifeTick: () => Promise<void>;
+  onResetLifeState: () => Promise<void>;
 }
 
 interface SettingsPanelProps {
-  actions: SettingsPanelActions;
-  model: SettingsPanelModel;
+  sections: SettingsSections;
+  runtime: SettingsRuntimeData;
+  settingsTab: SettingsTab;
+  registeredProviders: ProviderDescriptor[];
+  registeredCapabilities: CapabilityDescriptor[];
+  platformCompatibility: PlatformSupportSnapshot | null;
+  ttsProviderMatrix: TtsProviderMatrixEntry[];
+  actions: SettingsControllerActions;
 }
 
 // ── Conditional tab renderer ────────────────────────────────────────
-// Only the active tab is rendered — no more "render all, return null" pattern.
+// Only the active tab is rendered.
 
 function renderTabContent(
   tab: SettingsTab,
-  model: SettingsPanelModel,
-  actions: SettingsPanelActions,
+  sections: SettingsSections,
+  runtime: SettingsRuntimeData,
   developerMode: boolean,
   navigationProps: ReturnType<typeof useNavigationConfig>,
+  registeredProviders: ProviderDescriptor[],
+  registeredCapabilities: CapabilityDescriptor[],
+  platformCompatibility: PlatformSupportSnapshot | null,
+  ttsProviderMatrix: TtsProviderMatrixEntry[],
+  controllerActions: SettingsControllerActions,
 ) {
   const {
     runtimeConfig, skins, currentSkinPath, selectedSkinPath,
-    memoryCounts, clearScopes, loreEntries, newLore, levelDesc, currentMood,
-    intimacy, ttsServices, ttsServiceBusy, registeredProviders, registeredCapabilities,
-    fetchingState, characters, activeCharacterId, securityAuditLog, securityGrants,
-    readinessGate, platformCompatibility, schedulerJobs, schedulerState,
-    diagnosticsBundle, lifeState, lifeNarrative, environmentState, lifeIntents,
-    internalMonologue, v3ReleaseGate, codingAgentSessions, codingAgentSessionDetail,
-    codingAgentDiff, codingAgentArtifacts, tasks, actionPlans, memoryProfile,
-    serviceLogTail,
-  } = model;
+    memoryCounts, loreEntries, levelDesc, currentMood,
+    intimacy, ttsServices, ttsServiceBusy,
+  } = runtime;
+
+  const {
+    models, providers, tts, memory, security, appearance,
+    social, codingAgent, system, lumos,
+  } = sections;
 
   switch (tab) {
     case "coding":
       return (
         <SettingsTabCodingAgent
-developerMode={developerMode}
-          codingAgentSessions={codingAgentSessions}
-          codingAgentSessionDetail={codingAgentSessionDetail}
-          codingAgentDiff={codingAgentDiff}
-          codingAgentArtifacts={codingAgentArtifacts}
-          startSessionForm={model.startSessionForm}
-          sendMessageForm={model.sendMessageForm}
-          approveStepForm={model.approveStepForm}
-          onRefreshCodingAgentSessions={actions.onRefreshCodingAgentSessions}
-          onInspectCodingAgentSession={actions.onInspectCodingAgentSession}
-          onStartCodingAgentSession={actions.onStartCodingAgentSession}
-          onCancelCodingAgentSession={actions.onCancelCodingAgentSession}
-          onDiscardCodingAgentSession={actions.onDiscardCodingAgentSession}
-          onSendCodingAgentMessage={actions.onSendCodingAgentMessage}
-          onApproveCodingAgentStep={actions.onApproveCodingAgentStep}
-          onSubmitStartSession={actions.onSubmitStartSession}
-          onCloseStartSessionForm={actions.onCloseStartSessionForm}
-          onSubmitSendMessage={actions.onSubmitSendMessage}
-          onCloseSendMessageForm={actions.onCloseSendMessageForm}
-          onSubmitApproveStep={actions.onSubmitApproveStep}
-          onCloseApproveStepForm={actions.onCloseApproveStepForm}
+          developerMode={developerMode}
+          codingAgentSessions={codingAgent.codingAgentSessions}
+          codingAgentSessionDetail={codingAgent.codingAgentSessionDetail}
+          codingAgentDiff={codingAgent.codingAgentDiff}
+          codingAgentArtifacts={codingAgent.codingAgentArtifacts}
+          startSessionForm={codingAgent.startSessionForm}
+          sendMessageForm={codingAgent.sendMessageForm}
+          approveStepForm={codingAgent.approveStepForm}
+          onRefreshCodingAgentSessions={codingAgent.refreshCodingAgentSessions}
+          onInspectCodingAgentSession={codingAgent.inspectCodingAgentSession}
+          onStartCodingAgentSession={codingAgent.openStartSessionForm}
+          onCancelCodingAgentSession={codingAgent.cancelCodingAgentSession}
+          onDiscardCodingAgentSession={codingAgent.discardCodingAgentSession}
+          onSendCodingAgentMessage={codingAgent.openSendMessageForm}
+          onApproveCodingAgentStep={codingAgent.openApproveStepForm}
+          onSubmitStartSession={codingAgent.submitStartSession}
+          onCloseStartSessionForm={codingAgent.closeStartSessionForm}
+          onSubmitSendMessage={codingAgent.submitSendMessage}
+          onCloseSendMessageForm={codingAgent.closeSendMessageForm}
+          onSubmitApproveStep={codingAgent.submitApproveStep}
+          onCloseApproveStepForm={codingAgent.closeApproveStepForm}
         />
       );
 
     case "life":
       return (
         <SettingsTabLumos
-developerMode={developerMode}
-          environmentState={environmentState}
-          lifeState={lifeState}
-          lifeIntents={lifeIntents}
-          internalMonologue={internalMonologue}
-          lifeNarrative={lifeNarrative}
-          onSetEnvironmentPermission={actions.onSetEnvironmentPermission}
-          onForceLifeTick={actions.onForceLifeTick}
-          onResetLifeState={actions.onResetLifeState}
+          developerMode={developerMode}
+          environmentState={lumos.environmentState}
+          lifeState={lumos.lifeState}
+          lifeIntents={lumos.lifeIntents}
+          internalMonologue={lumos.internalMonologue}
+          lifeNarrative={lumos.lifeNarrative}
+          onSetEnvironmentPermission={lumos.handleSetEnvironmentPermission}
+          onForceLifeTick={controllerActions.onForceLifeTick}
+          onResetLifeState={controllerActions.onResetLifeState}
         />
       );
 
     case "system":
       return (
         <SettingsTabSystemCore
-developerMode={developerMode}
-          readinessGate={readinessGate}
+          developerMode={developerMode}
+          readinessGate={system.readinessGate}
           platformCompatibility={platformCompatibility}
-          activeCharacter={characters.find(c => c.id === activeCharacterId) || null}
-          activeCharacterId={activeCharacterId}
-          characters={characters}
+          activeCharacter={appearance.characters.find(c => c.id === appearance.activeCharacterId) || null}
+          activeCharacterId={appearance.activeCharacterId}
+          characters={appearance.characters}
           memoryCounts={memoryCounts}
-          memoryProfile={memoryProfile}
-          schedulerState={schedulerState}
-          schedulerJobs={schedulerJobs}
-          autoSchedulerJobs={schedulerJobs.filter((job) => job.status === "enabled").length}
-          diagnosticsBundle={diagnosticsBundle}
-          v3ReleaseGate={v3ReleaseGate}
+          memoryProfile={memory.memoryProfile}
+          schedulerState={system.schedulerState}
+          schedulerJobs={system.schedulerJobs}
+          autoSchedulerJobs={system.schedulerJobs.filter((job) => job.status === "enabled").length}
+          diagnosticsBundle={system.diagnosticsBundle}
+          v3ReleaseGate={system.v3ReleaseGate}
           ttsServices={ttsServices}
           ttsServiceBusy={ttsServiceBusy}
-          serviceLogTail={serviceLogTail}
-          tasks={tasks}
-          actionPlans={actionPlans}
-          securityAuditLog={securityAuditLog}
-          deniedSecurity={securityAuditLog.filter((e) => !e.allowed).length}
-          securityGrants={securityGrants.map(g => g.target)}
-          onTickScheduler={actions.onTickScheduler}
-          onRunSchedulerJob={actions.onRunSchedulerJob}
-          onDisableSchedulerJob={actions.onDisableSchedulerJob}
-          onEnableSchedulerJob={actions.onEnableSchedulerJob}
-          onWriteDiagnosticsBundle={actions.onWriteDiagnosticsBundle}
-          onWriteV3ReleaseEvidence={actions.onWriteV3ReleaseEvidence}
-          onRefreshTtsServices={actions.onRefreshTtsServices}
-          onRecoverFailedTtsServices={actions.onRecoverFailedTtsServices}
-          onStopTtsService={actions.onStopTtsService}
-          onRestartTtsService={actions.onRestartTtsService}
-          onReadTtsServiceLogs={actions.onReadTtsServiceLogs}
+          serviceLogTail={tts.serviceLogTail}
+          tasks={system.tasks}
+          actionPlans={system.actionPlans}
+          securityAuditLog={security.securityAuditLog}
+          deniedSecurity={security.securityAuditLog.filter((e) => !e.allowed).length}
+          securityGrants={security.securityGrants.map(g => g.target)}
+          onTickScheduler={system.tickScheduler}
+          onRunSchedulerJob={system.runSchedulerJob}
+          onDisableSchedulerJob={system.disableSchedulerJob}
+          onEnableSchedulerJob={system.enableSchedulerJob}
+          onWriteDiagnosticsBundle={system.writeDiagnosticsBundle}
+          onWriteV3ReleaseEvidence={system.writeV3ReleaseEvidence}
+          onRefreshTtsServices={tts.refreshTtsServiceStatus}
+          onRecoverFailedTtsServices={tts.recoverFailedTtsServices}
+          onStopTtsService={tts.stopTtsService}
+          onRestartTtsService={tts.restartTtsService}
+          onReadTtsServiceLogs={tts.readTtsServiceLogs}
         />
       );
 
@@ -340,21 +238,21 @@ developerMode={developerMode}
           runtimeConfig={runtimeConfig}
           registeredProviders={registeredProviders}
           registeredCapabilities={registeredCapabilities}
-          ttsProviderMatrix={model.ttsProviderMatrix || []}
-          ttsActivationState={model.ttsActivationState}
-          onUpdateRoute={actions.onUpdateRoute}
-          onRouteProviderOptions={actions.onRouteProviderOptions}
-          onRouteModelOptions={actions.onRouteModelOptions}
-          onUpdateProvider={actions.onUpdateProvider}
-          onUpdateCompanion={actions.onUpdateCompanion}
-          onUpdateTraveler={actions.onUpdateTraveler}
-          fetchingState={fetchingState}
-          onAddProvider={actions.onAddProvider}
-          onDeleteProvider={actions.onDeleteProvider}
-          onRenameProvider={actions.onRenameProvider}
-          onFetchModels={actions.onFetchModels}
-          getTtsCatalogEntry={actions.getTtsCatalogEntry}
-          onActivateTtsProvider={actions.onActivateTtsProvider}
+          ttsProviderMatrix={ttsProviderMatrix || []}
+          ttsActivationState={tts.activationState}
+          onUpdateRoute={models.updateRoute}
+          onRouteProviderOptions={models.routeProviderOptions}
+          onRouteModelOptions={models.routeModelOptions}
+          onUpdateProvider={providers.updateProvider}
+          onUpdateCompanion={social.updateCompanion}
+          onUpdateTraveler={appearance.updateTraveler}
+          fetchingState={models.fetchingState}
+          onAddProvider={providers.addProvider}
+          onDeleteProvider={providers.deleteProvider}
+          onRenameProvider={providers.renameProvider}
+          onFetchModels={models.handleFetchModels}
+          getTtsCatalogEntry={models.getTtsCatalogEntry}
+          onActivateTtsProvider={tts.activateTtsProvider}
           navigationProps={navigationProps}
         />
       );
@@ -362,9 +260,9 @@ developerMode={developerMode}
     case "companion":
       return runtimeConfig ? (
         <SettingsTabCompanion
-runtimeConfig={runtimeConfig}
-          onUpdateCompanion={actions.onUpdateCompanion}
-          onUpdateRoast={actions.onUpdateRoast}
+          runtimeConfig={runtimeConfig}
+          onUpdateCompanion={social.updateCompanion}
+          onUpdateRoast={social.updateRoast}
         />
       ) : null;
 
@@ -376,80 +274,80 @@ runtimeConfig={runtimeConfig}
           intimacy={intimacy}
           ttsServices={ttsServices}
           activeTtsProvider={runtimeConfig?.tts_primary.provider}
-          onRefreshTtsServices={actions.onRefreshTtsServices}
-          onForceState={actions.onForceState}
+          onRefreshTtsServices={tts.refreshTtsServiceStatus}
+          onForceState={appearance.forceState}
         />
       );
 
     case "wardrobe":
       return (
         <SettingsTabAppearance
-skins={skins}
+          skins={skins}
           currentSkinPath={currentSkinPath}
           selectedSkinPath={selectedSkinPath}
-          onSetSelectedSkinPath={actions.onSetSelectedSkinPath}
-          onSetSkin={actions.onSetSkin}
-          onRefreshSkinCache={actions.onRefreshSkinCache}
-          characters={characters}
-          activeCharacterId={activeCharacterId}
-          onSwitchCharacter={actions.onSwitchCharacter}
-          wardrobeStatus={model.wardrobeStatus as any}
-          wardrobeStatusText={model.wardrobeStatusText}
-          profileDraft={model.profileDraft}
-          profileStatus={model.profileStatus as any}
-          profileErrorText={model.profileErrorText}
-          currentProvider={model.currentProvider}
-          onUpdateProfileDraft={actions.onUpdateProfileDraft}
-          onUpdateProfileVoiceDraft={actions.onUpdateProfileVoiceDraft}
-          onSaveOutfitProfile={actions.onSaveOutfitProfile}
-          onDiscardProfileDraft={actions.onDiscardProfileDraft}
+          onSetSelectedSkinPath={controllerActions.onSetSelectedSkinPath}
+          onSetSkin={appearance.previewSkin}
+          onRefreshSkinCache={appearance.refreshSkinCache}
+          characters={appearance.characters}
+          activeCharacterId={appearance.activeCharacterId}
+          onSwitchCharacter={appearance.switchCharacter}
+          wardrobeStatus={appearance.wardrobeStatus as any}
+          wardrobeStatusText={appearance.wardrobeStatusText}
+          profileDraft={appearance.profileDraft}
+          profileStatus={appearance.profileStatus as any}
+          profileErrorText={appearance.profileErrorText}
+          currentProvider={appearance.currentProvider}
+          onUpdateProfileDraft={appearance.updateProfileDraft}
+          onUpdateProfileVoiceDraft={appearance.updateProfileVoiceDraft}
+          onSaveOutfitProfile={appearance.saveOutfitProfile}
+          onDiscardProfileDraft={appearance.discardProfileDraft}
         />
       );
 
     case "memory":
       return (
         <SettingsTabMemory
-memoryCounts={memoryCounts}
-          clearScopes={clearScopes}
+          memoryCounts={memoryCounts}
+          clearScopes={memory.clearScopes}
           loreEntries={loreEntries}
-          newLore={newLore}
-          onSetClearScopes={actions.onSetClearScopes}
-          onSetNewLore={actions.onSetNewLore}
-          onClearMemory={actions.onClearMemory}
-          onSaveLore={actions.onSaveLore}
-          onDeleteLore={actions.onDeleteLore}
+          newLore={memory.newLore}
+          onSetClearScopes={memory.setClearScopes}
+          onSetNewLore={memory.setNewLore}
+          onClearMemory={memory.clearMemory}
+          onSaveLore={memory.saveLore}
+          onDeleteLore={memory.deleteLore}
         />
       );
 
     case "security":
       return (
         <SettingsTabSecurity
-auditLog={securityAuditLog}
+          auditLog={security.securityAuditLog}
           auditCount={memoryCounts.security_audit_log ?? 0}
           grantCount={memoryCounts.security_grants ?? 0}
-          grants={securityGrants}
+          grants={security.securityGrants}
           capabilities={registeredCapabilities}
-          onRefresh={actions.onRefreshSecurityAuditLog}
-          onGrant={actions.onGrantSecurityCapability}
-          onRevoke={actions.onRevokeSecurityCapability}
+          onRefresh={security.refreshSecurityAuditLog}
+          onGrant={security.grantSecurityCapability}
+          onRevoke={security.revokeSecurityCapability}
         />
       );
 
     case "extensions":
       return (
         <SettingsTabExtensions
-providers={registeredProviders}
+          providers={registeredProviders}
           capabilities={registeredCapabilities}
-          grants={securityGrants}
-          onGrant={actions.onGrantSecurityCapability}
-          onRevoke={actions.onRevokeSecurityCapability}
+          grants={security.securityGrants}
+          onGrant={security.grantSecurityCapability}
+          onRevoke={security.revokeSecurityCapability}
         />
       );
 
     case "social":
       return (
         <SettingsTabSocialAccounts
-onRefresh={actions.onRefreshOsConsole}
+          onRefresh={controllerActions.onRefreshAll}
         />
       );
 
@@ -462,12 +360,14 @@ onRefresh={actions.onRefreshOsConsole}
 
 export default function SettingsPanel(props: SettingsPanelProps) {
   const [developerMode, setDeveloperMode] = useState(false);
-  const { actions, model } = props;
   const {
-    showSettings, settingsTab, runtimeConfig, platformCompatibility,
-  } = model;
+    sections, runtime, settingsTab,
+    registeredProviders, registeredCapabilities,
+    platformCompatibility, ttsProviderMatrix, actions,
+  } = props;
+  const { runtimeConfig } = runtime;
 
-  if (!showSettings) return null;
+  if (!runtimeConfig) return null;
 
   const navigationProps = useNavigationConfig(developerMode);
   const { chapters, getTabDef } = navigationProps;
@@ -587,7 +487,11 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           </div>
 
           <div key={settingsTab} className="min-h-0 flex-1 overflow-y-auto p-5 pr-4 scrollbar-none animate-fadeInUp">
-            {renderTabContent(settingsTab, model, actions, developerMode, navigationProps)}
+            {renderTabContent(
+              settingsTab, sections, runtime, developerMode, navigationProps,
+              registeredProviders, registeredCapabilities,
+              platformCompatibility, ttsProviderMatrix, actions,
+            )}
           </div>
         </main>
       </div>

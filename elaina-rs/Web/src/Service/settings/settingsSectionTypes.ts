@@ -25,7 +25,7 @@ import type {
   TaskRecord,
   V3ReleaseGateSnapshot,
 } from "../commandBus";
-import type { TtsServiceStatus } from "../tts";
+import type { TtsServiceStatus, TtsModelCatalogEntry, TtsActivationState } from "../tts";
 import type { RouteKey } from "../settingsTypes";
 import type {
   CompanionConfig,
@@ -33,6 +33,13 @@ import type {
   ProviderConfig,
   TravelerConfig,
 } from "../tts";
+import type { WardrobeStatus } from "../../UI/Settings/SettingsTabAppearance";
+import type { OutfitProfileData, ProfileEditorStatus } from "./appearanceSettings";
+import type {
+  StartSessionForm,
+  SendMessageForm,
+  ApproveStepForm,
+} from "./codingAgentSettings";
 
 // ── Models Section ──────────────────────────────────────────────────
 
@@ -43,6 +50,7 @@ export interface SettingsModelsSection {
   routeModelOptions: (key: RouteKey) => string[];
   handleFetchModels: (name: string, baseUrl: string, apiKey: string) => void;
   mergeFetchedModels: (models: Record<string, string[]>) => void;
+  getTtsCatalogEntry: (provider: string) => TtsModelCatalogEntry | undefined;
 }
 
 // ── Providers Section ───────────────────────────────────────────────
@@ -58,6 +66,7 @@ export interface SettingsProvidersSection {
 
 export interface SettingsTtsSection {
   serviceLogTail: ServiceLogTail | null;
+  activationState: TtsActivationState | null;
   refreshTtsServiceStatus: () => Promise<TtsServiceStatus[]>;
   startAllTtsServices: () => Promise<void>;
   startTtsService: (service: string) => Promise<void>;
@@ -67,6 +76,7 @@ export interface SettingsTtsSection {
   readTtsServiceLogs: (service: string) => Promise<void>;
   ensureCurrentTtsServiceReady: () => Promise<TtsServiceStatus | null>;
   selectTtsProvider: (provider: string) => Promise<void>;
+  activateTtsProvider: (provider: string, model: string, language: string) => Promise<void>;
 }
 
 // ── Memory Section ──────────────────────────────────────────────────
@@ -101,12 +111,26 @@ export interface SettingsSecuritySection {
 export interface SettingsAppearanceSection {
   characters: CharacterSummary[];
   activeCharacterId: string;
+  wardrobeStatus: WardrobeStatus;
+  wardrobeStatusText: string;
+  hasWardrobePreview: boolean;
+  profileDraft: OutfitProfileData | null;
+  profileStatus: ProfileEditorStatus;
+  profileErrorText: string;
+  currentProvider: string;
   setCharacters: import("react").Dispatch<import("react").SetStateAction<CharacterSummary[]>>;
   setActiveCharacterId: (id: string) => void;
   forceState: (newIntimacy: number | null, newMood: string | null) => Promise<void>;
-  setSkin: () => Promise<void>;
+  previewSkin: (path: string) => Promise<void>;
+  cancelWardrobePreview: () => Promise<void>;
+  commitWardrobePreview: () => Promise<string>;
+  refreshSkinCache: (path: string) => Promise<void>;
   switchCharacter: (characterId: string) => Promise<void>;
   updateTraveler: (patch: Partial<TravelerConfig>) => void;
+  updateProfileDraft: (patch: Partial<OutfitProfileData>) => void;
+  updateProfileVoiceDraft: (patch: Partial<NonNullable<OutfitProfileData["voice"]>>) => void;
+  saveOutfitProfile: () => Promise<void>;
+  discardProfileDraft: () => void;
 }
 
 // ── Social Section ──────────────────────────────────────────────────
@@ -123,14 +147,23 @@ export interface SettingsCodingAgentSection {
   codingAgentSessionDetail: CodingAgentSessionDetail | null;
   codingAgentDiff: CodingAgentDiffSummary | null;
   codingAgentArtifacts: CodingAgentArtifactsResult | null;
+  startSessionForm: StartSessionForm | null;
+  sendMessageForm: SendMessageForm | null;
+  approveStepForm: ApproveStepForm | null;
   setCodingAgentSessions: import("react").Dispatch<import("react").SetStateAction<CodingAgentSessionList | null>>;
   refreshCodingAgentSessions: () => Promise<void>;
   inspectCodingAgentSession: (sessionId: string) => Promise<void>;
-  startCodingAgentSession: () => void;
   cancelCodingAgentSession: (session: CodingAgentSession) => void;
   discardCodingAgentSession: (session: CodingAgentSession) => void;
-  sendCodingAgentMessage: (session: CodingAgentSession) => void;
-  approveCodingAgentStep: (session: CodingAgentSession, granted: boolean) => void;
+  openStartSessionForm: () => void;
+  closeStartSessionForm: () => void;
+  submitStartSession: (form: StartSessionForm) => void;
+  openSendMessageForm: (session: CodingAgentSession) => void;
+  closeSendMessageForm: () => void;
+  submitSendMessage: (form: SendMessageForm) => void;
+  openApproveStepForm: (session: CodingAgentSession, granted: boolean) => void;
+  closeApproveStepForm: () => void;
+  submitApproveStep: (form: ApproveStepForm) => void;
 }
 
 // ── System Section ──────────────────────────────────────────────────
@@ -151,6 +184,7 @@ export interface SettingsSystemSection {
   enableSchedulerJob: (id: string) => Promise<void>;
   disableSchedulerJob: (id: string) => Promise<void>;
   tickScheduler: () => Promise<void>;
+  refreshSystem: () => Promise<void>;
 }
 
 // ── Lumos Section ───────────────────────────────────────────────────
@@ -161,4 +195,7 @@ export interface SettingsLumosSection {
   environmentState: EnvironmentStateSnapshot | null;
   lifeIntents: LifeIntentSnapshot | null;
   internalMonologue: InternalMonologueSnapshot | null;
+  setEnvironmentState: import("react").Dispatch<import("react").SetStateAction<EnvironmentStateSnapshot | null>>;
+  load: () => Promise<void>;
+  handleSetEnvironmentPermission: (granted: boolean) => Promise<void>;
 }

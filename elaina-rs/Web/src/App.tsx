@@ -577,7 +577,6 @@ function SettingsWindow() {
     onClose: closeSettings,
     onSetSelectedSkinPath: setSelectedSkinPath,
     settings: settingsController,
-    showSettings: true,
     snapshot: runtime.snapshot,
   });
 
@@ -688,8 +687,14 @@ function SettingsWindow() {
   return (
     <div className="w-full h-full relative overflow-hidden bg-transparent pointer-events-auto">
       <SettingsPanel
+        sections={settingsPanel.sections}
+        runtime={settingsPanel.runtime}
+        settingsTab={settingsPanel.settingsTab}
+        registeredProviders={settingsPanel.registeredProviders}
+        registeredCapabilities={settingsPanel.registeredCapabilities}
+        platformCompatibility={settingsPanel.platformCompatibility}
+        ttsProviderMatrix={settingsPanel.ttsProviderMatrix}
         actions={settingsPanel.actions}
-        model={settingsPanel.model}
       />
       {ConfirmDialog}
     </div>
