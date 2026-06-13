@@ -365,7 +365,7 @@ Commit checkpoint:
 
 ### Step 3: Synchronize Primary Text And Subtitle Reveal
 
-Status: Pending implementation.
+Status: **Completed**. Updated `useCompanionDialogueStream.ts` to maintain `pendingSubtitleSegmentsRef` and `revealedSubtitleSegmentsRef`. Synchronized reveal pacings by driving both primary text and subtitle reveal from normalized playback progress in `updateRevealPacing`. Ensured exact once behavior on reveal completion. Validated via `speech-lifecycle` checks and `npm run build`.
 
 1. Store pending and revealed primary/subtitle segments as one per-turn reveal
    state.

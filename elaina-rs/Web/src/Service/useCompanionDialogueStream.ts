@@ -69,6 +69,9 @@ export const useCompanionDialogueStream = ({
   const pendingBubbleTextRef = useRef("");
   const pendingSegmentsRef = useRef<string[]>([]);
   const revealedSegmentsRef = useRef<string[]>([]);
+  const pendingSubtitleTextRef = useRef("");
+  const pendingSubtitleSegmentsRef = useRef<string[]>([]);
+  const revealedSubtitleSegmentsRef = useRef<string[]>([]);
   const revealTimerRef = useRef<number | null>(null);
 
   const optionsRef = useRef({
@@ -123,6 +126,9 @@ export const useCompanionDialogueStream = ({
     pendingBubbleTextRef.current = "";
     pendingSegmentsRef.current = [];
     revealedSegmentsRef.current = [];
+    pendingSubtitleTextRef.current = "";
+    pendingSubtitleSegmentsRef.current = [];
+    revealedSubtitleSegmentsRef.current = [];
   }, []);
 
   const beginStream = useCallback(
@@ -256,6 +262,9 @@ export const useCompanionDialogueStream = ({
           pendingBubbleTextRef.current = finalBubbleText;
           pendingSegmentsRef.current = splitVoiceSyncSegments(finalBubbleText);
           revealedSegmentsRef.current = [];
+          pendingSubtitleTextRef.current = finalBubbleSubtitleText || "";
+          pendingSubtitleSegmentsRef.current = splitVoiceSyncSegments(pendingSubtitleTextRef.current);
+          revealedSubtitleSegmentsRef.current = [];
         } else {
           bubbles.setBubbleText(finalBubbleText);
           bubbles.setBubbleSubtitleText(finalBubbleSubtitleText || "");
@@ -321,10 +330,23 @@ export const useCompanionDialogueStream = ({
     pendingSegmentsRef.current = splitVoiceSyncSegments(finalBubbleText);
     revealedSegmentsRef.current = [];
 
+    pendingSubtitleTextRef.current = finalBubbleSubtitleText || "";
+    pendingSubtitleSegmentsRef.current = splitVoiceSyncSegments(pendingSubtitleTextRef.current);
+    revealedSubtitleSegmentsRef.current = [];
+
+    let updated = false;
     if (pendingSegmentsRef.current.length > 0) {
       revealedSegmentsRef.current.push(pendingSegmentsRef.current.shift()!);
+      updated = true;
+    }
+    if (pendingSubtitleSegmentsRef.current.length > 0) {
+      revealedSubtitleSegmentsRef.current.push(pendingSubtitleSegmentsRef.current.shift()!);
+      updated = true;
+    }
+
+    if (updated) {
       bubbles.setBubbleText(revealedSegmentsRef.current.join(""));
-      bubbles.setBubbleSubtitleText(finalBubbleSubtitleText || "");
+      bubbles.setBubbleSubtitleText(revealedSubtitleSegmentsRef.current.join(""));
       bubbles.setBubbleVisible(true);
     }
   }, [bubbles, clearReveal]);
@@ -332,18 +354,27 @@ export const useCompanionDialogueStream = ({
   const updateRevealPacing = useCallback((operationId: string, currentTime: number, duration: number) => {
     if (!shouldApplyVoiceSyncReveal(turnOptionsRef.current.responseDisplayMode)) return;
     if (!currentTurnIdRef.current || operationId !== currentTurnIdRef.current) return;
-    if (pendingSegmentsRef.current.length === 0) return;
+    if (pendingSegmentsRef.current.length === 0 && pendingSubtitleSegmentsRef.current.length === 0) return;
+
+    let updated = false;
 
     const segmentCount = revealedSegmentsRef.current.length + pendingSegmentsRef.current.length;
     const targetCount = voiceSyncRevealCount(segmentCount, currentTime, duration);
-    let updated = false;
     while (pendingSegmentsRef.current.length > 0 && revealedSegmentsRef.current.length < targetCount) {
       revealedSegmentsRef.current.push(pendingSegmentsRef.current.shift()!);
       updated = true;
     }
 
+    const subtitleSegmentCount = revealedSubtitleSegmentsRef.current.length + pendingSubtitleSegmentsRef.current.length;
+    const subtitleTargetCount = voiceSyncRevealCount(subtitleSegmentCount, currentTime, duration);
+    while (pendingSubtitleSegmentsRef.current.length > 0 && revealedSubtitleSegmentsRef.current.length < subtitleTargetCount) {
+      revealedSubtitleSegmentsRef.current.push(pendingSubtitleSegmentsRef.current.shift()!);
+      updated = true;
+    }
+
     if (updated) {
       bubbles.setBubbleText(revealedSegmentsRef.current.join(""));
+      bubbles.setBubbleSubtitleText(revealedSubtitleSegmentsRef.current.join(""));
     }
   }, [bubbles]);
 
