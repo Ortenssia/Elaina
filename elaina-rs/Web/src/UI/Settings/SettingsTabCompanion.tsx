@@ -1,20 +1,17 @@
 import type { CompanionConfig, RuntimeConfig } from "../../Service/tts";
-import type { SettingsTab } from "../../Service/settingsTypes";
 
 interface SettingsTabCompanionProps {
-  settingsTab: SettingsTab;
   runtimeConfig: RuntimeConfig | null;
   onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
   onUpdateRoast: (patch: Partial<CompanionConfig["roast"]>) => void;
 }
 
 export const SettingsTabCompanion = ({
-  settingsTab,
   runtimeConfig,
   onUpdateCompanion,
   onUpdateRoast,
 }: SettingsTabCompanionProps) => {
-  if (settingsTab !== "companion" || !runtimeConfig) return null;
+  if (!runtimeConfig) return null;
 
   return (
     <div className="flex flex-col gap-3.5 text-xs">

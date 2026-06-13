@@ -1,9 +1,7 @@
 import React from "react";
 import type { CapabilityDescriptor, SecurityAuditEntry, SecurityGrant } from "../../Service/commandBus";
-import type { SettingsTab } from "../../Service/settingsTypes";
 
 interface SettingsTabSecurityProps {
-  settingsTab: SettingsTab;
   auditLog: SecurityAuditEntry[];
   auditCount: number;
   grantCount: number;
@@ -49,7 +47,6 @@ interface PluginPermissionRequest {
 }
 
 export const SettingsTabSecurity: React.FC<SettingsTabSecurityProps> = ({
-  settingsTab,
   auditLog,
   auditCount,
   grantCount,
@@ -59,9 +56,6 @@ export const SettingsTabSecurity: React.FC<SettingsTabSecurityProps> = ({
   onGrant,
   onRevoke,
 }) => {
-  if (settingsTab !== "security") {
-    return null;
-  }
 
   const denied = auditLog.filter((entry) => !entry.allowed).length;
   const pluginCapabilities = capabilities.filter((capability) => capability.extra?.plugin);

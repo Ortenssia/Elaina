@@ -1,4 +1,3 @@
-import type { SettingsTab } from "../../Service/settingsTypes";
 import type {
   ActionPlan,
   DiagnosticsBundle,
@@ -25,7 +24,6 @@ import {
 } from "./SettingsComponents";
 
 interface SettingsTabSystemCoreProps {
-  settingsTab: SettingsTab;
   developerMode: boolean;
   readinessGate: ReadinessGate | null;
   platformCompatibility: PlatformSupportSnapshot | null;
@@ -62,7 +60,6 @@ interface SettingsTabSystemCoreProps {
 }
 
 export const SettingsTabSystemCore = ({
-  settingsTab,
   developerMode,
   readinessGate,
   platformCompatibility,
@@ -97,7 +94,6 @@ export const SettingsTabSystemCore = ({
   onRestartTtsService,
   onReadTtsServiceLogs,
 }: SettingsTabSystemCoreProps) => {
-  if (settingsTab !== "system") return null;
 
   return (
     <div className="flex flex-col gap-4 text-xs text-[var(--elaina-text-main)]">

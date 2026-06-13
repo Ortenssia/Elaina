@@ -1,5 +1,5 @@
 import React from "react";
-import type { ClearScopes, NewLoreDraft, SettingsTab } from "../../Service/settingsTypes";
+import type { ClearScopes, NewLoreDraft } from "../../Service/settingsTypes";
 
 interface LoreEntry {
   key: string;
@@ -24,7 +24,6 @@ interface MemoryCounts {
 }
 
 interface SettingsTabMemoryProps {
-  settingsTab: SettingsTab;
   memoryCounts: MemoryCounts;
   clearScopes: ClearScopes;
   loreEntries: LoreEntry[];
@@ -40,7 +39,6 @@ const INPUT_CLASS =
   "w-full px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50";
 
 export const SettingsTabMemory: React.FC<SettingsTabMemoryProps> = ({
-  settingsTab,
   memoryCounts,
   clearScopes,
   loreEntries,
@@ -51,10 +49,6 @@ export const SettingsTabMemory: React.FC<SettingsTabMemoryProps> = ({
   onSaveLore,
   onDeleteLore,
 }) => {
-  if (settingsTab !== "memory") {
-    return null;
-  }
-
   return (
     <div className="flex flex-col gap-3 text-xs text-[var(--elaina-text-main)]">
       {/* Memory counts */}

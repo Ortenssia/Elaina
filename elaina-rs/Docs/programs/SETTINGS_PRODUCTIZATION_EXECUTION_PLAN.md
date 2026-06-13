@@ -260,6 +260,11 @@ discoverability for new users.
 6. Make the first default landing tab a user-facing configuration tab, not the
    system console.
 
+Phase 2 completion note (2026-06-13): Work items 1–6 are verified complete.
+The `settingsTab` null-return pattern (item 5) was removed from all 10 tab
+components; the prop is no longer passed from SettingsPanel.tsx, and the
+early-return guards have been deleted.
+
 ### Acceptance Checks
 
 - First screen is not dominated by diagnostics.

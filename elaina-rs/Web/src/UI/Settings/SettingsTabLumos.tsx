@@ -1,5 +1,4 @@
 import { useState, useEffect } from "react";
-import type { SettingsTab } from "../../Service/settingsTypes";
 import { commandBus } from "../../Service/commandBus";
 import type {
   EnvironmentStateSnapshot,
@@ -26,7 +25,6 @@ const PRESENCE_CONFIG: Record<string, PresenceInfo> = {
 };
 
 interface SettingsTabLumosProps {
-  settingsTab: SettingsTab;
   developerMode: boolean;
   environmentState: EnvironmentStateSnapshot | null;
   lifeState: LifeStateSnapshot | null;
@@ -39,7 +37,6 @@ interface SettingsTabLumosProps {
 }
 
 export const SettingsTabLumos = ({
-  settingsTab,
   developerMode,
   environmentState,
   lifeState,
@@ -72,8 +69,6 @@ export const SettingsTabLumos = ({
         setDiaryLoading(false);
       });
   }, [selectedDiaryPath]);
-
-  if (settingsTab !== "life") return null;
 
   const relationship = lifeState?.relationship;
   const relationshipMilestones = relationship?.milestones ?? [];

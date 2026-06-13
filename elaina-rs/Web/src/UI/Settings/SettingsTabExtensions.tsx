@@ -1,8 +1,6 @@
 import React from "react";
 import type { AgentProfile, CapabilityDescriptor, ProviderDescriptor, SecurityGrant } from "../../Service/commandBus";
 import { commandBus } from "../../Service/commandBus";
-import type { SettingsTab } from "../../Service/settingsTypes";
-
 interface McpEndpoint {
   id: string;
   label: string;
@@ -11,7 +9,6 @@ interface McpEndpoint {
 }
 
 interface SettingsTabExtensionsProps {
-  settingsTab: SettingsTab;
   providers: ProviderDescriptor[];
   capabilities: CapabilityDescriptor[];
   grants: SecurityGrant[];
@@ -287,7 +284,6 @@ async function migrateAgentProfilesToBackend(): Promise<boolean> {
 }
 
 export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
-  settingsTab,
   providers,
   capabilities,
   grants,
@@ -330,8 +326,6 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
     })();
     return () => { cancelled = true; };
   }, []);
-
-  if (settingsTab !== "extensions") return null;
 
   const pluginCapabilities = capabilities.filter((capability) => pluginSourceFor(capability));
   const providerCount = providers.length;

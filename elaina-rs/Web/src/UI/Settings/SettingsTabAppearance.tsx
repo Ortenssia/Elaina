@@ -1,6 +1,5 @@
 import React from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import type { SettingsTab } from "../../Service/settingsTypes";
 import type { CharacterSummary } from "../../Service/commandBus";
 import type { OutfitProfileData, ProfileEditorStatus } from "../../Service/settings/appearanceSettings";
 import { isGptSovitsProvider } from "../../Service/tts";
@@ -15,7 +14,6 @@ export type WardrobeStatus = "committed" | "previewing" | "saving" | "conflict" 
 const SUPPORTED_MOODS = ["Neutral", "Happy", "Sad", "Angry", "Scared", "Surprised", "Gentle", "Proud"];
 
 interface SettingsTabAppearanceProps {
-  settingsTab: SettingsTab;
   skins: SkinOption[];
   currentSkinPath: string;
   selectedSkinPath: string;
@@ -39,7 +37,6 @@ interface SettingsTabAppearanceProps {
 }
 
 export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
-  settingsTab,
   skins,
   currentSkinPath,
   selectedSkinPath,
@@ -121,10 +118,6 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
       setCacheRefreshing(false);
     }
   };
-
-  if (settingsTab !== "wardrobe") {
-    return null;
-  }
 
   const getStatusBadge = () => {
     switch (wardrobeStatus) {

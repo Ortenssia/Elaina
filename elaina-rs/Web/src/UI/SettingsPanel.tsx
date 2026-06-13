@@ -247,15 +247,14 @@ function renderTabContent(
     diagnosticsBundle, lifeState, lifeNarrative, environmentState, lifeIntents,
     internalMonologue, v3ReleaseGate, codingAgentSessions, codingAgentSessionDetail,
     codingAgentDiff, codingAgentArtifacts, tasks, actionPlans, memoryProfile,
-    serviceLogTail, settingsTab,
+    serviceLogTail,
   } = model;
 
   switch (tab) {
     case "coding":
       return (
         <SettingsTabCodingAgent
-          settingsTab={settingsTab}
-          developerMode={developerMode}
+developerMode={developerMode}
           codingAgentSessions={codingAgentSessions}
           codingAgentSessionDetail={codingAgentSessionDetail}
           codingAgentDiff={codingAgentDiff}
@@ -282,8 +281,7 @@ function renderTabContent(
     case "life":
       return (
         <SettingsTabLumos
-          settingsTab={settingsTab}
-          developerMode={developerMode}
+developerMode={developerMode}
           environmentState={environmentState}
           lifeState={lifeState}
           lifeIntents={lifeIntents}
@@ -298,8 +296,7 @@ function renderTabContent(
     case "system":
       return (
         <SettingsTabSystemCore
-          settingsTab={settingsTab}
-          developerMode={developerMode}
+developerMode={developerMode}
           readinessGate={readinessGate}
           platformCompatibility={platformCompatibility}
           activeCharacter={characters.find(c => c.id === activeCharacterId) || null}
@@ -339,7 +336,7 @@ function renderTabContent(
     case "preferences":
       return (
         <SettingsTabGeneral
-          settingsTab={settingsTab}
+          tab={tab}
           runtimeConfig={runtimeConfig}
           registeredProviders={registeredProviders}
           registeredCapabilities={registeredCapabilities}
@@ -365,8 +362,7 @@ function renderTabContent(
     case "companion":
       return runtimeConfig ? (
         <SettingsTabCompanion
-          settingsTab={settingsTab}
-          runtimeConfig={runtimeConfig}
+runtimeConfig={runtimeConfig}
           onUpdateCompanion={actions.onUpdateCompanion}
           onUpdateRoast={actions.onUpdateRoast}
         />
@@ -388,8 +384,7 @@ function renderTabContent(
     case "wardrobe":
       return (
         <SettingsTabAppearance
-          settingsTab={settingsTab}
-          skins={skins}
+skins={skins}
           currentSkinPath={currentSkinPath}
           selectedSkinPath={selectedSkinPath}
           onSetSelectedSkinPath={actions.onSetSelectedSkinPath}
@@ -414,8 +409,7 @@ function renderTabContent(
     case "memory":
       return (
         <SettingsTabMemory
-          settingsTab={settingsTab}
-          memoryCounts={memoryCounts}
+memoryCounts={memoryCounts}
           clearScopes={clearScopes}
           loreEntries={loreEntries}
           newLore={newLore}
@@ -430,8 +424,7 @@ function renderTabContent(
     case "security":
       return (
         <SettingsTabSecurity
-          settingsTab={settingsTab}
-          auditLog={securityAuditLog}
+auditLog={securityAuditLog}
           auditCount={memoryCounts.security_audit_log ?? 0}
           grantCount={memoryCounts.security_grants ?? 0}
           grants={securityGrants}
@@ -445,8 +438,7 @@ function renderTabContent(
     case "extensions":
       return (
         <SettingsTabExtensions
-          settingsTab={settingsTab}
-          providers={registeredProviders}
+providers={registeredProviders}
           capabilities={registeredCapabilities}
           grants={securityGrants}
           onGrant={actions.onGrantSecurityCapability}
@@ -457,8 +449,7 @@ function renderTabContent(
     case "social":
       return (
         <SettingsTabSocialAccounts
-          settingsTab={settingsTab}
-          onRefresh={actions.onRefreshOsConsole}
+onRefresh={actions.onRefreshOsConsole}
         />
       );
 

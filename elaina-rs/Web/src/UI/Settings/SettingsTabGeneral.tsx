@@ -22,7 +22,7 @@ import type { RouteKey, SettingsTab } from "../../Service/settingsTypes";
 import type { ProviderDescriptor, CapabilityDescriptor } from "../../Service/commandBus";
 
 interface SettingsTabGeneralProps {
-  settingsTab: SettingsTab;
+  tab: SettingsTab;
   runtimeConfig: RuntimeConfig | null;
   registeredProviders: ProviderDescriptor[];
   registeredCapabilities: CapabilityDescriptor[];
@@ -554,7 +554,7 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
 };
 
 export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
-  settingsTab,
+  tab: settingsTab,
   runtimeConfig,
   registeredProviders,
   registeredCapabilities,

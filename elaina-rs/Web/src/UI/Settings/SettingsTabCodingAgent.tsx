@@ -6,7 +6,6 @@ import type {
   CodingAgentSessionList,
   CodingAgentApprovalKind,
 } from "../../Service/commandBus";
-import type { SettingsTab } from "../../Service/settingsTypes";
 import type {
   StartSessionForm,
   SendMessageForm,
@@ -166,7 +165,6 @@ function ApproveStepFormInner({
 // ── Main tab component ───────────────────────────────────────────
 
 interface SettingsTabCodingAgentProps {
-  settingsTab: SettingsTab;
   developerMode: boolean;
   codingAgentSessions: CodingAgentSessionList | null;
   codingAgentSessionDetail: CodingAgentSessionDetail | null;
@@ -191,7 +189,6 @@ interface SettingsTabCodingAgentProps {
 }
 
 export const SettingsTabCodingAgent = ({
-  settingsTab,
   developerMode,
   codingAgentSessions,
   codingAgentSessionDetail,
@@ -214,8 +211,6 @@ export const SettingsTabCodingAgent = ({
   onSubmitApproveStep,
   onCloseApproveStepForm,
 }: SettingsTabCodingAgentProps) => {
-  if (settingsTab !== "coding") return null;
-
   const codingSessions = codingAgentSessions?.sessions ?? [];
   const activeCodingSessions = codingSessions.filter((session) => isActiveCodingStatus(session.status)).length;
   const selectedCodingSession = codingAgentSessionDetail?.session ?? null;

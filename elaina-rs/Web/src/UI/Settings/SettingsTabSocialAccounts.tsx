@@ -3,7 +3,6 @@
 // Shows connector status, inbound inbox, outbound drafts with
 // approve/reject controls, and audit trail.
 
-import type { SettingsTab } from "../../Service/settingsTypes";
 import { commandBus } from "../../Service/commandBus";
 import { useState, useEffect } from "react";
 
@@ -71,11 +70,10 @@ interface SocialAuditEntry {
 // ── Component ───────────────────────────────────────────────────────────
 
 interface Props {
-  settingsTab: SettingsTab;
   onRefresh: () => void;
 }
 
-export function SettingsTabSocialAccounts({ settingsTab, onRefresh }: Props) {
+export function SettingsTabSocialAccounts({ onRefresh }: Props) {
   const [accounts, setAccounts] = useState<ConnectorStatus[]>([]);
   const [inbox, setInbox] = useState<SocialInboundEvent[]>([]);
   const [drafts, setDrafts] = useState<SocialOutboundDraft[]>([]);
@@ -85,9 +83,8 @@ export function SettingsTabSocialAccounts({ settingsTab, onRefresh }: Props) {
 
   // Load accounts list on mount
   useEffect(() => {
-    if (settingsTab !== "social") return;
     loadAccounts();
-  }, [settingsTab]);
+  }, []);
 
   // When a connector is selected, load its details
   useEffect(() => {
@@ -161,8 +158,6 @@ export function SettingsTabSocialAccounts({ settingsTab, onRefresh }: Props) {
       console.error("[social-accounts] Failed to purge inbox:", err);
     }
   }
-
-  if (settingsTab !== "social") return null;
 
   const selectedAccount = accounts.find((a) => a.connector_id === selectedConnector);
   const pendingDrafts = drafts.filter((d) => d.status === "pending");
