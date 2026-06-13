@@ -102,6 +102,8 @@ export const useCompanionEventBridge = ({
   const streamOpenRef = useRef(false);
   const latestVoiceTextRef = useRef<VoiceTextOverride | null>(null);
   const activeSpeechOperationIdRef = useRef<string | null>(null);
+  const latestOriginRef = useRef<string>("unknown");
+  const voiceOutcomeConsumedRef = useRef<boolean>(false);
 
   useEffect(() => {
     statusTextRef.current = statusText;
@@ -120,6 +122,8 @@ export const useCompanionEventBridge = ({
     streamOpenRef.current = false;
     latestVoiceTextRef.current = null;
     activeSpeechOperationIdRef.current = null;
+    voiceOutcomeConsumedRef.current = false;
+    latestOriginRef.current = "unknown";
   };
 
   const finishPendingDialogueTurn = (voiceOverride?: VoiceTextOverride) => {
@@ -376,6 +380,9 @@ export const useCompanionEventBridge = ({
       onSemanticEvent: (event) => {
         if (event.event_type === "reply_parsed") {
           const reply = event.payload?.reply;
+          if (reply?.origin) {
+            latestOriginRef.current = reply.origin;
+          }
           const zh = typeof reply?.display_zh === "string" ? reply.display_zh : (typeof reply?.zh_text === "string" ? reply.zh_text : "");
           const ja = typeof reply?.display_ja === "string" ? reply.display_ja : (typeof reply?.ja_text === "string" ? reply.ja_text : "");
           if (zh || ja) dialogueStream.replaceText(zh, ja);
@@ -389,29 +396,39 @@ export const useCompanionEventBridge = ({
             : (typeof reply?.action_text === "string" ? reply.action_text : "");
           if (action && action !== "none") dialogueStream.setAction(action);
         }
-        if (event.event_type === "voice_text_ready") {
+        if (
+          event.event_type === "voice_text_ready" ||
+          event.event_type === "voice_text_skipped" ||
+          event.event_type === "voice_text_failed"
+        ) {
           const p = event.payload;
-          const text = typeof p?.text === "string" ? p.text.trim() : "";
           const eventTurnId = typeof p?.turn_id === "string" ? p.turn_id : undefined;
-          if (
-            acceptsVoiceTextOutcome(eventTurnId, dialogueStream.getCurrentTurnId())
-            && (streamOpenRef.current || awaitingVoiceTextRef.current)
-          ) {
+
+          if (!acceptsVoiceTextOutcome(eventTurnId, dialogueStream.getCurrentTurnId())) {
+            console.info(`[VoiceTextOutcome] Rejected Stale Outcome - Turn: ${eventTurnId}, Origin: ${latestOriginRef.current}, Outcome: ${event.event_type}, Reason: stale turn ID`);
+            return;
+          }
+          if (voiceOutcomeConsumedRef.current) {
+            console.info(`[VoiceTextOutcome] Rejected Duplicate Outcome - Turn: ${eventTurnId}, Origin: ${latestOriginRef.current}, Outcome: ${event.event_type}, Reason: already consumed`);
+            return;
+          }
+          if (!streamOpenRef.current && !awaitingVoiceTextRef.current) {
+            console.info(`[VoiceTextOutcome] Rejected Inactive Outcome - Turn: ${eventTurnId}, Origin: ${latestOriginRef.current}, Outcome: ${event.event_type}, Reason: stream inactive`);
+            return;
+          }
+
+          voiceOutcomeConsumedRef.current = true;
+          console.info(`[VoiceTextOutcome] Active Outcome - Turn: ${eventTurnId}, Origin: ${latestOriginRef.current}, Outcome: ${event.event_type}, Reason: ${p?.reason || 'none'}`);
+
+          if (event.event_type === "voice_text_ready") {
+            const text = typeof p?.text === "string" ? p.text.trim() : "";
             const voiceOverride: VoiceTextOverride = { text };
             if (typeof p?.mood === "string") voiceOverride.mood = p.mood;
             latestVoiceTextRef.current = voiceOverride;
             if (awaitingVoiceTextRef.current) {
               finishPendingDialogueTurn(voiceOverride);
             }
-          }
-        }
-        if (event.event_type === "voice_text_skipped" || event.event_type === "voice_text_failed") {
-          const p = event.payload;
-          const eventTurnId = typeof p?.turn_id === "string" ? p.turn_id : undefined;
-          if (
-            acceptsVoiceTextOutcome(eventTurnId, dialogueStream.getCurrentTurnId())
-            && (streamOpenRef.current || awaitingVoiceTextRef.current)
-          ) {
+          } else {
             const failed = event.event_type === "voice_text_failed";
             const noVoiceOutcome: VoiceTextOverride = { text: "" };
             latestVoiceTextRef.current = noVoiceOutcome;

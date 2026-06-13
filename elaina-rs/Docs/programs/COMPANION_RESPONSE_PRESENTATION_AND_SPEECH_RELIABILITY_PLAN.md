@@ -336,7 +336,7 @@ Commit checkpoint:
 
 ### Step 2: Unify Frontend Turn Completion And Voice Failure Recovery
 
-Status: Pending implementation.
+Status: **Completed**. Updated `useCompanionEventBridge.ts` to consume voice-text outcomes exactly once per turn. Handled `voice_text_ready`, `voice_text_skipped`, and `voice_text_failed` with explicit diagnostic logging for Origin and Turn ID tracking. Handled state correctly by discarding stale outcomes and preventing multiple consumptions for the active turn. Validated against `speech-lifecycle`, `tts-regression`, and frontend `build` scripts.
 
 1. Make the event bridge consume the shared terminal voice-text outcome exactly
    once for the active turn.
