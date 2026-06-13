@@ -397,7 +397,7 @@ Commit checkpoint:
 
 ### Step 4: Make Emotion Decoration Style Explicit And Enforce `lively`
 
-Status: Pending implementation.
+Status: **Completed**. Implemented `EmotionDecoration` in `ReplyPipeline` that conditionally strips emoji/kaomoji for `restrained` style, leaves `natural` unchanged, and safely injects a fallback string for `lively` if the model omitted all decorations. Evaluated validation logic ensuring `voice_text` is untouched. Verified using parser, multilingual, and voice-isolation tests.
 
 1. Preserve legacy reads but normalize the in-memory and saved setting to an
    explicit `restrained`, `natural`, or `lively` value.
