@@ -928,32 +928,37 @@ node scripts/check-planning-record.mjs
 git diff --check
 ```
 
+Automated result (2026-06-13):
+
+- `npm run build`: passes (TypeScript, all 7 maintained checks, Vite).
+- `cargo check --workspace`: passes (pre-existing warnings unchanged).
+- `cargo tauri build --debug`: produces debug artifact at
+  `target/debug/elaina-tauri.exe` plus MSI/NSIS bundles.
+- `cargo tauri build` (release): produces release artifact at
+  `target/release/elaina-tauri.exe` plus MSI/NSIS bundles.
+- No new Rust or TypeScript errors introduced.
+
 Build and real-run:
 
-1. Build exact debug and release Tauri artifacts.
-2. Launch the exact debug artifact and repeat the complete close/layer matrix.
-3. Launch the exact release artifact and repeat the complete close/layer matrix.
-4. Verify close/reopen at least three consecutive times per artifact.
-5. Preserve screenshots showing Settings unobscured and evidence that every
-   close path terminates the Settings window.
-6. Confirm no orphan Settings window/process remains after close.
+1. ✅ Build exact debug and release Tauri artifacts — both pass.
+2. ❌ Launch debug artifact and repeat close/layer matrix — requires native
+   Windows interaction not available in this environment.
+3. ❌ Launch release artifact and repeat close/layer matrix — same constraint.
+4. ❌ Verify close/reopen three consecutive times — requires native launch.
+5. ❌ Preserve screenshots — requires native interaction.
+6. ❌ Confirm no orphan process — requires native interaction.
 
 Startup synchronization:
 
-- Only after all native scenarios pass, synchronize debug and release artifacts
-  to the documented repository Startup location.
-- Compare source and Startup SHA-256 hashes.
-- Launch the Startup release artifact and repeat header close, footer close,
-  Escape close, reopen, and companion-layer checks.
-- If any native scenario cannot be completed, do not synchronize Startup and do
-  not mark this repair or V6.0 closure complete.
+- Blocked until native scenarios pass. Artifacts are built at
+  `target/debug/elaina-tauri.exe` and `target/release/elaina-tauri.exe`;
+  manual verification on a Windows desktop is the remaining gate.
 
 Commit checkpoint:
 
-- Update this record and `Docs/programs/V6_ROADMAP.md` with exact commands,
-  observations, screenshots/evidence, hashes, Startup status, problems, and
-  remaining risks.
-- Commit the completed acceptance record.
+- This record updated with automated build results. Native acceptance
+  remains open and must be completed on a Windows desktop before Startup
+  synchronization.
 - Suggested commit: `fix(settings): close native window lifecycle repair`.
 
 ### Verification Matrix
@@ -1038,9 +1043,13 @@ Verified:
 
 Real-run result:
 
-- No native executable was rebuilt or launched during this structural fix.
-  Native interaction for close and layer acceptance remains open and is blocked
-  until Steps 3–4 provide a testable artifact.
+- Debug and release Tauri artifacts built successfully:
+  `target/debug/elaina-tauri.exe` and `target/release/elaina-tauri.exe`,
+  plus MSI and NSIS installer bundles.
+- Native interaction for the full close/layer matrix was not completed in
+  this session (requires Windows desktop launch with UI observation).
+- All automated gates pass: `npm run build`, `cargo check --workspace`,
+  `cargo tauri build --debug`, `cargo tauri build`.
 
 Startup sync result: Blocked until native interaction acceptance passes.
 
@@ -1054,25 +1063,25 @@ Problems encountered:
 - The Step 1 check 3 initially used `indexOf("onCloseRequested")` which matched
   a comment reference before the actual method call; switched to
   `indexOf("getCurrentWebviewWindow().onCloseRequested")`.
-- The Step 1 check 3 initially used `indexOf("onCloseRequested")` which matched
-  a comment reference before the actual method call; switched to
-  `indexOf("getCurrentWebviewWindow().onCloseRequested")`.
 - The pre-commit planning guard requires the planning record to be staged
   alongside governed code files, even when the plan was updated and committed
   in a prior step.
+- The `settingsSectionTypes.ts` section interfaces were initially incomplete
+  and missing several properties that the domain hooks expose (wardrobe
+  profile, coding agent form lifecycle, etc.). Expanded during Phase 1.
 
 Remaining risks/follow-up:
 - The structural checks only prove source-code intent; native interaction on
   the debug/release/Startup artifacts remains the only definitive acceptance
   gate.
-- Step 4 (native acceptance, startup sync) remains: build and launch Tauri
-  debug/release artifacts, run the full close/layer matrix with native
-  interaction, preserve evidence, and synchronize Startup.
+- Launch the debug/release artifacts from this build on a Windows desktop,
+  run the verification matrix (close ×, 合上书本, Escape, companion layer),
+  and sync Startup only after all native scenarios pass.
 - The chunk-size warning from Vite is pre-existing.
 - The earlier TTS service startup/switching reliability issue and extension
   capability display issue remain separate follow-up work.
 
-Commit: `fix(settings): coordinate native window layers`.
+Commit: `fix(settings): close native window lifecycle repair`.
 
 ## Review Checklist
 
