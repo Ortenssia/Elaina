@@ -314,7 +314,8 @@ the real native character.
 
 #### Checkpoints 2-3 Execution Record
 
-**Status**: In progress on 2026-06-15.
+**Status**: Ready for interactive visual detection on 2026-06-15; automated
+visible launch was blocked by the desktop approval quota.
 
 **Scope**:
 
@@ -402,6 +403,57 @@ the real native character.
   required after the Web control surface and release artifact are complete.
 
 **Checkpoint 2 commit**: `feat(renderer): synchronize native presentation layout`
+
+**Checkpoint 3 result (2026-06-15)**:
+
+- Added typed Web read/commit operations for the canonical presentation layout
+  and a canonical `ui-event` subscription. Native renderer preview events also
+  update the same Web state, so direct native window dragging refreshes the
+  editor geometry.
+- Added a native-only geometry editor behind the existing header move button.
+  It renders window, character, and bubble outlines only; it never mounts a
+  second mascot or assistant bubble. Character/bubble drag, character scale,
+  bubble width, reset, and explicit apply all commit through the canonical
+  revisioned settings path.
+- Existing Web control layout editing and the retained `legacy_web` mascot path
+  remain available. The production build mark is
+  `rs-ui-2026-06-15-native-layout`.
+- `npm run build` passed TypeScript plus protocol, window-shell,
+  speech-lifecycle, release, Linux-compatibility, core-boundary, and Vite
+  production checks.
+- Native-enabled debug and release Tauri/renderer builds completed offline.
+  Release/debug Tauri and the release target-triple renderer were synchronized
+  to repository-root deployment locations. SHA-256 source/destination hashes
+  match:
+  - release Tauri:
+    `CE5D8D535EEA97EE7C16DEE92E44E61735111DA7518D168C27A60E6B17872283`;
+  - debug Tauri:
+    `E5DDC91D29D4FB4EEC6FF758B7A0ED1227C9597FCE3738E0EE607E2CBE5EDC4A`;
+  - release renderer:
+    `7A7110ACB30CE9411DFE8679267D4F334CC2E5155877D6A98D7BC7DA160B60B0`.
+- The production bundle contains the new build mark and native layout editor
+  labels. `Config/setting.yaml` already selects `native_wgpu`.
+
+**Real-run result**:
+
+- A hidden-shell launch attempt exited before a new bootstrap log entry, so it
+  is not accepted as a visual run.
+- The required visible interactive retry was blocked by the Codex desktop
+  execution-approval usage limit. The approval denial explicitly prohibited an
+  indirect GUI-launch workaround.
+- The synchronized artifact is therefore ready for immediate maintainer visual
+  detection, but visual interaction remains an external observation: launch
+  `Startup/elaina-tauri.exe`, click the header move button, and verify the
+  `原生人物布局` panel changes the real Vulkan character and bubble.
+
+**Remaining risks/follow-up**:
+
+- Multi-monitor/DPI geometry still needs live visual acceptance.
+- Simultaneous Web commits and direct native window drag use canonical revision
+  rejection and refresh, but deliberate concurrent-interaction stress remains
+  part of the visual acceptance pass.
+
+**Checkpoint 3 commit**: `feat(web): control native presentation layout`
 
 #### Purpose
 

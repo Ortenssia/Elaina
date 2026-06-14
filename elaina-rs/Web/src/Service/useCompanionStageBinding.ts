@@ -4,6 +4,10 @@ import { useToolbarRenderSync } from "../Renderer/useToolbarRenderSync";
 import type { TtsServiceStatus } from "./tts";
 import type { CapabilityBubbleData } from "../UI/CapabilityBubble";
 import type {
+  CompanionPresentationLayout,
+  PresentationLayoutPatch,
+} from "./commandBus";
+import type {
   CompanionStageActions,
   CompanionStageModel,
   CompanionStageRefs,
@@ -33,6 +37,8 @@ interface UseCompanionStageBindingParams {
   motionGroup: string;
   mouthOpen: number;
   nativeRendererActive: boolean;
+  presentationLayout: CompanionPresentationLayout | null;
+  presentationLayoutSaving: boolean;
   isFullScreenOverlay: boolean;
   showSettings: boolean;
   statusText: string;
@@ -59,6 +65,7 @@ interface UseCompanionStageBindingParams {
   activeTtsProvider?: string;
   onSelectTtsProvider: (provider: string) => void;
   onStopAudio: (action: CompanionSpeechStopAction) => void;
+  onCommitPresentationLayout: (patch: PresentationLayoutPatch) => Promise<void>;
   hasActiveAudio: boolean;
   activeCapabilityBubbles: Map<string, CapabilityBubbleData>;
 }
@@ -86,6 +93,8 @@ export const useCompanionStageBinding = ({
   motionGroup,
   mouthOpen,
   nativeRendererActive,
+  presentationLayout,
+  presentationLayoutSaving,
   isFullScreenOverlay,
   showSettings,
   statusText,
@@ -112,6 +121,7 @@ export const useCompanionStageBinding = ({
   activeTtsProvider,
   onSelectTtsProvider,
   onStopAudio,
+  onCommitPresentationLayout,
   hasActiveAudio,
   activeCapabilityBubbles,
 }: UseCompanionStageBindingParams) => {
@@ -145,6 +155,8 @@ export const useCompanionStageBinding = ({
     motionGroup,
     mouthOpen,
     nativeRendererActive,
+    presentationLayout,
+    presentationLayoutSaving,
     showSettings,
     statusText,
     systemNotice,
@@ -184,6 +196,7 @@ export const useCompanionStageBinding = ({
     onToggleVoice,
     onSelectTtsProvider,
     onStopAudio,
+    onCommitPresentationLayout,
   };
 
 

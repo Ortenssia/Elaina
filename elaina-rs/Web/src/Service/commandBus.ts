@@ -51,6 +51,45 @@ export interface SkinCatalog {
   current_skin: string;
 }
 
+export interface PresentationWindowLayout {
+  anchor_x: number | null;
+  anchor_y: number | null;
+  width: number;
+  height: number;
+  mode?: string;
+}
+
+export interface PresentationCharacterLayout {
+  offset_x: number;
+  offset_y: number;
+  scale_permille: number;
+}
+
+export interface PresentationBubbleLayout {
+  offset_x: number;
+  offset_y: number;
+  max_width: number;
+}
+
+export interface CompanionPresentationLayout {
+  revision: number;
+  window: PresentationWindowLayout;
+  character: PresentationCharacterLayout;
+  bubble: PresentationBubbleLayout;
+}
+
+export interface PresentationLayoutEnvelope {
+  schema_id: "elaina.renderer.presentation_layout";
+  schema_version: 1;
+  layout: CompanionPresentationLayout;
+}
+
+export interface PresentationLayoutPatch {
+  window?: Partial<PresentationWindowLayout>;
+  character?: Partial<PresentationCharacterLayout>;
+  bubble?: Partial<PresentationBubbleLayout>;
+}
+
 export interface MemoryCounts {
   dialogue_history: number;
   user_facts: number;
@@ -1263,6 +1302,32 @@ export const commandBus = {
       "runtime.elaina",
       "settings_read",
       { scope: "skins" },
+    ),
+
+  getPresentationLayout: () =>
+    dispatchProtocolPayload<PresentationLayoutEnvelope>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "companion_presentation_layout" },
+    ),
+
+  commitPresentationLayout: (
+    baseRevision: number,
+    layout: CompanionPresentationLayout,
+    interactionId: string,
+  ) =>
+    dispatchProtocolPayload<PresentationLayoutEnvelope>(
+      "runtime.elaina",
+      "settings_write",
+      {
+        action: "commit_companion_presentation_layout",
+        schema_id: "elaina.renderer.presentation_layout",
+        schema_version: 1,
+        base_revision: baseRevision,
+        source: "ui.frontend",
+        interaction_id: interactionId,
+        layout,
+      },
     ),
 
   setSkin: (skinPath: string) =>

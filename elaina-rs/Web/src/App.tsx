@@ -13,7 +13,11 @@ import { useCompanionAudio } from "./Service/useCompanionAudio";
 import { useCompanionChatController } from "./Service/useCompanionChatController";
 import { useCompanionDialogueStream } from "./Service/useCompanionDialogueStream";
 import { useCompanionEventBridge } from "./Service/useCompanionEventBridge";
-import { listenForSkinChanges, listenForWardrobeConflict } from "./Service/eventBus";
+import {
+  listenForPresentationLayoutChanges,
+  listenForSkinChanges,
+  listenForWardrobeConflict,
+} from "./Service/eventBus";
 import { useCompanionExpressionController } from "./Service/useCompanionExpressionController";
 import { useCompanionInteractions } from "./Service/useCompanionInteractions";
 import { useCompanionInputMedia } from "./Service/useCompanionInputMedia";
@@ -30,7 +34,11 @@ import SetupWizard from "./UI/SetupWizard";
 
 import { useConfirmable } from "./UI/Settings/useConfirmable";
 import type { CompanionSpeechStopAction } from "./UI/SpeechBubble";
-import { commandBus } from "./Service/commandBus";
+import {
+  commandBus,
+  type CompanionPresentationLayout,
+  type PresentationLayoutPatch,
+} from "./Service/commandBus";
 import type { CapabilityBubbleData } from "./UI/CapabilityBubble";
 import {
   CAPABILITY_BUBBLE_MAX_ACTIVE_MS,
@@ -40,7 +48,7 @@ import {
 } from "./Service/capabilityBubbleLifecycle";
 import { normalizeEmotionDecorationStyle } from "./Service/tts";
 
-const BUILD_MARK = "rs-ui-2026-05-26-voice-interactive";
+const BUILD_MARK = "rs-ui-2026-06-15-native-layout";
 
 interface NativeRendererEnvelope {
   kind: string;
@@ -50,6 +58,11 @@ interface NativeRendererEnvelope {
     speech_id?: string;
     played_ms?: number;
     total_ms?: number;
+    layout?: CompanionPresentationLayout;
+    base_revision?: number;
+    interaction_id?: string;
+    preview_sequence?: number;
+    committed?: boolean;
   };
 }
 
@@ -68,6 +81,13 @@ export function MainWindow() {
   const runtime = useRuntimeSnapshot();
   const [skinRenderRevision, setSkinRenderRevision] = useState(0);
   const [companionCaptureSuppressed, setCompanionCaptureSuppressed] = useState(false);
+  const [presentationLayout, setPresentationLayout] =
+    useState<CompanionPresentationLayout | null>(null);
+  const [presentationLayoutSaving, setPresentationLayoutSaving] = useState(false);
+  const presentationLayoutRef = React.useRef<CompanionPresentationLayout | null>(null);
+  const presentationLayoutQueueRef = React.useRef<Promise<void>>(Promise.resolve());
+  const presentationLayoutPendingRef = React.useRef(0);
+  const presentationLayoutInteractionRef = React.useRef(0);
   const {
     intimacy,
     runtimeConfig,
@@ -430,6 +450,81 @@ export function MainWindow() {
   const nativePartClickRef = React.useRef(companionInteractions.handlePartClick);
   nativePartClickRef.current = companionInteractions.handlePartClick;
 
+  const acceptPresentationLayout = useCallback((layout: CompanionPresentationLayout) => {
+    presentationLayoutRef.current = layout;
+    setPresentationLayout(layout);
+  }, []);
+
+  useEffect(() => {
+    if (runtimeConfig?.companion.renderer_backend !== "native_wgpu") return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+
+    void listenForPresentationLayoutChanges((layout) => {
+      if (!disposed) acceptPresentationLayout(layout);
+    }).then((cleanup) => {
+      if (disposed) {
+        cleanup();
+      } else {
+        unlisten = cleanup;
+      }
+    });
+
+    void commandBus.getPresentationLayout()
+      .then((result) => {
+        if (!disposed) acceptPresentationLayout(result.layout);
+      })
+      .catch((error) => {
+        console.error("Failed to load native presentation layout:", error);
+      });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [runtimeConfig?.companion.renderer_backend, acceptPresentationLayout]);
+
+  const commitPresentationLayout = useCallback(async (patch: PresentationLayoutPatch) => {
+    presentationLayoutPendingRef.current += 1;
+    setPresentationLayoutSaving(true);
+    presentationLayoutInteractionRef.current += 1;
+    const interactionId = `web-layout-${Date.now()}-${presentationLayoutInteractionRef.current}`;
+
+    const commit = async () => {
+      let current = presentationLayoutRef.current;
+      if (!current) {
+        current = (await commandBus.getPresentationLayout()).layout;
+        acceptPresentationLayout(current);
+      }
+      const proposed: CompanionPresentationLayout = {
+        ...current,
+        window: { ...current.window, ...patch.window },
+        character: { ...current.character, ...patch.character },
+        bubble: { ...current.bubble, ...patch.bubble },
+      };
+      const result = await commandBus.commitPresentationLayout(
+        current.revision,
+        proposed,
+        interactionId,
+      );
+      acceptPresentationLayout(result.layout);
+    };
+
+    const queued = presentationLayoutQueueRef.current.then(commit, commit);
+    presentationLayoutQueueRef.current = queued.catch(() => undefined);
+    try {
+      await queued;
+    } catch (error) {
+      console.error("Failed to commit native presentation layout:", error);
+      showSystemNotice("原生人物布局同步失败，请重试");
+    } finally {
+      presentationLayoutPendingRef.current -= 1;
+      if (presentationLayoutPendingRef.current === 0) {
+        setPresentationLayoutSaving(false);
+      }
+    }
+  }, [acceptPresentationLayout, showSystemNotice]);
+
   useEffect(() => {
     if (runtimeConfig?.companion.renderer_backend !== "native_wgpu") return;
     let disposed = false;
@@ -437,6 +532,10 @@ export function MainWindow() {
     void listen<NativeRendererEnvelope>("native-renderer-event", (event) => {
       const envelope = event.payload;
       const payload = envelope.payload;
+      if (envelope.kind === "presentation_layout_changed") {
+        if (payload?.layout) acceptPresentationLayout(payload.layout);
+        return;
+      }
       if (envelope.kind === "hit") {
         const zone = payload?.zone;
         if (zone) void nativePartClickRef.current(nativeHitZoneToPart(zone));
@@ -473,7 +572,7 @@ export function MainWindow() {
       disposed = true;
       unlisten?.();
     };
-  }, [runtimeConfig?.companion.renderer_backend]);
+  }, [runtimeConfig?.companion.renderer_backend, acceptPresentationLayout]);
 
   useEffect(() => {
     return () => {
@@ -520,6 +619,8 @@ export function MainWindow() {
     // loading. Native mode otherwise briefly shows both renderers at startup.
     nativeRendererActive:
       runtimeConfig === null || runtimeConfig.companion.renderer_backend === "native_wgpu",
+    presentationLayout,
+    presentationLayoutSaving,
     isFullScreenOverlay: showSettings || showPlatform || loadingVisible,
     showSettings: settingsWindowOpen,
     statusText,
@@ -545,6 +646,7 @@ export function MainWindow() {
     onSelectTtsProvider: settingsController.tts.selectTtsProvider,
     onControlBarHoverChange: setControlBarHovered,
     onQuit: windowShell.quitApp,
+    onCommitPresentationLayout: commitPresentationLayout,
     activeCapabilityBubbles,
   });
 
