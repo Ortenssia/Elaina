@@ -2298,6 +2298,79 @@ Commit:
 
 - `feat(renderer): complete native realtime production path`
 
+### Active Sub-Slice: Native Visual Quality Repair — Slice 1 Black Edges
+
+Scope:
+
+- Fix dark fringes on semi-transparent character-layer silhouettes caused by
+  straight-alpha PNG textures being linearly sampled.
+- Establish premultiplied-alpha as the storage convention for all native
+  sprite textures (character layers and bubbles) so the fragment shader and
+  blend pipelines operate on premultiplied data consistently.
+
+Affected surfaces:
+
+- `crates/renderer/src/native_window.rs` — new `premultiply_rgba_in_place`
+  helper, premultiply-on-load of decoded PNG bytes before GPU upload, fragment
+  shader changed to not re-premultiply (sampled color is already premultiplied).
+- `crates/renderer/src/text.rs` — bubble rasterizer no longer un-premultiplies
+  the tiny-skia output; bubbles stay premultiplied to match the new convention.
+- This planning record.
+
+Path/OS compatibility check:
+
+- Pure Rust CPU byte work plus a WGSL fragment-shader edit; no OS-specific path
+  or platform dependency change. Applies identically on Windows D3D12 and the
+  Linux Vulkan/GL backend.
+
+Implementation:
+
+1. Add `premultiply_rgba_in_place(&mut [u8])`: RGB scaled by alpha
+   (`(c*a+127)/255`), fully-transparent texels zeroed, alpha untouched so
+   hit-mask extraction is unaffected.
+2. Convert decoded `RgbaImage` to `Vec<u8>` once (`into_raw`), premultiply in
+   place, then feed the same `&rgba_bytes` to both `NodeAlphaMask::from_rgba8`
+   and `queue.write_texture`.
+3. Change the fragment shader output from `color.rgb * color.a * input.opacity`
+   to `color.rgb * input.opacity` (sampled RGB is already premultiplied).
+4. Remove the bubble rasterizer's un-premultiply loop so bubbles remain
+   premultiplied end-to-end.
+
+Verification:
+
+- `cargo fmt -p elaina-renderer` — applied (the file also received mechanical
+  rustfmt reflow of pre-existing unformatted code; no semantic change beyond
+  Slice 1).
+- `cargo test -p elaina-renderer --features platform --offline` — 57 passed
+  (43 prior + 4 new premultiply unit tests + 10 platform).
+- `cargo check --workspace --offline` — clean (exit 0).
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+
+Real-run result:
+
+- Deferred to the consolidated visual-quality real-run after Slice 4 (procedural
+  mouth and mood overlays), per the implementation-first cadence. Slice 1's
+  acceptance is visual: silhouette edges of front hair / face should no longer
+  show dark halos once observed on the exact artifact.
+
+Startup sync result:
+
+- Deferred to the consolidated build/deploy pass after Slice 4 (renderer-only
+  change; no Tauri shell change).
+
+Rollback/follow-up risks:
+
+- All texture uploads are now premultiplied; any future code path that uploads
+  straight-alpha RGBA without premultiplying will render with white-ish edges
+  instead of black (detectable on visual inspection).
+- The Multiply pipeline's blend factors (`src=Dst, dst=OneMinusSrcAlpha`) were
+  validated against premultiplied source and remain correct; separable blend
+  modes added in Slice 2 must likewise assume premultiplied source.
+- `CUTOVER_ACCEPTED` and `acceptance_closed` remain `false`; this slice improves
+  the existing implemented path and does not close any acceptance gate.
+
+Commit: `fix(renderer): premultiply sprite textures to remove dark edges`
+
 ### Active Sub-Slice: Wave 4A Live Stable-Sentence Provider Adapter
 
 Scope:

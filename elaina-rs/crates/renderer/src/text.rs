@@ -297,15 +297,11 @@ pub fn rasterize_bubble(font_path: &Path, bubble: &Bubble) -> Result<BubbleBitma
         }
     }
 
-    let mut rgba = pixmap.data().to_vec();
-    for pixel in rgba.chunks_exact_mut(4) {
-        let alpha = pixel[3] as u32;
-        if alpha > 0 {
-            for channel in &mut pixel[..3] {
-                *channel = ((*channel as u32 * 255) / alpha).min(255) as u8;
-            }
-        }
-    }
+    // tiny-skia produces premultiplied RGBA. The native sprite pipeline now
+    // stores premultiplied textures (character layers are premultiplied on
+    // load and the fragment shader only scales by opacity), so the bubble
+    // pixels are passed through unchanged rather than being un-premultiplied.
+    let rgba = pixmap.data().to_vec();
     Ok(BubbleBitmap {
         width: WIDTH,
         height,

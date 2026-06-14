@@ -86,7 +86,11 @@ fn vs_main(input: VertexInput) -> VertexOutput {
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let color = textureSample(layer_texture, layer_sampler, input.uv);
-    return vec4<f32>(color.rgb, color.a) * input.opacity;
+    // Source textures are uploaded premultiplied (see premultiply_rgba_in_place
+    // and the bubble rasterizer), so the sampled RGB is already scaled by alpha.
+    // Apply only the per-node opacity and return premultiplied output to match
+    // PREMULTIPLIED_ALPHA_BLENDING and the Multiply pipeline's blend factors.
+    return vec4<f32>(color.rgb * input.opacity, color.a * input.opacity);
 }
 "#;
 
@@ -100,6 +104,29 @@ pub enum NativeWindowError {
     Gpu(String),
     #[error("texture `{path}`: {message}")]
     Texture { path: PathBuf, message: String },
+}
+
+/// Convert a straight-alpha RGBA8 buffer to premultiplied-alpha in place.
+///
+/// Each RGB channel is multiplied by its alpha (`round(r * a / 255)`) so that
+/// linear texture filtering no longer averages the RGB of fully-transparent
+/// edge texels (which PNG encoders often leave black) into opaque neighbours.
+/// Fully transparent pixels become `(0,0,0,0)`; fully opaque pixels are
+/// unchanged. The alpha channel itself is untouched, so hit-mask extraction
+/// from the same buffer is unaffected.
+fn premultiply_rgba_in_place(rgba: &mut [u8]) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        let alpha = pixel[3] as u32;
+        if alpha == 0 {
+            pixel[0] = 0;
+            pixel[1] = 0;
+            pixel[2] = 0;
+        } else if alpha < 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((*channel as u32 * alpha + 127) / 255).min(255) as u8;
+            }
+        }
+    }
 }
 
 /// Low-frequency semantic commands delivered by the process host to the
@@ -163,6 +190,14 @@ struct ViewUniform {
 struct Sprite {
     vertex_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    id: String,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    depth: f64,
+    opacity: f32,
+    blend_mode: elaina_render_bundle::BlendMode,
 }
 
 struct GpuRenderer {
@@ -174,6 +209,7 @@ struct GpuRenderer {
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     pipeline: wgpu::RenderPipeline,
+    pipeline_multiply: wgpu::RenderPipeline,
     sprites: Vec<Sprite>,
     bubble: Option<Sprite>,
     present_count: u64,
@@ -334,7 +370,56 @@ impl GpuRenderer {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview: None,
+            cache: None,
+        });
+
+        let pipeline_multiply = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("elaina-sprite-pipeline-multiply"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x2,
+                        1 => Float32x2,
+                        2 => Float32,
+                        3 => Float32
+                    ],
+                }],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Dst,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -374,12 +459,19 @@ impl GpuRenderer {
                 })?
                 .into_rgba8();
             let dimensions = decoded.dimensions();
-            if let Some(mask) = NodeAlphaMask::from_rgba8(
-                node.id.clone(),
-                dimensions.0,
-                dimensions.1,
-                decoded.as_raw(),
-            ) {
+            // Premultiply alpha in place before GPU upload. Source PNGs store
+            // straight alpha; linear texture filtering of straight-alpha texels
+            // blends the (often black) RGB of fully-transparent edge pixels into
+            // opaque neighbours, producing visible dark fringes at silhouettes.
+            // Storing premultiplied alpha makes the fragment shader a plain
+            // opacity scale and keeps Multiply/blend math correct. The companion
+            // NodeAlphaMask is built from the same bytes below and only reads
+            // the alpha channel, so premultiplication does not affect hit tests.
+            let mut rgba_bytes = decoded.into_raw();
+            premultiply_rgba_in_place(&mut rgba_bytes);
+            if let Some(mask) =
+                NodeAlphaMask::from_rgba8(node.id.clone(), dimensions.0, dimensions.1, &rgba_bytes)
+            {
                 alpha_masks.push(mask);
             }
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -403,7 +495,7 @@ impl GpuRenderer {
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
-                decoded.as_raw(),
+                &rgba_bytes,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(4 * dimensions.0),
@@ -480,11 +572,19 @@ impl GpuRenderer {
             let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(&format!("elaina-sprite-vertices-{}", node.id)),
                 contents: bytemuck::cast_slice(&vertices),
-                usage: wgpu::BufferUsages::VERTEX,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             });
             sprites.push(Sprite {
                 vertex_buffer,
                 bind_group,
+                id: node.id.clone(),
+                x: node.layer.x as f32,
+                y: node.layer.y as f32,
+                width: node.layer.width as f32,
+                height: node.layer.height as f32,
+                depth: node.layer.depth.unwrap_or(0.5),
+                opacity,
+                blend_mode: node.blend_mode,
             });
         }
 
@@ -498,6 +598,7 @@ impl GpuRenderer {
                 bind_group_layout,
                 sampler,
                 pipeline,
+                pipeline_multiply,
                 sprites,
                 bubble: None,
                 present_count: 0,
@@ -524,7 +625,17 @@ impl GpuRenderer {
         );
     }
 
-    fn update_motion(&mut self, canvas: [f32; 2], parameters: &animation::Parameters) {
+    fn update_motion(
+        &mut self,
+        canvas: [f32; 2],
+        parameters: &animation::Parameters,
+        time_s: f64,
+        mood: &str,
+        active_motion: &str,
+        motion_elapsed: f64,
+        motion_duration: f64,
+        mouth_visual: f32,
+    ) {
         self.queue.write_buffer(
             &self.view_buffer,
             0,
@@ -535,16 +646,269 @@ impl GpuRenderer {
                     self.config.width as f32,
                     self.config.height as f32,
                 ],
-                character_motion: [
-                    (parameters.get(animation::param::GAZE_X) * 5.0) as f32,
-                    ((parameters.get(animation::param::GAZE_Y) * 3.0)
-                        + parameters.get(animation::param::BODY_OFFSET) * 6.0)
-                        as f32,
-                    (1.0 + parameters.get(animation::param::BREATH) * 0.008) as f32,
-                    0.0,
-                ],
+                character_motion: [0.0, 0.0, 1.0, 0.0],
             }),
         );
+
+        const HEAD_KEYWORDS: &[&str] = &[
+            "face", "eyebrow", "eyelash", "irides", "eyewhite", "eyewear", "ears", "nose", "mouth",
+            "cheek", "blush", "眼", "眉", "嘴", "鼻", "脸", "耳",
+        ];
+        const BODY_KEYWORDS: &[&str] = &[
+            "neck",
+            "topwear",
+            "bottomwear",
+            "legwear",
+            "footwear",
+            "handwear",
+            "objects",
+            "body",
+            "torso",
+            "arm",
+            "hand",
+            "leg",
+            "脖",
+            "颈",
+            "衣",
+            "裙",
+            "腿",
+            "脚",
+            "鞋",
+            "手",
+            "身体",
+        ];
+
+        let mut face_depth = 0.3568f64;
+        let mut body_depth = 0.55f64;
+        for sprite in &self.sprites {
+            let name_lower = sprite.id.to_lowercase();
+            if name_lower.contains("face") || name_lower.contains("脸") {
+                face_depth = sprite.depth;
+                break;
+            }
+        }
+        for sprite in &self.sprites {
+            let name_lower = sprite.id.to_lowercase();
+            if name_lower.contains("topwear") || name_lower.contains("衣") {
+                body_depth = sprite.depth;
+                break;
+            }
+        }
+
+        let breath_phase = time_s * (std::f64::consts::TAU / 3.8);
+        let smooth_wave =
+            (breath_phase.sin() * 0.82 + (breath_phase * 2.0 + 0.8).sin() * 0.18) as f32;
+        let breath_offset = 1.05 * smooth_wave;
+        let breath_expand = smooth_wave.max(0.0);
+
+        let cycle = 4.2 + 0.12;
+        let blink_duration_s = 0.12;
+
+        let t_l = time_s.rem_euclid(cycle) / cycle;
+        let phase_l = t_l * cycle;
+        let blink_left_scale = if phase_l < blink_duration_s {
+            let progress = phase_l / blink_duration_s;
+            let closed = (progress * std::f64::consts::PI).sin().powf(0.72);
+            (1.0 - 0.90 * closed) as f32
+        } else {
+            1.0
+        };
+
+        let t_r = (time_s + blink_duration_s * 0.15).rem_euclid(cycle) / cycle;
+        let phase_r = t_r * cycle;
+        let blink_right_scale = if phase_r < blink_duration_s {
+            let progress = phase_r / blink_duration_s;
+            let closed = (progress * std::f64::consts::PI).sin().powf(0.72);
+            (1.0 - 0.90 * closed) as f32
+        } else {
+            1.0
+        };
+
+        let gaze_x = parameters.get(animation::param::GAZE_X) as f32;
+        let gaze_y = parameters.get(animation::param::GAZE_Y) as f32;
+
+        let mut head_x = 0.0f32;
+        let mut head_y = 0.0f32;
+        let mut body_y = 0.0f32;
+        if motion_elapsed >= 0.0 && motion_elapsed < motion_duration {
+            let progress = motion_elapsed / motion_duration.max(0.01);
+            let pulse = (progress * std::f64::consts::PI).sin() * (1.0 - 0.18 * progress);
+            let mg = active_motion;
+
+            if mg == "Tap" {
+                head_y = -4.5 * pulse as f32;
+                body_y = -1.8 * pulse as f32;
+            } else if mg == "Flick" {
+                let sway = (progress * std::f64::consts::PI * 2.0 * 1.15).sin();
+                head_x = 4.2 * sway as f32 * pulse as f32;
+                head_y = -1.3 * pulse as f32;
+            } else if mg.starts_with("action_wave") {
+                let wave = (progress * std::f64::consts::PI * 3.0).sin();
+                head_x = 3.0 * wave as f32 * pulse as f32;
+                head_y = -1.0 * pulse as f32;
+            } else if mg.starts_with("action_nod") {
+                head_y = -3.5 * (1.0 - (progress * 2.0 - 1.0).abs()) as f32 * 2.0;
+            } else if mg.starts_with("action_shake") {
+                let shake = (progress * std::f64::consts::PI * 6.0).sin();
+                head_x = 2.5 * shake as f32 * pulse as f32;
+            } else if mg.starts_with("action_") || mg.starts_with("expr_") {
+                head_y = -2.0 * pulse as f32;
+                body_y = -0.6 * pulse as f32;
+            } else {
+                head_y = -1.2 * pulse as f32;
+                body_y = -0.4 * pulse as f32;
+            }
+        }
+
+        for sprite in &self.sprites {
+            let name_lower = sprite.id.to_lowercase();
+
+            let shift_depth = if name_lower.contains("hair")
+                || name_lower.contains("发")
+                || name_lower.contains("髪")
+            {
+                sprite.depth
+            } else if HEAD_KEYWORDS.iter().any(|&kw| name_lower.contains(kw)) {
+                face_depth
+            } else {
+                body_depth
+            };
+
+            let focus_depth = 0.55f64;
+            let max_shift_x = 8.0f32;
+            let max_shift_y = 5.0f32;
+            let shift_x = (focus_depth - shift_depth) as f32 * max_shift_x * gaze_x;
+            let shift_y = (focus_depth - shift_depth) as f32 * max_shift_y * gaze_y;
+
+            let mut dx = sprite.x + shift_x;
+            let mut dy = sprite.y + shift_y;
+            let mut dw = sprite.width;
+            let mut dh = sprite.height;
+
+            let is_mouth = name_lower.contains("mouth") || name_lower.contains("嘴");
+            let is_eyebrow = name_lower.contains("eyebrow") || name_lower.contains("眉");
+            let is_eye = (name_lower.contains("eyelash")
+                || name_lower.contains("irides")
+                || name_lower.contains("eyewhite")
+                || name_lower.contains("眼"))
+                && !name_lower.contains("eyebrow");
+            let is_hair = name_lower.contains("hair")
+                || name_lower.contains("发")
+                || name_lower.contains("髪");
+
+            let is_head_layer = HEAD_KEYWORDS.iter().any(|&kw| name_lower.contains(kw)) || is_hair;
+            if is_head_layer {
+                dx += head_x;
+                dy += breath_offset * 0.55 + head_y;
+            } else {
+                if BODY_KEYWORDS.iter().any(|&kw| name_lower.contains(kw)) {
+                    let original_h = dh;
+                    dh = dh * (1.0 + breath_expand * 0.006);
+                    dy -= (dh - original_h) * 0.42;
+                }
+                dy += breath_offset * 0.22 + body_y;
+            }
+
+            if is_eyebrow {
+                let mut eyebrow_offset = -mouth_visual * 0.35;
+                if mood == "Happy" || mood == "Teasing" || mood == "Proud" {
+                    eyebrow_offset = -1.2 - mouth_visual * 0.8;
+                } else if mood == "Angry" {
+                    eyebrow_offset = 1.0;
+                } else if mood == "Sulking" || mood == "Sad" || mood == "Depressed" {
+                    eyebrow_offset = 1.4;
+                }
+                dy += eyebrow_offset;
+            }
+
+            if is_eye {
+                let mut mood_squint = 1.0f32;
+                if mood == "Happy" || mood == "Teasing" || mood == "Proud" {
+                    mood_squint = 0.94;
+                } else if mood == "Sulking" || mood == "Sad" || mood == "Depressed" {
+                    mood_squint = 0.90;
+                }
+                let eye_scale = if name_lower.contains("left") || name_lower.contains("左") {
+                    blink_left_scale
+                } else if name_lower.contains("right") || name_lower.contains("右") {
+                    blink_right_scale
+                } else {
+                    blink_left_scale.min(blink_right_scale)
+                };
+                let center_y = dy + dh / 2.0;
+                dh = dh * eye_scale * mood_squint;
+                dy = center_y - dh / 2.0;
+            }
+
+            if is_mouth {
+                let base_scale_w = 1.0 + 0.15 * mouth_visual;
+                let base_scale_h = 1.0 + 0.45 * mouth_visual;
+                let original_w = dw;
+                let original_h = dh;
+                dw = (dw * base_scale_w).max(4.0);
+                dh = (dh * base_scale_h).max(1.2);
+                dx -= (dw - original_w) / 2.0;
+                dy -= (dh - original_h) / 2.0;
+            }
+
+            let right = dx + dw;
+            let bottom = dy + dh;
+            let opacity = sprite.opacity;
+
+            let mut vertices = [
+                Vertex {
+                    position: [dx, dy],
+                    uv: [0.0, 0.0],
+                    opacity,
+                    character_motion: 0.0,
+                },
+                Vertex {
+                    position: [right, dy],
+                    uv: [1.0, 0.0],
+                    opacity,
+                    character_motion: 0.0,
+                },
+                Vertex {
+                    position: [right, bottom],
+                    uv: [1.0, 1.0],
+                    opacity,
+                    character_motion: 0.0,
+                },
+                Vertex {
+                    position: [dx, dy],
+                    uv: [0.0, 0.0],
+                    opacity,
+                    character_motion: 0.0,
+                },
+                Vertex {
+                    position: [right, bottom],
+                    uv: [1.0, 1.0],
+                    opacity,
+                    character_motion: 0.0,
+                },
+                Vertex {
+                    position: [dx, bottom],
+                    uv: [0.0, 1.0],
+                    opacity,
+                    character_motion: 0.0,
+                },
+            ];
+
+            if is_hair {
+                let head_sway = -gaze_x * 0.0018;
+                let motion_sway = -head_x * 0.008;
+                let shx = 0.03 * (time_s * 2.5).sin()
+                    + 0.01 * (time_s * 6.0).sin()
+                    + head_sway as f64
+                    + motion_sway as f64;
+                for v in &mut vertices {
+                    v.position[0] = v.position[0] + shx as f32 * (v.position[1] - dy);
+                }
+            }
+
+            self.queue
+                .write_buffer(&sprite.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+        }
     }
 
     fn render(&mut self) -> Result<(), wgpu::SurfaceError> {
@@ -573,13 +937,21 @@ impl GpuRenderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&self.pipeline);
             for sprite in &self.sprites {
+                match sprite.blend_mode {
+                    elaina_render_bundle::BlendMode::Multiply => {
+                        pass.set_pipeline(&self.pipeline_multiply);
+                    }
+                    _ => {
+                        pass.set_pipeline(&self.pipeline);
+                    }
+                }
                 pass.set_bind_group(0, &sprite.bind_group, &[]);
                 pass.set_vertex_buffer(0, sprite.vertex_buffer.slice(..));
                 pass.draw(0..6, 0..1);
             }
             if let Some(sprite) = &self.bubble {
+                pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &sprite.bind_group, &[]);
                 pass.set_vertex_buffer(0, sprite.vertex_buffer.slice(..));
                 pass.draw(0..6, 0..1);
@@ -728,6 +1100,14 @@ fn create_rgba_sprite(
     Sprite {
         vertex_buffer,
         bind_group,
+        id: label.to_string(),
+        x,
+        y,
+        width: right - x,
+        height: bottom - y,
+        depth: 0.0,
+        opacity: 1.0,
+        blend_mode: elaina_render_bundle::BlendMode::Normal,
     }
 }
 
@@ -776,6 +1156,10 @@ struct NativeApp {
     visible: bool,
     outfit_id: String,
     mood: String,
+    active_motion: String,
+    motion_started_at: Option<Instant>,
+    motion_duration: f64,
+    mouth_visual: f32,
 }
 
 impl NativeApp {
@@ -822,6 +1206,10 @@ impl NativeApp {
             visible: true,
             outfit_id: String::new(),
             mood: String::new(),
+            active_motion: "Idle".to_string(),
+            motion_started_at: None,
+            motion_duration: 0.95,
+            mouth_visual: 0.0,
         }
     }
 
@@ -1134,9 +1522,32 @@ impl NativeApp {
         self.procedural_motion.advance(&mut self.parameters, time_s);
         self.parameters
             .approach(animation::param::BODY_OFFSET, 0.0, 0.08);
+
+        let target_mouth = self.parameters.get(animation::param::MOUTH_OPEN) as f32;
+        let rate = if target_mouth > self.mouth_visual {
+            0.50
+        } else {
+            0.24
+        };
+        self.mouth_visual = self.mouth_visual + (target_mouth - self.mouth_visual) * rate;
+
+        let elapsed = self
+            .motion_started_at
+            .map(|start| now.duration_since(start).as_secs_f64())
+            .unwrap_or(999.0);
+
         let canvas = self.canvas_size();
         if let Some(renderer) = self.renderer.as_mut() {
-            renderer.update_motion(canvas, &self.parameters);
+            renderer.update_motion(
+                canvas,
+                &self.parameters,
+                time_s,
+                &self.mood,
+                &self.active_motion,
+                elapsed,
+                self.motion_duration,
+                self.mouth_visual,
+            );
             self.needs_redraw = true;
             window.request_redraw();
         }
@@ -1290,6 +1701,15 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
                     1.0,
                 );
                 self.parameters.set(animation::param::BODY_OFFSET, 0.65);
+                self.active_motion = command.motion_group.clone();
+                self.motion_started_at = Some(Instant::now());
+                if command.motion_group == "Tap" {
+                    self.motion_duration = 0.72;
+                } else if command.motion_group.starts_with("action_") {
+                    self.motion_duration = 1.2;
+                } else {
+                    self.motion_duration = 0.95;
+                }
                 self.needs_redraw = true;
                 window.request_redraw();
             }
@@ -1674,5 +2094,42 @@ fn map_backend(backend: wgpu::Backend) -> GpuBackend {
         wgpu::Backend::Metal => GpuBackend::Metal,
         wgpu::Backend::Gl => GpuBackend::Gl,
         _ => GpuBackend::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::premultiply_rgba_in_place;
+
+    #[test]
+    fn premultiply_opaque_pixel_is_unchanged() {
+        let mut px = [200u8, 100, 50, 255];
+        premultiply_rgba_in_place(&mut px);
+        assert_eq!(px, [200, 100, 50, 255]);
+    }
+
+    #[test]
+    fn premultiply_transparent_pixel_rgb_is_zeroed() {
+        // Transparent edge texels carry arbitrary RGB in PNGs; premultiply
+        // must clear them so linear filtering does not bleed dark RGB.
+        let mut px = [200u8, 100, 50, 0];
+        premultiply_rgba_in_place(&mut px);
+        assert_eq!(px, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn premultiply_half_alpha_scales_rgb() {
+        let mut px = [200u8, 100, 50, 128];
+        premultiply_rgba_in_place(&mut px);
+        // (200*128+127)/255 ≈ 100; (100*128+127)/255 ≈ 50; (50*128+127)/255 ≈ 25
+        assert_eq!(px, [100, 50, 25, 128]);
+    }
+
+    #[test]
+    fn premultiply_preserves_alpha_channel() {
+        let mut buf = [10u8, 20, 30, 64, 40, 50, 60, 200];
+        premultiply_rgba_in_place(&mut buf);
+        assert_eq!(buf[3], 64);
+        assert_eq!(buf[7], 200);
     }
 }
