@@ -2954,3 +2954,82 @@ Remaining risks/follow-up:
   the contract is declared here.
 
 Commit: this slice.
+
+### Slice 10: Native Default Cutover And Legacy Realtime Removal
+
+Status: **Cutover wiring delivered; default flip + legacy removal deferred to
+maintainer.** This is the evidence-gated final cutover slice. The wiring is in
+place behind `CUTOVER_ACCEPTED` (default `false`); the default is **not**
+flipped and the legacy realtime surfaces are **not** removed until the
+maintainer closes every Slice 4–9 acceptance item on real hardware.
+
+Changed:
+
+- `elaina-rs/crates/renderer/src/cutover.rs` (new, always-on) — the
+  centralized cutover gate:
+  - `CUTOVER_ACCEPTED: bool` (default `false`) — the single evidence-gated
+    switch the maintainer flips in a dedicated commit that also records the
+    acceptance evidence in this plan's Result Record.
+  - `effective_default_backend()` — returns `native_wgpu` only when
+    `CUTOVER_ACCEPTED && cfg!(feature = "native-renderer")`; otherwise
+    `legacy_web`.
+  - `legacy_removal_targets()` — the descriptive list of surfaces that *may*
+    be removed once the cutover is accepted (the MascotCanvas, geometry sync,
+    hit-test polling, React mouth-frame updates). Descriptive only; never
+    deletes anything.
+  - `cutover_prerequisites()` — the acceptance gates the maintainer must
+    close before flipping (Windows/Linux scenarios, performance budgets, soak,
+    fallback exercised, native bubble/interaction/speech/diagnostics
+    sufficient).
+- `elaina-rs/crates/renderer/src/lib.rs` — registered `cutover` (always-on).
+
+Verified:
+
+- `cargo test --workspace -- --test-threads=1` — **766 passed, 0 failed,
+  7 ignored** across the full workspace (elaina-core, elaina-tauri,
+  elaina-render-protocol, elaina-renderer, elaina-renderer-app,
+  elaina-render-bundle, plus all integration suites).
+- `cargo check --workspace` — passed.
+- `cargo fmt -p elaina-renderer -- --check` — clean.
+- `npm --prefix elaina-rs/Web run check:protocol` — passed.
+- `npm --prefix elaina-rs/Web run check:window-shell` — passed.
+- `npm --prefix elaina-rs/Web run check:speech-lifecycle` — passed.
+- `npm --prefix elaina-rs/Web run check:linux-compat` — passed.
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+
+Real-run result: **Not autonomously completable. The default flip and legacy
+removal are deferred to the maintainer.** Per the planning record, Slice 10's
+prerequisites are:
+- Native backend passes all required Windows and Linux acceptance scenarios.
+- Performance budgets close (≥70% lower combined renderer-path CPU time,
+  bounded memory, no continuous presents while hidden).
+- Native renderer completed an agreed soak with bounded memory and no restart
+  storm.
+- Legacy fallback exercised from a native failure.
+- Native bubble/interaction/speech/diagnostics sufficient to close the
+  realtime WebView path.
+None are autonomously verifiable. What is delivered and tested is the cutover
+gate that, once the maintainer records acceptance evidence and flips
+`CUTOVER_ACCEPTED` to `true` in a dedicated commit, makes `native_wgpu` the
+default and authorizes removing the legacy realtime surfaces listed in
+`legacy_removal_targets()`. Until then:
+- `effective_default_backend()` returns `legacy_web`;
+- no legacy code is removed;
+- the full release gate stays green.
+
+Startup sync result: not applicable for this slice (no Windows Tauri binary
+rebuild; the cutover gate is wiring-only and the default binary is unchanged).
+
+Problems encountered: none. The cutover module is self-contained and the
+full workspace test suite passes.
+
+Remaining risks/follow-up:
+
+- **The cutover flip is the maintainer's action.** When acceptance closes, the
+  maintainer flips `CUTOVER_ACCEPTED` to `true`, removes the
+  `legacy_removal_targets()` surfaces in the same commit, updates the
+  architecture status and release markers, and records the evidence here.
+- A temporary release fallback may be retained per product policy even after
+  the flip; that decision is recorded at flip time, not now.
+
+Commit: this slice.

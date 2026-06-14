@@ -17,6 +17,7 @@
 pub mod animation;
 pub mod audio;
 pub mod clock;
+pub mod cutover;
 pub mod fault;
 pub mod host;
 pub mod input;
