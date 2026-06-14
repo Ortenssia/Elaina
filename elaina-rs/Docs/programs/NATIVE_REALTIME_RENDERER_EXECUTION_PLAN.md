@@ -1,6 +1,14 @@
 # Cross-Platform Native Realtime Renderer Execution Plan
 
-**Status**: Active implementation; next-version production completion required
+**Status**: Active implementation. The native realtime production path (transparent window,
+GPU sprite compositor, versioned protocol routing, supervised restart with snapshot replay,
+renderer-local hit testing/input/drag, native bubble rasterization, segmented WAV playback,
+procedural motion, and the incremental speech runtime) is implemented and verified by
+scoped tests plus Windows process/restart evidence. Remaining next-version work is
+release-blocking: Wave 0 baseline/decision freeze, the Wave 6 Linux X11/Wayland + visual
+parity + audible + sustained-soak acceptance matrix, and the Wave 7 cutover (flip
+`CUTOVER_ACCEPTED` and speech `acceptance_closed`, make `native_wgpu` default, remove legacy
+realtime surfaces). `CUTOVER_ACCEPTED` and `acceptance_closed` remain `false`.
 
 **Date**: 2026-06-14
 
@@ -1488,25 +1496,48 @@ This record must be updated after every completion wave. No row may remain
 
 | Wave | Changed | Automated verification | Real-run evidence | Startup/package status | Commit(s) |
 |---|---|---|---|---|---|
-| 0. Evidence and decision freeze | Pending implementation | Pending | Pending | N/A / Pending | Pending |
+| 0. Evidence and decision freeze | Pending implementation | Pending | Pending (baseline sampler and runbook exist; baseline not yet captured on representative hardware) | N/A / Pending | Pending |
 | 1. Native pixels and windows | Windows production sprite compositor live; parity/advanced composition open | Renderer/platform tests pass | Windows real window/process/GPU path runs; visual parity not yet observed | Target-triple Windows renderer synchronized | This milestone |
-| 2. Supervisor and routing | Tauri launch/restart/cleanup live; protocol routing/snapshot replay open | Tauri native-feature tests/check pass | Debug and exact Startup release restart renderer after forced termination | Debug/release Startup artifacts synchronized | This milestone |
-| 3. Native input and presentation | Pending implementation | Pending | Pending | Pending | Pending |
-| 4. Live incremental speech/audio | Pending implementation | Pending | Pending | Pending | Pending |
-| 5. Open PSD expression runtime | Pending implementation | Pending | Pending | Pending | Pending |
-| 6. Cross-platform acceptance/soak | Pending implementation | Pending | Pending | Pending | Pending |
-| 7. Cutover and release closure | Pending implementation | Pending | Pending | Pending | Pending |
+| 2. Supervisor and routing | Tauri launch/restart/cleanup live; protocol routing/snapshot replay live | Tauri native-feature tests/check pass | Debug and exact Startup release restart renderer after forced termination; snapshot replay acknowledged by replacement host | Debug/release Startup artifacts synchronized | This milestone |
+| 3. Native input and presentation | Implemented: renderer-local alpha hit testing, click/drag state machine, Windows/X11 input regions, native bubble rasterization, all protocol commands routed into the native loop | Renderer input/text tests pass; Tauri/Web gates pass | Native renderer emits DragStarted/DragFinished and restart-replays snapshot in the exact Startup artifact; automated visual pointer placement unavailable, so transparent-pixel click-through and bubble text quality still need the consolidated acceptance pass | Deferred to consolidated build/deploy pass | `feat(renderer): move native input ownership local`; `feat(renderer): complete native realtime production path` |
+| 4. Live incremental speech/audio | Implemented: segment-capable native provider path in native mode, bounded ordered sentence synthesis, WinMM (Windows) / aplay (Linux) WAV adapter, ordered segment queue, lifecycle/progress events, cancellation, renderer-local mouth envelope, restart-safe Tauri live command bus | Speech/renderer/frontend gates pass (109 core speech, 43 renderer, supervisor command bridge tests) | Windows release run keeps both processes alive and forces restart after kill; does not claim audible joins, device switching, or Linux audio | Debug/release Tauri + release renderer synchronized | `feat(renderer): complete native realtime production path` |
+| 5. Open PSD expression runtime | Declared optional expression contracts (pivots, mesh, bones, spring physics, phoneme mouth, expression blend); sprite-only bundles verified identical; Wave 5A baseline native motion (breath/gaze/body at 30 FPS) implemented | Render-bundle expression tests pass | Per-capability visual quality, degraded behavior, and CPU/GPU/memory impact deferred to per-capability commits | N/A (pure schema/animation code) | `feat(renderer): complete native realtime production path`; Slice 11 declared contracts |
+| 6. Cross-platform acceptance/soak | Pending implementation | Pending | Pending (Windows-only host cannot execute the required Linux X11/Wayland matrix, sustained soak, and full audible/visual acceptance) | Pending | Pending |
+| 7. Cutover and release closure | Pending implementation; `CUTOVER_ACCEPTED` and speech `acceptance_closed` remain `false` | Pending | Pending | Pending | Pending |
 
 Final next-version result fields:
 
 ```text
-Changed: Pending implementation.
-Verified: Pending implementation.
-Real-run result: Pending implementation.
-Startup sync result: Pending implementation.
-Problems encountered: Pending implementation.
-Remaining risks/follow-up: Pending implementation.
-Commits: Pending implementation.
+Changed: Implemented waves 1, 2, 3, 4, and the declared-contract portion of 5 through the
+native realtime production path sub-slices (Wave 1A, 2A-2F, 3A, 3B, 4A, 5A). The renderer
+loads the production cache-v3 bundle, presents through a transparent winit/wgpu window on
+Windows D3D12, owns hit testing/drag/input regions, rasterizes native bubbles, routes every
+protocol command, plays segmented WAV through WinMM/aplay, and runs procedural motion. Wave 0
+and Waves 6-7 remain pending.
+Verified: Scoped cargo tests and the full workspace suite pass (766+ tests at the last
+Slice 10 closure; speech suite at 109, renderer at 43, supervisor command bridge covered).
+Web protocol/window-shell/speech-lifecycle/linux-compat/release-gate gates pass.
+Real-run result: Windows debug/release Startup artifacts launch the packaged target-triple
+renderer, observe Ready/CapabilitySnapshot/CharacterLoaded/SceneApplied, recover from a
+forced renderer kill via bounded 500 ms backoff, and replay the durable snapshot. Visual
+parity capture, transparent click-through, audible segment joins, device switching, Linux
+X11/Wayland, and sustained soak remain the unobserved acceptance gaps. Wave 0 baseline is
+not yet captured on representative hardware.
+Startup sync result: Windows debug/release Tauri and release target-triple renderer are
+synchronized to Startup/ and renderer/ with matching SHA-256 hashes. Linux artifacts have
+not been built on this Windows host.
+Problems encountered: Automated Windows visual/pointer tooling failed because its bundled
+@oai/sky export was unavailable, so protocol event traces are the strongest interaction
+evidence instead of pixels/audible output. CodeGraph remained unavailable (malformed db).
+Network/Cargo registry was unavailable, so all verification used the offline cache.
+Remaining risks/follow-up: Execute Wave 0 baseline capture; execute the Wave 6 Linux
+X11/Wayland, visual parity, audible, device, and sustained-soak matrix; then execute
+Wave 7 (flip gates, set native_wgpu default, remove legacy realtime surfaces) in dedicated
+evidence-backed commits.
+Commits: feat(renderer): connect native pixel path to Tauri; feat(renderer): replay durable
+scene snapshots; feat(renderer): move native input ownership local;
+feat(renderer): complete native realtime production path; fix(renderer): close segmented
+playback state gaps; fix(speech): close incremental queue state gaps.
 ```
 
 ### Active Sub-Slice: Wave 1A Real Native Pixel Window
