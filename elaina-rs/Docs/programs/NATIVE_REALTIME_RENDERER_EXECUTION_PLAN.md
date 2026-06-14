@@ -2113,3 +2113,95 @@ Remaining risks/follow-up:
   scheduler; today it is reported via metrics only.
 
 Commit: this slice.
+
+### Slice 3: Establish Open Render Bundle, PSD Compiler, And Scene Snapshot
+
+Status: **Code done; bundle compiled against the real `私服` outfit; GPU
+display deferred to Slice 5.**
+
+Changed:
+
+- `elaina-rs/Cargo.toml` — added `crates/render-bundle` to the workspace.
+- `elaina-rs/crates/render-bundle/Cargo.toml` — new crate
+  `elaina-render-bundle`, depending on `elaina-render-protocol` + serde +
+  thiserror only. No GPU/window/Tauri/proprietary dependency.
+- `elaina-rs/crates/render-bundle/src/lib.rs` — crate root and re-exports.
+- `elaina-rs/crates/render-bundle/src/error.rs` — `BundleError` /
+  `Result` covering missing/invalid source, unresolved texture, incompatible
+  schema, invalid capability, JSON, and IO faults.
+- `elaina-rs/crates/render-bundle/src/schema.rs` — typed v1 schema:
+  `CharacterRenderBundle`, `BundleManifest`, `TextureAtlasPage`, `SceneNode`,
+  `LayerNode`, `NodeKind` (Sprite/Mesh/Bone/Mask — Mesh/Bone/Mask declared,
+  minimal in v1), `BlendMode` (16 PSD modes), `HitMask`, `ParameterDefinition`,
+  `OptionalExpression`, `Pivot`. Schema version 1.0.
+- `elaina-rs/crates/render-bundle/src/validator.rs` — in-memory validator:
+  schema major compatibility, atlas page id uniqueness, node id uniqueness,
+  texture reference resolution, opacity range, sprite z uniqueness, hit-mask
+  node resolution, optional capability well-formedness.
+- `elaina-rs/crates/render-bundle/src/compiler.rs` — pure deterministic
+  `compile_cache_v3()` PSD/cache-v3 → bundle compiler, plus IO-boundary
+  `load_and_compile()` portable loader (the additive runtime asset adapter),
+  `serialize_bundle()` canonical JSON, and a dependency-free FNV-1a content
+  hash. Texture references are relative to the bundle root; no absolute paths.
+  Optional v1 capabilities declared but not populated from cache-v3; sprite-only
+  bundles produce an empty `optional_expression` list.
+- `elaina-rs/crates/render-bundle/examples/compile_current_outfit.rs` —
+  developer diagnostic that compiles the real `私服` outfit end-to-end and
+  reports schema version, content hash, node/texture counts, compile time,
+  bundle size, and resolved relative references.
+
+Verified:
+
+- `cargo check --workspace` — passed.
+- `cargo test -p elaina-render-bundle` — 18 tests pass (schema round-trip,
+  blend mode fallback, validator acceptance/rejection cases, compiler
+  determinism, empty-layer rejection, parameter completeness, loader fixture
+  tests for present/missing layout and missing PNG, content-hash stability).
+- `cargo fmt -p elaina-render-bundle -- --check` — clean.
+- `cargo tree -p elaina-render-bundle --depth 2` — dependency tree is
+  `elaina-render-protocol`, `serde`, `serde_json`, `thiserror` only. No
+  GPU/window/Tauri/proprietary crates.
+- `cargo run -p elaina-render-bundle --example compile_current_outfit` —
+  compiles the real `私服` cache_v3 source into a validated bundle:
+  schema 1.0, source_content_hash `fnv1a64:34a6e54a25053d22`, canvas
+  1280x1280, 23 texture atlas pages, 23 sprite nodes, 1 face hit mask, 8
+  animation parameters, ~3.8 ms source compile time, 13 027 byte bundle JSON.
+  The 23-node count matches the 23 visible PNG layers recorded in the planning
+  baseline.
+
+Real-run result: **Partially complete autonomously; GPU display deferred to
+maintainer/Slice 5.** The autonomously-verified part is the compile-and-load
+half of the Slice 3 real-run: a real outfit is compiled deterministically into
+a validated bundle with recorded node/texture counts, compile time, bundle
+size, and resolved relative resources. The remaining Slice 3 real-run items
+(runtime load time on the actual renderer, source-to-bundle determinism across
+a second identical compile on the maintainer's machine, and bundle size at
+production scale) are observable from this example and should be recorded by
+the maintainer against representative hardware. No GPU window is exercised by
+this slice.
+
+Startup sync result: not applicable for Slice 3 (no Windows Tauri binary
+rebuild; the slice produces a pure bundle library and a developer example).
+
+Problems encountered:
+
+- The example's first `ancestors().nth(2)` resolved one level short of the
+  repository root because `crates/render-bundle` → `elaina-rs` → repo root is
+  three ancestors, not two. Fixed by walking to `elaina-rs` then `.parent()`.
+  This path resolution is a developer-diagnostic convenience only;
+  production code resolves through the runtime's portable path helpers, never
+  `CARGO_MANIFEST_DIR`.
+
+Remaining risks/follow-up:
+
+- The compiler's default hit masks are derived from layer-name keywords
+  (face/eye/mouth). Slice 6 replaces them with explicit masks/zones authored
+  in the bundle.
+- Optional v1 capabilities (mesh/bone/mask/pivot/constraint/parameter-graph/
+  physics) are declared in the schema but not populated. Slice 11 implements
+  them; sprite-only bundles must remain fully usable.
+- The content hash is FNV-1a 64-bit (dependency-free). It is a stable
+  identifier only, not cryptographically strong; this is sufficient for
+  bundle-equality checks and is documented in the compiler.
+
+Commit: this slice.

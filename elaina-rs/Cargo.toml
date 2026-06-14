@@ -6,6 +6,7 @@ members = [
     "crates/render-protocol",
     "crates/renderer",
     "crates/renderer-app",
+    "crates/render-bundle",
 ]
 
 [profile.release]

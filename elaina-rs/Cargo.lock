@@ -938,6 +938,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "elaina-render-bundle"
+version = "0.1.0"
+dependencies = [
+ "elaina-render-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "elaina-render-protocol"
 version = "0.1.0"
 dependencies = [
