@@ -22,15 +22,20 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use crate::service::speech::tts_incremental::{
-    IncrementalProviderCapability, SpeechCacheConfig, SpeechCacheMetrics, SpeechRuntimeMetrics,
+    IncrementalProviderCapability, SegmentId, SpeechCacheConfig, SpeechRuntimeMetrics,
     SynthesisSchedulePolicy,
 };
 use crate::service::speech::tts_incremental_lifecycle::{
     BoundedSpeechCache, CircuitBreaker, ModelLifecycleEngine, ProviderRouter,
 };
 use crate::service::speech::tts_incremental_planner::{
-    PlannedSegmentLite, SpeechPlanner, StableSentenceCommitter, SynthesisQueue,
+    PlannedSegmentLite, QueueAction, SpeechPlanner, StableSentenceCommitter, SynthesisQueue,
 };
+
+struct SpeechStreamState {
+    turn_id: String,
+    committer: StableSentenceCommitter,
+}
 
 /// Configuration for the incremental speech runtime.
 #[derive(Debug, Clone)]
@@ -61,7 +66,7 @@ impl Default for IncrementalSpeechConfig {
 /// router. The renderer-side playback queue lives in `elaina-renderer`.
 pub struct IncrementalSpeechRuntime {
     config: IncrementalSpeechConfig,
-    committer: StableSentenceCommitter,
+    streams: HashMap<String, SpeechStreamState>,
     planner: SpeechPlanner,
     queues: HashMap<String, SynthesisQueue>,
     cache: BoundedSpeechCache,
@@ -75,7 +80,7 @@ impl IncrementalSpeechRuntime {
     pub fn new(config: IncrementalSpeechConfig) -> Self {
         let router = ProviderRouter::new(config.provider_preference.clone());
         Self {
-            committer: StableSentenceCommitter::default(),
+            streams: HashMap::new(),
             planner: SpeechPlanner::default(),
             queues: HashMap::new(),
             cache: BoundedSpeechCache::new(config.cache.clone()),
@@ -108,10 +113,27 @@ impl IncrementalSpeechRuntime {
         speech_id: String,
         chunk: &str,
     ) -> Vec<PlannedSegmentLite> {
-        let sentences = self.committer.feed(chunk);
+        let stream = self
+            .streams
+            .entry(speech_id.clone())
+            .or_insert_with(|| SpeechStreamState {
+                turn_id,
+                committer: StableSentenceCommitter::default(),
+            });
+        let sentences = stream.committer.feed(chunk);
         if sentences.is_empty() {
             return Vec::new();
         }
+        let turn_id = stream.turn_id.clone();
+        self.plan_and_enqueue(turn_id, speech_id, sentences)
+    }
+
+    fn plan_and_enqueue(
+        &mut self,
+        turn_id: String,
+        speech_id: String,
+        sentences: Vec<String>,
+    ) -> Vec<PlannedSegmentLite> {
         let planned = self.planner.plan(turn_id, speech_id.clone(), sentences);
         let queue = self
             .queues
@@ -126,14 +148,67 @@ impl IncrementalSpeechRuntime {
         lites
     }
 
-    /// Finalize a speech: flush the committer's remainder and mark the queue
-    /// finalized.
-    pub fn finalize_speech(&mut self, speech_id: &str) -> Option<String> {
-        let remainder = self.committer.finalize();
+    /// Finalize a speech: flush and enqueue any remainder, then mark its queue
+    /// finalized. Returns newly planned remainder segments.
+    pub fn finalize_speech(&mut self, speech_id: &str) -> Vec<PlannedSegmentLite> {
+        let remainder = self.streams.remove(speech_id).and_then(|mut stream| {
+            stream
+                .committer
+                .finalize()
+                .map(|text| (stream.turn_id, text))
+        });
+        let planned = remainder
+            .map(|(turn_id, text)| {
+                self.plan_and_enqueue(turn_id, speech_id.to_string(), vec![text])
+            })
+            .unwrap_or_default();
         if let Some(queue) = self.queues.get_mut(speech_id) {
             queue.finalize_speech();
         }
-        remainder
+        self.planner.retire(&speech_id.to_string());
+        planned
+    }
+
+    pub fn next_queue_action(&mut self, speech_id: &str) -> Option<QueueAction> {
+        self.queues
+            .get_mut(speech_id)
+            .map(SynthesisQueue::next_action)
+    }
+
+    pub fn complete_inference(
+        &mut self,
+        speech_id: &str,
+        segment_id: SegmentId,
+        audio_resource: String,
+        duration_ms: u32,
+    ) {
+        if let Some(queue) = self.queues.get_mut(speech_id) {
+            queue.complete_inference(segment_id, audio_resource, duration_ms);
+        }
+    }
+
+    pub fn fail_inference(&mut self, speech_id: &str, segment_id: SegmentId) {
+        if let Some(queue) = self.queues.get_mut(speech_id) {
+            queue.fail_inference(segment_id);
+        }
+    }
+
+    pub fn mark_playing(&mut self, speech_id: &str, segment_id: SegmentId) {
+        if let Some(queue) = self.queues.get_mut(speech_id) {
+            queue.mark_playing(segment_id);
+        }
+    }
+
+    pub fn advance_playback(&mut self, speech_id: &str) {
+        if let Some(queue) = self.queues.get_mut(speech_id) {
+            queue.advance_playback();
+        }
+    }
+
+    pub fn retire_speech(&mut self, speech_id: &str) {
+        self.streams.remove(speech_id);
+        self.queues.remove(speech_id);
+        self.planner.retire(&speech_id.to_string());
     }
 
     /// Route a synthesis request to the best provider given current circuit
@@ -157,14 +232,27 @@ impl IncrementalSpeechRuntime {
         &mut self.cache
     }
 
+    /// Model lifecycle control for the future live provider adapter.
+    pub fn lifecycle_mut(&mut self) -> &mut ModelLifecycleEngine {
+        &mut self.lifecycle
+    }
+
     /// Snapshot runtime metrics for diagnostics.
     pub fn metrics(&self) -> SpeechRuntimeMetrics {
         SpeechRuntimeMetrics {
             cache: self.cache.metrics().clone(),
             providers: HashMap::new(),
             active_speeches: self.queues.len() as u32,
-            buffered_segments: 0,
-            playing_segments: 0,
+            buffered_segments: self
+                .queues
+                .values()
+                .map(SynthesisQueue::buffered_segments)
+                .sum(),
+            playing_segments: self
+                .queues
+                .values()
+                .filter(|queue| queue.is_playing())
+                .count() as u32,
         }
     }
 }
@@ -193,7 +281,63 @@ mod tests {
         let mut rt = IncrementalSpeechRuntime::new(IncrementalSpeechConfig::default());
         rt.feed_stream("t1".into(), "s1".into(), "No boundary here");
         let remainder = rt.finalize_speech("s1");
-        assert_eq!(remainder.as_deref(), Some("No boundary here"));
+        assert_eq!(remainder.len(), 1);
+        assert_eq!(remainder[0].text, "No boundary here");
+        assert!(matches!(
+            rt.next_queue_action("s1"),
+            Some(QueueAction::StartInference { segment_id: 0 })
+        ));
+    }
+
+    #[test]
+    fn runtime_isolates_interleaved_speech_committers() {
+        let mut rt = IncrementalSpeechRuntime::new(IncrementalSpeechConfig::default());
+        assert!(rt.feed_stream("t1".into(), "s1".into(), "First").is_empty());
+        assert!(rt
+            .feed_stream("t2".into(), "s2".into(), "Second")
+            .is_empty());
+        let first = rt.feed_stream("t1".into(), "s1".into(), " speech.");
+        let second = rt.feed_stream("t2".into(), "s2".into(), " speech.");
+        assert_eq!(first[0].text, "First speech.");
+        assert_eq!(second[0].text, "Second speech.");
+    }
+
+    #[test]
+    fn runtime_finalized_remainder_creates_missing_queue() {
+        let mut rt = IncrementalSpeechRuntime::new(IncrementalSpeechConfig::default());
+        rt.feed_stream("t1".into(), "s1".into(), "Only remainder");
+        let planned = rt.finalize_speech("s1");
+        assert_eq!(planned.len(), 1);
+        assert!(matches!(
+            rt.next_queue_action("s1"),
+            Some(QueueAction::StartInference { segment_id: 0 })
+        ));
+    }
+
+    #[test]
+    fn runtime_queue_controls_drive_speech_to_completion() {
+        let mut rt = IncrementalSpeechRuntime::new(IncrementalSpeechConfig::default());
+        rt.feed_stream("t1".into(), "s1".into(), "One. Two.");
+        rt.finalize_speech("s1");
+        for segment_id in 0..2 {
+            assert!(matches!(
+                rt.next_queue_action("s1"),
+                Some(QueueAction::StartInference { segment_id: id }) if id == segment_id
+            ));
+            rt.complete_inference("s1", segment_id, format!("a{segment_id}"), 100);
+        }
+        assert!(matches!(
+            rt.next_queue_action("s1"),
+            Some(QueueAction::DeliverForPlayback { .. })
+        ));
+        rt.mark_playing("s1", 0);
+        rt.advance_playback("s1");
+        rt.mark_playing("s1", 1);
+        rt.advance_playback("s1");
+        assert!(matches!(
+            rt.next_queue_action("s1"),
+            Some(QueueAction::SpeechComplete)
+        ));
     }
 
     #[test]
@@ -235,6 +379,9 @@ mod tests {
         rt.feed_stream("t1".into(), "s1".into(), "One. Two.");
         let m = rt.metrics();
         assert_eq!(m.active_speeches, 1);
-        assert_eq!(m.cache, SpeechCacheMetrics::default());
+        assert_eq!(
+            m.cache,
+            crate::service::speech::tts_incremental::SpeechCacheMetrics::default()
+        );
     }
 }

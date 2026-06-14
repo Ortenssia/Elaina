@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use crate::service::speech::tts_incremental::{
-    SegmentId, SpeechId, SpeechSegment, SynthesisSchedulePolicy, TurnId,
+    SegmentId, SpeechId, SynthesisSchedulePolicy, TurnId,
 };
 
 // ---------------------------------------------------------------------------
@@ -224,7 +224,11 @@ pub enum SegmentState {
     Inference,
     /// Synthesis completed; ready for playback.
     Completed,
-    /// Played.
+    /// Delivered to the playback owner, but not yet playing.
+    Delivered,
+    /// Currently playing.
+    Playing,
+    /// Finished playing.
     Played,
     /// Failed.
     Failed,
@@ -314,6 +318,9 @@ impl SynthesisQueue {
     /// Mark the speech finalized: no more segments will be enqueued.
     pub fn finalize_speech(&mut self) {
         self.speech_finalized = true;
+        for segment in &mut self.segments {
+            segment.planned.speech_finalized = true;
+        }
     }
 
     /// Enqueue a planned segment. The host calls this for each segment the
@@ -371,51 +378,68 @@ impl SynthesisQueue {
             .iter_mut()
             .find(|s| s.planned.segment_id == segment_id)
         {
-            seg.state = SegmentState::Played;
+            seg.state = SegmentState::Playing;
         }
     }
 
     /// Report that the playing segment finished; advance playback.
     pub fn advance_playback(&mut self) {
-        self.playing_segment = None;
+        if let Some(segment_id) = self.playing_segment.take() {
+            if let Some(segment) = self
+                .segments
+                .iter_mut()
+                .find(|segment| segment.planned.segment_id == segment_id)
+            {
+                segment.state = SegmentState::Played;
+            }
+        }
     }
 
     /// Decide the next action. The host loops on this until it returns
     /// `WaitForInference` or `SpeechComplete`.
     pub fn next_action(&mut self) -> QueueAction {
-        let completed: Vec<&QueuedSegment> = self
-            .segments
-            .iter()
-            .filter(|s| matches!(s.state, SegmentState::Completed))
-            .collect();
-
         // 1. Playback delivery takes priority over starting new inference:
         //    once the startup buffer is full, deliver it rather than spinning
         //    up more inference.
         if !self.playback_started {
             let required = self.policy.startup_buffer_segments;
-            if self.speech_finalized && self.total_segments() == 1 && !completed.is_empty() {
-                let id = completed[0].planned.segment_id;
+            let completed = self.consecutive_completed_ids();
+            if self.speech_finalized && self.total_segments() == 1 && completed.len() == 1 {
+                let id = completed[0];
+                self.mark_delivered(&[id]);
                 return QueueAction::DeliverSingleFinalized { segment_id: id };
             }
             if (completed.len() as u32) >= required {
-                let ids: Vec<SegmentId> = completed
-                    .iter()
+                let ids = completed
+                    .into_iter()
                     .take(required as usize)
-                    .map(|s| s.planned.segment_id)
-                    .collect();
+                    .collect::<Vec<_>>();
+                self.mark_delivered(&ids);
                 return QueueAction::DeliverForPlayback { segment_ids: ids };
             }
-        } else if self.playing_segment.is_none() {
-            if let Some(next) = self.next_completed_after_playback() {
-                return QueueAction::DeliverForPlayback {
-                    segment_ids: vec![next.planned.segment_id],
-                };
-            }
+        } else if let Some(next) = self.next_completed_in_order() {
+            let id = next.planned.segment_id;
+            self.mark_delivered(&[id]);
+            return QueueAction::DeliverForPlayback {
+                segment_ids: vec![id],
+            };
         }
 
-        // 2. If an inference slot is free and we have headroom, start one.
-        if self.in_flight == 0 {
+        // 2. Start bounded inference only while the ready/in-flight buffer is
+        //    below the configured target.
+        let inference_limit = self.policy.max_extra_in_flight.max(1);
+        let target_ready = if self.playback_started {
+            self.policy
+                .ahead_buffer_segments
+                .saturating_add(self.policy.max_extra_in_flight)
+                .max(1)
+        } else {
+            self.policy.startup_buffer_segments.max(1)
+        };
+        let ready_or_in_flight = self
+            .ready_ahead_of_playback()
+            .saturating_add(self.in_flight);
+        if self.in_flight < inference_limit && ready_or_in_flight < target_ready {
             if let Some(idx) = self.next_pending_index() {
                 self.segments[idx].state = SegmentState::Inference;
                 self.in_flight += 1;
@@ -433,7 +457,11 @@ impl SynthesisQueue {
             && !self.segments.iter().any(|s| {
                 matches!(
                     s.state,
-                    SegmentState::Pending | SegmentState::Inference | SegmentState::Completed
+                    SegmentState::Pending
+                        | SegmentState::Inference
+                        | SegmentState::Completed
+                        | SegmentState::Delivered
+                        | SegmentState::Playing
                 )
             })
         {
@@ -449,29 +477,62 @@ impl SynthesisQueue {
             .position(|s| matches!(s.state, SegmentState::Pending))
     }
 
-    fn next_completed_after_playback(&self) -> Option<&QueuedSegment> {
-        // The lowest-segment-id Completed segment not yet Played.
-        let mut best: Option<&QueuedSegment> = None;
-        for s in self.segments.iter() {
-            if matches!(s.state, SegmentState::Completed) {
-                if best
-                    .map(|b| s.planned.segment_id < b.planned.segment_id)
-                    .unwrap_or(true)
-                {
-                    best = Some(s);
+    fn consecutive_completed_ids(&self) -> Vec<SegmentId> {
+        let mut completed = Vec::new();
+        for segment in &self.segments {
+            match segment.state {
+                SegmentState::Completed => completed.push(segment.planned.segment_id),
+                SegmentState::Delivered | SegmentState::Playing | SegmentState::Played => continue,
+                SegmentState::Pending | SegmentState::Inference | SegmentState::Failed => break,
+            }
+        }
+        completed
+    }
+
+    fn next_completed_in_order(&self) -> Option<&QueuedSegment> {
+        for segment in &self.segments {
+            match segment.state {
+                SegmentState::Delivered | SegmentState::Playing | SegmentState::Played => continue,
+                SegmentState::Completed => return Some(segment),
+                SegmentState::Pending | SegmentState::Inference | SegmentState::Failed => {
+                    return None;
                 }
             }
         }
-        best
+        None
     }
 
-    fn completed_ahead_of_playback(&self) -> u32 {
-        // Count Completed segments after the currently-playing one.
-        let play = self.playing_segment.unwrap_or(0);
+    fn mark_delivered(&mut self, segment_ids: &[SegmentId]) {
+        for segment in &mut self.segments {
+            if segment_ids.contains(&segment.planned.segment_id)
+                && matches!(segment.state, SegmentState::Completed)
+            {
+                segment.state = SegmentState::Delivered;
+            }
+        }
+    }
+
+    fn ready_ahead_of_playback(&self) -> u32 {
+        let playing = self.playing_segment;
         self.segments
             .iter()
-            .filter(|s| matches!(s.state, SegmentState::Completed) && s.planned.segment_id > play)
+            .filter(|segment| {
+                matches!(
+                    segment.state,
+                    SegmentState::Completed | SegmentState::Delivered
+                ) && playing
+                    .map(|playing_id| segment.planned.segment_id > playing_id)
+                    .unwrap_or(true)
+            })
             .count() as u32
+    }
+
+    pub fn buffered_segments(&self) -> u32 {
+        self.ready_ahead_of_playback()
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playing_segment.is_some()
     }
 
     fn total_segments(&self) -> usize {
@@ -609,6 +670,64 @@ mod tests {
             }
             other => panic!("expected DeliverForPlayback, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn queue_delivers_startup_pair_only_once() {
+        let mut q = SynthesisQueue::new(SynthesisSchedulePolicy::default());
+        q.enqueue(lite(0, "s", false));
+        q.enqueue(lite(1, "s", false));
+        assert!(matches!(
+            q.next_action(),
+            QueueAction::StartInference { segment_id: 0 }
+        ));
+        q.complete_inference(0, "a0".into(), 100);
+        assert!(matches!(
+            q.next_action(),
+            QueueAction::StartInference { segment_id: 1 }
+        ));
+        q.complete_inference(1, "a1".into(), 100);
+        assert!(matches!(
+            q.next_action(),
+            QueueAction::DeliverForPlayback { .. }
+        ));
+        assert!(matches!(q.next_action(), QueueAction::WaitForInference));
+    }
+
+    #[test]
+    fn queue_uses_ahead_buffer_to_schedule_next_inference() {
+        let mut q = SynthesisQueue::new(SynthesisSchedulePolicy::default());
+        for id in 0..4 {
+            q.enqueue(lite(id, "s", false));
+        }
+        for id in 0..2 {
+            assert!(matches!(
+                q.next_action(),
+                QueueAction::StartInference { segment_id } if segment_id == id
+            ));
+            q.complete_inference(id, format!("a{id}"), 100);
+        }
+        assert!(matches!(
+            q.next_action(),
+            QueueAction::DeliverForPlayback { ref segment_ids } if segment_ids == &vec![0, 1]
+        ));
+        q.mark_playing(0);
+        assert!(matches!(
+            q.next_action(),
+            QueueAction::StartInference { segment_id: 2 }
+        ));
+        q.complete_inference(2, "a2".into(), 100);
+        assert!(matches!(
+            q.next_action(),
+            QueueAction::DeliverForPlayback { ref segment_ids } if segment_ids == &vec![2]
+        ));
+        assert!(matches!(q.next_action(), QueueAction::WaitForInference));
+        q.advance_playback();
+        q.mark_playing(1);
+        assert!(matches!(
+            q.next_action(),
+            QueueAction::StartInference { segment_id: 3 }
+        ));
     }
 
     #[test]

@@ -3123,3 +3123,99 @@ not `elaina-renderer`, and produced an `unexpected_cfgs` warning). The
 renderer-side gate now checks `cfg!(feature = "platform")` — the wgpu/winit
 surface that native rendering requires; the Tauri shell's separate
 `native-renderer` feature remains the final gate at the shell layer.
+
+## Speech Acceptance Repair Closure
+
+Status: **In progress.**
+
+Scope:
+
+- Repair the incremental speech state machines discovered during the
+  two-segment startup-buffer acceptance review.
+- Keep the legacy complete-WAV production path and `acceptance_closed = false`
+  until a real provider/audio backend is wired and the audible matrix closes.
+
+Affected surfaces:
+
+- `crates/core/src/service/speech/tts_incremental_planner.rs`
+- `crates/core/src/service/speech/tts_incremental_runtime.rs`
+- `crates/renderer/src/audio.rs`
+- This planning record
+
+Path/OS compatibility check:
+
+- Pure Rust state-machine changes only; no paths, provider launchers, audio
+  devices, or OS-specific behavior change.
+
+Implementation steps and commit cadence:
+
+1. Repair core incremental speech isolation and scheduling.
+   - Give each speech its own stable-sentence committer.
+   - Plan and enqueue a finalized remainder instead of returning text that can
+     be dropped.
+   - Expose queue-driving methods required by a future live adapter.
+   - Track delivered/playing/played states so startup batches are emitted once.
+   - Enforce configured startup, ahead-buffer, and in-flight limits.
+   - Verification: `cargo test -p elaina-core tts_incremental`;
+     `cargo test -p elaina-core speech`; `cargo check --workspace`.
+   - Commit checkpoint: verify, update this record, and commit the core repair
+     before renderer changes.
+2. Repair renderer segmented-playback state transitions.
+   - Consume startup batches exactly once.
+   - Order and deduplicate segment enqueue.
+   - Rebuffer only at a segment boundary, persist rebuffer state, and emit an
+     explicit resume action after the ahead buffer recovers.
+   - Verification: `cargo test -p elaina-renderer audio`;
+     `cargo check --workspace`; speech lifecycle and release gates.
+   - Commit checkpoint: verify, update this record, and commit the renderer
+     repair.
+3. Run closure verification.
+   - Verification: full speech tests, renderer audio tests, workspace check,
+     frontend speech lifecycle/Linux/release gates, and `git diff --check`.
+   - Real-run: not claimable until a real incremental provider adapter and
+     native audio device backend are wired. Keep the acceptance gate closed.
+
+Rollback/follow-up risks:
+
+- The repaired state machines remain additive and are not the live production
+  speech path.
+- Audible continuity, device recovery, and Windows/Linux audio behavior remain
+  acceptance blockers rather than being inferred from pure tests.
+
+Result record:
+
+Changed:
+
+- Core repair completed:
+  - speech streams now own independent `StableSentenceCommitter` instances;
+  - finalized remainder text is planned and enqueued instead of being returned
+    to a caller that can drop it;
+  - the runtime exposes queue-driving, inference-completion, playback, retire,
+    cache, and lifecycle controls for a future live adapter;
+  - the synthesis queue distinguishes completed, delivered, playing, and played
+    states, emits startup/continuation batches once, and uses the configured
+    startup/ahead/in-flight policy.
+- Renderer repair pending.
+
+Verified:
+
+- `cargo fmt -p elaina-core -- --check` — passed.
+- `cargo test -p elaina-core tts_incremental -- --test-threads=1` — 44 passed.
+- `cargo test -p elaina-core speech -- --test-threads=1` — 109 passed.
+- `cargo check --workspace` — passed with pre-existing workspace warnings.
+- `git diff --check` — passed.
+
+Real-run result: core state-machine repair only; the live incremental
+provider/audio path remains acceptance-gated.
+
+Startup sync result: not applicable for the core repair.
+
+Problems encountered: the previous tests did not cover repeated startup-batch
+delivery, per-speech stream isolation, finalized remainder enqueue, or actual
+ahead-buffer scheduling. Regression coverage was added for each.
+
+Remaining risks/follow-up: renderer playback queue repair and final closure
+verification remain pending. Real audible acceptance remains blocked on the
+live provider/audio backend.
+
+Commit: core repair pending commit.
