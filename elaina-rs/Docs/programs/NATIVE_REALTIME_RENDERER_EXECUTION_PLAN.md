@@ -1,5 +1,30 @@
 # Cross-Platform Native Realtime Renderer Execution Plan
 
+> **Archived on 2026-06-15.** Superseded by `legacy_web` as the single active
+> renderer path. The native_wgpu backend was shelved after a line-by-line
+> comparison showed it offered no perceptible visual gain over the Web Canvas
+> path (the animation/mouth/mood logic is a literal translation of the Web
+> renderer), while the two-independent-window architecture introduced
+> unrecoverable costs: unstable z-order between the native Vulkan window and the
+> Tauri webview, a split between the control shell and the character that
+> prevents unified dragging, double transparent compositing artifacts, and
+> duplicated animation logic that must be kept in sync. The Web control shell's
+> bidirectional layout-commit loop to the native window was also incomplete (Web
+> edits persisted to config but did not drive the running native window), so the
+> native path never reached a usable integrated state.
+>
+> The native crates (`render-protocol`, `render-bundle`, `renderer`,
+> `renderer-app`), the `native-renderer` cargo feature, the `CUTOVER_ACCEPTED`
+> gate, and all Web-side native gating remain in-tree unchanged. They are kept
+> as a verified technical exploration (transparent wgpu windowing, sprite
+> pipeline, supervised restart) behind `#[cfg(feature = "native-renderer")]` and
+> the runtime `companion.renderer_backend` config gate. To reactivate: set
+> `renderer_backend: native_wgpu` and rebuild the renderer binary. See the
+> archival result record at the end of this document.
+>
+> The historical Slice/Wave records below are preserved as-is and remain
+> accurate evidence of what was implemented.
+
 **Status**: Active implementation. The native realtime production path (transparent window,
 GPU sprite compositor, versioned protocol routing, supervised restart with snapshot replay,
 renderer-local hit testing/input/drag, native bubble rasterization, segmented WAV playback,
@@ -5819,3 +5844,72 @@ Commits:
 
 - `e50c7c2 fix(speech): close incremental queue state gaps`
 - `34b4c8e fix(renderer): close segmented playback state gaps`
+
+---
+
+## Archival Result Record (2026-06-15)
+
+Scope: Archive the `native_wgpu` renderer backend and restore `legacy_web` as
+the single active realtime renderer path. No source crate, feature definition,
+or Web-side gating is removed; only the runtime configuration, the shipped
+native binary, and the status pointers change.
+
+Affected surfaces:
+
+- `Config/setting.yaml` — `companion.renderer_backend` flipped from
+  `native_wgpu` to `legacy_web`. This is the single runtime gate: with
+  `legacy_web`, `CompanionConfig::native_renderer_selected()` returns `false`,
+  so the supervisor spawn block (`crates/tauri/src/lib.rs`) is skipped and no
+  native renderer process is launched, even when the `native-renderer` cargo
+  feature is compiled into the binary.
+- `renderer/elaina-renderer-x86_64-pc-windows-msvc.exe` — deleted (~6.6 MB).
+  Regenerable via `cargo build -p elaina-renderer`; the empty `renderer/`
+  directory is retained because `resolve_host_binary()` resolves against it.
+- This document (top Status banner) — marked archived with rationale.
+- `Docs/OBJECT_ARCHITECTURE_STATUS.md` — active-programs row annotated as
+  archived; `legacy_web` is now the single active renderer.
+
+Path/OS compatibility check: Configuration value change only; the runtime gate
+is OS-neutral. No path helpers, feature flags, or platform branches changed.
+
+Implementation steps: (1) flip `renderer_backend` to `legacy_web`;
+(2) delete the native renderer binary; (3) annotate this plan and the
+architecture status document.
+
+Verification:
+
+- `Config/setting.yaml` reads `renderer_backend: legacy_web`.
+- `renderer/` contains no executable.
+- Both documents carry a dated archival annotation pointing at the same
+  rationale.
+- No Rust or TypeScript source changed, so no rebuild is required for this
+  archival to take effect at runtime: the existing Startup executable reads the
+  config and skips native spawn under `legacy_web`.
+
+Real-run result: Not rebuilt for this change. Runtime correctness rests on the
+existing double gate (compile-time `#[cfg(feature = "native-renderer")]` plus
+runtime `native_renderer_selected()` reading the flipped config). Under
+`legacy_web` the native supervisor spawn block is dead at runtime regardless of
+whether the binary was compiled with the feature.
+
+Startup sync result: Not applicable. No executable was produced or modified;
+the existing Startup artifacts continue to run and will honor the flipped
+config at next launch.
+
+Problems encountered: None.
+
+Remaining risks/follow-up:
+
+- The native crates remain in-tree and compile-clean behind the feature gate.
+  A future maintainer must not assume the absence of a shipped binary means the
+  path is gone; reactivate by setting `renderer_backend: native_wgpu` and
+  rebuilding the renderer binary.
+- The incomplete Web→native layout-commit loop (Web edits persisted but never
+  drove the running native window) is left as-is; it is documented here as the
+  integration gap that prevented the native path from reaching a usable state,
+  not as pending work, since the path is now archived.
+- `CUTOVER_ACCEPTED` and speech `acceptance_closed` remain `false` and are left
+  untouched; they never drove runtime backend selection and need no change for
+  archival.
+
+Commit: `docs(renderer): archive native_wgpu path, restore legacy_web as active renderer`
