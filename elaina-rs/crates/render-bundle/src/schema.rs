@@ -163,7 +163,7 @@ pub struct OptionalExpression {
 /// Blend mode mirror of the PSD/Canvas2D set used by the source. Default is
 /// `Normal`. Unknown blend modes at compile time map to `Normal` and the
 /// compiler records a warning rather than failing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlendMode {
     Normal,

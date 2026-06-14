@@ -208,8 +208,15 @@ struct GpuRenderer {
     view_buffer: wgpu::Buffer,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    pipeline: wgpu::RenderPipeline,
-    pipeline_multiply: wgpu::RenderPipeline,
+    /// Per-blend-mode render pipeline. Built once at init for every
+    /// `BlendMode` the renderer can express with fixed-function blend
+    /// (Normal, Multiply, Screen, Darken, Lighten); the remaining PSD
+    /// modes (Overlay/HardLight/SoftLight/ColorDodge/ColorBurn/
+    /// Difference/Exclusion/Hue/Saturation/Color/Luminosity) require
+    /// conditional/non-linear math that fixed-function blend cannot
+    /// express, so they map to the Normal pipeline as a documented
+    /// degradation rather than rendering incorrectly.
+    pipelines: std::collections::HashMap<elaina_render_bundle::BlendMode, wgpu::RenderPipeline>,
     sprites: Vec<Sprite>,
     bubble: Option<Sprite>,
     present_count: u64,
@@ -340,92 +347,24 @@ impl GpuRenderer {
             bind_group_layouts: &[&bind_group_layout],
             push_constant_ranges: &[],
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("elaina-sprite-pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x2,
-                        1 => Float32x2,
-                        2 => Float32,
-                        3 => Float32
-                    ],
-                }],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview: None,
-            cache: None,
-        });
-
-        let pipeline_multiply = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("elaina-sprite-pipeline-multiply"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x2,
-                        1 => Float32x2,
-                        2 => Float32,
-                        3 => Float32
-                    ],
-                }],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::Dst,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview: None,
-            cache: None,
-        });
+        let mut pipelines = std::collections::HashMap::<
+            elaina_render_bundle::BlendMode,
+            wgpu::RenderPipeline,
+        >::new();
+        for mode in [
+            elaina_render_bundle::BlendMode::Normal,
+            elaina_render_bundle::BlendMode::Multiply,
+            elaina_render_bundle::BlendMode::Screen,
+            elaina_render_bundle::BlendMode::Darken,
+            elaina_render_bundle::BlendMode::Lighten,
+        ] {
+            let label = format!("elaina-sprite-pipeline-{:?}", mode);
+            let blend = blend_state_for(mode);
+            pipelines.insert(
+                mode,
+                make_sprite_pipeline(&device, &shader, &pipeline_layout, format, &label, blend),
+            );
+        }
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("elaina-layer-sampler"),
@@ -597,8 +536,7 @@ impl GpuRenderer {
                 view_buffer,
                 bind_group_layout,
                 sampler,
-                pipeline,
-                pipeline_multiply,
+                pipelines,
                 sprites,
                 bubble: None,
                 present_count: 0,
@@ -938,20 +876,22 @@ impl GpuRenderer {
                 occlusion_query_set: None,
             });
             for sprite in &self.sprites {
-                match sprite.blend_mode {
-                    elaina_render_bundle::BlendMode::Multiply => {
-                        pass.set_pipeline(&self.pipeline_multiply);
-                    }
-                    _ => {
-                        pass.set_pipeline(&self.pipeline);
-                    }
-                }
+                let pipeline = self
+                    .pipelines
+                    .get(&sprite.blend_mode)
+                    .or_else(|| self.pipelines.get(&elaina_render_bundle::BlendMode::Normal))
+                    .expect("normal pipeline always present");
+                pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &sprite.bind_group, &[]);
                 pass.set_vertex_buffer(0, sprite.vertex_buffer.slice(..));
                 pass.draw(0..6, 0..1);
             }
             if let Some(sprite) = &self.bubble {
-                pass.set_pipeline(&self.pipeline);
+                pass.set_pipeline(
+                    self.pipelines
+                        .get(&elaina_render_bundle::BlendMode::Normal)
+                        .expect("normal pipeline always present"),
+                );
                 pass.set_bind_group(0, &sprite.bind_group, &[]);
                 pass.set_vertex_buffer(0, sprite.vertex_buffer.slice(..));
                 pass.draw(0..6, 0..1);
@@ -2094,6 +2034,137 @@ fn map_backend(backend: wgpu::Backend) -> GpuBackend {
         wgpu::Backend::Metal => GpuBackend::Metal,
         wgpu::Backend::Gl => GpuBackend::Gl,
         _ => GpuBackend::Unknown,
+    }
+}
+
+/// Build a sprite render pipeline with a specific fixed-function blend state.
+///
+/// All per-blend-mode pipelines share the same vertex layout, shader, and
+/// primitive state; only the fragment `BlendState` differs, so a single helper
+/// avoids duplicating the ~30-line `RenderPipelineDescriptor` per mode.
+fn make_sprite_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    label: &str,
+    blend: wgpu::BlendState,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x2,
+                    1 => Float32x2,
+                    2 => Float32,
+                    3 => Float32
+                ],
+            }],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview: None,
+        cache: None,
+    })
+}
+
+/// Map a PSD blend mode to a wgpu `BlendState` assuming **premultiplied** source
+/// (sprite textures are premultiplied on load, and the fragment shader only
+/// scales by opacity). The alpha component is always standard premultiplied
+/// `One / OneMinusSrcAlpha` so layer compositing stays correct regardless of
+/// the RGB blend.
+///
+/// Only Normal/Multiply/Screen/Darken/Lighten have exact fixed-function blend
+/// equations; other PSD modes (Overlay, HardLight, SoftLight, ColorDodge,
+/// ColorBurn, Difference, Exclusion, and the four non-separable Hue/Saturation/
+/// Color/Luminosity) require conditional or non-linear math and are not
+/// expressible with `BlendFactor`/`BlendOperation`, so they fall back to
+/// Normal. This keeps the public 15-mode enum wired end-to-end while degrading
+/// the un-implementable modes visibly rather than silently guessing.
+fn blend_state_for(mode: elaina_render_bundle::BlendMode) -> wgpu::BlendState {
+    use elaina_render_bundle::BlendMode;
+    let (src, dst, op) = match mode {
+        // out = S*Sa + D*(1-Sa)  (standard premultiplied source-over)
+        BlendMode::Normal => (
+            wgpu::BlendFactor::One,
+            wgpu::BlendFactor::OneMinusSrcAlpha,
+            wgpu::BlendOperation::Add,
+        ),
+        // out = S*D (S already premultiplied, so S carries Sa) + D*(1-Sa)
+        BlendMode::Multiply => (
+            wgpu::BlendFactor::Dst,
+            wgpu::BlendFactor::OneMinusSrcAlpha,
+            wgpu::BlendOperation::Add,
+        ),
+        // out = S + D*(1-S)  (screen on premultiplied S)
+        BlendMode::Screen => (
+            wgpu::BlendFactor::One,
+            wgpu::BlendFactor::OneMinusSrc,
+            wgpu::BlendOperation::Add,
+        ),
+        // out = min(S, D) per channel
+        BlendMode::Darken => (
+            wgpu::BlendFactor::One,
+            wgpu::BlendFactor::One,
+            wgpu::BlendOperation::Min,
+        ),
+        // out = max(S, D) per channel
+        BlendMode::Lighten => (
+            wgpu::BlendFactor::One,
+            wgpu::BlendFactor::One,
+            wgpu::BlendOperation::Max,
+        ),
+        // Fixed-function blend cannot express these; degrade to Normal.
+        BlendMode::Overlay
+        | BlendMode::ColorDodge
+        | BlendMode::ColorBurn
+        | BlendMode::HardLight
+        | BlendMode::SoftLight
+        | BlendMode::Difference
+        | BlendMode::Exclusion
+        | BlendMode::Hue
+        | BlendMode::Saturation
+        | BlendMode::Color
+        | BlendMode::Luminosity => (
+            wgpu::BlendFactor::One,
+            wgpu::BlendFactor::OneMinusSrcAlpha,
+            wgpu::BlendOperation::Add,
+        ),
+    };
+    wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: src,
+            dst_factor: dst,
+            operation: op,
+        },
+        // Alpha channel always composites with standard premultiplied rules so
+        // layered transparency stays correct regardless of the RGB blend mode.
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
     }
 }
 

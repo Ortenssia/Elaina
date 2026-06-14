@@ -2371,6 +2371,79 @@ Rollback/follow-up risks:
 
 Commit: `fix(renderer): premultiply sprite textures to remove dark edges`
 
+### Active Sub-Slice: Native Visual Quality Repair — Slice 2 Blend Modes
+
+Scope:
+
+- Bring the native renderer's per-layer blend coverage from {Normal, Multiply}
+  toward the Web `canvasBlendMode` 15-mode set so future outfits using
+  Screen/Overlay/etc. render correctly instead of silently degrading to Normal.
+- Stay within wgpu's fixed-function blend capabilities; modes that need
+  conditional/non-linear math degrade visibly to Normal rather than guessing.
+
+Affected surfaces:
+
+- `crates/renderer/src/native_window.rs` — `make_sprite_pipeline` helper,
+  `blend_state_for(mode)` helper, `pipelines: HashMap<BlendMode, RenderPipeline>`
+  field replacing the two hardcoded pipelines, render/bubble pipeline selection
+  via map lookup.
+- `crates/render-bundle/src/schema.rs` — derive `Hash` on `BlendMode` so it can
+  key a `HashMap`.
+- This planning record.
+
+Path/OS compatibility check:
+
+- wgpu blend state is backend-agnostic; the same `BlendComponent` values apply
+  on D3D12, Vulkan, and GL. No OS-specific path or platform dependency change.
+
+Implementation:
+
+1. Derive `Hash` on `BlendMode` (unit variants only, so hashing is trivial and
+   safe).
+2. Add `blend_state_for(mode)` returning a premultiplied-aware `wgpu::BlendState`
+   per mode, with alpha always standard `One / OneMinusSrcAlpha`.
+3. Implement the five modes expressible with fixed-function blend exactly:
+   Normal (`One, OneMinusSrcAlpha`), Multiply (`Dst, OneMinusSrcAlpha`),
+   Screen (`One, OneMinusSrc`), Darken (op=`Min`), Lighten (op=`Max`).
+4. Degrade the eleven modes requiring conditional/non-linear math
+   (Overlay, HardLight, SoftLight, ColorDodge, ColorBurn, Difference, Exclusion,
+   Hue, Saturation, Color, Luminosity) to Normal with an explicit documented
+   match arm, rather than rendering them with a wrong approximation.
+5. Build one pipeline per implemented mode at init; select per sprite via the
+   `HashMap`, falling back to Normal for the degraded modes.
+
+Verification:
+
+- `cargo fmt -p elaina-renderer` — applied.
+- `cargo test -p elaina-renderer --features platform --offline` — 57 passed
+  (no test regression; blend math is GPU-side, verified by build + workspace
+  rather than a CPU unit test).
+- `cargo check --workspace --offline` — clean (exit 0).
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+
+Real-run result:
+
+- Deferred to the consolidated visual-quality real-run after Slice 4. The
+  private outfit only uses Normal (22 layers) and Multiply (1 layer), so Slice 2
+  produces no visible change on the current production character; its value is
+  forward-compatibility with outfits authored with Screen/Overlay/Darken/Lighten.
+
+Startup sync result:
+
+- Deferred to the consolidated build/deploy pass after Slice 4 (renderer-only
+  change; no Tauri shell change).
+
+Rollback/follow-up risks:
+
+- The eleven degraded modes will render as Normal until a custom-shader
+  implementation lands. This is documented in `blend_state_for` and the
+  `pipelines` field comment; it is preferable to a wrong approximation.
+- `BlendMode` now derives `Hash`; this is additive and cannot break existing
+  serde/eq callers.
+- `CUTOVER_ACCEPTED` and `acceptance_closed` remain `false`.
+
+Commit: `feat(renderer): add separable blend-mode pipelines`
+
 ### Active Sub-Slice: Wave 4A Live Stable-Sentence Provider Adapter
 
 Scope:
