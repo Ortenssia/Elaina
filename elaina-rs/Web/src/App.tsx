@@ -45,6 +45,7 @@ export function MainWindow() {
   const windowTarget = window.location.hash.replace(/^#/, "") || null;
   const runtime = useRuntimeSnapshot();
   const [skinRenderRevision, setSkinRenderRevision] = useState(0);
+  const [companionCaptureSuppressed, setCompanionCaptureSuppressed] = useState(false);
   const {
     intimacy,
     runtimeConfig,
@@ -401,6 +402,7 @@ export function MainWindow() {
     mediaBusy,
     visualRoastGrant: settingsController.social.visualRoastGrant,
     showNotice: showSystemNotice,
+    setCaptureSuppressed: setCompanionCaptureSuppressed,
   });
 
   useEffect(() => {
@@ -436,6 +438,7 @@ export function MainWindow() {
     keyboardOpen,
     mascotMood,
     mascotOnlyCapture,
+    companionCaptureSuppressed,
     mediaBusy,
     micActive,
     motionGroup,

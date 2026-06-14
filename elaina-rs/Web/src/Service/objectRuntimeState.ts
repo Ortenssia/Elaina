@@ -49,6 +49,8 @@ export interface ObjectRuntimeEffect {
   turnId?: string;
   voiceLanguage?: string;
   visionSummary?: string;
+  visionFollowUpKind?: string;
+  visionCapturePath?: string;
   asrText?: string;
   capabilityEvent?: {
     phase: "started" | "finished" | "failed" | "cancelled";
@@ -174,7 +176,18 @@ export const applyObjectRuntimeEvent = (
 
     if (role === "media" && eventName === "vision_result") {
       const summary = typeof payload.summary === "string" ? payload.summary : "";
-      return { operationId, role, phase: "delta", visionSummary: summary };
+      const followUpKind =
+        typeof payload.follow_up_kind === "string" ? payload.follow_up_kind : undefined;
+      const capturePath =
+        typeof payload.capture_path === "string" ? payload.capture_path : undefined;
+      return {
+        operationId,
+        role,
+        phase: "delta",
+        visionSummary: summary,
+        visionFollowUpKind: followUpKind,
+        visionCapturePath: capturePath,
+      };
     }
 
     if (role === "memory" && eventName === "consolidated") {
@@ -209,6 +222,10 @@ export const applyObjectRuntimeEvent = (
 
   if (role === "media") {
     state.activeMediaOperationIds.delete(operationId);
+    const followUpKind =
+      typeof payload.follow_up_kind === "string" ? payload.follow_up_kind : undefined;
+    const capturePath =
+      typeof payload.capture_path === "string" ? payload.capture_path : undefined;
     return {
       operationId,
       role,
@@ -216,6 +233,8 @@ export const applyObjectRuntimeEvent = (
       mediaBusy: state.activeMediaOperationIds.size > 0,
       resetThinkingStatus: state.activeMediaOperationIds.size === 0,
       message: phase === "failed" ? objectEventMessage(event) : "",
+      visionFollowUpKind: followUpKind,
+      visionCapturePath: capturePath,
     };
   }
 

@@ -113,6 +113,15 @@ impl super::super::AppRuntime {
     ///
     /// Callers cannot choose the source or origin; both are fixed here.
     pub async fn dispatch_proactive_visual_roast_capture(&self) -> Result<CommandResult> {
+        let (removed, skipped) =
+            crate::service::media::cleanup_stale_captures(std::time::Duration::from_secs(600));
+        if removed > 0 || skipped > 0 {
+            tracing::debug!(
+                removed,
+                skipped,
+                "Proactive capture crash-recovery cleanup completed"
+            );
+        }
         let nested = AppCommand::new(
             new_protocol_id("cmd"),
             PROACTIVE_VISUAL_ROAST_SOURCE,

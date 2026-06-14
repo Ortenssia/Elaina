@@ -79,6 +79,26 @@ impl OpenAiCompatClient {
         tools: Option<&[Value]>,
         max_tokens_override: Option<u32>,
     ) -> Result<Value> {
+        self.chat_agent_with_tool_choice(
+            model,
+            system_prompt,
+            messages,
+            tools,
+            None,
+            max_tokens_override,
+        )
+        .await
+    }
+
+    pub async fn chat_agent_with_tool_choice(
+        &self,
+        model: &str,
+        system_prompt: &str,
+        messages: &[Value],
+        tools: Option<&[Value]>,
+        tool_choice: Option<&Value>,
+        max_tokens_override: Option<u32>,
+    ) -> Result<Value> {
         let mut full_messages = vec![json!({"role": "system", "content": system_prompt})];
         full_messages.extend(messages.iter().cloned());
 
@@ -90,6 +110,9 @@ impl OpenAiCompatClient {
         });
         if let Some(tools) = tools {
             body["tools"] = json!(tools);
+        }
+        if let Some(tool_choice) = tool_choice {
+            body["tool_choice"] = tool_choice.clone();
         }
 
         let resp = self

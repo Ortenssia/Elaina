@@ -34,6 +34,11 @@ import {
   voiceTextOutcomeNotice,
 } from "../src/Service/voiceTextOutcome.ts";
 import { objectCapabilityOperationId } from "../src/Service/objectEvents.ts";
+import {
+  isProactiveRoastFollowUp,
+  TIMED_ROAST_TURN_CONTEXT,
+  visionFollowUpPrompt,
+} from "../src/Service/proactiveVisionRouting.ts";
 
 const run = (...events) =>
   events.reduce(transitionSpeechPlaybackPhase, "idle");
@@ -268,6 +273,14 @@ assert.equal(
   }),
   "cmd-capability-1",
 );
+assert.equal(isProactiveRoastFollowUp("proactive_roast"), true);
+assert.equal(isProactiveRoastFollowUp("manual_vision"), false);
+assert.match(visionFollowUpPrompt("proactive_roast"), /定时围观吐槽/);
+assert.equal(visionFollowUpPrompt("manual_vision"), "回应你刚才看到的画面。");
+assert.deepEqual(TIMED_ROAST_TURN_CONTEXT.tool_policy, {
+  allowed_capabilities: [],
+  max_tool_calls: 0,
+});
 
 const bubbleScroll = { scrollTop: 0, scrollHeight: 480 };
 followLatestBubbleText(bubbleScroll);

@@ -982,3 +982,184 @@ Program commits (Steps 1-6):
 - `b34560c` feat(proactive): wire LifeIntent research and per-turn dialogue policy
 - (this commit) chore(proactive): Step 6 format + closure record
 
+### Closure Remediation Plan - 2026-06-14
+
+Scope:
+
+- Close the production-chain gaps found during the second acceptance review.
+- Preserve the scoped desktop-capture grant and keep desktop capture unavailable
+  as an LLM tool.
+- Do not touch or stage the user-owned `skin_lore.yaml` change.
+
+Affected surfaces:
+
+- Frontend proactive-roast orchestration, vision-event projection/routing,
+  companion capture suppression, dialogue turn context, and maintained checks.
+- OpenAI-compatible agent planning request contract, required-search outcome,
+  proactive LifeIntent runtime configuration, and focused Rust tests.
+- This result record and repository-root `Startup/` artifacts after successful
+  real-run acceptance.
+
+Path / OS compatibility check:
+
+- Capture cleanup remains restricted to the project capture cache.
+- Full-companion capture suppression is a frontend presentation state and does
+  not change the Windows/Linux capture adapters.
+- Forced tool choice is sent only through the existing OpenAI-compatible
+  provider request body; unsupported providers must degrade without unbounded
+  retry.
+
+Implementation steps:
+
+1. Repair visual-roast orchestration:
+   - carry `follow_up_kind` and `capture_path` through the frontend event
+     projection;
+   - route proactive vision summaries to exactly one grounded timed-roast turn;
+   - send every timed roast with the no-tools `timed_roast` context;
+   - clean the screenshot only after the correlated vision result or a
+     terminal failure;
+   - suppress the complete companion presentation before proactive capture;
+   - wire stale-capture recovery into a production entry point.
+2. Repair proactive research:
+   - force the first planning request to `web_search` when required;
+   - distinguish a successful search result from a capability error/degraded
+     result;
+   - inject truthful degraded context into the final response;
+   - load the latest saved proactive-research configuration when creating a
+     LifeIntent action plan.
+3. Add focused regression checks for the production wiring and run the full
+   affected gates.
+4. Build debug and release Tauri artifacts, launch the exact artifact for
+   lifecycle smoke, synchronize successful artifacts to repository `Startup/`,
+   and record limitations for live visual/provider behavior that cannot be
+   observed automatically.
+
+Verification:
+
+```text
+npm --prefix Web run check:speech-lifecycle
+npm --prefix Web run build
+cargo test -p elaina-core service::dialogue -- --nocapture
+cargo test -p elaina-core service::media -- --nocapture
+cargo test -p elaina-core runtime::tests::proactive -- --nocapture
+cargo check --workspace
+cargo build
+cargo build --release
+git diff --check
+```
+
+Real-run plan:
+
+- Launch the exact new Windows Tauri executable and confirm it remains alive.
+- Use maintained executable checks plus runtime/source evidence for correlated
+  visual-roast routing and forced-search/degraded contracts.
+- Do not claim a live successful web search while
+  `ELAINA_SEARCH_BACKEND`/`ELAINA_SEARCH_API_KEY` are unconfigured.
+
+Startup sync plan:
+
+- After successful debug/release builds and lifecycle smoke, replace the
+  repository-root `Startup/elaina-tauri-debug.exe` and
+  `Startup/elaina-tauri.exe` with the exact verified artifacts.
+
+Rollback / follow-up risks:
+
+- Vision result events are asynchronous; correlation must remain bounded to
+  the typed follow-up kind and cache-scoped capture identity.
+- Provider implementations may reject forced tool choice; the turn must
+  continue locally and explicitly avoid fresh-information claims.
+- A full timed desktop-capture observation still requires waiting for the
+  configured interval in a live GUI session.
+
+### Closure Remediation Results - 2026-06-14
+
+Result: IMPLEMENTED AND AUTOMATED GATES PASS. The second-acceptance production
+chain gaps are closed in code. Exact GUI artifact launch and a full timed
+desktop-capture observation remain unclaimed because the required desktop
+launch escalation was rejected by the Codex approval service after its usage
+limit was reached.
+
+Implemented closure:
+
+- Proactive timed roasts now read the proactive OS mode and run only in
+  `companion`; Focus, Quiet, Maintenance, Settings, platform, media-busy, and
+  non-ready states suppress the turn.
+- Every timed roast carries `origin=timed_roast` with an explicit zero-tool
+  policy.
+- Automatic visual roast capture displays a notice, suppresses the complete
+  companion presentation before capture, restores it after capture, and no
+  longer submits an ungrounded duplicate roast.
+- Vision result projection preserves the typed `follow_up_kind` and
+  cache-scoped `capture_path`; proactive results route to exactly one
+  summary-grounded timed roast, while asynchronous vision failure truthfully
+  falls back to a non-visual timed roast. Both asynchronous result paths
+  re-check that the current proactive mode is still `companion` before output.
+- Proactive capture files are cleaned after terminal vision handling in the
+  backend, idempotently cleaned by the frontend after successful result
+  routing, and stale captures are reclaimed before the next proactive capture.
+- Proactive research sends an OpenAI-compatible forced first-tool choice for
+  `web_search`, rejects a non-search first call, and prevents repeat execution
+  of the single-use search/read tools.
+- Required-search success is based on a usable search result rather than mere
+  dispatch. Disabled, unavailable, failed, or unconfigured search results
+  produce a truthful local-context-only final-response constraint.
+- LifeIntent action-plan creation reloads the latest saved runtime config, so
+  proactive research mode changes apply without restart.
+
+Verification results:
+
+- `npm --prefix Web run build` -> PASS, including TypeScript, protocol,
+  window-shell, speech-lifecycle, release-gate, Linux compatibility, core
+  boundary checks, and Vite production build.
+- `cargo check --workspace` -> PASS.
+- `cargo test -p elaina-core --lib` -> PASS: 722 passed, 7 ignored, 0 failed.
+- Focused dialogue, turn-policy, vision follow-up, capture-cleanup, and
+  frontend proactive-routing checks -> PASS.
+- `cargo build -p elaina-tauri` -> PASS.
+- `cargo build --release -p elaina-tauri` -> PASS.
+- `readiness_smoke` with deliberate live-state permission -> PASS,
+  `ready=true`.
+- `v4_release_smoke` with deliberate live-state permission -> PASS,
+  `ready=true`.
+- `lumos_release_smoke` -> PASS, `ready=true`.
+- `git diff --check` -> PASS, with only expected Windows CRLF warnings.
+
+Provider / real-run limits:
+
+- `ELAINA_SEARCH_BACKEND` and `ELAINA_SEARCH_API_KEY` are both unset on this
+  machine. The truthful degraded path is verified; a successful live web
+  search is intentionally not claimed.
+- Launching the exact new release GUI for the planned 30-second lifecycle
+  smoke was attempted, but the required desktop escalation was rejected
+  because the Codex approval service reported its usage limit was reached.
+  This is an acceptance-environment blocker, not an observed application
+  startup failure.
+- A full timed visual-roast interval, visible suppression/capture, and
+  grounded response still require observation in a live GUI session.
+
+Startup sync result: COMPLETE for the successfully built artifacts.
+
+- `target/debug/elaina-tauri.exe` ->
+  `Startup/elaina-tauri-debug.exe`
+  - SHA-256:
+    `F7447536D4156C3F0D13C16829D65A7FDA3180C11A652209B0C677D1A10EF698`
+  - source/deployed match: `true`
+- `target/release/elaina-tauri.exe` ->
+  `Startup/elaina-tauri.exe`
+  - SHA-256:
+    `29088651D4FBC782A338BA3FF8B3EC53FD6E4D85F39422826F58990C30992CF3`
+  - source/deployed match: `true`
+
+Remaining risk:
+
+- Exact GUI artifact lifecycle and the full timer-driven visual-roast
+  observation remain the only unexecuted acceptance items.
+- Live successful proactive web research remains unavailable until a search
+  backend and API key are configured.
+- The pre-existing user-owned `skin_lore.yaml` change remains untouched and
+  excluded from staging and commits.
+
+Closure commit name:
+
+- `fix(proactive): close visual roast and research acceptance gaps`
+

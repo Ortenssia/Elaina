@@ -14,9 +14,12 @@ const MAX_ITERATIONS: usize = 3;
 pub struct ToolPlanningResult {
     pub executed_tool_calls: usize,
     /// Capability short names executed during the planning loop, in
-    /// execution order. Used to resolve the required-first-tool outcome
-    /// for bounded proactive-research turns.
+    /// execution order.
     pub executed_tool_names: Vec<String>,
+    /// Capability short names whose dispatch returned a usable result.
+    /// Required-first-tool outcomes use this list so disabled/degraded
+    /// search backends are never reported as successful research.
+    pub successful_tool_names: Vec<String>,
 }
 
 impl ToolPlanningResult {
@@ -24,6 +27,7 @@ impl ToolPlanningResult {
         Self {
             executed_tool_calls: 0,
             executed_tool_names: Vec::new(),
+            successful_tool_names: Vec::new(),
         }
     }
 }
@@ -41,6 +45,59 @@ pub fn budget_exhausted(executed_tool_calls: usize, max_tool_calls: Option<u32>)
         Some(budget) => (executed_tool_calls as u32) >= budget,
         None => false,
     }
+}
+
+fn normalized_tool_name(name: &str) -> &str {
+    name.strip_prefix("capability.").unwrap_or(name)
+}
+
+pub fn forced_tool_choice(required_first_tool: Option<&str>) -> Option<Value> {
+    required_first_tool.map(|name| {
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": normalized_tool_name(name)
+            }
+        })
+    })
+}
+
+pub fn tool_name_matches(left: &str, right: &str) -> bool {
+    normalized_tool_name(left) == normalized_tool_name(right)
+}
+
+pub fn single_use_tool_already_executed(
+    name: &str,
+    single_use_tools: &[String],
+    executed_tool_names: &[String],
+) -> bool {
+    single_use_tools
+        .iter()
+        .any(|single_use| tool_name_matches(name, single_use))
+        && executed_tool_names
+            .iter()
+            .any(|executed| tool_name_matches(name, executed))
+}
+
+pub fn tool_result_succeeded(name: &str, tool_result: &str) -> bool {
+    if tool_result.trim().is_empty() {
+        return false;
+    }
+    if !tool_name_matches(name, "web_search") {
+        return true;
+    }
+    let lower = tool_result.trim_start().to_ascii_lowercase();
+    ![
+        "web search is disabled",
+        "unsupported search backend",
+        "brave search is selected but",
+        "error executing web search",
+        "error building http client",
+        "error executing search request",
+        "error parsing search response",
+    ]
+    .iter()
+    .any(|marker| lower.starts_with(marker))
 }
 
 /// Run a bounded non-streaming planning loop that executes governed tool calls.
@@ -91,6 +148,8 @@ pub async fn prepare_agent_messages_with_tools_and_route(
         dispatch_tool,
         model_route,
         None,
+        None,
+        &[],
     )
     .await
 }
@@ -113,6 +172,8 @@ pub async fn prepare_agent_messages_with_tools_bounded(
     dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
     model_route: Option<&str>,
     max_tool_calls: Option<u32>,
+    required_first_tool: Option<&str>,
+    single_use_tools: &[String],
 ) -> Result<ToolPlanningResult> {
     run_bounded_planning(
         config,
@@ -123,6 +184,8 @@ pub async fn prepare_agent_messages_with_tools_bounded(
         dispatch_tool,
         model_route,
         max_tool_calls,
+        required_first_tool,
+        single_use_tools,
     )
     .await
 }
@@ -136,6 +199,8 @@ async fn run_bounded_planning(
     dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
     model_route: Option<&str>,
     max_tool_calls: Option<u32>,
+    required_first_tool: Option<&str>,
+    single_use_tools: &[String],
 ) -> Result<ToolPlanningResult> {
     // Resolve model route from profile, fall back to reason_primary
     let route = match model_route.unwrap_or("reason_primary") {
@@ -163,9 +228,31 @@ async fn run_bounded_planning(
             break;
         }
 
-        let response = client
-            .chat_agent(&route.model, system_prompt, messages, tools, None)
-            .await?;
+        let first_tool_choice = if result.executed_tool_calls == 0 {
+            forced_tool_choice(required_first_tool)
+        } else {
+            None
+        };
+        let response = match client
+            .chat_agent_with_tool_choice(
+                &route.model,
+                system_prompt,
+                messages,
+                tools,
+                first_tool_choice.as_ref(),
+                None,
+            )
+            .await
+        {
+            Ok(response) => response,
+            Err(error) if first_tool_choice.is_some() => {
+                tracing::warn!(
+                    "Provider rejected required-first-tool planning request; degrading locally: {error}"
+                );
+                return Ok(result);
+            }
+            Err(error) => return Err(error),
+        };
 
         let message = response["choices"][0]["message"].clone();
         if message.is_null() {
@@ -186,10 +273,42 @@ async fn run_bounded_planning(
             let func = &tc["function"];
             let name = func["name"].as_str().unwrap_or("");
             let args = func["arguments"].as_str().unwrap_or("{}");
+            if result.executed_tool_calls == 0 {
+                if let Some(required) = required_first_tool {
+                    if !tool_name_matches(name, required) {
+                        result.executed_tool_calls += 1;
+                        messages.push(serde_json::json!({
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "content": format!(
+                                "Tool policy rejected '{name}': the first tool must be '{}'.",
+                                normalized_tool_name(required)
+                            ),
+                        }));
+                        return Ok(result);
+                    }
+                }
+            }
+            if single_use_tool_already_executed(name, single_use_tools, &result.executed_tool_names)
+            {
+                result.executed_tool_calls += 1;
+                messages.push(serde_json::json!({
+                    "role": "tool",
+                    "tool_call_id": tc["id"],
+                    "content": format!(
+                        "Tool policy rejected repeated single-use tool '{}'.",
+                        normalized_tool_name(name)
+                    ),
+                }));
+                continue;
+            }
             let tool_result = dispatch_tool(name, args).await;
             result.executed_tool_calls += 1;
             if !name.is_empty() {
                 result.executed_tool_names.push(name.to_string());
+                if tool_result_succeeded(name, &tool_result) {
+                    result.successful_tool_names.push(name.to_string());
+                }
             }
             messages.push(serde_json::json!({
                 "role": "tool",
@@ -291,6 +410,7 @@ mod tests {
     fn tool_planning_result_records_executed_tool_names() {
         let mut result = ToolPlanningResult::new();
         assert!(result.executed_tool_names.is_empty());
+        assert!(result.successful_tool_names.is_empty());
         assert_eq!(result.executed_tool_calls, 0);
 
         result.executed_tool_calls += 1;
@@ -303,5 +423,53 @@ mod tests {
             result.executed_tool_names,
             vec!["web_search".to_string(), "read_web_page".to_string()]
         );
+    }
+
+    #[test]
+    fn forced_choice_uses_short_function_name() {
+        assert_eq!(
+            forced_tool_choice(Some("capability.web_search")),
+            Some(serde_json::json!({
+                "type": "function",
+                "function": { "name": "web_search" }
+            }))
+        );
+        assert_eq!(forced_tool_choice(None), None);
+    }
+
+    #[test]
+    fn single_use_tool_rejects_repeated_search() {
+        assert!(single_use_tool_already_executed(
+            "web_search",
+            &[
+                "capability.web_search".into(),
+                "capability.read_web_page".into()
+            ],
+            &["web_search".into()],
+        ));
+        assert!(!single_use_tool_already_executed(
+            "read_web_page",
+            &[
+                "capability.web_search".into(),
+                "capability.read_web_page".into()
+            ],
+            &["web_search".into()],
+        ));
+    }
+
+    #[test]
+    fn disabled_search_is_not_successful_research() {
+        assert!(!tool_result_succeeded(
+            "web_search",
+            "Web search is disabled by default. Set ELAINA_SEARCH_BACKEND=brave."
+        ));
+        assert!(tool_result_succeeded(
+            "web_search",
+            "1. Example result\nhttps://example.com"
+        ));
+        assert!(tool_result_succeeded(
+            "web_search",
+            "Title: API key error handling\nSummary: A legitimate result snippet."
+        ));
     }
 }

@@ -712,6 +712,19 @@ impl DialogueService {
                 .tool_policy
                 .as_ref()
                 .map(|policy| policy.max_tool_calls);
+            let required_first_tool = turn_context
+                .tool_policy
+                .as_ref()
+                .and_then(|policy| policy.require_first_tool.as_deref());
+            let single_use_tools = if required_first_tool.is_some() {
+                turn_context
+                    .tool_policy
+                    .as_ref()
+                    .map(|policy| policy.allowed_capabilities.clone())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             let tool_schemas = governed_tool_schemas_for_turn(&narrowed_tools, user_prompt);
 
             let planning_result =
@@ -736,9 +749,11 @@ impl DialogueService {
                     },
                     active_model_route.as_deref(),
                     turn_budget,
+                    required_first_tool,
+                    &single_use_tools,
                 )
                 .await?;
-            let tool_executed = planning_result.executed_tool_calls > 0;
+            let tool_executed = !planning_result.executed_tool_names.is_empty();
             // Resolve the required-first-tool outcome for proactive-research
             // turns so the caller can report a truthful degraded result
             // instead of claiming fresh information when the search did not
@@ -746,10 +761,19 @@ impl DialogueService {
             let required_outcome =
                 crate::service::dialogue::turn_policy::resolve_required_tool_outcome(
                     turn_context.tool_policy.as_ref(),
-                    &planning_result.executed_tool_names,
+                    &planning_result.successful_tool_names,
                 );
+            if required_outcome
+                == crate::service::dialogue::turn_policy::RequiredToolOutcome::RequiredDegraded
+            {
+                messages.push(serde_json::json!({
+                    "role": "system",
+                    "content": "Required proactive web research was unavailable or unsuccessful. Answer only from local context, say that current web information could not be verified, and do not claim freshness or successful browsing."
+                }));
+            }
             tracing::debug!(
                 executed_tool_calls = planning_result.executed_tool_calls,
+                successful_tool_names = ?planning_result.successful_tool_names,
                 required_outcome = ?required_outcome,
                 turn_origin = ?turn_context.origin,
                 "Governed dialogue planning completed; starting final response stream"

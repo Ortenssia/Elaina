@@ -90,9 +90,22 @@ export interface LoreEntry {
 
 export type LoreUpsertPayload = LoreEntry;
 
+export interface DialogueTurnToolPolicy {
+  allowed_capabilities: string[];
+  max_tool_calls: number;
+  require_first_tool?: string;
+}
+
+export interface DialogueTurnContext {
+  origin: "direct" | "timed_roast" | "idle_greeting" | "life_intent" | "vision";
+  proactive_kind?: string;
+  tool_policy?: DialogueTurnToolPolicy;
+}
+
 export interface DialogueTextOptions {
   audioContext?: string;
   sessionId?: string;
+  turnContext?: DialogueTurnContext;
   visionContext?: string;
 }
 
@@ -1483,6 +1496,7 @@ export const commandBus = {
     const visionContext = options.visionContext?.trim();
     if (audioContext) payload.audio_context = audioContext;
     if (sessionId) payload.session_id = sessionId;
+    if (options.turnContext) payload.turn_context = options.turnContext;
     if (visionContext) payload.vision_context = visionContext;
     return dispatchProtocolCommand("engine.dialogue", "dialogue_send_text", payload, "turn").then(
       () => undefined,

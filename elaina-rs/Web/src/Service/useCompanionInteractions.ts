@@ -6,6 +6,7 @@ import type { AudioStopReason } from "./audio";
 import { shouldArmLongHoverGreeting } from "./hoverGreetingPolicy";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 import { getRandomOpening, findAuthoritativeMatch, warmupOpeningPool } from "./openingGenerator";
+import { TIMED_ROAST_TURN_CONTEXT } from "./proactiveVisionRouting";
 
 interface CompanionInteractionAudio {
   playWav: (wavPath: string, callbacks?: CompanionAudioPlaybackCallbacks) => void;
@@ -49,6 +50,8 @@ interface UseCompanionInteractionsParams {
   visualRoastGrant: { granted: boolean } | null;
   /** Visible-notice helper used before automatic capture and on failure. */
   showNotice: (text: string, durationMs?: number) => void;
+  /** Fully suppress the companion UI while an automatic desktop capture runs. */
+  setCaptureSuppressed: (suppressed: boolean) => void;
 }
 
 export const useCompanionInteractions = ({
@@ -73,6 +76,7 @@ export const useCompanionInteractions = ({
   mediaBusy,
   visualRoastGrant,
   showNotice,
+  setCaptureSuppressed,
 }: UseCompanionInteractionsParams) => {
   const longHoverGreetingShownRef = useRef(false);
 
@@ -179,6 +183,7 @@ export const useCompanionInteractions = ({
       void commandBus
         .sendDialogueText(
           `请进行一次定时围观吐槽，风格=${runtimeConfig.companion.roast.style}，长度=${runtimeConfig.companion.roast.length}。不要等待用户提问，直接评价当前状态或桌面陪伴氛围。`,
+          { turnContext: TIMED_ROAST_TURN_CONTEXT },
         )
         .catch((err) => {
           setStatusText("ready");
@@ -191,8 +196,12 @@ export const useCompanionInteractions = ({
       showNotice("定时围观吐槽：我要看一眼桌面啦，看完马上删除截图。", 3500);
       let capturePath: string | null = null;
       try {
+        await new Promise((resolve) => window.setTimeout(resolve, 450));
+        setCaptureSuppressed(true);
+        await new Promise((resolve) => window.setTimeout(resolve, 180));
         const captureResult = await commandBus.dispatchProactiveVisualRoastCapture();
         capturePath = (captureResult.payload.path as string | undefined) ?? null;
+        setCaptureSuppressed(false);
         if (!captureResult.ok || !capturePath) {
           // Capture failed (grant revoked, platform unsupported, etc.).
           // Fall back truthfully to a non-visual roast — do not claim to
@@ -211,46 +220,43 @@ export const useCompanionInteractions = ({
           follow_up_kind: "proactive_roast",
           capture_path: capturePath,
         });
-        // Note: the actual roast prompt is sent once the vision summary
-        // result event arrives and is correlated by follow_up_kind. For
-        // the text-roast fallback path we submit directly here. Because
-        // we cannot block on the async vision event in this timer, the
-        // proactive-roast follow-up is currently submitted as a plain
-        // roast; the full vision-summary grounding depends on the live
-        // event-routing that Step 4 real-run verifies. We still clean up
-        // the capture truthfully below.
-        textOnlyRoast();
       } catch (err) {
+        setCaptureSuppressed(false);
         console.error("Proactive visual roast failed:", err);
         showNotice("围观吐槽的视觉分析失败，改为普通吐槽。", 3000);
-        textOnlyRoast();
-      } finally {
-        // Always clean up the temporary capture after terminal handling,
-        // on success, failure, and cancellation. The backend rejects any
-        // path outside the project capture cache.
         if (capturePath) {
           try {
             await commandBus.cleanupCapture(capturePath);
-          } catch (err) {
-            console.error("Proactive capture cleanup failed:", err);
+          } catch (cleanupError) {
+            console.error("Proactive capture cleanup failed:", cleanupError);
           }
         }
+        textOnlyRoast();
+      }
+    };
+
+    const runTimedRoast = async () => {
+      // Readiness + proactive-mode gates.
+      if (submissionLocked || statusText !== "ready") return;
+      if (showPlatform || mediaBusy || settingsOpen) return;
+      try {
+        const proactiveOs = await commandBus.getProactiveOs();
+        if (proactiveOs.current_mode !== "companion") return;
+      } catch (err) {
+        console.warn("Timed roast skipped because proactive mode could not be read:", err);
+        return;
+      }
+
+      const visualEnabled = visualRoastGrant?.granted === true;
+      if (visualEnabled) {
+        await runVisualRoast();
+      } else {
+        textOnlyRoast();
       }
     };
 
     const timer = window.setInterval(() => {
-      // Readiness + proactive-mode gates.
-      if (submissionLocked || statusText !== "ready") return;
-      // Focus/Quiet / platform / media / Settings gates suppress visual
-      // capture and low-priority proactive turns.
-      if (showPlatform || mediaBusy || settingsOpen) return;
-
-      const visualEnabled = visualRoastGrant?.granted === true;
-      if (visualEnabled) {
-        void runVisualRoast();
-      } else {
-        textOnlyRoast();
-      }
+      void runTimedRoast();
     }, intervalMinutes * 60_000);
     return () => window.clearInterval(timer);
   }, [
@@ -262,6 +268,7 @@ export const useCompanionInteractions = ({
     settingsOpen,
     visualRoastGrant,
     showNotice,
+    setCaptureSuppressed,
   ]);
 
   useEffect(() => {

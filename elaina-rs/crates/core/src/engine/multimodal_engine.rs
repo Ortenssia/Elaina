@@ -426,6 +426,11 @@ impl MultimodalEngine {
                                 image_paths,
                                 follow_up,
                             } => {
+                                let proactive_capture_path =
+                                    (follow_up.follow_up_kind
+                                        == crate::service::vision::follow_up::VisionFollowUpKind::ProactiveRoast)
+                                        .then(|| follow_up.capture_path.clone())
+                                        .flatten();
                                 let op_bus = event_bus.with_context(
                                     "engine.multimodal",
                                     Some("ui.frontend".into()),
@@ -460,7 +465,9 @@ impl MultimodalEngine {
                                             &causation_id,
                                             serde_json::json!({
                                                 "capability_id": "capability.vision_analysis",
-                                                "summary": summary
+                                                "summary": summary,
+                                                "follow_up_kind": follow_up.follow_up_kind.as_str(),
+                                                "capture_path": follow_up.capture_path
                                             }),
                                             None,
                                         );
@@ -473,9 +480,19 @@ impl MultimodalEngine {
                                             &correlation_id,
                                             &causation_id,
                                             serde_json::json!({
-                                                "capability_id": "capability.vision_analysis"
+                                                "capability_id": "capability.vision_analysis",
+                                                "follow_up_kind": follow_up.follow_up_kind.as_str(),
+                                                "capture_path": follow_up.capture_path
                                             }),
                                             Some(ProtocolError::from(&e)),
+                                        );
+                                    }
+                                }
+                                if let Some(path) = proactive_capture_path {
+                                    if let Err(error) = crate::service::media::cleanup_capture(&path) {
+                                        tracing::warn!(
+                                            capture_path = %path,
+                                            "Failed to clean proactive vision capture after terminal handling: {error}"
                                         );
                                     }
                                 }

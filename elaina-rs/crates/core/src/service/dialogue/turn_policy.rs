@@ -195,7 +195,7 @@ impl DialogueTurnContext {
 pub enum RequiredToolOutcome {
     /// No required-first-tool was set for the turn.
     NotRequired,
-    /// A required tool was set and at least one matching tool executed.
+    /// A required tool was set and at least one matching tool succeeded.
     RequiredUsed,
     /// A required tool was set but the turn did not execute it (provider
     /// rejected forced tool choice, search backend unavailable, budget
@@ -258,7 +258,7 @@ pub fn intersect_tools_with_policy<'a>(
 /// Resolve the required-first-tool outcome after the planning loop.
 ///
 /// `executed_tool_capability_ids` is the list of capability ids (full or
-/// short form) that the chat-runner actually executed for the turn.
+/// short form) whose chat-runner dispatch returned a usable result.
 pub fn resolve_required_tool_outcome(
     policy: Option<&DialogueTurnToolPolicy>,
     executed_tool_capability_ids: &[String],

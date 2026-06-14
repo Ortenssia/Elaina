@@ -252,12 +252,22 @@ impl super::AppRuntime {
                 continue;
             }
 
+            let current_config =
+                crate::infra::loader::config::load_runtime_config(
+                    &crate::infra::loader::paths::get_config_dir(),
+                )
+                .unwrap_or_else(|error| {
+                    tracing::warn!(
+                        "Failed to reload proactive topic research config; using startup snapshot: {error}"
+                    );
+                    self.config.clone()
+                });
             let plan = self.action_plans.create_for_task(
                 plan_id.clone(),
                 &task,
                 Some(life_intent_action_steps(
                     &intent,
-                    &self.config.companion.proactive_topic_research,
+                    &current_config.companion.proactive_topic_research,
                 )),
                 None,
             );

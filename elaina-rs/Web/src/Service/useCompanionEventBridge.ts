@@ -9,6 +9,11 @@ import {
 import { acceptsVoiceTextOutcome, voiceTextOutcomeNotice } from "./voiceTextOutcome";
 import type { TtsServiceStatus } from "./tts";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
+import {
+  isProactiveRoastFollowUp,
+  TIMED_ROAST_TURN_CONTEXT,
+  visionFollowUpPrompt,
+} from "./proactiveVisionRouting";
 
 interface CompanionDialogueStreamController {
   appendJa: (text: string) => void;
@@ -129,6 +134,24 @@ export const useCompanionEventBridge = ({
   const finishPendingDialogueTurn = (voiceOverride?: VoiceTextOverride) => {
     resetVoiceTextGate();
     finishDialogueTurn(true, voiceOverride);
+  };
+
+  const submitProactiveTimedRoast = async (
+    promptText: string,
+    noticeText: string,
+    visionContext?: string,
+  ) => {
+    try {
+      const proactiveOs = await commandBus.getProactiveOs();
+      if (proactiveOs.current_mode !== "companion") return;
+      showSystemNotice(noticeText, 2500);
+      await commandBus.sendDialogueText(promptText, {
+        turnContext: TIMED_ROAST_TURN_CONTEXT,
+        visionContext,
+      });
+    } catch (err) {
+      console.warn("Proactive timed roast follow-up skipped:", err);
+    }
   };
 
   const trackObjectEvent = (event: ObjectEventEnvelope) => {
@@ -339,15 +362,39 @@ export const useCompanionEventBridge = ({
     if (effect.visionSummary !== undefined) {
       const visionContext = effect.visionSummary.trim();
       if (visionContext) {
-        const promptText = "回应你刚才看到的画面。";
-        showSystemNotice("我看到了，正在整理回应。", 2500);
-        if (submitUserPrompt) {
+        const promptText = visionFollowUpPrompt(effect.visionFollowUpKind);
+        const proactiveRoast = isProactiveRoastFollowUp(effect.visionFollowUpKind);
+        if (proactiveRoast) {
+          void submitProactiveTimedRoast(promptText, "看完啦，正在整理围观吐槽。", visionContext);
+        } else if (submitUserPrompt) {
+          showSystemNotice("我看到了，正在整理回应。", 2500);
           void submitUserPrompt(promptText, { visionContext });
         } else {
+          showSystemNotice("我看到了，正在整理回应。", 2500);
           void commandBus.sendDialogueText(promptText, { visionContext });
         }
       }
+      if (effect.visionCapturePath) {
+        void commandBus.cleanupCapture(effect.visionCapturePath).catch((err) => {
+          console.error("Vision capture cleanup failed:", err);
+        });
+      }
       setMediaBusy(false);
+    }
+    if (
+      effect.role === "media"
+      && (effect.phase === "failed" || effect.phase === "cancelled")
+      && isProactiveRoastFollowUp(effect.visionFollowUpKind)
+    ) {
+      void submitProactiveTimedRoast(
+        "请进行一次简短、友善的定时围观吐槽。视觉分析未成功，不要声称看到了桌面。",
+        "围观吐槽的视觉分析失败，改为普通吐槽。",
+      );
+      if (effect.visionCapturePath) {
+        void commandBus.cleanupCapture(effect.visionCapturePath).catch((err) => {
+          console.error("Proactive vision capture cleanup failed:", err);
+        });
+      }
     }
 
     if (typeof effect.submissionLocked === "boolean") setSubmissionLocked(effect.submissionLocked);

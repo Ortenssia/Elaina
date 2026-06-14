@@ -27,6 +27,7 @@ interface UseCompanionStageBindingParams {
   keyboardOpen: boolean;
   mascotMood: string;
   mascotOnlyCapture: boolean;
+  companionCaptureSuppressed: boolean;
   mediaBusy: boolean;
   micActive: boolean;
   motionGroup: string;
@@ -78,6 +79,7 @@ export const useCompanionStageBinding = ({
   keyboardOpen,
   mascotMood,
   mascotOnlyCapture,
+  companionCaptureSuppressed,
   mediaBusy,
   micActive,
   motionGroup,
@@ -135,6 +137,7 @@ export const useCompanionStageBinding = ({
     keyboardOpen,
     mascotMood,
     mascotOnlyCapture,
+    companionCaptureSuppressed,
     mediaBusy,
     micActive,
     motionGroup,

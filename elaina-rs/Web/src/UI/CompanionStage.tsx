@@ -29,6 +29,7 @@ export interface CompanionStageModel {
   keyboardOpen: boolean;
   mascotMood: string;
   mascotOnlyCapture: boolean;
+  companionCaptureSuppressed: boolean;
   mediaBusy: boolean;
   micActive: boolean;
   motionGroup: string;
@@ -403,6 +404,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     skinRenderRevision,
     mascotMood,
     mascotOnlyCapture,
+    companionCaptureSuppressed,
     mediaBusy,
     micActive,
     motionGroup,
@@ -517,7 +519,7 @@ export default function CompanionStage(props: CompanionStageProps) {
   }, []);
   useRegisterHitRegion("camera_preview", cameraOpen, getCameraRegions);
 
-  return (
+  return companionCaptureSuppressed ? null : (
     <>
       {isLayoutEditable && !mascotOnlyCapture && (
         <div className="fixed top-4 right-4 z-[10000] flex gap-2 pointer-events-auto">
