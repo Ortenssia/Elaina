@@ -3033,3 +3033,72 @@ Remaining risks/follow-up:
   the flip; that decision is recorded at flip time, not now.
 
 Commit: this slice.
+
+### Slice 11: Open PSD Expression Evolution
+
+Status: **Declared optional capability contracts done; per-capability
+implementations deferred (each is a separate reviewable commit post-cutover).**
+Sprite-only bundles remain fully supported (verified).
+
+Changed:
+
+- `elaina-rs/crates/render-bundle/src/expression.rs` (new) — the declared
+  optional-expression contracts:
+  - `ExpressionCapability` enum (`PivotsConstraints`/`ParameterMappings`/
+    `DeformableMesh`/`Bones`/`SpringPhysics`/`PhonemeMouthShapes`/
+    `ExpressionBlend`) with stable snake_case names.
+  - Typed payloads: `MeshDeformation` (+ `MeshBinding`), `Bone`,
+    `SpringPhysics`, `PhonemeMouthShape`, `ExpressionBlendBinding`, and
+    `OptionalExpressionPayload` (every field optional; empty fields are
+    skipped on serialization).
+  - `declared_capabilities()` parses a bundle's `OptionalExpression` list,
+    dedupes, and skips undeclared/unknown.
+  - `sprite_only_bundle_is_valid()` enforces the planning record's "sprite-
+    only bundles remain fully supported and attractive" guarantee: every node
+    is a Sprite and the optional payload is empty.
+- `elaina-rs/crates/render-bundle/src/lib.rs` — registered `expression`.
+
+Verified:
+
+- `cargo test -p elaina-render-bundle expression` — 6 new tests pass:
+  capability name round-trip, declared-capabilities dedupe/skip-undeclared,
+  sprite-only-with-empty-payload valid, bundle-with-optional-payload not
+  sprite-only, mesh deformation round-trip, optional payload skips empty
+  fields on serialize.
+- `cargo check --workspace` — passed.
+- `cargo fmt -p elaina-render-bundle -- --check` — clean.
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+- The Slice 3 `compile_current_outfit` example still compiles the real `私服`
+  bundle to a sprite-only bundle (the `expression` module is additive and the
+  compiler does not populate optional capabilities from cache-v3 source).
+
+Real-run result: **Deferred to maintainer / future per-capability commits.**
+Slice 11's acceptance compares plain PSD sprite bundles and progressively
+enhanced bundles, validates degraded behavior when a bundle does not provide
+advanced capabilities, and measures each capability's performance and visual
+quality against the native-cutover budgets. The declared contracts that
+enable those comparisons are delivered; the actual mesh/bone/physics/phoneme
+implementations are individually reviewable future commits, each gated on not
+regressing the idle/memory budgets and not requiring a proprietary runtime.
+
+Startup sync result: not applicable (no Windows Tauri binary rebuild; pure
+schema-extension module in `elaina-render-bundle`, default Tauri binary
+unchanged).
+
+Problems encountered: none. The module is additive and the compiler is
+unchanged; sprite-only bundles compile exactly as before.
+
+Remaining risks/follow-up:
+
+- Implementing each capability (mesh deformation solver, bone skinning, spring
+  physics integration, phoneme mouth atlas, expression blend tree) is a
+  separate per-capability commit post-cutover. Each must reject proprietary
+  runtime dependencies and not regress the agreed idle/memory budgets.
+- PSD-side metadata authoring (so artists can attach mesh/bone/physics data to
+  selected layers without rebuilding the character in another editor) is
+  character-production tooling follow-up.
+- The compiler does not yet populate `OptionalExpressionPayload` from source;
+  that lands per-capability as each capability's source format is defined.
+
+Commit: this slice (declared contracts). Per-capability implementations are
+future commits, each independently reviewable.

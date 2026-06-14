@@ -24,6 +24,7 @@
 
 pub mod compiler;
 pub mod error;
+pub mod expression;
 pub mod schema;
 pub mod validator;
 
