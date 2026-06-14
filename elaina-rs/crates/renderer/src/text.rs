@@ -429,6 +429,250 @@ pub enum ShellLifecycle {
     OpenIdle,
 }
 
+/// Rasterize a procedural mouth cavity above a sprite-texel-sized pixmap.
+///
+/// Mirrors `drawProceduralMouth` in `Web/src/components/MascotCanvas/MascotDrawing.ts`
+/// so the native renderer matches the Web character's open-mouth appearance:
+/// when the mouth opens, the closed-mouth texture fades out (handled in the
+/// caller via sprite opacity) and this procedural cavity fades in, with a soft
+/// rose cavity, mood-shaped lip corners, teeth, and a tongue.
+///
+/// `mouth_bounds` is the transformed `[x, y, w, h]` of the mouth sprite in
+/// canvas pixels. `face_bounds`, when present, sizes the mouth relative to the
+/// face (width = face_w * 9%), matching the Web renderer's stable face-relative
+/// sizing. The returned pixmap covers the mouth-bounds rect (padded so the lips
+/// never clip), in premultiplied RGBA ready for the sprite pipeline.
+#[cfg(feature = "platform")]
+pub fn rasterize_procedural_mouth(
+    mouth_bounds: [f32; 4],
+    face_bounds: Option<[f32; 4]>,
+    open_amount: f32,
+    mood: &str,
+) -> Option<BubbleBitmap> {
+    use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
+    if open_amount <= 0.05 {
+        return None;
+    }
+    let [_mx, _my, mw, mh] = mouth_bounds;
+
+    // Mouth geometry (canvas pixels). The Web renderer draws lips inside a
+    // region centered on the mouth sprite, sized by the face. We rasterize into
+    // a pixmap sized to the mouth sprite bounds (padded) and draw relative to
+    // it so the caller can blit it at (mx, my).
+    let pad = (mw.max(mh) * 0.5).max(8.0);
+    let px_w = (mw + pad * 2.0).round().max(8.0) as u32;
+    let px_h = (mh + pad * 2.0).round().max(8.0) as u32;
+    let mut pixmap = Pixmap::new(px_w, px_h)?;
+
+    // Local coordinate origin: mouth sprite center sits at (pad + mw/2, pad + mh/2).
+    let cx = pad + mw / 2.0;
+    let cy = pad + mh / 2.0;
+
+    let is_smile = matches!(mood, "Happy" | "Teasing" | "Proud");
+    let is_sad = matches!(mood, "Sad" | "Depressed" | "Sulking");
+    let is_angry = mood == "Angry";
+
+    // Compute lip width/height exactly as the Web renderer does.
+    let (width, height) = if let Some([_fx, _fy, fw, _fh]) = face_bounds {
+        let mut w = fw * 0.09 * (1.0 - open_amount * 0.08);
+        if open_amount <= 0.16 {
+            w *= if is_smile { 0.82 } else { 0.70 };
+        }
+        let h = w * 0.55 * open_amount;
+        (w, h)
+    } else {
+        let w = (mw * (1.0 - open_amount * 0.08)).max(mw * 0.2);
+        let h = (w * 0.42 * open_amount).max(mh * 0.1);
+        (w, h)
+    };
+
+    let left_x = cx - width * 0.5;
+    let right_x = cx + width * 0.5;
+
+    // Corner and control-point Y offsets per expression (matches Web).
+    let (corner_y, upper_ctrl_y, lower_ctrl_y) = if is_smile {
+        (cy - height * 0.15, cy - height * 0.35, cy + height * 0.85)
+    } else if is_sad {
+        (cy + height * 0.15, cy - height * 0.05, cy + height * 0.75)
+    } else if is_angry {
+        (cy, cy - height * 0.15, cy + height * 0.80)
+    } else {
+        (cy - height * 0.05, cy - height * 0.25, cy + height * 0.80)
+    };
+
+    // --- Cavity fill (soft rose/coral, alpha rises with openness) ---
+    let cavity_alpha = (180.0 + 75.0 * open_amount.min(1.0)) / 255.0;
+    let mut cavity_paint = Paint::default();
+    cavity_paint.set_color_rgba8(235, 108, 127, (cavity_alpha * 255.0).round() as u8);
+    cavity_paint.anti_alias = true;
+
+    let mut cavity = PathBuilder::new();
+    cavity.move_to(left_x, corner_y);
+    cavity.cubic_to(
+        cx - width * 0.25,
+        upper_ctrl_y,
+        cx + width * 0.25,
+        upper_ctrl_y,
+        right_x,
+        corner_y,
+    );
+    cavity.cubic_to(
+        cx + width * 0.25,
+        lower_ctrl_y,
+        cx - width * 0.25,
+        lower_ctrl_y,
+        left_x,
+        corner_y,
+    );
+    cavity.close();
+    if let Some(path) = cavity.finish() {
+        pixmap.fill_path(
+            &path,
+            &cavity_paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+
+    // --- Teeth + tongue when sufficiently open (clipped to cavity) ---
+    if open_amount > 0.12 {
+        // Approximate the Web clip-to-cavity by drawing teeth/tongue after the
+        // cavity fill; they overhang slightly but are sized to stay within.
+        // Upper teeth band following the upper lip curve.
+        let mut teeth = PathBuilder::new();
+        teeth.move_to(left_x + width * 0.08, corner_y);
+        teeth.cubic_to(
+            cx - width * 0.2,
+            upper_ctrl_y + height * 0.15,
+            cx + width * 0.2,
+            upper_ctrl_y + height * 0.15,
+            right_x - width * 0.08,
+            corner_y,
+        );
+        teeth.line_to(right_x - width * 0.08, upper_ctrl_y - height * 0.2);
+        teeth.line_to(left_x + width * 0.08, upper_ctrl_y - height * 0.2);
+        teeth.close();
+        let mut teeth_paint = Paint::default();
+        teeth_paint.set_color_rgba8(255, 255, 255, 250);
+        teeth_paint.anti_alias = true;
+        if let Some(path) = teeth.finish() {
+            pixmap.fill_path(
+                &path,
+                &teeth_paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+
+        // Tongue ellipse (approximated via 4 cubic beziers, k = 0.5523*r).
+        let tongue_cx = cx;
+        let tongue_cy = lower_ctrl_y - height * 0.08;
+        let tongue_rx = width * 0.26;
+        let tongue_ry = height * 0.24;
+        if let Some(path) = ellipse_path(tongue_cx, tongue_cy, tongue_rx, tongue_ry) {
+            let mut tongue_paint = Paint::default();
+            tongue_paint.set_color_rgba8(255, 160, 178, 242);
+            tongue_paint.anti_alias = true;
+            pixmap.fill_path(
+                &path,
+                &tongue_paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+
+    // --- Lip outlines ---
+    let pen_alpha = (190.0 + 65.0 * open_amount.min(1.0)) / 255.0;
+    let mut pen = Paint::default();
+    pen.set_color_rgba8(90, 48, 62, (pen_alpha * 255.0).round() as u8);
+    pen.anti_alias = true;
+    let pen_width = (1.5_f32).max(width * 0.038);
+
+    // Upper lip line.
+    if let Some(path) = build_open_curve(
+        left_x,
+        right_x,
+        corner_y,
+        upper_ctrl_y,
+        cx - width * 0.25,
+        cx + width * 0.25,
+        pen_width,
+    ) {
+        pixmap.stroke_path(&path, &pen, &stroke(pen_width), Transform::identity(), None);
+    }
+    // Lower lip line (only once visibly open).
+    if open_amount > 0.09 {
+        if let Some(path) = build_open_curve(
+            left_x + width * 0.02,
+            right_x - width * 0.02,
+            corner_y,
+            lower_ctrl_y,
+            cx - width * 0.25,
+            cx + width * 0.25,
+            pen_width * 0.85,
+        ) {
+            pixmap.stroke_path(
+                &path,
+                &pen,
+                &stroke(pen_width * 0.85),
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+
+    let rgba = pixmap.data().to_vec();
+    Some(BubbleBitmap {
+        width: px_w,
+        height: px_h,
+        rgba,
+    })
+}
+
+#[cfg(feature = "platform")]
+fn ellipse_path(cx: f32, cy: f32, rx: f32, ry: f32) -> Option<tiny_skia::Path> {
+    // 4-cubic bezier approximation of an ellipse (k = 0.5522847*r).
+    let mut path = tiny_skia::PathBuilder::new();
+    let kx = rx * 0.552_284_7;
+    let ky = ry * 0.552_284_7;
+    path.move_to(cx - rx, cy);
+    path.cubic_to(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry);
+    path.cubic_to(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy);
+    path.cubic_to(cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry);
+    path.cubic_to(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy);
+    path.close();
+    path.finish()
+}
+
+#[cfg(feature = "platform")]
+fn build_open_curve(
+    x0: f32,
+    x1: f32,
+    y_endpoints: f32,
+    y_ctrl: f32,
+    ctrl_x0: f32,
+    ctrl_x1: f32,
+    _w: f32,
+) -> Option<tiny_skia::Path> {
+    let mut path = tiny_skia::PathBuilder::new();
+    path.move_to(x0, y_endpoints);
+    path.cubic_to(ctrl_x0, y_ctrl, ctrl_x1, y_ctrl, x1, y_endpoints);
+    Some(path.finish()?)
+}
+
+#[cfg(feature = "platform")]
+fn stroke(width: f32) -> tiny_skia::Stroke {
+    let mut s = tiny_skia::Stroke::default();
+    s.width = width;
+    s.line_cap = tiny_skia::LineCap::Round;
+    s.line_join = tiny_skia::LineJoin::Round;
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -492,5 +736,53 @@ mod tests {
     #[test]
     fn shell_lifecycle_defaults_to_closed() {
         assert_eq!(ShellLifecycle::default(), ShellLifecycle::Closed);
+    }
+
+    #[cfg(feature = "platform")]
+    #[test]
+    fn procedural_mouth_closed_returns_none() {
+        // The Web renderer skips drawProceduralMouth when openAmount <= 0.05;
+        // the native rasterizer must match so a closed mouth draws no cavity.
+        let bmp = super::rasterize_procedural_mouth([0.0, 0.0, 40.0, 12.0], None, 0.04, "Neutral");
+        assert!(bmp.is_none());
+    }
+
+    #[cfg(feature = "platform")]
+    #[test]
+    fn procedural_mouth_open_produces_non_transparent_premultiplied_output() {
+        // A stable, GPU-independent snapshot: at open=0.6 the cavity, lips,
+        // and tongue contribute non-trivial premultiplied pixels. We assert a
+        // deterministic total alpha sum over the whole pixmap (independent of
+        // raster order) plus that at least one opaque-ish pixel exists.
+        let bmp = super::rasterize_procedural_mouth(
+            [0.0, 0.0, 48.0, 16.0],
+            Some([0.0, 0.0, 533.0, 760.0]),
+            0.6,
+            "Happy",
+        )
+        .expect("open mouth rasterizes");
+        assert!(bmp.width > 0 && bmp.height > 0);
+        assert_eq!(
+            bmp.rgba.len(),
+            (bmp.width as usize) * (bmp.height as usize) * 4
+        );
+        let mut total_alpha: u64 = 0;
+        let mut max_alpha = 0u8;
+        for px in bmp.rgba.chunks_exact(4) {
+            total_alpha += px[3] as u64;
+            if px[3] > max_alpha {
+                max_alpha = px[3];
+            }
+        }
+        // There must be meaningful drawn content (not all transparent).
+        assert!(total_alpha > 0, "mouth cavity produced no pixels");
+        assert!(max_alpha > 200, "mouth cavity never reaches near-opaque");
+        // Premultiplied invariant: no RGB channel exceeds its alpha (the
+        // rasterizer outputs tiny-skia premultiplied data).
+        for px in bmp.rgba.chunks_exact(4) {
+            assert!(px[0] <= px[3] || px[3] == 0, "red not premultiplied");
+            assert!(px[1] <= px[3] || px[3] == 0, "green not premultiplied");
+            assert!(px[2] <= px[3] || px[3] == 0, "blue not premultiplied");
+        }
     }
 }

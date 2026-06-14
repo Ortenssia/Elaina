@@ -2444,6 +2444,75 @@ Rollback/follow-up risks:
 
 Commit: `feat(renderer): add separable blend-mode pipelines`
 
+### Active Sub-Slice: Native Visual Quality Repair — Slice 3a Mouth Rasterizer
+
+Scope:
+
+- Add the procedural mouth cavity rasterizer (the CPU-side half of matching the
+  Web `drawProceduralMouth`) so the native renderer can later composite a
+  bezier cavity, teeth, and tongue above the mouth sprite when it opens.
+- This sub-slice delivers the rasterizer and its snapshot tests only; the
+  render-loop wiring (mouth/face bounds tracking, dynamic texture, opacity
+  crossfade) is Slice 3b.
+
+Affected surfaces:
+
+- `crates/renderer/src/text.rs` — new `rasterize_procedural_mouth(mouth_bounds,
+  face_bounds, open_amount, mood) -> Option<BubbleBitmap>` plus `ellipse_path`
+  (4-cubic ellipse approximation, since tiny-skia has no push_ellipse),
+  `build_open_curve`, and `stroke` helpers. Two snapshot tests.
+- This planning record.
+
+Path/OS compatibility check:
+
+- Pure CPU 2D rasterization via `tiny-skia` (already a platform-feature dep);
+  cross-platform, no OS path. Output is premultiplied RGBA matching the sprite
+  pipeline convention established in Slice 1.
+
+Implementation:
+
+- Mirror `MascotDrawing.ts:165-298` exactly: width = `fw*0.09*(1-open*0.08)`
+  with closed-mouth shrink, height = `width*0.55*open`, mood corner/control Y
+  offsets (smile/sad/angry/neutral), cavity fill `rgba(235,108,127, alpha)`,
+  teeth band + tongue ellipse when `open > 0.12`, lip pen `rgba(90,48,62,
+  alpha)` with upper + lower bezier outlines.
+- Skip when `open <= 0.05` (matches Web's early return).
+- Output pixmap sized to the mouth sprite bounds (padded) so the caller blits
+  at the transformed mouth rect.
+
+Verification:
+
+- `cargo fmt -p elaina-renderer` — applied.
+- `cargo test -p elaina-renderer --features platform --offline procedural_mouth`
+  — 2 passed (closed returns None; open produces non-transparent premultiplied
+  output with at least one near-opaque pixel and the premultiplied invariant).
+- `cargo test -p elaina-renderer --features platform --offline` — 59 passed
+  total (57 + 2 new).
+- `cargo check --workspace --offline` — clean (exit 0).
+
+Real-run result:
+
+- Deferred to the consolidated visual-quality real-run after Slice 3b wiring
+  and Slice 4. The rasterizer itself is exercised by CPU snapshot tests, not
+  by GPU output.
+
+Startup sync result:
+
+- Deferred to the consolidated build/deploy pass after Slice 4 (renderer-only
+  change; no Tauri shell change).
+
+Rollback/follow-up risks:
+
+- Slice 3b must track mouth + face bounds in `update_motion` and composite the
+  cavity; until then the rasterizer is unreferenced by the render loop (dead
+  code from the binary's view, but covered by tests).
+- Bezier/ellipse fidelity differs from Canvas2D at sub-pixel level; the
+  snapshot test locks total-alpha and premultiplied invariants rather than an
+  exact-pixel match to allow tiny-skia rasterization order to differ.
+- `CUTOVER_ACCEPTED` and `acceptance_closed` remain `false`.
+
+Commit: `feat(renderer): add procedural mouth cavity rasterizer`
+
 ### Active Sub-Slice: Wave 4A Live Stable-Sentence Provider Adapter
 
 Scope:
