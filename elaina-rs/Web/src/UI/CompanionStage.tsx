@@ -34,6 +34,7 @@ export interface CompanionStageModel {
   micActive: boolean;
   motionGroup: string;
   mouthOpen: number;
+  nativeRendererActive: boolean;
   showSettings: boolean;
   statusText: string;
   systemNotice: string;
@@ -409,6 +410,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     micActive,
     motionGroup,
     mouthOpen,
+    nativeRendererActive,
     showSettings,
     statusText,
     systemNotice,
@@ -608,28 +610,30 @@ export default function CompanionStage(props: CompanionStageProps) {
         </div>
       ) : null}
 
-      <DraggableWrapper
-        id="mascot"
-        baseRect={baseRects.mascot}
-        isEditable={isLayoutEditable && !mascotOnlyCapture}
-        offset={layoutOffsets.mascot || { x: 0, y: 0 }}
-        onOffsetChange={handleOffsetChange}
-        onScaleChange={handleScaleChange}
-        isScalable
-        className="z-10"
-        label="看板娘"
-      >
-        <div className="relative w-full h-full">
-          <MascotCanvas
-            key={`${currentSkinPath}:${skinRenderRevision}`}
-            mouthOpenVal={mouthOpen}
-            mood={mascotMood}
-            motionGroup={motionGroup}
-            onHoverChange={onMascotHoverChange}
-            onPartClick={onMascotPartClick}
-          />
-        </div>
-      </DraggableWrapper>
+      {!nativeRendererActive && (
+        <DraggableWrapper
+          id="mascot"
+          baseRect={baseRects.mascot}
+          isEditable={isLayoutEditable && !mascotOnlyCapture}
+          offset={layoutOffsets.mascot || { x: 0, y: 0 }}
+          onOffsetChange={handleOffsetChange}
+          onScaleChange={handleScaleChange}
+          isScalable
+          className="z-10"
+          label="看板娘"
+        >
+          <div className="relative w-full h-full">
+            <MascotCanvas
+              key={`${currentSkinPath}:${skinRenderRevision}`}
+              mouthOpenVal={mouthOpen}
+              mood={mascotMood}
+              motionGroup={motionGroup}
+              onHoverChange={onMascotHoverChange}
+              onPartClick={onMascotPartClick}
+            />
+          </div>
+        </DraggableWrapper>
+      )}
 
       {!mascotOnlyCapture && (
         <CapabilityBubbleContainer

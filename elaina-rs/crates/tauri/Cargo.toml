@@ -28,9 +28,8 @@ default = []
 # Enabling this feature adds only the pure protocol dependency; it does NOT
 # pull wgpu/winit into the Tauri shell. Actual process spawning and event
 # forwarding are wired in Slice 8 behind this same feature.
-native-renderer = ["dep:elaina-render-protocol"]
+native-renderer = ["dep:elaina-render-protocol", "elaina-core/native-renderer"]
 
 [dependencies.elaina-render-protocol]
 path = "../render-protocol"
 optional = true
-

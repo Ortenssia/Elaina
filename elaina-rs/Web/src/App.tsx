@@ -443,6 +443,7 @@ export function MainWindow() {
     micActive,
     motionGroup,
     mouthOpen,
+    nativeRendererActive: runtimeConfig?.companion.renderer_backend === "native_wgpu",
     isFullScreenOverlay: showSettings || showPlatform || loadingVisible,
     showSettings: settingsWindowOpen,
     statusText,

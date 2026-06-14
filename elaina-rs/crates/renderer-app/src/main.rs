@@ -6,6 +6,7 @@
 //! supervisor selects the `native_wgpu` backend (Slice 8).
 
 use std::io::{self, stdin, stdout};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use elaina_renderer_app::{run, HostConfig};
@@ -22,6 +23,25 @@ fn main() -> ExitCode {
         .with_target(false)
         .try_init()
         .ok();
+
+    let mut args = std::env::args_os().skip(1);
+    if let Some(mode) = args.next() {
+        if mode == "--native-window" {
+            let Some(cache_dir) = args.next().map(PathBuf::from) else {
+                eprintln!("usage: elaina-renderer --native-window <cache-v3-root>");
+                return ExitCode::from(2);
+            };
+            return match elaina_renderer::native_window::run(&cache_dir) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("native renderer failed: {error}");
+                    ExitCode::from(1)
+                }
+            };
+        }
+        eprintln!("unknown renderer mode: {}", mode.to_string_lossy());
+        return ExitCode::from(2);
+    }
 
     let config = HostConfig::default();
     let code = run(Box::new(stdin()), Box::new(stdout()), config);

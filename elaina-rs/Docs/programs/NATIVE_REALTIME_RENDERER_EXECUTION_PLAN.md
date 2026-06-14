@@ -1,6 +1,6 @@
 # Cross-Platform Native Realtime Renderer Execution Plan
 
-**Status**: Proposed; planning only
+**Status**: Active implementation; next-version production completion required
 
 **Date**: 2026-06-14
 
@@ -11,6 +11,113 @@
 **Current implementation backend**: Tauri WebView + React + Canvas2D
 
 **Target implementation backend**: Open Rust `RendererCore` using `winit` + `wgpu`, normally hosted in a supervised renderer process
+
+**Target release**: The next Elaina product version after the current release
+marker. Release planning assigns the exact version tag, but may not move the
+implementation or acceptance work in this document to a later version.
+
+## Program State And Next-Version Commitment
+
+This program is no longer a proposal. Protocols, render-bundle foundations,
+pure renderer models, speech state machines, compatibility contracts, cutover
+gates, and diagnostic surfaces already exist. The remaining work is the
+highest-risk product work: connecting those foundations into the live
+production path, proving real pixels/audio/input on supported platforms, and
+retiring the old realtime WebView ownership model.
+
+Estimated completion at the start of the next-version completion wave:
+
+| Dimension | Estimated completion | Interpretation |
+|---|---:|---|
+| Architecture and execution design | 95% | Boundaries, contracts, fallback strategy, and gates are defined. |
+| Pure Rust foundations and state machines | 75% | Most transport-neutral logic exists and is covered by tests. |
+| Live native renderer product path | 35% | The production pixel, host, input, presentation, and recovery chain is incomplete. |
+| Windows/Linux real-run acceptance | 10% | Most visual, audible, performance, and platform evidence remains open. |
+| Default cutover and legacy realtime removal | 0% | `CUTOVER_ACCEPTED` and speech `acceptance_closed` remain false. |
+| Weighted overall program completion | 50-55% | The foundations are substantial, but the integration and acceptance half remains. |
+
+These percentages are planning estimates, not release evidence. Future updates
+must report completion through executable behavior and acceptance artifacts,
+not by increasing these estimates.
+
+### Mandatory Next-Version Outcome
+
+The next version must complete the native renderer implementation and make it
+the accepted production realtime character path. It is not acceptable to ship
+the next version while describing the remaining live integration, real-run
+matrix, or cutover as a later follow-up.
+
+The version is complete only when all of the following are true:
+
+1. The production PSD character renders through `RendererCore` in a real
+   transparent native window on Windows and Linux, with explicit X11 and
+   Wayland-safe behavior.
+2. The Tauri-owned renderer supervisor launches, monitors, restarts, snapshots,
+   and shuts down the renderer host without losing durable runtime state.
+3. Native mode owns realtime frame scheduling, GPU resources, hit testing,
+   dragging, input-region behavior, bubble presentation, speech playback clock,
+   and lip sync.
+4. Closing or hiding the WebView control shell does not stop character
+   animation, interaction, speech, bubble presentation, or recovery.
+5. A real segment-capable TTS provider and a real native audio backend use the
+   incremental speech path in production, including the two-completed-segment
+   startup rule, bounded ahead buffer, cancellation, bounded cache, provider
+   lifecycle, and explicit complete-WAV fallback.
+6. Open PSD expression capabilities are implemented in the open bundle/compiler
+   and renderer path: pivots, masks, parameter mappings, blink/breath, phoneme
+   mouth shapes, local mesh deformation, bones/constraints, physics, and
+   animation blending. Sprite-only PSD bundles remain fully supported.
+7. Windows, Linux X11, and Linux Wayland-safe acceptance evidence closes the
+   required visual, input, audio, recovery, packaging, and performance matrix.
+8. The agreed soak completes with bounded CPU, GPU, process memory, GPU memory,
+   cache growth, provider occupancy, and restart behavior.
+9. Speech `acceptance_closed` and renderer `CUTOVER_ACCEPTED` are changed to
+   `true` in evidence-backed dedicated commits.
+10. `native_wgpu` becomes the supported default; the legacy realtime Canvas,
+    geometry polling, hit-test polling, and React-frame mouth updates are
+    removed. Explicit complete-WAV provider fallback may remain, but the WebView
+    must not remain the default realtime character host.
+11. Exact Windows debug/release artifacts and native Linux artifacts are built
+    and accepted. Successful Windows artifacts are synchronized to the
+    repository-root `Startup` directory.
+
+### Non-Completion Conditions
+
+None of the following may be reported as next-version completion:
+
+- A pure state machine, protocol, schema, diagnostic executable, or headless
+  adapter exists but is not connected to the production path.
+- Automated tests pass without the required visual, audible, sustained, or
+  platform-specific real-run evidence.
+- A feature exists only behind a gate that remains `false`.
+- Native mode still mounts `MascotCanvas`, performs periodic geometry sync, or
+  depends on React state for realtime mouth/frame behavior.
+- Windows works but Linux X11 or Wayland-safe behavior is unimplemented,
+  silently unsupported, or unreported.
+- Incremental speech emits events but the live provider/audio path still plays
+  only complete WAV output.
+- A required result is marked `Deferred to maintainer`, `future commit`,
+  `prototype only`, or `code done; acceptance pending`.
+- Advanced expression requires a proprietary runtime, proprietary authoring
+  format, hosted dependency, or heavyweight general-purpose engine.
+
+### Scope Discipline
+
+In scope for next-version completion:
+
+- Every live integration, platform implementation, acceptance item, cutover,
+  removal, packaging, and open-expression capability required by this document.
+- Focused fixes discovered while executing the required real-run and soak
+  matrix.
+
+Out of scope:
+
+- Unrelated dialogue, memory, social, coding-agent, browser, mobile, or Life OS
+  feature work.
+- Replacing the general `EventBus`, `AppObject`, capability governance, or
+  durable runtime ownership model.
+- Optional proprietary importers. They may be planned separately only when they
+  convert into the open Elaina bundle and are not runtime dependencies.
 
 ## Purpose
 
@@ -938,10 +1045,721 @@ Surfaces to preserve unless a later plan explicitly changes them:
 - Existing character/outfit semantic descriptors
 - Existing PSD/cache-v3 authoring inputs and their visual behavior
 
+## Next-Version Active Execution Route
+
+This section is the active implementation route for the next version. The
+numbered Slice definitions and Result Record below remain authoritative design
+contracts and historical evidence, but they are not permission to repeat pure
+foundation work or defer product integration again.
+
+Execution dependency order:
+
+```text
+Completion Wave 0: evidence and decision freeze
+    |
+    +--> Wave 1: real native pixel/window path
+    |       |
+    |       +--> Wave 2: supervisor, protocol routing, recovery, dual backend
+    |               |
+    |               +--> Wave 3: native input, bubble, disposable shell
+    |
+    +--> Wave 4: live incremental provider and native audio
+    |
+    +--> Wave 5: open PSD expression implementation
+                    |
+                    v
+Completion Wave 6: cross-platform acceptance and soak
+                    |
+                    v
+Completion Wave 7: default cutover, legacy removal, release closure
+```
+
+Waves 1, 4, and 5 may proceed in parallel only when they do not edit the same
+ownership surface. Waves 2 and 3 depend on a real Wave 1 pixel path. Wave 6
+begins only after Waves 1-5 are integrated. Wave 7 begins only after every
+required Wave 6 artifact exists.
+
+Every wave must follow this cadence:
+
+1. Update this planning record with the exact sub-slice before editing code.
+2. Implement one independently reviewable ownership change.
+3. Run scoped automated checks and the strongest applicable real-run.
+4. Update this record with changed files, evidence, problems, remaining risks,
+   and Startup sync status.
+5. Commit the verified sub-slice before starting the next one.
+
+### Completion Wave 0: Freeze Evidence, Budgets, And Production Decisions
+
+Outcome:
+
+- Replace all remaining prototype choices with recorded production decisions.
+- Establish the exact reference hardware, platforms, artifacts, budgets, and
+  acceptance evidence format used by Waves 1-7.
+
+Required work:
+
+- Capture the missing `legacy_web` baseline for visible idle, hidden,
+  fully-static, active animation, settings stress, speech, interruption, skin
+  reload, and sustained use.
+- Record absolute CPU, GPU, process memory, GPU memory, frame time, input
+  latency, startup, binary-size, cache, provider occupancy, and speech latency
+  budgets.
+- Select and record:
+  - native audio backend and device-recovery strategy;
+  - ordered segment data plane;
+  - `supervised_process` versus embedded production default;
+  - Wayland-safe first-release behavior and whether optional layer-shell ships;
+  - render-bundle container and texture strategy;
+  - open-source dependency allowlist/audit command;
+  - provider hot/warm/cold defaults and cache limits;
+  - soak duration and reference hardware matrix.
+- Convert every unresolved item in `Open Decisions To Resolve During
+  Prototypes` into a decision, a measured rejection, or a bounded alternative.
+
+Verification:
+
+```text
+git diff --check
+npm --prefix elaina-rs/Web run check:release-gate
+```
+
+Real-run:
+
+- Run the exact current release/Startup artifact on Windows.
+- Run the existing Linux artifact or diagnostic path on X11 and Wayland.
+- Preserve machine-readable baseline and decision artifacts referenced from
+  this Result Record.
+
+Commit checkpoint:
+
+- Commit the evidence/decision freeze before production integration changes.
+
+### Completion Wave 1: Deliver Real Native Pixels And Platform Windows
+
+Outcome:
+
+- `RendererCore` loads the real production PSD-derived bundle and presents it
+  through a transparent native GPU window instead of a headless or data-only
+  diagnostic.
+
+Primary surfaces:
+
+- `crates/renderer/`
+- `crates/renderer-app/`
+- `crates/render-bundle/`
+- platform adapters and renderer diagnostics
+- renderer packaging configuration
+
+Required work:
+
+- Connect scene snapshots to real texture upload, bind groups, draw ordering,
+  masks, transforms, alpha composition, resize, scale-factor changes, and
+  surface recovery.
+- Implement event-driven/adaptive frame scheduling; static and hidden scenes
+  must stop continuous presentation.
+- Implement real transparent window behavior on Windows and Linux X11, plus a
+  capability-reported Wayland-safe window mode.
+- Complete renderer-host packaging and target-triple resolution without
+  workspace-specific paths.
+- Make visual/resource faults visible and recoverable without silently
+  reverting to incorrect output.
+
+Verification:
+
+```text
+cargo test -p elaina-render-bundle
+cargo test -p elaina-renderer
+cargo check -p elaina-renderer --features platform
+cargo check --workspace
+```
+
+Real-run acceptance:
+
+- Display the current production outfit in a real transparent window.
+- Capture approved visual parity evidence on Windows D3D12, Linux X11 Vulkan,
+  and Wayland-safe mode.
+- Verify static/hidden presentation stops, resize/DPI behavior, skin reload,
+  device/surface recovery, and bounded resources.
+
+Commit checkpoint:
+
+- Split GPU composition, frame scheduling, and each platform adapter into
+  separately verified commits.
+
+### Completion Wave 2: Integrate Supervisor, Protocol Routing, And Recovery
+
+Outcome:
+
+- Native rendering is a governed product backend launched and supervised by
+  Tauri, not a standalone diagnostic.
+
+Primary surfaces:
+
+- `crates/tauri/src/renderer_supervisor.rs` or equivalent
+- `crates/core/src/renderer/`
+- renderer protocol adapters
+- `Web/src/Service/commandBus.ts`
+- renderer settings and OS Console diagnostics
+
+Required work:
+
+- Launch and package the renderer host through portable target-specific paths.
+- Route semantic scene, outfit, mood, motion, visibility, speech, interaction,
+  snapshot, metrics, and fault messages through the versioned protocol.
+- Implement bounded restart, backoff, snapshot restoration, clean shutdown,
+  fatal-fault fallback, and restart-storm prevention.
+- Complete governed `legacy_web` / `native_wgpu` selection and visible support,
+  degradation, backend, and recovery status.
+- Prevent native mode from mounting or polling the legacy realtime renderer.
+
+Verification:
+
+```text
+cargo test -p elaina-render-protocol
+cargo test -p elaina-core renderer
+cargo test -p elaina-renderer
+cargo check --workspace
+npm --prefix elaina-rs/Web run build
+npm --prefix elaina-rs/Web run check:protocol
+npm --prefix elaina-rs/Web run check:linux-compat
+npm --prefix elaina-rs/Web run check:release-gate
+```
+
+Real-run acceptance:
+
+- Switch between backends through governed settings.
+- Kill the renderer process during idle, motion, skin load, and speech; verify
+  bounded recovery and durable-state restoration.
+- Verify native mode produces zero periodic geometry-sync and per-frame
+  mouth/gaze messages.
+
+Startup sync:
+
+- Build and synchronize successful Windows debug/release artifacts after each
+  accepted supervisor milestone.
+
+### Completion Wave 3: Move Input And Presentation Ownership Native
+
+Outcome:
+
+- The native renderer owns all realtime character interaction and bubble
+  presentation, and the control shell is disposable.
+
+Primary surfaces:
+
+- renderer hit testing, drag, window/input adapters, and text/bubble modules
+- Tauri window commands and legacy polling paths
+- legacy Web renderer sync/input/bubble surfaces
+
+Required work:
+
+- Connect renderer-local hit testing and drag state to real platform input
+  regions and window movement.
+- Implement Windows/X11 click-through and explicit Wayland-safe interaction
+  behavior without trapping unrelated desktop input.
+- Implement native bubble/text layout for dialogue, subtitles, actions, stop,
+  capability status, overflow, font fallback, and interruption.
+- Stop all WebView-owned realtime presentation and telemetry work while the
+  control shell is hidden or closed.
+- Verify shell close/reopen cannot interrupt runtime, renderer, audio, input, or
+  recovery behavior.
+
+Verification:
+
+```text
+cargo test -p elaina-renderer input
+cargo test -p elaina-renderer text
+cargo test -p elaina-core renderer
+cargo check --workspace
+npm --prefix elaina-rs/Web run build
+npm --prefix elaina-rs/Web run check:window-shell
+npm --prefix elaina-rs/Web run check:linux-compat
+npm --prefix elaina-rs/Web run check:release-gate
+```
+
+Real-run acceptance:
+
+- Exercise click, click-through, drag, multi-monitor, scale-factor, bubble
+  overflow, interruption, shell close/reopen, and renderer recovery on each
+  supported platform mode.
+
+### Completion Wave 4: Make Incremental Speech And Native Audio Live
+
+Outcome:
+
+- The production native path begins playback only after at least two ordered
+  segments complete, then maintains bounded continuous playback through a real
+  provider and native audio device backend.
+
+Primary surfaces:
+
+- `crates/core/src/service/speech/`
+- provider adapters and service lifecycle configuration
+- `crates/core/src/engine/multimodal_engine.rs`
+- renderer audio backend and lip-sync integration
+- speech diagnostics/settings
+
+Required work:
+
+- Upgrade at least the selected primary provider to the segment-capable
+  contract while preserving explicit complete-WAV fallback.
+- Wire stable-sentence output, incremental runtime, provider routing,
+  cancellation, lifecycle, bounded cache, and renderer delivery into the live
+  production path.
+- Implement the selected native audio backend, ordered scheduling, gap handling,
+  device loss/switch recovery, cancellation, volume, and renderer-local lip
+  sync.
+- Expose first-stable-sentence, synthesis, delivery, first-audible, buffer,
+  fallback, cancellation, provider occupancy, and cache metrics.
+- Close the audible matrix before changing `acceptance_closed`.
+
+Verification:
+
+```text
+cargo test -p elaina-core tts_incremental -- --test-threads=1
+cargo test -p elaina-core speech -- --test-threads=1
+cargo test -p elaina-renderer audio
+cargo check --workspace
+npm --prefix elaina-rs/Web run build
+npm --prefix elaina-rs/Web run check:speech-lifecycle
+npm --prefix elaina-rs/Web run check:linux-compat
+npm --prefix elaina-rs/Web run check:release-gate
+```
+
+Real-run acceptance:
+
+- Run short, long, one-segment-finalized, interrupted, replaced,
+  provider-restarted, device-switched, renderer-restarted, idle-unload, and
+  sustained unique-dialogue scenarios on Windows and supported Linux audio
+  environments.
+- Record audible joins and first-audible latency; event traces alone are not
+  sufficient evidence.
+
+Commit checkpoint:
+
+- Commit provider upgrade, native audio backend, live orchestration, diagnostics,
+  and evidence-backed `acceptance_closed = true` separately.
+
+### Completion Wave 5: Implement Open PSD Expression Runtime
+
+Outcome:
+
+- Elaina gains an open, low-occupancy expression system while preserving
+  sprite-only PSD compatibility and avoiding proprietary runtime dependence.
+
+Primary surfaces:
+
+- render-bundle schema/compiler/validator
+- renderer scene, animation, deformation, physics, and expression modules
+- PSD metadata authoring/tooling
+- reference character assets and diagnostics
+
+Required work:
+
+- Implement and validate pivots, masks, parameter mappings, blink/breath, and
+  phoneme-aware mouth shapes.
+- Implement local mesh deformation, bone skinning, constraints, bounded spring
+  physics, and animation graph/blending.
+- Add PSD-side metadata/tooling so advanced behavior can be attached to selected
+  layers without mandatory full re-rigging or another authoring format.
+- Keep every advanced capability optional and capability-reported; sprite-only
+  bundles must render identically to accepted parity output.
+- Bound simulation work and stop inactive capability updates.
+
+Verification:
+
+```text
+cargo test -p elaina-render-bundle
+cargo test -p elaina-renderer
+cargo test -p elaina-core renderer
+cargo check --workspace
+npm --prefix elaina-rs/Web run check:release-gate
+```
+
+Real-run acceptance:
+
+- Compare sprite-only and progressively enhanced production/reference outfits.
+- Record visual quality, degraded behavior, CPU/GPU/memory impact, and authoring
+  workflow evidence for every capability.
+
+Commit checkpoint:
+
+- Each capability is a separate verified commit. Do not combine mesh, bones,
+  physics, mouth, and animation blending into one review unit.
+
+### Completion Wave 6: Close Cross-Platform Acceptance And Soak
+
+Outcome:
+
+- Every performance, quality, platform, audio, recovery, and packaging gate has
+  evidence from exact release artifacts.
+
+Required matrix:
+
+- Windows 10/11: D3D12 native renderer and selected native audio backend.
+- Linux X11: Vulkan native renderer, input-region behavior, and native audio.
+- Linux Wayland: documented safe mode on at least the selected reference
+  compositor; optional layer-shell behavior only if explicitly accepted.
+- Visible idle, hidden, fully static, active motion, settings stress, dialogue,
+  incremental speech, interruption, shell lifecycle, skin reload, device loss,
+  renderer crash/restart, provider restart, cache growth, and sustained soak.
+
+Release-blocking evidence:
+
+- Approved visual and expression comparison artifacts.
+- Frame-time and present-count traces.
+- CPU/GPU/process-memory/GPU-memory measurements.
+- Input latency and click-through observations.
+- Audible continuity and cancellation observations.
+- Provider occupancy, cache-growth, and lifecycle traces.
+- Packaging/install/startup/recovery results.
+- Dependency and license audit.
+
+Verification:
+
+```text
+cargo test --workspace -- --test-threads=1
+cargo check --workspace
+npm --prefix elaina-rs/Web run build
+npm --prefix elaina-rs/Web run check:protocol
+npm --prefix elaina-rs/Web run check:window-shell
+npm --prefix elaina-rs/Web run check:speech-lifecycle
+npm --prefix elaina-rs/Web run check:linux-compat
+npm --prefix elaina-rs/Web run check:release-gate
+git diff --check
+```
+
+Commit checkpoint:
+
+- Evidence corrections and implementation fixes remain separate commits.
+- Do not proceed to Wave 7 while any required scenario is deferred or only
+  inferred from tests.
+
+### Completion Wave 7: Cut Over, Remove Legacy Realtime Work, And Close Release
+
+Outcome:
+
+- Native rendering and incremental native speech are accepted production
+  defaults, and this active program can move to the archive after release.
+
+Required work:
+
+- Change speech `acceptance_closed` and renderer `CUTOVER_ACCEPTED` to `true`
+  only from the accepted evidence commit.
+- Make `native_wgpu` the supported default.
+- Remove legacy Canvas realtime rendering, geometry sync, hit-test polling,
+  React-frame mouth updates, and redundant renderer-state reflection.
+- Preserve only explicit provider-level complete-WAV fallback and any
+  deliberately approved emergency release rollback surface.
+- Update architecture status, compatibility documentation, release checklist,
+  packaging, and startup artifacts.
+- Run the full release matrix again after legacy removal.
+
+Verification:
+
+```text
+cargo test --workspace -- --test-threads=1
+cargo check --workspace
+npm --prefix elaina-rs/Web run build
+npm --prefix elaina-rs/Web run check:protocol
+npm --prefix elaina-rs/Web run check:window-shell
+npm --prefix elaina-rs/Web run check:speech-lifecycle
+npm --prefix elaina-rs/Web run check:linux-compat
+npm --prefix elaina-rs/Web run check:release-gate
+git diff --check
+```
+
+Real-run and Startup sync:
+
+- Accept the exact Windows release and repository-root `Startup` artifacts.
+- Accept the native Linux release artifacts on X11 and Wayland-safe modes.
+- Repeat sustained idle, speech, shell, reload, recovery, and provider/cache
+  soak after the final removal commit.
+
+Commit checkpoint:
+
+- Use dedicated commits for gate flips, default change, each legacy-removal
+  ownership surface, and final release evidence.
+
+### Next-Version Completion Result Record
+
+This record must be updated after every completion wave. No row may remain
+`Pending`, `Deferred`, or `Partial` when the next version is declared complete.
+
+| Wave | Changed | Automated verification | Real-run evidence | Startup/package status | Commit(s) |
+|---|---|---|---|---|---|
+| 0. Evidence and decision freeze | Pending implementation | Pending | Pending | N/A / Pending | Pending |
+| 1. Native pixels and windows | Windows production sprite compositor live; parity/advanced composition open | Renderer/platform tests pass | Windows real window/process/GPU path runs; visual parity not yet observed | Target-triple Windows renderer synchronized | This milestone |
+| 2. Supervisor and routing | Tauri launch/restart/cleanup live; protocol routing/snapshot replay open | Tauri native-feature tests/check pass | Debug and exact Startup release restart renderer after forced termination | Debug/release Startup artifacts synchronized | This milestone |
+| 3. Native input and presentation | Pending implementation | Pending | Pending | Pending | Pending |
+| 4. Live incremental speech/audio | Pending implementation | Pending | Pending | Pending | Pending |
+| 5. Open PSD expression runtime | Pending implementation | Pending | Pending | Pending | Pending |
+| 6. Cross-platform acceptance/soak | Pending implementation | Pending | Pending | Pending | Pending |
+| 7. Cutover and release closure | Pending implementation | Pending | Pending | Pending | Pending |
+
+Final next-version result fields:
+
+```text
+Changed: Pending implementation.
+Verified: Pending implementation.
+Real-run result: Pending implementation.
+Startup sync result: Pending implementation.
+Problems encountered: Pending implementation.
+Remaining risks/follow-up: Pending implementation.
+Commits: Pending implementation.
+```
+
+### Active Sub-Slice: Wave 1A Real Native Pixel Window
+
+Scope:
+
+- Replace the renderer's data-only GPU diagnostic with an executable native
+  window that loads a caller-supplied production cache-v3 bundle root and
+  presents the authored PNG layers through `winit` + `wgpu`.
+- Keep process transport and Tauri supervision unchanged in this sub-slice;
+  they consume this runnable renderer path in Wave 2.
+
+Affected surfaces:
+
+- `crates/renderer/` native platform compositor and platform dependencies.
+- `crates/renderer-app/` production host CLI entry point.
+- This planning record.
+
+Path/OS compatibility check:
+
+- The cache-v3 root is supplied by the caller; production code does not embed
+  a workspace path, drive letter, username, or OS-specific separator.
+- Windows and Linux use the same `winit`/`wgpu` path. Window transparency and
+  backend/alpha-mode selection remain capability-observed at runtime.
+
+Implementation steps:
+
+1. Add a renderer-owned native sprite compositor that creates a transparent
+   window/surface, uploads production PNG layers, preserves z-order/opacity,
+   handles resize/surface recovery, and presents on demand.
+2. Add `elaina-renderer --native-window <cache-v3-root>` as the executable
+   real-pixel entry point while retaining the supervised stdio transport mode.
+3. Run scoped tests/checks, build the exact renderer binary, and launch the
+   production outfit through the native-window path.
+
+Verification:
+
+```text
+cargo fmt -p elaina-renderer -p elaina-renderer-app -- --check
+cargo test -p elaina-renderer --features platform
+cargo test -p elaina-renderer-app
+cargo check -p elaina-renderer-app
+cargo check --workspace
+git diff --check
+```
+
+Real-run plan:
+
+- Build and launch `elaina-renderer --native-window <production-cache-v3-root>`
+  on the current Windows host, preserve launch/process evidence, and visually
+  inspect the exact native window.
+
+Startup sync plan:
+
+- Not applicable to the renderer-only sub-slice. Tauri debug/release Startup
+  synchronization begins with Wave 2 supervisor integration.
+
+Rollback/follow-up risks:
+
+- Initial composition supports the accepted sprite-layer path and normal alpha
+  blending. Advanced blend modes, masks, expression deformation, native
+  interaction, and Tauri supervision remain subsequent completion-wave work.
+- Linux X11 and Wayland-safe visual evidence must still run on Linux artifacts.
+
+### Active Sub-Slice: Wave 2A Tauri Native-Window Supervision
+
+Scope:
+
+- Connect the selected `native_wgpu` setting to a Tauri-owned renderer process
+  lifecycle using the Wave 1A real-pixel entry point.
+- Add bounded restart/backoff and child cleanup while preserving
+  `legacy_web` when native mode is not selected.
+
+Affected surfaces:
+
+- `crates/core/` native-renderer feature propagation.
+- `crates/tauri/` renderer supervisor and bootstrap integration.
+- This planning record.
+
+Path/OS compatibility check:
+
+- Resolve packaged target-triple renderer binaries from the runtime root, with
+  explicit development-build candidates under the discovered project root.
+- Use `std::env::consts` and `PathBuf`; do not embed workspace paths or
+  Windows-only separators. The same supervisor contract applies on Linux.
+
+Implementation steps:
+
+1. Propagate the shell's `native-renderer` feature into `elaina-core` so the
+   governed setting can resolve to native when the binary supports it.
+2. Implement a Tauri supervisor task that launches the real native-window
+   renderer, monitors exit, applies bounded backoff/restart, and kills the child
+   when the owning task/runtime exits.
+3. Start the supervisor after runtime bootstrap only when native mode is
+   selected and the current skin cache resolves successfully.
+
+Verification:
+
+```text
+cargo test -p elaina-tauri --features native-renderer
+cargo check -p elaina-tauri --features native-renderer
+cargo check --workspace
+npm --prefix elaina-rs/Web run check:release-gate
+git diff --check
+```
+
+Real-run plan:
+
+- Build and launch the exact Tauri debug artifact with native mode selected;
+  confirm both shell and renderer processes stay alive and exercise a forced
+  renderer termination to observe bounded restart.
+
+Startup sync plan:
+
+- After accepted Tauri debug/release builds, synchronize both exact artifacts
+  to repository-root `Startup`.
+
+Rollback/follow-up risks:
+
+- This sub-slice supervises the Wave 1A real-pixel host. Versioned stdio command
+  routing, snapshot replay, event forwarding, live skin switching, and native
+  ownership of WebView realtime surfaces remain Wave 2B/3 work.
+
+### Active Sub-Slice: Wave 2B Stop Duplicate Web Mascot Rendering
+
+Scope:
+
+- When governed runtime config selects `native_wgpu`, stop mounting
+  `MascotCanvas` so React no longer owns a duplicate continuous character frame
+  loop, mouth animation, mascot geometry polling, or mascot hit-test sync.
+- Preserve WebView control, dialogue, settings, and toolbar surfaces while
+  native input/bubble ownership is still being integrated.
+
+Affected surfaces:
+
+- `Web/src/App.tsx`
+- `Web/src/Service/tts.ts`
+- `Web/src/Service/useCompanionStageBinding.ts`
+- `Web/src/UI/CompanionStage.tsx`
+- This planning record.
+
+Compatibility and verification:
+
+- Missing/legacy config keeps mounting the existing mascot. Only explicit
+  `native_wgpu` suppresses it.
+- Verify with frontend build, window-shell/Linux/release gates, native Tauri
+  run, and process/restart evidence.
+
+Rollback/follow-up risks:
+
+- WebView bubbles and controls intentionally remain until native presentation
+  and input are live. The shell hit-test compositor therefore also remains for
+  those control surfaces.
+
+### Wave 1A / 2A / 2B Result Record
+
+Changed:
+
+- Added `crates/renderer/src/native_window.rs`, a real event-driven transparent
+  `winit` + `wgpu` sprite compositor that loads the production cache-v3 bundle,
+  decodes and uploads PNG layers, preserves authored z-order and opacity,
+  fits the scene on resize, clears transparent, recovers the surface, forces
+  D3D12 on Windows, prefers Vulkan/GL on Linux, and gates redraws with an
+  explicit dirty-frame flag.
+- Added `elaina-renderer --native-window <cache-v3-root>` while preserving the
+  supervised stdio transport entry point.
+- Propagated the `native-renderer` feature through `elaina-tauri` into
+  `elaina-core`, implemented target-triple/development host resolution, and
+  connected selected native mode to a Tauri-owned child task with bounded
+  restart/backoff and `kill_on_drop` cleanup.
+- Native mode no longer mounts `MascotCanvas`, so the duplicate React
+  requestAnimationFrame character loop and mascot-specific 250 ms geometry
+  sync are absent. Web control/bubble surfaces remain.
+- Added the local packaged-renderer deployment directory to `.gitignore`.
+
+Verified:
+
+- `cargo test -p elaina-renderer --features platform --offline` — 52 passed.
+- `cargo test -p elaina-renderer-app --offline` — 5 passed across unit,
+  lifecycle, and doc-test targets.
+- `cargo test -p elaina-tauri --features native-renderer --offline` — 7 passed.
+- `cargo check -p elaina-renderer-app --offline` — passed.
+- `cargo check -p elaina-tauri --features native-renderer --offline` — passed.
+- `cargo check --workspace --offline` — passed with pre-existing core warnings.
+- `npm --prefix elaina-rs/Web run build` — passed, including protocol,
+  window-shell, speech-lifecycle, release, Linux, and core-boundary gates.
+- `git diff --check` — passed.
+
+Real-run result:
+
+- Windows debug native renderer stayed alive after loading the production
+  `Characters/Elaina/Clothing/私服/私服_cache_v3` scene.
+- Native-enabled Tauri debug launched `target/debug/elaina-renderer.exe`.
+  Forced renderer termination was observed and Tauri restarted it after the
+  recorded 500 ms backoff with a new PID.
+- Exact synchronized `Startup/elaina-tauri.exe` launched the packaged
+  `renderer/elaina-renderer-x86_64-pc-windows-msvc.exe`. Forced termination
+  again recovered to a new renderer PID while the Startup Tauri PID stayed
+  alive.
+- The automatic Windows visual-capture helper failed before inspection because
+  its installed runtime exports an unavailable internal module. Therefore the
+  real window/process/GPU path is proven executable, but visual parity is not
+  claimed.
+- A 30-second static packaged-renderer sample improved from 1.8125 CPU seconds
+  before D3D12/dirty-frame gating to 0.78125 CPU seconds after it. Working set
+  remained stable in the latter sample. This is an improvement, not closure of
+  the final performance budget.
+
+Startup sync result:
+
+- Built native-enabled Tauri debug/release and renderer debug/release.
+- Synchronized `Startup/elaina-tauri-debug.exe` and
+  `Startup/elaina-tauri.exe`; SHA-256 hashes matched their exact target
+  artifacts.
+- Synchronized release renderer to
+  `renderer/elaina-renderer-x86_64-pc-windows-msvc.exe`; SHA-256 matched
+  `target/release/elaina-renderer.exe`.
+
+Problems encountered:
+
+- CodeGraph could not be used because its database reported
+  `database disk image is malformed`; targeted source reads were used instead.
+- Initial Cargo resolution attempted the online index and failed due local
+  Schannel credentials; all builds/tests completed with cached dependencies in
+  offline mode.
+- Initial Windows adapter selection opened Vulkan and reported stale Steam
+  Vulkan layer manifests. The production Windows path now explicitly selects
+  D3D12.
+
+Remaining risks/follow-up:
+
+- The renderer host's real-pixel mode is currently a supervised child window,
+  but versioned command routing, snapshot replay, live skin/mood/motion/speech
+  updates, native input regions/drag, native bubbles/text, and native audio are
+  still open.
+- Normal-alpha sprite composition is live; authored advanced blend modes,
+  masks, expression deformation, bones, physics, and animation blending remain
+  open.
+- Windows visual parity, interaction, audio, sustained soak, and the complete
+  Linux X11/Wayland-safe matrices remain required. `CUTOVER_ACCEPTED` and
+  speech `acceptance_closed` remain false.
+
+Commit:
+
+- `feat(renderer): connect native pixel path to Tauri`
+
 ## Implementation Direction And Commit Cadence
 
-Every numbered slice below is a separate implementation checkpoint. The
-implementer must:
+The numbered slices below preserve the original architecture contracts and
+slice-by-slice result history. New work must follow the active Completion Waves
+above while continuing to satisfy the relevant Slice acceptance clauses.
+
+For every independently reviewable change, the implementer must:
 
 1. Complete only the scoped slice.
 2. Run the listed scoped verification and applicable real-run scenario.
@@ -1783,7 +2601,9 @@ Observed visual/audio issues:
 
 ## Decision Gates
 
-The program stops or changes direction if any gate fails:
+The program stops or changes direction if any gate fails. A failed gate may
+produce a documented architecture change, but it may not be relabeled as
+completion or silently deferred beyond the next version:
 
 1. **Surface feasibility gate**: transparent native output cannot be made stable
    on Windows and at least one Linux session without unacceptable artifacts.
@@ -1812,7 +2632,18 @@ If the surface or performance gate fails, the fallback direction is a
 WebView-isolated Pixi/WebGL renderer process/window using the same semantic
 protocol. This is a fallback, not the preferred target.
 
-## Open Decisions To Resolve During Prototypes
+Any fallback that changes the mandatory next-version outcome requires an
+explicit update to this planning record, product-owner approval, replacement
+acceptance criteria, and a new evidence-backed completion route. Keeping the
+current WebView/Canvas ownership model without such a decision is not an
+acceptable fallback.
+
+## Decisions That Must Close In Completion Wave 0
+
+The following items were previously prototype decisions. They are now
+release-blocking decisions and must be closed in Completion Wave 0 or, where
+they require live measurements, before the owning implementation wave is
+accepted. None may remain open when Completion Wave 6 begins.
 
 - Exact pinned `wgpu`, `winit`, and optional Wayland adapter versions.
 - Native audio implementation after Windows/Linux latency and device tests.
@@ -1841,9 +2672,11 @@ protocol. This is a fallback, not the preferred target.
   hardware.
 - Duration and hardware matrix for the native-default soak gate.
 
-## Result Record
+## Historical Slice Result Record
 
-The program is executed slice-by-slice. Each entry below records Changed /
+The entries below preserve work already executed under the original
+slice-by-slice route. They are historical evidence and do not override the
+active next-version completion requirements above. Each entry records Changed /
 Verified / Real-run result / Startup sync result / Problems encountered /
 Remaining risks / Commit for that slice, in the order executed.
 
@@ -3241,5 +4074,4 @@ incremental provider adapter and native audio device backend.
 Commits:
 
 - `e50c7c2 fix(speech): close incremental queue state gaps`
-- `fix(renderer): close segmented playback state gaps` (this renderer repair
-  commit)
+- `34b4c8e fix(renderer): close segmented playback state gaps`

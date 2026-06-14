@@ -18,8 +18,11 @@
 //! - `Docs/reference/RENDERER_DEPENDENCY_POLICY.md`
 
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
 
 use elaina_render_protocol::envelope::ProtocolVersion;
+use tokio::process::Command;
 
 /// Selected renderer backend. Mirrors the planned
 /// `companion.renderer_backend` setting.
@@ -84,6 +87,35 @@ pub fn resolve_host_binary(runtime_root: &Path) -> PathBuf {
     path
 }
 
+/// Resolve the first runnable renderer host candidate.
+///
+/// Packaged builds use the target-triple-specific `renderer/` artifact.
+/// Development builds fall back to the active Cargo profile under the
+/// discovered project root.
+pub fn resolve_existing_host_binary(runtime_root: &Path) -> Option<PathBuf> {
+    host_binary_candidates(runtime_root)
+        .into_iter()
+        .find(|path| path.is_file())
+}
+
+fn host_binary_candidates(runtime_root: &Path) -> Vec<PathBuf> {
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let executable = format!("elaina-renderer{}", std::env::consts::EXE_SUFFIX);
+    vec![
+        resolve_host_binary(runtime_root),
+        runtime_root
+            .join("elaina-rs")
+            .join("target")
+            .join(profile)
+            .join(&executable),
+        runtime_root.join("target").join(profile).join(&executable),
+    ]
+}
+
 /// Return the host target triple this supervisor was built for, derived at
 /// runtime from the compiled-in `std::env::consts` rather than from
 /// `env!("TARGET")` (which is not reliably available to `env!` under every
@@ -132,6 +164,87 @@ impl RendererSupervisor {
     }
 }
 
+/// Supervise the real native-window renderer until its restart budget is
+/// exhausted or the owning Tauri runtime drops this task.
+///
+/// `kill_on_drop(true)` guarantees that exiting the shell does not orphan a
+/// realtime renderer process. Protocol routing and snapshot replay are added
+/// on top of this process lifecycle in the next integration sub-slice.
+pub async fn supervise_native_window(
+    config: SupervisorConfig,
+    runtime_root: PathBuf,
+    cache_dir: PathBuf,
+) {
+    if !matches!(config.backend, RendererBackend::NativeWgpu) {
+        return;
+    }
+
+    let Some(host_binary) = resolve_existing_host_binary(&runtime_root) else {
+        tracing::error!(
+            runtime_root = %runtime_root.display(),
+            "native renderer host binary not found"
+        );
+        return;
+    };
+
+    let mut restart_count = 0u32;
+    loop {
+        tracing::info!(
+            host = %host_binary.display(),
+            cache_dir = %cache_dir.display(),
+            restart_count,
+            "starting native renderer"
+        );
+        let child = Command::new(&host_binary)
+            .arg("--native-window")
+            .arg(&cache_dir)
+            .current_dir(&runtime_root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn();
+
+        let mut child = match child {
+            Ok(child) => child,
+            Err(error) => {
+                tracing::error!(%error, "failed to spawn native renderer");
+                return;
+            }
+        };
+
+        let status = match child.wait().await {
+            Ok(status) => status,
+            Err(error) => {
+                tracing::warn!(%error, "native renderer wait failed");
+                if let Err(kill_error) = child.kill().await {
+                    tracing::warn!(%kill_error, "failed to kill renderer after wait error");
+                }
+                break;
+            }
+        };
+
+        if restart_count >= config.max_restarts {
+            tracing::error!(
+                ?status,
+                restart_count,
+                "native renderer restart budget exhausted; legacy fallback remains available"
+            );
+            break;
+        }
+
+        restart_count += 1;
+        let delay_ms = 250u64.saturating_mul(1u64 << restart_count.min(4));
+        tracing::warn!(
+            ?status,
+            restart_count,
+            delay_ms,
+            "native renderer exited; restarting within budget"
+        );
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,5 +280,14 @@ mod tests {
         assert!(s.contains(host_triple()));
         // The binary name is target-specific.
         assert!(s.contains("elaina-renderer-"));
+    }
+
+    #[test]
+    fn host_binary_candidates_include_packaged_and_development_paths() {
+        let candidates = host_binary_candidates(Path::new("/runtime"));
+        assert_eq!(candidates.len(), 3);
+        assert!(candidates[0].to_string_lossy().contains("elaina-renderer-"));
+        assert!(candidates[1].to_string_lossy().contains("target"));
+        assert!(candidates[2].to_string_lossy().contains("target"));
     }
 }

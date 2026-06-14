@@ -497,6 +497,35 @@ pub fn run() {
 
                             let config = &ctx.runtime.config;
 
+                            #[cfg(feature = "native-renderer")]
+                            if config.companion.native_renderer_selected() {
+                                match elaina_core::renderer::resource::load_mascot_layout(
+                                    &config.companion.skin,
+                                ) {
+                                    Ok(layout) => {
+                                        let supervisor_config =
+                                            renderer_supervisor::SupervisorConfig {
+                                                backend:
+                                                    renderer_supervisor::RendererBackend::NativeWgpu,
+                                                ..Default::default()
+                                            };
+                                        tauri::async_runtime::spawn(
+                                            renderer_supervisor::supervise_native_window(
+                                                supervisor_config,
+                                                get_project_root(),
+                                                std::path::PathBuf::from(layout.cache_dir),
+                                            ),
+                                        );
+                                    }
+                                    Err(error) => {
+                                        tracing::error!(
+                                            %error,
+                                            "native renderer selected but current skin cache could not be resolved"
+                                        );
+                                    }
+                                }
+                            }
+
                             // Handle Linux window modes on startup
                             if let Some(window) = app_handle.get_webview_window("main") {
                                 let mode = if cfg!(target_os = "linux") {

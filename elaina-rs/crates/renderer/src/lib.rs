@@ -34,6 +34,8 @@ pub mod platform;
 // pure animation/parameter model in `animation` stays always-on.
 #[cfg(feature = "platform")]
 pub mod gpu;
+#[cfg(feature = "platform")]
+pub mod native_window;
 
 pub use clock::{Clock, ClockInstant};
 pub use fault::{Fault, FaultCode, FaultSeverity};

@@ -27,6 +27,7 @@ htmlcov/
 Config/setting.yaml
 Config/agent_profiles.json
 Startup/
+/renderer/
 
 # ── Build artifacts ──────────────────────────────────────────────
 build/
