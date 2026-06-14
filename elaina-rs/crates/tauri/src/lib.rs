@@ -14,6 +14,8 @@ use tokio::sync::broadcast;
 
 mod commands;
 pub mod mobile_server;
+#[cfg(feature = "native-renderer")]
+pub mod renderer_supervisor;
 pub mod window_manager;
 
 pub struct AppState {

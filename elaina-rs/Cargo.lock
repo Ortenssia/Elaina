@@ -947,12 +947,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "elaina-renderer"
+version = "0.1.0"
+dependencies = [
+ "elaina-render-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tracing",
+]
+
+[[package]]
+name = "elaina-renderer-app"
+version = "0.1.0"
+dependencies = [
+ "elaina-render-protocol",
+ "elaina-renderer",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "elaina-tauri"
 version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "elaina-core",
+ "elaina-render-protocol",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

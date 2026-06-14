@@ -20,3 +20,17 @@ axum = { version = "0.7", features = ["json"] }
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+default = []
+# Native renderer supervisor. Disabled by default: the legacy_web renderer
+# remains the production default until the native acceptance gates close
+# (see Docs/programs/NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md Slice 10).
+# Enabling this feature adds only the pure protocol dependency; it does NOT
+# pull wgpu/winit into the Tauri shell. Actual process spawning and event
+# forwarding are wired in Slice 8 behind this same feature.
+native-renderer = ["dep:elaina-render-protocol"]
+
+[dependencies.elaina-render-protocol]
+path = "../render-protocol"
+optional = true
+

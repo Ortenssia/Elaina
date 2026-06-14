@@ -1,0 +1,12 @@
+[package]
+name = "elaina-renderer"
+version = "0.1.0"
+edition = "2021"
+description = "Transport-neutral embeddable RendererCore for the Elaina native realtime renderer. Owns scene state, animation clock, metrics, faults, and lifecycle host callbacks without depending on Tauri, child-process APIs, GPU crates, or transport."
+
+[dependencies]
+elaina-render-protocol = { path = "../render-protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"

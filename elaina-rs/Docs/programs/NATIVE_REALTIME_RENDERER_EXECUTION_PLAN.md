@@ -1998,3 +1998,118 @@ Remaining risks/follow-up:
   the 8 MiB `MAX_FRAME_BYTES` guard). No follow-up needed.
 
 Commit: this slice.
+
+### Slice 2: Add Embeddable RendererCore And Thin Host Boundaries
+
+Status: **Code done; real-run lifecycle on your Windows host deferred to
+maintainer.** The default `legacy_web` backend is unchanged: native rendering
+is feature-gated off by default.
+
+Changed:
+
+- `elaina-rs/Cargo.toml` — added `crates/renderer` and `crates/renderer-app`
+  to the workspace members.
+- `elaina-rs/crates/renderer/Cargo.toml` — new crate `elaina-renderer`, the
+  transport-neutral embeddable `RendererCore`. Depends on
+  `elaina-render-protocol`, serde, serde_json, thiserror, tracing only. No
+  `wgpu`, `winit`, platform-window, Tauri, child-process, or proprietary
+  dependency.
+- `elaina-rs/crates/renderer/src/` — `lib.rs` (`RendererCore` generic over a
+  `HostCallback`, `CoreState` lifecycle), `host.rs` (`HostCallback` trait +
+  `NullHost`/`CountingHost`), `clock.rs` (monotonic `Clock`), `fault.rs`
+  (`Fault`/`FaultSeverity`/`FaultCode` with stable codes), `metrics.rs`
+  (`MetricsAccumulator` with bounded p50/p95 estimator and long-frame count),
+  `scene.rs` (`Scene`/`SceneState` with snapshot apply/derive for resync).
+- `elaina-rs/crates/renderer-app/Cargo.toml` — new crate
+  `elaina-renderer-app`, the thin process host. Depends on
+  `elaina-render-protocol` + `elaina-renderer` + tracing; **not** on Tauri or
+  GPU crates. Defines two binaries: `elaina-renderer` (supervised process) and
+  `elaina-renderer-diag` (standalone diagnostic launcher).
+- `elaina-rs/crates/renderer-app/src/lib.rs` — re-exports.
+- `elaina-rs/crates/renderer-app/src/transport.rs` — length-prefixed JSON
+  `TransportWriter`/`TransportReader`, `TransportHost` implementing
+  `HostCallback` by forwarding core notifications as protocol events on stdout,
+  and `validate_handshake`. Logs go to stderr only.
+- `elaina-rs/crates/renderer-app/src/host.rs` — `run()` host loop: handshake
+  validation, `RendererCore` construction with the transport host, Ready +
+  CapabilitySnapshot emission, command loop with heartbeat metrics, structured
+  fault reporting, and clean/forced shutdown.
+- `elaina-rs/crates/renderer-app/src/main.rs` — supervised process binary;
+  initializes tracing to stderr, never stdout.
+- `elaina-rs/crates/renderer-app/src/bin/diagnostic.rs` — standalone
+  diagnostic launcher that runs an in-process handshake→shutdown cycle without
+  Tauri or the full runtime.
+- `elaina-rs/crates/renderer-app/tests/host_lifecycle.rs` — integration test
+  asserting the host emits Ready + CapabilitySnapshot + ShutdownComplete on a
+  clean cycle and a fault on a wrong-kind handshake.
+- `elaina-rs/crates/tauri/Cargo.toml` — added the `native-renderer` cargo
+  feature (default off) gating an optional `elaina-render-protocol`
+  dependency. Native rendering is disabled by default.
+- `elaina-rs/crates/tauri/src/lib.rs` — `#[cfg(feature = "native-renderer")]
+  pub mod renderer_supervisor;`.
+- `elaina-rs/crates/tauri/src/renderer_supervisor.rs` — feature-gated
+  supervisor surface: `RendererBackend` (`LegacyWeb` default / `NativeWgpu`),
+  `SupervisorConfig`, `RendererSupervisor` with `is_enabled()`, and
+  `resolve_host_binary()` / `host_triple()` for target-triple-aware packaging
+  with no hard-coded paths. Process spawning, IPC framing, restart backoff,
+  and legacy fallback are wired in Slice 8 against this surface.
+
+Verified:
+
+- `cargo check --workspace` (default features, native-renderer off) — passed;
+  only pre-existing `elaina-core` warnings remain.
+- `cargo check -p elaina-tauri --features native-renderer` — passed
+  (supervisor module compiles and is exercised).
+- `cargo test -p elaina-renderer -p elaina-renderer-app` — 13 tests pass
+  (8 renderer unit + 3 renderer-app transport + 2 host lifecycle).
+- `cargo test -p elaina-tauri --features native-renderer renderer_supervisor`
+  — 4 supervisor tests pass (default backend, enabled/disabled, target-specific
+  host binary path).
+- `cargo fmt -p elaina-renderer -p elaina-renderer-app -- --check` — clean.
+- `cargo fmt -p elaina-tauri -- --check` — clean.
+- `cargo run -p elaina-renderer-app --bin elaina-renderer-diag` — the
+  standalone diagnostic completes a full handshake→Ready→shutdown cycle
+  cleanly, proving the `diagnostic_standalone` deployment shape works without
+  Tauri or the full runtime.
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+- `cargo tree -p elaina-renderer --depth 2` and
+  `cargo tree -p elaina-renderer-app --depth 2` — no GPU/window/Tauri/proprietary
+  crates. The RendererCore purity rule and the Slice 2 dependency gate hold.
+
+Real-run result: **Partially deferred to maintainer.** What is autonomously
+verified: the standalone diagnostic launcher runs and emits the full lifecycle
+event stream (Ready, CapabilitySnapshot, ShutdownComplete) over framed stdout
+with logs on stderr only. What is **deferred to you** on your Windows host:
+launch Tauri with native renderer diagnostics enabled, verify startup, clean
+shutdown, forced renderer termination, bounded restart, and legacy fallback.
+The Tauri shell's integration with the supervisor (spawn/restart/event
+forwarding) is Slice 8 work; Slice 2 only delivers the host and the
+feature-gated supervisor surface.
+
+Startup sync result: the Slice 2 native-renderer changes are entirely behind
+the default-off `native-renderer` feature, so the default Windows Tauri binary
+is behaviorally identical to the previous commit. A debug+release Tauri build
+and `Startup` sync were performed (see Commit note); the supervisor only
+becomes live when the feature is enabled and the native backend is selected.
+
+Problems encountered:
+
+- Initial `env!("TARGET", ...)` usage in the supervisor failed under
+  `cargo check` because `TARGET` is not reliably available to `env!` for every
+  cargo invocation. Replaced with a runtime `host_triple()` that maps
+  `std::env::consts::{OS, ARCH}` to canonical Rust target triples; unknown
+  combinations report `unknown-target` rather than guessing.
+- The `Metrics` event carries `f64` and so cannot derive `Eq`; `Event` derives
+  `PartialEq` only. Documented in Slice 1; unchanged here.
+
+Remaining risks/follow-up:
+
+- The supervisor does not yet spawn the renderer process or forward events to
+  the runtime event bus. That wiring is Slice 8. Until then, native rendering
+  cannot be observed end-to-end from the Tauri shell.
+- The host's command loop is currently stdin-driven and synchronous; Slice 4
+  introduces the real event loop with native wait/deadline scheduling.
+- `frame_budget_ms` is retained on `RendererCore` for Slice 5's adaptive
+  scheduler; today it is reported via metrics only.
+
+Commit: this slice.

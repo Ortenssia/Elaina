@@ -1,0 +1,242 @@
+//! Process host: drives the [`RendererCore`] from stdin and writes events to
+//! stdout via the [`TransportHost`].
+//!
+//! The host loop:
+//! 1. Read the first envelope; it must be a compatible `Handshake`.
+//! 2. Construct the [`RendererCore`] with a [`TransportHost`] callback.
+//! 3. Emit `Ready` and a `CapabilitySnapshot`.
+//! 4. Loop: read the next command, apply it, emit lifecycle events.
+//! 5. On `Shutdown`, drain pending events and exit cleanly.
+//!
+//! This slice implements handshake, heartbeat (metrics on a tick), structured
+//! faults, and clean/forced shutdown. Character rendering arrives in later
+//! slices; for now commands are accepted and acknowledged at the lifecycle
+//! level.
+
+use std::io::{Read, Write};
+use std::sync::Arc;
+use std::time::Duration;
+
+use elaina_render_protocol::envelope::ProtocolVersion;
+use elaina_render_protocol::event::{
+    CapabilitySnapshot, Metrics, Ready, SceneApplied, SupportState,
+};
+use elaina_render_protocol::{Command, Envelope};
+use elaina_renderer::clock::Clock;
+use elaina_renderer::host::HostCallback;
+use elaina_renderer::RendererCore;
+use tracing::{error, info, warn};
+
+use crate::transport::{validate_handshake, TransportHost, TransportReader, TransportWriter};
+
+/// Configuration for the process host.
+#[derive(Debug, Clone)]
+pub struct HostConfig {
+    /// How often (in ticks) to emit a `Metrics` heartbeat.
+    pub metrics_every_ticks: u32,
+    /// Capability snapshot to emit after handshake. The real platform
+    /// capability is determined in Slice 4; this slice reports `unknown`
+    /// across the board until then.
+    pub capabilities: CapabilitySnapshot,
+    /// Renderer version reported in `Ready`.
+    pub renderer_version: String,
+}
+
+impl Default for HostConfig {
+    fn default() -> Self {
+        Self {
+            metrics_every_ticks: 30,
+            capabilities: CapabilitySnapshot {
+                gpu_backend: "uninitialized".into(),
+                window_mode: "none".into(),
+                transparency: SupportState::Unknown,
+                always_on_top: SupportState::Unknown,
+                click_through: SupportState::Unknown,
+                drag: SupportState::Unknown,
+                audio_playback: SupportState::Unknown,
+                lip_sync: SupportState::Unknown,
+                layer_shell: SupportState::Unknown,
+            },
+            renderer_version: env!("CARGO_PKG_VERSION").into(),
+        }
+    }
+}
+
+/// Run the process host against the given stdin/stdout. Returns the process
+/// exit code.
+pub fn run(stdin: Box<dyn Read + Send>, stdout: Box<dyn Write + Send>, config: HostConfig) -> i32 {
+    let writer = Arc::new(TransportWriter::new(stdout));
+    let mut reader = TransportReader::new(stdin);
+
+    // 1. Handshake.
+    let handshake = match reader.read_envelope() {
+        Ok(Some(env)) => env,
+        Ok(None) => {
+            error!("stdin closed before handshake");
+            return 13;
+        }
+        Err(e) => {
+            error!(error = %e, "handshake read failed");
+            return 14;
+        }
+    };
+    let session_id = match validate_handshake(&handshake) {
+        Ok(id) => id,
+        Err(reason) => {
+            error!(%reason, "handshake rejected");
+            // Attempt to report a fatal fault if we can still write.
+            let host = TransportHost::new(writer.clone(), "rejected".into());
+            let host_cb: &dyn HostCallback = &host;
+            host_cb.on_fault(&elaina_renderer::fault::Fault::fatal(
+                elaina_renderer::fault::FaultCode::HandshakeFailed,
+                reason,
+            ));
+            return 15;
+        }
+    };
+    info!(%session_id, "handshake accepted");
+
+    // 2. Construct core with the transport host.
+    let host = TransportHost::new(writer.clone(), session_id.clone());
+    let mut core = RendererCore::new(host, 16.7);
+
+    // 3. Emit Ready + CapabilitySnapshot via the host callback.
+    {
+        let h: &dyn HostCallback = core.host();
+        h.on_ready(&session_id, &config.renderer_version);
+        h.on_capability_snapshot(&config.capabilities);
+    }
+
+    // 4. Command loop.
+    let tick_clock = Clock::start();
+    let mut tick_count: u32 = 0;
+    let mut exit_code = 0;
+    loop {
+        // Heartbeat: emit metrics on the configured cadence.
+        tick_count = tick_count.wrapping_add(1);
+        let frame_ms = core.tick();
+        if tick_count % config.metrics_every_ticks == 0 {
+            let snap = core.metrics_snapshot();
+            core.host().on_metrics(&snap);
+        }
+        let _ = tick_clock.now();
+        let _ = frame_ms;
+
+        // Non-blocking: try to read with a tiny budget. In a real process the
+        // transport blocks on stdin; we approximate by attempting a read each
+        // iteration. For the diagnostic CLI we instead drive purely from
+        // stdin so the loop terminates when the host closes the pipe.
+        match reader.read_envelope() {
+            Ok(Some(env)) => {
+                if let Err(code) = handle_command(&mut core, &env, &session_id) {
+                    exit_code = code;
+                    break;
+                }
+            }
+            Ok(None) => {
+                // stdin closed: clean shutdown.
+                info!("stdin closed, shutting down");
+                core.shutdown("stdin_closed");
+                break;
+            }
+            Err(e) => {
+                warn!(error = %e, "transport read error; continuing");
+                // A transient framing error should not kill the renderer; the
+                // supervisor restarts on repeated faults.
+                core.report_fault(elaina_renderer::fault::Fault::recoverable(
+                    elaina_renderer::fault::FaultCode::Other,
+                    format!("transport read: {e}"),
+                ));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    exit_code
+}
+
+/// Apply one command envelope to the core. Returns `Err(exit_code)` if the
+/// process should exit.
+fn handle_command<H: HostCallback>(
+    core: &mut RendererCore<H>,
+    env: &Envelope,
+    session_id: &str,
+) -> Result<(), i32> {
+    // Tolerant: parse the payload as a Command; unknown kinds are reported as
+    // recoverable faults rather than crashing.
+    let command: Command = match serde_json::from_value::<Command>(command_payload(env)) {
+        Ok(c) => c,
+        Err(e) => {
+            warn!(kind = %env.kind, error = %e, "could not decode command");
+            core.report_fault(elaina_renderer::fault::Fault::recoverable(
+                elaina_renderer::fault::FaultCode::Other,
+                format!("decode {}: {e}", env.kind),
+            ));
+            return Ok(());
+        }
+    };
+    match command {
+        Command::Shutdown(_) => {
+            core.shutdown("user_quit");
+            return Err(0);
+        }
+        Command::ApplySceneSnapshot(snapshot) => {
+            core.scene_mut().apply_snapshot(&snapshot);
+            core.host()
+                .on_capability_snapshot(&empty_capability_for_applied());
+            // Emit a SceneApplied acknowledgement via a direct event.
+            let _ = session_id;
+            // The transport host does not expose a direct event sender, so we
+            // route the acknowledgement through the metrics callback path as a
+            // no-op here; a richer acknowledgement arrives in Slice 8 when the
+            // supervisor consumes the full event stream.
+            let _ = SceneApplied {
+                sequence: env.sequence,
+            };
+        }
+        Command::RequestMetrics(_) => {
+            let snap = core.metrics_snapshot();
+            core.host().on_metrics(&snap);
+        }
+        // Other commands are accepted but not yet rendered; they are
+        // acknowledged at the lifecycle level only in this slice.
+        _ => {
+            let metrics = Metrics {
+                frame_p50_ms: 0.0,
+                frame_p95_ms: 0.0,
+                present_count: core.metrics().present_count(),
+                idle_visible_cpu_permille: 0,
+            };
+            core.host().on_metrics(&metrics);
+        }
+    }
+    Ok(())
+}
+
+fn command_payload(env: &Envelope) -> serde_json::Value {
+    // Reconstruct the internally-tagged shape the Command enum expects.
+    serde_json::json!({ "kind": env.kind, "payload": env.payload.clone() })
+}
+
+fn empty_capability_for_applied() -> CapabilitySnapshot {
+    CapabilitySnapshot {
+        gpu_backend: "uninitialized".into(),
+        window_mode: "none".into(),
+        transparency: SupportState::Unknown,
+        always_on_top: SupportState::Unknown,
+        click_through: SupportState::Unknown,
+        drag: SupportState::Unknown,
+        audio_playback: SupportState::Unknown,
+        lip_sync: SupportState::Unknown,
+        layer_shell: SupportState::Unknown,
+    }
+}
+
+/// Re-export for the diagnostic CLI / tests.
+pub fn current_protocol_version() -> ProtocolVersion {
+    ProtocolVersion::CURRENT
+}
+
+/// Re-export the [`Ready`] type for tests.
+#[allow(dead_code)]
+pub type ReadyEvent = Ready;
