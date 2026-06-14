@@ -27,9 +27,12 @@
 pub const CUTOVER_ACCEPTED: bool = false;
 
 /// Effective default backend. Returns `native_wgpu` only when the cutover is
-/// accepted AND the `native-renderer` cargo feature is compiled in.
+/// accepted AND the `platform` cargo feature (the wgpu/winit surface) is
+/// compiled in. The Tauri shell's separate `native-renderer` feature is the
+/// final gate; this renderer-side check only confirms the GPU surface is
+/// present.
 pub fn effective_default_backend() -> &'static str {
-    if CUTOVER_ACCEPTED && cfg!(feature = "native-renderer") {
+    if CUTOVER_ACCEPTED && cfg!(feature = "platform") {
         "native_wgpu"
     } else {
         "legacy_web"

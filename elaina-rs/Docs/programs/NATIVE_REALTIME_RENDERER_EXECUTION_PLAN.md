@@ -3102,3 +3102,24 @@ Remaining risks/follow-up:
 
 Commit: this slice (declared contracts). Per-capability implementations are
 future commits, each independently reviewable.
+
+## Maintainer Acceptance Runbook
+
+`elaina-rs/scripts/renderer/acceptance_runbook.md` is the concrete procedure
+for closing the evidence-gated acceptance the autonomous slices could not
+close (real pixels, audio, idle-CPU, provider occupancy, cache soak). It
+covers: building the exact artifacts, Phase 1 baseline measurements on
+`legacy_web`, Phase 2 diagnostic sanity (the four runnable examples), Phase 3
+native renderer matrix (Windows D3D12 / Linux X11 Vulkan / Wayland safe),
+Phase 4 incremental speech matrix, and Phase 5 the cutover (flip
+`CUTOVER_ACCEPTED` and `acceptance_closed`, remove
+`legacy_removal_targets()` surfaces, retire the unbounded cache, run the full
+gate, record evidence). It documents why the autonomous work stopped at the
+gate rather than faking acceptance.
+
+A follow-up fix corrected `crates/renderer/src/cutover.rs`'s
+`cfg!(feature = "native-renderer")` (that feature belongs to `elaina-tauri`,
+not `elaina-renderer`, and produced an `unexpected_cfgs` warning). The
+renderer-side gate now checks `cfg!(feature = "platform")` — the wgpu/winit
+surface that native rendering requires; the Tauri shell's separate
+`native-renderer` feature remains the final gate at the shell layer.
