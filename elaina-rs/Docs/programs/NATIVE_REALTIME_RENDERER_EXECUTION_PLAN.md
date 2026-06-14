@@ -10,7 +10,7 @@
 
 **Current implementation backend**: Tauri WebView + React + Canvas2D
 
-**Target implementation backend**: Dedicated Rust renderer process using `winit` + `wgpu`
+**Target implementation backend**: Open Rust `RendererCore` using `winit` + `wgpu`, normally hosted in a supervised renderer process
 
 ## Purpose
 
@@ -20,13 +20,13 @@ Tauri state synchronization. This makes character smoothness sensitive to UI
 renders, browser compositor behavior, JavaScript scheduling, polling, and
 cross-process serialization.
 
-This program replaces that ownership model with a dedicated native realtime
-renderer. The renderer will own frame scheduling, GPU resources, character
-animation, native hit testing, speech playback timing, and the transparent
-character window. The Rust runtime will send low-frequency semantic commands
-and remain the source of truth for durable character and product state. The
-Tauri WebView will become a disposable, on-demand control shell rather than the
-realtime character host.
+This program replaces that ownership model with an open native realtime
+`RendererCore`, normally isolated in a thin supervised host. The renderer will
+own frame scheduling, GPU resources, character animation, native hit testing,
+speech playback timing, and the transparent character window. The Rust runtime
+will send low-frequency semantic commands and remain the source of truth for
+durable character and product state. The Tauri WebView will become a disposable,
+on-demand control shell rather than the realtime character host.
 
 The intended outcome is a generational improvement rather than a collection of
 local optimizations:
@@ -34,8 +34,11 @@ local optimizations:
 - Stable character animation that is isolated from React, WebView, AI, and
   settings activity.
 - Substantially lower idle CPU/GPU use through event-driven frame scheduling.
-- A renderer architecture that can evolve from PSD sprite composition to
-  deformable meshes, bones, physics, and animation blending.
+- PSD remains a first-class character-authoring source and keeps its current
+  visual strengths while gaining optional local deformation, physics, and
+  animation blending.
+- The runtime format, renderer core, and character-expression path remain open,
+  inspectable, and independently maintainable by the Elaina project.
 - Explicit Windows, Linux X11, and Linux Wayland behavior without making the
   renderer Windows-only.
 - A reversible migration that keeps the existing Web renderer available until
@@ -80,6 +83,19 @@ External technology facts to revalidate when dependency versions are selected:
   <https://docs.rs/smithay-client-toolkit/latest/smithay_client_toolkit/>
 - Tauri sidecar packaging requires target-triple-specific binaries:
   <https://v2.tauri.app/develop/sidecar/>
+- Open realtime 2D puppet systems such as Inochi2D demonstrate the value of
+  deforming layered art through parameter-driven meshes while keeping an open
+  model and runtime:
+  <https://github.com/Inochi2D/inochi2d>
+- Rive demonstrates the value of a compiled runtime asset, local animation
+  state machines, and a small runtime/render boundary. Elaina may study these
+  architecture patterns but must not depend on Rive's format or runtime:
+  <https://github.com/rive-app/rive-runtime>
+- Live2D Cubism demonstrates useful expression concepts such as parameterized
+  vertices, masks, physics, motion blending, eye blink, breath, and lip sync.
+  It is a design reference only and must not become a required runtime,
+  authoring format, or distribution dependency:
+  <https://docs.live2d.com/en/cubism-sdk-manual/model/>
 
 Current local Rust toolchain evidence:
 
@@ -111,6 +127,27 @@ Do not upgrade unrelated workspace dependencies as part of renderer slices.
   inspects renderer objects and window state.
 - `Web/src/Service/useCompanionAudio.ts` exposes mouth openness through React
   state while audio playback is active.
+- The current Rust TTS contract returns a complete `Vec<u8>`, and
+  `TtsService::synthesize` returns a WAV path only after the provider has
+  completed synthesis, the full WAV has been validated, and the output has
+  been written to disk.
+- The active Style-Bert adapter splits long input into chunks of at most 90
+  characters, synthesizes those chunks sequentially, collects every complete
+  WAV response, and combines them before any audio becomes playable.
+- Dialogue text streams to the UI, but the current speech path begins only
+  after the final voice text has been selected and validated. It does not begin
+  synthesis when the first stable sentence becomes available.
+- A warm local Style-Bert baseline produced complete 17-character and
+  54-character Japanese samples in approximately 585 ms and 393 ms
+  respectively. This indicates that waiting for the full reply pipeline, not
+  single-segment warm inference alone, is a primary source of perceived delay.
+- The current TTS cache snapshot contained 235 WAV files using approximately
+  478.9 MiB. No bounded size, TTL, or LRU policy was found in the current
+  speech path.
+- A local process snapshot found approximately 5.0 GiB of private committed
+  memory in the active Style-Bert inference process and approximately 523 MiB
+  in its PyOpenJTalk worker. GPU residency and cold/warm transition cost remain
+  unquantified.
 - `Web/src/UI/HeaderBadges.tsx` polls Windows system telemetry every two seconds.
   The Tauri implementation launches blocking PowerShell/CIM work, and live
   observation confirmed overlapping telemetry processes.
@@ -138,10 +175,19 @@ Do not upgrade unrelated workspace dependencies as part of renderer slices.
 - Moving speech playback into the renderer should produce better lip-sync
   timing, but audio device behavior and output latency must be validated before
   the Web audio path is retired.
+- Beginning synthesis at a conservatively committed sentence boundary and
+  playing approved segments incrementally should reduce first-audible latency
+  from the sum of all reply chunks toward a bounded two-segment startup buffer.
+  The added startup buffer intentionally trades a small amount of first-audible
+  latency for materially lower interruption risk.
+- Loading only the active speech model and applying explicit hot, warm, and
+  cold lifecycle policies should reduce steady-state occupancy, but model
+  unload/reload safety, GPU release behavior, and cold-start latency must be
+  measured per provider.
 
 ## Decision Summary
 
-Implement a dedicated native renderer process with these boundaries:
+Implement an open, embeddable native `RendererCore` with these boundaries:
 
 ```text
 Tauri Shell / React UI
@@ -152,24 +198,105 @@ Rust Runtime / AppRuntime
     |
     | versioned semantic RenderCommand / RenderEvent protocol
     v
-Native Renderer Process
+Renderer Host
     |
-    +-- realtime scene and animation clock
-    +-- GPU sprite/mesh renderer
-    +-- native speech playback clock and lip sync
-    +-- native hit testing and window input behavior
-    +-- platform window adapter
+    +-- open RendererCore library
+        +-- realtime scene and animation clock
+        +-- GPU sprite/mesh renderer
+        +-- native speech playback clock and lip sync
+        +-- native hit testing and window input behavior
+        +-- platform window adapter
 ```
 
-The first production topology keeps `AppRuntime` inside the Tauri host and runs
-the renderer as a supervised sidecar. Extracting `AppRuntime` into a persistent
-headless daemon is intentionally deferred until the native renderer is accepted.
-Renderer isolation delivers the main smoothness benefit without combining two
-large migrations.
+The first production topology keeps `AppRuntime` inside the Tauri host and
+normally runs the renderer in a supervised process. The renderer library itself
+must not depend on process transport or Tauri, so a later low-overhead
+single-process host can embed the same `RendererCore` without rewriting scene,
+animation, asset, or GPU code. The deployment choice is measured rather than
+hard-coded into the architecture.
 
 The renderer protocol will be additive. Existing `RenderableObject`,
 `RenderState`, and legacy Web renderer paths remain available during migration.
 They must not be rewritten in place before the native path is proven.
+
+## Long-Term Product Constraints
+
+These constraints are non-negotiable unless a later planning record explicitly
+reopens them with product-owner approval:
+
+1. **No proprietary expression dependency**
+   - Elaina must not require Live2D Cubism, Rive, Spine, or another proprietary
+     runtime, editor, file format, license server, or redistribution agreement
+     to render its primary characters.
+   - Optional importers may exist only when they convert into Elaina's open
+     runtime bundle and are not required at runtime.
+2. **No heavyweight general-purpose engine dependency**
+   - Unity, Unreal, Godot, or another general-purpose engine must not become the
+     production character runtime.
+   - Their architecture and algorithms may be studied, but the shipped runtime
+     must remain a focused renderer with measurable dependency, memory, startup,
+     and background-work budgets.
+3. **PSD is a first-class authoring source**
+   - Existing PSD/cache-v3 characters must remain supported without mandatory
+     re-rigging or conversion to a proprietary tool.
+   - Sprite-layer animation is a valid long-term representation, not merely a
+     temporary fallback.
+4. **Expression features are additive and optional**
+   - Local mesh deformation, bones, masks, physics, and parameter graphs extend
+     selected PSD parts. A character that only supplies layers must remain fully
+     usable and attractive.
+   - Missing advanced capabilities degrade to the closest supported sprite
+     behavior rather than failing the character.
+5. **Open runtime contract**
+   - The Elaina render-bundle schema, parameter semantics, validation rules, and
+     reference renderer must use project-compatible open-source licenses and be
+     documented sufficiently for independent implementation.
+6. **Low occupancy is a release feature**
+   - Idle CPU, unnecessary presents, private working set, GPU memory, startup
+     latency, and dependency footprint are release gates, not optional
+     optimization follow-ups.
+7. **Deployment-neutral core**
+   - `RendererCore` must be usable in a supervised renderer process and an
+     in-process host. Process isolation is the default operational choice, not a
+     permanent dependency of the renderer design.
+8. **Open and replaceable speech providers**
+   - Character voice quality and expression must not depend on a proprietary
+     hosted service, closed runtime, or single TTS implementation.
+   - Style-Bert-VITS2 may remain the initial primary adapter because its current
+     output is useful, but the speech runtime contract must support independently
+     maintained open providers and explicit degraded fallbacks.
+   - Provider-specific streaming, parallelism, model lifecycle, and cancellation
+     features must be exposed as capabilities rather than leaking into dialogue
+     or renderer contracts.
+
+## Reference Product Lessons And Dependency Decisions
+
+Elaina should study successful realtime 2D character systems without inheriting
+their ownership, licensing, or footprint constraints.
+
+| Reference | Architecture lesson to retain | Dependency decision |
+|---|---|---|
+| Live2D Cubism | Parameterized vertices, masks, expression layering, motion blending, breath, blink, lip sync, and lightweight focused runtime behavior. | Design reference only. No required Cubism SDK, model format, editor, or runtime distribution. |
+| Inochi2D | Open layered-art puppet model, local deformation, parameter-driven behavior, and separation of authoring data from session/runtime behavior. | Study schema and algorithms; do not require its runtime. Prefer interoperable ideas where licenses and maintainability permit. |
+| Rive | Compiled runtime assets, local state machines, and keeping frame-level animation inside the renderer. | Design reference only. Elaina owns its bundle and state-machine contracts. |
+| Spine | Focused skeletal runtime and explicit animation mixing. | Study skeletal/mixing behavior; do not require Spine assets or runtime. |
+| Unity, Unreal, Godot | Broad tooling and mature rendering capabilities. | Rejected as the shipped character runtime because the product needs a focused low-occupancy renderer, not a general-purpose engine. |
+
+The preferred long-term differentiator is not format compatibility with another
+product. It is an open PSD-native progression:
+
+```text
+Layered PSD
+  -> deterministic open render bundle
+  -> efficient sprite composition
+  -> optional per-layer pivots/constraints/masks
+  -> optional local mesh deformation/bones/physics
+  -> open parameter graph and animation state machine
+```
+
+This route preserves the character quality already present in the current PSD
+animation while allowing advanced expression to be adopted selectively and
+without increasing the default runtime cost for characters that do not use it.
 
 ## Target Ownership Model
 
@@ -179,8 +306,9 @@ They must not be rewritten in place before the native path is proven.
 | Realtime scene state and frame clock | Native renderer | Never reflected through React on every frame. |
 | GPU resources, batching, shaders, blend modes | Native renderer | Loaded once and reused until asset change. |
 | Breathing, blinking, gaze, motion blending, physics | Native renderer | Driven by renderer-local parameters and clocks. |
-| TTS synthesis and provider selection | `elaina-core` | Existing governed speech service remains responsible. |
-| Audio playback timing and lip sync | Native renderer | Runtime sends an approved audio resource and speech metadata. |
+| Stable-sentence speech planning and voice presentation policy | `elaina-core` | Commits conservative speakable segments without making the renderer interpret dialogue text. |
+| TTS synthesis, provider selection, and model lifecycle | `elaina-core` speech runtime | Open provider adapters expose capabilities, metrics, cancellation, and hot/warm/cold state. |
+| Audio playback timing, segment queue, and lip sync | Native renderer | Runtime sends approved ordered audio segments and timing/envelope metadata. |
 | Character hit testing | Native renderer | Uses semantic masks/zones; no periodic geometry sync. |
 | Platform click-through and overlay behavior | Platform window adapter | Explicit support/degradation state. |
 | Settings, history, diagnostics, administrative UI | Tauri WebView | Open on demand; not part of the realtime frame path. |
@@ -191,12 +319,20 @@ They must not be rewritten in place before the native path is proven.
 In scope:
 
 - A versioned renderer command/event protocol.
-- A native renderer binary and renderer library crates.
+- An embeddable open-source `RendererCore` and a thin native renderer host
+  binary.
 - GPU-compatible loading of current PSD cache-v3 character assets.
-- A versioned character render bundle format that can later support sprite and
-  deformable-mesh nodes.
+- An open, versioned character render bundle supporting sprite nodes from the
+  first release and optional deformable-mesh, bone, mask, parameter-graph, and
+  physics capabilities without changing the base format.
+- A deterministic offline PSD-to-bundle compiler and validation path.
 - Renderer-local animation, frame scheduling, hit testing, audio playback, and
   speech bubble presentation.
+- An incremental speech runtime that can begin from stable sentence boundaries,
+  synthesize with bounded lookahead, cancel by speech/request identity, and
+  deliver ordered audio segments before the complete reply is available.
+- An open TTS provider capability contract, bounded speech cache, explicit
+  provider routing, and hot/warm/cold model lifecycle policy.
 - Windows, Linux X11, and Linux Wayland safe-mode window adapters.
 - A Tauri-side renderer supervisor with restart, health, resync, and legacy
   fallback.
@@ -207,14 +343,23 @@ In scope:
 Out of scope for the initial native cutover:
 
 - Extracting the entire Rust runtime into a separate daemon.
-- Full Live2D Cubism compatibility.
-- Requiring a proprietary character runtime or proprietary asset format.
+- Runtime dependence on Live2D Cubism, Rive, Spine, or another proprietary
+  expression/animation system.
+- Shipping Unity, Unreal, Godot, or another general-purpose engine as the
+  character runtime.
+- Requiring existing PSD characters to be fully re-rigged before native
+  cutover.
 - Guaranteed Wayland desktop-overlay parity across every compositor.
 - macOS release support. The architecture must not prevent it, but validation is
   deferred.
 - Rewriting unrelated EventBus, capability, memory, dialogue, or social
   subsystems.
 - Replacing Tauri as the settings/control shell.
+- Requiring one particular TTS model, hosted service, or proprietary speech
+  runtime for character expression.
+- Retraining or replacing the current Elaina voice model during the initial
+  incremental-speech migration. Model-quality work remains a separately
+  measured follow-up.
 
 ## Target Process And Failure Model
 
@@ -225,12 +370,25 @@ Out of scope for the initial native cutover:
      supervision.
    - May keep settings/control WebViews closed when unused.
 2. `elaina-renderer`
-   - Owns the realtime character window and all frame-critical work.
+   - Thin default host that embeds `RendererCore` and owns the realtime
+     character window.
    - Communicates only with its parent/supervisor during the first production
      release.
 3. Existing TTS/ASR/AI workers
    - Remain supervised by current runtime services.
    - Do not send frame-level state directly to the renderer.
+
+Supported deployment shapes:
+
+- `supervised_process`: production default during migration and initial
+  cutover; isolates frame-critical work from WebView/runtime stalls.
+- `embedded`: supported architecture target for environments where measured
+  process overhead matters more than failure isolation.
+- `diagnostic_standalone`: renderer/asset validation without Tauri or the full
+  runtime.
+
+The same `RendererCore` implementation, bundle loader, scene, animation, and
+GPU modules must serve all three shapes.
 
 ### Failure Behavior
 
@@ -245,6 +403,9 @@ Out of scope for the initial native cutover:
   an actionable diagnostic.
 - The native renderer must be independently runnable in a diagnostic mode that
   does not require the full Tauri shell.
+- Embedded mode has a smaller isolation boundary and therefore cannot become a
+  default profile until panic containment, device-loss recovery, and host
+  shutdown behavior are separately accepted.
 
 ## Renderer Protocol
 
@@ -282,7 +443,9 @@ Required command families:
 - `SetLayout`
 - `SetGazeTarget`
 - `PlayMotion`
-- `PlaySpeech`
+- `BeginSpeech`
+- `AppendSpeechSegment`
+- `CommitSpeech`
 - `StopSpeech`
 - `ShowBubble`
 - `HideBubble`
@@ -301,6 +464,8 @@ Required event families:
 - `DragMoved`
 - `DragFinished`
 - `SpeechStarted`
+- `SpeechSegmentStarted`
+- `SpeechSegmentFinished`
 - `SpeechProgress`
 - `SpeechFinished`
 - `SpeechStopped`
@@ -316,6 +481,13 @@ Protocol rules:
 - Commands such as gaze, mood, and layout updates may be coalesced.
 - Commands that affect resource lifetime or speech lifecycle require explicit
   acknowledgement.
+- Speech control messages carry `turn_id`, `speech_id`, ordered `segment_id`,
+  sequence, cancellation identity, and timing/envelope metadata. The renderer
+  must not infer ordering or lifecycle from arrival timing alone.
+- The semantic JSON control protocol must not carry base64 PCM or other large
+  audio payloads. Approved segment resources use host-authorized relative
+  resources initially; a bounded local binary stream, shared-memory path, or
+  equivalent speech data plane may be selected only after measurement.
 - A full `SceneSnapshot` is the recovery and resynchronization mechanism.
 - Unknown compatible fields are ignored; incompatible major versions fail the
   handshake with a structured diagnostic.
@@ -333,8 +505,9 @@ Add these members only when their corresponding implementation slice starts:
 elaina-rs/
   crates/
     render-protocol/      # Pure DTOs, framing, compatibility tests
-    renderer/             # Scene, animation, GPU, assets, audio, platform adapters
-    renderer-app/         # Sidecar binary, lifecycle, diagnostic CLI
+    renderer/             # Embeddable open RendererCore
+    renderer-app/         # Thin process host, lifecycle, diagnostic CLI
+    render-bundle/        # Open bundle schema, validation, deterministic compiler APIs
 ```
 
 Proposed renderer module ownership:
@@ -355,11 +528,15 @@ The existing `elaina-core/src/renderer/` module remains responsible for
 runtime-facing resource resolution and legacy compatibility until cutover. It
 must not acquire `wgpu`, `winit`, or platform-window dependencies.
 
+`crates/renderer` must not depend on Tauri, the renderer protocol transport,
+child-process APIs, or a proprietary runtime. Host-specific lifecycle and
+transport belong in `renderer-app` or the embedding host.
+
 ## Character Render Asset Strategy
 
-### Compatibility Stage
+### PSD As A First-Class Source
 
-The first native renderer must consume the current cache-v3 inputs:
+Existing PSD/cache-v3 characters remain valid long-term source assets:
 
 ```text
 model_layout.json
@@ -367,14 +544,26 @@ PNG layer files
 effects.json when present
 ```
 
-The compatibility loader converts this data into an internal scene graph once
-per character/outfit load. It must not parse layout JSON, classify layer names,
-or calculate static bounds on every frame.
+The initial compatibility loader converts this data into an internal scene graph
+once per character/outfit load. The production path then introduces a
+deterministic offline compiler so normal startup loads a validated render bundle
+instead of repeatedly interpreting source assets.
+
+PSD source evolution must remain gradual:
+
+- A plain layered PSD receives sprite transforms, expression swaps, masks,
+  hit-zones, and procedural motion without re-rigging.
+- Optional adjacent open metadata may add pivots, constraints, parameter mappings,
+  local mesh deformation, bones, and physics to selected layers.
+- Artists can adopt advanced features part by part. The rest of the character
+  remains sprite-driven.
+- Source PSD/cache assets and metadata remain inspectable and recoverable; the
+  compiled bundle is a reproducible build artifact.
 
 ### Versioned Render Bundle
 
-Introduce a renderer-owned, versioned bundle contract after compatibility
-rendering is proven:
+Introduce an open renderer-owned, versioned bundle contract early, after
+cache-v3 source interpretation is proven:
 
 ```text
 CharacterRenderBundle
@@ -385,18 +574,23 @@ CharacterRenderBundle
   hit masks / semantic hit zones
   animation parameter definitions
   expression and motion mappings
-  optional mesh and bone data
+  optional masks, mesh, bone, constraint, and physics data
+  optional local animation state graphs
 ```
 
 Bundle rules:
 
 - All resource references are relative to the approved bundle root.
 - Bundle generation is deterministic and testable.
-- Existing source PSD/cache assets remain the source of truth until bundle
-  generation is accepted.
+- Existing source PSD/cache assets and open metadata remain authoring sources of
+  truth; the bundle is a reproducible runtime artifact.
+- The schema, compiler, validator, and reference runtime use project-compatible
+  open-source licenses.
 - The v1 scene graph supports sprite nodes.
-- The schema reserves explicit node types for future deformable meshes, bones,
-  and physics without forcing them into the v1 implementation.
+- The v1 schema defines optional deformable mesh, bone, mask, constraint,
+  parameter graph, and physics node contracts even when their initial runtime
+  implementations are minimal.
+- Unsupported optional capabilities must be declared and degrade visibly.
 - Texture compression or KTX2/Basis adoption is deferred until image-quality,
   startup-time, and GPU-memory measurements justify it.
 
@@ -429,6 +623,23 @@ Use event-driven scheduling rather than an unconditional maximum-rate loop:
 The renderer should use the native event loop's wait/deadline behavior. It must
 not busy-spin while waiting for the next frame.
 
+### Capability-Gated Cost Model
+
+Advanced expression must not impose a permanent tax on ordinary PSD
+characters:
+
+- The bundle declares exactly which optional systems it uses.
+- Unused mesh, bone, physics, mask, parameter-graph, and audio-analysis systems
+  allocate no per-frame jobs and hold no unnecessary runtime resources.
+- A plain sprite character uses the smallest sprite-scene path.
+- Static nodes are compiled into immutable/batched resources and are not walked
+  by animation systems.
+- Physics and animation graphs sleep when their inputs and outputs are stable.
+- Quality levels may reduce physics iterations, mesh density, or active effects,
+  but must not alter durable character behavior.
+- Performance evidence records cost by enabled capability so expression gains
+  remain accountable.
+
 ### Animation And Expression
 
 The renderer owns a parameter model with stable semantic names:
@@ -455,35 +666,116 @@ Initial parity:
 - Mood overlays
 - Speech mouth openness
 
-Advanced expression wave after cutover:
+Open expression capability roadmap:
 
+- Layer pivots, constraints, and parameter mappings
 - Animation blend tree
-- Deformable mesh nodes
-- Bone hierarchy
-- Hair/clothing spring physics
+- Local deformable mesh nodes for selected PSD parts
+- Optional bone hierarchy
+- Optional hair/clothing spring physics
 - Phoneme-aware mouth shapes
 - Expression blending rather than single mood replacement
 
+The scene and bundle contracts for these capabilities are established before
+native cutover. Implementations may mature incrementally, but advanced
+expression must not require a proprietary runtime or invalidate sprite-only PSD
+characters.
+
 ## Audio And Speech Ownership
 
-`elaina-core` continues to synthesize and authorize speech. The renderer owns
-playback timing after it receives an approved audio resource.
+`elaina-core` continues to authorize speech and own dialogue semantics. A new
+speech runtime inside core owns stable-sentence commitment, provider routing,
+bounded synthesis scheduling, provider/model lifecycle, cancellation, caching,
+and speech metrics. The renderer owns ordered playback, the audio clock, local
+lip sync, and device behavior after it receives approved audio segments.
 
-Required design:
+Target flow:
 
-- Introduce a renderer-local `AudioPlayback` abstraction.
-- Decode/play the current supported TTS output without Web audio.
-- Drive lip sync from the playback clock and renderer-local analysis, never
-  from React state.
-- Emit semantic speech lifecycle events to runtime.
-- Support stop/replacement/interruption semantics already expected by the
-  companion speech lifecycle.
-- Keep the legacy Web audio path available until native speech lifecycle,
-  audible output, device switching, and interruption scenarios pass.
+```text
+LLM token stream
+  -> StableSentenceCommitter
+  -> SpeechPlanner
+  -> bounded SpeechJob queue
+  -> open TTS provider adapter
+  -> ordered AudioSegment + timing/envelope
+  -> renderer-local audio queue and lip sync
+```
 
-The specific audio crate selection remains a prototype decision. The
-implementation slice must compare latency, device behavior, Linux PipeWire /
-PulseAudio behavior, decoding support, and maintenance cost before pinning it.
+Required speech-runtime design:
+
+- Commit only stable, validated speakable text. The first implementation uses
+  conservative complete-sentence boundaries and must preserve existing
+  voice-text validation and interruption semantics.
+- Separate full display text from speech presentation. Optional voice length,
+  priority, or summarization policy must be explicit, configurable, and must
+  not silently alter the displayed answer.
+- Replace the complete-output-only provider boundary with an additive
+  segment-capable contract while retaining the legacy complete-WAV adapter
+  during migration.
+- Provider capabilities declare at least:
+  - `supports_segment_output`
+  - `supports_backend_streaming`
+  - `supports_cancellation`
+  - `max_parallelism`
+  - `model_lifecycle`
+  - output formats
+  - warm/cold latency and occupancy metrics
+- Default scheduling uses one active inference segment. Before initial
+  delivery/playback, the speech runtime holds the first segment until at least
+  two ordered segments are fully synthesized, then delivers the initial pair
+  together. During playback it targets at least one fully synthesized segment
+  ahead of the active segment and permits at most one additional segment to be
+  in inference.
+- A finalized speech containing only one segment may bypass the two-segment
+  startup requirement. An unfinished stream must not push its first segment
+  merely because no second segment is ready yet.
+- Do not parallelize every chunk by default; additional concurrency requires
+  provider-specific quality, memory, ordering, and stability evidence.
+- Use request and speech identities end to end. Cancellation must stop queued
+  work immediately, request provider-side cancellation where supported, and
+  discard late results safely where it is not supported.
+- Keep only the active primary provider/model hot by default. Backup providers
+  remain warm or cold according to measured latency and occupancy budgets.
+  Idle unload, prewarm, restart, and failure state must be visible in
+  diagnostics.
+- Reuse long-lived provider clients and cache stable model/style metadata.
+  Health and circuit-breaker state should route around known failures before a
+  user-visible request instead of waiting for long sequential fallback
+  timeouts.
+- Keep full-output caching for repeated approved lines, add segment-level cache
+  where it demonstrates useful hit rates, and enforce configurable LRU/TTL/size
+  bounds. Unique long dialogue must not accumulate indefinitely.
+- Style-Bert-VITS2 is the first required adapter for this track because it is
+  the active quality baseline. GPT-SoVITS and future open providers are
+  independently benchmarked adapters, not required runtime dependencies.
+
+Required renderer-audio design:
+
+- Introduce a renderer-local `AudioPlayback` abstraction and ordered segment
+  queue.
+- Start playback only after the initial two-segment buffer is fully synthesized
+  and delivered in order. A finalized one-segment speech is the only default
+  single-segment startup exception.
+- Continue synthesis while the current segment plays and maintain at least one
+  completed segment ahead whenever more committed speech remains.
+- If measured remaining buffered duration becomes insufficient, prefer a
+  deliberate bounded rebuffer decision over starting a segment that is likely
+  to end before its successor is ready.
+- Decode and join segments without audible gaps or duplicated silence. A short
+  bounded crossfade may be used only when it improves measured audible output.
+- Drive mouth parameters from renderer-local envelope, phoneme timing, or
+  playback analysis, never React state or per-frame process messages.
+- Emit semantic speech and segment lifecycle events to runtime.
+- Support stop, replacement, interruption, renderer restart, missing-device,
+  and late-segment behavior.
+- Keep the legacy complete-WAV Web audio path available until incremental native
+  speech, audible output, device switching, and interruption scenarios pass.
+
+The specific native audio crate and speech data-plane selection remain
+prototype decisions. The implementation slices must compare output latency,
+gapless segment behavior, device switching, Linux PipeWire/PulseAudio behavior,
+decoding support, dependency footprint, and maintenance cost before pinning
+them.
 
 ## Platform Window Compatibility
 
@@ -536,7 +828,7 @@ OS Console before it becomes default.
 
 Add a renderer supervisor in the Tauri layer. It owns:
 
-- Sidecar discovery and launch.
+- Renderer-host discovery and launch.
 - Protocol handshake.
 - Command/event framing.
 - Process health and restart backoff.
@@ -574,17 +866,28 @@ Initial acceptance budgets:
 |---|---|
 | Idle visible character | At least 70% lower combined renderer-path CPU time than the current release baseline on the same machine. |
 | Hidden/minimized character | No continuous frame presentation; renderer CPU approaches process-idle behavior. |
+| Fully static character | No continuous presentation loop or animation update work. |
 | Active 60 FPS motion | p95 frame time below 16.7 ms and no recurring long-frame pattern caused by shell activity. |
 | Settings window stress | Opening, scrolling, or resizing settings does not cause visible character frame stalls. |
 | Dialogue/TTS stress | AI streaming and TTS synthesis do not block renderer frame scheduling. |
+| Warm first audible segment | From the second ordered audio segment completing synthesis to audible playback, p95 is at or below 250 ms. Stable-sentence commit to first-audible is measured separately and includes the deliberate two-segment startup buffer. |
+| Segmented continuity | Ordered segments play without reordering or duplicated audio; p95 unintended inter-segment gap is at or below 80 ms on reference hardware. |
+| Speech startup buffer | Multi-segment speech is not delivered for playback until at least two ordered segments are fully synthesized; finalized one-segment speech is the only default exception. |
+| Speech interruption | Stop/replacement reaches silence within 150 ms and queued synthesis stops within 250 ms where the provider supports cancellation. |
+| Speech occupancy | Only the selected primary model is hot by default; provider hot/warm/cold memory, GPU residency, and transition latency are measured and bounded. |
+| Speech cache | Cache growth obeys configured size/age policy and remains bounded during repeated unique-dialogue soak. |
 | IPC behavior | Zero periodic geometry-sync messages and zero per-frame mouth/gaze messages. |
 | Renderer recovery | Renderer restart and snapshot recovery complete without losing runtime dialogue state. |
 | Memory | GPU and process memory remain bounded across 100 outfit reloads. |
+| Deployment overhead | `supervised_process` and `embedded` modes are measured with the same scene; process isolation must justify its additional memory/startup cost. |
+| Dependency footprint | No general-purpose engine runtime; renderer dependencies and shipped binary contribution are recorded and reviewed before cutover. |
 | Visual parity | Current reference outfit passes approved screenshot/perceptual comparisons before default cutover. |
 
 The implementation team must establish absolute CPU, GPU, memory, startup-time,
-and input-latency budgets during the baseline slice. Relative improvement alone
-is not sufficient for release acceptance.
+input-latency, binary-size, and dependency budgets during the baseline slice.
+Relative improvement alone is not sufficient for release acceptance. A feature
+that materially improves expression while violating the agreed idle or memory
+budget must remain optional or be redesigned.
 
 ## Affected Surfaces
 
@@ -592,11 +895,25 @@ Expected additions:
 
 - `Cargo.toml` — add renderer workspace crates in implementation slices.
 - `crates/render-protocol/` — renderer protocol and framing.
-- `crates/renderer/` — realtime renderer library.
-- `crates/renderer-app/` — sidecar binary.
+- `crates/renderer/` — open embeddable `RendererCore`.
+- `crates/renderer-app/` — thin default process host.
+- `crates/render-bundle/` — open schema, compiler APIs, and validation.
 - `crates/tauri/src/renderer_supervisor.rs` or equivalent owning module.
 - `crates/core/src/renderer/` — additive resource/snapshot adapters only.
+- `crates/core/src/service/speech/tts.rs` — incremental speech orchestration,
+  bounded cache, provider lifecycle, metrics, and legacy full-WAV compatibility.
+- `crates/core/src/service/speech/tts_providers.rs` — open provider capabilities,
+  segment output, persistent clients, metadata cache, routing, and cancellation.
+- Speech service-manager/manifests and voice descriptors — portable provider
+  launch, lifecycle policy, platform support state, and provider/model
+  capability configuration without hard-coded environment paths.
+- `crates/core/src/engine/multimodal_engine.rs` — ordered speech-segment lifecycle,
+  request identity, cancellation, and renderer delivery.
+- Dialogue streaming/service modules — conservative stable-sentence commitment
+  and explicit voice presentation policy without changing display text.
 - `Web/src/Service/commandBus.ts` — backend selection and diagnostics commands.
+- `Web/src/Service/useCompanionAudio.ts` and `Web/src/Service/audio.ts` — retain
+  legacy complete-WAV fallback until native incremental playback acceptance.
 - `Web/src/UI/Settings/` — renderer backend and capability status.
 - `Web/scripts/check-linux-compatibility.mjs` — renderer support markers.
 - `build_release.bat`, `build_release.sh`, and packaging configuration — include
@@ -619,6 +936,7 @@ Surfaces to preserve unless a later plan explicitly changes them:
 - General `AppObject` and capability governance
 - Dialogue, memory, Life OS, social, coding-agent, and provider contracts
 - Existing character/outfit semantic descriptors
+- Existing PSD/cache-v3 authoring inputs and their visual behavior
 
 ## Implementation Direction And Commit Cadence
 
@@ -643,9 +961,24 @@ Direction:
   - Idle visible
   - Minimized/hidden
   - Active speech
+  - Short, medium, and long speech
+  - Speech stop/replacement during synthesis and playback
   - Settings-window stress
   - Skin reload loop
-- Record absolute acceptance budgets based on representative Windows hardware.
+- Capture approved visual/motion references for the current PSD renderer so
+  native work cannot silently reduce existing character expression.
+- Record absolute CPU, GPU, private-working-set, GPU-memory, startup-time,
+  binary-size, dependency, and input-latency budgets based on representative
+  Windows hardware.
+- Establish the renderer dependency policy and license audit template. Any
+  proposed runtime dependency must have an open-source license compatible with
+  repository distribution and an explicit footprint/maintenance justification.
+- Add speech timing evidence for user-send, first stable sentence, synthesis
+  queue/start, first audio result, first audible playback, final audio result,
+  playback finish, and cancellation completion.
+- Record current provider process/private memory, GPU residency where available,
+  cold/warm synthesis latency, full-reply latency, cache size/growth, and
+  service lifecycle behavior.
 
 Verification:
 
@@ -658,6 +991,7 @@ Real-run:
 
 - Run the exact current release artifact.
 - Record at least one sustained sample per scenario.
+- Run short, multi-segment, and interrupted speech using the active provider.
 - Restore the app to its normal state after sampling.
 
 Commit checkpoint:
@@ -691,15 +1025,19 @@ Commit checkpoint:
 
 - Verify, update this record, and commit the protocol slice.
 
-### Slice 2: Add Renderer Process Skeleton And Supervisor Boundary
+### Slice 2: Add Embeddable RendererCore And Thin Host Boundaries
 
 Direction:
 
-- Add `crates/renderer` and `crates/renderer-app` with no character rendering.
-- Implement renderer lifecycle, handshake, metrics heartbeat, structured faults,
+- Add `crates/renderer` as a transport-neutral embeddable library and
+  `crates/renderer-app` as a thin process host, with no character rendering.
+- Define host callbacks/interfaces so lifecycle, metrics, faults, and shutdown
+  do not require Tauri or process IPC inside `RendererCore`.
+- Implement process-host handshake, metrics heartbeat, structured faults,
   shutdown, and independent diagnostic launch.
 - Add a Tauri-owned supervisor interface behind a feature/backend selection.
-- Establish target-triple-aware sidecar packaging without hard-coded paths.
+- Establish target-triple-aware renderer-host packaging without hard-coded
+  paths.
 - Keep native rendering disabled by default.
 
 Verification:
@@ -715,6 +1053,8 @@ Real-run:
 - Launch Tauri with native renderer diagnostics enabled.
 - Verify startup, clean shutdown, forced renderer termination, bounded restart,
   and legacy fallback.
+- Run the same no-scene `RendererCore` diagnostic in process-host and embedded
+  test harnesses; record process, memory, and startup overhead for both.
 
 Startup sync:
 
@@ -726,15 +1066,20 @@ Commit checkpoint:
 - Verify, update this record, record Startup sync, and commit the lifecycle
   slice.
 
-### Slice 3: Implement Cache-v3 Asset Compatibility And Scene Snapshot
+### Slice 3: Establish Open Render Bundle, PSD Compiler, And Scene Snapshot
 
 Direction:
 
+- Add `crates/render-bundle` with an open versioned schema, validator, and
+  deterministic compiler APIs.
 - Define renderer-internal scene/node/parameter types.
 - Add an additive runtime adapter that resolves current character/outfit assets
   through approved project/runtime paths.
-- Convert current `model_layout.json`, PNG layers, and effects into one
-  renderer-local scene at load time.
+- Convert current `model_layout.json`, PNG layers, and effects into a
+  deterministic runtime bundle and renderer-local scene.
+- Define optional v1 contracts for pivots, constraints, masks, parameter
+  mappings, local mesh nodes, bones, and physics without requiring current
+  characters to supply them.
 - Add deterministic scene snapshot fixtures and invalid-resource diagnostics.
 - Do not render a platform window yet.
 
@@ -742,6 +1087,7 @@ Verification:
 
 ```text
 cargo check --workspace
+cargo test -p elaina-render-bundle
 cargo test -p elaina-renderer assets
 cargo test -p elaina-renderer scene
 cargo test -p elaina-core renderer
@@ -749,8 +1095,9 @@ cargo test -p elaina-core renderer
 
 Real-run:
 
-- Load the current active outfit into diagnostic mode.
-- Record node count, texture count, load time, and resolved relative resources.
+- Compile and load the current active outfit in diagnostic mode.
+- Record source-to-bundle determinism, node count, texture count, source compile
+  time, runtime load time, bundle size, and resolved relative resources.
 
 Commit checkpoint:
 
@@ -798,12 +1145,15 @@ Commit checkpoint:
 
 Direction:
 
-- Upload cache-v3 textures once per character/outfit load.
+- Upload compiled PSD-bundle textures once per character/outfit load.
 - Implement stable z-order, alpha composition, blend behavior, and sprite
   batching.
 - Implement adaptive wait/deadline scheduling.
 - Implement renderer-local breathing, blinking, gaze, mood, and motion
   parameters.
+- Implement the first additive PSD-expression primitives: explicit pivots,
+  constraints, parameter mappings, expression blending, and masks where
+  supplied. Plain sprite bundles must behave identically without them.
 - Add frame-time and present-count metrics.
 
 Verification:
@@ -823,8 +1173,10 @@ Real-run:
 
 Acceptance:
 
-- No per-frame asset parsing or static layer classification.
+- No per-frame source-asset parsing or static layer classification.
 - No continuous presents while hidden.
+- Current PSD visual/motion reference behavior is preserved or deliberately
+  improved.
 - Performance budgets show a material improvement before integration continues.
 
 Commit checkpoint:
@@ -863,17 +1215,156 @@ Commit checkpoint:
 
 - Verify, update this record with support states, and commit the input slice.
 
-### Slice 7: Move Speech Playback Clock And Lip Sync To Renderer
+### Slice 7.1: Define Incremental Speech Contracts And Metrics
 
 Direction:
 
-- Select and document the native audio implementation after the prototype
-  comparison.
-- Implement approved audio resource playback in the renderer.
-- Drive mouth parameters locally from playback timing/analysis.
-- Preserve current stop, replacement, interruption, and completion semantics.
-- Add renderer speech lifecycle events and recovery behavior.
-- Keep Web audio as fallback.
+- Add additive ordered speech-segment DTOs and lifecycle events without
+  removing the current complete-WAV path.
+- Add stable timestamps and correlation identities for turn, speech, request,
+  provider job, segment, and playback.
+- Define the open provider capability/status contract and explicit
+  hot/warm/cold model states.
+- Add bounded-cache configuration and metrics contracts before changing cache
+  behavior.
+- Keep renderer and dialogue contracts provider-neutral.
+
+Verification:
+
+```text
+cargo check --workspace
+cargo test -p elaina-core speech
+npm --prefix elaina-rs/Web run check:speech-lifecycle
+```
+
+Real-run:
+
+- Run the current complete-WAV path and verify that the new lifecycle metrics
+  describe it without changing audible behavior.
+- Record active provider capabilities and `unknown` for metrics that cannot yet
+  be observed.
+
+Commit checkpoint:
+
+- Verify, update this record with the contract and baseline evidence, and commit
+  the incremental-speech contract slice.
+
+### Slice 7.2: Add Stable-Sentence Planning And Bounded Synthesis
+
+Direction:
+
+- Add a conservative `StableSentenceCommitter` after streamed dialogue
+  validation.
+- Add a `SpeechPlanner` that emits ordered speakable segments and preserves
+  full display text.
+- Add a bounded speech-job queue with one active inference, a two-completed-
+  segment startup buffer, at least one completed segment ahead during playback,
+  and at most one additional segment in inference by default.
+- Hold the first segment until the second ordered segment completes, then
+  deliver the initial pair together. If the speech is finalized with only one
+  segment, deliver that single segment without waiting for nonexistent work.
+- After playback begins, deliver subsequent ordered segments in time to
+  maintain the ahead buffer instead of waiting for full-reply WAV combination.
+- Use an additive diagnostic or legacy Web segment-queue adapter to prove
+  incremental playback before the native renderer audio path exists.
+- Preserve complete-WAV fallback for providers that cannot safely produce
+  segments.
+- Implement request-aware cancellation and safe late-result discard.
+- Do not enable unbounded chunk parallelism.
+
+Verification:
+
+```text
+cargo check --workspace
+cargo test -p elaina-core speech
+cargo test -p elaina-core dialogue
+npm --prefix elaina-rs/Web run check:speech-lifecycle
+```
+
+Real-run:
+
+- Compare short, medium, and long replies through legacy and incremental modes.
+- Verify first-audible timing, the two-segment startup invariant, the finalized
+  one-segment exception, ahead-buffer maintenance, sentence order,
+  displayed-text parity, stop, replacement, interruption, and provider failure.
+
+Acceptance:
+
+- Multi-segment speech begins only after two ordered segments are synthesized,
+  but can still begin before the final reply is complete.
+- A finalized one-segment speech does not wait indefinitely for a second
+  segment.
+- No text is spoken before it passes the established stable/validated commit
+  rule.
+
+Commit checkpoint:
+
+- Verify, update this record with timing and audible evidence, and commit the
+  bounded synthesis slice.
+
+### Slice 7.3: Add Provider Lifecycle, Routing, And Bounded Cache
+
+Direction:
+
+- Convert Style-Bert-VITS2 to the new provider capability and segment contract
+  while retaining its legacy adapter.
+- Reuse long-lived HTTP clients and cache stable model/style metadata.
+- Implement provider health, circuit-breaker routing, and explicit
+  supported/degraded/unsupported/unknown status.
+- Implement hot/warm/cold model policies, idle unload, and measured prewarm.
+- Keep only the selected primary model hot by default.
+- Make provider launch manifests and lifecycle operations portable across
+  Windows and supported Linux environments, with explicit degraded or
+  unsupported state where an engine cannot run.
+- Add configurable cache size, TTL, LRU eviction, and metrics. Evaluate
+  segment-level cache separately from full-output cache.
+- Benchmark but do not automatically enable backend streaming, provider
+  parallel inference, or additional hot backup models.
+
+Verification:
+
+```text
+cargo check --workspace
+cargo test -p elaina-core speech
+cargo test -p elaina-core supervisor
+```
+
+Real-run:
+
+- Measure Style-Bert cold, warm, hot, idle-unload, prewarm, cancellation,
+  service restart, and known-failure routing.
+- Run a unique-dialogue cache-growth soak and verify configured eviction.
+- Benchmark every enabled backup provider independently before calling fallback
+  accepted.
+
+Acceptance:
+
+- Provider/model occupancy and transition state are visible and bounded.
+- A known unhealthy provider does not consume the full user-facing timeout
+  before routing to an accepted fallback.
+
+Commit checkpoint:
+
+- Verify, update this record with provider, occupancy, cache, and fallback
+  evidence, and commit the provider lifecycle slice.
+
+### Slice 7.4: Move Segmented Playback Clock And Lip Sync To Renderer
+
+Direction:
+
+- Select and document the native audio implementation and speech data plane
+  after the prototype comparison.
+- Implement approved ordered audio-segment playback in the renderer.
+- Start multi-segment playback only after receiving the initial ordered pair;
+  start a single segment only when runtime marks the speech finalized.
+- Maintain at least one completed segment ahead of playback whenever more
+  committed speech remains, while later segments continue synthesizing.
+- Implement gapless joins or a measured bounded crossfade.
+- Drive mouth parameters locally from envelope, phoneme timing, or playback
+  analysis.
+- Preserve stop, replacement, interruption, completion, late-segment, and
+  renderer-recovery semantics.
+- Add renderer speech/segment lifecycle events and keep Web audio fallback.
 
 Verification:
 
@@ -888,18 +1379,60 @@ Real-run matrix:
 
 - Windows default output device.
 - Linux PipeWire/PulseAudio target environment.
-- Start, finish, polite stop, replacement, interruption, renderer restart, and
+- Short and multi-segment speech, start, finish, polite stop, replacement,
+  interruption, two-segment startup, finalized one-segment startup, buffer
+  underrun/recovery, device change, renderer restart, late segment, and
   missing-device scenarios.
 
 Acceptance:
 
 - React state is no longer updated per audio frame in native mode.
-- Audible and lifecycle behavior is verified, not inferred from events alone.
+- Startup-buffer enforcement, segment order, gaps, audible quality, lip sync,
+  and lifecycle behavior are verified audibly, not inferred from events alone.
 
 Commit checkpoint:
 
 - Verify, update this record with audible evidence and remaining platform risks,
-  and commit the audio slice.
+  and commit the native segmented-audio slice.
+
+### Slice 7.5: Accept Incremental Speech And Retire Unbounded Legacy Behavior
+
+Direction:
+
+- Make incremental speech the accepted native-renderer path after all speech
+  gates pass.
+- Keep explicit complete-WAV fallback for unsupported providers and legacy
+  renderer mode.
+- Remove unbounded cache behavior and redundant per-request provider setup only
+  after compatibility evidence closes.
+- Expose speech timing, provider state, model occupancy, cache, fallback, and
+  cancellation diagnostics in the governed UI.
+- Retain user-visible controls for speech enablement and any voice-presentation
+  length policy.
+
+Verification:
+
+```text
+cargo check --workspace
+cargo test -p elaina-core speech
+cargo test -p elaina-renderer audio
+npm --prefix elaina-rs/Web run build
+npm --prefix elaina-rs/Web run check:speech-lifecycle
+npm --prefix elaina-rs/Web run check:linux-compat
+npm --prefix elaina-rs/Web run check:release-gate
+```
+
+Real-run:
+
+- Run the full speech acceptance matrix on Windows and each supported Linux
+  audio environment.
+- Run sustained unique-dialogue, interruption, provider-restart, idle-unload,
+  and renderer-restart soak scenarios.
+
+Commit checkpoint:
+
+- Verify, update this record with cutover, Startup sync, and residual provider
+  risks, and commit the incremental-speech acceptance slice.
 
 ### Slice 8: Integrate Dual Backend And Visible Diagnostics
 
@@ -1022,15 +1555,21 @@ Commit checkpoint:
 - Verify, update this record and release status, record Startup sync, and commit
   the cutover/removal slice.
 
-### Slice 11: Advanced Character Expression Wave
+### Slice 11: Open PSD Expression Evolution
 
 Direction:
 
-- Introduce the versioned render-bundle build path.
-- Add deformable mesh nodes, bones, physics, animation blending, and
-  phoneme-aware mouth shapes behind explicit bundle capabilities.
+- Incrementally implement the optional open bundle capabilities established in
+  Slice 3: local deformable mesh nodes, bones, constraints, physics, animation
+  graphs/blending, and phoneme-aware mouth shapes.
 - Keep sprite-only bundles fully supported.
-- Establish character-production tooling and validation for the advanced format.
+- Extend PSD-side metadata and character-production tooling so advanced
+  expression can be added to selected parts without rebuilding the entire
+  character in another editor or format.
+- Keep the schema, compiler, validator, renderer implementation, and reference
+  assets open and independently implementable.
+- Reject any feature implementation that requires a proprietary runtime or
+  causes the default idle/memory budgets to regress.
 
 Verification:
 
@@ -1042,11 +1581,12 @@ cargo test -p elaina-core renderer
 
 Real-run:
 
-- Compare sprite and advanced bundles.
+- Compare plain PSD sprite bundles and progressively enhanced PSD bundles.
 - Validate degraded behavior when a bundle does not provide advanced
   capabilities.
-- Measure performance and visual quality independently from the native-cutover
-  budgets.
+- Measure each capability's performance and visual quality against the
+  native-cutover budgets; advanced features do not receive a separate,
+  permissive performance budget.
 
 Commit checkpoint:
 
@@ -1083,13 +1623,42 @@ Required protocol tests:
 Required renderer tests:
 
 - Asset/layout parsing and invalid assets.
+- Deterministic PSD-to-bundle compilation and open-schema compatibility.
 - Deterministic scene construction.
 - Animation parameter/state transitions.
+- Sprite-only fallback for every optional expression capability.
 - Hit-mask ordering and semantic zone mapping.
 - Frame scheduler idle/active/hidden transitions.
 - Surface/device-loss recovery where testable.
 - Audio lifecycle state transitions.
 - Bounded resource lifetime across repeated loads.
+
+Required speech-runtime tests:
+
+- Stable-sentence commitment never speaks incomplete or invalidated text.
+- Ordered segment delivery, duplicate/late segment rejection, and complete-WAV
+  provider fallback.
+- Two-completed-segment startup enforcement, finalized one-segment exception,
+  ahead-buffer maintenance, bounded lookahead, and provider-declared
+  concurrency enforcement.
+- Stop, replacement, interruption, backend cancellation, and safe late-result
+  discard.
+- Provider capability/status reporting, health routing, and circuit-breaker
+  recovery.
+- Hot/warm/cold model transitions, idle unload, prewarm, and failure recovery.
+- Cache key stability, LRU/TTL/size enforcement, segment/full-output isolation,
+  and bounded unique-dialogue growth.
+- Renderer restart and audio-device failure during incremental speech.
+
+Required dependency/ownership checks:
+
+- Record `cargo tree` for renderer crates at each dependency-changing slice.
+- Verify licenses through the dependency-audit gate selected in Slice 0.
+- Reject runtime dependencies that introduce a proprietary requirement, a
+  general-purpose engine, an unrelated service stack, or unexplained background
+  work.
+- Verify `RendererCore` remains free of Tauri, process-transport, and
+  host-lifecycle dependencies.
 
 ### Runtime Acceptance Matrix
 
@@ -1107,6 +1676,8 @@ Required scenarios on every supported variant:
 - Idle visible for at least ten minutes.
 - Hidden/minimized for at least five minutes.
 - Active speech, stop, replacement, and interruption.
+- Multi-segment incremental speech, provider cold/warm/hot transitions, cache
+  pressure, and provider failure/fallback.
 - Character click and drag.
 - Settings/control shell open, stress, close, and reopen.
 - Renderer forced termination and recovery.
@@ -1125,10 +1696,25 @@ CPU/GPU:
 Display/refresh:
 Renderer backend:
 Character/outfit/bundle:
+Speech mode/provider/model:
+Provider hot/warm/cold state:
 Scenario duration:
 CPU time/utilization:
 GPU utilization/present count:
 Working set/GPU memory:
+Host mode/process count:
+Binary/dependency footprint:
+User-send to first stable sentence:
+Second ordered audio segment ready:
+Stable sentence to synthesis start:
+Synthesis start to first audio segment:
+Second ordered audio segment ready to first audible playback:
+Startup completed-segment count:
+Final segment ready/playback finish:
+Inter-segment gap p50/p95/p99:
+Buffer underrun/rebuffer count and duration:
+Cancellation to silence/queue stop:
+Speech cache files/bytes/hit rate/evictions:
 Frame p50/p95/p99:
 Long-frame count:
 IPC command/event count:
@@ -1139,17 +1725,31 @@ Observed visual/audio issues:
 
 - Keep `legacy_web` as the default until native cutover acceptance.
 - Keep protocol changes additive and versioned.
-- Keep current cache-v3 assets usable throughout migration.
+- Keep current PSD/cache-v3 assets usable throughout migration and after
+  cutover.
+- Keep plain sprite bundles as the stable fallback for every advanced expression
+  capability.
 - Each native slice must be removable without changing unrelated runtime
   behavior.
 - If native mode fails at startup or exceeds restart budget, expose the fault
   and allow an explicit legacy fallback.
 - Do not delete legacy renderer code, geometry sync, or Web audio until the
   corresponding native acceptance gate has passed.
+- Keep the complete-WAV speech contract and Web playback path available until
+  incremental speech passes provider, audible, cancellation, cache, and Linux
+  acceptance.
+- Allow incremental speech, provider lifecycle policy, segment caching, and
+  native playback to be disabled independently during migration.
+- If an idle-unload or prewarm policy is unstable for a provider, keep that
+  provider in its last accepted lifecycle mode while preserving the open
+  provider contract.
 - If a platform-specific adapter regresses, mark that adapter degraded and use
   its safe mode rather than weakening the renderer core.
-- If advanced mesh/expression work regresses stability, retain sprite-bundle
-  support as the production fallback.
+- If the supervised process host has unacceptable footprint on a deployment,
+  retain the deployment-neutral core and validate the embedded host instead of
+  rewriting renderer behavior.
+- If advanced mesh/expression work regresses stability or occupancy, disable the
+  affected optional capability and retain sprite-bundle behavior.
 
 ## Risks And Required Mitigations
 
@@ -1158,13 +1758,27 @@ Observed visual/audio issues:
 | Transparent alpha/composition differs across GPU backends | Reference scenes, premultiplied-alpha contract, per-backend visual acceptance. |
 | Wayland prevents overlay parity | Mandatory safe normal-window mode and explicit capability status; layer-shell remains optional. |
 | Multi-process lifecycle adds operational complexity | Dedicated supervisor, versioned handshake, snapshot replay, bounded restart, diagnostic CLI. |
-| Sidecar packaging fails on a target architecture | Target-triple-aware packaging checks and native builds per target; no Windows-to-Linux cross-build claim. |
+| Renderer-host packaging fails on a target architecture | Target-triple-aware packaging checks and native builds per target; no Windows-to-Linux cross-build claim. |
+| Process isolation costs too much memory/startup time | Keep `RendererCore` deployment-neutral, measure embedded and supervised hosts with the same scene, and choose per product profile. |
 | Native text rendering loses current bubble quality | Native bubble is a cutover gate; retain Web bubble until visual/text acceptance. |
 | Native audio changes lifecycle or audible behavior | Keep Web audio fallback; verify audible scenarios and interruption semantics independently. |
+| Stable-sentence commitment speaks text later revised by dialogue | Use conservative validated sentence boundaries, correlate to the owning turn, and cancel/reconcile on interruption. |
+| Unbounded chunk parallelism exhausts GPU memory or changes prosody | Default to one active inference, a two-completed-segment startup buffer, and one completed segment ahead during playback; require provider-specific evidence before raising concurrency. |
+| Segmented playback introduces audible gaps or inconsistent prosody | Measure joins audibly, preserve sentence order and context metadata, and retain complete-WAV fallback per provider. |
+| Two-segment startup increases first-audible delay for slowly generated text | Measure user-send and stable-segment timing separately, keep the finalized one-segment exception, and optimize sentence commitment/provider latency without weakening the startup continuity invariant. |
+| Task cancellation does not stop backend inference | Use provider request identities and backend cancellation where supported; stop queued work and discard late segments safely otherwise. |
+| Hot backup providers recreate the current high-occupancy problem | Keep only the selected primary hot by default and make warm/hot backup policy evidence-gated. |
+| Speech cache grows without bound | Enforce configurable LRU/TTL/size limits and unique-dialogue soak acceptance before cutover. |
+| Provider-specific features leak into core dialogue or renderer | Keep provider capabilities behind the open speech runtime adapter and use semantic ordered segments at boundaries. |
+| Linux audio backend differs from Windows behavior | Validate PipeWire/PulseAudio environments independently and expose degraded/unsupported status with Web/legacy fallback. |
+| A provider launcher or Python environment is Windows-specific | Resolve launch paths through runtime/platform helpers, declare per-platform provider support, and validate each enabled provider natively on Windows and Linux. |
 | Asset conversion changes visual ordering or effects | Cache-v3 compatibility first, deterministic fixtures, approved screenshot/perceptual comparisons. |
+| Advanced expression forces artists away from PSD | Make every capability optional and attach open metadata/rigging incrementally to selected PSD layers. |
+| A convenient third-party runtime creates license or product lock-in | Treat proprietary runtimes as design references only; require an open license audit and independently implementable bundle/runtime contract. |
+| A general-purpose engine raises idle/background occupancy | Do not ship one as the character runtime; enforce binary, dependency, memory, present-count, and idle CPU budgets. |
 | Renderer contracts leak platform paths | Host-authorized resource roots and relative bundle references only. |
 | Renderer dependencies spread into core | Pure protocol crate and additive core adapters; no `wgpu`/`winit` dependency in `elaina-core`. |
-| Advanced expression work delays performance cutover | Treat mesh/bones/physics as a separate post-cutover wave. |
+| Advanced expression work delays performance cutover | Establish open optional contracts early, then ship capabilities incrementally without blocking sprite-native cutover. |
 | New metrics become another polling burden | Renderer-local counters and demand/low-frequency snapshots; no external process spawning. |
 
 ## Decision Gates
@@ -1175,13 +1789,23 @@ The program stops or changes direction if any gate fails:
    on Windows and at least one Linux session without unacceptable artifacts.
 2. **Performance gate**: GPU sprite parity does not materially improve sustained
    idle and shell-stress behavior over the current release.
-3. **Recovery gate**: renderer restart cannot restore the scene without losing
+3. **Occupancy gate**: renderer deployment, dependencies, memory, startup, or
+   background work exceeds the agreed focused-runtime budgets without a proven
+   product benefit.
+4. **Openness gate**: a required character-expression or speech capability
+   cannot be implemented, distributed, inspected, or maintained without a
+   proprietary runtime, hosted service, or format.
+5. **PSD continuity gate**: existing PSD characters lose accepted visual
+   behavior or require mandatory full re-rigging for native cutover.
+6. **Recovery gate**: renderer restart cannot restore the scene without losing
    runtime state or creating restart storms.
-4. **Input gate**: Windows/X11 input regions or Wayland safe mode cannot prevent
+7. **Input gate**: Windows/X11 input regions or Wayland safe mode cannot prevent
    user input trapping.
-5. **Speech gate**: native playback cannot preserve audible quality and current
-   interruption semantics.
-6. **Cutover gate**: native bubble, interaction, speech, and diagnostics are not
+8. **Speech gate**: incremental speech cannot meet first-audible, segment
+   continuity, cancellation, audible-quality, provider-openness, bounded-cache,
+   occupancy, and Windows/Linux lifecycle acceptance while preserving an
+   explicit complete-WAV fallback.
+9. **Cutover gate**: native bubble, interaction, speech, and diagnostics are not
    sufficient to close the realtime WebView path.
 
 If the surface or performance gate fails, the fallback direction is a
@@ -1192,25 +1816,100 @@ protocol. This is a fallback, not the preferred target.
 
 - Exact pinned `wgpu`, `winit`, and optional Wayland adapter versions.
 - Native audio implementation after Windows/Linux latency and device tests.
+- Exact speech data plane for ordered segments: authorized segment resources,
+  local binary stream, shared memory, or another measured bounded transport.
+- Exact stable-sentence commit rules and whether optional speech-length policy
+  is enabled by default.
+- Adaptive steady-state ahead-buffer and rebuffer thresholds after the fixed
+  two-completed-segment startup invariant.
+- Provider lifecycle defaults and absolute hot/warm/cold memory, GPU, idle
+  timeout, prewarm, and first-audible budgets.
+- Whether any provider-native streaming or parallel inference mode meets
+  quality, ordering, cancellation, and occupancy gates.
+- Cache size/TTL defaults and whether segment-level caching demonstrates enough
+  hit rate to justify its complexity.
+- Exact open-source license allowlist and automated dependency-audit gate.
+- Whether the production default remains `supervised_process` on every platform
+  or an embedded low-footprint profile is offered.
 - Whether Wayland layer-shell support is included in the first Linux native
   release or remains experimental.
-- Exact v1 render-bundle container and texture format after cache-v3 parity.
+- Exact open v1 render-bundle container, metadata authoring format, and texture
+  format after PSD parity.
+- Which optional PSD-expression capability should be implemented first after
+  pivots, constraints, parameter mappings, and masks.
 - Absolute CPU/GPU/memory/frame/input-latency budgets for representative
   hardware.
 - Duration and hardware matrix for the native-default soak gate.
 
 ## Result Record
 
-Changed: Pending implementation.
+The program is executed slice-by-slice. Each entry below records Changed /
+Verified / Real-run result / Startup sync result / Problems encountered /
+Remaining risks / Commit for that slice, in the order executed.
 
-Verified: Pending implementation.
+### Slice 0: Activate Program And Capture Reproducible Baseline
 
-Real-run result: Pending implementation.
+Status: **Autonomously-completable parts done; human-measurement baselines
+deferred to maintainer.**
 
-Startup sync result: Pending implementation.
+Changed:
 
-Problems encountered: Pending implementation.
+- `elaina-rs/Docs/OBJECT_ARCHITECTURE_STATUS.md` — program added to the active
+  programs table.
+- `elaina-rs/Docs/reference/RENDERER_DEPENDENCY_POLICY.md` — new durable
+  renderer dependency and license policy (open license only, no proprietary
+  character-expression runtime, no general-purpose engine, no core
+  contamination, no hard-coded paths, no single-OS lock-in, pre-add
+  justification template, footprint/maintenance budget, `cargo tree` audit
+  commands).
+- `elaina-rs/scripts/renderer/README.md` — harness overview and portable-path
+  policy.
+- `elaina-rs/scripts/renderer/sample-windows.ps1` — portable Windows baseline
+  sampler (per-process CPU time, private working set, handle/thread counts,
+  child-process tree). Project root resolved from script location; no hard-coded
+  paths. Platform support check reports Windows supported, other platforms
+  unsupported.
+- `elaina-rs/scripts/renderer/scenarios.md` — documented command set for every
+  Slice 0 baseline scenario (idle visible, minimized/hidden, fully static,
+  active speech, short/medium/long speech, stop/replacement, settings stress,
+  skin reload loop), plus approved visual/motion reference, absolute budget,
+  and speech/provider-occupancy evidence requirements.
 
-Remaining risks/follow-up: Pending implementation.
+Verified:
 
-Commit: Pending implementation.
+- `git diff --check` — clean.
+- `npm --prefix elaina-rs/Web run check:release-gate` — release gate passed.
+
+Real-run result: **Deferred to maintainer.** The following observations must be
+performed on representative Windows hardware against the exact current release
+artifact before Slice 1 closes its dependency on a measured baseline:
+
+- Idle visible, minimized/hidden, fully static, active speech, short/medium/long
+  speech, stop/replacement, settings stress, and skin reload loop samples via
+  `sample-windows.ps1` per `scenarios.md`.
+- Approved visual/motion references for the current PSD renderer.
+- Absolute CPU, GPU, private-working-set, GPU-memory, startup-time,
+  binary-size, dependency, and input-latency budgets on the chosen hardware.
+- Speech timing evidence (user-send, first stable sentence, synthesis
+  queue/start, first audio result, first audible playback, final audio result,
+  playback finish, cancellation completion).
+- Provider process/private memory, GPU residency, cold/warm/hot latency,
+  full-reply latency, cache size/growth, and service lifecycle behavior.
+
+An automated run of the sampler by a coding agent does not satisfy this
+real-run acceptance requirement.
+
+Startup sync result: not applicable for Slice 0 (no Windows Tauri binary
+rebuild; the slice produces harness and policy only).
+
+Problems encountered: none.
+
+Remaining risks/follow-up:
+
+- Baseline measurements are a Slice 1 input only as a reference point; the
+  protocol crate itself needs no measurement. Absolute budgets must still be
+  filled in by the maintainer before Slice 5's parity gate can be evaluated.
+- A Linux `/proc`-based sampler is deferred until the Slice 4 Linux matrix work
+  begins; it must follow the same portable-path and support-status rules.
+
+Commit: this slice.
