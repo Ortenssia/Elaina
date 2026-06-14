@@ -1,6 +1,6 @@
 # Cross-Platform Native Realtime Renderer Execution Plan
 
-> **Archived on 2026-06-15.** Superseded by `legacy_web` as the single active
+> **Archived on 2026-06-15.** Superseded by `web_canvas` as the single active
 > renderer path. The native_wgpu backend was shelved after a line-by-line
 > comparison showed it offered no perceptible visual gain over the Web Canvas
 > path (the animation/mouth/mood logic is a literal translation of the Web
@@ -5849,48 +5849,53 @@ Commits:
 
 ## Archival Result Record (2026-06-15)
 
-Scope: Archive the `native_wgpu` renderer backend and restore `legacy_web` as
-the single active realtime renderer path. No source crate, feature definition,
-or Web-side gating is removed; only the runtime configuration, the shipped
-native binary, and the status pointers change.
+Scope: Archive the `native_wgpu` renderer backend and restore the WebView +
+Canvas2D path as the single active realtime renderer. No source crate, feature
+definition, or Web-side gating is removed; only the runtime configuration, the
+shipped native binary, and the status pointers change. The active backend
+identifier was `legacy_web` at archival time and was renamed to `web_canvas`
+in the immediately following rename commit (see the Rename Result Record below);
+both names refer to the same WebView + Canvas2D path.
 
 Affected surfaces:
 
 - `Config/setting.yaml` — `companion.renderer_backend` flipped from
-  `native_wgpu` to `legacy_web`. This is the single runtime gate: with
-  `legacy_web`, `CompanionConfig::native_renderer_selected()` returns `false`,
-  so the supervisor spawn block (`crates/tauri/src/lib.rs`) is skipped and no
-  native renderer process is launched, even when the `native-renderer` cargo
-  feature is compiled into the binary.
+  `native_wgpu` to the active backend (now `web_canvas`). This is the single
+  runtime gate: with the active backend, `CompanionConfig::native_renderer_selected()`
+  returns `false`, so the supervisor spawn block (`crates/tauri/src/lib.rs`) is
+  skipped and no native renderer process is launched, even when the
+  `native-renderer` cargo feature is compiled into the binary.
 - `renderer/elaina-renderer-x86_64-pc-windows-msvc.exe` — deleted (~6.6 MB).
   Regenerable via `cargo build -p elaina-renderer`; the empty `renderer/`
   directory is retained because `resolve_host_binary()` resolves against it.
 - This document (top Status banner) — marked archived with rationale.
 - `Docs/OBJECT_ARCHITECTURE_STATUS.md` — active-programs row annotated as
-  archived; `legacy_web` is now the single active renderer.
+  archived; the WebView + Canvas2D path (now `web_canvas`) is the single active
+  renderer.
 
 Path/OS compatibility check: Configuration value change only; the runtime gate
 is OS-neutral. No path helpers, feature flags, or platform branches changed.
 
-Implementation steps: (1) flip `renderer_backend` to `legacy_web`;
+Implementation steps: (1) flip `renderer_backend` off `native_wgpu`;
 (2) delete the native renderer binary; (3) annotate this plan and the
 architecture status document.
 
 Verification:
 
-- `Config/setting.yaml` reads `renderer_backend: legacy_web`.
+- `Config/setting.yaml` reads the active backend (now `web_canvas`).
 - `renderer/` contains no executable.
 - Both documents carry a dated archival annotation pointing at the same
   rationale.
-- No Rust or TypeScript source changed, so no rebuild is required for this
-  archival to take effect at runtime: the existing Startup executable reads the
-  config and skips native spawn under `legacy_web`.
+- No Rust or TypeScript source changed for the archival itself, so no rebuild
+  is required for archival to take effect at runtime: the existing Startup
+  executable reads the config and skips native spawn when the active backend is
+  selected.
 
 Real-run result: Not rebuilt for this change. Runtime correctness rests on the
 existing double gate (compile-time `#[cfg(feature = "native-renderer")]` plus
-runtime `native_renderer_selected()` reading the flipped config). Under
-`legacy_web` the native supervisor spawn block is dead at runtime regardless of
-whether the binary was compiled with the feature.
+runtime `native_renderer_selected()` reading the flipped config). Under the
+active backend the native supervisor spawn block is dead at runtime regardless
+of whether the binary was compiled with the feature.
 
 Startup sync result: Not applicable. No executable was produced or modified;
 the existing Startup artifacts continue to run and will honor the flipped
@@ -5913,3 +5918,65 @@ Remaining risks/follow-up:
   archival.
 
 Commit: `docs(renderer): archive native_wgpu path, restore legacy_web as active renderer`
+
+---
+
+## Rename Result Record (2026-06-15)
+
+Scope: Rename the active renderer backend identifier from `legacy_web` to
+`web_canvas` across config, Rust source, TypeScript types, and live
+documentation. The prior name implied the path was a deprecated transitional
+surface awaiting removal; it is in fact the single production renderer, so the
+name is corrected to describe the implementation (WebView + Canvas2D) without
+the misleading "legacy" framing. This is a hard rename: `legacy_web` is no
+longer a recognized config value.
+
+Affected surfaces:
+
+- `Config/setting.yaml` — `renderer_backend: web_canvas`.
+- `crates/core/src/infra/loader/config.rs` — `default_renderer_backend()`,
+  `effective_renderer_backend()` match arms and fallback, field doc comment,
+  and the six `renderer_backend_*` unit tests (renamed and updated).
+- `crates/renderer/src/cutover.rs` — module doc, `effective_default_backend()`
+  return value, and the cutover unit test.
+- `crates/tauri/src/renderer_supervisor.rs` — module doc, `RendererBackend`
+  enum variant `LegacyWeb` → `WebCanvas`, its `Default` impl, the
+  `default_backend_is_web_canvas` test, and `crates/tauri/Cargo.toml` feature
+  comment.
+- `Web/src/Service/tts.ts` — `renderer_backend?: "web_canvas" | "native_wgpu"`
+  type.
+- `Docs/OBJECT_ARCHITECTURE_STATUS.md` and this document's archival sections —
+  updated to the new name.
+
+Path/OS compatibility check: Identifier rename only; no path, feature, or
+platform-branch logic changed. `App.tsx` only ever compared against
+`"native_wgpu"`, so the rename needs no Web logic change there.
+
+Compatibility: Hard rename. A `setting.yaml` that still writes
+`renderer_backend: legacy_web` will fall through to the unknown-value arm and
+resolve to `web_canvas` (the default), so behavior stays correct, but the
+canonical value is now `web_canvas` and old configs should be updated.
+
+Implementation steps: (1) rename the config value; (2) rename Rust identifiers
+and test bodies; (3) rename the TS type; (4) update live documentation; (5)
+preserve historical Slice/Wave records in this document with the prior name,
+since they are factual history.
+
+Verification: `cargo test -p elaina-core` and `cargo test -p elaina-renderer`
+renderer-backend tests; `npm --prefix elaina-rs/Web run build`; grep confirms
+no `legacy_web` / `LegacyWeb` residual in Rust source or TS source.
+
+Real-run result: Not rebuilt for the rename; the active-path logic is unchanged
+and the existing Startup binary already runs the active backend under the prior
+`legacy_web` value. A fresh build will pick up the renamed identifier.
+
+Startup sync result: Not applicable for the rename commit alone.
+
+Problems encountered: None.
+
+Remaining risks/follow-up: Historical records in this document (Slice/Wave
+sections) still use `legacy_web`; this is intentional historical accuracy, not
+stale naming. The top archival banner and both result records use the current
+`web_canvas` name.
+
+Commit: `refactor(renderer): rename active backend legacy_web to web_canvas`

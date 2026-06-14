@@ -320,10 +320,10 @@ pub struct CompanionConfig {
     /// Whether to attempt fallback to a backup TTS engine when the primary fails.
     #[serde(default = "default_true_bool")]
     pub tts_cross_engine_fallback: bool,
-    /// Selected realtime renderer backend: `"legacy_web"` (default, WebView +
+    /// Selected realtime renderer backend: `"web_canvas"` (default, WebView +
     /// React + Canvas2D) or `"native_wgpu"` (open native RendererCore, gated
     /// behind the `native-renderer` cargo feature and the Slice 10 acceptance
-    /// gates). Unknown values resolve to `"legacy_web"`. See
+    /// gates). Unknown values resolve to `"web_canvas"`. See
     /// NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md Slice 8/10.
     #[serde(default = "default_renderer_backend")]
     pub renderer_backend: String,
@@ -376,19 +376,19 @@ impl CompanionConfig {
     }
 
     /// Normalize the renderer backend selection. Unknown values resolve to
-    /// `"legacy_web"` so a malformed config never silently selects native.
+    /// `"web_canvas"` so a malformed config never silently selects native.
     /// `"native_wgpu"` is only honored when the `native-renderer` cargo
-    /// feature is compiled in; otherwise it degrades to `"legacy_web"`.
+    /// feature is compiled in; otherwise it degrades to `"web_canvas"`.
     pub fn effective_renderer_backend(&self) -> &'static str {
         match self.renderer_backend.as_str() {
             "native_wgpu" => {
                 if cfg!(feature = "native-renderer") {
                     "native_wgpu"
                 } else {
-                    "legacy_web"
+                    "web_canvas"
                 }
             }
-            _ => "legacy_web",
+            _ => "web_canvas",
         }
     }
 
@@ -437,7 +437,7 @@ fn default_true_bool() -> bool {
 /// this default without an explicit product-owner sign-off recorded in the
 /// planning record.
 fn default_renderer_backend() -> String {
-    "legacy_web".into()
+    "web_canvas".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -918,25 +918,25 @@ mod tests {
     }
 
     #[test]
-    fn renderer_backend_defaults_to_legacy_web() {
+    fn renderer_backend_defaults_to_web_canvas() {
         let config = CompanionConfig::default();
-        assert_eq!(config.renderer_backend, "legacy_web");
-        assert_eq!(config.effective_renderer_backend(), "legacy_web");
+        assert_eq!(config.renderer_backend, "web_canvas");
+        assert_eq!(config.effective_renderer_backend(), "web_canvas");
         assert!(!config.native_renderer_selected());
     }
 
     #[test]
-    fn renderer_backend_unknown_value_resolves_to_legacy_web() {
+    fn renderer_backend_unknown_value_resolves_to_web_canvas() {
         let yaml = "renderer_backend: mystery-mode\n";
         let config: CompanionConfig = serde_yaml::from_str(yaml).unwrap();
-        assert_eq!(config.effective_renderer_backend(), "legacy_web");
+        assert_eq!(config.effective_renderer_backend(), "web_canvas");
         assert!(!config.native_renderer_selected());
     }
 
     #[test]
     fn renderer_backend_native_wgpu_degrades_without_feature() {
         // Without the native-renderer cargo feature compiled in, native_wgpu
-        // degrades to legacy_web so a config never silently selects a backend
+        // degrades to web_canvas so a config never silently selects a backend
         // the binary cannot honor.
         let yaml = "renderer_backend: native_wgpu\n";
         let config: CompanionConfig = serde_yaml::from_str(yaml).unwrap();
@@ -944,7 +944,7 @@ mod tests {
             assert_eq!(config.effective_renderer_backend(), "native_wgpu");
             assert!(config.native_renderer_selected());
         } else {
-            assert_eq!(config.effective_renderer_backend(), "legacy_web");
+            assert_eq!(config.effective_renderer_backend(), "web_canvas");
             assert!(!config.native_renderer_selected());
         }
     }
@@ -955,7 +955,7 @@ mod tests {
         // loading with the default value.
         let yaml = "skin: Characters/Elaina/Clothing/书店/书店.psd\n";
         let config: CompanionConfig = serde_yaml::from_str(yaml).unwrap();
-        assert_eq!(config.renderer_backend, "legacy_web");
+        assert_eq!(config.renderer_backend, "web_canvas");
     }
 
     #[test]
@@ -970,7 +970,7 @@ mod tests {
     #[test]
     fn presentation_layout_legacy_yaml_uses_stable_defaults() {
         let config: CompanionConfig =
-            serde_yaml::from_str("renderer_backend: legacy_web\n").unwrap();
+            serde_yaml::from_str("renderer_backend: web_canvas\n").unwrap();
         assert_eq!(
             config.presentation_layout,
             CompanionPresentationLayout::default()

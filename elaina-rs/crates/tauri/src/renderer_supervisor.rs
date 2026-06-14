@@ -8,7 +8,7 @@
 //!
 //! **Slice 2 scope**: this module declares the supervisor surface and the
 //! portable host-binary resolver, and is feature-gated behind
-//! `native-renderer` so the default build (which keeps `legacy_web` as the
+//! `native-renderer` so the default build (which keeps `web_canvas` as the
 //! production backend) does not include it. Native rendering is therefore
 //! disabled by default. Actual process spawning, IPC framing, restart
 //! backoff, and legacy fallback are wired in Slice 8 against this surface.
@@ -443,17 +443,17 @@ fn wav_duration_ms(path: &Path) -> Option<u32> {
 pub enum RendererBackend {
     /// Current WebView + React + Canvas2D path. Production default until the
     /// native acceptance gates close.
-    LegacyWeb,
+    WebCanvas,
     /// Native `wgpu` renderer in a supervised host process.
     NativeWgpu,
 }
 
 impl Default for RendererBackend {
     fn default() -> Self {
-        // The default MUST remain LegacyWeb until Slice 10 closes all native
+        // The default MUST remain WebCanvas until Slice 10 closes all native
         // acceptance gates. Never change this default without an explicit
         // product-owner sign-off recorded in the planning record.
-        RendererBackend::LegacyWeb
+        RendererBackend::WebCanvas
     }
 }
 
@@ -1021,8 +1021,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_backend_is_legacy_web() {
-        assert_eq!(RendererBackend::default(), RendererBackend::LegacyWeb);
+    fn default_backend_is_web_canvas() {
+        assert_eq!(RendererBackend::default(), RendererBackend::WebCanvas);
     }
 
     #[test]

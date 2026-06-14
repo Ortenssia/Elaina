@@ -1,6 +1,6 @@
 //! Native-default cutover gate (Slice 10).
 //!
-//! This module centralizes the evidence-gated cutover from `legacy_web`
+//! This module centralizes the evidence-gated cutover from `web_canvas`
 //! (default) to `native_wgpu` (default). It is **wiring only**: it does not
 //! flip the default and does not remove any legacy code. The maintainer flips
 //! `CUTOVER_ACCEPTED` to `true` only after recording acceptance evidence for
@@ -15,7 +15,7 @@
 //! - Legacy fallback has been exercised from a native failure.
 //!
 //! Until `CUTOVER_ACCEPTED` is `true`:
-//! - `effective_default_backend()` returns `legacy_web`;
+//! - `effective_default_backend()` returns `web_canvas`;
 //! - the legacy realtime Canvas, geometry polling, hit-test polling, and
 //!   React mouth-frame updates remain in place;
 //! - `legacy_removal_targets()` describes what *may* be removed only after the
@@ -35,7 +35,7 @@ pub fn effective_default_backend() -> &'static str {
     if CUTOVER_ACCEPTED && cfg!(feature = "platform") {
         "native_wgpu"
     } else {
-        "legacy_web"
+        "web_canvas"
     }
 }
 
@@ -89,9 +89,9 @@ mod tests {
     #[test]
     fn cutover_not_accepted_by_default() {
         assert!(!cutover_accepted());
-        // Until accepted, the effective default stays legacy_web even with the
+        // Until accepted, the effective default stays web_canvas even with the
         // feature compiled in.
-        assert_eq!(effective_default_backend(), "legacy_web");
+        assert_eq!(effective_default_backend(), "web_canvas");
     }
 
     #[test]

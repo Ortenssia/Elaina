@@ -22,7 +22,7 @@ tauri-build = { version = "2", features = [] }
 
 [features]
 default = []
-# Native renderer supervisor. Disabled by default: the legacy_web renderer
+# Native renderer supervisor. Disabled by default: the web_canvas renderer
 # remains the production default until the native acceptance gates close
 # (see Docs/programs/NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md Slice 10).
 # Enabling this feature adds only the pure protocol dependency; it does NOT

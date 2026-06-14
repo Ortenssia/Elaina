@@ -33,7 +33,7 @@ cp target/debug/elaina-tauri.exe   ../../Startup/elaina-tauri-debug.exe
 
 Record `git rev-parse HEAD` as `build_commit` for every evidence sidecar.
 
-## Phase 1 — Baseline (legacy_web) measurements on your hardware
+## Phase 1 — Baseline (web_canvas) measurements on your hardware
 
 Run `scripts/renderer/scenarios.md` against the **release** artifact for every
 scenario (idle visible 10 min, minimized/hidden 5 min, fully static, active

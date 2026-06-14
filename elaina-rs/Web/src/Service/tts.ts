@@ -106,7 +106,7 @@ export interface CompanionConfig {
   display_emotion_decoration?: boolean;
   emotion_decoration_style?: EmotionDecorationStyle;
   tts_cross_engine_fallback?: boolean;
-  renderer_backend?: "legacy_web" | "native_wgpu";
+  renderer_backend?: "web_canvas" | "native_wgpu";
   roast: {
     intervalMinutes: number;
     style: string;
