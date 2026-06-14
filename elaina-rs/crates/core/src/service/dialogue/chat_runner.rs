@@ -10,9 +10,37 @@ use futures::future::BoxFuture;
 
 const MAX_ITERATIONS: usize = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolPlanningResult {
     pub executed_tool_calls: usize,
+    /// Capability short names executed during the planning loop, in
+    /// execution order. Used to resolve the required-first-tool outcome
+    /// for bounded proactive-research turns.
+    pub executed_tool_names: Vec<String>,
+}
+
+impl ToolPlanningResult {
+    fn new() -> Self {
+        Self {
+            executed_tool_calls: 0,
+            executed_tool_names: Vec::new(),
+        }
+    }
+}
+
+/// Decide whether the per-turn tool-call budget is exhausted.
+///
+/// `None` preserves the legacy `MAX_ITERATIONS`-only bound. This is the
+/// single place the proactive-research budget is enforced; the planning
+/// loop consults it before each tool dispatch.
+///
+/// Exposed as a pure helper so the enforcement logic is unit-testable
+/// without an HTTP client.
+pub fn budget_exhausted(executed_tool_calls: usize, max_tool_calls: Option<u32>) -> bool {
+    match max_tool_calls {
+        Some(budget) => (executed_tool_calls as u32) >= budget,
+        None => false,
+    }
 }
 
 /// Run a bounded non-streaming planning loop that executes governed tool calls.
@@ -54,6 +82,61 @@ pub async fn prepare_agent_messages_with_tools_and_route(
     dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
     model_route: Option<&str>,
 ) -> Result<ToolPlanningResult> {
+    run_bounded_planning(
+        config,
+        clients,
+        system_prompt,
+        messages,
+        tools,
+        dispatch_tool,
+        model_route,
+        None,
+    )
+    .await
+}
+
+/// Same as `prepare_agent_messages_with_tools_and_route`, but enforces an
+/// explicit per-turn `max_tool_calls` budget in code.
+///
+/// The budget is the *only* mechanism that can stop a chatty model from
+/// executing more tool calls than the turn policy allows. When the budget
+/// is reached the loop returns immediately even if iterations remain, so
+/// proactive-research turns stay bounded (`search_only` → 1, `search_and_read`
+/// → at most 2). `max_tool_calls = None` preserves the legacy
+/// `MAX_ITERATIONS`-bounded behavior.
+pub async fn prepare_agent_messages_with_tools_bounded(
+    config: &RuntimeConfig,
+    clients: &HashMap<String, OpenAiCompatClient>,
+    system_prompt: &str,
+    messages: &mut Vec<Value>,
+    tools: Option<&[Value]>,
+    dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
+    model_route: Option<&str>,
+    max_tool_calls: Option<u32>,
+) -> Result<ToolPlanningResult> {
+    run_bounded_planning(
+        config,
+        clients,
+        system_prompt,
+        messages,
+        tools,
+        dispatch_tool,
+        model_route,
+        max_tool_calls,
+    )
+    .await
+}
+
+async fn run_bounded_planning(
+    config: &RuntimeConfig,
+    clients: &HashMap<String, OpenAiCompatClient>,
+    system_prompt: &str,
+    messages: &mut Vec<Value>,
+    tools: Option<&[Value]>,
+    dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
+    model_route: Option<&str>,
+    max_tool_calls: Option<u32>,
+) -> Result<ToolPlanningResult> {
     // Resolve model route from profile, fall back to reason_primary
     let route = match model_route.unwrap_or("reason_primary") {
         "reason_primary" => &config.reason_primary,
@@ -72,48 +155,56 @@ pub async fn prepare_agent_messages_with_tools_and_route(
         crate::AppError::NotFound(format!("Provider {} not found", route.provider))
     })?;
 
-    let mut executed_tool_calls = 0;
+    let mut result = ToolPlanningResult::new();
     for _iteration in 0..MAX_ITERATIONS {
+        // Enforce the per-turn budget in code. The legacy path passes
+        // `None` and is bounded only by MAX_ITERATIONS.
+        if budget_exhausted(result.executed_tool_calls, max_tool_calls) {
+            break;
+        }
+
         let response = client
             .chat_agent(&route.model, system_prompt, messages, tools, None)
             .await?;
 
         let message = response["choices"][0]["message"].clone();
         if message.is_null() {
-            return Ok(ToolPlanningResult {
-                executed_tool_calls,
-            });
+            return Ok(result);
         }
 
         let tool_calls = message["tool_calls"].clone();
         if tool_calls.is_null() || tool_calls.as_array().map_or(true, |a| a.is_empty()) {
-            return Ok(ToolPlanningResult {
-                executed_tool_calls,
-            });
+            return Ok(result);
         }
 
         messages.push(message);
         for tc in tool_calls.as_array().unwrap_or(&vec![]) {
+            // Stop as soon as the per-turn budget is reached, even mid-batch.
+            if budget_exhausted(result.executed_tool_calls, max_tool_calls) {
+                break;
+            }
             let func = &tc["function"];
             let name = func["name"].as_str().unwrap_or("");
             let args = func["arguments"].as_str().unwrap_or("{}");
-            let result = dispatch_tool(name, args).await;
-            executed_tool_calls += 1;
+            let tool_result = dispatch_tool(name, args).await;
+            result.executed_tool_calls += 1;
+            if !name.is_empty() {
+                result.executed_tool_names.push(name.to_string());
+            }
             messages.push(serde_json::json!({
                 "role": "tool",
                 "tool_call_id": tc["id"],
-                "content": result,
+                "content": tool_result,
             }));
         }
     }
 
-    Ok(ToolPlanningResult {
-        executed_tool_calls,
-    })
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::infra::loader::config::ModelRoute;
 
     // Test helper — mirrors the route resolution in run_agent_chat_with_tools_and_route
@@ -162,5 +253,55 @@ mod tests {
         assert_eq!(r.provider, "p1");
         let r2 = resolve_route(&primary, &backup, Some("nonexistent"));
         assert_eq!(r2.provider, "p1");
+    }
+
+    #[test]
+    fn budget_exhausted_when_count_meets_budget() {
+        // search_only budget = 1: at exactly 1 call the budget is exhausted.
+        assert!(budget_exhausted(1, Some(1)));
+        assert!(budget_exhausted(2, Some(1)));
+        // search_and_read budget = 2: at exactly 2 calls the budget is exhausted.
+        assert!(budget_exhausted(2, Some(2)));
+        assert!(budget_exhausted(3, Some(2)));
+    }
+
+    #[test]
+    fn budget_not_exhausted_when_under_budget() {
+        assert!(!budget_exhausted(0, Some(1)));
+        assert!(!budget_exhausted(1, Some(2)));
+        assert!(!budget_exhausted(0, Some(2)));
+    }
+
+    #[test]
+    fn budget_none_never_exhausts_legacy_behavior() {
+        // Legacy path passes None → only MAX_ITERATIONS bounds the loop.
+        assert!(!budget_exhausted(0, None));
+        assert!(!budget_exhausted(3, None));
+        assert!(!budget_exhausted(100, None));
+    }
+
+    #[test]
+    fn budget_zero_exhausts_immediately() {
+        // timed_roast carries a no-tools policy with max_tool_calls = 0:
+        // the budget is exhausted before any tool can execute.
+        assert!(budget_exhausted(0, Some(0)));
+    }
+
+    #[test]
+    fn tool_planning_result_records_executed_tool_names() {
+        let mut result = ToolPlanningResult::new();
+        assert!(result.executed_tool_names.is_empty());
+        assert_eq!(result.executed_tool_calls, 0);
+
+        result.executed_tool_calls += 1;
+        result.executed_tool_names.push("web_search".into());
+        result.executed_tool_calls += 1;
+        result.executed_tool_names.push("read_web_page".into());
+
+        assert_eq!(result.executed_tool_calls, 2);
+        assert_eq!(
+            result.executed_tool_names,
+            vec!["web_search".to_string(), "read_web_page".to_string()]
+        );
     }
 }

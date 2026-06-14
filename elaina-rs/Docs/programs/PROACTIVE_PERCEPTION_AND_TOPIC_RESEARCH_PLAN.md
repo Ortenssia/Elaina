@@ -617,12 +617,54 @@ additional narrowing needed; no ACL or capability-descriptor changes
 were required — the grant lookup path authorizes the
 `companion.proactive_visual_roast` principal as designed.
 
-Remaining risks/follow-up:
+> **Step 2 — DONE (this session).** Added a typed per-turn capability
+> policy in `service/dialogue/turn_policy.rs`:
+> `DialogueTurnOrigin`, `DialogueTurnToolPolicy`, `DialogueTurnContext`,
+> and `RequiredToolOutcome`, with pure `intersect_tools_with_policy`
+> (intersection only — never adds a capability governance would reject)
+> and `resolve_required_tool_outcome` (records required-search
+> used/degraded). Extended `chat_runner` with an explicit per-turn
+> `max_tool_calls` budget enforced in code via a unit-tested
+> `budget_exhausted` helper and a new
+> `prepare_agent_messages_with_tools_bounded` variant; `ToolPlanningResult`
+> now records `executed_tool_names` for outcome resolution. Direct
+> dialogue behavior is unchanged (no turn policy → keep every governed
+> tool; `None` budget → legacy `MAX_ITERATIONS` bound).
 
-- Frontend Companion Settings checkbox (Step 4) is not yet wired; the
-  grant is only reachable via the settings handlers until then.
-- `capability.desktop_capture` descriptor unchanged and remains
-  `agent_usable: false`, `requires_grant: true`, `sensitivity: dangerous`.
-- Steps 2–6 remain pending.
+Step 2 verified:
+
+- `cargo test -p elaina-core service::dialogue` → 76 passed (13 new
+  turn_policy tests + 5 new budget/chat_runner tests + existing).
+- `cargo test -p elaina-core service::agent::tool_adapter` → 3 passed
+  (no regression).
+- `cargo test -p elaina-core runtime::tests` → 45 passed (no regression).
+- `cargo check --workspace` → clean, no errors.
+
+Step 2 test matrix covered:
+
+- Turn policy cannot add a profile-disallowed capability (intersection
+  reads only from the governed input set).
+- Visual roast (`timed_roast`) exposes zero web/file/system tools.
+- `search_only` exposes only `web_search`, budget 1.
+- `search_and_read` exposes only `web_search`/`read_web_page`, budget 2.
+- `off` mode produces no policy → direct behavior kept unchanged.
+- Required-search executed → `RequiredUsed`; not executed →
+  `RequiredDegraded`; no requirement → `NotRequired`.
+- Budget `0`/`1`/`2` exhausted at the right count; `None` never
+  exhausts (legacy bound).
+
+Real-run result: Not applicable for Step 2 (pure policy + budget logic,
+fully unit-tested; dialogue-service wiring to consume the turn context
+is Step 5, out of scope this session).
+
+Startup sync result: Not applicable for Step 2 (no functional behavior
+change to the running app; the turn policy types are defined but not
+yet attached to any production turn).
+
+Problems encountered: None blocking. The HTTP-backed planning loop in
+`chat_runner` cannot be exercised against a real `OpenAiCompatClient` in
+a unit test, so the per-turn budget enforcement is centralized in a
+pure `budget_exhausted` helper that the loop consults before each
+dispatch, keeping the enforced code path itself unit-testable.
 
 Commits: Pending implementation.

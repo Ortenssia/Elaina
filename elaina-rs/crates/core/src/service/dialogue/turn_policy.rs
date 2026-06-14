@@ -1,0 +1,456 @@
+//! Typed per-turn dialogue capability policy.
+//!
+//! This module is the contract surface for Step 2 of
+//! `Docs/programs/PROACTIVE_PERCEPTION_AND_TOPIC_RESEARCH_PLAN.md`. It
+//! defines the typed `DialogueTurnContext` and a pure intersection
+//! function that the dialogue service uses to narrow the governed tool
+//! schemas for a single turn.
+//!
+//! Policy rule (must never be violated): the turn policy can only
+//! *reduce* capability exposure. It intersects the already-built tool
+//! schemas (which are the result of `registered ∩ descriptor.agent_usable
+//! ∩ AgentProfile.allowed_capabilities ∩ runtime authorization`) with the
+//! turn's `allowed_capabilities`. It must never add a capability that
+//! profile/runtime governance would otherwise reject.
+//!
+//! Tool budgets (`max_tool_calls`) are enforced by the chat-runner loop,
+//! not by prompt wording alone. The required-first-tool contract is
+//! recorded as an auditable outcome so callers can report a truthful
+//! degraded result instead of claiming fresh information.
+
+use serde::{Deserialize, Serialize};
+
+use crate::infra::loader::config::ProactiveTopicResearchConfig;
+
+/// Origin of a dialogue turn. Drives tool policy and follow-up routing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DialogueTurnOrigin {
+    /// A direct, user-initiated message. Existing profile-driven tool
+    /// behavior is unchanged when this origin carries no turn policy.
+    Direct,
+    /// A timed proactive roast turn. Exposes zero web/file/system tools.
+    TimedRoast,
+    /// An idle proactive greeting turn. Never uses web research.
+    IdleGreeting,
+    /// A LifeIntent-driven proactive topic turn. Eligible for bounded
+    /// proactive web research when the user has enabled it.
+    LifeIntent,
+    /// A vision-analysis follow-up turn (manual or proactive).
+    Vision,
+}
+
+impl DialogueTurnOrigin {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DialogueTurnOrigin::Direct => "direct",
+            DialogueTurnOrigin::TimedRoast => "timed_roast",
+            DialogueTurnOrigin::IdleGreeting => "idle_greeting",
+            DialogueTurnOrigin::LifeIntent => "life_intent",
+            DialogueTurnOrigin::Vision => "vision",
+        }
+    }
+
+    /// Parse an origin from its snake_case wire form. Unknown values
+    /// resolve to `Direct` so a malformed caller never widens policy.
+    pub fn from_wire(value: &str) -> Self {
+        match value {
+            "timed_roast" => DialogueTurnOrigin::TimedRoast,
+            "idle_greeting" => DialogueTurnOrigin::IdleGreeting,
+            "life_intent" => DialogueTurnOrigin::LifeIntent,
+            "vision" => DialogueTurnOrigin::Vision,
+            _ => DialogueTurnOrigin::Direct,
+        }
+    }
+}
+
+/// Per-turn tool exposure policy. All fields are *narrowing* only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DialogueTurnToolPolicy {
+    /// Capability allow-list for this turn. A tool schema is kept only if
+    /// its capability id (or short name) is in this list. Empty list
+    /// means "no tools for this turn".
+    pub allowed_capabilities: Vec<String>,
+    /// Hard upper bound on tool calls the chat-runner may execute for
+    /// this turn. Enforced in code, not by prompt wording.
+    pub max_tool_calls: u32,
+    /// When set, the turn is expected to execute this capability id (for
+    /// example `capability.web_search`) before drafting its answer. The
+    /// outcome is recorded as `RequiredUsed` or `RequiredDegraded` so the
+    /// caller can report a truthful result when the provider rejects a
+    /// forced tool choice or the search backend is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_first_tool: Option<String>,
+}
+
+impl DialogueTurnToolPolicy {
+    /// A policy that disables every tool for the turn and forbids any
+    /// tool call. Used for `TimedRoast` and any turn that must not reach
+    /// web/file/system capabilities.
+    pub fn no_tools() -> Self {
+        Self {
+            allowed_capabilities: Vec::new(),
+            max_tool_calls: 0,
+            require_first_tool: None,
+        }
+    }
+
+    /// Build the bounded proactive-research policy from the durable
+    /// research configuration. `search_only` allows only
+    /// `capability.web_search`; `search_and_read` allows that plus
+    /// `capability.read_web_page`. The budget is the resolved, clamped
+    /// per-turn budget from the config.
+    pub fn for_proactive_research(config: &ProactiveTopicResearchConfig) -> Option<Self> {
+        match config.effective_mode() {
+            "off" => None,
+            "search_only" => Some(Self {
+                allowed_capabilities: vec!["capability.web_search".into()],
+                max_tool_calls: config.effective_max_tool_calls(),
+                require_first_tool: Some("capability.web_search".into()),
+            }),
+            "search_and_read" => Some(Self {
+                allowed_capabilities: vec![
+                    "capability.web_search".into(),
+                    "capability.read_web_page".into(),
+                ],
+                max_tool_calls: config.effective_max_tool_calls(),
+                require_first_tool: Some("capability.web_search".into()),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Typed context carried through a single dialogue turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DialogueTurnContext {
+    pub origin: DialogueTurnOrigin,
+    /// For `LifeIntent` turns, the kind of intent driving the turn
+    /// (for example `ask_question`). Used for eligibility filtering and
+    /// audit; not used to widen capability exposure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proactive_kind: Option<String>,
+    /// Optional narrowing tool policy. `None` means "use existing
+    /// profile-driven tool behavior unchanged" (direct dialogue).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_policy: Option<DialogueTurnToolPolicy>,
+}
+
+impl DialogueTurnContext {
+    /// A direct-user context with no turn policy: existing behavior.
+    pub fn direct() -> Self {
+        Self {
+            origin: DialogueTurnOrigin::Direct,
+            proactive_kind: None,
+            tool_policy: None,
+        }
+    }
+
+    /// A visual-roast turn: every tool is disabled.
+    pub fn timed_roast() -> Self {
+        Self {
+            origin: DialogueTurnOrigin::TimedRoast,
+            proactive_kind: None,
+            tool_policy: Some(DialogueTurnToolPolicy::no_tools()),
+        }
+    }
+}
+
+/// Auditable outcome of a required-first-tool contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequiredToolOutcome {
+    /// No required-first-tool was set for the turn.
+    NotRequired,
+    /// A required tool was set and at least one matching tool executed.
+    RequiredUsed,
+    /// A required tool was set but the turn did not execute it (provider
+    /// rejected forced tool choice, search backend unavailable, budget
+    /// reached, etc.). Callers must report a truthful degraded result.
+    RequiredDegraded,
+}
+
+/// Normalize a tool schema's function name to its full capability id.
+///
+/// Tool schemas use the short name (with the `capability.` prefix
+/// stripped) as the function name; the turn policy allow-list uses full
+/// capability ids. This helper accepts either form when matching.
+fn tool_capability_id(tool: &serde_json::Value) -> Option<String> {
+    let name = tool
+        .get("function")?
+        .get("name")?
+        .as_str()?;
+    if name.starts_with("capability.") {
+        Some(name.to_string())
+    } else {
+        Some(format!("capability.{name}"))
+    }
+}
+
+/// Intersect an already-governed tool list with the turn allow-list.
+///
+/// The input `tools` are assumed to already be the intersection of
+/// `registered ∩ descriptor.agent_usable ∩ profile.allowed_capabilities
+/// ∩ runtime authorization`. This function may only *remove* entries;
+/// it never adds a tool that governance would otherwise reject.
+///
+/// Returns the narrowed tool slice (a sub-slice reference into the
+/// input, to avoid cloning) plus the indices that survived, so callers
+/// can re-slice the original `Vec` without reallocation.
+pub fn intersect_tools_with_policy<'a>(
+    tools: &'a [serde_json::Value],
+    policy: Option<&DialogueTurnToolPolicy>,
+) -> Vec<&'a serde_json::Value> {
+    let Some(policy) = policy else {
+        // No turn policy → keep every governed tool unchanged.
+        return tools.iter().collect();
+    };
+    if policy.allowed_capabilities.is_empty() {
+        // Empty allow-list = no tools for this turn.
+        return Vec::new();
+    }
+    tools
+        .iter()
+        .filter(|tool| match tool_capability_id(tool) {
+            Some(id) => policy.allowed_capabilities.iter().any(|allowed| {
+                // Match on full id or short name for robustness.
+                allowed == &id
+                    || allowed
+                        .strip_prefix("capability.")
+                        .map(|short| id == format!("capability.{short}"))
+                        .unwrap_or(false)
+            }),
+            None => false,
+        })
+        .collect()
+}
+
+/// Resolve the required-first-tool outcome after the planning loop.
+///
+/// `executed_tool_capability_ids` is the list of capability ids (full or
+/// short form) that the chat-runner actually executed for the turn.
+pub fn resolve_required_tool_outcome(
+    policy: Option<&DialogueTurnToolPolicy>,
+    executed_tool_capability_ids: &[String],
+) -> RequiredToolOutcome {
+    let Some(policy) = policy else {
+        return RequiredToolOutcome::NotRequired;
+    };
+    let Some(required) = policy.require_first_tool.as_deref() else {
+        return RequiredToolOutcome::NotRequired;
+    };
+    let required_full = if required.starts_with("capability.") {
+        required.to_string()
+    } else {
+        format!("capability.{required}")
+    };
+    let executed_any = executed_tool_capability_ids.iter().any(|executed| {
+        let executed_full = if executed.starts_with("capability.") {
+            executed.clone()
+        } else {
+            format!("capability.{executed}")
+        };
+        executed_full == required_full
+    });
+    if executed_any {
+        RequiredToolOutcome::RequiredUsed
+    } else {
+        RequiredToolOutcome::RequiredDegraded
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool_schema(capability_id: &str) -> serde_json::Value {
+        let short = capability_id
+            .strip_prefix("capability.")
+            .unwrap_or(capability_id);
+        serde_json::json!({
+            "type": "function",
+            "function": { "name": short }
+        })
+    }
+
+    fn governed_tools() -> Vec<serde_json::Value> {
+        vec![
+            tool_schema("capability.world_book_search"),
+            tool_schema("capability.web_search"),
+            tool_schema("capability.read_web_page"),
+            tool_schema("capability.read_file"),
+            tool_schema("capability.set_system_volume"),
+        ]
+    }
+
+    #[test]
+    fn origin_round_trips_through_wire() {
+        for origin in [
+            DialogueTurnOrigin::Direct,
+            DialogueTurnOrigin::TimedRoast,
+            DialogueTurnOrigin::IdleGreeting,
+            DialogueTurnOrigin::LifeIntent,
+            DialogueTurnOrigin::Vision,
+        ] {
+            let s = serde_json::to_string(&origin).unwrap();
+            let back: DialogueTurnOrigin = serde_json::from_str(&s).unwrap();
+            assert_eq!(origin, back);
+            assert_eq!(DialogueTurnOrigin::from_wire(origin.as_str()), origin);
+        }
+    }
+
+    #[test]
+    fn unknown_origin_wire_resolves_to_direct() {
+        assert_eq!(
+            DialogueTurnOrigin::from_wire("not_a_real_origin"),
+            DialogueTurnOrigin::Direct
+        );
+    }
+
+    #[test]
+    fn no_turn_policy_keeps_every_governed_tool() {
+        let tools = governed_tools();
+        let narrowed = intersect_tools_with_policy(&tools, None);
+        assert_eq!(narrowed.len(), tools.len());
+    }
+
+    #[test]
+    fn empty_allow_list_removes_every_tool() {
+        let tools = governed_tools();
+        let policy = DialogueTurnToolPolicy::no_tools();
+        let narrowed = intersect_tools_with_policy(&tools, Some(&policy));
+        assert!(narrowed.is_empty());
+        assert_eq!(policy.max_tool_calls, 0);
+    }
+
+    #[test]
+    fn policy_can_only_reduce_not_add_capabilities() {
+        // A turn policy that "allows" a capability NOT in the governed
+        // set must not produce it — the intersection is read from the
+        // governed input.
+        let tools = governed_tools();
+        let policy = DialogueTurnToolPolicy {
+            allowed_capabilities: vec![
+                "capability.web_search".into(),
+                // Not present in governed_tools():
+                "capability.camera_capture".into(),
+            ],
+            max_tool_calls: 2,
+            require_first_tool: None,
+        };
+        let narrowed = intersect_tools_with_policy(&tools, Some(&policy));
+        let names: Vec<&str> = narrowed
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["web_search"]);
+    }
+
+    #[test]
+    fn search_only_policy_exposes_only_web_search() {
+        let tools = governed_tools();
+        let config = ProactiveTopicResearchConfig {
+            mode: "search_only".into(),
+            max_tool_calls: 1,
+        };
+        let policy = DialogueTurnToolPolicy::for_proactive_research(&config).unwrap();
+        let narrowed = intersect_tools_with_policy(&tools, Some(&policy));
+        let names: Vec<&str> = narrowed
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["web_search"]);
+        assert_eq!(policy.max_tool_calls, 1);
+    }
+
+    #[test]
+    fn search_and_read_policy_exposes_search_and_read() {
+        let tools = governed_tools();
+        let config = ProactiveTopicResearchConfig {
+            mode: "search_and_read".into(),
+            max_tool_calls: 2,
+        };
+        let policy = DialogueTurnToolPolicy::for_proactive_research(&config).unwrap();
+        let narrowed = intersect_tools_with_policy(&tools, Some(&policy));
+        let mut names: Vec<&str> = narrowed
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["read_web_page", "web_search"]);
+        assert_eq!(policy.max_tool_calls, 2);
+    }
+
+    #[test]
+    fn off_mode_produces_no_policy_so_direct_behavior_is_kept() {
+        let tools = governed_tools();
+        let config = ProactiveTopicResearchConfig::default();
+        assert!(DialogueTurnToolPolicy::for_proactive_research(&config).is_none());
+        let narrowed = intersect_tools_with_policy(&tools, None);
+        assert_eq!(narrowed.len(), tools.len());
+    }
+
+    #[test]
+    fn timed_roast_context_exposes_zero_web_file_system_tools() {
+        let tools = governed_tools();
+        let ctx = DialogueTurnContext::timed_roast();
+        let narrowed = intersect_tools_with_policy(&tools, ctx.tool_policy.as_ref());
+        assert!(narrowed.is_empty());
+    }
+
+    #[test]
+    fn direct_context_has_no_turn_policy() {
+        let ctx = DialogueTurnContext::direct();
+        assert!(ctx.tool_policy.is_none());
+    }
+
+    #[test]
+    fn required_search_executed_reports_required_used() {
+        let policy = DialogueTurnToolPolicy::for_proactive_research(&ProactiveTopicResearchConfig {
+            mode: "search_only".into(),
+            max_tool_calls: 1,
+        })
+        .unwrap();
+        assert_eq!(
+            resolve_required_tool_outcome(
+                Some(&policy),
+                &["capability.web_search".into()],
+            ),
+            RequiredToolOutcome::RequiredUsed
+        );
+        // Short-name form must also match.
+        assert_eq!(
+            resolve_required_tool_outcome(Some(&policy), &["web_search".into()]),
+            RequiredToolOutcome::RequiredUsed
+        );
+    }
+
+    #[test]
+    fn required_search_not_executed_reports_required_degraded() {
+        let policy = DialogueTurnToolPolicy::for_proactive_research(&ProactiveTopicResearchConfig {
+            mode: "search_only".into(),
+            max_tool_calls: 1,
+        })
+        .unwrap();
+        assert_eq!(
+            resolve_required_tool_outcome(Some(&policy), &["capability.read_file".into()]),
+            RequiredToolOutcome::RequiredDegraded
+        );
+        assert_eq!(
+            resolve_required_tool_outcome(Some(&policy), &[]),
+            RequiredToolOutcome::RequiredDegraded
+        );
+    }
+
+    #[test]
+    fn no_required_tool_reports_not_required() {
+        assert_eq!(
+            resolve_required_tool_outcome(None, &["capability.web_search".into()]),
+            RequiredToolOutcome::NotRequired
+        );
+        let policy = DialogueTurnToolPolicy::no_tools();
+        assert_eq!(
+            resolve_required_tool_outcome(Some(&policy), &[]),
+            RequiredToolOutcome::NotRequired
+        );
+    }
+}
