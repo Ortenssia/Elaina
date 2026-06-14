@@ -1,4 +1,5 @@
 import React, { useEffect, useCallback, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import CompanionStage from "./UI/CompanionStage";
 import DialoguePlatform from "./UI/DialoguePlatform";
@@ -40,6 +41,23 @@ import {
 import { normalizeEmotionDecorationStyle } from "./Service/tts";
 
 const BUILD_MARK = "rs-ui-2026-05-26-voice-interactive";
+
+interface NativeRendererEnvelope {
+  kind: string;
+  payload?: {
+    zone?: string;
+  };
+}
+
+function nativeHitZoneToPart(zone: string): string {
+  const normalized = zone.toLowerCase();
+  return normalized.includes("head")
+    || normalized.includes("face")
+    || normalized.includes("hair")
+    || normalized.includes("eye")
+    ? "head"
+    : "body";
+}
 
 export function MainWindow() {
   const windowTarget = window.location.hash.replace(/^#/, "") || null;
@@ -404,6 +422,31 @@ export function MainWindow() {
     showNotice: showSystemNotice,
     setCaptureSuppressed: setCompanionCaptureSuppressed,
   });
+  const nativePartClickRef = React.useRef(companionInteractions.handlePartClick);
+  nativePartClickRef.current = companionInteractions.handlePartClick;
+
+  useEffect(() => {
+    if (runtimeConfig?.companion.renderer_backend !== "native_wgpu") return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<NativeRendererEnvelope>("native-renderer-event", (event) => {
+      if (event.payload.kind !== "hit") return;
+      const zone = event.payload.payload?.zone;
+      if (zone) {
+        void nativePartClickRef.current(nativeHitZoneToPart(zone));
+      }
+    }).then((cleanup) => {
+      if (disposed) {
+        cleanup();
+      } else {
+        unlisten = cleanup;
+      }
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [runtimeConfig?.companion.renderer_backend]);
 
   useEffect(() => {
     return () => {

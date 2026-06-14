@@ -1886,6 +1886,157 @@ Commit:
 
 - `feat(renderer): replay durable scene snapshots`
 
+### Active Sub-Slice: Wave 2D / Wave 3A Native Input Ownership
+
+Scope:
+
+- Move character hit testing, click/drag discrimination, click-through
+  decisions, and window dragging into the native renderer process.
+- Forward semantic Hit/Drag events through the versioned protocol to Tauri and
+  the disposable control shell without restoring WebView geometry polling.
+- Disable the legacy 35 ms Web hit-test compositor loop while `native_wgpu` is
+  selected.
+
+Affected surfaces:
+
+- `crates/renderer/src/input.rs`, `native_window.rs`, and the renderer-owned
+  platform input adapter
+- `crates/renderer-app/src/host.rs`
+- `crates/tauri/src/renderer_supervisor.rs` and native bootstrap wiring
+- `Web/src/App.tsx` native event bridge
+- This planning record
+
+Path/OS compatibility check:
+
+- Canvas hit testing uses bundle-relative node geometry and decoded texture
+  alpha; no workspace path or host-synchronized rectangle crosses the
+  protocol.
+- Windows and X11 use renderer-local global-pointer sampling to switch the
+  native window input region between interactive and click-through states.
+  Wayland retains the explicit safe normal-window mode because compositor
+  security prevents global pointer inspection.
+- Native dragging uses `winit`'s platform drag operation and reports degraded
+  behavior through recoverable faults if a platform refuses it.
+
+Implementation steps:
+
+1. Repair the renderer input state machine so a press remains pending, a
+   threshold crossing emits DragStarted, a pending release emits Hit, and an
+   active release emits DragFinished.
+2. Build alpha-aware hit masks while native textures are decoded, map physical
+   window coordinates through the exact render transform, and toggle native
+   cursor hit testing locally.
+3. Start platform window dragging from renderer-local pointer input and emit
+   Hit/DragStarted/DragMoved/DragFinished through the existing transport.
+4. Forward renderer events through Tauri, record native hits as runtime user
+   activity, bridge semantic hits to the existing companion interaction
+   handler, and suppress the legacy Web hit-test polling loop in native mode.
+
+Verification:
+
+```text
+cargo test -p elaina-renderer input --offline
+cargo check -p elaina-renderer-app --offline
+cargo check -p elaina-tauri --features native-renderer --offline
+npm --prefix elaina-rs/Web run build
+git diff --check
+```
+
+The broader workspace and release matrix is intentionally deferred until the
+remaining native presentation integrations are assembled, per the current
+implementation-first execution cadence.
+
+Real-run plan:
+
+- Launch the exact native-enabled Startup artifact, verify transparent pixels
+  pass desktop clicks, opaque character pixels emit Hit, dragging moves the
+  native window and emits the drag lifecycle, and shell close/reopen does not
+  stop native input.
+
+Startup sync plan:
+
+- Rebuild and synchronize Windows debug/release Tauri artifacts and the
+  target-triple renderer after the implementation compiles and the strongest
+  available real-run route completes.
+
+Rollback/follow-up risks:
+
+- Alpha masks add bounded one-bit-per-pixel CPU-side memory for interactive
+  layers.
+- Wayland remains deliberately safe-normal and cannot provide desktop-overlay
+  click-through without a compositor-specific layer-shell/input-region
+  adapter.
+- Native bubbles and shell-independent interaction reactions remain the next
+  Wave 3 presentation sub-slice.
+
+Result record:
+
+Changed:
+
+- Renderer-local input now uses decoded texture alpha plus authored z order,
+  so transparent pixels remain click-through and opaque character pixels own
+  interaction without host geometry synchronization.
+- The click/drag state machine now distinguishes a pending press, threshold
+  crossing, click release, active drag movement, and drag completion.
+- Windows and X11 use a renderer-owned global-pointer adapter to switch the
+  native input region locally; Wayland stays in explicit safe-normal mode.
+- The native window uses the same canvas-to-surface transform for drawing and
+  hit testing, delegates dragging to `winit`, and emits semantic Hit/Drag
+  lifecycle events through the versioned renderer protocol.
+- Tauri forwards native renderer envelopes to the control shell, records
+  native hit/drag-start activity in the runtime, and does not start the legacy
+  35 ms Web hit-test compositor when `native_wgpu` is selected.
+- The disposable control shell maps native semantic hit zones onto the
+  existing companion interaction handler.
+
+Verified before the implementation-first cadence switch:
+
+- `cargo test -p elaina-renderer input --offline` — 8 passed.
+- Renderer-app and native-enabled Tauri Cargo checks — passed.
+- Web production build — passed.
+- Debug renderer and native-enabled Tauri builds — passed.
+- `git diff --check` — passed.
+
+Real-run result:
+
+- The exact repository Startup debug artifact launched the packaged
+  target-triple renderer and observed Ready, CapabilitySnapshot,
+  CharacterLoaded, and SceneApplied.
+- The live renderer emitted DragStarted and DragFinished without a
+  click-through or drag capability fault.
+- After force-terminating the verified renderer PID, the supervisor restarted
+  it after the bounded 500 ms backoff and the replacement renderer again
+  acknowledged the durable scene snapshot.
+- Automated visual pointer placement was unavailable because the installed
+  Windows-control plugin failed to initialize its bundled `@oai/sky` internal
+  export. The protocol event trace is therefore the strongest interaction
+  evidence for this checkpoint; transparent-pixel desktop click-through still
+  needs the final consolidated acceptance pass.
+
+Startup sync result:
+
+- Debug/release Tauri and release target-triple renderer builds completed.
+- Final deployment synchronization is deferred to the single consolidated
+  build/test/deploy pass after the remaining native refactor is complete.
+
+Problems encountered:
+
+- CodeGraph remained unavailable because its database image is malformed.
+- The Windows-control plugin could not load
+  `computer_use_client_base.js` from its bundled `@oai/sky` package.
+- Intermediate validation was intentionally stopped after the user requested
+  an implementation-first cadence.
+
+Remaining risks/follow-up:
+
+- Native bubbles/text, full semantic scene command routing, live incremental
+  speech, and native audio are still required before consolidated acceptance.
+- Linux X11 and Wayland-safe live input matrices remain pending.
+
+Commit:
+
+- `feat(renderer): move native input ownership local`
+
 ## Implementation Direction And Commit Cadence
 
 The numbered slices below preserve the original architecture contracts and

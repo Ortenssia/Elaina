@@ -29,6 +29,8 @@ pub mod text;
 // not need a real window (e.g. diagnostic_standalone, tests).
 #[cfg(feature = "platform")]
 pub mod platform;
+#[cfg(feature = "platform")]
+pub mod platform_input;
 // GPU scene resource planning and sprite batching. Feature-gated behind
 // `platform` because it depends on the bundle + GPU resource contract; the
 // pure animation/parameter model in `animation` stays always-on.

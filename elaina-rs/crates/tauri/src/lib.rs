@@ -536,6 +536,7 @@ pub fn run() {
                                                         },
                                                     speech: None,
                                                 },
+                                                app_handle.clone(),
                                             ),
                                         );
                                     }
@@ -586,7 +587,11 @@ pub fn run() {
                             }
 
                             // Start background window hit-test compositor loop
-                            if let Some(window) = app_handle.get_webview_window("main") {
+                            if config.companion.native_renderer_selected() {
+                                tracing::info!(
+                                    "native renderer selected; legacy Web hit-test compositor disabled"
+                                );
+                            } else if let Some(window) = app_handle.get_webview_window("main") {
                                 let app_handle_for_loop = app_handle.clone();
                                 tauri::async_runtime::spawn(async move {
                                     loop {

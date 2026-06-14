@@ -27,6 +27,7 @@ use elaina_render_protocol::event::{kind as event_kind, SceneApplied};
 use elaina_render_protocol::framing::{encode_frame, MAX_FRAME_BYTES};
 use elaina_render_protocol::snapshot::SceneSnapshot;
 use elaina_render_protocol::Envelope;
+use tauri::{Emitter, Manager};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
@@ -180,6 +181,7 @@ pub async fn supervise_native_window(
     config: SupervisorConfig,
     runtime_root: PathBuf,
     snapshot: SceneSnapshot,
+    app_handle: tauri::AppHandle,
 ) {
     if !matches!(config.backend, RendererBackend::NativeWgpu) {
         return;
@@ -261,7 +263,8 @@ pub async fn supervise_native_window(
             }
             continue;
         }
-        if let Err(error) = wait_for_event(&mut child_stdout, event_kind::READY).await {
+        if let Err(error) = wait_for_event(&mut child_stdout, event_kind::READY, &app_handle).await
+        {
             tracing::warn!(%error, "renderer did not become ready");
             let _ = child.kill().await;
             let status = child.wait().await.ok();
@@ -289,7 +292,7 @@ pub async fn supervise_native_window(
             }
             continue;
         }
-        match wait_for_event(&mut child_stdout, event_kind::SCENE_APPLIED).await {
+        match wait_for_event(&mut child_stdout, event_kind::SCENE_APPLIED, &app_handle).await {
             Ok(envelope) => {
                 let acknowledged = serde_json::from_value::<SceneApplied>(envelope.payload)
                     .map_err(|error| error.to_string())
@@ -328,7 +331,7 @@ pub async fn supervise_native_window(
             snapshot_sequence = snapshot.sequence,
             "native renderer ready and durable scene snapshot applied"
         );
-        let event_drain = tokio::spawn(drain_renderer_events(child_stdout));
+        let event_drain = tokio::spawn(drain_renderer_events(child_stdout, app_handle.clone()));
 
         let status = match child.wait().await {
             Ok(status) => status,
@@ -386,6 +389,7 @@ async fn write_envelope<W: tokio::io::AsyncWrite + Unpin>(
 async fn wait_for_event<R: AsyncRead + Unpin>(
     reader: &mut R,
     expected_kind: &str,
+    app_handle: &tauri::AppHandle,
 ) -> Result<Envelope, String> {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -397,6 +401,7 @@ async fn wait_for_event<R: AsyncRead + Unpin>(
                 sequence = envelope.sequence,
                 "native renderer event"
             );
+            forward_renderer_event(app_handle, &envelope);
             if envelope.kind == expected_kind {
                 return Ok(envelope);
             }
@@ -409,7 +414,7 @@ async fn wait_for_event<R: AsyncRead + Unpin>(
     .map_err(|_| format!("timed out waiting for {expected_kind}"))?
 }
 
-async fn drain_renderer_events<R: AsyncRead + Unpin>(mut reader: R) {
+async fn drain_renderer_events<R: AsyncRead + Unpin>(mut reader: R, app_handle: tauri::AppHandle) {
     loop {
         match read_envelope(&mut reader).await {
             Ok(envelope) => {
@@ -418,12 +423,35 @@ async fn drain_renderer_events<R: AsyncRead + Unpin>(mut reader: R) {
                     sequence = envelope.sequence,
                     "native renderer event"
                 );
+                forward_renderer_event(&app_handle, &envelope);
             }
             Err(error) => {
                 tracing::debug!(%error, "renderer event stream ended");
                 break;
             }
         }
+    }
+}
+
+fn forward_renderer_event(app_handle: &tauri::AppHandle, envelope: &Envelope) {
+    if envelope.kind == event_kind::HIT || envelope.kind == event_kind::DRAG_STARTED {
+        let runtime = app_handle
+            .state::<crate::ManagedAppState>()
+            .lock()
+            .ok()
+            .and_then(|mut state| {
+                state.last_user_activity_at = std::time::Instant::now();
+                state
+                    .app_context
+                    .as_ref()
+                    .map(|context| context.runtime.clone())
+            });
+        if let Some(runtime) = runtime {
+            runtime.record_life_interaction();
+        }
+    }
+    if let Err(error) = app_handle.emit("native-renderer-event", envelope) {
+        tracing::warn!(%error, kind = %envelope.kind, "failed to forward native renderer event");
     }
 }
 

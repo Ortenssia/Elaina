@@ -20,12 +20,13 @@ use std::time::Duration;
 
 use elaina_render_protocol::envelope::ProtocolVersion;
 use elaina_render_protocol::event::{
-    CapabilitySnapshot, CharacterLoaded, Event, Fault as ProtocolFault, Metrics, Ready,
-    SceneApplied, SupportState,
+    CapabilitySnapshot, CharacterLoaded, DragFinished, DragMoved, DragStarted, Event,
+    Fault as ProtocolFault, Hit, Metrics, Ready, SceneApplied, SupportState,
 };
 use elaina_render_protocol::{Command, Envelope};
 use elaina_renderer::clock::Clock;
 use elaina_renderer::host::HostCallback;
+use elaina_renderer::input::InputEvent;
 use elaina_renderer::native_window::{
     NativeWindowCommand, NativeWindowError, NativeWindowEventSink,
 };
@@ -62,6 +63,25 @@ impl NativeWindowEventSink for NativeTransportSink {
     fn scene_applied(&self, sequence: u64) {
         self.transport
             .emit_event(Event::SceneApplied(SceneApplied { sequence }));
+    }
+
+    fn input(&self, event: &InputEvent) {
+        let event = match event {
+            InputEvent::Hit { zone, .. } => Event::Hit(Hit { zone: zone.clone() }),
+            InputEvent::DragStarted { origin, .. } => Event::DragStarted(DragStarted {
+                origin_x: origin.x.round() as i32,
+                origin_y: origin.y.round() as i32,
+            }),
+            InputEvent::DragMoved { delta_x, delta_y } => Event::DragMoved(DragMoved {
+                delta_x: *delta_x,
+                delta_y: *delta_y,
+            }),
+            InputEvent::DragFinished { final_point } => Event::DragFinished(DragFinished {
+                final_x: final_point.x.round() as i32,
+                final_y: final_point.y.round() as i32,
+            }),
+        };
+        self.transport.emit_event(event);
     }
 
     fn fault(&self, message: &str, recoverable: bool) {

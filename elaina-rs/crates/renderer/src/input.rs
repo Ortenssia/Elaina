@@ -4,8 +4,10 @@
 //! and owns the drag state machine. It emits semantic [`InputEvent`]s the host
 //! forwards as protocol events. The planning record's core rule for this slice
 //! is "do not use periodic geometry synchronization": hit testing runs against
-//! the bundle's node rectangles the renderer already owns, never against
-//! geometry polled from the host.
+//! renderer-owned bundle geometry and texture alpha, never geometry polled
+//! from the host.
+
+use std::collections::HashMap;
 
 use elaina_render_bundle::{CharacterRenderBundle, HitMask, NodeKind, SceneNode};
 
@@ -49,11 +51,72 @@ struct NodeRect {
     y: i32,
     width: u32,
     height: u32,
+    alpha: Option<NodeAlphaMask>,
+}
+
+/// A compact one-bit alpha mask for a single rendered node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeAlphaMask {
+    node_id: String,
+    width: u32,
+    height: u32,
+    opaque_bits: Vec<u8>,
+}
+
+impl NodeAlphaMask {
+    /// Build a compact mask from RGBA8 texture bytes. Very low alpha values
+    /// remain click-through so filtered transparent edges do not trap input.
+    pub fn from_rgba8(
+        node_id: impl Into<String>,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Option<Self> {
+        let pixel_count = width.checked_mul(height)? as usize;
+        if rgba.len() != pixel_count.checked_mul(4)? {
+            return None;
+        }
+        let mut opaque_bits = vec![0u8; pixel_count.div_ceil(8)];
+        for (index, pixel) in rgba.chunks_exact(4).enumerate() {
+            if pixel[3] > 8 {
+                opaque_bits[index / 8] |= 1 << (index % 8);
+            }
+        }
+        Some(Self {
+            node_id: node_id.into(),
+            width,
+            height,
+            opaque_bits,
+        })
+    }
+
+    fn is_opaque(&self, x: u32, y: u32) -> bool {
+        if x >= self.width || y >= self.height {
+            return false;
+        }
+        let index = (y * self.width + x) as usize;
+        self.opaque_bits
+            .get(index / 8)
+            .map(|byte| byte & (1 << (index % 8)) != 0)
+            .unwrap_or(false)
+    }
 }
 
 impl HitTester {
     /// Build a hit tester from a bundle. Only visible sprite nodes participate.
     pub fn from_bundle(bundle: &CharacterRenderBundle) -> Self {
+        Self::from_bundle_with_alpha(bundle, Vec::new())
+    }
+
+    /// Build a hit tester with renderer-decoded per-node alpha masks.
+    pub fn from_bundle_with_alpha(
+        bundle: &CharacterRenderBundle,
+        alpha_masks: Vec<NodeAlphaMask>,
+    ) -> Self {
+        let mut alpha_by_node: HashMap<String, NodeAlphaMask> = alpha_masks
+            .into_iter()
+            .map(|mask| (mask.node_id.clone(), mask))
+            .collect();
         let mut rects: Vec<NodeRect> = bundle
             .nodes
             .iter()
@@ -65,6 +128,7 @@ impl HitTester {
                 y: n.layer.y,
                 width: n.layer.width,
                 height: n.layer.height,
+                alpha: alpha_by_node.remove(&n.id),
             })
             .collect();
         // Front-first: higher z_index wins on overlapping hits.
@@ -118,7 +182,22 @@ impl NodeRect {
         let y0 = self.y as f32;
         let x1 = x0 + self.width as f32;
         let y1 = y0 + self.height as f32;
-        p.x >= x0 && p.x < x1 && p.y >= y0 && p.y < y1
+        if !(p.x >= x0 && p.x < x1 && p.y >= y0 && p.y < y1) {
+            return false;
+        }
+        let Some(alpha) = &self.alpha else {
+            return true;
+        };
+        if self.width == 0 || self.height == 0 {
+            return false;
+        }
+        let local_x = ((p.x - x0) / self.width as f32 * alpha.width as f32)
+            .floor()
+            .clamp(0.0, alpha.width.saturating_sub(1) as f32) as u32;
+        let local_y = ((p.y - y0) / self.height as f32 * alpha.height as f32)
+            .floor()
+            .clamp(0.0, alpha.height.saturating_sub(1) as f32) as u32;
+        alpha.is_opaque(local_x, local_y)
     }
 }
 
@@ -143,11 +222,19 @@ pub struct DragState {
 #[derive(Debug, Clone, PartialEq)]
 struct Drag {
     zone: String,
+    origin: CanvasPoint,
     last_point: CanvasPoint,
+    phase: DragPhase,
 }
 
-/// Drag gesture policy: a press starts a drag only if it lands on a hit zone
-/// (so background clicks pass through to the desktop in click-through mode).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragPhase {
+    Pressed,
+    Dragging,
+}
+
+/// Drag gesture policy: a press starts a drag only if it lands on an opaque
+/// rendered node, so transparent background clicks pass through.
 #[derive(Debug, Clone, Copy)]
 pub struct DragPolicy {
     /// Pixel movement before a press becomes a drag (dead-zone radius).
@@ -168,6 +255,14 @@ impl DragState {
         self.active.is_some()
     }
 
+    /// Returns whether a pending press crossed the drag threshold.
+    pub fn is_dragging(&self) -> bool {
+        self.active
+            .as_ref()
+            .map(|drag| drag.phase == DragPhase::Dragging)
+            .unwrap_or(false)
+    }
+
     /// Process a press at `point`. If it lands on a zone, a potential drag is
     /// armed; the first move beyond the threshold starts it.
     pub fn on_press(
@@ -177,30 +272,20 @@ impl DragState {
         _policy: DragPolicy,
     ) -> Option<InputEvent> {
         if let Some(hit) = tester.hit_test(point) {
-            if let Some(zone) = hit.zone {
-                self.active = Some(Drag {
-                    zone,
-                    last_point: point,
-                });
-                return Some(InputEvent::DragStarted {
-                    zone: tester
-                        .hit_test(point)
-                        .and_then(|h| h.zone)
-                        .unwrap_or_default(),
-                    origin: point,
-                });
-            }
-            // Landed on a node but no semantic zone: emit a Hit, no drag.
-            return Some(InputEvent::Hit {
-                zone: hit.zone.unwrap_or_default(),
-                point,
+            self.active = Some(Drag {
+                zone: hit.zone.unwrap_or(hit.node_id),
+                origin: point,
+                last_point: point,
+                phase: DragPhase::Pressed,
             });
+            return None;
         }
+        self.active = None;
         None
     }
 
-    /// Process a move. Returns DragMoved only when a drag is armed and the
-    /// movement exceeds the threshold.
+    /// Process a move. The first threshold crossing emits DragStarted;
+    /// subsequent moves emit deltas relative to the previous accepted point.
     pub fn on_move(&mut self, point: CanvasPoint, policy: DragPolicy) -> Option<InputEvent> {
         let drag = self.active.as_mut()?;
         let dx = point.x - drag.last_point.x;
@@ -208,17 +293,31 @@ impl DragState {
         if dx.abs() < policy.start_threshold_px && dy.abs() < policy.start_threshold_px {
             return None;
         }
+        if drag.phase == DragPhase::Pressed {
+            drag.phase = DragPhase::Dragging;
+            drag.last_point = point;
+            return Some(InputEvent::DragStarted {
+                zone: drag.zone.clone(),
+                origin: drag.origin,
+            });
+        }
         let delta_x = dx.round() as i32;
         let delta_y = dy.round() as i32;
         drag.last_point = point;
         Some(InputEvent::DragMoved { delta_x, delta_y })
     }
 
-    /// Process a release. Returns DragFinished if a drag was armed, plus the
-    /// final point.
+    /// Process a release. A press that never crossed the threshold is a Hit;
+    /// an active drag finishes instead.
     pub fn on_release(&mut self, point: CanvasPoint) -> Option<InputEvent> {
-        self.active.take()?;
-        Some(InputEvent::DragFinished { final_point: point })
+        let drag = self.active.take()?;
+        match drag.phase {
+            DragPhase::Pressed => Some(InputEvent::Hit {
+                zone: drag.zone,
+                point,
+            }),
+            DragPhase::Dragging => Some(InputEvent::DragFinished { final_point: point }),
+        }
     }
 
     /// Cancel any in-flight drag (e.g. on device loss or renderer restart).
@@ -335,7 +434,25 @@ mod tests {
     }
 
     #[test]
-    fn drag_state_starts_only_on_zoned_hit() {
+    fn alpha_mask_keeps_transparent_pixels_click_through() {
+        let bundle = bundle_with_nodes(vec![sprite("body", 0, 0, 0, 2, 2, true)], vec![]);
+        let rgba = [
+            255, 255, 255, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+        ];
+        let mask = NodeAlphaMask::from_rgba8("body", 2, 2, &rgba).unwrap();
+        let tester = HitTester::from_bundle_with_alpha(&bundle, vec![mask]);
+        assert!(tester.hit_test(CanvasPoint { x: 0.25, y: 0.25 }).is_none());
+        assert_eq!(
+            tester
+                .hit_test(CanvasPoint { x: 1.25, y: 0.25 })
+                .unwrap()
+                .node_id,
+            "body"
+        );
+    }
+
+    #[test]
+    fn drag_state_starts_after_threshold() {
         let bundle = bundle_with_nodes(
             vec![sprite("eye", 0, 0, 0, 50, 50, true)],
             vec![HitMask {
@@ -347,39 +464,45 @@ mod tests {
         let mut drag = DragState::default();
         let policy = DragPolicy::default();
 
-        // Press on the face zone arms a drag.
+        // Press on the face zone arms a possible click/drag.
         let evt = drag.on_press(CanvasPoint { x: 10.0, y: 10.0 }, &tester, policy);
-        assert!(matches!(evt, Some(InputEvent::DragStarted { .. })));
+        assert!(evt.is_none());
         assert!(drag.is_active());
+        assert!(!drag.is_dragging());
 
         // Small move under threshold emits nothing.
         assert!(drag
             .on_move(CanvasPoint { x: 11.0, y: 11.0 }, policy)
             .is_none());
 
-        // Larger move emits DragMoved with the rounded delta. The first move
-        // past the threshold is measured from the press point (last_point is
-        // only updated when a DragMoved is emitted), so 10 -> 25 = 15.
-        let moved = drag
+        // The first larger move starts the drag without also reporting a
+        // duplicate movement.
+        let started = drag
             .on_move(CanvasPoint { x: 25.0, y: 10.0 }, policy)
+            .unwrap();
+        assert!(matches!(started, InputEvent::DragStarted { .. }));
+        assert!(drag.is_dragging());
+
+        // Later movement emits a delta from the threshold-crossing point.
+        let moved = drag
+            .on_move(CanvasPoint { x: 30.0, y: 12.0 }, policy)
             .unwrap();
         assert!(matches!(
             moved,
             InputEvent::DragMoved {
-                delta_x: 15,
-                delta_y: 0
+                delta_x: 5,
+                delta_y: 2
             }
         ));
 
         // Release finishes the drag.
-        let finished = drag.on_release(CanvasPoint { x: 30.0, y: 12.0 }).unwrap();
+        let finished = drag.on_release(CanvasPoint { x: 32.0, y: 13.0 }).unwrap();
         assert!(matches!(finished, InputEvent::DragFinished { .. }));
         assert!(!drag.is_active());
     }
 
     #[test]
-    fn drag_state_ignores_background_press() {
-        // A node with no semantic zone: press emits a Hit but does not arm.
+    fn release_without_drag_emits_node_hit() {
         let bundle = bundle_with_nodes(vec![sprite("bg", 0, 0, 0, 50, 50, true)], vec![]);
         let tester = HitTester::from_bundle(&bundle);
         let mut drag = DragState::default();
@@ -388,7 +511,13 @@ mod tests {
             &tester,
             DragPolicy::default(),
         );
-        assert!(matches!(evt, Some(InputEvent::Hit { .. })));
+        assert!(evt.is_none());
+        assert!(drag.is_active());
+        let hit = drag.on_release(CanvasPoint { x: 10.0, y: 10.0 }).unwrap();
+        assert!(matches!(
+            hit,
+            InputEvent::Hit { zone, .. } if zone == "bg"
+        ));
         assert!(!drag.is_active());
     }
 

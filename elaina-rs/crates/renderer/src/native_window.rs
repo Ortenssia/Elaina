@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
 use elaina_render_bundle::{load_and_compile, CharacterRenderBundle};
@@ -16,11 +17,15 @@ use thiserror::Error;
 use wgpu::util::DeviceExt;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::WindowEvent;
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
+use crate::input::{CanvasPoint, DragPolicy, DragState, HitTester, InputEvent, NodeAlphaMask};
 use crate::platform::{derive_capability_snapshot, DisplaySession, GpuBackend};
+use crate::platform_input::GlobalPointer;
+
+const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(33);
 
 const SHADER: &str = r#"
 struct View {
@@ -99,6 +104,7 @@ pub trait NativeWindowEventSink: Send + Sync + 'static {
     fn ready(&self, _capabilities: &elaina_render_protocol::event::CapabilitySnapshot) {}
     fn character_loaded(&self, _bundle_root: &Path, _node_count: u32, _texture_count: u32) {}
     fn scene_applied(&self, _sequence: u64) {}
+    fn input(&self, _event: &InputEvent) {}
     fn fault(&self, _message: &str, _recoverable: bool) {}
     fn shutdown(&self, _reason: &str) {}
 }
@@ -143,7 +149,7 @@ impl GpuRenderer {
         window: Arc<Window>,
         cache_dir: &Path,
         bundle: &CharacterRenderBundle,
-    ) -> Result<Self, NativeWindowError> {
+    ) -> Result<(Self, HitTester), NativeWindowError> {
         let size = window.inner_size();
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: preferred_backends(),
@@ -308,6 +314,7 @@ impl GpuRenderer {
         let mut nodes: Vec<_> = bundle.nodes.iter().filter(|node| node.visible).collect();
         nodes.sort_by_key(|node| node.z_index);
         let mut sprites = Vec::with_capacity(nodes.len());
+        let mut alpha_masks = Vec::with_capacity(nodes.len());
         for node in nodes {
             let page = bundle
                 .texture_atlas_pages
@@ -329,6 +336,14 @@ impl GpuRenderer {
                 })?
                 .into_rgba8();
             let dimensions = decoded.dimensions();
+            if let Some(mask) = NodeAlphaMask::from_rgba8(
+                node.id.clone(),
+                dimensions.0,
+                dimensions.1,
+                decoded.as_raw(),
+            ) {
+                alpha_masks.push(mask);
+            }
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(&node.id),
                 size: wgpu::Extent3d {
@@ -429,16 +444,19 @@ impl GpuRenderer {
             });
         }
 
-        Ok(Self {
-            surface,
-            device,
-            queue,
-            config,
-            view_buffer,
-            pipeline,
-            sprites,
-            capabilities: platform_capabilities,
-        })
+        Ok((
+            Self {
+                surface,
+                device,
+                queue,
+                config,
+                view_buffer,
+                pipeline,
+                sprites,
+                capabilities: platform_capabilities,
+            },
+            HitTester::from_bundle_with_alpha(bundle, alpha_masks),
+        ))
     }
 
     fn resize(&mut self, width: u32, height: u32, canvas: [f32; 2]) {
@@ -504,6 +522,15 @@ struct NativeApp {
     fatal_error: Option<NativeWindowError>,
     needs_redraw: bool,
     event_sink: Arc<dyn NativeWindowEventSink>,
+    hit_tester: Option<HitTester>,
+    drag_state: DragState,
+    drag_policy: DragPolicy,
+    cursor_canvas: Option<CanvasPoint>,
+    drag_window_origin: Option<PhysicalPosition<i32>>,
+    pointer: GlobalPointer,
+    window_mode: String,
+    cursor_hittest: bool,
+    hittest_fault_reported: bool,
 }
 
 impl NativeApp {
@@ -512,6 +539,7 @@ impl NativeApp {
         bundle: CharacterRenderBundle,
         event_sink: Arc<dyn NativeWindowEventSink>,
     ) -> Self {
+        let session = DisplaySession::detect();
         Self {
             cache_dir,
             bundle,
@@ -520,6 +548,20 @@ impl NativeApp {
             fatal_error: None,
             needs_redraw: true,
             event_sink,
+            hit_tester: None,
+            drag_state: DragState::default(),
+            drag_policy: DragPolicy::default(),
+            cursor_canvas: None,
+            drag_window_origin: None,
+            pointer: GlobalPointer::new(session),
+            window_mode: match session {
+                DisplaySession::Windows | DisplaySession::LinuxX11 => "overlay",
+                DisplaySession::LinuxWayland => "safe_normal",
+                DisplaySession::Unknown => "unknown",
+            }
+            .into(),
+            cursor_hittest: true,
+            hittest_fault_reported: false,
         }
     }
 
@@ -528,6 +570,77 @@ impl NativeApp {
             self.bundle.manifest.canvas_width as f32,
             self.bundle.manifest.canvas_height as f32,
         ]
+    }
+
+    fn emit_input(&self, event: InputEvent) {
+        self.event_sink.input(&event);
+    }
+
+    fn update_click_through(&mut self) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        if self.window_mode != "overlay" || !self.pointer.is_available() {
+            self.set_cursor_hittest(&window, true);
+            return;
+        }
+        if self.drag_state.is_active() {
+            self.set_cursor_hittest(&window, true);
+            return;
+        }
+        let interactive = self
+            .pointer
+            .position()
+            .and_then(|global| global_to_canvas(&window, global, self.canvas_size()))
+            .and_then(|point| {
+                self.hit_tester
+                    .as_ref()
+                    .and_then(|tester| tester.hit_test(point))
+            })
+            .is_some();
+        self.set_cursor_hittest(&window, interactive);
+    }
+
+    fn set_cursor_hittest(&mut self, window: &Window, enabled: bool) {
+        if self.cursor_hittest == enabled {
+            return;
+        }
+        match window.set_cursor_hittest(enabled) {
+            Ok(()) => {
+                self.cursor_hittest = enabled;
+            }
+            Err(error) if !self.hittest_fault_reported => {
+                self.hittest_fault_reported = true;
+                self.event_sink
+                    .fault(&format!("native click-through unavailable: {error}"), true);
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn begin_platform_drag(&mut self, window: &Window, started: InputEvent) {
+        self.emit_input(started);
+        let before = window.outer_position().ok().or(self.drag_window_origin);
+        match window.drag_window() {
+            Ok(()) => {
+                if let (Some(before), Ok(after)) = (before, window.outer_position()) {
+                    let delta_x = after.x.saturating_sub(before.x);
+                    let delta_y = after.y.saturating_sub(before.y);
+                    if delta_x != 0 || delta_y != 0 {
+                        self.emit_input(InputEvent::DragMoved { delta_x, delta_y });
+                    }
+                }
+            }
+            Err(error) => {
+                self.event_sink
+                    .fault(&format!("native window drag unavailable: {error}"), true);
+            }
+        }
+        let final_point = self.cursor_canvas.unwrap_or(CanvasPoint { x: 0.0, y: 0.0 });
+        if let Some(finished) = self.drag_state.on_release(final_point) {
+            self.emit_input(finished);
+        }
+        self.drag_window_origin = None;
     }
 }
 
@@ -556,13 +669,14 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
             &self.cache_dir,
             &self.bundle,
         )) {
-            Ok(renderer) => {
+            Ok((renderer, hit_tester)) => {
                 self.event_sink.ready(&renderer.capabilities);
                 self.event_sink.character_loaded(
                     &self.cache_dir,
                     self.bundle.nodes.len() as u32,
                     self.bundle.texture_atlas_pages.len() as u32,
                 );
+                self.hit_tester = Some(hit_tester);
                 self.renderer = Some(renderer);
                 self.needs_redraw = true;
                 window.request_redraw();
@@ -577,7 +691,7 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: NativeWindowCommand) {
-        let Some(window) = self.window.as_ref() else {
+        let Some(window) = self.window.clone() else {
             return;
         };
         match event {
@@ -591,7 +705,8 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
                         true,
                     );
                 }
-                apply_layout(window, &snapshot.window);
+                apply_layout(&window, &snapshot.window);
+                self.window_mode = snapshot.window.mode;
                 window.set_visible(snapshot.character.visible);
                 self.needs_redraw = snapshot.character.visible;
                 if self.needs_redraw {
@@ -612,6 +727,7 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
             }
             NativeWindowCommand::SetPlatformMode(mode) => {
                 let visible = mode != "hidden";
+                self.window_mode = mode;
                 window.set_visible(visible);
                 self.needs_redraw = visible;
                 if visible {
@@ -631,7 +747,7 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
         window_id: WindowId,
         event: WindowEvent,
     ) {
-        let Some(window) = self.window.as_ref() else {
+        let Some(window) = self.window.clone() else {
             return;
         };
         if window.id() != window_id {
@@ -649,6 +765,49 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
                     self.needs_redraw = true;
                     window.request_redraw();
                 }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_canvas =
+                    surface_to_canvas(position, window.inner_size(), self.canvas_size());
+                let Some(point) = self.cursor_canvas else {
+                    return;
+                };
+                if let Some(event) = self.drag_state.on_move(point, self.drag_policy) {
+                    if matches!(event, InputEvent::DragStarted { .. }) {
+                        self.begin_platform_drag(&window, event);
+                    } else {
+                        self.emit_input(event);
+                    }
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let Some(point) = self.cursor_canvas else {
+                    return;
+                };
+                match state {
+                    ElementState::Pressed => {
+                        if let Some(tester) = self.hit_tester.as_ref() {
+                            let _ = self.drag_state.on_press(point, tester, self.drag_policy);
+                            if self.drag_state.is_active() {
+                                self.drag_window_origin = window.outer_position().ok();
+                            }
+                        }
+                    }
+                    ElementState::Released => {
+                        if let Some(event) = self.drag_state.on_release(point) {
+                            self.emit_input(event);
+                        }
+                        self.drag_window_origin = None;
+                    }
+                }
+            }
+            WindowEvent::Focused(false) => {
+                self.drag_state.cancel();
+                self.drag_window_origin = None;
             }
             WindowEvent::RedrawRequested => {
                 if !self.needs_redraw {
@@ -674,6 +833,16 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.update_click_through();
+        if self.window_mode == "overlay" && self.pointer.is_available() {
+            event_loop
+                .set_control_flow(ControlFlow::WaitUntil(Instant::now() + INPUT_POLL_INTERVAL));
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
         }
     }
 }
@@ -728,6 +897,37 @@ fn apply_layout(window: &Window, layout: &elaina_render_protocol::snapshot::Wind
         let _ = window.request_inner_size(PhysicalSize::new(layout.width, layout.height));
     }
     window.set_visible(layout.mode != "hidden");
+}
+
+fn global_to_canvas(
+    window: &Window,
+    global: PhysicalPosition<i32>,
+    canvas: [f32; 2],
+) -> Option<CanvasPoint> {
+    let origin = window.outer_position().ok()?;
+    let local = PhysicalPosition::new((global.x - origin.x) as f64, (global.y - origin.y) as f64);
+    surface_to_canvas(local, window.inner_size(), canvas)
+}
+
+fn surface_to_canvas(
+    position: PhysicalPosition<f64>,
+    surface: PhysicalSize<u32>,
+    canvas: [f32; 2],
+) -> Option<CanvasPoint> {
+    if surface.width == 0 || surface.height == 0 || canvas[0] <= 0.0 || canvas[1] <= 0.0 {
+        return None;
+    }
+    let surface_width = surface.width as f32;
+    let surface_height = surface.height as f32;
+    let scale = (surface_width / canvas[0]).min(surface_height / canvas[1]) * 0.96;
+    if scale <= 0.0 {
+        return None;
+    }
+    let offset_x = (surface_width - canvas[0] * scale) * 0.5;
+    let offset_y = (surface_height - canvas[1] * scale) * 0.5;
+    let x = (position.x as f32 - offset_x) / scale;
+    let y = (position.y as f32 - offset_y) / scale;
+    (x >= 0.0 && x < canvas[0] && y >= 0.0 && y < canvas[1]).then_some(CanvasPoint { x, y })
 }
 
 fn resolve_texture_path(cache_dir: &Path, reference: &str) -> PathBuf {
