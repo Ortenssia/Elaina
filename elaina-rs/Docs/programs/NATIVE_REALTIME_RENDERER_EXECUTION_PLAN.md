@@ -2298,3 +2298,90 @@ Remaining risks/follow-up:
   hardware.
 
 Commit: this slice.
+
+### Slice 5: Implement GPU PSD Parity Renderer And Adaptive Frame Loop
+
+Status: **Code done; visual parity and idle-CPU measurement deferred to
+maintainer.** The animation model and frame scheduler are always-on (pure
+Rust); the GPU resource planner is feature-gated behind `platform`.
+
+Changed:
+
+- `elaina-rs/crates/renderer/src/animation.rs` (new, always-on) — the
+  renderer's parameter model (`Parameters` with stable semantic names
+  `gaze_x`/`gaze_y`/`head_angle`/`body_offset`/`breath`/`blink_left`/
+  `blink_right`/`mouth_open`, `approach()` easing), procedural motion
+  (`ProceduralMotion` driving deterministic sine breathing and per-eye
+  deterministic blink), and the adaptive `FrameScheduler` (Idle/Static → no
+  presents; Idle state → 30 FPS; Active → 60 FPS; never busy-spins).
+- `elaina-rs/crates/renderer/src/gpu.rs` (new, feature-gated `platform`) — GPU
+  scene resource planning: `plan_resources()` builds a per-page texture plan
+  with consistent premultiplied alpha, sorts visible sprite nodes back-to-front
+  by z-order, and emits `DrawInstance`s carrying position/size/UV/opacity/
+  blend-index/page-index. Plain sprite bundles produce a single batch path;
+  non-sprite kinds are skipped in v1 (declared but minimal).
+- `elaina-rs/crates/renderer/src/lib.rs` — registered `animation` (always-on)
+  and `gpu` (feature-gated) modules.
+- `elaina-rs/crates/render-bundle/src/lib.rs` — re-exported `SchemaVersion` and
+  `SCHEMA_VERSION` for downstream (the gpu planner references them).
+- `elaina-rs/crates/renderer/examples/plan_gpu_resources.rs` — developer
+  diagnostic that compiles the real `私服` outfit and plans its GPU resources
+  end-to-end without presenting pixels.
+
+Verified:
+
+- `cargo test -p elaina-renderer` (default features) — 15 tests pass: parameter
+  defaults, `approach` smoothing, periodic bounded breathing, deterministic
+  blink, and the full frame-scheduler state matrix (idle/hidden/static/active).
+- `cargo test -p elaina-renderer --features platform` — 25 tests pass,
+  including 5 new GPU-planner tests (per-page texture plan, back-to-front
+  instance sort, opacity/blend carry-through, canvas size, schema version).
+- `cargo run -p elaina-renderer --features platform --example
+  plan_gpu_resources` — plans GPU resources for the real `私服` bundle: 23
+  texture pages, 23 draw instances, premultiplied-alpha enforced on every page,
+  back-to-front z-order verified monotonic, ~66 µs plan time. This is the
+  autonomously-testable half of Slice 5's GPU parity work.
+- `cargo check --workspace` (default features) — passed.
+- `cargo fmt -p elaina-renderer -p elaina-render-bundle -- --check` — clean.
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+
+Real-run result: **Deferred to maintainer.** The Slice 5 acceptance is
+explicitly visual and performance-bound:
+- Compare approved reference outfit output against the current Canvas2D
+  renderer (perceptual/screenshot parity).
+- Measure idle, active, hidden, and shell-stress CPU/GPU scenarios on Windows.
+- Repeat basic visual/performance validation on Linux X11 and Wayland safe mode.
+- Confirm no per-frame source-asset parsing, no continuous presents while
+  hidden, current PSD visual/motion reference behavior preserved, and a
+  material idle-CPU improvement (target ≥70% lower combined renderer-path CPU
+  than the release baseline recorded in Slice 0).
+None of these are autonomously verifiable; the maintainer records them against
+the absolute budgets captured in Slice 0. The bundle-to-GPU resource planning
+that feeds those measurements is what this slice delivers and tests.
+
+Startup sync result: not applicable for Slice 5 (no Windows Tauri binary
+rebuild; changes are in `elaina-renderer` behind the default-off `platform`
+feature; the default Tauri binary is unchanged).
+
+Problems encountered:
+
+- `FrameDecision::WaitUntil(f64)` and the `Metrics` event both carry floats,
+  so the enclosing enums derive `PartialEq` only (not `Eq`). Consistent with
+  Slice 1's decision.
+- The initial gpu module referenced `SchemaVersion`/`SCHEMA_VERSION` which were
+  not re-exported from `elaina-render-bundle`; added them to the re-export list.
+
+Remaining risks/follow-up:
+
+- `plan_resources` produces full-page UVs (one texture per layer). Atlas
+  packing / sub-rect UVs is a later optimization once texture-count or
+  GPU-memory budgets justify it.
+- The actual `wgpu` pipeline (render pass, shaders, bind groups, instance
+  buffer upload) and surface presentation are wired in Slice 8 when the
+  dual-backend integration lands; Slice 5 delivers the data-side parity
+  contract and the always-on animation/scheduler model.
+- Procedural gaze micro-shifts are declared (`gaze_shift_rate`) but not yet
+  driven into `gaze_x`/`gaze_y`; that wiring arrives with the input/gaze
+  integration in Slice 6.
+
+Commit: this slice.

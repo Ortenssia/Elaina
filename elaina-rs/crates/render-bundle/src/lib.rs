@@ -31,6 +31,7 @@ pub use compiler::{compile_cache_v3, load_and_compile, serialize_bundle, CacheV3
 pub use error::{BundleError, Result};
 pub use schema::{
     BlendMode, BundleManifest, CharacterRenderBundle, HitMask, LayerNode, NodeId, NodeKind,
-    OptionalExpression, ParameterDefinition, Pivot, SceneNode, TextureAtlasPage,
+    OptionalExpression, ParameterDefinition, Pivot, SceneNode, SchemaVersion, TextureAtlasPage,
+    SCHEMA_VERSION,
 };
 pub use validator::validate;

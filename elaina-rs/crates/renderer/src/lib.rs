@@ -14,6 +14,7 @@
 //! - `Docs/programs/NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md`
 //! - `Docs/reference/RENDERER_DEPENDENCY_POLICY.md`
 
+pub mod animation;
 pub mod clock;
 pub mod fault;
 pub mod host;
@@ -24,6 +25,11 @@ pub mod scene;
 // not need a real window (e.g. diagnostic_standalone, tests).
 #[cfg(feature = "platform")]
 pub mod platform;
+// GPU scene resource planning and sprite batching. Feature-gated behind
+// `platform` because it depends on the bundle + GPU resource contract; the
+// pure animation/parameter model in `animation` stays always-on.
+#[cfg(feature = "platform")]
+pub mod gpu;
 
 pub use clock::{Clock, ClockInstant};
 pub use fault::{Fault, FaultCode, FaultSeverity};
