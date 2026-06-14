@@ -2616,3 +2616,76 @@ Remaining risks/follow-up:
   path; the incremental path is exercised by tests only.
 
 Commit: this slice.
+
+### Slice 7.3: Add Provider Lifecycle, Routing, And Bounded Cache
+
+Status: **Code done (pure); live provider upgrade + occupancy/cache soak
+deferred to maintainer.** Legacy unbounded cache and provider adapters
+unchanged; Slice 7.5 retires the unbounded cache only after compatibility
+evidence closes.
+
+Changed:
+
+- `elaina-rs/crates/core/src/service/speech/tts_incremental_lifecycle.rs` (new,
+  additive) — the provider lifecycle, routing, and bounded cache:
+  - `BoundedSpeechCache`: LRU + size + TTL cache enforcing
+    `SpeechCacheConfig` (max_files / max_bytes / ttl_seconds /
+    enable_segment_cache). `insert()` returns the eviction list the runtime
+    applies to disk; `get()` refreshes LRU and applies TTL. Full-output and
+    segment entries tracked separately in metrics.
+  - `CircuitBreaker`: per-provider consecutive-failure tracker that opens the
+    circuit above a threshold and half-opens after a cooldown so a probe can
+    succeed/fail. `health()` snapshots `ProviderHealth` for diagnostics.
+  - `ModelLifecycleEngine`: decides hot/warm/cold transitions per provider
+    given its `ModelLifecyclePolicy`, primary flag, and last-used time. Only
+    the selected primary is hot by default; backups follow their declared
+    policy.
+  - `ProviderRouter`: routes to the first provider whose circuit allows
+    traffic, falling back through the preference list; returns `None` when
+    every circuit is open.
+- `elaina-rs/crates/core/src/service/speech/mod.rs` — registered the new
+  `tts_incremental_lifecycle` submodule (additive).
+
+Verified:
+
+- `cargo test -p elaina-core tts_incremental_lifecycle` — 13 new tests pass:
+  cache insert/hit/miss, LRU max_files eviction (LRU order confirmed),
+  max_bytes eviction, TTL expiry, segment/full-output separate tracking,
+  circuit open-after-threshold, success-resets, half-open-after-cooldown,
+  lifecycle primary-always-hot, idle-unload warm-then-cold transitions,
+  router fallback, router all-open returns None.
+- `cargo test -p elaina-core speech` — full speech suite passes; legacy path
+  intact.
+- `cargo fmt -p elaina-core -- --check` — clean.
+- `npm --prefix elaina-rs/Web run check:speech-lifecycle` — passed.
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+
+Real-run result: **Deferred to maintainer.** The Slice 7.3 acceptance asks to
+measure Style-Bert cold/warm/hot, idle-unload, prewarm, cancellation, service
+restart, known-failure routing, and a unique-dialogue cache-growth soak.
+The bounded cache that enforces eviction, the circuit breaker that routes
+around a known-unhealthy provider, and the lifecycle engine that decides
+hot/warm/cold are delivered and tested; wiring them to the live Style-Bert
+adapter and measuring actual occupancy/GPU/cold-start latency is Slice 7.5
+work, and provider process occupancy is not autonomously verifiable.
+
+Startup sync result: not applicable (no Windows Tauri binary rebuild; pure
+module in `elaina-core`, default Tauri binary unchanged).
+
+Problems encountered: none. The module is self-contained and additive.
+
+Remaining risks/follow-up:
+
+- The bounded cache is an in-memory index; the runtime applies evictions to
+  disk. Slice 7.5 wires this to the actual `tts_cache` directory and retires
+  the unbounded append-only behavior.
+- `CircuitBreaker::default()` (threshold 3, 30 s cooldown) and
+  `ModelLifecycleEngine::default()` (10 min idle, 30 min warm) are
+  conservative; the maintainer tunes them against measured provider behavior
+  in Slice 7.5.
+- The legacy `synthesize_style_bert`/`synthesize_gpt_sovits` adapters still
+  reuse the complete-WAV provider boundary; converting them to the segment
+  contract is Slice 7.5, gated on audible-quality and provider-stability
+  evidence.
+
+Commit: this slice.

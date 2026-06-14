@@ -10,6 +10,10 @@ pub mod tts_incremental;
 // invariant-enforcing synthesis queue (1 active / 2-segment startup buffer /
 // >=1 ahead / <=1 extra in inference). Pure state machine; legacy path intact.
 pub mod tts_incremental_planner;
+// Slice 7.3: bounded LRU/TTL/size speech cache, circuit-breaker health tracker,
+// hot/warm/cold model-lifecycle engine, and provider router. Pure; legacy
+// unbounded cache and provider adapters unchanged until Slice 7.5.
+pub mod tts_incremental_lifecycle;
 pub mod tts_preflight;
 pub mod tts_providers;
 pub mod tts_service_manager;
