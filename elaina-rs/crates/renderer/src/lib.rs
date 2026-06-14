@@ -15,6 +15,7 @@
 //! - `Docs/reference/RENDERER_DEPENDENCY_POLICY.md`
 
 pub mod animation;
+pub mod audio;
 pub mod clock;
 pub mod fault;
 pub mod host;
