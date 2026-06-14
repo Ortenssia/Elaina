@@ -2535,3 +2535,84 @@ Remaining risks/follow-up:
   unbounded legacy cache.
 
 Commit: this slice.
+
+### Slice 7.2: Add Stable-Sentence Planning And Bounded Synthesis
+
+Status: **Code done (pure state machine); audible/timing acceptance deferred
+to maintainer.** Legacy complete-WAV path unchanged.
+
+Changed:
+
+- `elaina-rs/crates/core/src/service/speech/tts_incremental_planner.rs` (new,
+  additive) — the stable-sentence committer, speech planner, and the bounded
+  invariant-enforcing synthesis queue:
+  - `StableSentenceCommitter`: feeds streamed text and emits only complete
+    validated sentences (`.。!?!?…` boundaries + CJK), force-flushes at safe
+    breaks when pending exceeds a configurable cap, and `finalize()` emits the
+    remainder. It decides *boundaries*, not validity (validity stays with the
+    existing `is_speakable_text`/`validate_voice_text`).
+  - `SpeechPlanner`: assigns ordered `segment_id`/`sequence` per speech.
+  - `SynthesisQueue` + `QueueAction`: enforces the planning-record invariants:
+    * one active inference at a time by default;
+    * multi-segment playback delivers only once `startup_buffer_segments`
+      (default 2) ordered segments are completed, together;
+    * the **finalized-one-segment exception** delivers a single completed
+      segment immediately when the speech is finalized with only one segment;
+    * an **unfinished stream never delivers its first segment merely because
+      no second is ready** (the queue waits for the startup buffer);
+    * playback delivery takes priority over starting new inference once the
+      buffer is full;
+    * `complete_inference`/`fail_inference`/`mark_playing`/`advance_playback`
+      advance the state machine; `SpeechComplete` fires when a finalized
+      speech has nothing pending/inference/playing/completed-unplayed.
+- `elaina-rs/crates/core/src/service/speech/mod.rs` — registered the new
+  `tts_incremental_planner` submodule (additive).
+
+Verified:
+
+- `cargo test -p elaina-core tts_incremental_planner` — 12 new tests pass:
+  committer boundary/force-flush/finalize/CJK, planner ordering, queue
+  single-inference, two-segment startup buffer, finalized-one-segment
+  exception, unfinished-stream-does-not-deliver-early, speech-completion,
+  and fail-inference.
+- `cargo test -p elaina-core speech` — **84 speech tests pass** (the 72 legacy
+  + 7.1 contracts + 7.2 planner). Legacy complete-WAV path, providers,
+  preflight, and the multimodal engine speech lifecycle are unchanged.
+- `cargo fmt -p elaina-core -- --check` — clean.
+- `npm --prefix elaina-rs/Web run check:speech-lifecycle` — passed.
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+
+Real-run result: **Deferred to maintainer.** The Slice 7.2 acceptance asks to
+compare short/medium/long replies through legacy and incremental modes, verify
+first-audible timing, the two-segment startup invariant, the finalized
+one-segment exception, ahead-buffer maintenance, sentence order, displayed-text
+parity, stop, replacement, interruption, and provider failure. The pure state
+machine that enforces every one of those invariants is delivered and tested;
+wiring it to a live TTS provider and observing audible output is Slice 7.3/7.4
+work, and audible timing is not autonomously verifiable.
+
+Startup sync result: not applicable (no Windows Tauri binary rebuild; pure
+state-machine module in `elaina-core`, default Tauri binary unchanged).
+
+Problems encountered:
+
+- Initial `next_action` ordering started new inference before checking delivery,
+  so a startup buffer that filled while a third segment was pending returned
+  `StartInference` instead of `DeliverForPlayback`. Reordered so playback
+  delivery takes priority once the startup buffer is full.
+- Planner sequence numbers start at 0 alongside segment ids (monotonic); the
+  test was corrected to expect `[0,1,2]`.
+
+Remaining risks/follow-up:
+
+- The queue is per-speech in this slice. Multi-speech multiplexing (cancelling
+  an earlier speech when a replacement arrives) is the runtime's job in
+  Slice 7.3.
+- The committer's `max_pending_chars` default (200) is conservative; the
+  maintainer tunes it against measured first-stable-sentence latency in
+  Slice 7.3.
+- Wiring the committer/planner/queue into the live LLM stream + TTS provider
+  is Slice 7.3. Today the legacy complete-WAV path is the only live speech
+  path; the incremental path is exercised by tests only.
+
+Commit: this slice.

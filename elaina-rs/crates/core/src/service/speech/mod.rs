@@ -6,6 +6,10 @@ pub mod tts_activation;
 // lifecycle events, correlation identities, provider capability/status,
 // bounded-cache config/metrics). Does not touch the legacy complete-WAV path.
 pub mod tts_incremental;
+// Slice 7.2: stable-sentence committer, speech planner, and the bounded
+// invariant-enforcing synthesis queue (1 active / 2-segment startup buffer /
+// >=1 ahead / <=1 extra in inference). Pure state machine; legacy path intact.
+pub mod tts_incremental_planner;
 pub mod tts_preflight;
 pub mod tts_providers;
 pub mod tts_service_manager;
