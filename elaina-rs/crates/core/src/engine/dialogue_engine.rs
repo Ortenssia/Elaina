@@ -399,7 +399,9 @@ impl CommandHandler for DialogueEngine {
                     let origin = match origin_str {
                         "proactive" => crate::interface::reply::TurnOrigin::Proactive,
                         "vision" => crate::interface::reply::TurnOrigin::Vision,
-                        _ if !vision_context.is_empty() => crate::interface::reply::TurnOrigin::Vision,
+                        _ if !vision_context.is_empty() => {
+                            crate::interface::reply::TurnOrigin::Vision
+                        }
                         _ => crate::interface::reply::TurnOrigin::Direct,
                     };
                     // Resolve the typed per-turn context from the

@@ -805,9 +805,10 @@ mod tests {
         }
         // Unknown wire values resolve to Rest so a malformed caller is
         // treated as "do not research", never as eligible.
-        assert_eq!(LifeIntentKind::from_wire("not_a_real_kind"), LifeIntentKind::Rest);
-        assert!(
-            !LifeIntentKind::from_wire("not_a_real_kind").is_eligible_for_proactive_research()
+        assert_eq!(
+            LifeIntentKind::from_wire("not_a_real_kind"),
+            LifeIntentKind::Rest
         );
+        assert!(!LifeIntentKind::from_wire("not_a_real_kind").is_eligible_for_proactive_research());
     }
 }

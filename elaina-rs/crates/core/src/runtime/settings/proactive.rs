@@ -97,9 +97,7 @@ impl super::super::AppRuntime {
         ) {
             Ok(grants) => grants.iter().any(|grant| grant.allowed),
             Err(error) => {
-                tracing::warn!(
-                    "Failed to read proactive visual-roast grant state: {error}"
-                );
+                tracing::warn!("Failed to read proactive visual-roast grant state: {error}");
                 false
             }
         }
@@ -132,10 +130,7 @@ impl super::super::AppRuntime {
     }
 
     /// Settings-read handler for proactive visual-roast state.
-    pub(super) fn dispatch_proactive_read(
-        &self,
-        scope: &str,
-    ) -> Option<Result<serde_json::Value>> {
+    pub(super) fn dispatch_proactive_read(&self, scope: &str) -> Option<Result<serde_json::Value>> {
         match scope {
             "proactive_visual_roast_grant" => Some(Ok(serde_json::json!({
                 "source": PROACTIVE_VISUAL_ROAST_SOURCE,
@@ -190,9 +185,8 @@ impl super::super::AppRuntime {
                 // resolve under `.cache/elaina-rs/captures/` are removed.
                 let path = super::super::helpers::payload_str(command, "path");
                 Some(match path {
-                    Ok(path) => crate::service::media::cleanup_capture(path).map(|()| {
-                        serde_json::json!({ "success": true, "path": path })
-                    }),
+                    Ok(path) => crate::service::media::cleanup_capture(path)
+                        .map(|()| serde_json::json!({ "success": true, "path": path })),
                     Err(error) => Err(error),
                 })
             }

@@ -463,7 +463,10 @@ mod tests {
     fn cleanup_capture_accepts_path_inside_cache() {
         let path = seed_capture_file("cleanup_ok.png", b"png-bytes");
         assert!(cleanup_capture(&path).is_ok());
-        assert!(!std::path::Path::new(&path).exists(), "file must be removed");
+        assert!(
+            !std::path::Path::new(&path).exists(),
+            "file must be removed"
+        );
     }
 
     #[test]
@@ -502,7 +505,10 @@ mod tests {
             "arbitrary path must be rejected as outside cache: {msg}"
         );
         // The file must still exist (cleanup did not delete it).
-        assert!(arbitrary.exists(), "Cargo.toml must survive cleanup attempt");
+        assert!(
+            arbitrary.exists(),
+            "Cargo.toml must survive cleanup attempt"
+        );
     }
 
     #[test]

@@ -209,10 +209,7 @@ pub enum RequiredToolOutcome {
 /// stripped) as the function name; the turn policy allow-list uses full
 /// capability ids. This helper accepts either form when matching.
 fn tool_capability_id(tool: &serde_json::Value) -> Option<String> {
-    let name = tool
-        .get("function")?
-        .get("name")?
-        .as_str()?;
+    let name = tool.get("function")?.get("name")?.as_str()?;
     if name.starts_with("capability.") {
         Some(name.to_string())
     } else {
@@ -439,16 +436,14 @@ mod tests {
 
     #[test]
     fn required_search_executed_reports_required_used() {
-        let policy = DialogueTurnToolPolicy::for_proactive_research(&ProactiveTopicResearchConfig {
-            mode: "search_only".into(),
-            max_tool_calls: 1,
-        })
-        .unwrap();
+        let policy =
+            DialogueTurnToolPolicy::for_proactive_research(&ProactiveTopicResearchConfig {
+                mode: "search_only".into(),
+                max_tool_calls: 1,
+            })
+            .unwrap();
         assert_eq!(
-            resolve_required_tool_outcome(
-                Some(&policy),
-                &["capability.web_search".into()],
-            ),
+            resolve_required_tool_outcome(Some(&policy), &["capability.web_search".into()],),
             RequiredToolOutcome::RequiredUsed
         );
         // Short-name form must also match.
@@ -460,11 +455,12 @@ mod tests {
 
     #[test]
     fn required_search_not_executed_reports_required_degraded() {
-        let policy = DialogueTurnToolPolicy::for_proactive_research(&ProactiveTopicResearchConfig {
-            mode: "search_only".into(),
-            max_tool_calls: 1,
-        })
-        .unwrap();
+        let policy =
+            DialogueTurnToolPolicy::for_proactive_research(&ProactiveTopicResearchConfig {
+                mode: "search_only".into(),
+                max_tool_calls: 1,
+            })
+            .unwrap();
         assert_eq!(
             resolve_required_tool_outcome(Some(&policy), &["capability.read_file".into()]),
             RequiredToolOutcome::RequiredDegraded
@@ -523,7 +519,10 @@ mod tests {
         let policy = ctx.tool_policy.expect("policy present");
         assert_eq!(policy.allowed_capabilities, vec!["capability.web_search"]);
         assert_eq!(policy.max_tool_calls, 1);
-        assert_eq!(policy.require_first_tool.as_deref(), Some("capability.web_search"));
+        assert_eq!(
+            policy.require_first_tool.as_deref(),
+            Some("capability.web_search")
+        );
     }
 
     #[test]
@@ -569,7 +568,10 @@ mod tests {
             tool_policy: Some(DialogueTurnToolPolicy::no_tools()),
         };
         let narrowed = intersect_tools_with_policy(&tools, ctx.tool_policy.as_ref());
-        assert!(narrowed.is_empty(), "ineligible LifeIntent must expose no tools");
+        assert!(
+            narrowed.is_empty(),
+            "ineligible LifeIntent must expose no tools"
+        );
     }
 
     #[test]
@@ -580,12 +582,13 @@ mod tests {
         let ctx = DialogueTurnContext {
             origin: DialogueTurnOrigin::LifeIntent,
             proactive_kind: Some("ask_question".into()),
-            tool_policy: Some(DialogueTurnToolPolicy::for_proactive_research(
-                &ProactiveTopicResearchConfig {
+            tool_policy: Some(
+                DialogueTurnToolPolicy::for_proactive_research(&ProactiveTopicResearchConfig {
                     mode: "search_only".into(),
                     max_tool_calls: 1,
-                },
-            ).unwrap()),
+                })
+                .unwrap(),
+            ),
         };
         let narrowed = intersect_tools_with_policy(&tools, ctx.tool_policy.as_ref());
         let names: Vec<&str> = narrowed

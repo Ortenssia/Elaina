@@ -12,8 +12,8 @@ pub use sanitize_action::SanitizeAction;
 pub use strip_inner_voice::StripInnerVoice;
 pub use validate_japanese::ValidateJapanese;
 
-use crate::Result;
 use crate::infra::loader::config::RuntimeConfig;
+use crate::Result;
 
 pub trait ReplyProcessor: Send + Sync {
     fn process(&self, reply: &mut ParsedReply) -> Result<()>;

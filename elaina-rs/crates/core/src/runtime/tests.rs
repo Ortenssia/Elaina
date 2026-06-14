@@ -2033,12 +2033,9 @@ impl Capability for DesktopCaptureProbe {
     }
 }
 
-const PROACTIVE_SOURCE: &str =
-    crate::runtime::settings::proactive::PROACTIVE_VISUAL_ROAST_SOURCE;
-const PROACTIVE_TARGET: &str =
-    crate::runtime::settings::proactive::DESKTOP_CAPTURE_TARGET;
-const PROACTIVE_ORIGIN: &str =
-    crate::runtime::settings::proactive::PROACTIVE_VISUAL_ROAST_ORIGIN;
+const PROACTIVE_SOURCE: &str = crate::runtime::settings::proactive::PROACTIVE_VISUAL_ROAST_SOURCE;
+const PROACTIVE_TARGET: &str = crate::runtime::settings::proactive::DESKTOP_CAPTURE_TARGET;
+const PROACTIVE_ORIGIN: &str = crate::runtime::settings::proactive::PROACTIVE_VISUAL_ROAST_ORIGIN;
 
 #[test]
 fn proactive_visual_roast_grant_default_is_off() {
@@ -2067,7 +2064,10 @@ async fn proactive_visual_roast_capture_denied_without_grant() {
     runtime.registry.register_capability(probe.clone()).unwrap();
 
     // No grant → dispatch must be denied, and the capture probe must not run.
-    let result = runtime.dispatch_proactive_visual_roast_capture().await.unwrap();
+    let result = runtime
+        .dispatch_proactive_visual_roast_capture()
+        .await
+        .unwrap();
     assert!(
         !result.ok,
         "capture must be denied without the scoped grant, got {:?}",
@@ -2098,7 +2098,10 @@ async fn proactive_visual_roast_capture_allowed_with_scoped_grant() {
     assert!(runtime.proactive_visual_roast_grant_active());
 
     // Capture now succeeds and the origin tag reaches the probe payload.
-    let result = runtime.dispatch_proactive_visual_roast_capture().await.unwrap();
+    let result = runtime
+        .dispatch_proactive_visual_roast_capture()
+        .await
+        .unwrap();
     assert!(result.ok, "capture must succeed with the grant");
     let seen = probe.seen_payload().expect("probe ran");
     assert_eq!(seen["origin"], PROACTIVE_ORIGIN);
@@ -2117,7 +2120,10 @@ async fn proactive_visual_roast_grant_revoked_immediately() {
     runtime.set_proactive_visual_roast_grant(false).unwrap();
     assert!(!runtime.proactive_visual_roast_grant_active());
 
-    let result = runtime.dispatch_proactive_visual_roast_capture().await.unwrap();
+    let result = runtime
+        .dispatch_proactive_visual_roast_capture()
+        .await
+        .unwrap();
     assert!(!result.ok, "capture must be denied after revoke");
     assert!(probe.seen_payload().is_none());
 }
@@ -2178,7 +2184,10 @@ async fn proactive_visual_roast_grant_does_not_authorize_other_sources() {
     )
     .with_payload(serde_json::json!({ "origin": PROACTIVE_ORIGIN }));
     let result = runtime.dispatch(other).await.unwrap();
-    assert!(!result.ok, "grant scoped to companion.* must not cover agent.*");
+    assert!(
+        !result.ok,
+        "grant scoped to companion.* must not cover agent.*"
+    );
     assert!(probe.seen_payload().is_none());
 }
 

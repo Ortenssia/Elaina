@@ -700,11 +700,10 @@ impl CommandHandler for MultimodalEngine {
                         .get("capture_path")
                         .and_then(serde_json::Value::as_str)
                         .map(|s| s.to_string());
-                    let follow_up =
-                        crate::service::vision::follow_up::VisionRequestContext {
-                            follow_up_kind,
-                            capture_path,
-                        };
+                    let follow_up = crate::service::vision::follow_up::VisionRequestContext {
+                        follow_up_kind,
+                        capture_path,
+                    };
                     self.analyze_tracked(
                         command.id.clone(),
                         correlation_id,

@@ -907,3 +907,78 @@ only per the agreed scope; no live-search success is claimed.
 Startup sync result: Not applicable yet (executables are synced only
 after the full Step 6 real-run).
 
+
+
+### Step 6 Automated Gates - 2026-06-14
+
+Result: All automated gates PASS. Real-run + Startup sync remain PENDING
+(a non-GUI terminal cannot launch the Tauri desktop app, observe window
+behavior, capture the desktop, or exercise a live search backend).
+
+Automated verification run:
+
+- `cargo fmt --all -- --check` -> clean (no diffs).
+- `cargo check --workspace` -> clean, no errors.
+- `cargo test --workspace -- --test-threads=1` -> 719 passed, 0 failed,
+  7 ignored. This includes every test added across Steps 1-5 (config,
+  grant matrix, turn policy, budget, vision follow-up, capture cleanup,
+  LifeIntent eligibility, payload parsing) plus all pre-existing tests.
+- `npm --prefix Web run check:protocol` -> passed.
+- `npm --prefix Web run check:release-gate` -> passed.
+- `npm --prefix Web run build` -> passed (tsc + check:protocol +
+  check:window-shell + check:speech-lifecycle + check:release-gate +
+  check:linux-compat + check:core-boundaries + vite build).
+- `cargo build` (crates/tauri, debug) -> Finished; debug executable built.
+- `git diff --check` -> exit 0 (only the expected Windows CRLF warnings).
+
+Total new tests this program: 8 (Step 1 grant matrix) + 18 (Step 2
+turn_policy/budget) + 11 (Step 3 vision follow-up/cleanup) + 6 (Step 5
+payload/narrowing) + 3 (Step 5 LifeIntent eligibility) = 46 new tests,
+0 regressions.
+
+Real-run result: PENDING. The Desktop Functional Real-Run Standard
+requires launching the exact built artifact and observing sustained,
+time-dependent behavior. The following require a live Windows desktop
+session and were NOT performed from this terminal:
+- Proactive visual roast: enable the grant, wait for the timed interval,
+  observe the visible capture notice, confirm one scoped capture, one
+  vision analysis, one grounded roast, and capture removal.
+- Grant revoked during runtime: next automatic capture denied without
+  restart.
+- Capture/vision failure: visible truthful fallback, no "saw the desktop"
+  claim.
+- Proactive topic research with a configured search backend (currently
+  ELAINA_SEARCH_BACKEND is unset, so only the off/degraded path can be
+  asserted automatically; live-search success is intentionally NOT
+  claimed).
+- Startup artifact parity with the exact verified release build.
+
+Startup sync result: NOT DONE. The debug executable was built but not
+copied to the repository-root `Startup/` deployment directory, because
+deployment is gated on the real-run acceptance above. Per the
+ENGINEERING_GUIDE, deploy to `Startup/` only after a successful real
+run, and never through the OS autostart folder.
+
+Remaining risks/follow-up:
+
+- Real-run acceptance for visual roast and (when a backend is
+  configured) proactive web research.
+- The async vision-summary -> roast grounding in the frontend currently
+  submits the roast as text after requesting the bounded summary; the
+  full summary-grounded roast prompt depends on the live
+  event-routing correlation and is the main functional gap to verify.
+- Startup deployment of the verified debug/release executable.
+- `capability.desktop_capture` remains `agent_usable: false`,
+  `requires_grant: true`, `sensitivity: dangerous`.
+- The pre-existing `skin_lore.yaml` user-owned change was not touched,
+  staged, reverted, or committed throughout this program.
+
+Program commits (Steps 1-6):
+
+- `83ece76` feat(proactive): add scoped visual-roast grant and topic-research config
+- `a5cbaed` feat(dialogue): add typed per-turn capability policy and tool budget
+- `fcf26ce` feat(vision): correlate vision purpose and add ephemeral capture cleanup
+- `f0353c7` feat(proactive): wire frontend gated visual roast and research controls
+- `b34560c` feat(proactive): wire LifeIntent research and per-turn dialogue policy
+- (this commit) chore(proactive): Step 6 format + closure record
+

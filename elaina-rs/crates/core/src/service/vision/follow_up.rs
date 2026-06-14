@@ -126,10 +126,7 @@ mod tests {
         let json = serde_json::to_string(&ctx).unwrap();
         let back: VisionRequestContext = serde_json::from_str(&json).unwrap();
         assert_eq!(ctx, back);
-        assert_eq!(
-            back.follow_up_kind,
-            VisionFollowUpKind::ProactiveRoast
-        );
+        assert_eq!(back.follow_up_kind, VisionFollowUpKind::ProactiveRoast);
         assert_eq!(
             back.capture_path.as_deref(),
             Some(".cache/elaina-rs/captures/desktop_x.png")
@@ -149,9 +146,6 @@ mod tests {
         // so their results cannot be mis-routed.
         let manual = VisionRequestContext::manual();
         let roast = VisionRequestContext::proactive_roast("x.png");
-        assert_ne!(
-            manual.follow_up_kind,
-            roast.follow_up_kind
-        );
+        assert_ne!(manual.follow_up_kind, roast.follow_up_kind);
     }
 }
