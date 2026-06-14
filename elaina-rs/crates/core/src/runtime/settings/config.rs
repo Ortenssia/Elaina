@@ -238,6 +238,28 @@ fn canonicalize_layout_commit(
 }
 
 impl super::super::AppRuntime {
+    pub async fn commit_presentation_layout(
+        &self,
+        base_revision: u64,
+        proposed: CompanionPresentationLayout,
+    ) -> Result<CompanionPresentationLayout> {
+        let _operation = self.presentation_layout_operation.lock().await;
+        let mut config =
+            load_runtime_config(&get_config_dir()).unwrap_or_else(|_| self.config.clone());
+        let committed = canonicalize_layout_commit(
+            &config.companion.presentation_layout,
+            base_revision,
+            proposed,
+        )?;
+        config.companion.presentation_layout = committed.clone();
+        save_runtime_config_vfs(&self.vfs_mount, &config).await?;
+        self.event_bus
+            .emit(AppEvent::Ui(UiEvent::PresentationLayoutChanged {
+                layout: committed.clone(),
+            }));
+        Ok(committed)
+    }
+
     pub(crate) async fn commit_skin_direct(&self, skin_path: &str) -> Result<serde_json::Value> {
         let _operation = self.wardrobe_operation.lock().await;
         let active_character = self.get_active_character_id();
@@ -403,25 +425,13 @@ impl super::super::AppRuntime {
                     Err(error) => return Some(Err(error)),
                 };
 
-                let _operation = self.presentation_layout_operation.lock().await;
-                let mut config =
-                    load_runtime_config(&get_config_dir()).unwrap_or_else(|_| self.config.clone());
-                let committed = match canonicalize_layout_commit(
-                    &config.companion.presentation_layout,
-                    base_revision,
-                    proposed,
-                ) {
+                let committed = match self
+                    .commit_presentation_layout(base_revision, proposed)
+                    .await
+                {
                     Ok(value) => value,
                     Err(error) => return Some(Err(error)),
                 };
-                config.companion.presentation_layout = committed.clone();
-                if let Err(error) = save_runtime_config_vfs(&self.vfs_mount, &config).await {
-                    return Some(Err(error));
-                }
-                self.event_bus
-                    .emit(AppEvent::Ui(UiEvent::PresentationLayoutChanged {
-                        layout: committed.clone(),
-                    }));
                 Some(Ok(presentation_layout_payload(&committed)))
             }
             "save_runtime_config" => {

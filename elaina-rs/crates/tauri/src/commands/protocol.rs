@@ -179,7 +179,7 @@ pub async fn dispatch_mobile_command(
     result
 }
 
-fn sync_app_context_config(state: &State<'_, ManagedAppState>) -> Result<(), String> {
+pub(crate) fn sync_app_context_config(state: &ManagedAppState) -> Result<(), String> {
     let new_config = elaina_core::infra::loader::config::load_runtime_config(
         &elaina_core::infra::loader::paths::get_config_dir(),
     )

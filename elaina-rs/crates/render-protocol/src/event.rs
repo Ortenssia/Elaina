@@ -26,8 +26,9 @@ pub enum Event {
     DragMoved(DragMoved),
     /// A drag operation finished.
     DragFinished(DragFinished),
-    /// The renderer accepted or proposed an absolute shared layout.
-    PresentationLayoutChanged(crate::snapshot::PresentationLayoutSnapshot),
+    /// The renderer proposed an absolute shared layout during or after a
+    /// native interaction.
+    PresentationLayoutChanged(PresentationLayoutChanged),
     /// Speech playback started.
     SpeechStarted(SpeechLifecycle),
     /// A specific ordered speech segment started playing.
@@ -152,6 +153,16 @@ pub struct DragFinished {
     pub final_y: i32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresentationLayoutChanged {
+    pub layout: crate::snapshot::PresentationLayoutSnapshot,
+    pub base_revision: u64,
+    pub source: String,
+    pub interaction_id: String,
+    pub preview_sequence: u64,
+    pub committed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SpeechLifecycle {
     pub turn_id: String,
@@ -227,7 +238,14 @@ mod tests {
     fn layout_event_round_trips_with_revision() {
         let mut layout = crate::snapshot::PresentationLayoutSnapshot::default();
         layout.revision = 5;
-        let event = Event::PresentationLayoutChanged(layout);
+        let event = Event::PresentationLayoutChanged(PresentationLayoutChanged {
+            base_revision: layout.revision,
+            layout,
+            source: "renderer.native".into(),
+            interaction_id: "native-drag-1".into(),
+            preview_sequence: 3,
+            committed: false,
+        });
         let json = serde_json::to_string(&event).unwrap();
         let back: Event = serde_json::from_str(&json).unwrap();
         assert_eq!(back, event);

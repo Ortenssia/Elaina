@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use elaina_render_protocol::command::{kind as command_kind, Handshake};
 use elaina_render_protocol::envelope::ProtocolVersion;
-use elaina_render_protocol::event::{kind as event_kind, SceneApplied};
+use elaina_render_protocol::event::{kind as event_kind, PresentationLayoutChanged, SceneApplied};
 use elaina_render_protocol::framing::{encode_frame, MAX_FRAME_BYTES};
 use elaina_render_protocol::snapshot::{
     BubbleLayoutSnapshot, CharacterLayoutSnapshot, PresentationLayoutSnapshot, SceneSnapshot,
@@ -111,6 +111,35 @@ pub fn presentation_layout_snapshot(
             scale_permille: layout.character.scale_permille,
         },
         bubble: BubbleLayoutSnapshot {
+            offset_x: layout.bubble.offset_x,
+            offset_y: layout.bubble.offset_y,
+            max_width: layout.bubble.max_width,
+        },
+    }
+}
+
+fn companion_presentation_layout(
+    layout: &PresentationLayoutSnapshot,
+) -> elaina_core::infra::loader::config::CompanionPresentationLayout {
+    use elaina_core::infra::loader::config::{
+        CompanionPresentationLayout, PresentationBubbleLayout, PresentationCharacterLayout,
+        PresentationWindowLayout,
+    };
+
+    CompanionPresentationLayout {
+        revision: layout.revision,
+        window: PresentationWindowLayout {
+            anchor_x: Some(layout.window.anchor_x),
+            anchor_y: Some(layout.window.anchor_y),
+            width: layout.window.width,
+            height: layout.window.height,
+        },
+        character: PresentationCharacterLayout {
+            offset_x: layout.character.offset_x,
+            offset_y: layout.character.offset_y,
+            scale_permille: layout.character.scale_permille,
+        },
+        bubble: PresentationBubbleLayout {
             offset_x: layout.bubble.offset_x,
             offset_y: layout.bubble.offset_y,
             max_width: layout.bubble.max_width,
@@ -908,6 +937,56 @@ fn forward_renderer_event(app_handle: &tauri::AppHandle, envelope: &Envelope) {
             runtime.record_life_interaction();
         }
     }
+    if envelope.kind == event_kind::PRESENTATION_LAYOUT_CHANGED {
+        match envelope.payload_as::<PresentationLayoutChanged>() {
+            Ok(change) if change.committed => {
+                let app_handle = app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let runtime = app_handle
+                        .state::<crate::ManagedAppState>()
+                        .lock()
+                        .ok()
+                        .and_then(|state| {
+                            state
+                                .app_context
+                                .as_ref()
+                                .map(|context| context.runtime.clone())
+                        });
+                    let Some(runtime) = runtime else {
+                        tracing::warn!(
+                            interaction_id = %change.interaction_id,
+                            "native layout commit arrived before runtime initialization"
+                        );
+                        return;
+                    };
+                    let proposed = companion_presentation_layout(&change.layout);
+                    if let Err(error) = runtime
+                        .commit_presentation_layout(change.base_revision, proposed)
+                        .await
+                    {
+                        tracing::warn!(
+                            %error,
+                            interaction_id = %change.interaction_id,
+                            "native presentation layout commit rejected"
+                        );
+                    }
+                    if let Err(error) = crate::commands::protocol::sync_app_context_config(
+                        &app_handle.state::<crate::ManagedAppState>(),
+                    ) {
+                        tracing::warn!(
+                            %error,
+                            interaction_id = %change.interaction_id,
+                            "failed to synchronize native presentation layout"
+                        );
+                    }
+                });
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "invalid native presentation layout event");
+            }
+        }
+    }
     if let Err(error) = app_handle.emit("native-renderer-event", envelope) {
         tracing::warn!(%error, kind = %envelope.kind, "failed to forward native renderer event");
     }
@@ -1010,6 +1089,30 @@ mod tests {
         assert_eq!(snapshot.window.anchor_x, fallback.anchor_x);
         assert_eq!(snapshot.window.anchor_y, fallback.anchor_y);
         assert_eq!(snapshot.character.offset_x, 45);
+    }
+
+    #[test]
+    fn presentation_layout_round_trips_to_core_commit_shape() {
+        let mut snapshot = PresentationLayoutSnapshot::default();
+        snapshot.revision = 4;
+        snapshot.window.anchor_x = 120;
+        snapshot.window.anchor_y = 80;
+        snapshot.window.width = 840;
+        snapshot.window.height = 920;
+        snapshot.character.offset_x = -24;
+        snapshot.character.scale_permille = 1250;
+        snapshot.bubble.offset_y = 32;
+        snapshot.bubble.max_width = 480;
+
+        let layout = companion_presentation_layout(&snapshot);
+        assert_eq!(layout.revision, 4);
+        assert_eq!(layout.window.anchor_x, Some(120));
+        assert_eq!(layout.window.anchor_y, Some(80));
+        assert_eq!(layout.window.width, 840);
+        assert_eq!(layout.character.offset_x, -24);
+        assert_eq!(layout.character.scale_permille, 1250);
+        assert_eq!(layout.bubble.offset_y, 32);
+        assert_eq!(layout.bubble.max_width, 480);
     }
 
     #[test]

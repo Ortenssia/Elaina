@@ -312,6 +312,97 @@ the real native character.
 
 **Commit**: `feat(renderer): establish canonical presentation layout`
 
+#### Checkpoints 2-3 Execution Record
+
+**Status**: In progress on 2026-06-15.
+
+**Scope**:
+
+- Apply canonical window, character, and bubble transforms in the native
+  renderer.
+- Emit absolute native layout proposals and commit direct native window drag
+  through the canonical Rust settings owner.
+- Add a Web geometry-only layout editor that loads and commits the canonical
+  layout through `dispatch_app_command` and subscribes to canonical
+  `object-event` updates.
+- Preserve the retained `legacy_web` renderer and all unrelated Web-local
+  control layout behavior.
+
+**Affected surfaces**:
+
+- Native renderer shader/view uniform, bubble placement, drag event payload,
+  renderer host transport, and Tauri renderer event bridge.
+- Runtime presentation-layout settings commit helper.
+- Web command bus types, main-window canonical layout state, stage binding, and
+  companion-stage edit proxy.
+- This planning record.
+
+**Path/OS compatibility check**:
+
+- No filesystem paths are introduced.
+- Desktop anchors remain physical platform-window coordinates at the native
+  adapter boundary; character and bubble values remain bounded layout values.
+- The renderer event bridge is platform-neutral. Windows is the current
+  executable acceptance target; Linux behavior remains gated by later
+  platform acceptance.
+
+**Implementation steps**:
+
+1. Extend absolute renderer layout events with preview/commit metadata and make
+   native drag emit the current absolute window layout.
+2. Apply character and bubble transforms locally in the renderer and update
+   hit testing for the transformed character.
+3. Route committed native proposals through the same canonical revision
+   validator and persistence path used by Web commits.
+4. Add typed Web read/commit methods and canonical event subscription.
+5. Render native geometry proxies and controls while layout editing is active;
+   commit changes with serialized revision updates.
+6. Build debug/release artifacts, synchronize repository-root Startup and
+   renderer sidecar artifacts, and launch the exact Startup release build.
+
+**Verification**:
+
+- Focused renderer layout and drag tests.
+- Focused core/Tauri revision and recovery tests.
+- `npm --prefix elaina-rs/Web run build`.
+- `cargo check -p elaina-tauri --features native-renderer --offline`.
+- Debug and release native-renderer builds plus Startup artifact hash checks.
+- Exact Startup release launch and process-tree observation.
+
+**Real-run plan**:
+
+- Launch the synchronized repository-root `Startup/elaina-tauri.exe`.
+- Open layout editing from the existing header control.
+- Change character position/scale and bubble position/width, observing the real
+  native character/bubble rather than Web visual stand-ins.
+- Drag the native character window and verify the Web proxy refreshes.
+
+**Rollback/follow-up risks**:
+
+- Preview throttling may be reduced to serialized commits for the first
+  detectable build; this is acceptable only if interaction remains responsive
+  enough for direct verification and no stale revision feedback loop occurs.
+- Multi-DPI and Linux visual acceptance remain separate release gates.
+
+**Checkpoint 2 result (2026-06-15)**:
+
+- Native character offset/scale now use the shared GPU view uniform, including
+  the mood and mouth overlays, while native hit testing applies the inverse
+  transform.
+- Native bubble width and offsets now rebuild the actual renderer-owned bubble
+  sprite from the canonical layout.
+- Direct native window dragging emits absolute preview events and one committed
+  event. Tauri forwards previews and routes the committed proposal through the
+  same core revision validator, VFS persistence path, AppContext refresh, and
+  renderer recovery snapshot used by Web commits.
+- Passed protocol layout round-trip, platform renderer inverse-transform, Tauri
+  layout conversion tests, `cargo check -p elaina-tauri --features
+  native-renderer --offline`, and `git diff --check`.
+- Startup sync is not applicable to this intermediate checkpoint; it is
+  required after the Web control surface and release artifact are complete.
+
+**Checkpoint 2 commit**: `feat(renderer): synchronize native presentation layout`
+
 #### Purpose
 
 Keep `legacy_web` as a supported renderer and fallback while making the Web

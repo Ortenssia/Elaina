@@ -16,8 +16,9 @@ use elaina_render_protocol::command::{
     SetGazeTarget, SetMood, SetOutfit, StopSpeech,
 };
 use elaina_render_protocol::event::{
-    Event, Metrics, SpeechLifecycle, SpeechProgress, SpeechSegment,
+    Event, Metrics, PresentationLayoutChanged, SpeechLifecycle, SpeechProgress, SpeechSegment,
 };
+use elaina_render_protocol::snapshot::{CharacterLayoutSnapshot, PresentationLayoutSnapshot};
 use futures::executor::block_on;
 use image::ImageReader;
 use thiserror::Error;
@@ -216,6 +217,8 @@ struct GpuRenderer {
     pipelines: std::collections::HashMap<elaina_render_bundle::BlendMode, wgpu::RenderPipeline>,
     sprites: Vec<Sprite>,
     bubble: Option<Sprite>,
+    bubble_bitmap: Option<BubbleBitmap>,
+    presentation_layout: PresentationLayoutSnapshot,
     /// Transformed mouth sprite rect in canvas pixels, refreshed each
     /// `update_motion`. Used to size and place the procedural cavity.
     mouth_bounds: Option<[f32; 4]>,
@@ -558,6 +561,8 @@ impl GpuRenderer {
                 pipelines,
                 sprites,
                 bubble: None,
+                bubble_bitmap: None,
+                presentation_layout: PresentationLayoutSnapshot::default(),
                 mouth_bounds: None,
                 face_bounds,
                 mouth_open: 0.0,
@@ -584,9 +589,27 @@ impl GpuRenderer {
             0,
             bytemuck::bytes_of(&ViewUniform {
                 canvas_surface: [canvas[0], canvas[1], width as f32, height as f32],
-                character_motion: [0.0, 0.0, 1.0, 0.0],
+                character_motion: character_motion(&self.presentation_layout.character),
             }),
         );
+    }
+
+    fn set_presentation_layout(&mut self, layout: PresentationLayoutSnapshot, canvas: [f32; 2]) {
+        self.presentation_layout = layout;
+        self.queue.write_buffer(
+            &self.view_buffer,
+            0,
+            bytemuck::bytes_of(&ViewUniform {
+                canvas_surface: [
+                    canvas[0],
+                    canvas[1],
+                    self.config.width as f32,
+                    self.config.height as f32,
+                ],
+                character_motion: character_motion(&self.presentation_layout.character),
+            }),
+        );
+        self.rebuild_bubble(canvas);
     }
 
     fn update_motion(
@@ -610,7 +633,7 @@ impl GpuRenderer {
                     self.config.width as f32,
                     self.config.height as f32,
                 ],
-                character_motion: [0.0, 0.0, 1.0, 0.0],
+                character_motion: character_motion(&self.presentation_layout.character),
             }),
         );
 
@@ -834,37 +857,37 @@ impl GpuRenderer {
                     position: [dx, dy],
                     uv: [0.0, 0.0],
                     opacity,
-                    character_motion: 0.0,
+                    character_motion: 1.0,
                 },
                 Vertex {
                     position: [right, dy],
                     uv: [1.0, 0.0],
                     opacity,
-                    character_motion: 0.0,
+                    character_motion: 1.0,
                 },
                 Vertex {
                     position: [right, bottom],
                     uv: [1.0, 1.0],
                     opacity,
-                    character_motion: 0.0,
+                    character_motion: 1.0,
                 },
                 Vertex {
                     position: [dx, dy],
                     uv: [0.0, 0.0],
                     opacity,
-                    character_motion: 0.0,
+                    character_motion: 1.0,
                 },
                 Vertex {
                     position: [right, bottom],
                     uv: [1.0, 1.0],
                     opacity,
-                    character_motion: 0.0,
+                    character_motion: 1.0,
                 },
                 Vertex {
                     position: [dx, bottom],
                     uv: [0.0, 1.0],
                     opacity,
-                    character_motion: 0.0,
+                    character_motion: 1.0,
                 },
             ];
 
@@ -925,6 +948,7 @@ impl GpuRenderer {
                 bmp.height,
                 [fx, fy, fx + fw, fy + fh],
                 1.0,
+                1.0,
                 "elaina-native-mood-overlay",
             )
         });
@@ -966,6 +990,7 @@ impl GpuRenderer {
             bmp.height,
             [x, y, right, bottom],
             alpha,
+            1.0,
             "elaina-native-mouth-cavity",
         );
         Some(sprite)
@@ -1053,12 +1078,25 @@ impl GpuRenderer {
     }
 
     fn set_bubble(&mut self, bitmap: BubbleBitmap, canvas: [f32; 2]) {
-        let max_width = (canvas[0] - 32.0).max(64.0);
+        self.bubble_bitmap = Some(bitmap);
+        self.rebuild_bubble(canvas);
+    }
+
+    fn rebuild_bubble(&mut self, canvas: [f32; 2]) {
+        let Some(bitmap) = self.bubble_bitmap.as_ref() else {
+            self.bubble = None;
+            return;
+        };
+        let max_width =
+            (self.presentation_layout.bubble.max_width as f32).min((canvas[0] - 32.0).max(64.0));
         let scale = (max_width / bitmap.width as f32).min(1.0);
         let width = bitmap.width as f32 * scale;
         let height = bitmap.height as f32 * scale;
-        let x = (canvas[0] - width - 16.0).max(16.0);
-        let y = 16.0;
+        let x = ((canvas[0] - width - 16.0).max(16.0)
+            + self.presentation_layout.bubble.offset_x as f32)
+            .clamp(0.0, (canvas[0] - width).max(0.0));
+        let y = (16.0 + self.presentation_layout.bubble.offset_y as f32)
+            .clamp(0.0, (canvas[1] - height).max(0.0));
         self.bubble = Some(create_rgba_sprite(
             &self.device,
             &self.queue,
@@ -1070,13 +1108,24 @@ impl GpuRenderer {
             bitmap.height,
             [x, y, x + width, y + height],
             1.0,
+            0.0,
             "elaina-native-bubble",
         ));
     }
 
     fn clear_bubble(&mut self) {
         self.bubble = None;
+        self.bubble_bitmap = None;
     }
+}
+
+fn character_motion(layout: &CharacterLayoutSnapshot) -> [f32; 4] {
+    [
+        layout.offset_x as f32,
+        layout.offset_y as f32,
+        layout.scale_permille.clamp(250, 3000) as f32 / 1000.0,
+        0.0,
+    ]
 }
 
 fn create_rgba_sprite(
@@ -1090,6 +1139,7 @@ fn create_rgba_sprite(
     texture_height: u32,
     rect: [f32; 4],
     opacity: f32,
+    character_motion: f32,
     label: &str,
 ) -> Sprite {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1150,37 +1200,37 @@ fn create_rgba_sprite(
             position: [x, y],
             uv: [0.0, 0.0],
             opacity,
-            character_motion: 0.0,
+            character_motion,
         },
         Vertex {
             position: [right, y],
             uv: [1.0, 0.0],
             opacity,
-            character_motion: 0.0,
+            character_motion,
         },
         Vertex {
             position: [right, bottom],
             uv: [1.0, 1.0],
             opacity,
-            character_motion: 0.0,
+            character_motion,
         },
         Vertex {
             position: [x, y],
             uv: [0.0, 0.0],
             opacity,
-            character_motion: 0.0,
+            character_motion,
         },
         Vertex {
             position: [right, bottom],
             uv: [1.0, 1.0],
             opacity,
-            character_motion: 0.0,
+            character_motion,
         },
         Vertex {
             position: [x, bottom],
             uv: [0.0, 1.0],
             opacity,
-            character_motion: 0.0,
+            character_motion,
         },
     ];
     let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1253,6 +1303,10 @@ struct NativeApp {
     motion_started_at: Option<Instant>,
     motion_duration: f64,
     mouth_visual: f32,
+    presentation_layout: PresentationLayoutSnapshot,
+    drag_interaction_counter: u64,
+    active_drag_interaction: Option<String>,
+    drag_preview_sequence: u64,
 }
 
 impl NativeApp {
@@ -1305,6 +1359,10 @@ impl NativeApp {
             motion_started_at: None,
             motion_duration: 0.95,
             mouth_visual: 0.0,
+            presentation_layout: PresentationLayoutSnapshot::default(),
+            drag_interaction_counter: 0,
+            active_drag_interaction: None,
+            drag_preview_sequence: 0,
         }
     }
 
@@ -1335,6 +1393,13 @@ impl NativeApp {
             .pointer
             .position()
             .and_then(|global| global_to_canvas(&window, global, self.canvas_size()))
+            .and_then(|point| {
+                inverse_character_transform(
+                    point,
+                    &self.presentation_layout.character,
+                    self.canvas_size(),
+                )
+            })
             .and_then(|point| {
                 self.hit_tester
                     .as_ref()
@@ -1371,7 +1436,7 @@ impl NativeApp {
         }
 
         if self.pointer.left_button_pressed() == Some(false) {
-            self.finish_window_drag();
+            self.finish_window_drag(window);
             return;
         }
 
@@ -1391,20 +1456,30 @@ impl NativeApp {
         };
         if let Some(event) = self.drag_state.on_move(synthetic_point, self.drag_policy) {
             if matches!(event, InputEvent::DragStarted { .. }) {
+                self.drag_interaction_counter = self.drag_interaction_counter.saturating_add(1);
+                self.active_drag_interaction =
+                    Some(format!("native-drag-{}", self.drag_interaction_counter));
+                self.drag_preview_sequence = 0;
                 self.begin_platform_drag(event);
             } else {
                 self.emit_input(event);
             }
         }
         if self.drag_state.is_dragging() {
-            window.set_outer_position(PhysicalPosition::new(
+            let next_position = PhysicalPosition::new(
                 window_origin.x.saturating_add(delta_x),
                 window_origin.y.saturating_add(delta_y),
-            ));
+            );
+            window.set_outer_position(next_position);
+            self.presentation_layout.window.anchor_x = next_position.x;
+            self.presentation_layout.window.anchor_y = next_position.y;
+            self.drag_preview_sequence = self.drag_preview_sequence.saturating_add(1);
+            self.emit_presentation_layout(false);
         }
     }
 
-    fn finish_window_drag(&mut self) {
+    fn finish_window_drag(&mut self, window: &Window) {
+        let was_dragging = self.drag_state.is_dragging();
         let final_point = match (
             self.drag_canvas_origin,
             self.drag_pointer_origin,
@@ -1419,9 +1494,38 @@ impl NativeApp {
         if let Some(finished) = self.drag_state.on_release(final_point) {
             self.emit_input(finished);
         }
+        if was_dragging {
+            if let Ok(position) = window.outer_position() {
+                self.presentation_layout.window.anchor_x = position.x;
+                self.presentation_layout.window.anchor_y = position.y;
+            }
+            let size = window.inner_size();
+            self.presentation_layout.window.width = size.width;
+            self.presentation_layout.window.height = size.height;
+            self.drag_preview_sequence = self.drag_preview_sequence.saturating_add(1);
+            self.emit_presentation_layout(true);
+        }
         self.drag_window_origin = None;
         self.drag_pointer_origin = None;
         self.drag_canvas_origin = None;
+        self.active_drag_interaction = None;
+    }
+
+    fn emit_presentation_layout(&self, committed: bool) {
+        let Some(interaction_id) = self.active_drag_interaction.clone() else {
+            return;
+        };
+        self.event_sink
+            .protocol_event(Event::PresentationLayoutChanged(
+                PresentationLayoutChanged {
+                    layout: self.presentation_layout.clone(),
+                    base_revision: self.presentation_layout.revision,
+                    source: "renderer.native".into(),
+                    interaction_id,
+                    preview_sequence: self.drag_preview_sequence,
+                    committed,
+                },
+            ));
     }
 
     fn show_bubble(&mut self, window: &Window, bubble: Bubble) {
@@ -1465,6 +1569,11 @@ impl NativeApp {
         self.cache_dir = bundle_root;
         self.bundle = bundle;
         self.hit_tester = Some(hit_tester);
+        let canvas = [
+            self.bundle.manifest.canvas_width as f32,
+            self.bundle.manifest.canvas_height as f32,
+        ];
+        renderer.set_presentation_layout(self.presentation_layout.clone(), canvas);
         self.renderer = Some(renderer);
         self.event_sink.character_loaded(
             &self.cache_dir,
@@ -1756,6 +1865,13 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
                     .as_ref()
                     .map(|layout| layout.window.clone())
                     .unwrap_or_else(|| snapshot.window.clone());
+                self.presentation_layout =
+                    snapshot
+                        .presentation_layout
+                        .unwrap_or_else(|| PresentationLayoutSnapshot {
+                            window: window_layout.clone(),
+                            ..PresentationLayoutSnapshot::default()
+                        });
                 if Path::new(&snapshot.character.bundle_root) != self.cache_dir {
                     if let Err(error) = self.reload_character(
                         window.clone(),
@@ -1781,6 +1897,10 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
                     }
                 });
                 apply_layout(&window, &window_layout);
+                let canvas = self.canvas_size();
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_presentation_layout(self.presentation_layout.clone(), canvas);
+                }
                 self.window_mode = window_layout.mode;
                 self.visible = snapshot.character.visible && self.window_mode != "hidden";
                 window.set_visible(self.visible);
@@ -1824,6 +1944,11 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
             }
             NativeWindowCommand::SetPresentationLayout(layout) => {
                 apply_layout(&window, &layout.window);
+                self.presentation_layout = layout.clone();
+                let canvas = self.canvas_size();
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_presentation_layout(layout, canvas);
+                }
             }
             NativeWindowCommand::SetGazeTarget(command) => {
                 self.parameters.set(
@@ -1996,7 +2121,15 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_canvas =
-                    surface_to_canvas(position, window.inner_size(), self.canvas_size());
+                    surface_to_canvas(position, window.inner_size(), self.canvas_size()).and_then(
+                        |point| {
+                            inverse_character_transform(
+                                point,
+                                &self.presentation_layout.character,
+                                self.canvas_size(),
+                            )
+                        },
+                    );
             }
             WindowEvent::MouseInput {
                 state,
@@ -2018,13 +2151,13 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
                         }
                     }
                     ElementState::Released => {
-                        self.finish_window_drag();
+                        self.finish_window_drag(&window);
                     }
                 }
             }
             WindowEvent::Focused(false) => {
                 if self.pointer.left_button_pressed() == Some(false) {
-                    self.finish_window_drag();
+                    self.finish_window_drag(&window);
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -2194,6 +2327,22 @@ fn surface_to_canvas(
     (x >= 0.0 && x < canvas[0] && y >= 0.0 && y < canvas[1]).then_some(CanvasPoint { x, y })
 }
 
+fn inverse_character_transform(
+    point: CanvasPoint,
+    layout: &CharacterLayoutSnapshot,
+    canvas: [f32; 2],
+) -> Option<CanvasPoint> {
+    if canvas[0] <= 0.0 || canvas[1] <= 0.0 {
+        return None;
+    }
+    let scale = layout.scale_permille.clamp(250, 3000) as f32 / 1000.0;
+    let center_x = canvas[0] * 0.5;
+    let center_y = canvas[1] * 0.5;
+    let x = center_x + (point.x - center_x - layout.offset_x as f32) / scale;
+    let y = center_y + (point.y - center_y - layout.offset_y as f32) / scale;
+    (x >= 0.0 && x < canvas[0] && y >= 0.0 && y < canvas[1]).then_some(CanvasPoint { x, y })
+}
+
 fn resolve_texture_path(cache_dir: &Path, reference: &str) -> PathBuf {
     let direct = cache_dir.join(reference);
     if direct.exists() {
@@ -2356,9 +2505,11 @@ fn blend_state_for(mode: elaina_render_bundle::BlendMode) -> wgpu::BlendState {
 #[cfg(test)]
 mod tests {
     use super::{
-        blend_state_for, preferred_backends, premultiply_rgba_in_place,
-        select_transparent_alpha_mode,
+        blend_state_for, inverse_character_transform, preferred_backends,
+        premultiply_rgba_in_place, select_transparent_alpha_mode,
     };
+    use crate::input::CanvasPoint;
+    use elaina_render_protocol::snapshot::CharacterLayoutSnapshot;
 
     #[test]
     fn premultiply_opaque_pixel_is_unchanged() {
@@ -2423,5 +2574,25 @@ mod tests {
             blend_state_for(elaina_render_bundle::BlendMode::Multiply),
             blend_state_for(elaina_render_bundle::BlendMode::Normal)
         );
+    }
+
+    #[test]
+    fn character_hit_testing_inverts_layout_transform() {
+        let layout = CharacterLayoutSnapshot {
+            offset_x: 40,
+            offset_y: -20,
+            scale_permille: 1500,
+        };
+        let base = CanvasPoint { x: 200.0, y: 300.0 };
+        let canvas = [720.0, 720.0];
+        let transformed = CanvasPoint {
+            x: 360.0 + (base.x - 360.0) * 1.5 + 40.0,
+            y: 360.0 + (base.y - 360.0) * 1.5 - 20.0,
+        };
+
+        let inverted =
+            inverse_character_transform(transformed, &layout, canvas).expect("in canvas");
+        assert!((inverted.x - base.x).abs() < 0.001);
+        assert!((inverted.y - base.y).abs() < 0.001);
     }
 }
