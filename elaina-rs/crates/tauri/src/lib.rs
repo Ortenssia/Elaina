@@ -513,7 +513,29 @@ pub fn run() {
                                             renderer_supervisor::supervise_native_window(
                                                 supervisor_config,
                                                 get_project_root(),
-                                                std::path::PathBuf::from(layout.cache_dir),
+                                                elaina_render_protocol::snapshot::SceneSnapshot {
+                                                    session_id: config
+                                                        .companion
+                                                        .session_id
+                                                        .clone(),
+                                                    sequence: 1,
+                                                    character:
+                                                        elaina_render_protocol::snapshot::CharacterSnapshot {
+                                                            bundle_root: layout.cache_dir,
+                                                            outfit_id: config.companion.skin.clone(),
+                                                            mood: "Normal".into(),
+                                                            visible: true,
+                                                        },
+                                                    window:
+                                                        elaina_render_protocol::snapshot::WindowSnapshot {
+                                                            mode: native_window_mode().into(),
+                                                            anchor_x: 0,
+                                                            anchor_y: 0,
+                                                            width: 720,
+                                                            height: 720,
+                                                        },
+                                                    speech: None,
+                                                },
                                             ),
                                         );
                                     }
@@ -735,6 +757,20 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(feature = "native-renderer")]
+fn native_window_mode() -> &'static str {
+    if cfg!(target_os = "linux")
+        && (std::env::var("WAYLAND_DISPLAY").is_ok()
+            || std::env::var("XDG_SESSION_TYPE")
+                .map(|value| value.eq_ignore_ascii_case("wayland"))
+                .unwrap_or(false))
+    {
+        "safe_normal"
+    } else {
+        "overlay"
+    }
 }
 
 #[cfg(target_os = "windows")]

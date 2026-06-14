@@ -1753,6 +1753,139 @@ Commit:
 
 - `feat(renderer): connect native pixel path to Tauri`
 
+### Active Sub-Slice: Wave 2C Versioned Native Host And Snapshot Recovery
+
+Scope:
+
+- Merge the real native pixel/window path with the versioned renderer stdio
+  transport so the Tauri supervisor owns a single production host rather than
+  launching a transport-free diagnostic window.
+- Send a handshake and durable scene snapshot on every launch/restart, consume
+  renderer events, and prove snapshot replay through `SceneApplied`.
+
+Affected surfaces:
+
+- `crates/renderer/src/native_window.rs`
+- `crates/renderer-app/src/host.rs`, `transport.rs`, and `main.rs`
+- `crates/tauri/src/renderer_supervisor.rs` and bootstrap integration
+- This planning record
+
+Path/OS compatibility check:
+
+- Tauri resolves and authorizes the cache-v3 root and passes it as the host
+  launch argument and snapshot bundle root. Resource references inside the
+  bundle remain relative.
+- The transport is length-prefixed JSON over child stdin/stdout on every
+  platform; renderer logs remain stderr-only.
+
+Implementation steps:
+
+1. Add a renderer-owned semantic command channel into the native `winit` event
+   loop for snapshot, visibility, layout, platform mode, and shutdown.
+2. Add a supervised native host mode that validates handshake, emits real
+   capabilities/ready events, forwards commands to the window loop, and emits
+   `SceneApplied`/shutdown/fault events.
+3. Change Tauri supervision to pipe stdio, send handshake + snapshot after
+   every launch, consume events, require readiness/scene acknowledgement, and
+   replay the same durable snapshot after restart.
+
+Verification:
+
+```text
+cargo test -p elaina-render-protocol
+cargo test -p elaina-renderer --features platform
+cargo test -p elaina-renderer-app
+cargo test -p elaina-tauri --features native-renderer
+cargo check --workspace
+npm --prefix elaina-rs/Web run check:release-gate
+git diff --check
+```
+
+Real-run plan:
+
+- Launch native-enabled Tauri, observe versioned Ready/CapabilitySnapshot and
+  SceneApplied events, force-kill the renderer, and observe the replacement
+  host acknowledge the replayed snapshot.
+
+Startup sync plan:
+
+- Rebuild and synchronize native-enabled Windows debug/release Tauri artifacts
+  plus the target-triple release renderer after accepted real-run evidence.
+
+Rollback/follow-up risks:
+
+- This sub-slice routes durable snapshot/window semantics. Live skin reload,
+  mood/motion, hit/drag events, bubbles, incremental speech, and native audio
+  remain subsequent semantic-command integrations.
+
+Result record:
+
+Changed:
+
+- The real `winit`/wgpu window and versioned stdio transport now run as one
+  `--native-host` process. The window event loop accepts snapshot, visibility,
+  layout, platform-mode, and shutdown commands while emitting real
+  Ready/CapabilitySnapshot, CharacterLoaded, SceneApplied, fault, and shutdown
+  events.
+- Tauri now launches the native host with piped stdin/stdout, performs the
+  versioned handshake, waits for Ready, sends the durable scene snapshot,
+  validates that SceneApplied acknowledges the exact command sequence, drains
+  later events, and replays the same snapshot after bounded restart.
+- A broken transport read now shuts down the native host instead of repeatedly
+  emitting the same recoverable fault.
+
+Verified:
+
+- `cargo test -p elaina-renderer --features platform --offline` — 52 passed.
+- `cargo test -p elaina-renderer-app --offline` — passed, including host
+  lifecycle tests.
+- `cargo test -p elaina-tauri --features native-renderer --offline` — 7
+  passed.
+- `cargo test --workspace --offline -- --test-threads=1` — passed.
+- `cargo check --workspace --offline` — passed with pre-existing workspace
+  warnings.
+- `cargo fmt --all -- --check` — passed.
+- Web protocol, window-shell, speech-lifecycle, Linux-compatibility, and
+  release-gate checks — passed.
+- `git diff --check` — passed.
+
+Real-run result:
+
+- The exact Startup release launch was attempted after temporarily selecting
+  `native_wgpu`, but the desktop execution approval was rejected because the
+  environment's automatic approval usage limit was exhausted. No process was
+  launched and the temporary configuration change was removed.
+- Therefore the live `Ready -> SceneApplied -> forced kill -> replacement
+  SceneApplied` observation remains an explicit external-evidence gap rather
+  than being inferred from automated tests.
+
+Startup sync result:
+
+- Built and synchronized native-enabled Windows debug/release Tauri artifacts
+  to `Startup/elaina-tauri-debug.exe` and `Startup/elaina-tauri.exe`.
+- Built and synchronized the release renderer to
+  `renderer/elaina-renderer-x86_64-pc-windows-msvc.exe`.
+- Source/destination SHA-256 hashes matched for all three artifacts.
+
+Problems encountered:
+
+- CodeGraph remained unavailable because its database image is malformed.
+- Cargo registry access remained unavailable through Schannel, so all Cargo
+  verification and builds used the existing offline dependency cache.
+- The real-run launcher was blocked by the desktop approval quota described
+  above; configuration was restored immediately and no workaround was used.
+
+Remaining risks/follow-up:
+
+- Live restart/replay still needs the exact Startup observation when GUI
+  execution approval becomes available.
+- Live skin reload, mood/motion, hit/drag events, bubbles, incremental speech,
+  and native audio remain subsequent semantic-command integrations.
+
+Commit:
+
+- `feat(renderer): replay durable scene snapshots`
+
 ## Implementation Direction And Commit Cadence
 
 The numbered slices below preserve the original architecture contracts and

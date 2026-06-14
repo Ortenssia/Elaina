@@ -86,6 +86,11 @@ impl TransportHost {
             warn!(error = %e, "failed to emit event");
         }
     }
+
+    /// Emit a typed renderer event from a host-owned platform adapter.
+    pub fn emit_event(&self, event: Event) {
+        self.emit(event);
+    }
 }
 
 impl HostCallback for TransportHost {
@@ -184,6 +189,18 @@ fn event_to_envelope(event: &Event) -> (EventKind, serde_json::Value) {
     let static_kind: EventKind = match kind {
         "ready" => elaina_render_protocol::event::kind::READY,
         "capability_snapshot" => elaina_render_protocol::event::kind::CAPABILITY_SNAPSHOT,
+        "scene_applied" => elaina_render_protocol::event::kind::SCENE_APPLIED,
+        "character_loaded" => elaina_render_protocol::event::kind::CHARACTER_LOADED,
+        "hit" => elaina_render_protocol::event::kind::HIT,
+        "drag_started" => elaina_render_protocol::event::kind::DRAG_STARTED,
+        "drag_moved" => elaina_render_protocol::event::kind::DRAG_MOVED,
+        "drag_finished" => elaina_render_protocol::event::kind::DRAG_FINISHED,
+        "speech_started" => elaina_render_protocol::event::kind::SPEECH_STARTED,
+        "speech_segment_started" => elaina_render_protocol::event::kind::SPEECH_SEGMENT_STARTED,
+        "speech_segment_finished" => elaina_render_protocol::event::kind::SPEECH_SEGMENT_FINISHED,
+        "speech_progress" => elaina_render_protocol::event::kind::SPEECH_PROGRESS,
+        "speech_finished" => elaina_render_protocol::event::kind::SPEECH_FINISHED,
+        "speech_stopped" => elaina_render_protocol::event::kind::SPEECH_STOPPED,
         "metrics" => elaina_render_protocol::event::kind::METRICS,
         "recoverable_fault" => elaina_render_protocol::event::kind::RECOVERABLE_FAULT,
         "fatal_fault" => elaina_render_protocol::event::kind::FATAL_FAULT,

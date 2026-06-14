@@ -14,20 +14,77 @@
 //! level.
 
 use std::io::{Read, Write};
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use elaina_render_protocol::envelope::ProtocolVersion;
 use elaina_render_protocol::event::{
-    CapabilitySnapshot, Metrics, Ready, SceneApplied, SupportState,
+    CapabilitySnapshot, CharacterLoaded, Event, Fault as ProtocolFault, Metrics, Ready,
+    SceneApplied, SupportState,
 };
 use elaina_render_protocol::{Command, Envelope};
 use elaina_renderer::clock::Clock;
 use elaina_renderer::host::HostCallback;
+use elaina_renderer::native_window::{
+    NativeWindowCommand, NativeWindowError, NativeWindowEventSink,
+};
 use elaina_renderer::RendererCore;
 use tracing::{error, info, warn};
 
 use crate::transport::{validate_handshake, TransportHost, TransportReader, TransportWriter};
+
+struct NativeTransportSink {
+    transport: Arc<TransportHost>,
+    session_id: String,
+    renderer_version: String,
+}
+
+impl NativeWindowEventSink for NativeTransportSink {
+    fn ready(&self, capabilities: &CapabilitySnapshot) {
+        self.transport.emit_event(Event::Ready(Ready {
+            session_id: self.session_id.clone(),
+            renderer_version: self.renderer_version.clone(),
+        }));
+        self.transport
+            .emit_event(Event::CapabilitySnapshot(capabilities.clone()));
+    }
+
+    fn character_loaded(&self, bundle_root: &Path, node_count: u32, texture_count: u32) {
+        self.transport
+            .emit_event(Event::CharacterLoaded(CharacterLoaded {
+                bundle_root: bundle_root.to_string_lossy().to_string(),
+                node_count,
+                texture_count,
+            }));
+    }
+
+    fn scene_applied(&self, sequence: u64) {
+        self.transport
+            .emit_event(Event::SceneApplied(SceneApplied { sequence }));
+    }
+
+    fn fault(&self, message: &str, recoverable: bool) {
+        let fault = ProtocolFault {
+            code: "native_window".into(),
+            message: message.into(),
+            recoverable,
+        };
+        self.transport.emit_event(if recoverable {
+            Event::RecoverableFault(fault)
+        } else {
+            Event::FatalFault(fault)
+        });
+    }
+
+    fn shutdown(&self, reason: &str) {
+        self.transport.emit_event(Event::ShutdownComplete(
+            elaina_render_protocol::event::ShutdownComplete {
+                reason: reason.into(),
+            },
+        ));
+    }
+}
 
 /// Configuration for the process host.
 #[derive(Debug, Clone)]
@@ -155,6 +212,86 @@ pub fn run(stdin: Box<dyn Read + Send>, stdout: Box<dyn Write + Send>, config: H
     exit_code
 }
 
+/// Run the real native window and versioned stdio transport as one supervised
+/// renderer host.
+pub fn run_native_supervised(
+    stdin: Box<dyn Read + Send>,
+    stdout: Box<dyn Write + Send>,
+    cache_dir: PathBuf,
+    config: HostConfig,
+) -> i32 {
+    let writer = Arc::new(TransportWriter::new(stdout));
+    let mut reader = TransportReader::new(stdin);
+    let handshake = match reader.read_envelope() {
+        Ok(Some(envelope)) => envelope,
+        Ok(None) => {
+            error!("stdin closed before native handshake");
+            return 13;
+        }
+        Err(error) => {
+            error!(%error, "native handshake read failed");
+            return 14;
+        }
+    };
+    let session_id = match validate_handshake(&handshake) {
+        Ok(session_id) => session_id,
+        Err(reason) => {
+            error!(%reason, "native handshake rejected");
+            return 15;
+        }
+    };
+    let transport = Arc::new(TransportHost::new(writer, session_id.clone()));
+    let sink: Arc<dyn NativeWindowEventSink> = Arc::new(NativeTransportSink {
+        transport: transport.clone(),
+        session_id,
+        renderer_version: config.renderer_version,
+    });
+    let (command_tx, command_rx) = mpsc::channel();
+    std::thread::spawn(move || loop {
+        match reader.read_envelope() {
+            Ok(Some(envelope)) => match decode_command(&envelope) {
+                Ok(command) => {
+                    if let Some(native_command) = native_command(envelope.sequence, command) {
+                        if command_tx.send(native_command).is_err() {
+                            break;
+                        }
+                    }
+                }
+                Err(reason) => {
+                    transport.emit_event(Event::RecoverableFault(ProtocolFault {
+                        code: "command_decode".into(),
+                        message: reason,
+                        recoverable: true,
+                    }));
+                }
+            },
+            Ok(None) => {
+                let _ = command_tx.send(NativeWindowCommand::Shutdown("stdin_closed".into()));
+                break;
+            }
+            Err(error) => {
+                transport.emit_event(Event::RecoverableFault(ProtocolFault {
+                    code: "transport_read".into(),
+                    message: error.to_string(),
+                    recoverable: true,
+                }));
+                let _ = command_tx.send(NativeWindowCommand::Shutdown(
+                    "transport_read_failed".into(),
+                ));
+                break;
+            }
+        }
+    });
+
+    match elaina_renderer::native_window::run_supervised(&cache_dir, command_rx, sink) {
+        Ok(()) => 0,
+        Err(error) => {
+            error!(%error, "native renderer window failed");
+            native_window_exit_code(&error)
+        }
+    }
+}
+
 /// Apply one command envelope to the core. Returns `Err(exit_code)` if the
 /// process should exit.
 fn handle_command<H: HostCallback>(
@@ -164,7 +301,7 @@ fn handle_command<H: HostCallback>(
 ) -> Result<(), i32> {
     // Tolerant: parse the payload as a Command; unknown kinds are reported as
     // recoverable faults rather than crashing.
-    let command: Command = match serde_json::from_value::<Command>(command_payload(env)) {
+    let command: Command = match decode_command(env) {
         Ok(c) => c,
         Err(e) => {
             warn!(kind = %env.kind, error = %e, "could not decode command");
@@ -216,6 +353,35 @@ fn handle_command<H: HostCallback>(
 fn command_payload(env: &Envelope) -> serde_json::Value {
     // Reconstruct the internally-tagged shape the Command enum expects.
     serde_json::json!({ "kind": env.kind, "payload": env.payload.clone() })
+}
+
+fn decode_command(env: &Envelope) -> Result<Command, String> {
+    serde_json::from_value::<Command>(command_payload(env)).map_err(|error| error.to_string())
+}
+
+fn native_command(sequence: u64, command: Command) -> Option<NativeWindowCommand> {
+    match command {
+        Command::ApplySceneSnapshot(snapshot) => Some(NativeWindowCommand::ApplySceneSnapshot {
+            envelope_sequence: sequence,
+            snapshot,
+        }),
+        Command::SetVisibility(command) => {
+            Some(NativeWindowCommand::SetVisibility(command.visible))
+        }
+        Command::SetLayout(command) => Some(NativeWindowCommand::SetLayout(command)),
+        Command::SetPlatformMode(command) => {
+            Some(NativeWindowCommand::SetPlatformMode(command.mode))
+        }
+        Command::Shutdown(command) => Some(NativeWindowCommand::Shutdown(command.reason)),
+        _ => None,
+    }
+}
+
+fn native_window_exit_code(error: &NativeWindowError) -> i32 {
+    match error {
+        NativeWindowError::Bundle(_) | NativeWindowError::Texture { .. } => 21,
+        NativeWindowError::EventLoop(_) | NativeWindowError::Gpu(_) => 22,
+    }
 }
 
 fn empty_capability_for_applied() -> CapabilitySnapshot {

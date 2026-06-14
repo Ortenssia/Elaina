@@ -9,7 +9,7 @@ use std::io::{self, stdin, stdout};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use elaina_renderer_app::{run, HostConfig};
+use elaina_renderer_app::{run, run_native_supervised, HostConfig};
 use tracing_subscriber::EnvFilter;
 
 fn main() -> ExitCode {
@@ -38,6 +38,19 @@ fn main() -> ExitCode {
                     ExitCode::from(1)
                 }
             };
+        }
+        if mode == "--native-host" {
+            let Some(cache_dir) = args.next().map(PathBuf::from) else {
+                eprintln!("usage: elaina-renderer --native-host <cache-v3-root>");
+                return ExitCode::from(2);
+            };
+            let code = run_native_supervised(
+                Box::new(stdin()),
+                Box::new(stdout()),
+                cache_dir,
+                HostConfig::default(),
+            );
+            return ExitCode::from(code as u8);
         }
         eprintln!("unknown renderer mode: {}", mode.to_string_lossy());
         return ExitCode::from(2);

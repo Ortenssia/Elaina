@@ -21,7 +21,13 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use elaina_render_protocol::command::{kind as command_kind, Handshake};
 use elaina_render_protocol::envelope::ProtocolVersion;
+use elaina_render_protocol::event::{kind as event_kind, SceneApplied};
+use elaina_render_protocol::framing::{encode_frame, MAX_FRAME_BYTES};
+use elaina_render_protocol::snapshot::SceneSnapshot;
+use elaina_render_protocol::Envelope;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 /// Selected renderer backend. Mirrors the planned
@@ -173,7 +179,7 @@ impl RendererSupervisor {
 pub async fn supervise_native_window(
     config: SupervisorConfig,
     runtime_root: PathBuf,
-    cache_dir: PathBuf,
+    snapshot: SceneSnapshot,
 ) {
     if !matches!(config.backend, RendererBackend::NativeWgpu) {
         return;
@@ -189,6 +195,7 @@ pub async fn supervise_native_window(
 
     let mut restart_count = 0u32;
     loop {
+        let cache_dir = PathBuf::from(&snapshot.character.bundle_root);
         tracing::info!(
             host = %host_binary.display(),
             cache_dir = %cache_dir.display(),
@@ -196,11 +203,11 @@ pub async fn supervise_native_window(
             "starting native renderer"
         );
         let child = Command::new(&host_binary)
-            .arg("--native-window")
+            .arg("--native-host")
             .arg(&cache_dir)
             .current_dir(&runtime_root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .kill_on_drop(true)
             .spawn();
@@ -213,6 +220,116 @@ pub async fn supervise_native_window(
             }
         };
 
+        let mut child_stdin = match child.stdin.take() {
+            Some(stdin) => stdin,
+            None => {
+                tracing::error!("native renderer stdin unavailable");
+                let _ = child.kill().await;
+                return;
+            }
+        };
+        let mut child_stdout = match child.stdout.take() {
+            Some(stdout) => stdout,
+            None => {
+                tracing::error!("native renderer stdout unavailable");
+                let _ = child.kill().await;
+                return;
+            }
+        };
+        let session_id = format!("renderer-{}-{restart_count}", std::process::id());
+        let handshake = Envelope {
+            protocol_version: config.protocol_version,
+            session_id: session_id.clone(),
+            message_id: format!("handshake-{restart_count}"),
+            sequence: 1,
+            timestamp: now_ms(),
+            kind: command_kind::HANDSHAKE.into(),
+            payload: serde_json::to_value(Handshake {
+                session_id: session_id.clone(),
+                protocol_version: config.protocol_version,
+                host_name: "elaina-tauri".into(),
+                host_version: env!("CARGO_PKG_VERSION").into(),
+            })
+            .expect("handshake serializes"),
+        };
+        if let Err(error) = write_envelope(&mut child_stdin, &handshake).await {
+            tracing::warn!(%error, "failed to send renderer handshake");
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            if !schedule_restart(&config, &mut restart_count, None).await {
+                break;
+            }
+            continue;
+        }
+        if let Err(error) = wait_for_event(&mut child_stdout, event_kind::READY).await {
+            tracing::warn!(%error, "renderer did not become ready");
+            let _ = child.kill().await;
+            let status = child.wait().await.ok();
+            if !schedule_restart(&config, &mut restart_count, status).await {
+                break;
+            }
+            continue;
+        }
+
+        let snapshot_envelope = Envelope {
+            protocol_version: config.protocol_version,
+            session_id,
+            message_id: format!("scene-snapshot-{restart_count}"),
+            sequence: 2,
+            timestamp: now_ms(),
+            kind: command_kind::APPLY_SCENE_SNAPSHOT.into(),
+            payload: serde_json::to_value(&snapshot).expect("scene snapshot serializes"),
+        };
+        if let Err(error) = write_envelope(&mut child_stdin, &snapshot_envelope).await {
+            tracing::warn!(%error, "failed to send renderer scene snapshot");
+            let _ = child.kill().await;
+            let status = child.wait().await.ok();
+            if !schedule_restart(&config, &mut restart_count, status).await {
+                break;
+            }
+            continue;
+        }
+        match wait_for_event(&mut child_stdout, event_kind::SCENE_APPLIED).await {
+            Ok(envelope) => {
+                let acknowledged = serde_json::from_value::<SceneApplied>(envelope.payload)
+                    .map_err(|error| error.to_string())
+                    .and_then(|event| {
+                        if event.sequence == snapshot_envelope.sequence {
+                            Ok(())
+                        } else {
+                            Err(format!(
+                                "renderer acknowledged scene sequence {}, expected {}",
+                                event.sequence, snapshot_envelope.sequence
+                            ))
+                        }
+                    });
+                if let Err(error) = acknowledged {
+                    tracing::warn!(%error, "renderer acknowledged the wrong scene snapshot");
+                    let _ = child.kill().await;
+                    let status = child.wait().await.ok();
+                    if !schedule_restart(&config, &mut restart_count, status).await {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "renderer did not acknowledge scene snapshot");
+                let _ = child.kill().await;
+                let status = child.wait().await.ok();
+                if !schedule_restart(&config, &mut restart_count, status).await {
+                    break;
+                }
+                continue;
+            }
+        }
+        tracing::info!(
+            restart_count,
+            snapshot_sequence = snapshot.sequence,
+            "native renderer ready and durable scene snapshot applied"
+        );
+        let event_drain = tokio::spawn(drain_renderer_events(child_stdout));
+
         let status = match child.wait().await {
             Ok(status) => status,
             Err(error) => {
@@ -223,26 +340,115 @@ pub async fn supervise_native_window(
                 break;
             }
         };
+        event_drain.abort();
 
-        if restart_count >= config.max_restarts {
-            tracing::error!(
-                ?status,
-                restart_count,
-                "native renderer restart budget exhausted; legacy fallback remains available"
-            );
+        if !schedule_restart(&config, &mut restart_count, Some(status)).await {
             break;
         }
-
-        restart_count += 1;
-        let delay_ms = 250u64.saturating_mul(1u64 << restart_count.min(4));
-        tracing::warn!(
-            ?status,
-            restart_count,
-            delay_ms,
-            "native renderer exited; restarting within budget"
-        );
-        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
     }
+}
+
+async fn schedule_restart(
+    config: &SupervisorConfig,
+    restart_count: &mut u32,
+    status: Option<std::process::ExitStatus>,
+) -> bool {
+    if *restart_count >= config.max_restarts {
+        tracing::error!(
+            ?status,
+            restart_count = *restart_count,
+            "native renderer restart budget exhausted; legacy fallback remains available"
+        );
+        return false;
+    }
+    *restart_count += 1;
+    let delay_ms = 250u64.saturating_mul(1u64 << (*restart_count).min(4));
+    tracing::warn!(
+        ?status,
+        restart_count = *restart_count,
+        delay_ms,
+        "native renderer exited; restarting within budget"
+    );
+    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+    true
+}
+
+async fn write_envelope<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    envelope: &Envelope,
+) -> std::io::Result<()> {
+    let frame = encode_frame(envelope)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
+    writer.write_all(&frame).await?;
+    writer.flush().await
+}
+
+async fn wait_for_event<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    expected_kind: &str,
+) -> Result<Envelope, String> {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let envelope = read_envelope(reader)
+                .await
+                .map_err(|error| error.to_string())?;
+            tracing::info!(
+                kind = %envelope.kind,
+                sequence = envelope.sequence,
+                "native renderer event"
+            );
+            if envelope.kind == expected_kind {
+                return Ok(envelope);
+            }
+            if envelope.kind == event_kind::FATAL_FAULT {
+                return Err(format!("renderer fatal fault: {}", envelope.payload));
+            }
+        }
+    })
+    .await
+    .map_err(|_| format!("timed out waiting for {expected_kind}"))?
+}
+
+async fn drain_renderer_events<R: AsyncRead + Unpin>(mut reader: R) {
+    loop {
+        match read_envelope(&mut reader).await {
+            Ok(envelope) => {
+                tracing::info!(
+                    kind = %envelope.kind,
+                    sequence = envelope.sequence,
+                    "native renderer event"
+                );
+            }
+            Err(error) => {
+                tracing::debug!(%error, "renderer event stream ended");
+                break;
+            }
+        }
+    }
+}
+
+async fn read_envelope<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<Envelope> {
+    let mut prefix = [0u8; 4];
+    reader.read_exact(&mut prefix).await?;
+    let len = u32::from_le_bytes(prefix) as usize;
+    if len as u64 > MAX_FRAME_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "renderer frame exceeds protocol maximum",
+        ));
+    }
+    let mut body = vec![0u8; len];
+    reader.read_exact(&mut body).await?;
+    serde_json::from_slice(&body)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))
+}
+
+fn now_ms() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

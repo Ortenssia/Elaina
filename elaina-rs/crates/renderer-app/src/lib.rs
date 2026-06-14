@@ -14,5 +14,5 @@
 pub mod host;
 pub mod transport;
 
-pub use host::{run, HostConfig};
+pub use host::{run, run_native_supervised, HostConfig};
 pub use transport::{current_protocol_version, TransportHost, TransportReader, TransportWriter};

@@ -6,7 +6,7 @@
 //! resize, or surface recovery rather than continuously polling.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
 use bytemuck::{Pod, Zeroable};
 use elaina_render_bundle::{load_and_compile, CharacterRenderBundle};
@@ -15,10 +15,12 @@ use image::ImageReader;
 use thiserror::Error;
 use wgpu::util::DeviceExt;
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
+
+use crate::platform::{derive_capability_snapshot, DisplaySession, GpuBackend};
 
 const SHADER: &str = r#"
 struct View {
@@ -78,6 +80,34 @@ pub enum NativeWindowError {
     Texture { path: PathBuf, message: String },
 }
 
+/// Low-frequency semantic commands delivered by the process host to the
+/// renderer-owned window event loop.
+#[derive(Debug, Clone)]
+pub enum NativeWindowCommand {
+    ApplySceneSnapshot {
+        envelope_sequence: u64,
+        snapshot: elaina_render_protocol::snapshot::SceneSnapshot,
+    },
+    SetVisibility(bool),
+    SetLayout(elaina_render_protocol::command::SetLayout),
+    SetPlatformMode(String),
+    Shutdown(String),
+}
+
+/// Native-window lifecycle events emitted back to the embedding process host.
+pub trait NativeWindowEventSink: Send + Sync + 'static {
+    fn ready(&self, _capabilities: &elaina_render_protocol::event::CapabilitySnapshot) {}
+    fn character_loaded(&self, _bundle_root: &Path, _node_count: u32, _texture_count: u32) {}
+    fn scene_applied(&self, _sequence: u64) {}
+    fn fault(&self, _message: &str, _recoverable: bool) {}
+    fn shutdown(&self, _reason: &str) {}
+}
+
+#[derive(Default)]
+struct NullEventSink;
+
+impl NativeWindowEventSink for NullEventSink {}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Vertex {
@@ -105,6 +135,7 @@ struct GpuRenderer {
     view_buffer: wgpu::Buffer,
     pipeline: wgpu::RenderPipeline,
     sprites: Vec<Sprite>,
+    capabilities: elaina_render_protocol::event::CapabilitySnapshot,
 }
 
 impl GpuRenderer {
@@ -130,6 +161,10 @@ impl GpuRenderer {
             })
             .await
             .map_err(|error| NativeWindowError::Gpu(error.to_string()))?;
+        let platform_capabilities = derive_capability_snapshot(
+            DisplaySession::detect(),
+            Some(map_backend(adapter.get_info().backend)),
+        );
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("elaina-native-renderer"),
@@ -402,6 +437,7 @@ impl GpuRenderer {
             view_buffer,
             pipeline,
             sprites,
+            capabilities: platform_capabilities,
         })
     }
 
@@ -467,10 +503,15 @@ struct NativeApp {
     renderer: Option<GpuRenderer>,
     fatal_error: Option<NativeWindowError>,
     needs_redraw: bool,
+    event_sink: Arc<dyn NativeWindowEventSink>,
 }
 
 impl NativeApp {
-    fn new(cache_dir: PathBuf, bundle: CharacterRenderBundle) -> Self {
+    fn new(
+        cache_dir: PathBuf,
+        bundle: CharacterRenderBundle,
+        event_sink: Arc<dyn NativeWindowEventSink>,
+    ) -> Self {
         Self {
             cache_dir,
             bundle,
@@ -478,6 +519,7 @@ impl NativeApp {
             renderer: None,
             fatal_error: None,
             needs_redraw: true,
+            event_sink,
         }
     }
 
@@ -489,7 +531,7 @@ impl NativeApp {
     }
 }
 
-impl ApplicationHandler for NativeApp {
+impl ApplicationHandler<NativeWindowCommand> for NativeApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -515,13 +557,69 @@ impl ApplicationHandler for NativeApp {
             &self.bundle,
         )) {
             Ok(renderer) => {
+                self.event_sink.ready(&renderer.capabilities);
+                self.event_sink.character_loaded(
+                    &self.cache_dir,
+                    self.bundle.nodes.len() as u32,
+                    self.bundle.texture_atlas_pages.len() as u32,
+                );
                 self.renderer = Some(renderer);
                 self.needs_redraw = true;
                 window.request_redraw();
                 self.window = Some(window);
             }
             Err(error) => {
+                self.event_sink.fault(&error.to_string(), false);
                 self.fatal_error = Some(error);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: NativeWindowCommand) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        match event {
+            NativeWindowCommand::ApplySceneSnapshot {
+                envelope_sequence,
+                snapshot,
+            } => {
+                if Path::new(&snapshot.character.bundle_root) != self.cache_dir {
+                    self.event_sink.fault(
+                        "snapshot bundle root differs from loaded cache; live reload is pending",
+                        true,
+                    );
+                }
+                apply_layout(window, &snapshot.window);
+                window.set_visible(snapshot.character.visible);
+                self.needs_redraw = snapshot.character.visible;
+                if self.needs_redraw {
+                    window.request_redraw();
+                }
+                self.event_sink.scene_applied(envelope_sequence);
+            }
+            NativeWindowCommand::SetVisibility(visible) => {
+                window.set_visible(visible);
+                self.needs_redraw = visible;
+                if visible {
+                    window.request_redraw();
+                }
+            }
+            NativeWindowCommand::SetLayout(layout) => {
+                window.set_outer_position(PhysicalPosition::new(layout.anchor_x, layout.anchor_y));
+                let _ = window.request_inner_size(PhysicalSize::new(layout.width, layout.height));
+            }
+            NativeWindowCommand::SetPlatformMode(mode) => {
+                let visible = mode != "hidden";
+                window.set_visible(visible);
+                self.needs_redraw = visible;
+                if visible {
+                    window.request_redraw();
+                }
+            }
+            NativeWindowCommand::Shutdown(reason) => {
+                self.event_sink.shutdown(&reason);
                 event_loop.exit();
             }
         }
@@ -540,7 +638,10 @@ impl ApplicationHandler for NativeApp {
             return;
         }
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.event_sink.shutdown("window_close_requested");
+                event_loop.exit();
+            }
             WindowEvent::Resized(size) => {
                 let canvas = self.canvas_size();
                 if let Some(renderer) = self.renderer.as_mut() {
@@ -579,11 +680,39 @@ impl ApplicationHandler for NativeApp {
 
 /// Run the native renderer window for an approved cache-v3 directory.
 pub fn run(cache_dir: &Path) -> Result<(), NativeWindowError> {
+    run_internal(cache_dir, None, Arc::new(NullEventSink))
+}
+
+/// Run the native window as a supervised renderer host.
+pub fn run_supervised(
+    cache_dir: &Path,
+    command_rx: mpsc::Receiver<NativeWindowCommand>,
+    event_sink: Arc<dyn NativeWindowEventSink>,
+) -> Result<(), NativeWindowError> {
+    run_internal(cache_dir, Some(command_rx), event_sink)
+}
+
+fn run_internal(
+    cache_dir: &Path,
+    command_rx: Option<mpsc::Receiver<NativeWindowCommand>>,
+    event_sink: Arc<dyn NativeWindowEventSink>,
+) -> Result<(), NativeWindowError> {
     let bundle = load_and_compile(cache_dir, serde_json::Value::Null, "Elaina", "runtime")?;
-    let event_loop =
-        EventLoop::new().map_err(|error| NativeWindowError::EventLoop(error.to_string()))?;
+    let event_loop = EventLoop::<NativeWindowCommand>::with_user_event()
+        .build()
+        .map_err(|error| NativeWindowError::EventLoop(error.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = NativeApp::new(cache_dir.to_path_buf(), bundle);
+    if let Some(command_rx) = command_rx {
+        let proxy = event_loop.create_proxy();
+        std::thread::spawn(move || {
+            while let Ok(command) = command_rx.recv() {
+                if proxy.send_event(command).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let mut app = NativeApp::new(cache_dir.to_path_buf(), bundle, event_sink);
     event_loop
         .run_app(&mut app)
         .map_err(|error| NativeWindowError::EventLoop(error.to_string()))?;
@@ -591,6 +720,14 @@ pub fn run(cache_dir: &Path) -> Result<(), NativeWindowError> {
         Some(error) => Err(error),
         None => Ok(()),
     }
+}
+
+fn apply_layout(window: &Window, layout: &elaina_render_protocol::snapshot::WindowSnapshot) {
+    window.set_outer_position(PhysicalPosition::new(layout.anchor_x, layout.anchor_y));
+    if layout.width > 0 && layout.height > 0 {
+        let _ = window.request_inner_size(PhysicalSize::new(layout.width, layout.height));
+    }
+    window.set_visible(layout.mode != "hidden");
 }
 
 fn resolve_texture_path(cache_dir: &Path, reference: &str) -> PathBuf {
@@ -616,5 +753,15 @@ fn preferred_backends() -> wgpu::Backends {
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         wgpu::Backends::PRIMARY
+    }
+}
+
+fn map_backend(backend: wgpu::Backend) -> GpuBackend {
+    match backend {
+        wgpu::Backend::Dx12 => GpuBackend::D3d12,
+        wgpu::Backend::Vulkan => GpuBackend::Vulkan,
+        wgpu::Backend::Metal => GpuBackend::Metal,
+        wgpu::Backend::Gl => GpuBackend::Gl,
+        _ => GpuBackend::Unknown,
     }
 }
