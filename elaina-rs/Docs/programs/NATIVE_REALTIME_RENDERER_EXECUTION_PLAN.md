@@ -2385,3 +2385,79 @@ Remaining risks/follow-up:
   integration in Slice 6.
 
 Commit: this slice.
+
+### Slice 6: Move Hit Testing, Dragging, And Window Input To Renderer
+
+Status: **Hit testing and drag state machine done; platform input-region
+behavior deferred to maintainer.**
+
+Changed:
+
+- `elaina-rs/crates/renderer/src/input.rs` (new, always-on, pure Rust) —
+  renderer-local hit testing and input:
+  - `HitTester::from_bundle()` builds a front-first z-ordered list of visible
+    sprite node rectangles, recomputed only on character/outfit load (never
+    per-frame). `hit_test()` returns the topmost node containing the point and
+    resolves the semantic zone via the bundle's priority-ordered `HitMask`s.
+  - `DragState` state machine with `DragPolicy` (start-threshold dead-zone):
+    press arms a drag only on a zoned hit (background clicks pass through in
+    click-through mode), move emits `DragMoved` past the threshold, release
+    emits `DragFinished`, `cancel()` clears in-flight drags on device loss or
+    restart.
+  - `InputEvent` enum (`Hit` / `DragStarted` / `DragMoved` / `DragFinished`)
+    the host forwards as protocol events.
+- `elaina-rs/crates/renderer/src/lib.rs` — registered `input` (always-on).
+- `elaina-rs/crates/renderer/examples/hit_test_outfit.rs` — developer
+  diagnostic that runs the hit tester against the real `私服` bundle and
+  samples canvas points.
+
+Verified:
+
+- `cargo test -p elaina-renderer` (default features) — 22 tests pass, including
+  7 new input tests (topmost-on-overlap, invisible-node skip, miss returns
+  none, semantic-zone resolution, drag starts only on zoned hit, background
+  press ignored, cancel clears in-flight drag).
+- `cargo run -p elaina-renderer --example hit_test_outfit` — runs against the
+  real `私服` bundle: 23 hittable nodes, 1 mask, center/upper-third hit real
+  nodes, off-canvas misses. No periodic geometry synchronization is involved;
+  the tester is built from the bundle the renderer already owns.
+- `cargo check --workspace` (default features) — passed.
+- `cargo fmt -p elaina-renderer -- --check` — clean.
+- `npm --prefix elaina-rs/Web run check:linux-compat` — passed.
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+
+Real-run result: **Deferred to maintainer.** The Slice 6 acceptance matrix
+requires observing actual platform behavior on real hardware:
+- Windows: transparent click-through and interactive character zones.
+- Linux X11: input-region behavior.
+- Linux Wayland: safe-mode interaction with no trapped input.
+- Multi-monitor and mixed-DPI drag scenarios.
+These cannot be verified autonomously; the maintainer records them per the
+Slice 6 acceptance matrix. The hit-test + drag logic that drives those
+scenarios is what this slice delivers and tests. The `set_input_region`
+operation already exists on the `PlatformWindow` trait from Slice 4; per-OS
+implementations land with the Slice 8 dual-backend integration.
+
+Startup sync result: not applicable for Slice 6 (no Windows Tauri binary
+rebuild; the input module is pure Rust and always-on; the default Tauri
+binary is unchanged).
+
+Problems encountered:
+
+- One test asserted the wrong first-move delta (10→25 is 15, not 14): the
+  first `DragMoved` past the threshold is measured from the press point
+  because `last_point` is only updated when a `DragMoved` is emitted. Corrected
+  the assertion and documented the measurement basis in the test.
+
+Remaining risks/follow-up:
+
+- Default hit masks are keyword-derived (face/eye/mouth layer names). The
+  real `私服` layout names nodes `03_legwear` / `22_fronthair` etc., so the
+  keyword mask does not match them and zones resolve to `<none>` until explicit
+  masks are authored in the bundle. This is expected and documented; explicit
+  mask authoring lands with character-asset tooling.
+- Per-OS `set_input_region` implementations and the click-through toggle that
+  removes the Tauri 35 ms hit-test poll (see `crates/tauri/src/lib.rs`) are
+  wired in Slice 8 when native mode can actually mount.
+
+Commit: this slice.

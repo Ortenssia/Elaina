@@ -18,6 +18,7 @@ pub mod animation;
 pub mod clock;
 pub mod fault;
 pub mod host;
+pub mod input;
 pub mod metrics;
 pub mod scene;
 // Cross-platform GPU + window platform adapter. Feature-gated behind
