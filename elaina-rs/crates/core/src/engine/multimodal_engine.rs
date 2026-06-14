@@ -1,3 +1,4 @@
+use futures::StreamExt;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
@@ -11,6 +12,7 @@ use crate::interface::{
 };
 use crate::service::speech::asr::AsrService;
 use crate::service::speech::tts::TtsService;
+use crate::service::speech::tts_incremental_planner::StableSentenceCommitter;
 use crate::service::vision::service::VisionService;
 
 pub enum MultimodalCommand {
@@ -48,6 +50,22 @@ pub enum MultimodalCommand {
 
 /// Internal message sent from spawned speech tasks back to the actor loop.
 enum SpeechCompletion {
+    SegmentReady {
+        speech_id: String,
+        turn_id: Option<String>,
+        segment_id: u32,
+        sequence: u64,
+        wav_path: String,
+        segment_text: String,
+        duration_ms: u32,
+    },
+    IncrementalFinished {
+        speech_id: String,
+        turn_id: Option<String>,
+        voice_language: Option<String>,
+        correlation_id: String,
+        causation_id: String,
+    },
     Finished {
         speech_id: String,
         wav_path: String,
@@ -124,10 +142,36 @@ impl MultimodalEngine {
 
                     Some(completion) = completion_rx.recv() => {
                         let speech_id = match &completion {
-                            SpeechCompletion::Finished { speech_id, .. } => speech_id.clone(),
+                            SpeechCompletion::SegmentReady { speech_id, .. }
+                            | SpeechCompletion::IncrementalFinished { speech_id, .. }
+                            | SpeechCompletion::Finished { speech_id, .. } => speech_id.clone(),
                             SpeechCompletion::Failed { speech_id, .. } => speech_id.clone(),
                             SpeechCompletion::Cancelled { speech_id, .. } => speech_id.clone(),
                         };
+                        if let SpeechCompletion::SegmentReady {
+                            speech_id,
+                            turn_id,
+                            segment_id,
+                            sequence,
+                            wav_path,
+                            segment_text,
+                            duration_ms,
+                        } = &completion {
+                            if active_speech.contains_key(speech_id) {
+                                event_bus.emit(AppEvent::Multimodal(
+                                    MultimodalEvent::TtsSegmentSynthesized {
+                                        speech_id: speech_id.clone(),
+                                        turn_id: turn_id.clone(),
+                                        segment_id: *segment_id,
+                                        sequence: *sequence,
+                                        wav_path: wav_path.clone(),
+                                        segment_text: segment_text.clone(),
+                                        duration_ms: *duration_ms,
+                                    },
+                                ));
+                            }
+                            continue;
+                        }
                         if !claim_speech_completion(&mut active_speech, &completion) {
                             tracing::debug!(
                                 speech_id = %speech_id,
@@ -136,6 +180,39 @@ impl MultimodalEngine {
                             continue;
                         }
                         match completion {
+                            SpeechCompletion::IncrementalFinished {
+                                speech_id,
+                                turn_id,
+                                voice_language,
+                                correlation_id,
+                                causation_id,
+                            } => {
+                                event_bus.emit(AppEvent::Multimodal(
+                                    MultimodalEvent::TtsIncrementalCommitted {
+                                        speech_id,
+                                        turn_id: turn_id.clone(),
+                                    },
+                                ));
+                                let mut payload = serde_json::json!({
+                                    "capability_id": "capability.speech_synthesis",
+                                    "incremental": true,
+                                });
+                                if let Some(ref tid) = turn_id {
+                                    payload["turn_id"] = serde_json::json!(tid);
+                                }
+                                if let Some(ref lang) = voice_language {
+                                    payload["voice_language"] = serde_json::json!(lang);
+                                }
+                                emit_multimodal_lifecycle(
+                                    &event_bus,
+                                    EventKind::CapabilityFinished,
+                                    OperationStatus::Finished,
+                                    &correlation_id,
+                                    &causation_id,
+                                    payload,
+                                    None,
+                                );
+                            }
                             SpeechCompletion::Finished {
                                 wav_path,
                                 turn_id,
@@ -217,6 +294,7 @@ impl MultimodalEngine {
                             completion @ SpeechCompletion::Cancelled { .. } => {
                                 emit_speech_completion(&event_bus, completion);
                             }
+                            SpeechCompletion::SegmentReady { .. } => unreachable!(),
                         }
                     }
 
@@ -254,6 +332,19 @@ impl MultimodalEngine {
                                 // Set up cancellation
                                 let (cancel_tx, cancel_rx) = watch::channel(false);
                                 let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                                let incremental = tts.incremental_renderer_selected();
+                                let segments = incremental
+                                    .then(|| stable_speech_segments(&text))
+                                    .unwrap_or_default();
+                                if incremental {
+                                    event_bus.emit(AppEvent::Multimodal(
+                                        MultimodalEvent::TtsIncrementalStarted {
+                                            speech_id: correlation_id.clone(),
+                                            turn_id: turn_id.clone(),
+                                            display_text: text.clone(),
+                                        },
+                                    ));
+                                }
 
                                 // Spawn synthesis as an independent task
                                 let tts = tts.clone();
@@ -278,6 +369,83 @@ impl MultimodalEngine {
                                 let active_correlation_id = correlation_id.clone();
                                 let active_causation_id = causation_id.clone();
                                 let join_handle = tokio::spawn(async move {
+                                    if incremental {
+                                        let params = voice_language.as_ref().map(|language| {
+                                            serde_json::json!({ "language": language })
+                                        });
+                                        let synthesis = futures::stream::iter(
+                                            segments.into_iter().enumerate().map(
+                                                |(segment_id, segment_text)| {
+                                                    let tts = tts.clone();
+                                                    let mood = mood.clone();
+                                                    let params = params.clone();
+                                                    let cancel_flag = cancel_flag_pass.clone();
+                                                    async move {
+                                                        let result = tts
+                                                            .synthesize(
+                                                                &segment_text,
+                                                                &mood,
+                                                                params,
+                                                                Some(cancel_flag),
+                                                            )
+                                                            .await;
+                                                        (segment_id as u32, segment_text, result)
+                                                    }
+                                                },
+                                            ),
+                                        )
+                                        .buffered(2);
+                                        futures::pin_mut!(synthesis);
+                                        while let Some((segment_id, segment_text, result)) =
+                                            synthesis.next().await
+                                        {
+                                            match result {
+                                                Ok(path) if !path.is_empty() => {
+                                                    let duration_ms =
+                                                        crate::service::speech::tts_wav::wav_duration_ms(
+                                                            std::path::Path::new(&path),
+                                                        )
+                                                        .unwrap_or(1);
+                                                    if comp_tx
+                                                        .send(SpeechCompletion::SegmentReady {
+                                                            speech_id: speech_id.clone(),
+                                                            turn_id: turn_id.clone(),
+                                                            segment_id,
+                                                            sequence: segment_id as u64,
+                                                            wav_path: path,
+                                                            segment_text,
+                                                            duration_ms,
+                                                        })
+                                                        .is_err()
+                                                    {
+                                                        return;
+                                                    }
+                                                }
+                                                Ok(_) => {}
+                                                Err(error) => {
+                                                    let _ = comp_tx.send(SpeechCompletion::Failed {
+                                                        speech_id,
+                                                        error: error.to_string(),
+                                                        turn_id,
+                                                        voice_language,
+                                                        correlation_id,
+                                                        causation_id,
+                                                    });
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        let _ = comp_tx.send(
+                                            SpeechCompletion::IncrementalFinished {
+                                                speech_id,
+                                                turn_id,
+                                                voice_language,
+                                                correlation_id,
+                                                causation_id,
+                                            },
+                                        );
+                                        return;
+                                    }
                                     let synth_result = tokio::select! {
                                         result = tts.synthesize(&text, &mood, None, Some(cancel_flag_pass)) => Some(result),
                                         _ = async {
@@ -767,9 +935,11 @@ fn claim_speech_completion(
     completion: &SpeechCompletion,
 ) -> bool {
     let speech_id = match completion {
-        SpeechCompletion::Finished { speech_id, .. }
+        SpeechCompletion::IncrementalFinished { speech_id, .. }
+        | SpeechCompletion::Finished { speech_id, .. }
         | SpeechCompletion::Failed { speech_id, .. }
         | SpeechCompletion::Cancelled { speech_id, .. } => speech_id,
+        SpeechCompletion::SegmentReady { .. } => return false,
     };
     active_speech.remove(speech_id).is_some()
 }
@@ -812,10 +982,26 @@ fn emit_speech_completion(event_bus: &EventBus, completion: SpeechCompletion) {
                 None,
             );
         }
-        SpeechCompletion::Finished { .. } | SpeechCompletion::Failed { .. } => {
+        SpeechCompletion::SegmentReady { .. }
+        | SpeechCompletion::IncrementalFinished { .. }
+        | SpeechCompletion::Finished { .. }
+        | SpeechCompletion::Failed { .. } => {
             unreachable!("only actor-owned cancellation is emitted directly")
         }
     }
+}
+
+fn stable_speech_segments(text: &str) -> Vec<String> {
+    let mut committer = StableSentenceCommitter::default();
+    let mut segments = committer.feed(text);
+    if let Some(remainder) = committer.finalize() {
+        segments.push(remainder);
+    }
+    segments.retain(|segment| crate::service::speech::tts::is_speakable_text(segment));
+    if segments.is_empty() && crate::service::speech::tts::is_speakable_text(text) {
+        segments.push(text.trim().to_string());
+    }
+    segments
 }
 
 #[cfg(test)]
@@ -898,6 +1084,14 @@ mod tests {
 
         assert!(turn_id.is_none(), "standalone TTS may omit turn_id");
         assert!(origin.is_none(), "standalone TTS may omit origin");
+    }
+
+    #[test]
+    fn stable_speech_segments_preserve_sentences_and_final_remainder() {
+        assert_eq!(
+            stable_speech_segments("第一句。第二句！最后一段"),
+            vec!["第一句。", "第二句！", "最后一段"]
+        );
     }
 
     /// Verifies that the speech lifecycle payload includes turn_id and

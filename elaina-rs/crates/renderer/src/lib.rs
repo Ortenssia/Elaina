@@ -30,6 +30,8 @@ pub mod text;
 #[cfg(feature = "platform")]
 pub mod platform;
 #[cfg(feature = "platform")]
+pub mod platform_audio;
+#[cfg(feature = "platform")]
 pub mod platform_input;
 // GPU scene resource planning and sprite batching. Feature-gated behind
 // `platform` because it depends on the bundle + GPU resource contract; the

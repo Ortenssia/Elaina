@@ -550,6 +550,14 @@ impl TtsService {
         Ok(effective_cache_path.to_string_lossy().to_string())
     }
 
+    pub fn incremental_renderer_selected(&self) -> bool {
+        self.config
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .companion
+            .native_renderer_selected()
+    }
+
     /// Check if the TTS service is reachable.
     pub fn healthcheck(&self) -> bool {
         true

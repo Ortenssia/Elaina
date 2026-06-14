@@ -46,6 +46,10 @@ interface NativeRendererEnvelope {
   kind: string;
   payload?: {
     zone?: string;
+    turn_id?: string;
+    speech_id?: string;
+    played_ms?: number;
+    total_ms?: number;
   };
 }
 
@@ -396,6 +400,7 @@ export function MainWindow() {
         console.error("Failed to reload skins after character change:", err);
       }
     },
+    nativeRendererActive: runtimeConfig?.companion.renderer_backend === "native_wgpu",
   });
 
   const companionInteractions = useCompanionInteractions({
@@ -430,10 +435,32 @@ export function MainWindow() {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void listen<NativeRendererEnvelope>("native-renderer-event", (event) => {
-      if (event.payload.kind !== "hit") return;
-      const zone = event.payload.payload?.zone;
-      if (zone) {
-        void nativePartClickRef.current(nativeHitZoneToPart(zone));
+      const envelope = event.payload;
+      const payload = envelope.payload;
+      if (envelope.kind === "hit") {
+        const zone = payload?.zone;
+        if (zone) void nativePartClickRef.current(nativeHitZoneToPart(zone));
+        return;
+      }
+      if (envelope.kind === "speech_started") {
+        setStatusText("speaking");
+        if (payload?.turn_id) dialogueStream.startReveal(payload.turn_id);
+        return;
+      }
+      if (envelope.kind === "speech_progress") {
+        if (payload?.turn_id && payload.total_ms) {
+          dialogueStream.updateRevealPacing(
+            payload.turn_id,
+            (payload.played_ms ?? 0) / 1000,
+            payload.total_ms / 1000,
+          );
+        }
+        return;
+      }
+      if (envelope.kind === "speech_finished" || envelope.kind === "speech_stopped") {
+        dialogueStream.revealFullText();
+        setStatusText("ready");
+        scheduleBubbleHide();
       }
     }).then((cleanup) => {
       if (disposed) {

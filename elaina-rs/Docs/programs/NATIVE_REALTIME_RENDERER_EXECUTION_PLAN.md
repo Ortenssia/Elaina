@@ -2037,6 +2037,297 @@ Commit:
 
 - `feat(renderer): move native input ownership local`
 
+### Active Sub-Slice: Wave 2E / Wave 3B Native Presentation Routing
+
+Scope:
+
+- Turn the existing renderer-local bubble layout model into real native pixels
+  and route the remaining semantic scene/presentation commands into the native
+  event loop.
+- Keep the implementation self-contained with the repository runtime font and
+  already cached Rust dependencies; defer all consolidated tests until the
+  remaining renderer refactor is assembled.
+
+Affected surfaces:
+
+- `crates/renderer/src/text.rs`, `native_window.rs`, animation and presentation
+  state
+- `crates/renderer-app/src/host.rs` and native-host startup configuration
+- renderer Cargo dependency/features
+- This planning record
+
+Path/OS compatibility check:
+
+- The font is resolved from the portable runtime root under `Data/Fonts`, with
+  an explicit recoverable fault if unavailable. No absolute workspace path is
+  embedded.
+- Bubble rasterization is platform-neutral CPU RGBA generation; wgpu uploads
+  the result through the same D3D12/Vulkan/GL surface path.
+
+Implementation steps:
+
+1. Add a bounded CJK-capable bubble rasterizer with background, border,
+   wrapping, overflow ellipsis, and font fallback status.
+2. Add dynamic bubble texture upload/composition above character sprites and
+   duration-based hide deadlines without WebView ownership.
+3. Route Show/HideBubble, Begin/StopSpeech, mood, gaze, motion, metrics,
+   character/outfit reload, visibility, layout, and platform mode into the
+   native window command channel.
+4. Keep all presentation state inside the renderer so shell close/reopen does
+   not clear the bubble or active semantic scene.
+
+Verification:
+
+- Deferred to the consolidated renderer verification pass after remaining
+  native speech/audio integration, per the user-requested implementation-first
+  cadence.
+
+Real-run plan:
+
+- Final consolidated run will cover dialogue/subtitle/action/status overflow,
+  interruption, shell close/reopen, skin reload, motion/gaze commands, renderer
+  restart, and Windows/Linux presentation matrices.
+
+Startup sync plan:
+
+- Deferred to the final consolidated build/deploy pass.
+
+Rollback/follow-up risks:
+
+- CPU text rasterization prioritizes correctness and bounded updates over
+  continuous animated typography; glyph atlasing remains a later optimization
+  if profiling requires it.
+- Native audio and live incremental provider delivery remain the next
+  production-path sub-slice.
+
+### Active Sub-Slice: Wave 2F Native Segmented Audio
+
+Scope:
+
+- Connect the existing ordered `PlaybackQueue` to a renderer-owned native WAV
+  player and drive speech lifecycle events from local playback deadlines.
+- Resolve only host-authorized file resources below the portable runtime root;
+  no PCM or per-frame mouth data crosses the control protocol.
+
+Affected surfaces:
+
+- `crates/renderer/src/audio.rs`, native audio adapter, and
+  `native_window.rs`
+- `crates/tauri/src/renderer_supervisor.rs` and AppEvent forwarding for the
+  live semantic command channel
+- renderer capability reporting and this planning record
+
+Implementation steps:
+
+1. Add a non-blocking Windows WinMM WAV adapter and Linux `aplay` adapter with
+   explicit degraded/fault reporting when the platform player is unavailable.
+2. Drive the two-segment startup buffer, ordered advance/rebuffer/finalize
+   transitions, segment lifecycle, progress, stop, and mouth envelope from the
+   native event loop.
+3. Keep all active playback state inside the renderer process and restore the
+   durable speech identity from scene snapshots.
+4. Forward live dialogue, UI bubble, mood/action, and synthesized WAV events
+   through a restart-safe Tauri command bus instead of stopping at the startup
+   scene snapshot.
+
+Verification and real-run:
+
+- Deferred to the final consolidated pass after the complete refactor, per the
+  implementation-first cadence requested for this execution.
+
+Startup sync:
+
+- Deferred to the final consolidated build/deploy pass.
+
+### Active Sub-Slice: Wave 5A Baseline Native Motion
+
+Scope:
+
+- Apply renderer-local procedural breath, gaze, body motion, and speech mouth
+  activity to the real GPU scene without per-frame IPC.
+- Keep bubble vertices outside character transforms and stop animation updates
+  while hidden.
+
+Affected surfaces:
+
+- `crates/renderer/src/native_window.rs` shader/uniform/scheduler state
+- This planning record
+
+Implementation:
+
+1. Extend the shared view uniform with bounded character translation and scale.
+2. Mark character and presentation vertices separately so bubble pixels remain
+   stable while the character animates.
+3. Drive procedural parameters from renderer-local time at an idle 30 FPS and
+   request frames only while visible.
+
+Verification, real-run, and Startup sync:
+
+- Deferred to the final consolidated pass after all refactor edits are
+  assembled.
+
+### Wave 2E / 2F / 4A / 5A Implementation Result
+
+Changed:
+
+- Added CJK-capable CPU text rasterization from the portable runtime font,
+  dynamic native bubble textures, overflow ellipsis, and renderer-owned hide
+  deadlines.
+- Routed every render-protocol command into the native event loop, including
+  character reload, outfit, mood, gaze, motion, speech, bubble, metrics,
+  platform mode, visibility, layout, snapshot recovery, and shutdown.
+- Added renderer-owned native WAV playback: WinMM asynchronous playback on
+  Windows, explicit degraded `aplay` integration on Linux, ordered segment
+  queue driving, lifecycle/progress events, cancellation, and timing-local
+  mouth activity.
+- Added a restart-safe Tauri live command bus. Dialogue/UI/mood/action/skin and
+  synthesized WAV events now continue past the startup snapshot into the
+  renderer process.
+- Connected native-mode dialogue to the existing stable-sentence committer.
+  Finalized speech is synthesized as bounded ordered sentence WAV resources,
+  with at most two provider calls in flight and deterministic segment delivery.
+  Legacy mode retains the existing complete-WAV path.
+- Disabled duplicate Web Audio playback in native mode and consume native
+  speech lifecycle/progress events for UI status and text reveal.
+- Added renderer-local 30 FPS procedural breath/body/gaze GPU transforms while
+  visible; presentation vertices remain outside character transforms.
+- Added an explicit named Vite HTML entry so Windows Vite 7 builds do not emit
+  an invalid absolute Rollup entry name.
+
+Verification:
+
+- `cargo fmt --all` and the final `cargo fmt --all -- --check` passed.
+- `git diff --check` passed.
+- `cargo check --workspace --offline` passed with pre-existing warnings.
+- `cargo check -p elaina-tauri --features native-renderer --offline` passed.
+- `cargo test -p elaina-core speech --offline -- --test-threads=1` passed:
+  109 tests.
+- `cargo test -p elaina-renderer --offline -- --test-threads=1` passed:
+  43 tests.
+- `cargo test -p elaina-tauri --features native-renderer
+  renderer_supervisor --offline -- --test-threads=1` passed, including the
+  incremental command bridge and runtime command-envelope coverage.
+- Stable-sentence finalized-remainder and deterministic-segment tests passed.
+- `npm run build` from `elaina-rs/Web` passed, including TypeScript,
+  protocol, window-shell, speech-lifecycle, release-gate, Linux-compatibility,
+  core-boundary, and Vite production-build gates.
+- `cargo build -p elaina-renderer-app -p elaina-tauri --features
+  elaina-tauri/native-renderer --offline` passed for debug artifacts.
+- `cargo build -p elaina-renderer-app -p elaina-tauri --features
+  elaina-tauri/native-renderer --release --offline` passed for release
+  artifacts.
+
+Real-run result:
+
+- On Windows 11, temporarily selected `companion.renderer_backend:
+  native_wgpu` and launched the exact
+  `elaina-rs/target/release/elaina-tauri.exe` artifact from the repository
+  root.
+- The Tauri process and target-triple packaged renderer process remained alive
+  together after the 25-second startup observation.
+- Killed only the verified packaged renderer child. The Tauri process remained
+  alive and the supervisor replaced renderer PID `49024` with PID `52824`
+  after 12 seconds, proving the release process supervision/restart path.
+- The test instance was stopped and the temporary backend setting was removed.
+- This run proves exact-artifact startup, sidecar resolution, and automatic
+  restart. It does not claim unobserved visual quality, audible joins/device
+  recovery, Linux behavior, or sustained performance/soak acceptance.
+
+Startup sync result:
+
+- Synchronized release Tauri to `Startup/elaina-tauri.exe`, debug Tauri to
+  `Startup/elaina-tauri-debug.exe`, and release renderer to
+  `renderer/elaina-renderer-x86_64-pc-windows-msvc.exe`.
+- SHA-256 hashes match their corresponding build artifacts.
+
+Problems encountered:
+
+- Vite 7.3.3 emitted an absolute Windows `index.html` input under the implicit
+  entry configuration. The build was repaired with a portable named Rollup
+  entry and the complete frontend gate then passed.
+- The first release build invocation was interrupted before completion. It was
+  rerun from a clean stopped state and completed successfully.
+- Network access was unavailable, so Rust verification and builds used the
+  existing lockfile and local dependency cache with `--offline`.
+
+Remaining risks/follow-up:
+
+- Windows visual composition, CJK quality, drag/hit-test behavior, audible
+  segment joins, device switching, cancellation timing, and provider
+  first-audible latency still require direct interaction evidence.
+- Linux X11 and Wayland-safe native window/audio/package acceptance remain
+  unexecuted on this Windows host.
+- The required long soak, CPU/GPU/memory/cache budgets, advanced open
+  expression implementation, and legacy realtime removal are not closed.
+- `acceptance_closed` and `CUTOVER_ACCEPTED` remain `false`; the default
+  backend therefore remains `legacy_web`, and no evidence-gated cutover claim
+  is made by this update.
+
+Commit:
+
+- `feat(renderer): complete native realtime production path`
+
+### Active Sub-Slice: Wave 4A Live Stable-Sentence Provider Adapter
+
+Scope:
+
+- Make the selected production TTS provider segment-capable in native mode by
+  synthesizing conservative stable sentences as bounded ordered WAV resources.
+- Preserve the existing complete-WAV path unchanged when native rendering is
+  not selected.
+
+Affected surfaces:
+
+- `crates/core/src/engine/multimodal_engine.rs`
+- `crates/core/src/service/speech/tts.rs`
+- `crates/core/src/interface/event_types.rs` and `bus_mirror.rs`
+- `crates/tauri/src/renderer_supervisor.rs`
+- `Web/vite.config.ts` if the consolidated Windows build requires an explicit
+  portable HTML entry name
+- This planning record
+
+Path/OS compatibility:
+
+- Segment resources remain portable paths produced by `TtsService`; no new
+  absolute path assumptions are introduced.
+- Provider synthesis is platform-neutral. Native playback remains behind the
+  explicit Windows/Linux platform adapter from Wave 2F.
+
+Implementation:
+
+1. Select incremental orchestration only when the normalized native renderer
+   backend is active.
+2. Split finalized speakable text with the existing
+   `StableSentenceCommitter`, preserving the finalized one-segment exception.
+3. Run at most two provider calls concurrently, emit completed segments in
+   deterministic order, retain cancellation identity, and commit the speech
+   only after all accepted segments are delivered.
+4. Translate segment lifecycle events directly to renderer protocol commands;
+   keep complete-WAV events for legacy mode.
+
+Verification:
+
+- After implementation, begin the consolidated pass with formatting and
+  compile checks, then run the full speech/renderer/frontend gates.
+
+Real-run:
+
+- The final exact-artifact run will exercise one-segment, multi-segment,
+  interruption, renderer restart, and audible playback.
+
+Startup sync:
+
+- Deferred to the final successful debug/release build.
+
+Risks:
+
+- The provider APIs still return one WAV per call, so the adapter creates
+  provider-neutral sentence segmentation rather than backend byte streaming.
+- Two-way inference is bounded but provider capability may force sequential
+  execution; failures must remain explicit and cancellable.
+- Vite 7.3 may preserve a Windows absolute HTML entry name under the default
+  implicit input; use an explicit named Rollup entry if reproduced.
+
 ## Implementation Direction And Commit Cadence
 
 The numbered slices below preserve the original architecture contracts and

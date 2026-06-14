@@ -40,6 +40,27 @@ pub enum DialogueEvent {
 
 #[derive(Clone, Debug, Serialize)]
 pub enum MultimodalEvent {
+    TtsIncrementalStarted {
+        speech_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+        display_text: String,
+    },
+    TtsSegmentSynthesized {
+        speech_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+        segment_id: u32,
+        sequence: u64,
+        wav_path: String,
+        segment_text: String,
+        duration_ms: u32,
+    },
+    TtsIncrementalCommitted {
+        speech_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+    },
     TtsSynthesized {
         wav_path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

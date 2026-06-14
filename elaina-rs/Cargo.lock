@@ -1183,7 +1183,9 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 1.0.69",
+ "tiny-skia",
  "tracing",
+ "ttf-parser",
  "wgpu",
  "winit",
 ]
@@ -5292,6 +5294,7 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "log",
+ "png 0.17.16",
  "tiny-skia-path",
 ]
 

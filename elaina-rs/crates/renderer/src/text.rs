@@ -7,11 +7,19 @@
 //! it does not stop character animation, audio, interaction, or runtime
 //! behavior).
 //!
-//! Pure layout logic; the actual glyph rasterization and font fallback are
-//! deferred to the GPU text backend selected after the Slice 4/5 pixel work,
-//! and observed by the maintainer per the Slice 9 acceptance matrix.
+//! Layout stays transport-neutral. With the `platform` feature enabled this
+//! module also rasterizes bounded CJK-capable bubble pixels from the runtime
+//! font so the native window can upload them through the existing sprite
+//! pipeline without depending on WebView text.
 
 use serde::{Deserialize, Serialize};
+
+#[cfg(feature = "platform")]
+use std::path::Path;
+#[cfg(feature = "platform")]
+use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
+#[cfg(feature = "platform")]
+use ttf_parser::{Face, OutlineBuilder};
 
 /// Kind of bubble the renderer is presenting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +177,248 @@ pub fn is_truncated(text: &str, lines: &[LaidOutLine], layout: &TextLayout) -> b
     }
     let consumed: usize = lines.iter().map(|l| l.byte_end - l.byte_start).sum();
     consumed < text.len()
+}
+
+/// CPU-rasterized bubble pixels ready for GPU upload.
+#[cfg(feature = "platform")]
+#[derive(Debug, Clone)]
+pub struct BubbleBitmap {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Rasterize a bounded native bubble using the runtime CJK font.
+#[cfg(feature = "platform")]
+pub fn rasterize_bubble(font_path: &Path, bubble: &Bubble) -> Result<BubbleBitmap, String> {
+    const WIDTH: u32 = 520;
+    const PADDING_X: f32 = 24.0;
+    const PADDING_Y: f32 = 18.0;
+    const FONT_SIZE: f32 = 24.0;
+    const LINE_HEIGHT: f32 = 34.0;
+
+    let mut source = bubble.text.trim().to_string();
+    if let Some(secondary) = bubble
+        .secondary
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        if !source.is_empty() {
+            source.push('\n');
+        }
+        source.push_str(secondary);
+    }
+    if source.is_empty() {
+        source.push(' ');
+    }
+
+    let layout = TextLayout {
+        max_width_px: WIDTH as f32 - PADDING_X * 2.0,
+        max_height_px: 230.0,
+        font_size_px: FONT_SIZE,
+        line_height: LINE_HEIGHT / FONT_SIZE,
+        max_chars_per_line: 24,
+        max_lines: 5,
+    };
+    let ranges = layout_text(&source, &layout);
+    let truncated = is_truncated(&source, &ranges, &layout);
+    let mut lines = ranges
+        .iter()
+        .map(|line| source[line.byte_start..line.byte_end].trim().to_string())
+        .collect::<Vec<_>>();
+    if truncated {
+        if let Some(last) = lines.last_mut() {
+            while last.chars().count() >= layout.max_chars_per_line {
+                last.pop();
+            }
+            last.push('…');
+        }
+    }
+
+    let height = (PADDING_Y * 2.0 + LINE_HEIGHT * lines.len().max(1) as f32)
+        .ceil()
+        .clamp(72.0, layout.max_height_px) as u32;
+    let mut pixmap =
+        Pixmap::new(WIDTH, height).ok_or_else(|| "could not allocate bubble pixmap".to_string())?;
+
+    let mut background = Paint::default();
+    let (r, g, b) = match bubble.kind {
+        BubbleKind::Speech => (35, 29, 48),
+        BubbleKind::Subtitle => (29, 38, 52),
+        BubbleKind::Action => (47, 35, 28),
+        BubbleKind::Stop => (58, 31, 36),
+        BubbleKind::CapabilityStatus => (40, 40, 44),
+    };
+    background.set_color_rgba8(r, g, b, 232);
+    let background_path =
+        rounded_rect_path(1.0, 1.0, WIDTH as f32 - 2.0, height as f32 - 2.0, 18.0)
+            .ok_or_else(|| "could not construct bubble background".to_string())?;
+    pixmap.fill_path(
+        &background_path,
+        &background,
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
+
+    let font_data = std::fs::read(font_path)
+        .map_err(|error| format!("read {}: {error}", font_path.display()))?;
+    let face = Face::parse(&font_data, 0)
+        .map_err(|error| format!("parse {}: {error:?}", font_path.display()))?;
+    let scale = FONT_SIZE / face.units_per_em() as f32;
+    let mut foreground = Paint::default();
+    foreground.set_color_rgba8(250, 247, 255, 255);
+    let first_baseline = PADDING_Y + face.ascender() as f32 * scale;
+
+    for (line_index, line) in lines.iter().enumerate() {
+        let mut pen_x = PADDING_X;
+        let baseline = first_baseline + line_index as f32 * LINE_HEIGHT;
+        for ch in line.chars() {
+            let glyph = face
+                .glyph_index(ch)
+                .or_else(|| face.glyph_index('□'))
+                .or_else(|| face.glyph_index('?'));
+            let Some(glyph) = glyph else {
+                continue;
+            };
+            let mut builder = GlyphPathBuilder::new(pen_x, baseline, scale);
+            let _ = face.outline_glyph(glyph, &mut builder);
+            if let Some(path) = builder.finish() {
+                pixmap.fill_path(
+                    &path,
+                    &foreground,
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+            }
+            pen_x += face.glyph_hor_advance(glyph).unwrap_or(face.units_per_em()) as f32 * scale;
+        }
+    }
+
+    let mut rgba = pixmap.data().to_vec();
+    for pixel in rgba.chunks_exact_mut(4) {
+        let alpha = pixel[3] as u32;
+        if alpha > 0 {
+            for channel in &mut pixel[..3] {
+                *channel = ((*channel as u32 * 255) / alpha).min(255) as u8;
+            }
+        }
+    }
+    Ok(BubbleBitmap {
+        width: WIDTH,
+        height,
+        rgba,
+    })
+}
+
+#[cfg(feature = "platform")]
+fn rounded_rect_path(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    radius: f32,
+) -> Option<tiny_skia::Path> {
+    let right = x + width;
+    let bottom = y + height;
+    let radius = radius.min(width * 0.5).min(height * 0.5);
+    let k = radius * 0.552_284_8;
+    let mut path = PathBuilder::new();
+    path.move_to(x + radius, y);
+    path.line_to(right - radius, y);
+    path.cubic_to(
+        right - radius + k,
+        y,
+        right,
+        y + radius - k,
+        right,
+        y + radius,
+    );
+    path.line_to(right, bottom - radius);
+    path.cubic_to(
+        right,
+        bottom - radius + k,
+        right - radius + k,
+        bottom,
+        right - radius,
+        bottom,
+    );
+    path.line_to(x + radius, bottom);
+    path.cubic_to(
+        x + radius - k,
+        bottom,
+        x,
+        bottom - radius + k,
+        x,
+        bottom - radius,
+    );
+    path.line_to(x, y + radius);
+    path.cubic_to(x, y + radius - k, x + radius - k, y, x + radius, y);
+    path.close();
+    path.finish()
+}
+
+#[cfg(feature = "platform")]
+struct GlyphPathBuilder {
+    path: PathBuilder,
+    origin_x: f32,
+    baseline: f32,
+    scale: f32,
+}
+
+#[cfg(feature = "platform")]
+impl GlyphPathBuilder {
+    fn new(origin_x: f32, baseline: f32, scale: f32) -> Self {
+        Self {
+            path: PathBuilder::new(),
+            origin_x,
+            baseline,
+            scale,
+        }
+    }
+
+    fn point(&self, x: f32, y: f32) -> (f32, f32) {
+        (
+            self.origin_x + x * self.scale,
+            self.baseline - y * self.scale,
+        )
+    }
+
+    fn finish(self) -> Option<tiny_skia::Path> {
+        self.path.finish()
+    }
+}
+
+#[cfg(feature = "platform")]
+impl OutlineBuilder for GlyphPathBuilder {
+    fn move_to(&mut self, x: f32, y: f32) {
+        let (x, y) = self.point(x, y);
+        self.path.move_to(x, y);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        let (x, y) = self.point(x, y);
+        self.path.line_to(x, y);
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        let (x1, y1) = self.point(x1, y1);
+        let (x, y) = self.point(x, y);
+        self.path.quad_to(x1, y1, x, y);
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let (x1, y1) = self.point(x1, y1);
+        let (x2, y2) = self.point(x2, y2);
+        let (x, y) = self.point(x, y);
+        self.path.cubic_to(x1, y1, x2, y2, x, y);
+    }
+
+    fn close(&mut self) {
+        self.path.close();
+    }
 }
 
 /// The disposable control-shell contract. The renderer does NOT depend on the

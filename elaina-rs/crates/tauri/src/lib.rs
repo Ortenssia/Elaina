@@ -24,6 +24,8 @@ pub struct AppState {
     pub window_manager: Option<Arc<window_manager::WindowManager>>,
     pub last_pointer_position: Option<(i32, i32)>,
     pub last_user_activity_at: std::time::Instant,
+    #[cfg(feature = "native-renderer")]
+    pub renderer_command_bus: renderer_supervisor::RendererCommandBus,
 }
 
 pub type ManagedAppState = Mutex<AppState>;
@@ -449,9 +451,22 @@ pub fn run() {
             window_manager: None,
             last_pointer_position: None,
             last_user_activity_at: std::time::Instant::now(),
+            #[cfg(feature = "native-renderer")]
+            renderer_command_bus: renderer_supervisor::RendererCommandBus::new(),
         }))
         .setup(move |app| {
             let app_handle = app.handle().clone();
+            #[cfg(feature = "native-renderer")]
+            let renderer_command_bus = app_handle
+                .state::<ManagedAppState>()
+                .lock()
+                .expect("app state lock")
+                .renderer_command_bus
+                .clone();
+            #[cfg(feature = "native-renderer")]
+            let renderer_command_bus_for_supervisor = renderer_command_bus.clone();
+            #[cfg(feature = "native-renderer")]
+            let renderer_command_bus_for_events = renderer_command_bus;
 
             if let Err(error) = app
                 .asset_protocol_scope()
@@ -537,6 +552,7 @@ pub fn run() {
                                                     speech: None,
                                                 },
                                                 app_handle.clone(),
+                                                renderer_command_bus_for_supervisor.clone(),
                                             ),
                                         );
                                     }
@@ -686,6 +702,9 @@ pub fn run() {
             // Event forwarding
             let mut event_rx = event_bus.subscribe();
             tauri::async_runtime::spawn(async move {
+                #[cfg(feature = "native-renderer")]
+                let mut native_bridge =
+                    renderer_supervisor::NativeRendererEventBridge::new();
                 loop {
                     let event = match event_rx.recv().await {
                         Ok(e) => e,
@@ -695,6 +714,9 @@ pub fn run() {
                         }
                         Err(broadcast::error::RecvError::Closed) => break,
                     };
+
+                    #[cfg(feature = "native-renderer")]
+                    native_bridge.forward(&event, &renderer_command_bus_for_events);
 
                     let (event_type, payload) = match &event {
                         AppEvent::Dialogue(d) => ("dialogue-event", serde_json::to_string(d).ok()),
@@ -818,12 +840,14 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => {
+                set_native_renderer_visibility(app, true);
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
                     let _ = window.set_focus();
                 }
             }
             "hide" => {
+                set_native_renderer_visibility(app, false);
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }
@@ -842,8 +866,10 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 if let Some(window) = app.get_webview_window("main") {
                     let visible = window.is_visible().unwrap_or(false);
                     if visible {
+                        set_native_renderer_visibility(app, false);
                         let _ = window.hide();
                     } else {
+                        set_native_renderer_visibility(app, true);
                         let _ = window.show();
                         let _ = window.set_focus();
                     }
@@ -854,3 +880,17 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 
     Ok(())
 }
+
+#[cfg(feature = "native-renderer")]
+fn set_native_renderer_visibility(app: &tauri::AppHandle, visible: bool) {
+    if let Ok(state) = app.state::<ManagedAppState>().lock() {
+        state
+            .renderer_command_bus
+            .send(elaina_render_protocol::Command::SetVisibility(
+                elaina_render_protocol::command::SetVisibility { visible },
+            ));
+    }
+}
+
+#[cfg(not(feature = "native-renderer"))]
+fn set_native_renderer_visibility(_app: &tauri::AppHandle, _visible: bool) {}

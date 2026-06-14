@@ -62,6 +62,18 @@ pub fn parse_wav_layout(bytes: &[u8]) -> Result<WavLayout> {
     })
 }
 
+pub fn wav_duration_ms(path: &std::path::Path) -> Result<u32> {
+    let bytes = std::fs::read(path)?;
+    let layout = parse_wav_layout(&bytes)?;
+    if layout.sample_rate == 0 || layout.frame_bytes == 0 {
+        return Err(crate::AppError::Api(
+            "WAV duration requires sample rate and frame size".into(),
+        ));
+    }
+    let frames = layout.data_len as u64 / layout.frame_bytes as u64;
+    Ok(((frames * 1000) / layout.sample_rate as u64).min(u32::MAX as u64) as u32)
+}
+
 pub fn combine_wav_chunks(chunks: &[Vec<u8>], silence_ms: u32) -> Result<Vec<u8>> {
     if chunks.is_empty() {
         return Ok(Vec::new());

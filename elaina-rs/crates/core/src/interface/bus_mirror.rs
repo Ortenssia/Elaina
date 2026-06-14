@@ -110,6 +110,63 @@ pub(crate) fn mirror_multimodal_event(
     Option<ProtocolError>,
 ) {
     match event {
+        MultimodalEvent::TtsIncrementalStarted {
+            speech_id,
+            turn_id,
+            display_text,
+        } => (
+            "engine.multimodal",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "multimodal",
+                "event": "tts_incremental_started",
+                "capability_id": "capability.speech_synthesis",
+                "speech_id": speech_id,
+                "turn_id": turn_id,
+                "display_text": display_text,
+            }),
+            None,
+        ),
+        MultimodalEvent::TtsSegmentSynthesized {
+            speech_id,
+            turn_id,
+            segment_id,
+            sequence,
+            wav_path,
+            segment_text,
+            duration_ms,
+        } => (
+            "engine.multimodal",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "multimodal",
+                "event": "tts_segment_synthesized",
+                "capability_id": "capability.speech_synthesis",
+                "speech_id": speech_id,
+                "turn_id": turn_id,
+                "segment_id": segment_id,
+                "sequence": sequence,
+                "wav_path": wav_path,
+                "segment_text": segment_text,
+                "duration_ms": duration_ms,
+            }),
+            None,
+        ),
+        MultimodalEvent::TtsIncrementalCommitted { speech_id, turn_id } => (
+            "engine.multimodal",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "multimodal",
+                "event": "tts_incremental_committed",
+                "capability_id": "capability.speech_synthesis",
+                "speech_id": speech_id,
+                "turn_id": turn_id,
+            }),
+            None,
+        ),
         MultimodalEvent::TtsSynthesized {
             wav_path,
             turn_id,

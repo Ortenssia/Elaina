@@ -48,6 +48,7 @@ fn main() -> ExitCode {
                 Box::new(stdin()),
                 Box::new(stdout()),
                 cache_dir,
+                runtime_font_path(),
                 HostConfig::default(),
             );
             return ExitCode::from(code as u8);
@@ -59,4 +60,12 @@ fn main() -> ExitCode {
     let config = HostConfig::default();
     let code = run(Box::new(stdin()), Box::new(stdout()), config);
     ExitCode::from(code as u8)
+}
+
+fn runtime_font_path() -> PathBuf {
+    std::env::current_dir()
+        .unwrap_or_default()
+        .join("Data")
+        .join("Fonts")
+        .join("LXGWWenKai-Regular.ttf")
 }

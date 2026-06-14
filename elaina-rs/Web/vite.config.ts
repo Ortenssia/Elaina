@@ -11,6 +11,13 @@ const webRoot = fileURLToPath(new URL(".", import.meta.url));
 // https://vite.dev/config/
 export default defineConfig(async () => ({
   plugins: [react(), tailwindcss()],
+  build: {
+    rollupOptions: {
+      input: {
+        index: resolve(webRoot, "index.html"),
+      },
+    },
+  },
   resolve: {
     alias: {
       react: resolve(webRoot, "node_modules/react"),

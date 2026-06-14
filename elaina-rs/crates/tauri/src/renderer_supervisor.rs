@@ -26,10 +26,275 @@ use elaina_render_protocol::envelope::ProtocolVersion;
 use elaina_render_protocol::event::{kind as event_kind, SceneApplied};
 use elaina_render_protocol::framing::{encode_frame, MAX_FRAME_BYTES};
 use elaina_render_protocol::snapshot::SceneSnapshot;
-use elaina_render_protocol::Envelope;
+use elaina_render_protocol::{Command as RendererCommand, Envelope};
 use tauri::{Emitter, Manager};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+use tokio::sync::broadcast;
+
+#[derive(Clone)]
+pub struct RendererCommandBus {
+    sender: broadcast::Sender<RendererCommand>,
+}
+
+impl RendererCommandBus {
+    pub fn new() -> Self {
+        let (sender, _) = broadcast::channel(256);
+        Self { sender }
+    }
+
+    pub fn send(&self, command: RendererCommand) {
+        let _ = self.sender.send(command);
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<RendererCommand> {
+        self.sender.subscribe()
+    }
+}
+
+pub struct NativeRendererEventBridge {
+    display_text: String,
+    active_speech: Option<(String, String, String)>,
+    speech_sequence: u64,
+}
+
+impl NativeRendererEventBridge {
+    pub fn new() -> Self {
+        Self {
+            display_text: String::new(),
+            active_speech: None,
+            speech_sequence: 0,
+        }
+    }
+
+    pub fn forward(
+        &mut self,
+        event: &elaina_core::interface::event_types::AppEvent,
+        bus: &RendererCommandBus,
+    ) {
+        use elaina_core::interface::event_types::{
+            AppEvent, DialogueEvent, MultimodalEvent, UiEvent,
+        };
+        use elaina_render_protocol::command::{
+            AppendSpeechSegment, BeginSpeech, CommitSpeech, HideBubble, LoadCharacter, PlayMotion,
+            SetMood, SetOutfit, ShowBubble, SpeechControl, SpeechTiming, StopSpeech,
+        };
+
+        match event {
+            AppEvent::Dialogue(DialogueEvent::ZhToken { text }) => {
+                self.display_text.push_str(text);
+            }
+            AppEvent::Dialogue(DialogueEvent::MoodChanged { mood, .. }) => {
+                bus.send(RendererCommand::SetMood(SetMood {
+                    mood: mood.clone(),
+                    weight_permille: 1000,
+                }));
+            }
+            AppEvent::Dialogue(DialogueEvent::ActionChanged { action })
+                if !action.is_empty() && action != "none" =>
+            {
+                bus.send(RendererCommand::PlayMotion(PlayMotion {
+                    motion_group: "dialogue".into(),
+                    motion_name: action.clone(),
+                }));
+            }
+            AppEvent::Ui(UiEvent::BubbleShow { text, duration_ms }) => {
+                bus.send(RendererCommand::ShowBubble(ShowBubble {
+                    text: text.clone(),
+                    duration_ms: (*duration_ms).min(u32::MAX as u64) as u32,
+                }));
+            }
+            AppEvent::Ui(UiEvent::BubbleHide) => {
+                bus.send(RendererCommand::HideBubble(HideBubble {}));
+            }
+            AppEvent::Ui(UiEvent::MoodUpdated { mood }) => {
+                bus.send(RendererCommand::SetMood(SetMood {
+                    mood: mood.clone(),
+                    weight_permille: 1000,
+                }));
+            }
+            AppEvent::Ui(
+                UiEvent::SkinChanged { path, .. } | UiEvent::SkinCacheRefreshed { path },
+            ) => match elaina_core::renderer::resource::load_mascot_layout(path) {
+                Ok(layout) => {
+                    bus.send(RendererCommand::LoadCharacter(LoadCharacter {
+                        bundle_root: layout.cache_dir,
+                        bundle_manifest: None,
+                    }));
+                    bus.send(RendererCommand::SetOutfit(SetOutfit {
+                        outfit_id: path.clone(),
+                    }));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, %path, "native renderer skin reload was skipped");
+                }
+            },
+            AppEvent::Multimodal(MultimodalEvent::TtsIncrementalStarted {
+                speech_id,
+                turn_id,
+                display_text,
+            }) => {
+                self.speech_sequence = self.speech_sequence.saturating_add(1);
+                let turn_id = turn_id
+                    .clone()
+                    .unwrap_or_else(|| format!("native-turn-{}", self.speech_sequence));
+                let cancellation_id = format!("native-cancel-{speech_id}");
+                bus.send(RendererCommand::BeginSpeech(BeginSpeech {
+                    control: SpeechControl {
+                        turn_id: turn_id.clone(),
+                        speech_id: speech_id.clone(),
+                        request_id: speech_id.clone(),
+                        segment_id: 0,
+                        sequence: 0,
+                        cancellation_id: cancellation_id.clone(),
+                        timing: SpeechTiming::default(),
+                    },
+                    display_text: display_text.clone(),
+                }));
+                self.display_text.clear();
+                self.active_speech = Some((turn_id, speech_id.clone(), cancellation_id));
+            }
+            AppEvent::Multimodal(MultimodalEvent::TtsSegmentSynthesized {
+                speech_id,
+                turn_id,
+                segment_id,
+                sequence,
+                wav_path,
+                segment_text,
+                duration_ms,
+            }) => {
+                let Some((active_turn_id, _, cancellation_id)) = self
+                    .active_speech
+                    .as_ref()
+                    .filter(|(_, active_speech_id, _)| active_speech_id == speech_id)
+                else {
+                    return;
+                };
+                bus.send(RendererCommand::AppendSpeechSegment(AppendSpeechSegment {
+                    control: SpeechControl {
+                        turn_id: turn_id.clone().unwrap_or_else(|| active_turn_id.clone()),
+                        speech_id: speech_id.clone(),
+                        request_id: format!("{speech_id}:{segment_id}"),
+                        segment_id: *segment_id,
+                        sequence: *sequence,
+                        cancellation_id: cancellation_id.clone(),
+                        timing: SpeechTiming {
+                            duration_ms: *duration_ms,
+                            lead_in_ms: 0,
+                            crossfade_ms: 0,
+                            envelope_hint: (*duration_ms / 100).max(1),
+                        },
+                    },
+                    audio_resource: wav_path.clone(),
+                    segment_text: segment_text.clone(),
+                }));
+            }
+            AppEvent::Multimodal(MultimodalEvent::TtsIncrementalCommitted {
+                speech_id,
+                turn_id,
+            }) => {
+                let Some((active_turn_id, _, _)) = self
+                    .active_speech
+                    .as_ref()
+                    .filter(|(_, active_speech_id, _)| active_speech_id == speech_id)
+                else {
+                    return;
+                };
+                bus.send(RendererCommand::CommitSpeech(CommitSpeech {
+                    turn_id: turn_id.clone().unwrap_or_else(|| active_turn_id.clone()),
+                    speech_id: speech_id.clone(),
+                }));
+            }
+            AppEvent::Multimodal(MultimodalEvent::TtsSynthesized {
+                wav_path, turn_id, ..
+            }) => {
+                self.speech_sequence = self.speech_sequence.saturating_add(1);
+                let turn_id = turn_id
+                    .clone()
+                    .unwrap_or_else(|| format!("native-turn-{}", self.speech_sequence));
+                let speech_id = format!("native-speech-{}", self.speech_sequence);
+                let cancellation_id = format!("native-cancel-{}", self.speech_sequence);
+                let duration_ms = wav_duration_ms(Path::new(wav_path)).unwrap_or(1000);
+                let control = SpeechControl {
+                    turn_id: turn_id.clone(),
+                    speech_id: speech_id.clone(),
+                    request_id: speech_id.clone(),
+                    segment_id: 0,
+                    sequence: self.speech_sequence,
+                    cancellation_id: cancellation_id.clone(),
+                    timing: SpeechTiming {
+                        duration_ms,
+                        lead_in_ms: 0,
+                        crossfade_ms: 0,
+                        envelope_hint: (duration_ms / 100).max(1),
+                    },
+                };
+                bus.send(RendererCommand::BeginSpeech(BeginSpeech {
+                    control: control.clone(),
+                    display_text: std::mem::take(&mut self.display_text),
+                }));
+                bus.send(RendererCommand::AppendSpeechSegment(AppendSpeechSegment {
+                    control,
+                    audio_resource: wav_path.clone(),
+                    segment_text: String::new(),
+                }));
+                bus.send(RendererCommand::CommitSpeech(CommitSpeech {
+                    turn_id: turn_id.clone(),
+                    speech_id: speech_id.clone(),
+                }));
+                self.active_speech = Some((turn_id, speech_id, cancellation_id));
+            }
+            AppEvent::Multimodal(MultimodalEvent::TtsCancelled { .. }) => {
+                if let Some((turn_id, speech_id, cancellation_id)) = self.active_speech.take() {
+                    bus.send(RendererCommand::StopSpeech(StopSpeech {
+                        turn_id,
+                        speech_id,
+                        cancellation_id,
+                    }));
+                }
+            }
+            AppEvent::Multimodal(MultimodalEvent::TtsError { .. }) => {
+                if let Some((turn_id, speech_id, cancellation_id)) = self.active_speech.take() {
+                    bus.send(RendererCommand::StopSpeech(StopSpeech {
+                        turn_id,
+                        speech_id,
+                        cancellation_id,
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn wav_duration_ms(path: &Path) -> Option<u32> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 44 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut offset = 12usize;
+    let mut byte_rate = None;
+    let mut data_size = None;
+    while offset.checked_add(8)? <= bytes.len() {
+        let chunk = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().ok()?) as usize;
+        let data_start = offset + 8;
+        let data_end = data_start.checked_add(size)?;
+        if data_end > bytes.len() {
+            break;
+        }
+        if chunk == b"fmt " && size >= 12 {
+            byte_rate = Some(u32::from_le_bytes(
+                bytes[data_start + 8..data_start + 12].try_into().ok()?,
+            ));
+        } else if chunk == b"data" {
+            data_size = Some(size as u64);
+        }
+        offset = data_end + (size % 2);
+    }
+    let rate = byte_rate?.max(1) as u64;
+    Some(((data_size? * 1000) / rate).min(u32::MAX as u64) as u32)
+}
 
 /// Selected renderer backend. Mirrors the planned
 /// `companion.renderer_backend` setting.
@@ -182,6 +447,7 @@ pub async fn supervise_native_window(
     runtime_root: PathBuf,
     snapshot: SceneSnapshot,
     app_handle: tauri::AppHandle,
+    command_bus: RendererCommandBus,
 ) {
     if !matches!(config.backend, RendererBackend::NativeWgpu) {
         return;
@@ -195,6 +461,7 @@ pub async fn supervise_native_window(
         return;
     };
 
+    let mut command_rx = command_bus.subscribe();
     let mut restart_count = 0u32;
     loop {
         let cache_dir = PathBuf::from(&snapshot.character.bundle_root);
@@ -332,15 +599,63 @@ pub async fn supervise_native_window(
             "native renderer ready and durable scene snapshot applied"
         );
         let event_drain = tokio::spawn(drain_renderer_events(child_stdout, app_handle.clone()));
-
-        let status = match child.wait().await {
-            Ok(status) => status,
-            Err(error) => {
-                tracing::warn!(%error, "native renderer wait failed");
-                if let Err(kill_error) = child.kill().await {
-                    tracing::warn!(%kill_error, "failed to kill renderer after wait error");
+        let mut runtime_sequence = 3u64;
+        let status = loop {
+            tokio::select! {
+                status = child.wait() => {
+                    match status {
+                        Ok(status) => break status,
+                        Err(error) => {
+                            tracing::warn!(%error, "native renderer wait failed");
+                            if let Err(kill_error) = child.kill().await {
+                                tracing::warn!(%kill_error, "failed to kill renderer after wait error");
+                            }
+                            event_drain.abort();
+                            return;
+                        }
+                    }
                 }
-                break;
+                command = command_rx.recv() => {
+                    let command = match command {
+                        Ok(command) => command,
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            tracing::warn!(skipped, "native renderer command bus lagged");
+                            continue;
+                        }
+                        Err(broadcast::error::RecvError::Closed) => {
+                            tracing::warn!("native renderer command bus closed");
+                            let _ = child.kill().await;
+                            match child.wait().await {
+                                Ok(status) => break status,
+                                Err(error) => {
+                                    tracing::warn!(%error, "renderer wait failed after command bus closed");
+                                    event_drain.abort();
+                                    return;
+                                }
+                            }
+                        }
+                    };
+                    let envelope = renderer_command_envelope(
+                        command,
+                        config.protocol_version,
+                        &snapshot.session_id,
+                        restart_count,
+                        runtime_sequence,
+                    );
+                    runtime_sequence = runtime_sequence.saturating_add(1);
+                    if let Err(error) = write_envelope(&mut child_stdin, &envelope).await {
+                        tracing::warn!(%error, "native renderer command write failed");
+                        let _ = child.kill().await;
+                        match child.wait().await {
+                            Ok(status) => break status,
+                            Err(error) => {
+                                tracing::warn!(%error, "renderer wait failed after command write");
+                                event_drain.abort();
+                                return;
+                            }
+                        }
+                    }
+                }
             }
         };
         event_drain.abort();
@@ -348,6 +663,32 @@ pub async fn supervise_native_window(
         if !schedule_restart(&config, &mut restart_count, Some(status)).await {
             break;
         }
+    }
+}
+
+fn renderer_command_envelope(
+    command: RendererCommand,
+    protocol_version: ProtocolVersion,
+    session_id: &str,
+    restart_count: u32,
+    sequence: u64,
+) -> Envelope {
+    let serialized = serde_json::to_value(command).expect("renderer command serializes");
+    let kind = serialized
+        .get("kind")
+        .and_then(serde_json::Value::as_str)
+        .expect("renderer command kind");
+    Envelope {
+        protocol_version,
+        session_id: session_id.to_string(),
+        message_id: format!("runtime-{restart_count}-{sequence}"),
+        sequence,
+        timestamp: now_ms(),
+        kind: kind.to_string(),
+        payload: serialized
+            .get("payload")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
     }
 }
 
@@ -523,5 +864,68 @@ mod tests {
         assert!(candidates[0].to_string_lossy().contains("elaina-renderer-"));
         assert!(candidates[1].to_string_lossy().contains("target"));
         assert!(candidates[2].to_string_lossy().contains("target"));
+    }
+
+    #[test]
+    fn incremental_bridge_emits_begin_segment_and_commit_commands() {
+        use elaina_core::interface::event_types::{AppEvent, MultimodalEvent};
+
+        let bus = RendererCommandBus::new();
+        let mut receiver = bus.subscribe();
+        let mut bridge = NativeRendererEventBridge::new();
+        bridge.forward(
+            &AppEvent::Multimodal(MultimodalEvent::TtsIncrementalStarted {
+                speech_id: "speech-1".into(),
+                turn_id: Some("turn-1".into()),
+                display_text: "Hello. World.".into(),
+            }),
+            &bus,
+        );
+        bridge.forward(
+            &AppEvent::Multimodal(MultimodalEvent::TtsSegmentSynthesized {
+                speech_id: "speech-1".into(),
+                turn_id: Some("turn-1".into()),
+                segment_id: 0,
+                sequence: 0,
+                wav_path: "Voice/Data/Process/tts_cache/segment.wav".into(),
+                segment_text: "Hello.".into(),
+                duration_ms: 500,
+            }),
+            &bus,
+        );
+        bridge.forward(
+            &AppEvent::Multimodal(MultimodalEvent::TtsIncrementalCommitted {
+                speech_id: "speech-1".into(),
+                turn_id: Some("turn-1".into()),
+            }),
+            &bus,
+        );
+
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            RendererCommand::BeginSpeech(_)
+        ));
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            RendererCommand::AppendSpeechSegment(_)
+        ));
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            RendererCommand::CommitSpeech(_)
+        ));
+    }
+
+    #[test]
+    fn runtime_command_envelope_preserves_kind_and_sequence() {
+        let envelope = renderer_command_envelope(
+            RendererCommand::HideBubble(elaina_render_protocol::command::HideBubble {}),
+            ProtocolVersion::CURRENT,
+            "session-1",
+            2,
+            17,
+        );
+        assert_eq!(envelope.kind, command_kind::HIDE_BUBBLE);
+        assert_eq!(envelope.sequence, 17);
+        assert_eq!(envelope.message_id, "runtime-2-17");
     }
 }

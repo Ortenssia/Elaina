@@ -260,6 +260,20 @@ impl PlaybackQueue {
         self.rebuffering
     }
 
+    pub fn segment(&self, segment_id: u32) -> Option<&PlaybackSegment> {
+        self.segments
+            .iter()
+            .find(|queued| queued.segment.segment_id == segment_id)
+            .map(|queued| &queued.segment)
+    }
+
+    pub fn total_duration_ms(&self) -> u32 {
+        self.segments
+            .iter()
+            .map(|queued| queued.segment.duration_ms)
+            .fold(0u32, u32::saturating_add)
+    }
+
     fn schedule(&mut self, segment_ids: &[u32]) {
         for queued in &mut self.segments {
             if segment_ids.contains(&queued.segment.segment_id)

@@ -72,6 +72,7 @@ interface CompanionEventBridgeOptions {
   onSkinChanged?: (path: string, isPreview: boolean) => void;
   onSkinCacheRefreshed?: (path: string) => void;
   onCharacterChanged?: (id: string) => void;
+  nativeRendererActive?: boolean;
 }
 
 const VOICE_OUTCOME_WATCHDOG_MS = 15000;
@@ -99,6 +100,7 @@ export const useCompanionEventBridge = ({
   onSkinChanged,
   onSkinCacheRefreshed,
   onCharacterChanged,
+  nativeRendererActive = false,
 }: CompanionEventBridgeOptions) => {
   const objectRuntimeStateRef = useRef(createObjectRuntimeState());
   const statusTextRef = useRef(statusText);
@@ -109,10 +111,15 @@ export const useCompanionEventBridge = ({
   const activeSpeechOperationIdRef = useRef<string | null>(null);
   const latestOriginRef = useRef<string>("unknown");
   const voiceOutcomeConsumedRef = useRef<boolean>(false);
+  const nativeRendererActiveRef = useRef(nativeRendererActive);
 
   useEffect(() => {
     statusTextRef.current = statusText;
   }, [statusText]);
+
+  useEffect(() => {
+    nativeRendererActiveRef.current = nativeRendererActive;
+  }, [nativeRendererActive]);
 
   const clearPendingVoiceFinish = () => {
     if (pendingVoiceFinishTimerRef.current) {
@@ -323,6 +330,9 @@ export const useCompanionEventBridge = ({
       } else {
         setStatusText("speaking");
         bubbles.clearBubbleTimer();
+        if (nativeRendererActiveRef.current) {
+          return;
+        }
         const finishPlayback = () => {
           if (
             !acceptsSpeechPlaybackCompletion(

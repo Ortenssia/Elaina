@@ -84,6 +84,10 @@ impl NativeWindowEventSink for NativeTransportSink {
         self.transport.emit_event(event);
     }
 
+    fn protocol_event(&self, event: Event) {
+        self.transport.emit_event(event);
+    }
+
     fn fault(&self, message: &str, recoverable: bool) {
         let fault = ProtocolFault {
             code: "native_window".into(),
@@ -238,6 +242,7 @@ pub fn run_native_supervised(
     stdin: Box<dyn Read + Send>,
     stdout: Box<dyn Write + Send>,
     cache_dir: PathBuf,
+    font_path: PathBuf,
     config: HostConfig,
 ) -> i32 {
     let writer = Arc::new(TransportWriter::new(stdout));
@@ -303,7 +308,7 @@ pub fn run_native_supervised(
         }
     });
 
-    match elaina_renderer::native_window::run_supervised(&cache_dir, command_rx, sink) {
+    match elaina_renderer::native_window::run_supervised(&cache_dir, font_path, command_rx, sink) {
         Ok(()) => 0,
         Err(error) => {
             error!(%error, "native renderer window failed");
@@ -385,15 +390,29 @@ fn native_command(sequence: u64, command: Command) -> Option<NativeWindowCommand
             envelope_sequence: sequence,
             snapshot,
         }),
+        Command::LoadCharacter(command) => Some(NativeWindowCommand::LoadCharacter(command)),
+        Command::SetOutfit(command) => Some(NativeWindowCommand::SetOutfit(command)),
+        Command::SetMood(command) => Some(NativeWindowCommand::SetMood(command)),
         Command::SetVisibility(command) => {
             Some(NativeWindowCommand::SetVisibility(command.visible))
         }
         Command::SetLayout(command) => Some(NativeWindowCommand::SetLayout(command)),
+        Command::SetGazeTarget(command) => Some(NativeWindowCommand::SetGazeTarget(command)),
+        Command::PlayMotion(command) => Some(NativeWindowCommand::PlayMotion(command)),
+        Command::BeginSpeech(command) => Some(NativeWindowCommand::BeginSpeech(command)),
+        Command::AppendSpeechSegment(command) => {
+            Some(NativeWindowCommand::AppendSpeechSegment(command))
+        }
+        Command::CommitSpeech(command) => Some(NativeWindowCommand::CommitSpeech(command)),
+        Command::StopSpeech(command) => Some(NativeWindowCommand::StopSpeech(command)),
+        Command::ShowBubble(command) => Some(NativeWindowCommand::ShowBubble(command)),
+        Command::HideBubble(_) => Some(NativeWindowCommand::HideBubble),
         Command::SetPlatformMode(command) => {
             Some(NativeWindowCommand::SetPlatformMode(command.mode))
         }
+        Command::RequestMetrics(command) => Some(NativeWindowCommand::RequestMetrics(command)),
         Command::Shutdown(command) => Some(NativeWindowCommand::Shutdown(command.reason)),
-        _ => None,
+        Command::Handshake(_) => None,
     }
 }
 
