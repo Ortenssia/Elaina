@@ -14,6 +14,12 @@ pub mod tts_incremental_planner;
 // hot/warm/cold model-lifecycle engine, and provider router. Pure; legacy
 // unbounded cache and provider adapters unchanged until Slice 7.5.
 pub mod tts_incremental_lifecycle;
+// Slice 7.5: incremental speech runtime facade. Coordinates the committer,
+// planner, synthesis queue, bounded cache, breaker, lifecycle, and router
+// behind an evidence-gated acceptance flag. The legacy complete-WAV path
+// remains the only live speech path until acceptance_closed is flipped by the
+// maintainer.
+pub mod tts_incremental_runtime;
 pub mod tts_preflight;
 pub mod tts_providers;
 pub mod tts_service_manager;

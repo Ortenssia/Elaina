@@ -2755,3 +2755,82 @@ Remaining risks/follow-up:
   them but cannot prove audible continuity alone.
 
 Commit: this slice.
+
+### Slice 7.5: Accept Incremental Speech And Retire Unbounded Legacy Behavior
+
+Status: **Incremental runtime facade delivered and gated; acceptance flip +
+legacy retirement deferred to maintainer.** This is the evidence-gated cutover
+slice: the facade is in place behind `acceptance_closed: bool` (default
+`false`), and the legacy complete-WAV path plus the unbounded legacy cache are
+**not** retired until the maintainer closes the Slice 7 acceptance matrix.
+
+Changed:
+
+- `elaina-rs/crates/core/src/service/speech/tts_incremental_runtime.rs` (new,
+  additive) — `IncrementalSpeechRuntime` facade coordinating:
+  - the `StableSentenceCommitter` (7.2),
+  - the `SpeechPlanner` (7.2),
+  - per-speech `SynthesisQueue`s enforcing the startup buffer / ahead buffer /
+    finalized-one-segment exception (7.2),
+  - the `BoundedSpeechCache` (7.3),
+  - the `CircuitBreaker` + `ModelLifecycleEngine` + `ProviderRouter` (7.3),
+  - the provider capability registry,
+  - and `acceptance_closed` — the single evidence-gated switch the maintainer
+    flips only after the audible matrix, provider soak, cache soak, and
+    idle-unload behavior all close.
+- `elaina-rs/crates/core/src/service/speech/mod.rs` — registered the new
+  `tts_incremental_runtime` submodule (additive).
+
+Verified:
+
+- `cargo test -p elaina-core tts_incremental_runtime` — 7 new tests pass:
+  default-not-accepted, feed-stream-plans-segments, finalize-flushes-remainder,
+  routes-around-open-circuit, acceptance-gate-controls-retirement, capability
+  registration is additive, metrics reports cache + active speeches.
+- `cargo test -p elaina-core speech` — full speech suite passes; the legacy
+  `TtsService::synthesize` / `TtsProvider::synthesize` / `MultimodalEvent`
+  paths are unchanged. The legacy unbounded cache is untouched.
+- `cargo fmt -p elaina-core -- --check` — clean.
+- `npm --prefix elaina-rs/Web run build` — passed (no errors).
+- `npm --prefix elaina-rs/Web run check:speech-lifecycle` — passed.
+- `npm --prefix elaina-rs/Web run check:linux-compat` — passed.
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+
+Real-run result: **Not autonomously completable. The acceptance flip is
+deferred to the maintainer.** Per the planning record, Slice 7.5 requires the
+full speech acceptance matrix on Windows and each supported Linux audio
+environment, plus sustained unique-dialogue / interruption / provider-restart /
+idle-unload / renderer-restart soak scenarios. None of these are autonomously
+verifiable. What is delivered and tested is the runtime that, once the
+maintainer records acceptance evidence and flips `acceptance_closed` to `true`,
+becomes the accepted native-renderer speech path. Until then:
+- `acceptance_closed` is `false`;
+- the legacy complete-WAV path remains the only live speech path;
+- the unbounded legacy cache is **not** retired;
+- the legacy `MultimodalEvent::{TtsSynthesized,TtsError,TtsCancelled}` event
+  stream is unchanged;
+- the user-visible speech-enable and voice-length-policy controls are
+  preserved.
+
+Startup sync result: not applicable (no Windows Tauri binary rebuild; pure
+module in `elaina-core`, default Tauri binary unchanged).
+
+Problems encountered: none. The facade is additive and the acceptance gate is
+the documented cutover mechanism.
+
+Remaining risks/follow-up:
+
+- **Acceptance gate.** Until the maintainer flips `acceptance_closed` after
+  closing the Slice 7 matrix, the incremental path is not the live speech path.
+  This is intentional and matches the planning record's "do not delete legacy
+  renderer code, geometry sync, or Web audio until the corresponding native
+  acceptance gate has passed" rule.
+- The facade's `feed_stream`/`finalize_speech`/`route_provider` are exercised
+  by tests but not yet called from the live LLM-stream path. Wiring them to
+  the actual dialogue stream + TTS provider is the post-acceptance cutover
+  step (recorded as a follow-up, not done autonomously).
+- The `SpeechRuntimeMetrics.providers` map is left empty in this slice; the
+  runtime populates it from the breaker/lifecycle snapshots when the live
+  wiring lands.
+
+Commit: this slice.
