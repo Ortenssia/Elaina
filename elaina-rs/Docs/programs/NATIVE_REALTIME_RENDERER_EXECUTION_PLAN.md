@@ -3126,7 +3126,7 @@ surface that native rendering requires; the Tauri shell's separate
 
 ## Speech Acceptance Repair Closure
 
-Status: **In progress.**
+Status: **State-machine repair complete; live acceptance remains gated.**
 
 Scope:
 
@@ -3195,27 +3195,51 @@ Changed:
   - the synthesis queue distinguishes completed, delivered, playing, and played
     states, emits startup/continuation batches once, and uses the configured
     startup/ahead/in-flight policy.
-- Renderer repair pending.
+- Renderer repair completed:
+  - startup batches are scheduled once and wait for backend acknowledgement
+    before another action is emitted;
+  - enqueue is ordered and rejects duplicate segment IDs;
+  - rebuffering occurs only at playback boundaries, persists without repeated
+    rebuffer actions, and resumes explicitly after the ahead buffer recovers;
+  - finalized queues drain without unnecessary rebuffering, and zero-buffer
+    underflow enters the same resumable state.
 
 Verified:
 
 - `cargo fmt -p elaina-core -- --check` — passed.
+- `cargo fmt -p elaina-renderer -- --check` — passed.
 - `cargo test -p elaina-core tts_incremental -- --test-threads=1` — 44 passed.
 - `cargo test -p elaina-core speech -- --test-threads=1` — 109 passed.
+- `cargo test -p elaina-renderer audio -- --nocapture` — 10 passed.
 - `cargo check --workspace` — passed with pre-existing workspace warnings.
+- `npm --prefix elaina-rs/Web run check:speech-lifecycle` — passed.
+- `npm --prefix elaina-rs/Web run check:linux-compat` — passed.
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
 - `git diff --check` — passed.
 
-Real-run result: core state-machine repair only; the live incremental
-provider/audio path remains acceptance-gated.
+Real-run result: state-machine repair only; the live incremental provider/audio
+path remains acceptance-gated. No audible Windows/Linux acceptance is claimed,
+and `acceptance_closed` remains false.
 
-Startup sync result: not applicable for the core repair.
+Startup sync result: not applicable; these are pure Rust queue/state-machine
+changes and do not rebuild or replace the startup binary.
 
-Problems encountered: the previous tests did not cover repeated startup-batch
-delivery, per-speech stream isolation, finalized remainder enqueue, or actual
-ahead-buffer scheduling. Regression coverage was added for each.
+Problems encountered:
 
-Remaining risks/follow-up: renderer playback queue repair and final closure
-verification remain pending. Real audible acceptance remains blocked on the
-live provider/audio backend.
+- The previous tests did not cover repeated startup-batch delivery, per-speech
+  stream isolation, finalized remainder enqueue, actual ahead-buffer
+  scheduling, persistent rebuffer recovery, or zero-buffer underflow.
+  Regression coverage was added for each.
+- The first frontend gate invocation used the repository root as the npm
+  prefix, where no `Web/package.json` exists. The gates were rerun from the
+  actual `elaina-rs/Web` package and passed.
 
-Commit: core repair pending commit.
+Remaining risks/follow-up: real audible continuity, device recovery, provider
+occupancy, and Windows/Linux audio behavior remain blocked on wiring the live
+incremental provider adapter and native audio device backend.
+
+Commits:
+
+- `e50c7c2 fix(speech): close incremental queue state gaps`
+- `fix(renderer): close segmented playback state gaps` (this renderer repair
+  commit)

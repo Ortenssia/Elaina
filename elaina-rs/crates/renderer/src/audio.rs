@@ -31,6 +31,8 @@ pub struct PlaybackSegment {
 pub enum PlaybackState {
     /// Buffered and waiting for its turn.
     Buffered,
+    /// Handed to the audio backend, but not yet active.
+    Scheduled,
     /// Currently playing.
     Playing,
     /// Finished playing.
@@ -51,9 +53,10 @@ pub enum PlaybackAction {
     Start { segment_ids: Vec<u32> },
     /// Advance to the next buffered segment now (the current one finished).
     Advance { segment_id: u32 },
-    /// Rebuffer: stop presentation until the ahead buffer is healthy. Used
-    /// when measured remaining buffered duration is insufficient.
+    /// Rebuffer at a segment boundary until the ahead buffer is healthy.
     Rebuffer { reason: String },
+    /// Resume from a rebuffered boundary once the ahead buffer recovers.
+    Resume { segment_id: u32 },
     /// Nothing to do; wait for more segments or for the current one to finish.
     Wait,
     /// The speech finished playing all segments.
@@ -77,6 +80,8 @@ pub struct PlaybackQueue {
     started: bool,
     finalized: bool,
     active: Option<u32>,
+    awaiting_active: Option<u32>,
+    rebuffering: bool,
 }
 
 impl PlaybackQueue {
@@ -88,6 +93,8 @@ impl PlaybackQueue {
             started: false,
             finalized: false,
             active: None,
+            awaiting_active: None,
+            rebuffering: false,
         }
     }
 
@@ -97,11 +104,27 @@ impl PlaybackQueue {
     }
 
     /// Enqueue a synthesized, approved segment in order.
-    pub fn enqueue(&mut self, segment: PlaybackSegment) {
-        self.segments.push_back(QueuedPlayback {
-            segment,
-            state: PlaybackState::Buffered,
-        });
+    pub fn enqueue(&mut self, segment: PlaybackSegment) -> bool {
+        if self
+            .segments
+            .iter()
+            .any(|queued| queued.segment.segment_id == segment.segment_id)
+        {
+            return false;
+        }
+        let position = self
+            .segments
+            .iter()
+            .position(|queued| queued.segment.segment_id > segment.segment_id)
+            .unwrap_or(self.segments.len());
+        self.segments.insert(
+            position,
+            QueuedPlayback {
+                segment,
+                state: PlaybackState::Buffered,
+            },
+        );
+        true
     }
 
     /// Report that the active segment finished playing.
@@ -118,53 +141,76 @@ impl PlaybackQueue {
     }
 
     /// Decide the next action for the audio backend.
-    pub fn next_action(&self) -> PlaybackAction {
-        let buffered: Vec<&QueuedPlayback> = self
-            .segments
-            .iter()
-            .filter(|q| q.state == PlaybackState::Buffered)
-            .collect();
+    pub fn next_action(&mut self) -> PlaybackAction {
+        if self.awaiting_active.is_some() {
+            return PlaybackAction::Wait;
+        }
 
         if !self.started {
             // Finalized single-segment exception.
-            if self.finalized && self.segments.len() == 1 && !buffered.is_empty() {
-                return PlaybackAction::Start {
-                    segment_ids: vec![buffered[0].segment.segment_id],
-                };
+            if self.finalized && self.segments.len() == 1 {
+                let id = self.segments[0].segment.segment_id;
+                if matches!(self.segments[0].state, PlaybackState::Buffered) {
+                    self.schedule(&[id]);
+                    self.started = true;
+                    self.awaiting_active = Some(id);
+                    return PlaybackAction::Start {
+                        segment_ids: vec![id],
+                    };
+                }
             }
-            if (buffered.len() as u32) >= self.startup_segments {
-                let ids: Vec<u32> = buffered
-                    .iter()
+            let ids = self.contiguous_ready_ids(0);
+            if (ids.len() as u32) >= self.startup_segments {
+                let ids = ids
+                    .into_iter()
                     .take(self.startup_segments as usize)
-                    .map(|q| q.segment.segment_id)
-                    .collect();
+                    .collect::<Vec<_>>();
+                self.schedule(&ids);
+                self.started = true;
+                self.awaiting_active = ids.first().copied();
                 return PlaybackAction::Start { segment_ids: ids };
             }
             return PlaybackAction::Wait;
         }
 
+        // Never interrupt an active segment to rebuffer. Rebuffering is a
+        // deliberate boundary decision after the active segment finishes.
         if self.active.is_some() {
-            // Active segment still playing. Decide rebuffer if the ahead
-            // buffer is unhealthy and more committed speech remains.
-            let ahead = buffered.len() as u32;
-            let more_coming = !self.finalized || ahead > 0;
-            if more_coming && ahead < self.ahead_buffer {
-                return PlaybackAction::Rebuffer {
-                    reason: format!("ahead buffer {ahead} below {}", self.ahead_buffer),
-                };
-            }
             return PlaybackAction::Wait;
         }
 
-        // No active segment: advance to the next buffered one.
-        if let Some(next) = buffered.first() {
-            return PlaybackAction::Advance {
-                segment_id: next.segment.segment_id,
+        let expected = self.finished_prefix_len() as u32;
+        let ready = self.contiguous_ready_ids(expected);
+        if let Some(segment_id) = ready.first().copied() {
+            let required = if self.finalized {
+                1
+            } else {
+                self.ahead_buffer.saturating_add(1).max(1)
             };
+            if (ready.len() as u32) < required {
+                if self.rebuffering {
+                    return PlaybackAction::Wait;
+                }
+                self.rebuffering = true;
+                return PlaybackAction::Rebuffer {
+                    reason: format!(
+                        "ready buffer {} below boundary requirement {required}",
+                        ready.len()
+                    ),
+                };
+            }
+
+            self.schedule(&[segment_id]);
+            self.awaiting_active = Some(segment_id);
+            if self.rebuffering {
+                self.rebuffering = false;
+                return PlaybackAction::Resume { segment_id };
+            }
+            return PlaybackAction::Advance { segment_id };
         }
 
         // Nothing buffered. If finalized and nothing active, speech finished.
-        if self.finalized && self.active.is_none() {
+        if self.finalized {
             let any_unfinished = self
                 .segments
                 .iter()
@@ -172,30 +218,84 @@ impl PlaybackQueue {
             if !any_unfinished {
                 return PlaybackAction::SpeechFinished;
             }
+            return PlaybackAction::Wait;
+        }
+        if !self.rebuffering {
+            self.rebuffering = true;
+            return PlaybackAction::Rebuffer {
+                reason: "ready buffer 0 below boundary requirement".to_string(),
+            };
         }
         PlaybackAction::Wait
     }
 
-    /// Mark a segment as actively playing (after the backend honors Start or
-    /// Advance).
-    pub fn mark_active(&mut self, segment_id: u32) {
-        self.started = true;
+    /// Mark a segment as actively playing after the backend honors a Start,
+    /// Advance, or Resume action.
+    pub fn mark_active(&mut self, segment_id: u32) -> bool {
+        if self.awaiting_active != Some(segment_id) {
+            return false;
+        }
         self.active = Some(segment_id);
+        self.awaiting_active = None;
         if let Some(q) = self
             .segments
             .iter_mut()
             .find(|q| q.segment.segment_id == segment_id)
         {
             q.state = PlaybackState::Playing;
+            return true;
         }
+        false
     }
 
-    /// Number of segments currently buffered (not yet played).
+    /// Number of segments ready or scheduled but not yet played.
     pub fn buffered_count(&self) -> usize {
         self.segments
             .iter()
-            .filter(|q| q.state == PlaybackState::Buffered)
+            .filter(|q| matches!(q.state, PlaybackState::Buffered | PlaybackState::Scheduled))
             .count()
+    }
+
+    pub fn is_rebuffering(&self) -> bool {
+        self.rebuffering
+    }
+
+    fn schedule(&mut self, segment_ids: &[u32]) {
+        for queued in &mut self.segments {
+            if segment_ids.contains(&queued.segment.segment_id)
+                && matches!(queued.state, PlaybackState::Buffered)
+            {
+                queued.state = PlaybackState::Scheduled;
+            }
+        }
+    }
+
+    fn finished_prefix_len(&self) -> usize {
+        self.segments
+            .iter()
+            .take_while(|queued| matches!(queued.state, PlaybackState::Finished))
+            .count()
+    }
+
+    fn contiguous_ready_ids(&self, expected: u32) -> Vec<u32> {
+        let mut ready = Vec::new();
+        let mut next = expected;
+        for queued in &self.segments {
+            if queued.segment.segment_id < expected {
+                continue;
+            }
+            if queued.segment.segment_id != next
+                || !matches!(
+                    queued.state,
+                    PlaybackState::Buffered | PlaybackState::Scheduled
+                )
+            {
+                break;
+            }
+            ready.push(queued.segment.segment_id);
+            next = next.saturating_add(1);
+        }
+        ready
     }
 }
 
@@ -270,13 +370,15 @@ mod tests {
     #[test]
     fn playback_starts_with_two_segment_buffer() {
         let mut q = PlaybackQueue::new(2, 1);
-        q.enqueue(seg(0, 100));
+        assert!(q.enqueue(seg(0, 100)));
         assert!(matches!(q.next_action(), PlaybackAction::Wait));
-        q.enqueue(seg(1, 100));
+        assert!(q.enqueue(seg(1, 100)));
         match q.next_action() {
             PlaybackAction::Start { segment_ids } => assert_eq!(segment_ids, vec![0, 1]),
             other => panic!("{other:?}"),
         }
+        assert!(matches!(q.next_action(), PlaybackAction::Wait));
+        assert!(q.mark_active(0));
     }
 
     #[test]
@@ -288,6 +390,7 @@ mod tests {
             PlaybackAction::Start { segment_ids } => assert_eq!(segment_ids, vec![0]),
             other => panic!("{other:?}"),
         }
+        assert!(matches!(q.next_action(), PlaybackAction::Wait));
     }
 
     #[test]
@@ -296,13 +399,16 @@ mod tests {
         q.enqueue(seg(0, 100));
         q.enqueue(seg(1, 100));
         q.enqueue(seg(2, 100));
+        q.enqueue(seg(3, 100));
         // Start the pair.
         let _ = q.next_action();
-        q.mark_active(0);
+        assert!(q.mark_active(0));
         q.active_finished();
-        // Now advance to the next buffered (segment 1 was in the startup pair;
-        // mark it active first since Start delivered both).
-        q.mark_active(1);
+        match q.next_action() {
+            PlaybackAction::Advance { segment_id } => assert_eq!(segment_id, 1),
+            other => panic!("{other:?}"),
+        }
+        assert!(q.mark_active(1));
         q.active_finished();
         match q.next_action() {
             PlaybackAction::Advance { segment_id } => assert_eq!(segment_id, 2),
@@ -311,18 +417,75 @@ mod tests {
     }
 
     #[test]
-    fn playback_rebuffers_when_ahead_buffer_unhealthy() {
-        let mut q = PlaybackQueue::new(2, 2);
-        // Two segments delivered for startup; ahead_buffer is 2 so once one is
-        // active we have only 1 buffered ahead -> rebuffer.
+    fn playback_rebuffers_once_at_boundary_then_resumes() {
+        let mut q = PlaybackQueue::new(2, 1);
         q.enqueue(seg(0, 100));
         q.enqueue(seg(1, 100));
         let _ = q.next_action();
-        q.mark_active(0);
+        assert!(q.mark_active(0));
+        assert!(matches!(q.next_action(), PlaybackAction::Wait));
+        q.active_finished();
         match q.next_action() {
             PlaybackAction::Rebuffer { .. } => {}
-            PlaybackAction::Wait => {} // acceptable if ahead==1 meets a 1-buffer
-            other => panic!("expected Rebuffer or Wait, got {other:?}"),
+            other => panic!("expected Rebuffer, got {other:?}"),
+        }
+        assert!(q.is_rebuffering());
+        assert!(matches!(q.next_action(), PlaybackAction::Wait));
+        q.enqueue(seg(2, 100));
+        match q.next_action() {
+            PlaybackAction::Resume { segment_id } => assert_eq!(segment_id, 1),
+            other => panic!("expected Resume, got {other:?}"),
+        }
+        assert!(!q.is_rebuffering());
+        assert!(matches!(q.next_action(), PlaybackAction::Wait));
+        assert!(q.mark_active(1));
+    }
+
+    #[test]
+    fn playback_finalized_queue_drains_without_rebuffering() {
+        let mut q = PlaybackQueue::new(2, 1);
+        q.enqueue(seg(0, 100));
+        q.enqueue(seg(1, 100));
+        let _ = q.next_action();
+        assert!(q.mark_active(0));
+        q.finalize();
+        q.active_finished();
+        match q.next_action() {
+            PlaybackAction::Advance { segment_id } => assert_eq!(segment_id, 1),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn playback_zero_buffer_underflow_resumes_after_recovery() {
+        let mut q = PlaybackQueue::new(1, 0);
+        q.enqueue(seg(0, 100));
+        let _ = q.next_action();
+        assert!(q.mark_active(0));
+        q.active_finished();
+        match q.next_action() {
+            PlaybackAction::Rebuffer { .. } => {}
+            other => panic!("expected Rebuffer, got {other:?}"),
+        }
+        assert!(!q.mark_active(1));
+
+        q.enqueue(seg(1, 100));
+        match q.next_action() {
+            PlaybackAction::Resume { segment_id } => assert_eq!(segment_id, 1),
+            other => panic!("expected Resume, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn playback_orders_segments_and_rejects_duplicates() {
+        let mut q = PlaybackQueue::new(2, 1);
+        assert!(q.enqueue(seg(2, 100)));
+        assert!(q.enqueue(seg(0, 100)));
+        assert!(q.enqueue(seg(1, 100)));
+        assert!(!q.enqueue(seg(1, 100)));
+        match q.next_action() {
+            PlaybackAction::Start { segment_ids } => assert_eq!(segment_ids, vec![0, 1]),
+            other => panic!("{other:?}"),
         }
     }
 
@@ -332,7 +495,7 @@ mod tests {
         q.enqueue(seg(0, 100));
         q.finalize();
         let _ = q.next_action();
-        q.mark_active(0);
+        assert!(q.mark_active(0));
         q.active_finished();
         match q.next_action() {
             PlaybackAction::SpeechFinished => {}
