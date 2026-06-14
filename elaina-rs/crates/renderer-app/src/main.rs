@@ -5,6 +5,8 @@
 //! disabled by default; this binary is launched only when the Tauri
 //! supervisor selects the `native_wgpu` backend (Slice 8).
 
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 use std::io::{self, stdin, stdout};
 use std::path::PathBuf;
 use std::process::ExitCode;

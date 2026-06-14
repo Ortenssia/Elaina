@@ -83,6 +83,20 @@ impl GlobalPointer {
             None
         }
     }
+
+    /// Return the current global left-button state where the platform exposes
+    /// it. The native overlay uses this to finish a drag even when click-through
+    /// or window movement prevents a local `MouseInput::Released` event.
+    pub fn left_button_pressed(&self) -> Option<bool> {
+        #[cfg(target_os = "windows")]
+        {
+            return Some(unsafe { GetAsyncKeyState(VK_LBUTTON) } < 0);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            None
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -108,7 +122,11 @@ struct Point {
 #[link(name = "user32")]
 extern "system" {
     fn GetCursorPos(point: *mut Point) -> i32;
+    fn GetAsyncKeyState(key: i32) -> i16;
 }
+
+#[cfg(target_os = "windows")]
+const VK_LBUTTON: i32 = 0x01;
 
 #[cfg(target_os = "linux")]
 type XWindow = std::ffi::c_ulong;

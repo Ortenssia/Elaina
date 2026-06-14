@@ -492,7 +492,10 @@ export function MainWindow() {
   const companionStage = useCompanionStageBinding({
     onStopAudio: handleSpeechStop,
     hasActiveAudio: companionAudio.audioActive,
-    baseControlsVisible,
+    baseControlsVisible:
+      baseControlsVisible
+      || runtimeConfig === null
+      || runtimeConfig.companion.renderer_backend === "native_wgpu",
     buildMark: BUILD_MARK,
     bubbleActionText,
     bubbleText,
@@ -513,7 +516,10 @@ export function MainWindow() {
     micActive,
     motionGroup,
     mouthOpen,
-    nativeRendererActive: runtimeConfig?.companion.renderer_backend === "native_wgpu",
+    // Do not mount the legacy mascot while runtime configuration is still
+    // loading. Native mode otherwise briefly shows both renderers at startup.
+    nativeRendererActive:
+      runtimeConfig === null || runtimeConfig.companion.renderer_backend === "native_wgpu",
     isFullScreenOverlay: showSettings || showPlatform || loadingVisible,
     showSettings: settingsWindowOpen,
     statusText,

@@ -524,6 +524,23 @@ pub fn run() {
                                                     renderer_supervisor::RendererBackend::NativeWgpu,
                                                 ..Default::default()
                                             };
+                                        let native_window_snapshot =
+                                            renderer_supervisor::initial_native_window_snapshot(
+                                                native_window_mode(),
+                                                app_handle
+                                                    .primary_monitor()
+                                                    .ok()
+                                                    .flatten()
+                                                    .map(|monitor| {
+                                                        let work_area = monitor.work_area();
+                                                        (
+                                                            work_area.position.x,
+                                                            work_area.position.y,
+                                                            work_area.size.width,
+                                                            work_area.size.height,
+                                                        )
+                                                    }),
+                                            );
                                         tauri::async_runtime::spawn(
                                             renderer_supervisor::supervise_native_window(
                                                 supervisor_config,
@@ -541,14 +558,7 @@ pub fn run() {
                                                             mood: "Normal".into(),
                                                             visible: true,
                                                         },
-                                                    window:
-                                                        elaina_render_protocol::snapshot::WindowSnapshot {
-                                                            mode: native_window_mode().into(),
-                                                            anchor_x: 0,
-                                                            anchor_y: 0,
-                                                            width: 720,
-                                                            height: 720,
-                                                        },
+                                                    window: native_window_snapshot,
                                                     speech: None,
                                                 },
                                                 app_handle.clone(),
@@ -602,12 +612,11 @@ pub fn run() {
                                 }
                             }
 
-                            // Start background window hit-test compositor loop
-                            if config.companion.native_renderer_selected() {
-                                tracing::info!(
-                                    "native renderer selected; legacy Web hit-test compositor disabled"
-                                );
-                            } else if let Some(window) = app_handle.get_webview_window("main") {
+                            // Keep the Web control shell interactive in every
+                            // renderer mode. In native mode the legacy mascot is
+                            // not mounted, so this loop only owns Web UI regions
+                            // while transparent empty space remains click-through.
+                            if let Some(window) = app_handle.get_webview_window("main") {
                                 let app_handle_for_loop = app_handle.clone();
                                 tauri::async_runtime::spawn(async move {
                                     loop {

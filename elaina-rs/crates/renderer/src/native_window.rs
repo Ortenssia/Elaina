@@ -208,14 +208,10 @@ struct GpuRenderer {
     view_buffer: wgpu::Buffer,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    /// Per-blend-mode render pipeline. Built once at init for every
-    /// `BlendMode` the renderer can express with fixed-function blend
-    /// (Normal, Multiply, Screen, Darken, Lighten); the remaining PSD
-    /// modes (Overlay/HardLight/SoftLight/ColorDodge/ColorBurn/
-    /// Difference/Exclusion/Hue/Saturation/Color/Luminosity) require
-    /// conditional/non-linear math that fixed-function blend cannot
-    /// express, so they map to the Normal pipeline as a documented
-    /// degradation rather than rendering incorrectly.
+    /// Per-blend-mode pipeline map. Non-Normal modes currently use the Normal
+    /// blend state until the renderer owns an offscreen character-composition
+    /// pass; applying them directly against a transparent swapchain uses the
+    /// desktop as the backdrop and corrupts production layers.
     pipelines: std::collections::HashMap<elaina_render_bundle::BlendMode, wgpu::RenderPipeline>,
     sprites: Vec<Sprite>,
     bubble: Option<Sprite>,
@@ -286,18 +282,12 @@ impl GpuRenderer {
             .find(wgpu::TextureFormat::is_srgb)
             .or_else(|| capabilities.formats.first().copied())
             .ok_or_else(|| NativeWindowError::Gpu("surface exposes no formats".into()))?;
-        let alpha_mode = capabilities
-            .alpha_modes
-            .iter()
-            .copied()
-            .find(|mode| {
-                matches!(
-                    mode,
-                    wgpu::CompositeAlphaMode::PreMultiplied
-                        | wgpu::CompositeAlphaMode::PostMultiplied
-                )
-            })
-            .unwrap_or(wgpu::CompositeAlphaMode::Auto);
+        let alpha_mode = select_transparent_alpha_mode(&capabilities.alpha_modes).ok_or_else(|| {
+            NativeWindowError::Gpu(format!(
+                "surface does not support premultiplied transparent compositing; available alpha modes: {:?}",
+                capabilities.alpha_modes
+            ))
+        })?;
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -1241,6 +1231,8 @@ struct NativeApp {
     drag_policy: DragPolicy,
     cursor_canvas: Option<CanvasPoint>,
     drag_window_origin: Option<PhysicalPosition<i32>>,
+    drag_pointer_origin: Option<PhysicalPosition<i32>>,
+    drag_canvas_origin: Option<CanvasPoint>,
     pointer: GlobalPointer,
     window_mode: String,
     cursor_hittest: bool,
@@ -1286,6 +1278,8 @@ impl NativeApp {
             drag_policy: DragPolicy::default(),
             cursor_canvas: None,
             drag_window_origin: None,
+            drag_pointer_origin: None,
+            drag_canvas_origin: None,
             pointer: GlobalPointer::new(session),
             window_mode: match session {
                 DisplaySession::Windows | DisplaySession::LinuxX11 => "overlay",
@@ -1366,29 +1360,67 @@ impl NativeApp {
         }
     }
 
-    fn begin_platform_drag(&mut self, window: &Window, started: InputEvent) {
+    fn begin_platform_drag(&mut self, started: InputEvent) {
         self.emit_input(started);
-        let before = window.outer_position().ok().or(self.drag_window_origin);
-        match window.drag_window() {
-            Ok(()) => {
-                if let (Some(before), Ok(after)) = (before, window.outer_position()) {
-                    let delta_x = after.x.saturating_sub(before.x);
-                    let delta_y = after.y.saturating_sub(before.y);
-                    if delta_x != 0 || delta_y != 0 {
-                        self.emit_input(InputEvent::DragMoved { delta_x, delta_y });
-                    }
-                }
-            }
-            Err(error) => {
-                self.event_sink
-                    .fault(&format!("native window drag unavailable: {error}"), true);
+    }
+
+    fn drive_window_drag(&mut self, window: &Window) {
+        if !self.drag_state.is_active() {
+            return;
+        }
+
+        if self.pointer.left_button_pressed() == Some(false) {
+            self.finish_window_drag();
+            return;
+        }
+
+        let (Some(window_origin), Some(pointer_origin), Some(canvas_origin), Some(pointer)) = (
+            self.drag_window_origin,
+            self.drag_pointer_origin,
+            self.drag_canvas_origin,
+            self.pointer.position(),
+        ) else {
+            return;
+        };
+        let delta_x = pointer.x.saturating_sub(pointer_origin.x);
+        let delta_y = pointer.y.saturating_sub(pointer_origin.y);
+        let synthetic_point = CanvasPoint {
+            x: canvas_origin.x + delta_x as f32,
+            y: canvas_origin.y + delta_y as f32,
+        };
+        if let Some(event) = self.drag_state.on_move(synthetic_point, self.drag_policy) {
+            if matches!(event, InputEvent::DragStarted { .. }) {
+                self.begin_platform_drag(event);
+            } else {
+                self.emit_input(event);
             }
         }
-        let final_point = self.cursor_canvas.unwrap_or(CanvasPoint { x: 0.0, y: 0.0 });
+        if self.drag_state.is_dragging() {
+            window.set_outer_position(PhysicalPosition::new(
+                window_origin.x.saturating_add(delta_x),
+                window_origin.y.saturating_add(delta_y),
+            ));
+        }
+    }
+
+    fn finish_window_drag(&mut self) {
+        let final_point = match (
+            self.drag_canvas_origin,
+            self.drag_pointer_origin,
+            self.pointer.position(),
+        ) {
+            (Some(origin), Some(pointer_origin), Some(pointer)) => CanvasPoint {
+                x: origin.x + pointer.x.saturating_sub(pointer_origin.x) as f32,
+                y: origin.y + pointer.y.saturating_sub(pointer_origin.y) as f32,
+            },
+            _ => self.cursor_canvas.unwrap_or(CanvasPoint { x: 0.0, y: 0.0 }),
+        };
         if let Some(finished) = self.drag_state.on_release(final_point) {
             self.emit_input(finished);
         }
         self.drag_window_origin = None;
+        self.drag_pointer_origin = None;
+        self.drag_canvas_origin = None;
     }
 
     fn show_bubble(&mut self, window: &Window, bubble: Bubble) {
@@ -1669,6 +1701,7 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
             .with_title("Elaina Native Renderer")
             .with_inner_size(LogicalSize::new(720.0, 720.0))
             .with_transparent(true)
+            .with_visible(false)
             .with_decorations(false)
             .with_resizable(true)
             .with_window_level(WindowLevel::AlwaysOnTop);
@@ -1955,16 +1988,6 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_canvas =
                     surface_to_canvas(position, window.inner_size(), self.canvas_size());
-                let Some(point) = self.cursor_canvas else {
-                    return;
-                };
-                if let Some(event) = self.drag_state.on_move(point, self.drag_policy) {
-                    if matches!(event, InputEvent::DragStarted { .. }) {
-                        self.begin_platform_drag(&window, event);
-                    } else {
-                        self.emit_input(event);
-                    }
-                }
             }
             WindowEvent::MouseInput {
                 state,
@@ -1980,20 +2003,20 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
                             let _ = self.drag_state.on_press(point, tester, self.drag_policy);
                             if self.drag_state.is_active() {
                                 self.drag_window_origin = window.outer_position().ok();
+                                self.drag_pointer_origin = self.pointer.position();
+                                self.drag_canvas_origin = Some(point);
                             }
                         }
                     }
                     ElementState::Released => {
-                        if let Some(event) = self.drag_state.on_release(point) {
-                            self.emit_input(event);
-                        }
-                        self.drag_window_origin = None;
+                        self.finish_window_drag();
                     }
                 }
             }
             WindowEvent::Focused(false) => {
-                self.drag_state.cancel();
-                self.drag_window_origin = None;
+                if self.pointer.left_button_pressed() == Some(false) {
+                    self.finish_window_drag();
+                }
             }
             WindowEvent::RedrawRequested => {
                 if !self.needs_redraw {
@@ -2030,6 +2053,7 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
             }
         }
         if let Some(window) = self.window.clone() {
+            self.drive_window_drag(&window);
             self.poll_speech(&window);
             self.tick_animation(&window);
         }
@@ -2175,7 +2199,11 @@ fn resolve_texture_path(cache_dir: &Path, reference: &str) -> PathBuf {
 fn preferred_backends() -> wgpu::Backends {
     #[cfg(target_os = "windows")]
     {
-        return wgpu::Backends::DX12;
+        // wgpu's DX12 HWND surface exposes only CompositeAlphaMode::Opaque.
+        // A transparent top-level overlay therefore requires Vulkan WSI on
+        // Windows; failing to initialize is safer than presenting a black
+        // opaque rectangle over the desktop.
+        return wgpu::Backends::VULKAN;
     }
     #[cfg(target_os = "linux")]
     {
@@ -2185,6 +2213,14 @@ fn preferred_backends() -> wgpu::Backends {
     {
         wgpu::Backends::PRIMARY
     }
+}
+
+fn select_transparent_alpha_mode(
+    modes: &[wgpu::CompositeAlphaMode],
+) -> Option<wgpu::CompositeAlphaMode> {
+    modes
+        .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
+        .then_some(wgpu::CompositeAlphaMode::PreMultiplied)
 }
 
 fn map_backend(backend: wgpu::Backend) -> GpuBackend {
@@ -2255,13 +2291,11 @@ fn make_sprite_pipeline(
 /// `One / OneMinusSrcAlpha` so layer compositing stays correct regardless of
 /// the RGB blend.
 ///
-/// Only Normal/Multiply/Screen/Darken/Lighten have exact fixed-function blend
-/// equations; other PSD modes (Overlay, HardLight, SoftLight, ColorDodge,
-/// ColorBurn, Difference, Exclusion, and the four non-separable Hue/Saturation/
-/// Color/Luminosity) require conditional or non-linear math and are not
-/// expressible with `BlendFactor`/`BlendOperation`, so they fall back to
-/// Normal. This keeps the public 15-mode enum wired end-to-end while degrading
-/// the un-implementable modes visibly rather than silently guessing.
+/// PSD blend modes require an isolated model-composition backdrop before the
+/// final transparent-window composite. Until that offscreen pass lands, every
+/// non-Normal mode degrades to Normal: applying Multiply directly against the
+/// transparent desktop surface produced large black regions in the production
+/// back-hair layer.
 fn blend_state_for(mode: elaina_render_bundle::BlendMode) -> wgpu::BlendState {
     use elaina_render_bundle::BlendMode;
     let (src, dst, op) = match mode {
@@ -2271,32 +2305,14 @@ fn blend_state_for(mode: elaina_render_bundle::BlendMode) -> wgpu::BlendState {
             wgpu::BlendFactor::OneMinusSrcAlpha,
             wgpu::BlendOperation::Add,
         ),
-        // out = S*D (S already premultiplied, so S carries Sa) + D*(1-Sa)
-        BlendMode::Multiply => (
-            wgpu::BlendFactor::Dst,
-            wgpu::BlendFactor::OneMinusSrcAlpha,
-            wgpu::BlendOperation::Add,
-        ),
-        // out = S + D*(1-S)  (screen on premultiplied S)
-        BlendMode::Screen => (
-            wgpu::BlendFactor::One,
-            wgpu::BlendFactor::OneMinusSrc,
-            wgpu::BlendOperation::Add,
-        ),
-        // out = min(S, D) per channel
-        BlendMode::Darken => (
-            wgpu::BlendFactor::One,
-            wgpu::BlendFactor::One,
-            wgpu::BlendOperation::Min,
-        ),
-        // out = max(S, D) per channel
-        BlendMode::Lighten => (
-            wgpu::BlendFactor::One,
-            wgpu::BlendFactor::One,
-            wgpu::BlendOperation::Max,
-        ),
-        // Fixed-function blend cannot express these; degrade to Normal.
-        BlendMode::Overlay
+        // Direct surface blending has the desktop/transparent swapchain as the
+        // backdrop rather than the already-composited character. Degrade until
+        // the renderer owns an offscreen model-composition pass.
+        BlendMode::Multiply
+        | BlendMode::Screen
+        | BlendMode::Darken
+        | BlendMode::Lighten
+        | BlendMode::Overlay
         | BlendMode::ColorDodge
         | BlendMode::ColorBurn
         | BlendMode::HardLight
@@ -2330,7 +2346,10 @@ fn blend_state_for(mode: elaina_render_bundle::BlendMode) -> wgpu::BlendState {
 
 #[cfg(test)]
 mod tests {
-    use super::premultiply_rgba_in_place;
+    use super::{
+        blend_state_for, preferred_backends, premultiply_rgba_in_place,
+        select_transparent_alpha_mode,
+    };
 
     #[test]
     fn premultiply_opaque_pixel_is_unchanged() {
@@ -2362,5 +2381,38 @@ mod tests {
         premultiply_rgba_in_place(&mut buf);
         assert_eq!(buf[3], 64);
         assert_eq!(buf[7], 200);
+    }
+
+    #[test]
+    fn transparent_surface_requires_premultiplied_alpha_mode() {
+        assert_eq!(
+            select_transparent_alpha_mode(&[
+                wgpu::CompositeAlphaMode::Opaque,
+                wgpu::CompositeAlphaMode::Inherit,
+                wgpu::CompositeAlphaMode::PostMultiplied,
+            ]),
+            None
+        );
+        assert_eq!(
+            select_transparent_alpha_mode(&[
+                wgpu::CompositeAlphaMode::Opaque,
+                wgpu::CompositeAlphaMode::PreMultiplied,
+            ]),
+            Some(wgpu::CompositeAlphaMode::PreMultiplied)
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_transparent_overlay_uses_vulkan() {
+        assert_eq!(preferred_backends(), wgpu::Backends::VULKAN);
+    }
+
+    #[test]
+    fn non_normal_blend_degrades_until_offscreen_composition_exists() {
+        assert_eq!(
+            blend_state_for(elaina_render_bundle::BlendMode::Multiply),
+            blend_state_for(elaina_render_bundle::BlendMode::Normal)
+        );
     }
 }

@@ -566,7 +566,7 @@ export default function CompanionStage(props: CompanionStageProps) {
       </DraggableWrapper>
       )}
 
-      {!mascotOnlyCapture && (
+      {!mascotOnlyCapture && !nativeRendererActive && (
       <DraggableWrapper
         id="bubble"
         baseRect={baseRects.bubble}

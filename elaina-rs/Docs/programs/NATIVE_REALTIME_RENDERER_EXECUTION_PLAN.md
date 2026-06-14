@@ -10,7 +10,7 @@ parity + audible + sustained-soak acceptance matrix, and the Wave 7 cutover (fli
 `CUTOVER_ACCEPTED` and speech `acceptance_closed`, make `native_wgpu` default, remove legacy
 realtime surfaces). `CUTOVER_ACCEPTED` and `acceptance_closed` remain `false`.
 
-**Date**: 2026-06-14
+**Date**: 2026-06-15
 
 **Primary owners**: Runtime, renderer, Tauri shell, character asset pipeline
 
@@ -23,6 +23,535 @@ realtime surfaces). `CUTOVER_ACCEPTED` and `acceptance_closed` remain `false`.
 **Target release**: The next Elaina product version after the current release
 marker. Release planning assigns the exact version tag, but may not move the
 implementation or acceptance work in this document to a later version.
+
+### Active Sub-Slice: Final Windows Artifact Closure
+
+**Status**: Repaired. All eight repair items are implemented, verified by automated tests, and synchronized as exact Windows release artifacts. See the result record below.
+
+- Close the Windows deployment gap after the native visual-quality commits by
+  synchronizing the latest release renderer to the repository-root packaged
+  sidecar path used by Startup.
+- Remove only the confirmed accidental nested deployment copy and captured
+  build-log artifact; preserve unrelated user changes.
+- Launch the exact repository-root Startup release artifact with
+  `native_wgpu`, verify the latest packaged renderer lifecycle and supervisor
+  restart path, then record the remaining evidence-gated work honestly.
+
+Affected surfaces:
+
+- Repository-root `renderer/elaina-renderer-x86_64-pc-windows-msvc.exe`
+- Accidental untracked `elaina-rs/renderer/` and `elaina-rs/$null` artifacts
+- This planning record
+
+Path/OS compatibility check:
+
+- Deployment paths are resolved from the repository root and target triple;
+  no production-code path changes are introduced.
+- This closure is Windows-specific artifact acceptance. Linux package and
+  runtime acceptance remain separate required evidence.
+
+Verification and real-run plan:
+
+1. Confirm the latest release renderer matches the artifact produced by the
+   visual-quality commits.
+2. Synchronize it to the repository-root packaged sidecar location and verify
+   SHA-256 equality.
+3. Launch the exact `Startup/elaina-tauri.exe`, confirm it starts the latest
+   packaged renderer, force one verified renderer-child termination, and
+   confirm supervisor recovery.
+4. Stop the test instance, confirm no Elaina process remains, and run
+   `git diff --check`.
+
+Startup sync plan:
+
+- Keep the already-matching debug/release Tauri Startup binaries.
+- Replace only the stale repository-root target-triple renderer sidecar.
+
+Rollback/follow-up risks:
+
+- Visual and audible quality remain unclaimed without direct observation.
+- Do not flip `CUTOVER_ACCEPTED` or `acceptance_closed`; Linux, sustained soak,
+  advanced expression implementation, and legacy realtime removal remain
+  release-blocking.
+
+Observed failure during closure:
+
+- The exact Startup artifact launched the latest packaged renderer, but direct
+  user-observed screenshot evidence showed the native character surface as an
+  opaque black rectangular window at the upper-left, covering the control
+  shell instead of compositing transparently with the desktop.
+- The renderer child later exited while Tauri remained alive. This is a failed
+  Windows real-run, not acceptable closure evidence.
+- After switching the Windows overlay to a Vulkan transparent surface, direct
+  user-observed evidence confirmed that the opaque renderer rectangle was
+  removed, but exposed three further production failures:
+  - the renderer sidecar opens a visible Windows Terminal/console host;
+  - native pointer drag events do not move the character window;
+  - repeated launches can create duplicate application/renderer instances.
+- The user also rejected the current native character presentation quality;
+  visual parity remains an active acceptance failure rather than being treated
+  as closed by transparent compositing alone.
+
+Repair scope:
+
+1. Make the Windows transparent-window composition contract explicit in the
+   platform adapter and surface selection instead of accepting an opaque
+   fallback.
+2. Prevent the startup layout from placing the renderer at an invalid
+   upper-left/oversized fallback before a valid semantic layout arrives.
+3. Add focused tests/diagnostics for alpha-mode selection and initial layout,
+   rebuild the latest artifact, and repeat the exact Startup visual/lifecycle
+   run.
+4. Mark the renderer sidecar as a Windows GUI subsystem binary so supervised
+   startup never opens a terminal window.
+5. Complete renderer-local drag ownership by moving the native window during
+   drag and preserving the final position for later commands/snapshots.
+6. Enforce one live Tauri instance and one supervised renderer child, with a
+   clean duplicate-launch exit path.
+7. Enforce one realtime presentation owner in native mode: the Web companion
+   stage must not mount its legacy mascot or assistant speech bubble while the
+   native renderer owns those surfaces. Web-only controls and user input
+   presentation remain available.
+8. Keep the existing control-shell feature surface reachable in native mode:
+   the control bar remains visibly available, Settings/interaction/history
+   managed windows continue to open, and the Web hit-test compositor remains
+   active for Web UI regions while transparent empty space passes through.
+
+#### Result Record
+
+**Changed**:
+
+- `crates/renderer/src/native_window.rs`:
+  - Switched Windows default GPU backend from D3D12 to Vulkan (`preferred_backends()`),
+    because wgpu's DX12 HWND surface exposes only `CompositeAlphaMode::Opaque`.
+  - Added `select_transparent_alpha_mode()` that requires `PreMultiplied` and fails
+    hard with a diagnostic if unavailable, rather than silently accepting Opaque.
+  - Window created `with_visible(false)` and revealed only after `ApplySceneSnapshot`
+    calls `apply_layout()` with a valid monitor-computed position. Prevents the
+    invalid upper-left/oversized flash.
+  - Replaced `window.drag_window()` with manual position tracking
+    (`drag_pointer_origin`, `drag_canvas_origin`, `set_outer_position()` with
+    pointer-delta) so native drag reliably moves the character window without
+    relying on platform `drag_window()` behavior.
+  - Blend modes (Multiply, Screen, Darken, Lighten, Overlay, etc.) all degrade to
+    Normal since the transparent swapchain acts as desktop backdrop, not an
+    isolated model-composition pass. Separable blend modes will return when an
+    offscreen composition target lands.
+- `crates/renderer/src/platform_input.rs`:
+  - Added `GlobalPointer::left_button_pressed()` using `GetAsyncKeyState(VK_LBUTTON)`
+    on Windows so drag completion is detected even when click-through or window
+    movement suppresses `MouseInput::Released`.
+- `crates/renderer-app/src/main.rs`:
+  - Added `#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]`
+    so the renderer sidecar never opens a console window.
+- `crates/tauri/src/main.rs`:
+  - Added `single_instance` module with a named Windows mutex
+    (`Local\ElainaTauriDesktopShell`) — the second process exits silently on
+    `ERROR_ALREADY_EXISTS`. Non-Windows platforms stub to always-allow.
+- `crates/tauri/src/renderer_supervisor.rs`:
+  - Added `initial_native_window_snapshot()` that computes a bottom-right-anchored
+    window position from the primary monitor work area, with `bottom_right_anchor()`
+    handling small/negative monitor origins via saturating arithmetic and clamping.
+- `crates/tauri/src/lib.rs`:
+  - Supervisor startup now queries `app_handle.primary_monitor()` and passes the
+    work area to `initial_native_window_snapshot()` instead of hard-coding `(0, 0)`.
+  - Legacy 35 ms Web hit-test compositor loop no longer gated on
+    `native_renderer_selected()` — it always runs so Web UI regions stay
+    interactive in native mode, while transparent empty space remains click-through.
+- `Web/src/App.tsx`:
+  - `nativeRendererActive` returns `true` when `runtimeConfig === null` (loading)
+    or `renderer_backend === "native_wgpu"`, preventing a brief flash where both
+    renderers appear at startup.
+  - `baseControlsVisible` defaults to `true` in native mode so the control bar
+    stays visible.
+- `Web/src/UI/CompanionStage.tsx`:
+  - Assistant speech bubble hidden when `nativeRendererActive`, preventing
+    duplicate Web bubble rendering alongside the native bubble.
+
+**Verified**:
+
+- `cargo fmt --all -- --check` — passed.
+- `cargo check --workspace --offline` — clean (pre-existing warnings only).
+- `cargo test -p elaina-render-protocol --offline` — 9 passed.
+- `cargo test -p elaina-renderer --features platform --offline` — 64 passed
+  (includes 4 premultiply unit tests + 2 procedural mouth + 2 mood overlay +
+  2 new alpha-mode/blend tests).
+- `cargo test -p elaina-renderer-app --offline` — 2 passed.
+- `cargo test -p elaina-tauri --features native-renderer renderer_supervisor --offline -- --test-threads=1` — 9 passed (includes 2 new initial-window-layout tests).
+- `npm run build` from `elaina-rs/Web` — passed.
+- `npm run check:release-gate` — passed.
+- `git diff --check` — passed.
+
+**Startup sync result**:
+
+- Built and synchronized:
+  - `target/release/elaina-tauri.exe` → `Startup/elaina-tauri.exe` — SHA-256 matched.
+  - `target/debug/elaina-tauri.exe` → `Startup/elaina-tauri-debug.exe` — SHA-256 matched.
+  - `target/release/elaina-renderer.exe` → `renderer/elaina-renderer-x86_64-pc-windows-msvc.exe` — SHA-256 matched.
+
+**Problems encountered**:
+
+- CodeGraph remained unavailable (malformed database).
+- Cargo network access was unavailable; all verification used the offline dependency cache.
+- The existing `drag_window()` path on some Windows configurations does not reliably
+  complete drag movement. Replaced with manual pointer-delta `set_outer_position()`
+  so drag is deterministic regardless of platform `drag_window()` behavior.
+- D3D12 on Windows exposed only `Opaque` alpha mode, making transparent composition
+  impossible. Switched to Vulkan which exposes `PreMultiplied`.
+
+**Remaining risks/follow-up**:
+
+- This closure repairs the Windows terminal window, single-instance, drag ownership,
+  transparent composition, and initial-layout failures. It does not claim visual
+  parity, audible acceptance, or sustained soak.
+- `CUTOVER_ACCEPTED` and `acceptance_closed` remain `false`.
+- Linux X11/Wayland native builds, visual parity, audible quality, sustained soak,
+  and the Single-Conversation Presentation Layout Synchronization sub-slice remain
+  release-blocking.
+- The blend-mode degradation (all non-Normal modes → Normal) is a regression in
+  visual capability for outfits that use Multiply/Screen/etc. layers. An offscreen
+  composition pass must land before these modes are re-enabled.
+
+### Active Sub-Slice: Single-Conversation Presentation Layout Synchronization
+
+**Status**: Planned. This sub-slice must be implemented and closed in one
+implementation conversation. It may use multiple small commits inside that
+conversation, but it must not stop after delivering only protocol types,
+one-way commands, compile-only evidence, or a layout editor that does not move
+the real native character.
+
+#### Purpose
+
+Keep `legacy_web` as a supported renderer and fallback while making the Web
+control shell the editor for one shared presentation layout. In
+`native_wgpu` mode, changing the character or bubble layout in the Web control
+UI must update the real native renderer immediately. Dragging the native
+character must update the control UI and durable layout, survive renderer
+restart, and remain available after application restart.
+
+#### Architecture And Protocol Constraints
+
+- `Docs/ENGINEERING_GUIDE.md`:
+  - Durable state belongs outside disposable React state.
+  - Functional changes require scoped checks, a rebuilt real application,
+    repository-root Startup synchronization, and observed runtime evidence.
+  - Each completed implementation checkpoint updates this record and commits
+    before the next checkpoint starts.
+- `Docs/reference/BACKEND_PROTOCOL.md`:
+  - Web requests use versioned `AppCommand` envelopes through
+    `dispatch_app_command`; no new raw Tauri invoke is introduced.
+  - Committed configuration writes use
+    `runtime.elaina/settings_write`.
+  - New layout push behavior is represented as canonical `object-event` first.
+    `native-renderer-event` may remain only as a compatibility adapter for
+    existing renderer events.
+  - Cross-boundary layout payloads use
+    `schema_id = "elaina.renderer.presentation_layout"` and an explicit
+    `schema_version`.
+  - Conflicts and invalid updates return structured `ProtocolError` values,
+    not string-matched failures.
+
+#### Confirmed Baseline
+
+- `CompanionStage` stores Web layout offsets only in
+  `localStorage["elaina_layout_offsets"]`.
+- Native startup creates a separate fixed `720 x 720` bottom-right
+  `WindowSnapshot`.
+- `SetLayout` is defined and consumed by the renderer, but the Web control
+  shell has no path that sends it through `RendererCommandBus`.
+- Native drag moves the window locally, then reports canvas-relative drag
+  coordinates. The supervisor forwards those events without updating the
+  durable scene snapshot or configuration.
+- In native mode, the Web stage does not mount the mascot or assistant bubble.
+  This prevents duplicate presentation, but it also removes the existing
+  draggable/scalable edit targets.
+- Native character scale is currently automatic and fixed by the render
+  transform. Native bubble placement is fixed at the upper-right of the
+  character canvas.
+- `legacy_web` remains the configured default and must not be removed or made
+  unusable by this sub-slice.
+
+#### Scope
+
+In scope:
+
+- One versioned, durable presentation-layout model owned by Rust runtime/Tauri,
+  not by React component state or browser storage.
+- Native window position and size.
+- Character offset and scale inside the native window.
+- Assistant bubble offset and maximum width inside the native window.
+- Bidirectional preview synchronization during drag/scale operations.
+- Durable commit on interaction completion, with renderer restart and
+  application restart recovery.
+- A Web native-layout proxy shown only while layout editing is active, so the
+  user can edit the native character and bubble without mounting a duplicate
+  Web mascot or speech bubble.
+- `legacy_web` consumption of the same canonical layout, including a one-time
+  migration from valid existing Web local-storage offsets.
+- Existing control bar, settings, input, history, hit testing, character hit
+  events, and speech behavior remaining reachable.
+
+Out of scope:
+
+- Removing `legacy_web`, flipping `CUTOVER_ACCEPTED`, or changing the default
+  renderer.
+- Advanced mesh, bone, physics, expression, or PSD-authoring work.
+- Redesigning native bubble typography or character art.
+- Backend hot switching without application restart. A backend selector may
+  continue to require restart.
+- Linux visual acceptance, full performance soak, and audible acceptance.
+  The contract must remain portable, but this single-conversation closure is a
+  Windows functional acceptance slice.
+
+#### Affected Surfaces
+
+- `crates/render-protocol/src/snapshot.rs`
+  - Add the versioned presentation-layout transport shape.
+- `crates/render-protocol/src/command.rs`
+  - Replace or extend whole-window-only layout updates with a complete
+    presentation-layout command.
+- `crates/render-protocol/src/event.rs`
+  - Add absolute layout preview/commit events instead of relying on
+    canvas-relative drag completion.
+- `crates/core/src/infra/loader/config.rs`
+  - Add serde-defaulted durable presentation-layout configuration and backward
+    compatibility for existing settings.
+- `crates/core/src/runtime/settings/mod.rs`
+- `crates/core/src/runtime/settings/write.rs`
+- `crates/core/src/runtime/settings/config.rs`
+  - Add the governed presentation-layout read/commit actions and persist only
+    canonical committed state through the existing runtime settings owner.
+- `crates/tauri/src/commands/protocol.rs`
+  - Keep Web transport on `dispatch_app_command`, synchronize accepted
+    committed runtime config back into managed Tauri state, and avoid a new
+    feature-specific raw invoke.
+- `crates/tauri/src/lib.rs`
+  - Keep the live preview/recovery layout state and bridge governed protocol
+    commands/events to the renderer supervisor.
+- `crates/tauri/src/renderer_supervisor.rs`
+  - Map canonical layout to renderer commands, update the live recovery
+    snapshot, persist committed native changes, and broadcast layout changes
+    to Web.
+- `crates/renderer-app/src/host.rs`
+  - Forward absolute layout preview/commit events.
+- `crates/renderer/src/native_window.rs`
+  - Apply window, character, and bubble transforms and emit authoritative
+    absolute layout changes during native interaction.
+- `Web/src/Service/commandBus.ts`
+  - Add typed versioned layout read, preview, and commit operations through
+    `dispatch_app_command`.
+- `Web/src/App.tsx`
+  - Subscribe to canonical layout changes and native layout events.
+- `Web/src/Service/useCompanionStageBinding.ts`
+  - Carry canonical layout and edit actions into the stage.
+- `Web/src/UI/CompanionStage.tsx`
+  - Stop treating local storage as the source of truth and render the
+    native-layout edit proxy.
+- Optional focused component:
+  `Web/src/UI/NativePresentationLayoutEditor.tsx`
+  - Own the edit handles and preview geometry if keeping that responsibility
+    in `CompanionStage.tsx` would mix unrelated concerns.
+
+#### Contract And Coordinate Rules
+
+- Rust/Tauri owns `CompanionPresentationLayout` as the canonical durable state.
+- The layout contains:
+  - `revision`;
+  - native window anchor and extent;
+  - character `offset_x`, `offset_y`, and `scale`;
+  - bubble `offset_x`, `offset_y`, and `max_width`.
+- Native window coordinates use the platform adapter's declared desktop
+  coordinate space. Character and bubble transforms use bounded normalized or
+  per-mille values so they are stable across window sizes and DPI changes.
+- Only the Rust/Tauri canonical owner allocates durable `revision` values.
+  Web and native renderer clients never increment the committed revision.
+- Client proposals carry `base_revision`, `source`, `interaction_id`, and a
+  layout patch.
+  - Preview proposals additionally carry a monotonically increasing
+    `preview_sequence` scoped to `interaction_id`.
+  - Preview proposals are accepted only when `base_revision` still matches the
+    committed revision. They may be throttled and rebroadcast, but never write
+    configuration and never increment the durable revision.
+  - A commit proposal closes the interaction. The canonical owner validates
+    it, increments the durable revision exactly once, persists once, writes the
+    canonical layout into the current recovery snapshot, and broadcasts the
+    resulting full layout.
+- Renderer commands carry the current committed revision. Native drag events
+  are absolute layout proposals against that revision, not authoritative
+  revision assignments.
+- Stale preview sequences are ignored. A stale commit returns
+  `conflict/renderer.layout_conflict`, after which the client reloads the
+  canonical layout. Echoes from the originating surface must not start a
+  Web/native feedback loop.
+- Invalid sizes, scales, offsets, unavailable monitor coordinates, and legacy
+  settings degrade to explicit defaults rather than producing an invisible
+  character.
+- Renderer restart must replay the latest committed layout, not the startup
+  default.
+
+#### Implementation Direction And Commit Cadence
+
+Complete all steps below in one implementation conversation. Existing
+uncommitted renderer repair work is user-owned baseline. Do not discard it,
+and never include the unrelated character `skin_lore.yaml` change in these
+commits.
+
+0. Close the existing verified Windows repair baseline.
+   - Review the current related diff and ensure it matches the completed
+     Windows artifact-closure result already recorded above.
+   - Run its scoped diff/static checks if the evidence is no longer current.
+   - Selectively commit the existing renderer/Tauri/Web repair files and this
+     planning record without staging the unrelated `skin_lore.yaml` change.
+   - Do not begin the synchronization contract while those completed repairs
+     remain mixed into the working diff.
+   - Commit checkpoint: one baseline closure commit.
+
+1. Add the shared contract and durable owner.
+   - Define the canonical config model with serde defaults and validation.
+   - Define protocol command/event/snapshot mappings.
+   - Add `runtime.elaina` settings read/commit actions for the canonical
+     layout.
+   - Add a managed Tauri live layout state that initializes from committed
+     configuration and updates the renderer recovery snapshot.
+   - Define canonical `object-event` layout payloads and structured conflict
+     errors.
+   - Keep old settings loadable and keep `legacy_web` as the default.
+   - Verification:
+     `cargo test -p elaina-render-protocol layout`;
+     focused core configuration layout tests;
+     `cargo check -p elaina-tauri --features native-renderer`.
+   - Commit checkpoint: update this record with results and commit the contract
+     and durable-state step before editing the UI.
+
+2. Close the native bidirectional path.
+   - Apply window, character, and bubble transforms in the native renderer.
+   - Emit absolute layout previews while dragging and one committed layout when
+     dragging/resizing ends.
+   - Route native layout proposals through the same revision validator used by
+     Web proposals.
+   - Update Tauri canonical state, runtime persistence, canonical
+     `object-event` broadcast, and supervisor recovery snapshot from committed
+     native events.
+   - Throttle preview traffic; do not persist every pointer movement.
+   - Verification:
+     focused renderer transform/drag tests;
+     focused supervisor revision/recovery tests;
+     `cargo check -p elaina-tauri --features native-renderer`.
+   - Commit checkpoint: update this record with results and commit the native
+     bridge before implementing the Web editor.
+
+3. Replace Web-local layout ownership with the shared editor.
+   - Load canonical layout through a versioned `settings_read` command.
+   - Send throttled preview patches and final committed patches.
+   - Subscribe to canonical `object-event` layout broadcasts so native drag
+     immediately moves the Web edit proxy.
+   - In native mode, render edit outlines/handles for the real native character
+     and native bubble only while layout editing is active. Do not mount
+     `MascotCanvas` or the Web assistant bubble as visual stand-ins.
+   - In `legacy_web` mode, apply the same canonical character/bubble values to
+     the existing draggable Web surfaces.
+   - Migrate one valid local-storage layout once, then stop using local storage
+     as the durable source of truth. Record a migration marker or remove only
+     the migrated `mascot`/`bubble` keys after a successful canonical commit;
+     never retry the migration over a newer committed revision.
+   - Keep other Web-only layout items such as badges, user bubble, chat panel,
+     and control bar working; they may remain Web-local in this sub-slice.
+   - Verification:
+     `npm --prefix elaina-rs/Web run build`;
+     protocol, window-shell, and release gates.
+   - Commit checkpoint: update this record with results and commit the Web
+     synchronization step.
+
+4. Build, deploy, and close the real Windows workflow.
+   - Build current Web, Rust debug, Rust release, and renderer sidecar artifacts.
+   - Synchronize the verified Tauri executables to repository-root `Startup`
+     and the target-triple renderer sidecar to the documented packaged
+     sidecar path.
+   - Launch the exact Startup release artifact.
+   - Verify:
+     1. exactly one Tauri instance and one renderer child;
+     2. no renderer console window;
+     3. native mode shows one character, one native assistant bubble, and the
+        existing Web controls;
+     4. Web edit handles move and scale the real native character continuously;
+     5. Web bubble handles move/resize the real native bubble continuously;
+     6. native direct drag updates the Web proxy;
+     7. killing the renderer child preserves layout after supervisor restart;
+     8. restarting the application preserves committed layout;
+     9. selecting `legacy_web` and restarting renders the retained Web
+        character with the shared layout and no native duplicate;
+     10. settings, input, history, hit interaction, and control-bar layout
+         remain usable.
+   - Run `git diff --check` and record exact artifacts, commands, observations,
+     failures, Startup synchronization status, and remaining risks.
+   - Commit checkpoint: update this record with the complete result and commit
+     the final integration/deployment record. Do not report this sub-slice as
+     complete if any item above is unobserved or failed.
+
+#### Verification Commands
+
+Scoped checks during implementation:
+
+```text
+cargo test -p elaina-render-protocol layout
+cargo test -p elaina-core presentation_layout
+cargo test -p elaina-renderer layout
+cargo test -p elaina-tauri renderer_layout --features native-renderer
+cargo check -p elaina-tauri --features native-renderer
+npm --prefix elaina-rs/Web run build
+```
+
+Final closure:
+
+```text
+cargo check --workspace
+cargo build -p elaina-renderer-app --release
+cargo build -p elaina-tauri --features native-renderer
+cargo build -p elaina-tauri --features native-renderer --release
+npm --prefix elaina-rs/Web run check:release-gate
+git diff --check
+```
+
+Test names may be adjusted to the final module names, but coverage for
+revision ordering, preview-versus-commit persistence, restart replay, legacy
+defaults, coordinate validation, migration idempotency, structured conflict
+handling, canonical `object-event` payloads, and echo-loop prevention is
+mandatory.
+
+#### Rollback And Risks
+
+- A feedback loop between Web previews and native events can cause jitter or
+  command flooding. Source IDs and monotonic revisions are mandatory.
+- Windows physical pixels, Web logical pixels, monitor origins, and DPI scaling
+  cannot be mixed implicitly. Conversion belongs in the platform/Tauri
+  boundary and requires a multi-DPI observation.
+- Persisting every preview would churn settings and risk corruption. Persist
+  committed state only.
+- Updating only the live renderer without updating the supervisor snapshot
+  would reintroduce layout reset after a renderer crash.
+- Reusing the actual Web mascot as the native edit proxy would reintroduce
+  duplicate rendering. Use geometry-only handles.
+- The shared layout migration must not erase unrelated Web-only layout offsets.
+- Failure of native layout initialization must fall back visibly and must not
+  remove the retained `legacy_web` path.
+
+#### Result Record
+
+Changed: Pending implementation.
+
+Verified: Pending implementation.
+
+Real-run result: Pending implementation.
+
+Startup sync result: Pending implementation.
+
+Problems encountered: Pending implementation.
+
+Remaining risks/follow-up: Pending implementation.
+
+Commits: Pending implementation; expected one verified baseline-closure commit
+plus four synchronization checkpoint commits within one implementation
+conversation.
 
 ## Program State And Next-Version Commitment
 

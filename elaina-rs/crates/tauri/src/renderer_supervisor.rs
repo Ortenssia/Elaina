@@ -25,7 +25,7 @@ use elaina_render_protocol::command::{kind as command_kind, Handshake};
 use elaina_render_protocol::envelope::ProtocolVersion;
 use elaina_render_protocol::event::{kind as event_kind, SceneApplied};
 use elaina_render_protocol::framing::{encode_frame, MAX_FRAME_BYTES};
-use elaina_render_protocol::snapshot::SceneSnapshot;
+use elaina_render_protocol::snapshot::{SceneSnapshot, WindowSnapshot};
 use elaina_render_protocol::{Command as RendererCommand, Envelope};
 use tauri::{Emitter, Manager};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -35,6 +35,37 @@ use tokio::sync::broadcast;
 #[derive(Clone)]
 pub struct RendererCommandBus {
     sender: broadcast::Sender<RendererCommand>,
+}
+
+pub fn initial_native_window_snapshot(
+    mode: &str,
+    work_area: Option<(i32, i32, u32, u32)>,
+) -> WindowSnapshot {
+    const WIDTH: u32 = 720;
+    const HEIGHT: u32 = 720;
+    const MARGIN: u32 = 24;
+
+    let (anchor_x, anchor_y) = work_area
+        .map(|(x, y, width, height)| {
+            (
+                bottom_right_anchor(x, width, WIDTH, MARGIN),
+                bottom_right_anchor(y, height, HEIGHT, MARGIN),
+            )
+        })
+        .unwrap_or((32, 32));
+
+    WindowSnapshot {
+        mode: mode.into(),
+        anchor_x,
+        anchor_y,
+        width: WIDTH,
+        height: HEIGHT,
+    }
+}
+
+fn bottom_right_anchor(origin: i32, extent: u32, window_extent: u32, margin: u32) -> i32 {
+    let offset = extent.saturating_sub(window_extent.saturating_add(margin));
+    (origin as i64 + offset as i64).clamp(i32::MIN as i64, i32::MAX as i64) as i32
 }
 
 impl RendererCommandBus {
@@ -864,6 +895,23 @@ mod tests {
         assert!(candidates[0].to_string_lossy().contains("elaina-renderer-"));
         assert!(candidates[1].to_string_lossy().contains("target"));
         assert!(candidates[2].to_string_lossy().contains("target"));
+    }
+
+    #[test]
+    fn initial_native_window_anchors_to_work_area_bottom_right() {
+        let snapshot = initial_native_window_snapshot("overlay", Some((0, 0, 1920, 1080)));
+        assert_eq!(snapshot.mode, "overlay");
+        assert_eq!(snapshot.anchor_x, 1176);
+        assert_eq!(snapshot.anchor_y, 336);
+        assert_eq!(snapshot.width, 720);
+        assert_eq!(snapshot.height, 720);
+    }
+
+    #[test]
+    fn initial_native_window_handles_small_and_negative_monitor_work_areas() {
+        let snapshot = initial_native_window_snapshot("overlay", Some((-1280, 0, 640, 600)));
+        assert_eq!(snapshot.anchor_x, -1280);
+        assert_eq!(snapshot.anchor_y, 0);
     }
 
     #[test]
