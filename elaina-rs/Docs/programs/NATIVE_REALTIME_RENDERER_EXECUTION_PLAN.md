@@ -2205,3 +2205,96 @@ Remaining risks/follow-up:
   bundle-equality checks and is documented in the compiler.
 
 Commit: this slice.
+
+### Slice 4: Prove Cross-Platform Window And GPU Surface
+
+Status: **Code done; GPU surface/visual matrix deferred to maintainer.** The
+`platform` feature is opt-in; the default workspace build still pulls no GPU
+or window crates.
+
+Changed:
+
+- `elaina-rs/crates/renderer/Cargo.toml` — added the `platform` cargo feature
+  (default off) gating `wgpu = "26"` and `winit = "0.30"` as optional
+  dependencies. These versions are pinned after this slice's gates pass; both
+  are stable, open-source (MIT/Apache-2.0), and audit-confirmed via
+  `cargo tree`.
+- `elaina-rs/crates/renderer/src/lib.rs` — `#[cfg(feature = "platform")] pub
+  mod platform;`.
+- `elaina-rs/crates/renderer/src/platform.rs` — cross-platform GPU + window
+  platform adapter:
+  - `DisplaySession` (Windows / LinuxX11 / LinuxWayland / Unknown) with
+    `detect()` from environment.
+  - `GpuBackend` (D3d12 / Vulkan / Metal / Gl / Unknown).
+  - `discover_adapters()` headless wgpu adapter enumeration (the
+    autonomously-testable part of the GPU path).
+  - `derive_capability_snapshot()` per-session capability derivation with
+    explicit `supported`/`degraded`/`unsupported`/`unknown` for transparency,
+    always-on-top, click-through, drag, and layer-shell. Wayland defaults to
+    `safe_normal` mode with `degraded` overlay capability; layer-shell is
+    `unsupported` until per-compositor validation.
+  - `PlatformWindow` trait + `PlatformResult` / `MonitorWorkAreaResult` with
+    explicit support-state returns.
+
+Verified:
+
+- `cargo check -p elaina-renderer --features platform` — passed.
+- `cargo test -p elaina-renderer --features platform` — 13 tests pass,
+  including `discover_adapters_runs_headless_without_panic`, which initializes
+  a real `wgpu::Instance` and enumerates adapters on this machine (Windows
+  host) without creating a surface. This is the autonomously-testable GPU
+  proof for Slice 4.
+- `cargo check --workspace` (default features, platform off) — passed; the
+  default build still pulls zero GPU/window crates.
+- `cargo fmt -p elaina-renderer -- --check` — clean.
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+- `cargo tree -p elaina-renderer --features platform --depth 1` — the platform
+  feature adds exactly `wgpu v26.0.1` and `winit v0.30.13` (both open-source,
+  per the dependency policy). No Tauri, no proprietary runtime.
+
+Pinned dependency versions (after this slice passed): `wgpu 26.0.1`,
+`winit 0.30.13`. `smithay-client-toolkit` is not yet required; it is added
+when the optional Wayland layer-shell adapter lands (and remains optional).
+
+Real-run result: **Deferred to maintainer.** The autonomously-verified part is
+headless adapter discovery and capability derivation. The Slice 4 acceptance
+matrix requires observing actual pixels on real hardware:
+- Windows 10/11: preferred D3D12 backend, transparent overlay window, resize,
+  device loss, clean shutdown.
+- Linux X11: preferred Vulkan backend, transparent/composited window, input
+  region.
+- Linux Wayland: safe `normal_window` mode, usable interaction, no input
+  trapping, explicit `degraded` status.
+- Optional GLES fallback smoke where available.
+Each platform's transparency, DPI scaling, resize, device-loss recovery, clean
+shutdown, and support status must be observed independently on the maintainer's
+hardware. I cannot verify actual rendered pixels.
+
+Startup sync result: not applicable for Slice 4 (no Windows Tauri binary
+rebuild; the platform feature is on `elaina-renderer`, not `elaina-tauri`, and
+the default Tauri binary is unchanged).
+
+Problems encountered:
+
+- wgpu 26 changed `Instance::new`'s signature (takes `&InstanceDescriptor`) and
+  added new fields (`backend_options`, `memory_budget_thresholds`); used
+  `..Default::default()` to stay forward-compatible and switched to passing by
+  reference.
+- `PlatformResult` was initially written as a generic `PlatformResult<WorkArea>`
+  on `monitor_work_area`, but `PlatformResult` is a concrete struct. Introduced
+  a dedicated `MonitorWorkAreaResult` type.
+
+Remaining risks/follow-up:
+
+- The `PlatformWindow` trait is declared but no per-OS implementation is
+  shipped in this slice. A Windows adapter is the first concrete implementation
+  target once Slice 5 begins actual rendering; the trait shape may refine.
+- Layer-shell overlay support for Wayland is intentionally `unsupported` in this
+  slice; it lands as a separate optional adapter after per-compositor
+  validation, never as a mandatory Linux release feature.
+- The `discover_adapters` test asserts no panic and backend mapping; on a
+  headless CI with no GPU it correctly returns an empty list. The maintainer's
+  acceptance run records the actual adapter names/backends on reference
+  hardware.
+
+Commit: this slice.

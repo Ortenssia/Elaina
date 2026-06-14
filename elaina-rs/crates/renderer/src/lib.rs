@@ -19,6 +19,11 @@ pub mod fault;
 pub mod host;
 pub mod metrics;
 pub mod scene;
+// Cross-platform GPU + window platform adapter. Feature-gated behind
+// `platform` so the lifecycle/protocol surface stays light when the host does
+// not need a real window (e.g. diagnostic_standalone, tests).
+#[cfg(feature = "platform")]
+pub mod platform;
 
 pub use clock::{Clock, ClockInstant};
 pub use fault::{Fault, FaultCode, FaultSeverity};
