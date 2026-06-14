@@ -43,6 +43,9 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_diagnostics_write(action, command).await {
             return result;
         }
+        if let Some(result) = self.dispatch_proactive_write(action, command).await {
+            return result;
+        }
         if let Some(result) = self.dispatch_agent_profiles_write(action, command).await {
             return result;
         }

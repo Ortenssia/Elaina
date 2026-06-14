@@ -40,6 +40,9 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_diagnostics_read(scope, command) {
             return result;
         }
+        if let Some(result) = self.dispatch_proactive_read(scope) {
+            return result;
+        }
         if let Some(result) = self.dispatch_agent_profiles_read(scope, command) {
             return result;
         }

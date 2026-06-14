@@ -1950,3 +1950,283 @@ async fn runtime_legacy_import_accepts_frontend_shape_and_is_idempotent() {
         .unwrap()
         .is_empty());
 }
+
+// ── Proactive Visual Roast: scoped SecurityGrant toggle (Step 1) ──────
+//
+// These tests cover the grant/permission matrix from
+// `Docs/programs/PROACTIVE_PERCEPTION_AND_TOPIC_RESEARCH_PLAN.md` Step 1
+// required test matrix:
+//   - Unchecked checkbox means no matching active grant.
+//   - Checking creates only the scoped proactive desktop-capture grant.
+//   - Unchecking revokes the grant and leaves unrelated grants unchanged.
+//   - A proactive capture command fails without the matching grant.
+//   - The same command succeeds with the matching grant.
+//   - The scoped grant does not authorize another source/origin/capability/payload.
+
+const fn _doc_proactive_matrix_marker() {}
+
+/// Test-only desktop-capture probe mirroring the real
+/// `DesktopCaptureCapability` descriptor metadata that gates dispatch:
+/// `requires_grant: true`, `sensitivity: dangerous`, `agent_usable: false`.
+/// It records the payload it received so tests can assert the origin tag
+/// is carried into the nested capture command.
+struct DesktopCaptureProbe {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+    seen_payload: Mutex<Option<Value>>,
+}
+
+impl DesktopCaptureProbe {
+    fn new() -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "capability.desktop_capture",
+                ObjectType::Capability,
+                "Desktop Capture Probe",
+            ),
+            descriptor: CapabilityDescriptor {
+                id: "capability.desktop_capture".into(),
+                kind: CapabilityKind::DesktopCapture,
+                name: "Desktop Capture Probe".into(),
+                input_schema: Value::Null,
+                output_schema: Value::Null,
+                description: String::new(),
+                extra: serde_json::json!({
+                    "source": "system.vision",
+                    "sensitivity": "dangerous",
+                    "owner_layer": "service",
+                    "owner_path": "service/media",
+                    "ui_category": "vision",
+                    "agent_usable": false,
+                    "requires_grant": true,
+                    "execution_model": "sync",
+                }),
+            },
+            seen_payload: Mutex::new(None),
+        }
+    }
+
+    fn seen_payload(&self) -> Option<Value> {
+        self.seen_payload.lock().ok().and_then(|p| p.clone())
+    }
+}
+
+impl AppObject for DesktopCaptureProbe {
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
+}
+
+impl Capability for DesktopCaptureProbe {
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
+
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            *self.seen_payload.lock().unwrap() = Some(input.payload.clone());
+            Ok(CapabilityOutput {
+                payload: serde_json::json!({ "path": "<test-capture>/desktop.png" }),
+                artifacts: Vec::new(),
+            })
+        })
+    }
+}
+
+const PROACTIVE_SOURCE: &str =
+    crate::runtime::settings::proactive::PROACTIVE_VISUAL_ROAST_SOURCE;
+const PROACTIVE_TARGET: &str =
+    crate::runtime::settings::proactive::DESKTOP_CAPTURE_TARGET;
+const PROACTIVE_ORIGIN: &str =
+    crate::runtime::settings::proactive::PROACTIVE_VISUAL_ROAST_ORIGIN;
+
+#[test]
+fn proactive_visual_roast_grant_default_is_off() {
+    let (runtime, _rx) = test_runtime();
+    assert!(!runtime.proactive_visual_roast_grant_active());
+
+    // Settings-read handler echoes the same off state.
+    let read = AppCommand::new(
+        "cmd_read_default",
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsRead,
+    )
+    .with_payload(serde_json::json!({ "scope": "proactive_visual_roast_grant" }));
+    let value = runtime.handle_settings_read(&read).unwrap();
+    assert_eq!(value["granted"], false);
+    assert_eq!(value["source"], PROACTIVE_SOURCE);
+    assert_eq!(value["target"], PROACTIVE_TARGET);
+    assert_eq!(value["origin"], PROACTIVE_ORIGIN);
+}
+
+#[tokio::test]
+async fn proactive_visual_roast_capture_denied_without_grant() {
+    let (runtime, _rx) = test_runtime();
+    let probe = Arc::new(DesktopCaptureProbe::new());
+    runtime.registry.register_capability(probe.clone()).unwrap();
+
+    // No grant → dispatch must be denied, and the capture probe must not run.
+    let result = runtime.dispatch_proactive_visual_roast_capture().await.unwrap();
+    assert!(
+        !result.ok,
+        "capture must be denied without the scoped grant, got {:?}",
+        result
+    );
+    assert!(probe.seen_payload().is_none());
+}
+
+#[tokio::test]
+async fn proactive_visual_roast_capture_allowed_with_scoped_grant() {
+    let (runtime, _rx) = test_runtime();
+    let probe = Arc::new(DesktopCaptureProbe::new());
+    runtime.registry.register_capability(probe.clone()).unwrap();
+
+    // Enable the grant via the settings write handler.
+    let write = AppCommand::new(
+        "cmd_enable",
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsWrite,
+    )
+    .with_payload(serde_json::json!({
+        "action": "set_proactive_visual_roast_grant",
+        "enabled": true,
+    }));
+    let value = runtime.handle_settings_write(&write).await.unwrap();
+    assert_eq!(value["granted"], true);
+    assert!(runtime.proactive_visual_roast_grant_active());
+
+    // Capture now succeeds and the origin tag reaches the probe payload.
+    let result = runtime.dispatch_proactive_visual_roast_capture().await.unwrap();
+    assert!(result.ok, "capture must succeed with the grant");
+    let seen = probe.seen_payload().expect("probe ran");
+    assert_eq!(seen["origin"], PROACTIVE_ORIGIN);
+    assert_eq!(seen["automatic"], true);
+}
+
+#[tokio::test]
+async fn proactive_visual_roast_grant_revoked_immediately() {
+    let (runtime, _rx) = test_runtime();
+    let probe = Arc::new(DesktopCaptureProbe::new());
+    runtime.registry.register_capability(probe.clone()).unwrap();
+
+    runtime.set_proactive_visual_roast_grant(true).unwrap();
+    assert!(runtime.proactive_visual_roast_grant_active());
+
+    runtime.set_proactive_visual_roast_grant(false).unwrap();
+    assert!(!runtime.proactive_visual_roast_grant_active());
+
+    let result = runtime.dispatch_proactive_visual_roast_capture().await.unwrap();
+    assert!(!result.ok, "capture must be denied after revoke");
+    assert!(probe.seen_payload().is_none());
+}
+
+#[tokio::test]
+async fn proactive_visual_roast_revokes_only_scoped_grant() {
+    let (runtime, _rx) = test_runtime();
+
+    // An unrelated grant that must survive the proactive revoke.
+    runtime
+        .repo
+        .upsert_security_grant(
+            "plugin.weather",
+            "capability.camera_capture",
+            Some(&CommandKind::CameraCapture),
+            "Unrelated plugin camera grant",
+            &serde_json::json!({}),
+            None,
+            "ui.frontend",
+        )
+        .unwrap();
+
+    runtime.set_proactive_visual_roast_grant(true).unwrap();
+    runtime.set_proactive_visual_roast_grant(false).unwrap();
+
+    // The unrelated grant must still be allowed.
+    let survivors = runtime
+        .repo
+        .get_security_grant_candidates(
+            "plugin.weather",
+            "capability.camera_capture",
+            &CommandKind::CameraCapture,
+        )
+        .unwrap();
+    assert!(
+        survivors.iter().any(|g| g.allowed),
+        "unrelated grant must remain active after proactive revoke"
+    );
+    // The proactive grant is gone / disabled.
+    assert!(!runtime.proactive_visual_roast_grant_active());
+}
+
+#[tokio::test]
+async fn proactive_visual_roast_grant_does_not_authorize_other_sources() {
+    let (runtime, _rx) = test_runtime();
+    let probe = Arc::new(DesktopCaptureProbe::new());
+    runtime.registry.register_capability(probe.clone()).unwrap();
+
+    runtime.set_proactive_visual_roast_grant(true).unwrap();
+
+    // A different source trying the same capture must still be denied
+    // even though a desktop-capture grant for another principal exists.
+    let other = AppCommand::new(
+        "cmd_other_source",
+        "agent.intruder",
+        PROACTIVE_TARGET,
+        CommandKind::DesktopCapture,
+    )
+    .with_payload(serde_json::json!({ "origin": PROACTIVE_ORIGIN }));
+    let result = runtime.dispatch(other).await.unwrap();
+    assert!(!result.ok, "grant scoped to companion.* must not cover agent.*");
+    assert!(probe.seen_payload().is_none());
+}
+
+#[tokio::test]
+async fn proactive_visual_roast_grant_does_not_authorize_other_origins() {
+    let (runtime, _rx) = test_runtime();
+    let probe = Arc::new(DesktopCaptureProbe::new());
+    runtime.registry.register_capability(probe.clone()).unwrap();
+
+    runtime.set_proactive_visual_roast_grant(true).unwrap();
+
+    // The dedicated entry point fixes the origin, but a hand-crafted
+    // command from the principal with a different origin must be denied
+    // because the scope requires payload_equals.origin == proactive_visual_roast.
+    let forged = AppCommand::new(
+        "cmd_forged_origin",
+        PROACTIVE_SOURCE,
+        PROACTIVE_TARGET,
+        CommandKind::DesktopCapture,
+    )
+    .with_payload(serde_json::json!({ "origin": "manual_vision" }));
+    let result = runtime.dispatch(forged).await.unwrap();
+    assert!(
+        !result.ok,
+        "scope must reject commands without the proactive origin"
+    );
+    assert!(probe.seen_payload().is_none());
+}
+
+#[tokio::test]
+async fn proactive_visual_roast_grant_does_not_authorize_other_capabilities() {
+    let (runtime, _rx) = test_runtime();
+    // Register a different grant-required capability and confirm the
+    // proactive desktop-capture grant does not satisfy it.
+    let camera_probe = Arc::new(crate::runtime::tests::SecurityContextProbe::new());
+    runtime.registry.register_capability(camera_probe).unwrap();
+
+    runtime.set_proactive_visual_roast_grant(true).unwrap();
+
+    let camera = AppCommand::new(
+        "cmd_camera_via_proactive_source",
+        PROACTIVE_SOURCE,
+        "capability.camera_capture",
+        CommandKind::CameraCapture,
+    );
+    let result = runtime.dispatch(camera).await.unwrap();
+    assert!(
+        !result.ok,
+        "desktop-capture grant must not authorize camera_capture"
+    );
+}

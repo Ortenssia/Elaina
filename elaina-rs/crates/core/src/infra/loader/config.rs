@@ -103,6 +103,58 @@ impl Default for LumosConfig {
     }
 }
 
+/// Proactive web-research policy for eligible proactive topic turns.
+///
+/// This is the durable configuration knob. The actual per-turn capability
+/// exposure is the intersection of this policy with the active AgentProfile
+/// and runtime governance; the policy can only reduce capability exposure.
+///
+/// `max_tool_calls` is the upper bound enforced by the dialogue service; it
+/// must stay within `0..=2` to keep proactive research bounded.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProactiveTopicResearchConfig {
+    /// Research mode. Default `off` so no proactive web tools are exposed
+    /// until the user explicitly opts in.
+    pub mode: String,
+    /// Per-turn upper bound on web tool calls. Clamped to `0..=2` at use.
+    pub max_tool_calls: u32,
+}
+
+impl Default for ProactiveTopicResearchConfig {
+    fn default() -> Self {
+        Self {
+            mode: String::from("off"),
+            max_tool_calls: 0,
+        }
+    }
+}
+
+impl ProactiveTopicResearchConfig {
+    /// Resolved, validated mode. Unknown values resolve to `off` so a
+    /// corrupted or hand-edited config never widens capability exposure.
+    pub fn effective_mode(&self) -> &'static str {
+        match self.mode.as_str() {
+            "search_only" => "search_only",
+            "search_and_read" => "search_and_read",
+            _ => "off",
+        }
+    }
+
+    /// Resolved, clamped per-turn budget enforced by the dialogue service.
+    /// `off` always yields zero tool calls; `search_only` is capped at one
+    /// (one governed `web_search`); `search_and_read` is capped at two (one
+    /// `web_search` plus at most one `read_web_page`).
+    pub fn effective_max_tool_calls(&self) -> u32 {
+        match self.effective_mode() {
+            "off" => 0,
+            "search_only" => self.max_tool_calls.clamp(1, 1),
+            "search_and_read" => self.max_tool_calls.clamp(1, 2),
+            _ => 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompanionConfig {
     #[serde(default = "default_mic_mode")]
@@ -121,6 +173,10 @@ pub struct CompanionConfig {
     pub interactive_mode: bool,
     #[serde(default)]
     pub proactive_companion: bool,
+    /// Proactive web-research policy for eligible proactive topic turns.
+    /// Default `off`; never widens AgentProfile capability exposure.
+    #[serde(default)]
+    pub proactive_topic_research: ProactiveTopicResearchConfig,
     #[serde(default)]
     pub skin: String,
     #[serde(default = "default_session")]
@@ -167,6 +223,7 @@ impl Default for CompanionConfig {
             voice_thoughts: false,
             interactive_mode: false,
             proactive_companion: false,
+            proactive_topic_research: ProactiveTopicResearchConfig::default(),
             skin: String::new(),
             session_id: default_session(),
             alarm_sound: String::new(),
@@ -740,6 +797,103 @@ mod tests {
         assert_eq!(
             reloaded.tts_cross_engine_fallback,
             config.tts_cross_engine_fallback
+        );
+    }
+
+    #[test]
+    fn proactive_topic_research_defaults_to_off_and_zero_budget() {
+        let config = CompanionConfig::default();
+        assert_eq!(config.proactive_topic_research.mode, "off");
+        assert_eq!(config.proactive_topic_research.max_tool_calls, 0);
+        assert_eq!(config.proactive_topic_research.effective_mode(), "off");
+        assert_eq!(
+            config.proactive_topic_research.effective_max_tool_calls(),
+            0
+        );
+    }
+
+    #[test]
+    fn legacy_companion_config_without_research_field_still_loads_off() {
+        // A YAML file written before this field existed must still load.
+        let yaml = "mic_mode: quick\ntts_speech_language: en\n";
+        let config: CompanionConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(config.proactive_topic_research.effective_mode(), "off");
+        assert_eq!(
+            config.proactive_topic_research.effective_max_tool_calls(),
+            0
+        );
+    }
+
+    #[test]
+    fn proactive_topic_research_mode_roundtrips() {
+        let mut config = CompanionConfig::default();
+        config.proactive_topic_research = ProactiveTopicResearchConfig {
+            mode: "search_and_read".into(),
+            max_tool_calls: 2,
+        };
+        let yaml = serde_yaml::to_string(&config).unwrap();
+        let reloaded: CompanionConfig = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(
+            reloaded.proactive_topic_research.effective_mode(),
+            "search_and_read"
+        );
+        assert_eq!(
+            reloaded.proactive_topic_research.effective_max_tool_calls(),
+            2
+        );
+    }
+
+    #[test]
+    fn proactive_topic_research_unknown_mode_resolves_off() {
+        let config = ProactiveTopicResearchConfig {
+            mode: "totally_open".into(),
+            max_tool_calls: 5,
+        };
+        assert_eq!(config.effective_mode(), "off");
+        assert_eq!(config.effective_max_tool_calls(), 0);
+    }
+
+    #[test]
+    fn proactive_topic_research_search_only_clamps_to_one_call() {
+        let over = ProactiveTopicResearchConfig {
+            mode: "search_only".into(),
+            max_tool_calls: 9,
+        };
+        let under = ProactiveTopicResearchConfig {
+            mode: "search_only".into(),
+            max_tool_calls: 0,
+        };
+        assert_eq!(over.effective_max_tool_calls(), 1);
+        assert_eq!(under.effective_max_tool_calls(), 1);
+    }
+
+    #[test]
+    fn proactive_topic_research_search_and_read_clamps_to_two_calls() {
+        let over = ProactiveTopicResearchConfig {
+            mode: "search_and_read".into(),
+            max_tool_calls: 9,
+        };
+        let under = ProactiveTopicResearchConfig {
+            mode: "search_and_read".into(),
+            max_tool_calls: 0,
+        };
+        assert_eq!(over.effective_max_tool_calls(), 2);
+        assert_eq!(under.effective_max_tool_calls(), 1);
+    }
+
+    #[test]
+    fn full_companion_config_roundtrips_research_field() {
+        let mut config = CompanionConfig::default();
+        config.proactive_topic_research = ProactiveTopicResearchConfig {
+            mode: "search_only".into(),
+            max_tool_calls: 1,
+        };
+        let yaml = serde_yaml::to_string(&config).unwrap();
+        let reloaded: CompanionConfig = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(reloaded.proactive_topic_research.mode, "search_only");
+        assert_eq!(
+            reloaded.proactive_topic_research.effective_max_tool_calls(),
+            1
         );
     }
 }
