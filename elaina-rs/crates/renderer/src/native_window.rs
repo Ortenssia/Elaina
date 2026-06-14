@@ -231,6 +231,11 @@ struct GpuRenderer {
     /// Per-frame procedural mouth cavity sprite, rebuilt before the
     /// render pass while the mouth is open. None when mouth_open<=0.05.
     mouth_cavity: Option<Sprite>,
+    /// Cached procedural mood overlay (blush/anger/tear), rebuilt only
+    /// when the mood changes. Positioned at the face rect.
+    mood_overlay: Option<Sprite>,
+    /// Cache key for mood_overlay; None means not yet built.
+    mood_overlay_mood: Option<String>,
     present_count: u64,
     capabilities: elaina_render_protocol::event::CapabilitySnapshot,
 }
@@ -567,6 +572,8 @@ impl GpuRenderer {
                 mouth_open: 0.0,
                 mood: String::new(),
                 mouth_cavity: None,
+                mood_overlay: None,
+                mood_overlay_mood: None,
                 present_count: 0,
                 capabilities: platform_capabilities,
             },
@@ -891,6 +898,47 @@ impl GpuRenderer {
         self.mood = mood.to_string();
     }
 
+    /// Rebuild the mood overlay sprite if the mood changed since the last
+    /// build, otherwise keep the cached sprite. Returns the overlay to draw
+    /// (or None if the mood has no overlay). Caching avoids re-rasterizing the
+    /// face-sized overlay every frame.
+    fn rebuild_mood_overlay(&mut self) {
+        let current = if self.mood.is_empty() {
+            None
+        } else {
+            Some(self.mood.clone())
+        };
+        if self.mood_overlay_mood == current {
+            return;
+        }
+        self.mood_overlay_mood = current.clone();
+        let Some(face) = self.face_bounds else {
+            self.mood_overlay = None;
+            return;
+        };
+        let Some(mood) = current else {
+            self.mood_overlay = None;
+            return;
+        };
+        let bmp = crate::text::rasterize_mood_overlay(face, &mood);
+        self.mood_overlay = bmp.map(|bmp| {
+            let [fx, fy, fw, fh] = face;
+            create_rgba_sprite(
+                &self.device,
+                &self.queue,
+                &self.view_buffer,
+                &self.bind_group_layout,
+                &self.sampler,
+                &bmp.rgba,
+                bmp.width,
+                bmp.height,
+                [fx, fy, fx + fw, fy + fh],
+                1.0,
+                "elaina-native-mood-overlay",
+            )
+        });
+    }
+
     /// Build this frame's procedural mouth cavity sprite, or None if the mouth
     /// is effectively closed (`mouth_open <= 0.05`) or no mouth rect is known.
     ///
@@ -942,6 +990,8 @@ impl GpuRenderer {
         // sprite requires borrowing the device, which cannot happen
         // while a render pass is active.
         self.mouth_cavity = self.build_mouth_cavity();
+        // Rebuild the mood overlay only when the mood changed (cached).
+        self.rebuild_mood_overlay();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -975,6 +1025,16 @@ impl GpuRenderer {
                 pass.draw(0..6, 0..1);
             }
             if let Some(sprite) = &self.mouth_cavity {
+                pass.set_pipeline(
+                    self.pipelines
+                        .get(&elaina_render_bundle::BlendMode::Normal)
+                        .expect("normal pipeline always present"),
+                );
+                pass.set_bind_group(0, &sprite.bind_group, &[]);
+                pass.set_vertex_buffer(0, sprite.vertex_buffer.slice(..));
+                pass.draw(0..6, 0..1);
+            }
+            if let Some(sprite) = &self.mood_overlay {
                 pass.set_pipeline(
                     self.pipelines
                         .get(&elaina_render_bundle::BlendMode::Normal)

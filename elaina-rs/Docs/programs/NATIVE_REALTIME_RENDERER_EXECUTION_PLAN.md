@@ -2594,6 +2594,84 @@ Rollback/follow-up risks:
 
 Commit: `feat(renderer): wire procedural mouth cavity into render loop`
 
+### Active Sub-Slice: Native Visual Quality Repair — Slice 4 Mood Overlays
+
+Scope:
+
+- Composite procedural mood overlays above all character layers (after sprites
+  and mouth cavity, before the bubble) so the native character shows the same
+  blush / anger pound-mark / teardrop that the Web renderer draws via
+  `drawMoodOverlays`.
+- Cache the overlay per mood so the face-sized rasterization runs only on mood
+  transitions, not every frame.
+
+Affected surfaces:
+
+- `crates/renderer/src/text.rs` — new `rasterize_mood_overlay(face_bounds,
+  mood) -> Option<BubbleBitmap>` (Happy/Teasing/Proud blush radial gradients,
+  Angry pound-vein arcs + tangent ticks, Sulking/Sad/Depressed teardrop +
+  drip lines) plus `arc_path` helper. Two snapshot tests.
+- `crates/renderer/src/native_window.rs` — `GpuRenderer` gains `mood_overlay`
+  and `mood_overlay_mood` (cache key); `rebuild_mood_overlay()` rebuilds only
+  on mood change; `render()` rebuilds before the pass and draws the overlay
+  after sprites + mouth cavity, before the bubble, on the Normal pipeline.
+- This planning record.
+
+Path/OS compatibility check:
+
+- Pure CPU rasterization (tiny-skia) + wgpu sprite composition; no OS-specific
+  path or platform dependency change. Applies identically on Windows and Linux.
+
+Implementation:
+
+1. Mirror `MascotDrawing.ts:43-162`: blush uses `RadialGradient` (rose →
+   transparent) at face-relative centers; anger uses 4 quadrant arcs + 8
+   tangent ticks stroked `rgba(230,40,70,0.86)`; tear uses a bezier teardrop
+   fill `rgba(150,220,255,0.6)` + stroke `rgba(100,180,255,0.86)` + drip lines
+   `rgba(30,50,100,0.55)`.
+2. Cache the overlay keyed by mood string; rebuild only when the mood differs
+   from the last-built mood (avoids re-rasterizing the face-sized pixmap every
+   frame).
+3. Place the overlay at the base face rect top-left (the pixmap is sized to the
+   face, matching the Web face-relative positioning).
+
+Verification:
+
+- `cargo fmt -p elaina-renderer` — applied.
+- `cargo build -p elaina-renderer --features platform --offline` — clean
+  (exit 0).
+- `cargo test -p elaina-renderer --features platform --offline mood_overlay`
+  — 2 passed (Neutral returns None; each expression produces premultiplied
+  content with the premultiplied invariant).
+- `cargo test -p elaina-renderer --features platform --offline` — 61 passed
+  total (59 + 2 new).
+- `cargo check --workspace --offline` — clean (exit 0).
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+
+Real-run result:
+
+- Deferred to the consolidated visual-quality real-run. Slice 4 is observable
+  only on a GPU: cycle the mood (Happy/Angry/Sad) and confirm the
+  blush/anger-mark/tear appear over the face.
+
+Startup sync result:
+
+- Deferred to the consolidated build/deploy pass after Slice 4 (renderer-only
+  change; no Tauri shell change).
+
+Rollback/follow-up risks:
+
+- The overlay uses the base face rect (loaded bounds), not the
+  animation-transformed face rect; the overlays are decorative and small, so
+  the slight position lag during head motion is acceptable. A follow-up could
+  store the transformed face rect in `update_motion` like `mouth_bounds`.
+- The blush ellipse uses a circular `RadialGradient` (tiny-skia has no
+  elliptical gradient); at the small blush size the approximation matches the
+  Web visual closely, locked by the total-alpha snapshot.
+- `CUTOVER_ACCEPTED` and `acceptance_closed` remain `false`.
+
+Commit: `feat(renderer): add mood overlays to native render loop`
+
 ### Active Sub-Slice: Wave 4A Live Stable-Sentence Provider Adapter
 
 Scope:

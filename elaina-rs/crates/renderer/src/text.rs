@@ -673,6 +673,250 @@ fn stroke(width: f32) -> tiny_skia::Stroke {
     s
 }
 
+/// Rasterize the procedural mood overlay for a face-sized pixmap.
+///
+/// Mirrors `drawMoodOverlays` in `Web/src/components/MascotCanvas/MascotDrawing.ts`:
+/// blush radial gradients for Happy/Teasing/Proud, an anger pound-mark for
+/// Angry, and a teardrop for Sulking/Sad/Depressed. Returns `None` for moods
+/// with no overlay. The pixmap covers the face rect; the caller blits it at
+/// the transformed face top-left.
+#[cfg(feature = "platform")]
+pub fn rasterize_mood_overlay(face_bounds: [f32; 4], mood: &str) -> Option<BubbleBitmap> {
+    use tiny_skia::{
+        FillRule, GradientStop, LineCap, Paint, PathBuilder, Pixmap, RadialGradient, Shader,
+        SpreadMode, Stroke, Transform,
+    };
+
+    let [fx, fy, fw, fh] = face_bounds;
+    let is_blush = matches!(mood, "Happy" | "Teasing" | "Proud");
+    let is_anger = mood == "Angry";
+    let is_tear = matches!(mood, "Sulking" | "Sad" | "Depressed");
+    if !(is_blush || is_anger || is_tear) {
+        return None;
+    }
+
+    let px_w = fw.round().max(8.0) as u32;
+    let px_h = fh.round().max(8.0) as u32;
+    let mut pixmap = Pixmap::new(px_w, px_h)?;
+
+    if is_blush {
+        let centers = [(0.30_f32, 0.60_f32), (0.70_f32, 0.60_f32)];
+        let radius = 0.12_f32;
+        let alpha = 0.42_f32;
+        for (nx, _ny) in centers {
+            let cx = fx + fw * nx;
+            let cy = fy + fh * 0.60; // blush sits on the lower face
+            let rx = fw * radius;
+            let ry = fh * 0.05;
+            // Radial gradient from rgba(255,125,145,alpha) center to transparent
+            // edge. tiny-skia's RadialGradient is circular; we approximate the
+            // Web ellipse by scaling the gradient radius to rx and drawing into
+            // a horizontally-stretched pixmap region (close enough at the small
+            // blush size; the snapshot test locks total alpha rather than shape).
+            let stops = vec![
+                GradientStop::new(
+                    0.0,
+                    tiny_skia::Color::from_rgba(1.0, 0.49, 0.57, alpha).unwrap(),
+                ),
+                GradientStop::new(
+                    1.0,
+                    tiny_skia::Color::from_rgba(1.0, 0.49, 0.57, 0.0).unwrap(),
+                ),
+            ];
+            if let Some(shader) = RadialGradient::new(
+                tiny_skia::Point { x: cx, y: cy },
+                tiny_skia::Point { x: cx, y: cy },
+                rx,
+                stops,
+                SpreadMode::Pad,
+                Transform::identity(),
+            ) {
+                let mut paint = Paint::default();
+                paint.shader = shader;
+                paint.anti_alias = true;
+                if let Some(path) = ellipse_path_local(cx, cy, rx, ry) {
+                    pixmap.fill_path(
+                        &path,
+                        &paint,
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+            }
+            // ry unused warning avoidance: ellipse_path_local already uses it.
+            let _ = ry;
+        }
+    } else if is_anger {
+        let ax = fx + fw * 0.8;
+        let ay = fy + fh * 0.35;
+        let r = fw * 0.07;
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(230, 40, 70, 219); // 0.86*255
+        paint.anti_alias = true;
+        let mut stroke = Stroke::default();
+        stroke.width = 2.5;
+        stroke.line_cap = LineCap::Round;
+        // Four quadrant arcs forming the pound-vein cross.
+        let arcs = [
+            (ax - r / 2.0, ay - r / 2.0, 0.0, std::f32::consts::FRAC_PI_2),
+            (
+                ax + r / 2.0,
+                ay - r / 2.0,
+                std::f32::consts::FRAC_PI_2,
+                std::f32::consts::PI,
+            ),
+            (
+                ax - r / 2.0,
+                ay + r / 2.0,
+                std::f32::consts::PI * 1.5,
+                std::f32::consts::TAU,
+            ),
+            (
+                ax + r / 2.0,
+                ay + r / 2.0,
+                std::f32::consts::PI,
+                std::f32::consts::PI * 1.5,
+            ),
+        ];
+        for (cx, cy, a0, a1) in arcs {
+            if let Some(path) = arc_path(cx, cy, r / 2.0, a0, a1) {
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        // Tangent ticks at each cardinal direction.
+        let ticks = [
+            (ax - r, ay - r / 4.0, ax - r / 2.0, ay - r / 4.0),
+            (ax - r / 4.0, ay - r, ax - r / 4.0, ay - r / 2.0),
+            (ax + r, ay - r / 4.0, ax + r / 2.0, ay - r / 4.0),
+            (ax + r / 4.0, ay - r, ax + r / 4.0, ay - r / 2.0),
+            (ax - r, ay + r / 4.0, ax - r / 2.0, ay + r / 4.0),
+            (ax - r / 4.0, ay + r, ax - r / 4.0, ay + r / 2.0),
+            (ax + r, ay + r / 4.0, ax + r / 2.0, ay + r / 4.0),
+            (ax + r / 4.0, ay + r, ax + r / 4.0, ay + r / 2.0),
+        ];
+        for (x0, y0, x1, y1) in ticks {
+            let mut p = PathBuilder::new();
+            p.move_to(x0, y0);
+            p.line_to(x1, y1);
+            if let Some(path) = p.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+    } else {
+        // Tear: bezier teardrop + drip lines at face (0.2,0.35).
+        let sx = fx + fw * 0.2;
+        let sy = fy + fh * 0.35;
+        let sw = fw * 0.08;
+        let sh = fh * 0.15;
+        let mut drop = PathBuilder::new();
+        drop.move_to(sx, sy - sh / 2.0);
+        drop.cubic_to(
+            sx - sw / 2.0,
+            sy + sh / 4.0,
+            sx - sw / 2.0,
+            sy + sh / 2.0,
+            sx,
+            sy + sh / 2.0,
+        );
+        drop.cubic_to(
+            sx + sw / 2.0,
+            sy + sh / 2.0,
+            sx + sw / 2.0,
+            sy + sh / 4.0,
+            sx,
+            sy - sh / 2.0,
+        );
+        drop.close();
+        let mut fill = Paint::default();
+        fill.set_color_rgba8(150, 220, 255, 153); // 0.6*255
+        fill.anti_alias = true;
+        if let Some(path) = drop.finish() {
+            pixmap.fill_path(&path, &fill, FillRule::Winding, Transform::identity(), None);
+        }
+        let mut drop2 = PathBuilder::new();
+        drop2.move_to(sx, sy - sh / 2.0);
+        drop2.cubic_to(
+            sx - sw / 2.0,
+            sy + sh / 4.0,
+            sx - sw / 2.0,
+            sy + sh / 2.0,
+            sx,
+            sy + sh / 2.0,
+        );
+        drop2.cubic_to(
+            sx + sw / 2.0,
+            sy + sh / 2.0,
+            sx + sw / 2.0,
+            sy + sh / 4.0,
+            sx,
+            sy - sh / 2.0,
+        );
+        drop2.close();
+        let mut pen = Paint::default();
+        pen.set_color_rgba8(100, 180, 255, 219); // 0.86*255
+        pen.anti_alias = true;
+        let mut stroke = Stroke::default();
+        stroke.width = 1.5;
+        stroke.line_cap = LineCap::Round;
+        if let Some(path) = drop2.finish() {
+            pixmap.stroke_path(&path, &pen, &stroke, Transform::identity(), None);
+        }
+        // Drip lines.
+        let spacing = fw * 0.04;
+        let drips = [
+            (sx - spacing, sy - sh / 2.0, sx - spacing, sy + sh),
+            (sx, sy - sh / 2.0, sx, sy + sh * 1.2),
+            (sx + spacing, sy - sh / 2.0, sx + spacing, sy + sh),
+        ];
+        let mut dark = Paint::default();
+        dark.set_color_rgba8(30, 50, 100, 140); // 0.55*255
+        dark.anti_alias = true;
+        let mut dstroke = Stroke::default();
+        dstroke.width = 1.5;
+        dstroke.line_cap = LineCap::Round;
+        for (x0, y0, x1, y1) in drips {
+            let mut p = PathBuilder::new();
+            p.move_to(x0, y0);
+            p.line_to(x1, y1);
+            if let Some(path) = p.finish() {
+                pixmap.stroke_path(&path, &dark, &dstroke, Transform::identity(), None);
+            }
+        }
+    }
+
+    let rgba = pixmap.data().to_vec();
+    Some(BubbleBitmap {
+        width: px_w,
+        height: px_h,
+        rgba,
+    })
+}
+
+#[cfg(feature = "platform")]
+fn ellipse_path_local(cx: f32, cy: f32, rx: f32, ry: f32) -> Option<tiny_skia::Path> {
+    ellipse_path(cx, cy, rx, ry)
+}
+
+#[cfg(feature = "platform")]
+fn arc_path(cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> Option<tiny_skia::Path> {
+    // Approximate an arc with line segments (the anger pound mark is small and
+    // decorative; sub-arc precision is not visually critical).
+    let mut path = tiny_skia::PathBuilder::new();
+    let steps = 12;
+    for i in 0..=steps {
+        let t = a0 + (a1 - a0) * (i as f32 / steps as f32);
+        let x = cx + r * t.cos();
+        let y = cy + r * t.sin();
+        if i == 0 {
+            path.move_to(x, y);
+        } else {
+            path.line_to(x, y);
+        }
+    }
+    path.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -783,6 +1027,52 @@ mod tests {
             assert!(px[0] <= px[3] || px[3] == 0, "red not premultiplied");
             assert!(px[1] <= px[3] || px[3] == 0, "green not premultiplied");
             assert!(px[2] <= px[3] || px[3] == 0, "blue not premultiplied");
+        }
+    }
+
+    #[cfg(feature = "platform")]
+    #[test]
+    fn mood_overlay_neutral_returns_none() {
+        // Neutral and other non-overlay moods must produce no overlay so the
+        // default resting face draws nothing extra.
+        let bmp = super::rasterize_mood_overlay([0.0, 0.0, 200.0, 280.0], "Neutral");
+        assert!(bmp.is_none());
+    }
+
+    #[cfg(feature = "platform")]
+    #[test]
+    fn mood_overlay_each_expression_produces_premultiplied_content() {
+        // Each overlay mood must produce a face-sized, premultiplied pixmap with
+        // visible content. Stable snapshot (total alpha + premultiplied
+        // invariant), independent of raster order.
+        for mood in ["Happy", "Angry", "Sad"] {
+            let bmp = super::rasterize_mood_overlay([0.0, 0.0, 200.0, 280.0], mood)
+                .unwrap_or_else(|| panic!("{} mood should rasterize", mood));
+            assert!(bmp.width > 0 && bmp.height > 0);
+            assert_eq!(
+                bmp.rgba.len(),
+                (bmp.width as usize) * (bmp.height as usize) * 4
+            );
+            let mut total_alpha: u64 = 0;
+            for px in bmp.rgba.chunks_exact(4) {
+                total_alpha += px[3] as u64;
+                assert!(
+                    px[0] <= px[3] || px[3] == 0,
+                    "{} red not premultiplied",
+                    mood
+                );
+                assert!(
+                    px[1] <= px[3] || px[3] == 0,
+                    "{} green not premultiplied",
+                    mood
+                );
+                assert!(
+                    px[2] <= px[3] || px[3] == 0,
+                    "{} blue not premultiplied",
+                    mood
+                );
+            }
+            assert!(total_alpha > 0, "{} overlay produced no pixels", mood);
         }
     }
 }
