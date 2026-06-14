@@ -1169,6 +1169,13 @@ mod tests {
         let ready = preflight_voice_text_for_synthesis("你好，今天聊聊AI。", "zh").unwrap();
         assert_eq!(ready.as_deref(), Some("你好，今天聊聊AI。"));
 
+        let japanese_with_product_name =
+            preflight_voice_text_for_synthesis("これは Major の動作確認です。", "ja").unwrap();
+        assert_eq!(
+            japanese_with_product_name.as_deref(),
+            Some("これは Major の動作確認です。")
+        );
+
         let error = preflight_voice_text_for_synthesis("Hello 你好", "zh").unwrap_err();
         assert!(error.to_string().contains("tts.voice_text.mixed_language"));
 

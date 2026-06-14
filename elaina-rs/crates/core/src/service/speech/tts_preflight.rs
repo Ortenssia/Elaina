@@ -208,9 +208,19 @@ fn rewrite_required(reason: &str, target_language: &str) -> VoiceTextValidationR
 }
 
 fn has_disallowed_latin(profile: &ScriptProfile, target_units: usize) -> bool {
-    profile.has_non_acronym_latin
-        || profile.latin_letters > 12
-        || profile.latin_letters > target_units.saturating_mul(3)
+    if profile.latin_letters == 0 {
+        return false;
+    }
+
+    if !profile.has_non_acronym_latin {
+        return profile.latin_letters > 12
+            || profile.latin_letters > target_units.saturating_mul(3);
+    }
+
+    profile.latin_words > 2
+        || profile.latin_letters > 16
+        || target_units < 8
+        || profile.latin_letters > target_units
 }
 
 fn script_profile(text: &str) -> ScriptProfile {
@@ -327,6 +337,8 @@ mod tests {
         let ready = [
             ("おはようございます。", "ja"),
             ("今日はAIについて話します。", "ja"),
+            ("これは Major の動作確認です。", "ja"),
+            ("次の Highlights を一緒に確認しましょう。", "ja"),
             ("你好，今天聊聊AI。", "zh"),
             ("Hello there, Elaina.", "en"),
             ("Version 4 is ready.", "en"),
@@ -347,6 +359,11 @@ mod tests {
             ("你好世界", "ja", "tts.voice_text.language_mismatch"),
             ("你好世界は", "ja", "tts.voice_text.mixed_language"),
             ("Hello こんにちは", "ja", "tts.voice_text.mixed_language"),
+            (
+                "Major Highlights Agent Output こんにちは",
+                "ja",
+                "tts.voice_text.mixed_language",
+            ),
             ("Hello 你好", "zh", "tts.voice_text.mixed_language"),
             ("おはよう", "zh", "tts.voice_text.language_mismatch"),
             ("你好 Hello", "en", "tts.voice_text.mixed_language"),
@@ -377,6 +394,40 @@ mod tests {
             validate_rewritten_voice_text("Hello", "ja"),
             VoiceTextValidationResult::SkipLanguageMismatch { .. }
         ));
+    }
+
+    #[test]
+    fn japanese_dominant_text_allows_bounded_latin_terms() {
+        for text in [
+            "これは Major の動作確認です。",
+            "次の Highlights を一緒に確認しましょう。",
+            "Agent の結果を確認してから続きを話しましょう。",
+        ] {
+            assert!(
+                matches!(
+                    validate_voice_text(text, "ja"),
+                    VoiceTextValidationResult::Ready(_)
+                ),
+                "expected bounded Latin term to remain speakable: {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn latin_heavy_japanese_candidate_still_requires_rewrite() {
+        for text in [
+            "Hello こんにちは",
+            "Major Highlights Agent Output こんにちは",
+            "Visual Studio Code Agent Highlights を確認します。",
+        ] {
+            assert!(
+                matches!(
+                    validate_voice_text(text, "ja"),
+                    VoiceTextValidationResult::RewriteRequired { .. }
+                ),
+                "expected Latin-heavy candidate to require rewrite: {text:?}"
+            );
+        }
     }
 
     #[test]

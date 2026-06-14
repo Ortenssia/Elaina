@@ -29,7 +29,10 @@ import {
   shouldAddCapabilityBubble,
 } from "../src/Service/capabilityBubbleLifecycle.ts";
 import { calculateCapabilityBubblePositions } from "../src/Service/capabilityBubbleLayout.ts";
-import { acceptsVoiceTextOutcome } from "../src/Service/voiceTextOutcome.ts";
+import {
+  acceptsVoiceTextOutcome,
+  voiceTextOutcomeNotice,
+} from "../src/Service/voiceTextOutcome.ts";
 import { objectCapabilityOperationId } from "../src/Service/objectEvents.ts";
 
 const run = (...events) =>
@@ -252,6 +255,12 @@ assert.equal(acceptsVoiceTextOutcome("turn-old", "turn-new"), false);
 assert.equal(acceptsVoiceTextOutcome("turn-late", null), false);
 assert.equal(acceptsVoiceTextOutcome(undefined, "turn-1"), false);
 assert.equal(acceptsVoiceTextOutcome("turn-1", null), false);
+assert.equal(voiceTextOutcomeNotice(false, "tts.voice_text.empty"), "本轮语音已跳过。");
+assert.equal(voiceTextOutcomeNotice(true), "语音准备失败，已显示文字。");
+assert.equal(
+  voiceTextOutcomeNotice(true, "tts.voice_text.rewrite_timeout"),
+  "语音准备失败，已显示文字。（tts.voice_text.rewrite_timeout）",
+);
 assert.equal(
   objectCapabilityOperationId({
     id: "evt-1",

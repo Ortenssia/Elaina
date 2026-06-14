@@ -736,3 +736,144 @@ Remaining risks/follow-up:
 
 Commits: `fix(companion): close response presentation acceptance gaps`;
 `docs: make desktop acceptance tool-independent`.
+
+## 2026-06-14 Mixed-Language Voice Preparation Repair
+
+Status: **Completed**.
+
+Scope:
+
+- Stop ordinary Japanese dialogue and Agent-assisted replies from failing voice
+  preparation merely because they contain a small number of short Latin
+  product names or identifiers such as `Major` or `Highlights`.
+- Preserve rewrite/rejection behavior when Latin text is substantial enough to
+  make the candidate genuinely mixed-language.
+- Surface the structured `voice_text_failed` reason in the frontend notice.
+- Add focused and regression-matrix coverage for the shared direct/Agent voice
+  preparation boundary.
+
+Affected surfaces:
+
+- `crates/core/src/service/speech/tts_preflight.rs`
+- `crates/core/src/service/speech/tts.rs`
+- `Web/src/Service/useCompanionEventBridge.ts`
+- `Web/src/Service/voiceTextOutcome.ts`
+- `Web/scripts/check-speech-playback-lifecycle.mjs`
+- `Web/scripts/check-tts-regression-matrix.mjs`
+- this planning and result record
+
+Path/OS compatibility check:
+
+- No path behavior or OS-specific production behavior changes.
+- The validator remains deterministic and provider-independent.
+
+Implementation steps:
+
+1. Replace the unconditional rejection of every non-acronym Latin word with a
+   bounded allowance for Japanese- or Chinese-dominant candidates containing
+   only a small number of Latin words and letters.
+2. Keep short low-context mixed strings such as `Hello こんにちは` rejected,
+   and keep pure target-language and acronym behavior unchanged.
+3. Include the structured failure reason in the visible
+   `voice_text_failed` notice.
+4. Add focused validator tests and include the relevant tests in the maintained
+   TTS regression matrix.
+
+Verification:
+
+- `cargo test -p elaina-core target_language_validation_table -- --nocapture`
+- `cargo test -p elaina-core standalone_synthesis_preflight_uses_shared_language_validator -- --nocapture`
+- `npm --prefix Web run check:speech-lifecycle`
+- `npm --prefix Web run check:tts-regression`
+- `cargo check --workspace`
+- `npm --prefix Web run build`
+- `cargo build`
+- `cargo build --release`
+- `git diff --check`
+
+Real-run plan:
+
+- Run the current Style-Bert provider smoke with a pure Japanese sentence.
+- Run the same smoke with a Japanese-dominant sentence containing `Major` and
+  confirm it reaches the provider and produces a WAV.
+- Launch the exact rebuilt release executable and confirm the startup lifecycle.
+
+Startup sync plan:
+
+- Synchronize verified debug and release executables to repository `Startup/`
+  after automated, provider-smoke, and release lifecycle verification pass.
+
+Rollback/follow-up risks:
+
+- Allowing bounded Latin terms may produce provider-specific pronunciation that
+  is less natural than an explicit Japanese transliteration. The allowance is
+  intentionally capped by word count, letter count, and target-script ratio.
+- The frontend reason is diagnostic text and may need future localization if
+  structured error codes become user-facing product copy.
+- Do not modify or revert the existing user-owned
+  `Characters/Elaina/Clothing/私服/skin_lore.yaml` worktree change.
+
+Changed:
+
+- Japanese- and Chinese-dominant voice text now permits a bounded number of
+  short Latin product names or identifiers while still requiring rewrite for
+  low-context or Latin-heavy mixed candidates.
+- Standalone synthesis and the shared direct/Agent dialogue path use the same
+  updated validator.
+- The frontend `voice_text_failed` notice now includes the structured backend
+  reason when one is available.
+- Focused Rust tests, frontend lifecycle checks, and the maintained TTS
+  regression matrix cover the repaired boundary.
+
+Verified:
+
+- Focused preflight, standalone synthesis, and frontend speech-lifecycle tests:
+  passed.
+- `npm --prefix Web run check:tts-regression`: passed.
+- `cargo check --workspace`: passed with existing warnings.
+- `npm --prefix Web run build`: passed, including protocol, window-shell,
+  speech-lifecycle, release-gate, Linux-compatibility, and core-boundary checks.
+- `cargo test --workspace -- --test-threads=1`: passed; core reported 666
+  passed and 7 ignored, and Tauri reported 2 passed.
+- `cargo build` and `cargo build --release` from `crates/tauri`: passed.
+- `git diff --check`: passed with existing CRLF conversion notices.
+
+Real-run result:
+
+- The current Style-Bert provider generated pure Japanese speech without
+  fallback:
+  `Data/Runtime/release_evidence/tts_provider_smoke_20260614_034910.json`.
+- The same provider generated `これは Major の動作確認です。` without fallback:
+  `Data/Runtime/release_evidence/tts_provider_smoke_20260614_034924.json`.
+- The exact rebuilt release executable remained alive beyond a 20-second
+  startup smoke and was then stopped successfully.
+- The synchronized `Startup/elaina-tauri.exe` also remained alive beyond a
+  20-second startup smoke and was then stopped successfully.
+
+Startup sync result:
+
+- Synchronized verified release and debug executables to repository
+  `Startup/`.
+- Built and Startup hashes match:
+  - release:
+    `5B15A2E7F90DE91BFF855B936335840F23229D58ABB8B859F4B367C2DA9593AB`
+  - debug:
+    `49AE26FF21BA3433130AB5BD715274D6F55F29776ADF5C65EAFA5B139114C16C`
+
+Problems encountered:
+
+- The first bounded-Latin threshold was still too strict for `Highlights`; the
+  target-script ratio was adjusted and the focused cases then passed.
+- `cargo fmt --all -- --check` remains blocked by pre-existing unrelated
+  formatting differences in `dialogue_engine.rs` and
+  `reply_pipeline/mod.rs`; no unrelated formatting rewrite was applied.
+
+Remaining risks/follow-up:
+
+- Accepted Latin product names may still have provider-specific pronunciation.
+  Transliteration can be added later if product requirements demand more
+  natural Japanese readings.
+- The visible backend reason is diagnostic copy and may need localization if
+  structured error codes become a broader user-facing contract.
+
+Commit: `fix(tts): allow bounded Latin terms in Japanese voice`.

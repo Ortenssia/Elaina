@@ -6,7 +6,7 @@ import {
   acceptsSpeechPlayback,
   acceptsSpeechPlaybackCompletion,
 } from "./speechPlaybackIdentity";
-import { acceptsVoiceTextOutcome } from "./voiceTextOutcome";
+import { acceptsVoiceTextOutcome, voiceTextOutcomeNotice } from "./voiceTextOutcome";
 import type { TtsServiceStatus } from "./tts";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 
@@ -432,10 +432,8 @@ export const useCompanionEventBridge = ({
             const failed = event.event_type === "voice_text_failed";
             const noVoiceOutcome: VoiceTextOverride = { text: "" };
             latestVoiceTextRef.current = noVoiceOutcome;
-            showSystemNotice(
-              failed ? "语音准备失败，已显示文字。" : "本轮语音已跳过。",
-              5000,
-            );
+            const reason = typeof p?.reason === "string" ? p.reason : undefined;
+            showSystemNotice(voiceTextOutcomeNotice(failed, reason), 5000);
             if (awaitingVoiceTextRef.current) {
               finishPendingDialogueTurn(noVoiceOutcome);
             }

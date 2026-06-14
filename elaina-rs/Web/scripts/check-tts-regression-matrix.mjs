@@ -22,6 +22,8 @@ const rustBehaviorTests = [
   "dialogue_interrupt_records_relationship_once_and_creates_one_cue",
   "polite_stop_and_synthesis_replacement_have_zero_relationship_impact",
   "target_language_validation_table",
+  "japanese_dominant_text_allows_bounded_latin_terms",
+  "latin_heavy_japanese_candidate_still_requires_rewrite",
   "rewritten_text_is_skipped_after_second_validation_failure",
   "standalone_synthesis_preflight_uses_shared_language_validator",
   "concurrent_weight_pairs_are_serialized_per_provider",
