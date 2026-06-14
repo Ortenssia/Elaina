@@ -219,6 +219,18 @@ struct GpuRenderer {
     pipelines: std::collections::HashMap<elaina_render_bundle::BlendMode, wgpu::RenderPipeline>,
     sprites: Vec<Sprite>,
     bubble: Option<Sprite>,
+    /// Transformed mouth sprite rect in canvas pixels, refreshed each
+    /// `update_motion`. Used to size and place the procedural cavity.
+    mouth_bounds: Option<[f32; 4]>,
+    /// Transformed face sprite rect for face-relative mouth sizing.
+    face_bounds: Option<[f32; 4]>,
+    /// Latest smoothed mouth-open amount (0..1) from the audio clock.
+    mouth_open: f32,
+    /// Latest mood string so the rasterizer can shape the lip corners.
+    mood: String,
+    /// Per-frame procedural mouth cavity sprite, rebuilt before the
+    /// render pass while the mouth is open. None when mouth_open<=0.05.
+    mouth_cavity: Option<Sprite>,
     present_count: u64,
     capabilities: elaina_render_protocol::event::CapabilitySnapshot,
 }
@@ -527,6 +539,17 @@ impl GpuRenderer {
             });
         }
 
+        // Identify the mouth and face sprites by name so the procedural
+        // cavity can be sized face-relative and placed at the mouth rect.
+        let face_bounds = sprites.iter().find_map(|s| {
+            let n = s.id.to_lowercase();
+            if n.contains("face") || n.contains("脸") {
+                Some([s.x, s.y, s.width, s.height])
+            } else {
+                None
+            }
+        });
+
         Ok((
             Self {
                 surface,
@@ -539,6 +562,11 @@ impl GpuRenderer {
                 pipelines,
                 sprites,
                 bubble: None,
+                mouth_bounds: None,
+                face_bounds,
+                mouth_open: 0.0,
+                mood: String::new(),
+                mouth_cavity: None,
                 present_count: 0,
                 capabilities: platform_capabilities,
             },
@@ -787,11 +815,21 @@ impl GpuRenderer {
                 dh = (dh * base_scale_h).max(1.2);
                 dx -= (dw - original_w) / 2.0;
                 dy -= (dh - original_h) / 2.0;
+                // Record the transformed mouth rect for the procedural
+                // cavity and crossfade the closed-mouth texture out as
+                // the mouth opens (matches Web globalAlpha = 1-open/0.15).
+                self.mouth_bounds = Some([dx, dy, dw, dh]);
             }
 
             let right = dx + dw;
             let bottom = dy + dh;
-            let opacity = sprite.opacity;
+            // Crossfade: fade the closed-mouth texture out once the
+            // procedural cavity fades in. Below open=0.15 the closed
+            // texture is fully visible; at/above it is gone.
+            let mut opacity = sprite.opacity;
+            if is_mouth && mouth_visual > 0.05 {
+                opacity *= (1.0 - mouth_visual / 0.15).max(0.0);
+            }
 
             let mut vertices = [
                 Vertex {
@@ -847,6 +885,51 @@ impl GpuRenderer {
             self.queue
                 .write_buffer(&sprite.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
         }
+        // Stash the latest mouth-open and mood so render() can rebuild
+        // the procedural cavity without re-deriving them.
+        self.mouth_open = mouth_visual;
+        self.mood = mood.to_string();
+    }
+
+    /// Build this frame's procedural mouth cavity sprite, or None if the mouth
+    /// is effectively closed (`mouth_open <= 0.05`) or no mouth rect is known.
+    ///
+    /// The cavity is rasterized face-relative when face bounds are available
+    /// (matching the Web renderer's stable sizing) and placed at the transformed
+    /// mouth rect. Opacity follows the Web fade-in curve
+    /// `(open - 0.05) / 0.10` so the cavity appears as the closed texture fades.
+    fn build_mouth_cavity(&self) -> Option<Sprite> {
+        use crate::text::rasterize_procedural_mouth;
+        if self.mouth_open <= 0.05 {
+            return None;
+        }
+        let mouth = self.mouth_bounds?;
+        let bmp = rasterize_procedural_mouth(mouth, self.face_bounds, self.mouth_open, &self.mood)?;
+        // Place the cavity pixmap (which covers the mouth rect + padding) so its
+        // top-left aligns with the mouth rect minus the pad the rasterizer used.
+        let [mx, my, mw, mh] = mouth;
+        let pad = (mw.max(mh) * 0.5).max(8.0);
+        let x = mx - pad;
+        let y = my - pad;
+        let right = x + bmp.width as f32;
+        let bottom = y + bmp.height as f32;
+        // Crossfade the cavity in as the closed texture fades out (baked into
+        // the sprite vertices via create_rgba_sprite's opacity param).
+        let alpha = ((self.mouth_open - 0.05) / 0.10).clamp(0.0, 1.0);
+        let sprite = create_rgba_sprite(
+            &self.device,
+            &self.queue,
+            &self.view_buffer,
+            &self.bind_group_layout,
+            &self.sampler,
+            &bmp.rgba,
+            bmp.width,
+            bmp.height,
+            [x, y, right, bottom],
+            alpha,
+            "elaina-native-mouth-cavity",
+        );
+        Some(sprite)
     }
 
     fn render(&mut self) -> Result<(), wgpu::SurfaceError> {
@@ -854,6 +937,11 @@ impl GpuRenderer {
         let view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        // Rebuild the procedural mouth cavity for this frame while the
+        // mouth is open. Done before the render pass because building a
+        // sprite requires borrowing the device, which cannot happen
+        // while a render pass is active.
+        self.mouth_cavity = self.build_mouth_cavity();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -882,6 +970,16 @@ impl GpuRenderer {
                     .or_else(|| self.pipelines.get(&elaina_render_bundle::BlendMode::Normal))
                     .expect("normal pipeline always present");
                 pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &sprite.bind_group, &[]);
+                pass.set_vertex_buffer(0, sprite.vertex_buffer.slice(..));
+                pass.draw(0..6, 0..1);
+            }
+            if let Some(sprite) = &self.mouth_cavity {
+                pass.set_pipeline(
+                    self.pipelines
+                        .get(&elaina_render_bundle::BlendMode::Normal)
+                        .expect("normal pipeline always present"),
+                );
                 pass.set_bind_group(0, &sprite.bind_group, &[]);
                 pass.set_vertex_buffer(0, sprite.vertex_buffer.slice(..));
                 pass.draw(0..6, 0..1);
@@ -920,6 +1018,7 @@ impl GpuRenderer {
             bitmap.width,
             bitmap.height,
             [x, y, x + width, y + height],
+            1.0,
             "elaina-native-bubble",
         ));
     }
@@ -939,6 +1038,7 @@ fn create_rgba_sprite(
     texture_width: u32,
     texture_height: u32,
     rect: [f32; 4],
+    opacity: f32,
     label: &str,
 ) -> Sprite {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -998,37 +1098,37 @@ fn create_rgba_sprite(
         Vertex {
             position: [x, y],
             uv: [0.0, 0.0],
-            opacity: 1.0,
+            opacity,
             character_motion: 0.0,
         },
         Vertex {
             position: [right, y],
             uv: [1.0, 0.0],
-            opacity: 1.0,
+            opacity,
             character_motion: 0.0,
         },
         Vertex {
             position: [right, bottom],
             uv: [1.0, 1.0],
-            opacity: 1.0,
+            opacity,
             character_motion: 0.0,
         },
         Vertex {
             position: [x, y],
             uv: [0.0, 0.0],
-            opacity: 1.0,
+            opacity,
             character_motion: 0.0,
         },
         Vertex {
             position: [right, bottom],
             uv: [1.0, 1.0],
-            opacity: 1.0,
+            opacity,
             character_motion: 0.0,
         },
         Vertex {
             position: [x, bottom],
             uv: [0.0, 1.0],
-            opacity: 1.0,
+            opacity,
             character_motion: 0.0,
         },
     ];
@@ -1046,7 +1146,7 @@ fn create_rgba_sprite(
         width: right - x,
         height: bottom - y,
         depth: 0.0,
-        opacity: 1.0,
+        opacity,
         blend_mode: elaina_render_bundle::BlendMode::Normal,
     }
 }

@@ -2513,6 +2513,87 @@ Rollback/follow-up risks:
 
 Commit: `feat(renderer): add procedural mouth cavity rasterizer`
 
+### Active Sub-Slice: Native Visual Quality Repair — Slice 3b Mouth Render Wiring
+
+Scope:
+
+- Connect the Slice 3a procedural mouth rasterizer to the live render loop so
+  the native character's mouth crossfades from the closed texture to a bezier
+  cavity (with teeth and tongue) as it opens, matching the Web renderer.
+- Per-frame texture rebuild (user-approved): the cavity is rasterized and
+  re-uploaded each frame while the mouth is open. The mouth region is small
+  (~64×32 + padding), so the per-frame allocation cost is acceptable.
+
+Affected surfaces:
+
+- `crates/renderer/src/native_window.rs` — `GpuRenderer` gains
+  `mouth_bounds`, `face_bounds`, `mouth_open`, `mood`, `mouth_cavity` fields;
+  face-sprite detection at node load; `update_motion` records the transformed
+  mouth rect and crossfades the closed-texture opacity; new
+  `build_mouth_cavity()` helper; `render()` rebuilds the cavity before the
+  pass and draws it after sprites, before the bubble.
+- `create_rgba_sprite` now takes an `opacity` parameter (baked into vertices)
+  so the cavity can fade in independently of the bubble.
+- This planning record.
+
+Path/OS compatibility check:
+
+- Pure CPU rasterization + wgpu sprite composition; no OS-specific path or
+  platform dependency change. Applies identically on Windows and Linux.
+
+Implementation:
+
+1. Detect the face sprite by name (`face`/`脸`) at load; store its base bounds
+   for face-relative mouth sizing (matches Web's face-width-based lip width).
+2. In `update_motion`, after the existing mouth-scale block, store the
+   transformed `[dx,dy,dw,dh]` as `mouth_bounds`; crossfade the closed
+   texture's opacity by `(1 - open/0.15)` once `open > 0.05`.
+3. Stash `mouth_open` and `mood` at the end of `update_motion` so `render()`
+   can rebuild the cavity without re-deriving them.
+4. `build_mouth_cavity()` returns `None` when `open <= 0.05` or no mouth rect;
+   otherwise rasterizes (face-relative), places the pixmap at the mouth rect
+   minus its padding, and builds a sprite with the fade-in opacity
+   `(open - 0.05) / 0.10`.
+5. `render()` calls `build_mouth_cavity()` before the render pass (device
+   borrow constraint) and draws it after sprites, before the bubble, on the
+   Normal pipeline.
+
+Verification:
+
+- `cargo fmt -p elaina-renderer` — applied.
+- `cargo build -p elaina-renderer --features platform --offline` — clean
+  (exit 0).
+- `cargo test -p elaina-renderer --features platform --offline` — 59 passed
+  (no regression; the existing procedural_mouth snapshot tests cover the
+  rasterizer, and the wiring adds no new CPU-testable surface).
+- `cargo check --workspace --offline` — clean (exit 0).
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+
+Real-run result:
+
+- Deferred to the consolidated visual-quality real-run after Slice 4. Slice 3b
+  is observable only on a GPU: trigger speech (or force `mouth_open` via the
+  diagnostic) and confirm the closed mouth texture fades out while the cavity,
+  teeth, and tongue fade in.
+
+Startup sync result:
+
+- Deferred to the consolidated build/deploy pass after Slice 4 (renderer-only
+  change; no Tauri shell change).
+
+Rollback/follow-up risks:
+
+- Per-frame texture rebuild allocates a small wgpu texture + buffer each frame
+  while speaking; wgpu drops the previous frame's resources. If profiling
+  shows fragmentation, switch to a persistent mouth texture updated via
+  `write_texture` (Slice 3b is structured so only `build_mouth_cavity` changes).
+- The cavity placement assumes the mouth sprite's transformed rect is known;
+  if a future character has no `mouth`/`嘴`-named layer, `mouth_bounds` stays
+  `None` and no cavity is drawn (graceful no-op).
+- `CUTOVER_ACCEPTED` and `acceptance_closed` remain `false`.
+
+Commit: `feat(renderer): wire procedural mouth cavity into render loop`
+
 ### Active Sub-Slice: Wave 4A Live Stable-Sentence Provider Adapter
 
 Scope:
