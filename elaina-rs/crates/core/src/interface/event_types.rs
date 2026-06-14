@@ -82,6 +82,17 @@ pub enum MultimodalEvent {
     },
     VisionResult {
         summary: String,
+        /// Bounded follow-up kind. Echoed so the frontend can route the
+        /// result to the correct follow-up prompt and cannot mis-route a
+        /// proactive roast into the generic image prompt or vice versa.
+        /// Defaults to manual vision for legacy/untagged emitters.
+        #[serde(default)]
+        follow_up_kind: crate::service::vision::follow_up::VisionFollowUpKind,
+        /// Cache-scoped capture path for safe terminal cleanup. Only the
+        /// dedicated proactive-capture entry point produces this; manual
+        /// vision leaves it empty.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capture_path: Option<String>,
     },
     LipSync {
         mouth_open: f64,

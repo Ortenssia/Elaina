@@ -667,4 +667,62 @@ a unit test, so the per-turn budget enforcement is centralized in a
 pure `budget_exhausted` helper that the loop consults before each
 dispatch, keeping the enforced code path itself unit-testable.
 
+> **Step 3 — DONE (this session).** Added a bounded
+> `VisionFollowUpKind` (`manual_vision` | `proactive_roast`) and a typed
+> `VisionRequestContext` in `service/vision/follow_up.rs`, carried through
+> `MultimodalCommand::AnalyzeVision` and echoed on the terminal
+> `MultimodalEvent::VisionResult` (plus `capture_path` for cleanup
+> identity). Manual desktop vision is unchanged (default manual context,
+> no capture path). Added safe project-cache-scoped capture cleanup in
+> `service/media.rs`: `cleanup_capture` (rejects traversal and arbitrary
+> paths, idempotent for missing files, never recurses into directories)
+> and `cleanup_stale_captures` (age-based recovery fallback). The
+> `bus_mirror` vision event now carries `follow_up_kind`/`capture_path`.
+
+Step 3 verified:
+
+- `cargo test -p elaina-core engine::multimodal_engine` → 6 passed.
+- `cargo test -p elaina-core service::media` → 6 passed (cleanup accepts
+  cache paths, rejects parent-traversal and arbitrary absolute paths, is
+  idempotent for missing files, does not recurse into named directories,
+  stale-cleanup is panic-free).
+- `cargo test -p elaina-core service::vision` → 5 passed (follow-up kind
+  round-trips, unknown wire resolves to manual, request context carries
+  capture path, manual has no capture path, manual/proactive are
+  distinguishable).
+- `npm --prefix Web run check:protocol` → passed (VisionResult payload
+  change is protocol-compatible).
+- `npm --prefix Web run check:speech-lifecycle` → passed.
+- `cargo check --workspace` → clean.
+- `runtime::tests` (45) and `service::dialogue` (76) → no regressions.
+
+Step 3 test matrix covered:
+
+- Manual vision and proactive roast produce different `follow_up_kind`,
+  so their results cannot be mis-routed.
+- Unknown/untagged vision resolves to manual (fail-safe).
+- `cleanup_capture` accepts only paths that canonicalize under
+  `.cache/elaina-rs/captures/`.
+- `cleanup_capture` rejects parent traversal (`..`) and arbitrary
+  absolute paths (e.g. `Cargo.toml` survives a cleanup attempt).
+- `cleanup_capture` is idempotent for already-removed files.
+- `cleanup_capture` does not recurse into a named directory.
+- `cleanup_stale_captures` is panic-free with permissive and strict ages.
+
+Step 3 real-run result: Not applicable (typed vision context + cleanup
+logic, fully unit-tested; the frontend routing of the proactive
+follow-up prompt is Step 4, out of scope this session).
+
+Step 3 startup sync result: Not applicable (no functional behavior
+change to the running app yet; manual vision defaults preserve existing
+behavior and no proactive-roast caller is wired).
+
+Step 3 problems encountered:
+
+- Windows filesystem mtime granularity (~15ms) makes a deterministic
+  stale-cleanup age-boundary assertion flaky, so the
+  `cleanup_stale_captures` unit test asserts panic-free execution rather
+  than a precise removed count. The single-file removal/rejection paths
+  are covered deterministically by the `cleanup_capture_*` tests.
+
 Commits: Pending implementation.

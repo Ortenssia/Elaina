@@ -243,7 +243,11 @@ pub(crate) fn mirror_multimodal_event(
             }),
             None,
         ),
-        MultimodalEvent::VisionResult { summary } => (
+        MultimodalEvent::VisionResult {
+            summary,
+            follow_up_kind,
+            capture_path,
+        } => (
             "engine.multimodal",
             EventKind::OutputDelta,
             OperationStatus::Delta,
@@ -251,7 +255,9 @@ pub(crate) fn mirror_multimodal_event(
                 "domain": "multimodal",
                 "event": "vision_result",
                 "capability_id": "capability.vision_analysis",
-                "summary": summary
+                "summary": summary,
+                "follow_up_kind": follow_up_kind.as_str(),
+                "capture_path": capture_path
             }),
             None,
         ),

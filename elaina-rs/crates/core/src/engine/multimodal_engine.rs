@@ -37,6 +37,12 @@ pub enum MultimodalCommand {
         correlation_id: CorrelationId,
         instruction: String,
         image_paths: Vec<String>,
+        /// Bounded vision follow-up context. Carried through to the
+        /// terminal `VisionResult` event so manual vision and proactive
+        /// roast cannot consume each other's result, and so the
+        /// cache-scoped capture path is available for safe cleanup.
+        /// Defaults to manual vision for legacy callers.
+        follow_up: crate::service::vision::follow_up::VisionRequestContext,
     },
 }
 
@@ -418,6 +424,7 @@ impl MultimodalEngine {
                                 correlation_id,
                                 instruction,
                                 image_paths,
+                                follow_up,
                             } => {
                                 let op_bus = event_bus.with_context(
                                     "engine.multimodal",
@@ -433,7 +440,8 @@ impl MultimodalEngine {
                                     &causation_id,
                                     serde_json::json!({
                                         "capability_id": "capability.vision_analysis",
-                                        "image_paths": image_paths
+                                        "image_paths": image_paths,
+                                        "follow_up_kind": follow_up.follow_up_kind.as_str()
                                     }),
                                     None,
                                 );
@@ -441,6 +449,8 @@ impl MultimodalEngine {
                                     Ok(summary) => {
                                         op_bus.emit(AppEvent::Multimodal(MultimodalEvent::VisionResult {
                                             summary: summary.clone(),
+                                            follow_up_kind: follow_up.follow_up_kind,
+                                            capture_path: follow_up.capture_path.clone(),
                                         }));
                                         emit_multimodal_lifecycle(
                                             &event_bus,
@@ -552,6 +562,7 @@ impl MultimodalEngine {
             new_protocol_id("task"),
             instruction,
             image_paths,
+            crate::service::vision::follow_up::VisionRequestContext::manual(),
         );
     }
 
@@ -561,12 +572,14 @@ impl MultimodalEngine {
         correlation_id: CorrelationId,
         instruction: &str,
         image_paths: Vec<String>,
+        follow_up: crate::service::vision::follow_up::VisionRequestContext,
     ) {
         let _ = self.command_tx.send(MultimodalCommand::AnalyzeVision {
             causation_id,
             correlation_id,
             instruction: instruction.to_string(),
             image_paths,
+            follow_up,
         });
     }
 }
@@ -677,6 +690,7 @@ impl CommandHandler for MultimodalEngine {
                         correlation_id,
                         instruction,
                         image_paths,
+                        crate::service::vision::follow_up::VisionRequestContext::manual(),
                     );
                 }
                 _ => {
