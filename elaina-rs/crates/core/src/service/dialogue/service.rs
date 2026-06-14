@@ -209,6 +209,7 @@ impl DialogueService {
         audio_context: &str,
         origin: crate::interface::reply::TurnOrigin,
         event_bus: EventBus,
+        turn_context: crate::service::dialogue::turn_policy::DialogueTurnContext,
     ) -> Result<()> {
         let mut config = self.current_config();
 
@@ -694,10 +695,27 @@ impl DialogueService {
             // Capture the active profile for execution-time validation. If this
             // is missing, execution fails instead of bypassing runtime policy.
             let captured_profile = tool_profile.clone();
-            let tool_schemas = governed_tool_schemas_for_turn(&tools, user_prompt);
+
+            // ── Per-turn capability narrowing ───────────────────────────
+            // The turn policy can only *reduce* the governed tool set; it
+            // never adds a capability profile/runtime governance would
+            // reject. A direct turn (no policy) keeps every governed tool.
+            let narrowed_refs = crate::service::dialogue::turn_policy::intersect_tools_with_policy(
+                &tools,
+                turn_context.tool_policy.as_ref(),
+            );
+            let narrowed_tools: Vec<serde_json::Value> =
+                narrowed_refs.into_iter().cloned().collect();
+            // The per-turn tool-call budget enforced in code (None = legacy
+            // MAX_ITERATIONS bound, used for direct dialogue).
+            let turn_budget = turn_context
+                .tool_policy
+                .as_ref()
+                .map(|policy| policy.max_tool_calls);
+            let tool_schemas = governed_tool_schemas_for_turn(&narrowed_tools, user_prompt);
 
             let planning_result =
-                crate::service::dialogue::chat_runner::prepare_agent_messages_with_tools_and_route(
+                crate::service::dialogue::chat_runner::prepare_agent_messages_with_tools_bounded(
                     &config,
                     &self.clients,
                     &prompt.system_prompt,
@@ -717,11 +735,23 @@ impl DialogueService {
                         }) as BoxFuture<'static, String>
                     },
                     active_model_route.as_deref(),
+                    turn_budget,
                 )
                 .await?;
             let tool_executed = planning_result.executed_tool_calls > 0;
+            // Resolve the required-first-tool outcome for proactive-research
+            // turns so the caller can report a truthful degraded result
+            // instead of claiming fresh information when the search did not
+            // run (e.g. backend unavailable, provider rejected forced choice).
+            let required_outcome =
+                crate::service::dialogue::turn_policy::resolve_required_tool_outcome(
+                    turn_context.tool_policy.as_ref(),
+                    &planning_result.executed_tool_names,
+                );
             tracing::debug!(
                 executed_tool_calls = planning_result.executed_tool_calls,
+                required_outcome = ?required_outcome,
+                turn_origin = ?turn_context.origin,
                 "Governed dialogue planning completed; starting final response stream"
             );
 

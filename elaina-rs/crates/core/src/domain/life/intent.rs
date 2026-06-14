@@ -251,6 +251,37 @@ impl LifeIntentKind {
             Self::Rest => "rest",
         }
     }
+
+    /// Parse a kind from its snake_case wire form. Unknown values resolve
+    /// to `Rest` so a malformed caller is treated as "do not research"
+    /// rather than accidentally widening eligibility.
+    pub fn from_wire(value: &str) -> Self {
+        match value {
+            "greet" => Self::Greet,
+            "ask_question" => Self::AskQuestion,
+            "share_thought" => Self::ShareThought,
+            "suggest_activity" => Self::SuggestActivity,
+            "check_on_user" => Self::CheckOnUser,
+            "explore_interest" => Self::ExploreInterest,
+            _ => Self::Rest,
+        }
+    }
+
+    /// Whether this intent kind is eligible for bounded proactive web
+    /// research (see
+    /// `Docs/programs/PROACTIVE_PERCEPTION_AND_TOPIC_RESEARCH_PLAN.md`).
+    ///
+    /// Only topic-opening intents may use research: `ask_question`,
+    /// `share_thought`, `suggest_activity`, and `explore_interest`.
+    /// `greet`, `check_on_user`, and `rest` must never use web research
+    /// — greetings/check-ins must stay local and immediate, and rest
+    /// must not trigger any proactive work.
+    pub fn is_eligible_for_proactive_research(self) -> bool {
+        matches!(
+            self,
+            Self::AskQuestion | Self::ShareThought | Self::SuggestActivity | Self::ExploreInterest
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -724,5 +755,59 @@ mod tests {
                 .reason
                 .contains("relationship milestone")
         }));
+    }
+
+    // ── Proactive research eligibility ───────────────────────────────
+
+    #[test]
+    fn topic_opening_intents_are_eligible_for_research() {
+        for kind in [
+            LifeIntentKind::AskQuestion,
+            LifeIntentKind::ShareThought,
+            LifeIntentKind::SuggestActivity,
+            LifeIntentKind::ExploreInterest,
+        ] {
+            assert!(
+                kind.is_eligible_for_proactive_research(),
+                "{:?} must be research-eligible",
+                kind
+            );
+        }
+    }
+
+    #[test]
+    fn greet_check_on_user_and_rest_are_not_research_eligible() {
+        for kind in [
+            LifeIntentKind::Greet,
+            LifeIntentKind::CheckOnUser,
+            LifeIntentKind::Rest,
+        ] {
+            assert!(
+                !kind.is_eligible_for_proactive_research(),
+                "{:?} must NOT be research-eligible",
+                kind
+            );
+        }
+    }
+
+    #[test]
+    fn kind_from_wire_round_trips_and_unknown_resolves_to_rest() {
+        for kind in [
+            LifeIntentKind::Greet,
+            LifeIntentKind::AskQuestion,
+            LifeIntentKind::ShareThought,
+            LifeIntentKind::SuggestActivity,
+            LifeIntentKind::CheckOnUser,
+            LifeIntentKind::ExploreInterest,
+            LifeIntentKind::Rest,
+        ] {
+            assert_eq!(LifeIntentKind::from_wire(kind.as_str()), kind);
+        }
+        // Unknown wire values resolve to Rest so a malformed caller is
+        // treated as "do not research", never as eligible.
+        assert_eq!(LifeIntentKind::from_wire("not_a_real_kind"), LifeIntentKind::Rest);
+        assert!(
+            !LifeIntentKind::from_wire("not_a_real_kind").is_eligible_for_proactive_research()
+        );
     }
 }

@@ -8,6 +8,7 @@ use crate::interface::{
     EventKind, ObjectEvent, ObjectMetadata, ObjectType, OperationStatus, ProtocolError,
 };
 use crate::service::dialogue::service::DialogueService;
+use crate::service::dialogue::turn_policy::DialogueTurnContext;
 use crate::service::speech::asr::AsrService;
 
 pub enum DialogueCommand {
@@ -19,6 +20,11 @@ pub enum DialogueCommand {
         audio_context: String,
         session_id: String,
         origin: crate::interface::reply::TurnOrigin,
+        /// Typed per-turn context (origin/purpose/tool-policy). Carried
+        /// through to the dialogue service so governed tools can be
+        /// narrowed per turn and the proactive-research budget enforced.
+        /// Defaults to `direct()` for legacy/untagged callers.
+        turn_context: DialogueTurnContext,
     },
     ProcessAudio {
         causation_id: String,
@@ -61,6 +67,7 @@ impl DialogueEngine {
                         audio_context,
                         session_id: _,
                         origin,
+                        turn_context,
                     } => {
                         tracing::info!("DialogueEngine: processing text input from {:?}", origin);
                         let op_bus = event_bus.with_context(
@@ -88,6 +95,7 @@ impl DialogueEngine {
                                 &audio_context,
                                 origin.clone(),
                                 op_bus.clone(),
+                                turn_context.clone(),
                             )
                             .await
                         {
@@ -152,6 +160,7 @@ impl DialogueEngine {
                                         asr_text.trim(),
                                         crate::interface::reply::TurnOrigin::Direct,
                                         op_bus.clone(),
+                                        DialogueTurnContext::direct(),
                                     )
                                     .await
                                 {
@@ -274,7 +283,16 @@ impl DialogueEngine {
         text: &str,
         session_id: &str,
     ) {
-        self.send_text_with_context_tracked(causation_id, correlation_id, text, session_id, "", "", crate::interface::reply::TurnOrigin::Direct);
+        self.send_text_with_context_tracked(
+            causation_id,
+            correlation_id,
+            text,
+            session_id,
+            "",
+            "",
+            crate::interface::reply::TurnOrigin::Direct,
+            DialogueTurnContext::direct(),
+        );
     }
 
     pub fn send_text_with_context_tracked(
@@ -286,6 +304,7 @@ impl DialogueEngine {
         vision_context: &str,
         audio_context: &str,
         origin: crate::interface::reply::TurnOrigin,
+        turn_context: DialogueTurnContext,
     ) {
         let _ = self.command_tx.send(DialogueCommand::ProcessText {
             causation_id,
@@ -295,6 +314,7 @@ impl DialogueEngine {
             audio_context: audio_context.to_string(),
             session_id: session_id.to_string(),
             origin,
+            turn_context,
         });
     }
 
@@ -382,6 +402,11 @@ impl CommandHandler for DialogueEngine {
                         _ if !vision_context.is_empty() => crate::interface::reply::TurnOrigin::Vision,
                         _ => crate::interface::reply::TurnOrigin::Direct,
                     };
+                    // Resolve the typed per-turn context from the
+                    // command payload's optional `turn_context`. Absent
+                    // values resolve to a direct context so existing
+                    // behavior is unchanged.
+                    let turn_context = DialogueTurnContext::from_command_payload(&command.payload);
                     self.send_text_with_context_tracked(
                         command.id.clone(),
                         correlation_id,
@@ -390,6 +415,7 @@ impl CommandHandler for DialogueEngine {
                         vision_context,
                         audio_context,
                         origin,
+                        turn_context,
                     );
                 }
                 crate::interface::CommandKind::DialogueSendAudio => {

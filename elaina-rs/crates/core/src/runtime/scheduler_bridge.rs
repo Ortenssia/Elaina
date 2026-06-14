@@ -255,7 +255,10 @@ impl super::AppRuntime {
             let plan = self.action_plans.create_for_task(
                 plan_id.clone(),
                 &task,
-                Some(life_intent_action_steps(&intent)),
+                Some(life_intent_action_steps(
+                    &intent,
+                    &self.config.companion.proactive_topic_research,
+                )),
                 None,
             );
             if let Err(error) = self.persist_action_plan(&plan) {
@@ -537,7 +540,10 @@ fn life_intent_allowed_by_environment(
         && intent.suggested_action.requires_user_attention)
 }
 
-fn life_intent_action_steps(intent: &LifeIntent) -> Vec<ActionStep> {
+fn life_intent_action_steps(
+    intent: &LifeIntent,
+    research_config: &crate::infra::loader::config::ProactiveTopicResearchConfig,
+) -> Vec<ActionStep> {
     let task_context = serde_json::json!({
         "life_intent_id": intent.id,
         "life_intent_kind": intent.kind,
@@ -547,15 +553,46 @@ fn life_intent_action_steps(intent: &LifeIntent) -> Vec<ActionStep> {
     let mut steps = Vec::new();
 
     if intent.suggested_action.requires_user_attention {
+        // Build the typed proactive-research tool policy for eligible
+        // topic-opening intents. greet/check_on_user/rest never carry a
+        // research policy, so they receive no proactive web tools
+        // regardless of the global setting.
+        let research_policy = if intent.kind.is_eligible_for_proactive_research() {
+            crate::service::dialogue::turn_policy::DialogueTurnToolPolicy::for_proactive_research(
+                research_config,
+            )
+        } else {
+            None
+        };
+        let mut dialogue_payload = serde_json::json!({
+            "text": intent.suggested_action.dialogue_seed,
+            "task": task_context,
+            // Typed turn context so the dialogue service can narrow tools
+            // and route the follow-up. origin=life_intent marks this as a
+            // proactive topic turn; proactive_kind identifies the intent.
+            "turn_context": {
+                "origin": "life_intent",
+                "proactive_kind": intent.kind.as_str(),
+            },
+        });
+        if let Some(policy) = research_policy.as_ref() {
+            dialogue_payload["turn_context"]["tool_policy"] =
+                serde_json::to_value(policy).unwrap_or(serde_json::Value::Null);
+        } else {
+            // Eligibility aside, attach an explicit no-tools policy so an
+            // ineligible proactive turn never inherits the direct-dialogue
+            // tool set. This keeps greetings/check-ins/rest tool-free.
+            dialogue_payload["turn_context"]["tool_policy"] = serde_json::to_value(
+                crate::service::dialogue::turn_policy::DialogueTurnToolPolicy::no_tools(),
+            )
+            .unwrap_or(serde_json::Value::Null);
+        }
         steps.push(ActionStep {
             id: "life_intent_dialogue".into(),
             modality: "dialogue".into(),
             target: "engine.dialogue".into(),
             command_kind: "dialogue_send_text".into(),
-            payload: serde_json::json!({
-                "text": intent.suggested_action.dialogue_seed,
-                "task": task_context,
-            }),
+            payload: dialogue_payload,
             status: ActionStepStatus::Pending,
             result: None,
             error: None,

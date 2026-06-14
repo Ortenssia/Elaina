@@ -154,6 +154,40 @@ impl DialogueTurnContext {
             tool_policy: Some(DialogueTurnToolPolicy::no_tools()),
         }
     }
+
+    /// Parse a typed `DialogueTurnContext` from a `dialogue_send_text`
+    /// command payload's optional `turn_context` field.
+    ///
+    /// When the payload carries no `turn_context` (a direct user turn),
+    /// this returns a `direct()` context so existing profile-driven tool
+    /// behavior is unchanged. The tool policy is parsed defensively: a
+    /// missing/invalid policy leaves the turn with no narrowing beyond
+    /// the origin, and an unknown origin resolves to direct.
+    pub fn from_command_payload(payload: &serde_json::Value) -> Self {
+        let Some(ctx_value) = payload.get("turn_context") else {
+            return Self::direct();
+        };
+        let origin = ctx_value
+            .get("origin")
+            .and_then(serde_json::Value::as_str)
+            .map(DialogueTurnOrigin::from_wire)
+            .unwrap_or(DialogueTurnOrigin::Direct);
+        let proactive_kind = ctx_value
+            .get("proactive_kind")
+            .and_then(serde_json::Value::as_str)
+            .map(|s| s.to_string());
+        // Parse the tool policy defensively. A malformed policy is
+        // treated as None so the turn falls back to profile-driven
+        // exposure rather than widening or crashing.
+        let tool_policy = ctx_value
+            .get("tool_policy")
+            .and_then(|v| serde_json::from_value::<DialogueTurnToolPolicy>(v.clone()).ok());
+        Self {
+            origin,
+            proactive_kind,
+            tool_policy,
+        }
+    }
 }
 
 /// Auditable outcome of a required-first-tool contract.
@@ -452,5 +486,112 @@ mod tests {
             resolve_required_tool_outcome(Some(&policy), &[]),
             RequiredToolOutcome::NotRequired
         );
+    }
+
+    // ── Command-payload parsing (Step 5 dialogue wiring) ──────────────
+
+    #[test]
+    fn from_command_payload_direct_when_turn_context_absent() {
+        // A direct user turn (no turn_context) must resolve to a direct
+        // context with no tool policy, preserving existing behavior.
+        let payload = serde_json::json!({ "text": "hello" });
+        let ctx = DialogueTurnContext::from_command_payload(&payload);
+        assert_eq!(ctx.origin, DialogueTurnOrigin::Direct);
+        assert!(ctx.proactive_kind.is_none());
+        assert!(ctx.tool_policy.is_none());
+    }
+
+    #[test]
+    fn from_command_payload_parses_life_intent_origin_and_policy() {
+        // A LifeIntent dialogue step carries origin=life_intent, a kind,
+        // and a bounded research tool policy. All three must round-trip.
+        let payload = serde_json::json!({
+            "text": "问一个简短的问题",
+            "turn_context": {
+                "origin": "life_intent",
+                "proactive_kind": "ask_question",
+                "tool_policy": {
+                    "allowed_capabilities": ["capability.web_search"],
+                    "max_tool_calls": 1,
+                    "require_first_tool": "capability.web_search"
+                }
+            }
+        });
+        let ctx = DialogueTurnContext::from_command_payload(&payload);
+        assert_eq!(ctx.origin, DialogueTurnOrigin::LifeIntent);
+        assert_eq!(ctx.proactive_kind.as_deref(), Some("ask_question"));
+        let policy = ctx.tool_policy.expect("policy present");
+        assert_eq!(policy.allowed_capabilities, vec!["capability.web_search"]);
+        assert_eq!(policy.max_tool_calls, 1);
+        assert_eq!(policy.require_first_tool.as_deref(), Some("capability.web_search"));
+    }
+
+    #[test]
+    fn from_command_payload_unknown_origin_resolves_direct() {
+        // A malformed origin must never widen policy; it resolves to
+        // direct so the turn keeps the governed tool set, not a
+        // proactive one.
+        let payload = serde_json::json!({
+            "turn_context": { "origin": "totally_open" }
+        });
+        let ctx = DialogueTurnContext::from_command_payload(&payload);
+        assert_eq!(ctx.origin, DialogueTurnOrigin::Direct);
+        assert!(ctx.tool_policy.is_none());
+    }
+
+    #[test]
+    fn from_command_payload_malformed_tool_policy_is_ignored() {
+        // A structurally invalid tool_policy must be dropped (treated as
+        // None) rather than panicking or widening exposure.
+        let payload = serde_json::json!({
+            "turn_context": {
+                "origin": "life_intent",
+                "tool_policy": { "allowed_capabilities": "not_an_array" }
+            }
+        });
+        let ctx = DialogueTurnContext::from_command_payload(&payload);
+        assert_eq!(ctx.origin, DialogueTurnOrigin::LifeIntent);
+        assert!(
+            ctx.tool_policy.is_none(),
+            "malformed policy must be ignored, not panic"
+        );
+    }
+
+    #[test]
+    fn life_intent_step_with_no_tools_policy_narrows_to_empty() {
+        // Simulate a greet/check_on_user/rest dialogue step: the
+        // scheduler attaches an explicit no-tools policy. The dialogue
+        // service must narrow the governed set to empty for that turn.
+        let tools = governed_tools();
+        let ctx = DialogueTurnContext {
+            origin: DialogueTurnOrigin::LifeIntent,
+            proactive_kind: Some("greet".into()),
+            tool_policy: Some(DialogueTurnToolPolicy::no_tools()),
+        };
+        let narrowed = intersect_tools_with_policy(&tools, ctx.tool_policy.as_ref());
+        assert!(narrowed.is_empty(), "ineligible LifeIntent must expose no tools");
+    }
+
+    #[test]
+    fn eligible_life_intent_with_search_only_policy_narrows_to_web_search() {
+        // Simulate an ask_question step with search_only research: the
+        // dialogue service must expose only web_search for the turn.
+        let tools = governed_tools();
+        let ctx = DialogueTurnContext {
+            origin: DialogueTurnOrigin::LifeIntent,
+            proactive_kind: Some("ask_question".into()),
+            tool_policy: Some(DialogueTurnToolPolicy::for_proactive_research(
+                &ProactiveTopicResearchConfig {
+                    mode: "search_only".into(),
+                    max_tool_calls: 1,
+                },
+            ).unwrap()),
+        };
+        let narrowed = intersect_tools_with_policy(&tools, ctx.tool_policy.as_ref());
+        let names: Vec<&str> = narrowed
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["web_search"]);
     }
 }

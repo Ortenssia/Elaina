@@ -844,3 +844,66 @@ Commits:
 - `a5cbaed` feat(dialogue): add typed per-turn capability policy and tool budget
 - `fcf26ce` feat(vision): correlate vision purpose and add ephemeral capture cleanup
 
+
+
+### Step 5 Implementation Update - 2026-06-14
+
+Result: Step 5 code DONE; live real-run PENDING (non-GUI terminal).
+
+Implemented surfaces:
+
+- `crates/core/src/domain/life/intent.rs`: `LifeIntentKind::is_eligible_for_proactive_research`
+  marks `ask_question`, `share_thought`, `suggest_activity`, and
+  `explore_interest` as research-eligible; `greet`, `check_on_user`, and
+  `rest` are never eligible. Added `LifeIntentKind::from_wire` (unknown
+  values resolve to `Rest`, fail-safe).
+- `crates/core/src/runtime/scheduler_bridge.rs`: `life_intent_action_steps`
+  now accepts the proactive-research config and attaches a typed
+  `turn_context` (`origin: life_intent`, `proactive_kind`) to the dialogue
+  step. Eligible intents carry a bounded research tool policy (off 鈫?None;
+  search_only/search_and_read via `for_proactive_research`); ineligible
+  intents carry an explicit no-tools policy so greetings/check-ins/rest
+  never inherit the direct-dialogue tool set.
+- `crates/core/src/engine/dialogue_engine.rs`: `DialogueCommand::ProcessText`
+  carries a typed `DialogueTurnContext`; the audio path uses
+  `DialogueTurnContext::direct()`; the `DialogueSendText` handler parses
+  the turn context from the command payload.
+- `crates/core/src/service/dialogue/service.rs`: `reply_bilingual_stream`
+  accepts the turn context, narrows the governed tools per turn via
+  `intersect_tools_with_policy` (reduces only), enforces the per-turn
+  budget via the bounded chat-runner variant, and resolves the
+  required-first-tool outcome for truthful degraded reporting.
+- `crates/core/src/service/dialogue/turn_policy.rs`: added
+  `DialogueTurnContext::from_command_payload` (absent 鈫?direct; malformed
+  policy 鈫?ignored, never widens).
+
+Verified:
+
+- `cargo test -p elaina-core domain::life::intent` -> 10 passed (3 new
+  eligibility tests).
+- `cargo test -p elaina-core service::dialogue::turn_policy` -> 19 passed
+  (6 new Step 5 payload/narrowing tests).
+- `cargo test -p elaina-core service::dialogue` -> 76 passed (no regression).
+- `cargo check --workspace` -> clean.
+
+Step 5 test matrix covered:
+
+- Topic-opening intents (ask_question/share_thought/suggest_activity/
+  explore_interest) are research-eligible; greet/check_on_user/rest are not.
+- Unknown LifeIntentKind wire values resolve to Rest (fail-safe).
+- `from_command_payload` resolves direct when turn_context is absent,
+  parses life_intent origin + policy, ignores malformed policy, and
+  resolves unknown origins to direct.
+- An ineligible LifeIntent dialogue step exposes zero tools.
+- An eligible LifeIntent with search_only exposes only web_search.
+- Direct dialogue is unchanged (no turn_context 鈫?direct context 鈫?full
+  governed tool set, None budget 鈫?legacy MAX_ITERATIONS bound).
+
+Real-run result: PENDING. The bounded web-research turn needs a live
+provider/search-backend run to verify the actual forced-search and the
+truthful degraded fallback. Search-backend behavior is tested off/degraded
+only per the agreed scope; no live-search success is claimed.
+
+Startup sync result: Not applicable yet (executables are synced only
+after the full Step 6 real-run).
+
