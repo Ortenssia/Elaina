@@ -2895,3 +2895,62 @@ Remaining risks/follow-up:
   on the backend switch actually working end-to-end.
 
 Commit: this slice.
+
+### Slice 9: Move Realtime Bubble And Make Control Shell Disposable
+
+Status: **Bubble layout model + disposable-shell contract done (pure); native
+text rendering quality deferred to maintainer.** Complex settings/history/chat
+surfaces stay in Tauri (no change).
+
+Changed:
+
+- `elaina-rs/crates/renderer/src/text.rs` (new, always-on, pure Rust) —
+  renderer-local bubble and text layout:
+  - `Bubble` + `BubbleKind` (`Speech`/`Subtitle`/`Action`/`Stop`/
+    `CapabilityStatus`) capturing the current speech/subtitle/action/stop/
+    capability-status behavior the native renderer must present.
+  - `TextLayout` constraints + `layout_text()` pure line-wrapping
+    (whitespace-aware, CJK-per-character, max-lines truncation with
+    `is_truncated()`), so the bubble height is bounded and the renderer can
+    decide truncation without a shaping engine.
+  - `ShellLifecycle` (`Closed`/`Open`/`OpenIdle`) — the disposable control-
+    shell contract recorded for diagnostics; the renderer does not depend on
+    the shell being open.
+- `elaina-rs/crates/renderer/src/lib.rs` — registered `text` (always-on).
+
+Verified:
+
+- `cargo test -p elaina-renderer text` — 7 new tests pass: short-text one
+  line, explicit-newline two lines, long-text word-boundary wrap,
+  max-lines truncation, CJK per-character wrap, BubbleKind snake_case serde,
+  ShellLifecycle defaults to Closed.
+- `cargo check --workspace` (default features) — passed.
+- `cargo fmt -p elaina-renderer -- --check` — clean.
+- `npm --prefix elaina-rs/Web run check:speech-lifecycle` — passed.
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+
+Real-run result: **Deferred to maintainer.** The Slice 9 acceptance asks to
+verify dialogue reveal, scrolling/overflow, subtitle, interruption,
+capability status, shell close/reopen, and renderer recovery, plus text
+quality and font fallback on Windows, Linux X11, and Linux Wayland safe mode.
+The pure layout model that bounds bubble height, wraps text, and truncates is
+delivered and tested; actual glyph rasterization, font fallback, and the
+"closing the shell does not stop animation/audio/interaction" runtime
+guarantee are observed on real hardware.
+
+Startup sync result: not applicable (no Windows Tauri binary rebuild; pure
+module in `elaina-renderer`, default Tauri binary unchanged).
+
+Problems encountered: none. The module is self-contained.
+
+Remaining risks/follow-up:
+
+- Actual glyph rasterization uses a GPU text backend selected after the Slice
+  4/5 pixel work; `layout_text` only decides line breaks and truncation.
+- The "closing the control shell stops WebView-owned realtime telemetry"
+  behavior is a Tauri-side change that lands when native mode can actually
+  mount (Slice 8 follow-up).
+- Stop WebView-owned realtime work when the shell is closed: not yet wired;
+  the contract is declared here.
+
+Commit: this slice.

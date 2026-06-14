@@ -22,6 +22,7 @@ pub mod host;
 pub mod input;
 pub mod metrics;
 pub mod scene;
+pub mod text;
 // Cross-platform GPU + window platform adapter. Feature-gated behind
 // `platform` so the lifecycle/protocol surface stays light when the host does
 // not need a real window (e.g. diagnostic_standalone, tests).
