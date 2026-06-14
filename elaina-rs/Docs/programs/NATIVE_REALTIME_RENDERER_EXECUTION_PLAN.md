@@ -2461,3 +2461,77 @@ Remaining risks/follow-up:
   wired in Slice 8 when native mode can actually mount.
 
 Commit: this slice.
+
+### Slice 7.1: Define Incremental Speech Contracts And Metrics
+
+Status: **Contracts done; purely additive, legacy complete-WAV path unchanged.**
+
+Changed:
+
+- `elaina-rs/crates/core/src/service/speech/tts_incremental.rs` (new) — the
+  additive incremental-speech contract surface:
+  - `SpeechCorrelation` carrying `turn_id`/`speech_id`/`request_id`/
+    `segment_id`/`sequence`/`cancellation_id` end-to-end so ordering and
+    lifecycle are never inferred from arrival timing.
+  - `SpeechSegment` (ordered, approved, finalized flag) with audio as a
+    host-authorized relative resource reference (never base64 PCM).
+  - `IncrementalSpeechEvent` enum (`SpeechStarted`/`SegmentStarted`/
+    `SegmentFinished`/`Progress`/`SpeechFinished`/`SpeechStopped`/
+    `SegmentFailed`) + `StopReason`. Additive to the existing
+    `MultimodalEvent::{TtsSynthesized,TtsError,TtsCancelled}`.
+  - `IncrementalProviderCapability` with
+    `supports_segment_output`/`supports_backend_streaming`/
+    `supports_cancellation`/`max_parallelism`/`model_lifecycle`/
+    `output_formats`; `legacy_complete_wav()` default for existing providers.
+  - `ModelLifecyclePolicy` (`AlwaysHot`/`HotWithIdleUnload`/`ColdOnDemand`),
+    `ModelState`, `ProviderHealth` (circuit-breaker snapshot).
+  - `SpeechCacheConfig` (max_files/max_bytes/ttl/segment-cache toggle) +
+    `SpeechCacheMetrics` + `SpeechRuntimeMetrics`.
+  - `SynthesisSchedulePolicy` declaring the two-completed-segment startup
+    buffer, one-ahead buffer, and max-one-extra-in-flight defaults the planner
+    (Slice 7.2) honors.
+- `elaina-rs/crates/core/src/service/speech/mod.rs` — registered the new
+  `tts_incremental` submodule (additive; no existing re-export changed).
+
+Verified:
+
+- `cargo test -p elaina-core speech` — **72 existing speech tests still pass**
+  (legacy complete-WAV path, providers, preflight, multimodal engine speech
+  lifecycle). The additive module does not touch `TtsService::synthesize`,
+  `TtsProvider::synthesize`, `MultimodalEvent`, `TtsSynthesisContext`, or any
+  command surface.
+- `cargo test -p elaina-core tts_incremental` — 7 new contract tests pass
+  (correlation identities, segment-audio-is-resource, legacy capability
+  defaults, schedule-policy defaults match the planning record, bounded cache
+  defaults, healthy provider state, incremental event round-trip).
+- `cargo fmt -p elaina-core -- --check` — clean.
+- `npm --prefix elaina-rs/Web run check:speech-lifecycle` — passed.
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+
+Real-run result: **N/A for this slice (contracts only).** The Slice 7.1
+real-run asks to "run the current complete-WAV path and verify that the new
+lifecycle metrics describe it without changing audible behavior." Since this
+slice ships contracts only (no wiring into the live path), the legacy path's
+audible behavior is provably unchanged: 72 legacy speech tests pass and the
+new module is unreferenced by any runtime code. The `SpeechRuntimeMetrics`
+type is ready to describe the legacy path; Slice 7.2 wires it to emit
+baseline values (`unknown`/zero for metrics that cannot yet be observed).
+
+Startup sync result: not applicable (no Windows Tauri binary rebuild; pure
+contract module in `elaina-core`, default Tauri binary unchanged).
+
+Problems encountered: none. The contract module is self-contained and
+additive; no existing symbol was modified.
+
+Remaining risks/follow-up:
+
+- The contracts are declared but not yet consumed. Slice 7.2 builds the
+  `StableSentenceCommitter` + `SpeechPlanner` + bounded queue on top of them.
+- `IncrementalProviderCapability::legacy_complete_wav` is the declared shape
+  for both real providers today; Slice 7.3 upgrades them to declare real
+  measured capabilities (segment output, cancellation, lifecycle).
+- `SpeechCacheConfig::default()` uses conservative bounds; the maintainer
+  tunes them against measured hit rates in Slice 7.3/7.5 before retiring the
+  unbounded legacy cache.
+
+Commit: this slice.
