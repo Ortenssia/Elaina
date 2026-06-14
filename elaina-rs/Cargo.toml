@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/tauri"]
+members = ["crates/core", "crates/tauri", "crates/render-protocol"]
 
 [profile.release]
 opt-level = 3

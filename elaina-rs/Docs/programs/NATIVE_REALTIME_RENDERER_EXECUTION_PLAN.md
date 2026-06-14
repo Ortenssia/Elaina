@@ -1913,3 +1913,88 @@ Remaining risks/follow-up:
   begins; it must follow the same portable-path and support-status rules.
 
 Commit: this slice.
+
+### Slice 1: Add Pure Renderer Protocol
+
+Status: **Done. Fully autonomous; no human measurement required.**
+
+Changed:
+
+- `elaina-rs/Cargo.toml` — added `crates/render-protocol` to the workspace
+  members.
+- `elaina-rs/crates/render-protocol/Cargo.toml` — new pure crate
+  `elaina-render-protocol` depending on `serde`, `serde_json`, and `thiserror`
+  only. No `wgpu`, `winit`, platform-window, Tauri, child-process, or
+  proprietary-runtime dependency.
+- `elaina-rs/crates/render-protocol/src/lib.rs` — crate root and re-exports.
+- `elaina-rs/crates/render-protocol/src/error.rs` — `ProtocolError` /
+  `Result` covering malformed frame, invalid payload, incompatible version,
+  unknown kind, sequence, and frame-too-large faults.
+- `elaina-rs/crates/render-protocol/src/envelope.rs` — versioned `Envelope`
+  (protocol_version, session_id, message_id, sequence, timestamp, kind,
+  payload) and `ProtocolVersion` with same-major compatibility.
+- `elaina-rs/crates/render-protocol/src/command.rs` — 17 command families
+  (Handshake, ApplySceneSnapshot, LoadCharacter, SetOutfit, SetMood,
+  SetVisibility, SetLayout, SetGazeTarget, PlayMotion, BeginSpeech,
+  AppendSpeechSegment, CommitSpeech, StopSpeech, ShowBubble, HideBubble,
+  SetPlatformMode, RequestMetrics, Shutdown) plus `SpeechControl` carrying
+  `turn_id`/`speech_id`/`request_id`/`segment_id`/`sequence`/`cancellation_id`/
+  `timing` and an audio **resource reference** (never base64 PCM).
+- `elaina-rs/crates/render-protocol/src/event.rs` — 18 event families (Ready,
+  CapabilitySnapshot, SceneApplied, CharacterLoaded, Hit, DragStarted,
+  DragMoved, DragFinished, SpeechStarted, SpeechSegmentStarted,
+  SpeechSegmentFinished, SpeechProgress, SpeechFinished, SpeechStopped,
+  Metrics, RecoverableFault, FatalFault, ShutdownComplete) plus
+  `SupportState` (`supported`/`degraded`/`unsupported`/`unknown`).
+- `elaina-rs/crates/render-protocol/src/snapshot.rs` — `SceneSnapshot` and
+  nested character/window/speech recovery state.
+- `elaina-rs/crates/render-protocol/src/framing.rs` — length-prefixed JSON
+  `encode_frame`/`decode_frame`, streaming `FrameReader` + `PollFrame`, and
+  `MAX_FRAME_BYTES` guard.
+- `elaina-rs/crates/render-protocol/tests/handshake_compat.rs` — integration
+  tests for compatibility, sequence, duplicate, snapshot, shutdown, the
+  echo diagnostic, and the stderr-cannot-corrupt-stdout invariant.
+
+Verified:
+
+- `cargo check --workspace` — passed (warnings are pre-existing
+  `elaina-core`/`elaina-tauri` items unrelated to this slice).
+- `cargo test -p elaina-render-protocol` — 16 unit + 9 integration tests
+  passed (25 total, 0 failed).
+- `cargo fmt -p elaina-render-protocol -- --check` — clean.
+- `cargo tree -p elaina-render-protocol --depth 2` — dependency tree is
+  `serde`, `serde_json`, `thiserror` only. No GPU/window/Tauri/platform crates.
+  This satisfies the Slice 1 "Do not add wgpu, winit, Tauri, or platform
+  dependencies" requirement and the `RendererCore` purity rule.
+
+Real-run result: the Slice 1 real-run is "a protocol echo/handshake diagnostic
+between two local test processes; confirm logs cannot corrupt stdout framing."
+Both are covered by `echo_diagnostic_proves_frames_are_self_delimiting` and
+`stderr_log_text_cannot_corrupt_stdout_framing` in
+`tests/handshake_compat.rs`. The protocol is exercised against a live test
+binary (cargo test compiles and runs a real test executable). No human
+observation is required for this slice because the protocol carries no
+character pixels, audio output, or platform behavior.
+
+Startup sync result: not applicable for Slice 1 (no Windows Tauri binary
+rebuild; the slice produces a pure protocol library only).
+
+Problems encountered:
+
+- Initial compile surfaced two derive issues: `SupportState` needed `Default`
+  (resolved by implementing `Default = Unknown`) and `Metrics` carries `f64`
+  so cannot derive `Eq` (resolved by deriving `PartialEq` only and removing
+  `Eq` from `Event`).
+- `byteorder` was initially used for the length prefix; replaced with `std`
+  `u32::to_le_bytes`/`from_le_bytes` to keep the crate dependency-minimal.
+
+Remaining risks/follow-up:
+
+- The protocol is transport-neutral and JSON-only. If a later slice proves the
+  low-frequency semantic protocol is a bottleneck, a bounded binary speech
+  data plane may be added as an additive variant without changing the
+  envelope contract.
+- The length prefix is `u32` LE, capping a single frame at 4 GiB (well above
+  the 8 MiB `MAX_FRAME_BYTES` guard). No follow-up needed.
+
+Commit: this slice.
