@@ -210,6 +210,13 @@ pub struct CompanionConfig {
     /// Whether to attempt fallback to a backup TTS engine when the primary fails.
     #[serde(default = "default_true_bool")]
     pub tts_cross_engine_fallback: bool,
+    /// Selected realtime renderer backend: `"legacy_web"` (default, WebView +
+    /// React + Canvas2D) or `"native_wgpu"` (open native RendererCore, gated
+    /// behind the `native-renderer` cargo feature and the Slice 10 acceptance
+    /// gates). Unknown values resolve to `"legacy_web"`. See
+    /// NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md Slice 8/10.
+    #[serde(default = "default_renderer_backend")]
+    pub renderer_backend: String,
 }
 
 impl Default for CompanionConfig {
@@ -237,6 +244,7 @@ impl Default for CompanionConfig {
             display_emotion_decoration: true,
             emotion_decoration_style: Some("natural".into()),
             tts_cross_engine_fallback: true,
+            renderer_backend: default_renderer_backend(),
         }
     }
 }
@@ -250,6 +258,28 @@ impl CompanionConfig {
             _ if self.display_emotion_decoration => "natural",
             _ => "restrained",
         }
+    }
+
+    /// Normalize the renderer backend selection. Unknown values resolve to
+    /// `"legacy_web"` so a malformed config never silently selects native.
+    /// `"native_wgpu"` is only honored when the `native-renderer` cargo
+    /// feature is compiled in; otherwise it degrades to `"legacy_web"`.
+    pub fn effective_renderer_backend(&self) -> &'static str {
+        match self.renderer_backend.as_str() {
+            "native_wgpu" => {
+                if cfg!(feature = "native-renderer") {
+                    "native_wgpu"
+                } else {
+                    "legacy_web"
+                }
+            }
+            _ => "legacy_web",
+        }
+    }
+
+    /// Whether the native renderer backend is selected after normalization.
+    pub fn native_renderer_selected(&self) -> bool {
+        self.effective_renderer_backend() == "native_wgpu"
     }
 }
 
@@ -285,6 +315,14 @@ fn default_display_subtitle_language() -> String {
 }
 fn default_true_bool() -> bool {
     true
+}
+/// Default renderer backend. The legacy WebView + React + Canvas2D path stays
+/// the production default until the native renderer acceptance gates close
+/// (see NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md Slice 10). Never change
+/// this default without an explicit product-owner sign-off recorded in the
+/// planning record.
+fn default_renderer_backend() -> String {
+    "legacy_web".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -762,6 +800,56 @@ mod tests {
         let config: CompanionConfig = serde_yaml::from_str(yaml).unwrap();
 
         assert_eq!(config.effective_emotion_decoration_style(), "natural");
+    }
+
+    #[test]
+    fn renderer_backend_defaults_to_legacy_web() {
+        let config = CompanionConfig::default();
+        assert_eq!(config.renderer_backend, "legacy_web");
+        assert_eq!(config.effective_renderer_backend(), "legacy_web");
+        assert!(!config.native_renderer_selected());
+    }
+
+    #[test]
+    fn renderer_backend_unknown_value_resolves_to_legacy_web() {
+        let yaml = "renderer_backend: mystery-mode\n";
+        let config: CompanionConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(config.effective_renderer_backend(), "legacy_web");
+        assert!(!config.native_renderer_selected());
+    }
+
+    #[test]
+    fn renderer_backend_native_wgpu_degrades_without_feature() {
+        // Without the native-renderer cargo feature compiled in, native_wgpu
+        // degrades to legacy_web so a config never silently selects a backend
+        // the binary cannot honor.
+        let yaml = "renderer_backend: native_wgpu\n";
+        let config: CompanionConfig = serde_yaml::from_str(yaml).unwrap();
+        if cfg!(feature = "native-renderer") {
+            assert_eq!(config.effective_renderer_backend(), "native_wgpu");
+            assert!(config.native_renderer_selected());
+        } else {
+            assert_eq!(config.effective_renderer_backend(), "legacy_web");
+            assert!(!config.native_renderer_selected());
+        }
+    }
+
+    #[test]
+    fn renderer_backend_legacy_yaml_without_field_still_loads() {
+        // A legacy setting.yaml written before this field existed must keep
+        // loading with the default value.
+        let yaml = "skin: Characters/Elaina/Clothing/书店/书店.psd\n";
+        let config: CompanionConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(config.renderer_backend, "legacy_web");
+    }
+
+    #[test]
+    fn renderer_backend_roundtrips_through_yaml() {
+        let mut config = CompanionConfig::default();
+        config.renderer_backend = "native_wgpu".into();
+        let yaml = serde_yaml::to_string(&config).unwrap();
+        let reloaded: CompanionConfig = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(reloaded.renderer_backend, "native_wgpu");
     }
 
     #[test]

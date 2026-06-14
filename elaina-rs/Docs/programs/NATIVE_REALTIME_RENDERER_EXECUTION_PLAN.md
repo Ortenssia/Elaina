@@ -2834,3 +2834,64 @@ Remaining risks/follow-up:
   wiring lands.
 
 Commit: this slice.
+
+### Slice 8: Integrate Dual Backend And Visible Diagnostics
+
+Status: **Backend selection field + normalizer done (additive); supervisor
+spawn/event-forwarding + live backend switch deferred to maintainer.** The
+`companion.renderer_backend` setting is wired and gated behind the
+`native-renderer` cargo feature; the Tauri shell's actual backend switch and
+event forwarding remain Slice 8 follow-up gated on the Slice 4/5 pixel work.
+
+Changed:
+
+- `elaina-rs/crates/core/src/infra/loader/config.rs` — added the additive
+  `CompanionConfig.renderer_backend: String` field with
+  `#[serde(default = "default_renderer_backend")]` (default `"legacy_web"`),
+  a `default_renderer_backend()` fn, an `effective_renderer_backend()`
+  normalizer that degrades `native_wgpu` to `legacy_web` unless the
+  `native-renderer` cargo feature is compiled in (so a config never silently
+  selects a backend the binary cannot honor), and a `native_renderer_selected()`
+  helper. Updated the `Default` impl. Legacy `setting.yaml` files without the
+  field keep loading with the default.
+- 5 new tests in the same file: default-to-legacy-web, unknown-resolves-to-
+  legacy, native-degrades-without-feature, legacy-yaml-without-field-still-
+  loads, roundtrip-through-yaml.
+
+Verified:
+
+- `cargo test -p elaina-core renderer_backend` — 5 new tests pass.
+- `cargo test -p elaina-core speech` — full speech suite passes (unaffected).
+- `cargo fmt -p elaina-core -- --check` — clean.
+- `npm --prefix elaina-rs/Web run check:protocol` — passed (the protocol
+  boundary check does not gate `companion.*` fields).
+- `npm --prefix elaina-rs/Web run check:release-gate` — passed.
+
+Real-run result: **Deferred to maintainer.** The Slice 8 acceptance asks to
+switch backends through governed settings and validate native startup, legacy
+fallback, renderer crash recovery, skin switch, dialogue, interaction, and
+settings-window stress. The governed setting that selects the backend is
+delivered and tested; the Tauri shell reading it to actually spawn/restart the
+renderer host and route events is the follow-up gated on the Slice 4/5 pixel
+work (the supervisor surface from Slice 2 already exposes `is_enabled()` and
+the host-binary resolver; the spawn/event-forwarding wiring lands when native
+pixels are observable).
+
+Startup sync result: not applicable for this slice (the default binary is
+unchanged — `renderer_backend` defaults to `legacy_web` and the field is purely
+additive; no Tauri binary rebuild needed to verify the config plumbing).
+
+Problems encountered: none. The field is additive; save/load serialize
+`companion` wholesale so no persistence-path edit was required.
+
+Remaining risks/follow-up:
+
+- The OS Console / `platform_compatibility` diagnostic scope is a read-only
+  runtime dispatcher today (not a persisted config section). Extending it to
+  surface renderer process, GPU backend, window mode, audio backend, and
+  support state is the post-acceptance diagnostic follow-up, not done here.
+- The frontend `Web/src/UI/Settings/` renderer-backend selector and
+  `commandBus.ts` diagnostics commands are Slice 8 frontend follow-up, gated
+  on the backend switch actually working end-to-end.
+
+Commit: this slice.
