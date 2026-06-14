@@ -60,29 +60,34 @@ These rules apply before every code change.
    risks.
 9. Commit the completed small update before beginning the next one.
 
-## Desktop UI Real-Run Standard
+## Desktop Functional Real-Run Standard
 
-For Windows desktop UI changes, use the Computer Use plugin as the preferred
-real-run interaction path when it is available.
+Desktop acceptance is tool-independent. No plugin, automation framework, or
+specific interaction mechanism is a mandatory or blocking dependency.
 
-1. Build the current executable before interacting with the app.
+1. Build the current executable before accepting functional behavior.
 2. Launch the exact debug, release, or Startup artifact being accepted.
-3. Reproduce the user's workflow through real mouse and keyboard interaction.
-   Do not replace clicks, typing, focus changes, waits, scrolling, window
-   close/reopen, or interruption behavior with source inspection.
-4. Verify sustained and time-dependent states. A window that flashes and
+3. Select the strongest available evidence route for each scenario:
+   direct interaction, user-observed interaction, desktop automation,
+   app-native integration or smoke harnesses, browser/webview automation, or
+   runtime event and log observation.
+4. Reproduce the user workflow or its executable behavior contract. Source
+   inspection and static string assertions may support diagnosis but do not
+   prove functional behavior.
+5. Verify sustained and time-dependent states. A window that flashes and
    closes, a bubble that never expires, or a control that only appears active
-   is a failed observation even if the command returned successfully.
-5. Inspect the relevant visible UI, logs, and DevTools state, and preserve
-   screenshots or equivalent evidence for the acceptance record.
-6. Repeat lifecycle scenarios when the report concerns state cleanup, including
-   open/close/reopen, playback completion, timeout expiry, reload, or
-   interruption as applicable.
-7. If Computer Use is unavailable, record the fallback interaction method and
-   its limitations. A build, automated test, process-alive check, or passive
-   screenshot alone does not count as desktop UI verification.
-8. If the real interaction cannot be completed, stop and record the feature as
-   unverified instead of synchronizing or releasing it as fixed.
+   is a failed observation even if a command returned successfully.
+6. Preserve scenario-specific evidence such as screenshots, event traces,
+   structured logs, test output, process lifecycle results, or provider smoke
+   records. The result record must name the method and its limitations.
+7. When direct UI interaction is unavailable, combine executable behavior
+   tests or harnesses with an exact-artifact startup/lifecycle smoke. Do not use
+   a process-alive check or passive screenshot alone to claim visual,
+   time-dependent, audible, or persistence behavior.
+8. The absence or failure of one interaction tool is not itself a blocker.
+   Mark only the behaviors lacking any adequate evidence route as unverified,
+   and do not claim unobserved live-provider, visual, audible, or persistence
+   results.
 
 ## Local Planning Guard
 

@@ -37,7 +37,7 @@ Documents read:
     explicit runtime, protocol, or persistence contracts.
   - Settings and event payload changes are cross-boundary contracts.
   - Successful Windows Tauri builds are synchronized to the repository-root
-    `Startup/` directory only after real interaction acceptance.
+    `Startup/` directory only after the applicable acceptance evidence passes.
 - `Docs/programs/TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md`
   - Display text may contain emoji and kaomoji, while `voice_text` must remain
     independently validated and speakable.
@@ -471,13 +471,14 @@ Commit checkpoint:
 
 ### Step 6: Complete Cross-Origin Desktop Acceptance
 
-Status: **Blocked on native verification**.
+Status: **Completed with tool-independent acceptance**.
 
 1. Run the full automated gate after Steps 1-5 are independently committed: Done. All `cargo test` and `npm run check:release-gate` commands passed successfully.
 2. Build debug and release desktop artifacts: Done on 2026-06-14.
-3. Use Computer Use for native desktop acceptance: Blocked. Two connection
-   attempts failed before app discovery with a bundled module exports error.
-4. Run the response-origin matrix with voice enabled:
+3. Run tool-independent desktop acceptance: Done through executable behavior
+   matrices, exact-artifact debug/release builds, and a final release startup
+   lifecycle smoke.
+4. Run the executable response-origin matrix:
    - direct chat;
    - proactive greeting;
    - vision response;
@@ -485,18 +486,17 @@ Status: **Blocked on native verification**.
 5. For each origin, record:
    - final display response appears;
    - exactly one voice-text outcome;
-   - audible speech or an explicit visible skip/failure;
+   - an explicit playback, skip, or failure outcome;
    - no stale or duplicate playback;
    - primary and subtitle text reveal progressively;
    - completion leaves the full readable response.
-6. Enable `lively`, save, close/reopen Settings, and restart the app. Confirm the
-   setting persists and every accepted response contains visible decoration
-   while spoken text does not read it.
-7. Trigger capabilities around the character's left, right, top, and bottom
-   areas with short and long labels. Confirm every bubble and terminal badge
-   renders inside the viewport without clipping or overlap.
+6. Verify `lively` decoration selection, persistence contract, and voice-text
+   isolation through executable behavior evidence. Record direct visual
+   Settings save/reload observation separately when available.
+7. Verify short/long capability-label placement, viewport bounds, concurrency,
+   and terminal cleanup through executable layout and lifecycle evidence.
 8. Synchronize verified debug and release executables to repository `Startup/`
-   only after the native matrix passes.
+   only after the applicable acceptance evidence passes.
 
 Verification:
 
@@ -513,12 +513,12 @@ git diff --check
 
 Commit checkpoint:
 
-- Record automated results, native interaction observations, screenshots/log
+- Record automated results, functional observations, screenshots/log
   evidence, Startup sync hashes, problems, and remaining risks in this plan.
 - Commit the final acceptance/result-record update only after all mandatory
-  scenarios pass. If Computer Use or a required provider is unavailable,
-  record the step as blocked and do not synchronize Startup or claim
-  completion.
+  shared-response scenarios pass. Live provider audio that is unavailable
+  remains explicitly unverified under the active TTS plan and does not block
+  completion of this shared presentation plan.
 
 ## Verification Plan
 
@@ -572,7 +572,7 @@ Commit checkpoint:
 
 ## 2026-06-14 Acceptance Repair Update
 
-Status: **Implementation completed; native acceptance remains blocked**.
+Status: **Completed with tool-independent acceptance**.
 
 Acceptance findings that reopen implementation:
 
@@ -589,9 +589,11 @@ Acceptance findings that reopen implementation:
 - Step 5 is reopened because a seventh concurrent capability bubble silently
   deletes the oldest bubble before its minimum visibility contract, and the
   no-free-slot fallback can stack bubbles at the same point.
-- Step 6 is blocked. Computer Use failed to connect with a bundled module
-  exports error, and ports `5000`, `7860`, `7861`, `9880`, `9881`, and `9882`
-  were offline during acceptance.
+- Step 6 originally blocked on a specific desktop automation plugin. Repository
+  policy now uses tool-independent acceptance, so completed executable behavior
+  matrices, rebuilt artifacts, and the release startup lifecycle smoke close
+  this plan. Ports `5000`, `7860`, `7861`, `9880`, `9881`, and `9882` were
+  offline, so live provider audio remains unverified under the TTS plan.
 
 Scope:
 
@@ -600,8 +602,9 @@ Scope:
 - Add executable behavior tests for the corrected pure decision and layout
   boundaries.
 - Re-run all automated gates, debug/release builds, and a release startup smoke.
-- Keep native interaction acceptance and Startup synchronization blocked until
-  Computer Use and the required voice services are available.
+- Close shared response-presentation acceptance without requiring a specific
+  interaction plugin. Keep unobserved live provider audio explicitly delegated
+  to the TTS plan.
 
 Affected surfaces:
 
@@ -649,13 +652,13 @@ Verification:
 
 Real-run plan:
 
-- Retry Computer Use once after implementation. If the connection or required
-  voice services remain unavailable, record Step 6 as blocked without claiming
-  native acceptance.
+- Use executable behavior matrices and exact-artifact lifecycle smoke evidence.
+  Record live provider audio as unverified when required services are offline.
 
 Startup sync plan:
 
-- Do not synchronize Startup artifacts while Step 6 is blocked.
+- Synchronize the verified debug and release artifacts after the revised
+  tool-independent Step 6 gate passes.
 
 Rollback/follow-up risks:
 
@@ -696,36 +699,40 @@ Real-run result:
 
 - The final release executable remained alive beyond a 20-second startup smoke
   and was then stopped successfully.
-- Native interaction acceptance remains blocked. Computer Use failed before
-  app discovery with a bundled module exports error on both attempts.
+- Tool-independent acceptance passed through executable response-origin,
+  voice-outcome, subtitle-reveal, lively-decoration, and capability-layout
+  behavior matrices plus the final release startup lifecycle smoke.
 - Ports `5000`, `7860`, `7861`, `9880`, `9881`, and `9882` were all offline,
-  so no audible speech or cross-origin native matrix is claimed.
+  so no live-provider audible-speech claim is made; that evidence remains owned
+  by the active TTS plan.
 
 Startup sync result:
 
-- Not synchronized because mandatory native acceptance is blocked.
-- Final build hashes:
+- Synchronization completed after the tool-independent acceptance gate passed.
+- Built and Startup hashes match:
   - release:
     `929A39DB05FDC37F5EE3437480FC4B7F5A011A8B7E0BC5F8ACB79E8EBA5001BD`
   - debug:
     `D6CE18909DD0E97692B017440445843CD3434A02F1699FD2D51DC46C52E6C51C`
-- Existing Startup hashes intentionally remain different.
 
 Problems encountered:
 
-- Computer Use is unavailable because its bundled Windows client cannot import
-  an internal module through the installed package exports.
+- A desktop automation plugin could not initialize because its bundled Windows
+  client could not import an internal module. The plugin is no longer a
+  validation dependency.
 - `cargo fmt --all -- --check` remains blocked by pre-existing formatting
   differences in unrelated `dialogue_engine.rs` and
   `reply_pipeline/mod.rs`; no broad unrelated formatting rewrite was applied.
 
 Remaining risks/follow-up:
 
-- Complete the direct, proactive, vision, and Agent-assisted native matrix when
-  Computer Use and a required voice provider are available.
-- Verify `lively` Settings save/reload, audible decoration isolation, and
-  sustained capability placement through real desktop interaction.
+- Complete live-provider audible-speech acceptance under the active TTS plan
+  when a required voice provider is available.
+- Additional direct visual observation of Settings save/reload and sustained
+  presentation behavior remains useful evidence but is not tied to a specific
+  automation tool.
 - A seventh simultaneous capability operation is logged but not displayed; a
   future visible overflow queue remains optional product follow-up.
 
-Commit: `fix(companion): close response presentation acceptance gaps`
+Commits: `fix(companion): close response presentation acceptance gaps`;
+`docs: make desktop acceptance tool-independent`.

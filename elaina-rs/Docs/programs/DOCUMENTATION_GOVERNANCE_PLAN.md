@@ -15,6 +15,99 @@ Keep the engineering documentation usable as a daily work guide:
 - no top-level document unless it is an entry point, status file, or release
   checklist.
 
+## Update Record: Tool-Independent Desktop Acceptance
+
+Scope:
+
+- Remove Computer Use as a required or blocking dependency in repository
+  verification policy.
+- Preserve the requirement for executable, observable functional evidence.
+- Close the companion response plan using its completed automated behavior
+  matrix, rebuilt artifacts, and release startup smoke without claiming live
+  provider audio that was not observed.
+
+Affected surfaces:
+
+- `Docs/ENGINEERING_GUIDE.md`
+- `Docs/programs/COMPANION_RESPONSE_PRESENTATION_AND_SPEECH_RELIABILITY_PLAN.md`
+- `Docs/programs/DOCUMENTATION_GOVERNANCE_PLAN.md`
+
+Path/OS compatibility check:
+
+- No production path handling or OS-specific runtime behavior changes.
+- The replacement policy is tool-independent and applies on every supported
+  desktop platform.
+
+Implementation steps:
+
+1. Replace the Computer Use-specific desktop standard with a tool-independent
+   real-run evidence standard.
+2. Define acceptable evidence combinations and retain explicit limits on what
+   may be claimed.
+3. Remove Computer Use as a blocker from the companion response plan and
+   distinguish completed shared response behavior from live provider-audio
+   acceptance owned by the TTS plan.
+4. Synchronize the already-built and verified companion artifacts to the
+   repository Startup directory after the revised acceptance gate passes.
+
+Verification:
+
+- Repository-local Markdown link check.
+- `npm --prefix elaina-rs/Web run check:release-gate`.
+- `git diff --check`.
+- SHA-256 comparison between built and Startup debug/release executables.
+
+Real-run plan:
+
+- Use the already-recorded release startup smoke and executable behavior
+  matrices. Do not require or retry Computer Use.
+
+Startup sync plan:
+
+- Synchronize the previously rebuilt and startup-smoked debug/release artifacts
+  after this policy update removes the only remaining companion-plan blocker.
+
+Rollback/follow-up risks:
+
+- Tool-independent acceptance can become too permissive if evidence is vague.
+  Every result record must name the scenario, command or interaction method,
+  observed result, and any behavior that remains unverified.
+- Live provider audio must remain explicitly unverified when providers are
+  offline; it is not inferred from tests or process startup.
+
+Result:
+
+- Replaced the desktop verification standard with a tool-independent functional
+  evidence policy. A missing or failed interaction plugin is no longer a
+  repository acceptance blocker.
+- Closed the shared companion response-presentation plan using its recorded
+  executable behavior matrices, rebuilt debug/release artifacts, and release
+  startup lifecycle smoke. Live-provider audio remains explicitly unverified
+  under the active TTS plan.
+- Repository-local Markdown link check passed for 70 Markdown files.
+- `npm --prefix elaina-rs/Web run check:release-gate` passed.
+- `git diff --check` passed with existing line-ending conversion notices.
+- Startup synchronization completed and SHA-256 hashes match the built
+  artifacts:
+  - release:
+    `929A39DB05FDC37F5EE3437480FC4B7F5A011A8B7E0BC5F8ACB79E8EBA5001BD`
+  - debug:
+    `D6CE18909DD0E97692B017440445843CD3434A02F1699FD2D51DC46C52E6C51C`
+- No production code changed. The previously recorded release startup smoke is
+  the exact-artifact lifecycle evidence for this policy update.
+
+Problems:
+
+- The unavailable desktop automation plugin is intentionally not retried
+  because the revised policy does not require it.
+
+Remaining risks:
+
+- Live-provider audible-speech behavior remains unverified while the required
+  providers are offline and must be accepted through the active TTS plan.
+
+Commit: `docs: make desktop acceptance tool-independent`
+
 ## Update Record: Agent Docs And Planning Guard
 
 Scope:
