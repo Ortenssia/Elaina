@@ -136,6 +136,12 @@ impl From<&crate::AppError> for ProtocolError {
                 "security.permission_denied",
                 message,
             ),
+            crate::AppError::Conflict {
+                code,
+                message,
+                details,
+            } => ProtocolError::new(ProtocolErrorKind::Conflict, code, message)
+                .with_details(details.clone()),
             crate::AppError::Other(message) => {
                 ProtocolError::new(ProtocolErrorKind::Internal, "internal.error", message)
             }

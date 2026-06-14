@@ -155,6 +155,116 @@ impl ProactiveTopicResearchConfig {
     }
 }
 
+pub const PRESENTATION_LAYOUT_SCHEMA_ID: &str = "elaina.renderer.presentation_layout";
+pub const PRESENTATION_LAYOUT_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompanionPresentationLayout {
+    pub revision: u64,
+    pub window: PresentationWindowLayout,
+    pub character: PresentationCharacterLayout,
+    pub bubble: PresentationBubbleLayout,
+}
+
+impl Default for CompanionPresentationLayout {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            window: PresentationWindowLayout::default(),
+            character: PresentationCharacterLayout::default(),
+            bubble: PresentationBubbleLayout::default(),
+        }
+    }
+}
+
+impl CompanionPresentationLayout {
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if self.window.anchor_x.is_some() != self.window.anchor_y.is_some() {
+            return Err("window anchors must either both be set or both be omitted".into());
+        }
+        if !(240..=3840).contains(&self.window.width) {
+            return Err("window width must be between 240 and 3840 pixels".into());
+        }
+        if !(240..=2160).contains(&self.window.height) {
+            return Err("window height must be between 240 and 2160 pixels".into());
+        }
+        if !(-4096..=4096).contains(&self.character.offset_x)
+            || !(-4096..=4096).contains(&self.character.offset_y)
+        {
+            return Err("character offsets must be between -4096 and 4096 pixels".into());
+        }
+        if !(250..=3000).contains(&self.character.scale_permille) {
+            return Err("character scale must be between 250 and 3000 permille".into());
+        }
+        if !(-4096..=4096).contains(&self.bubble.offset_x)
+            || !(-4096..=4096).contains(&self.bubble.offset_y)
+        {
+            return Err("bubble offsets must be between -4096 and 4096 pixels".into());
+        }
+        if !(160..=1600).contains(&self.bubble.max_width) {
+            return Err("bubble max width must be between 160 and 1600 pixels".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PresentationWindowLayout {
+    pub anchor_x: Option<i32>,
+    pub anchor_y: Option<i32>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for PresentationWindowLayout {
+    fn default() -> Self {
+        Self {
+            anchor_x: None,
+            anchor_y: None,
+            width: 720,
+            height: 720,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PresentationCharacterLayout {
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub scale_permille: u32,
+}
+
+impl Default for PresentationCharacterLayout {
+    fn default() -> Self {
+        Self {
+            offset_x: 0,
+            offset_y: 0,
+            scale_permille: 1000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PresentationBubbleLayout {
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub max_width: u32,
+}
+
+impl Default for PresentationBubbleLayout {
+    fn default() -> Self {
+        Self {
+            offset_x: 0,
+            offset_y: 0,
+            max_width: 360,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompanionConfig {
     #[serde(default = "default_mic_mode")]
@@ -217,6 +327,10 @@ pub struct CompanionConfig {
     /// NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md Slice 8/10.
     #[serde(default = "default_renderer_backend")]
     pub renderer_backend: String,
+    /// Shared durable layout edited by the Web control shell and applied by
+    /// either renderer backend.
+    #[serde(default)]
+    pub presentation_layout: CompanionPresentationLayout,
 }
 
 impl Default for CompanionConfig {
@@ -245,6 +359,7 @@ impl Default for CompanionConfig {
             emotion_decoration_style: Some("natural".into()),
             tts_cross_engine_fallback: true,
             renderer_backend: default_renderer_backend(),
+            presentation_layout: CompanionPresentationLayout::default(),
         }
     }
 }
@@ -850,6 +965,43 @@ mod tests {
         let yaml = serde_yaml::to_string(&config).unwrap();
         let reloaded: CompanionConfig = serde_yaml::from_str(&yaml).unwrap();
         assert_eq!(reloaded.renderer_backend, "native_wgpu");
+    }
+
+    #[test]
+    fn presentation_layout_legacy_yaml_uses_stable_defaults() {
+        let config: CompanionConfig =
+            serde_yaml::from_str("renderer_backend: legacy_web\n").unwrap();
+        assert_eq!(
+            config.presentation_layout,
+            CompanionPresentationLayout::default()
+        );
+        assert_eq!(config.presentation_layout.window.anchor_x, None);
+        assert!(config.presentation_layout.validate().is_ok());
+    }
+
+    #[test]
+    fn presentation_layout_roundtrips_through_yaml() {
+        let mut config = CompanionConfig::default();
+        config.presentation_layout.revision = 4;
+        config.presentation_layout.window.anchor_x = Some(120);
+        config.presentation_layout.window.anchor_y = Some(240);
+        config.presentation_layout.character.scale_permille = 1250;
+        config.presentation_layout.bubble.max_width = 480;
+
+        let yaml = serde_yaml::to_string(&config).unwrap();
+        let reloaded: CompanionConfig = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(reloaded.presentation_layout, config.presentation_layout);
+    }
+
+    #[test]
+    fn presentation_layout_validation_rejects_partial_anchor_and_bad_scale() {
+        let mut layout = CompanionPresentationLayout::default();
+        layout.window.anchor_x = Some(10);
+        assert!(layout.validate().is_err());
+
+        layout.window.anchor_y = Some(20);
+        layout.character.scale_permille = 0;
+        assert!(layout.validate().is_err());
     }
 
     #[test]

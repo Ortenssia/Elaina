@@ -64,6 +64,7 @@ impl Scene {
                 visible: self.visible,
             },
             window: Default::default(),
+            presentation_layout: None,
             speech: None,
         }
     }
@@ -87,6 +88,7 @@ mod tests {
                 visible: true,
             },
             window: Default::default(),
+            presentation_layout: None,
             speech: None,
         };
         scene.apply_snapshot(&snap);

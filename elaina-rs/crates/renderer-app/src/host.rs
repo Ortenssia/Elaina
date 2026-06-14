@@ -397,6 +397,9 @@ fn native_command(sequence: u64, command: Command) -> Option<NativeWindowCommand
             Some(NativeWindowCommand::SetVisibility(command.visible))
         }
         Command::SetLayout(command) => Some(NativeWindowCommand::SetLayout(command)),
+        Command::SetPresentationLayout(command) => {
+            Some(NativeWindowCommand::SetPresentationLayout(command))
+        }
         Command::SetGazeTarget(command) => Some(NativeWindowCommand::SetGazeTarget(command)),
         Command::PlayMotion(command) => Some(NativeWindowCommand::PlayMotion(command)),
         Command::BeginSpeech(command) => Some(NativeWindowCommand::BeginSpeech(command)),

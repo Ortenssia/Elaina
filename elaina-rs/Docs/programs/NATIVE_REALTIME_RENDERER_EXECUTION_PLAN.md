@@ -214,11 +214,103 @@ Repair scope:
 
 ### Active Sub-Slice: Single-Conversation Presentation Layout Synchronization
 
-**Status**: Planned. This sub-slice must be implemented and closed in one
+**Status**: Active implementation. Checkpoint 1 is complete; the native
+bidirectional path, Web editor, and end-to-end artifact acceptance checkpoints
+remain pending. This sub-slice must be implemented and closed in one
 implementation conversation. It may use multiple small commits inside that
 conversation, but it must not stop after delivering only protocol types,
 one-way commands, compile-only evidence, or a layout editor that does not move
 the real native character.
+
+#### Checkpoint 1 Execution Record
+
+**Status**: Completed on 2026-06-15.
+
+**Baseline**:
+
+- The previously verified Windows presentation repair was isolated in commit
+  `52984e4` before starting the synchronization contract.
+- The unrelated `Characters/Elaina/Clothing/私服/skin_lore.yaml` working-tree
+  change remains excluded.
+
+**Implementation scope**:
+
+- Add a backward-compatible `CompanionPresentationLayout` to committed runtime
+  configuration, with canonical revision ownership, validation, and stable
+  defaults.
+- Add versioned renderer command, event, and recovery-snapshot layout DTOs.
+- Add `runtime.elaina/settings_read` and `settings_write` routes for reading and
+  committing the canonical layout through `dispatch_app_command`.
+- Mirror committed layout changes onto canonical `object-event` payloads with
+  `schema_id = "elaina.renderer.presentation_layout"` and
+  `schema_version = 1`.
+- Add managed Tauri layout/recovery state initialized from committed
+  configuration and refreshed after successful settings commits.
+
+**Verification plan**:
+
+- Focused renderer protocol layout tests.
+- Focused core configuration and revision-conflict tests.
+- `cargo check -p elaina-tauri --features native-renderer`.
+- `git diff --check`.
+
+**Startup sync**:
+
+- Not applicable to this contract-only checkpoint. Startup artifact rebuild and
+  synchronization remain required when the end-to-end UI/native path closes.
+
+**Changed**:
+
+- Added the backward-compatible `CompanionPresentationLayout` configuration
+  model with optional window anchors, validated extents/offsets/scales, and
+  stable defaults for legacy settings.
+- Added `companion_presentation_layout` settings read and
+  `commit_companion_presentation_layout` settings write actions. Commits are
+  serialized, validate `base_revision`, allocate the durable revision in Rust,
+  and return structured conflict details containing the current layout.
+- Protected the canonical layout from whole-config writes by preserving the
+  currently committed layout inside `save_runtime_config`.
+- Added canonical `object-event` mirroring with schema id/version and added
+  versioned renderer command, event, and optional recovery-snapshot payloads.
+- Added managed Tauri presentation layout and renderer scene state. Successful
+  settings synchronization updates the live renderer command stream and the
+  snapshot used by supervisor restart recovery.
+- Kept `legacy_web` as the default and preserved decoding of recovery snapshots
+  produced before the presentation layout field existed.
+
+**Verified**:
+
+- `cargo fmt --all -- --check` - passed.
+- `cargo test -p elaina-render-protocol layout --offline` - 3 passed.
+- `cargo test -p elaina-core presentation_layout --offline` - 5 passed.
+- `cargo test -p elaina-tauri --features native-renderer presentation_layout
+  --offline -- --test-threads=1` - passed.
+- `cargo test -p elaina-tauri --features native-renderer
+  renderer_supervisor::tests::renderer_scene_state_updates_recovery_layout
+  --offline -- --test-threads=1` - passed.
+- `cargo check -p elaina-tauri --features native-renderer --offline` - passed.
+- `cargo check -p elaina-renderer-app --offline` - passed.
+- `git diff --check` - passed.
+
+**Problems encountered**:
+
+- The first focused core test compile found a missing test-only `AppError`
+  import; it was corrected and the test passed.
+- Cargo incremental-cache hard-link warnings remain environment-only; Cargo
+  copied the files and all scoped checks completed.
+
+**Remaining risks/follow-up**:
+
+- Character and bubble transforms are carried by the protocol but are not yet
+  applied by native rendering. That belongs to checkpoint 2.
+- Native drag does not yet publish canonical absolute layout proposals back to
+  Tauri/Web. That belongs to checkpoint 2.
+- The Web control shell does not yet expose the layout editor or subscribe to
+  canonical layout events. That belongs to checkpoint 3.
+- No Startup artifact rebuild/sync or real visual acceptance was performed for
+  this contract-only checkpoint.
+
+**Commit**: `feat(renderer): establish canonical presentation layout`
 
 #### Purpose
 

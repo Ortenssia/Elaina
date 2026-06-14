@@ -7,12 +7,17 @@
 
 use serde::{Deserialize, Serialize};
 
+pub const PRESENTATION_LAYOUT_SCHEMA_ID: &str = "elaina.renderer.presentation_layout";
+pub const PRESENTATION_LAYOUT_SCHEMA_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SceneSnapshot {
     pub session_id: String,
     pub sequence: u64,
     pub character: CharacterSnapshot,
     pub window: WindowSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation_layout: Option<PresentationLayoutSnapshot>,
     pub speech: Option<SpeechSnapshot>,
 }
 
@@ -31,6 +36,73 @@ pub struct WindowSnapshot {
     pub anchor_y: i32,
     pub width: u32,
     pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresentationLayoutSnapshot {
+    #[serde(default = "default_presentation_layout_schema_id")]
+    pub schema_id: String,
+    #[serde(default = "default_presentation_layout_schema_version")]
+    pub schema_version: u32,
+    pub revision: u64,
+    pub window: WindowSnapshot,
+    pub character: CharacterLayoutSnapshot,
+    pub bubble: BubbleLayoutSnapshot,
+}
+
+impl Default for PresentationLayoutSnapshot {
+    fn default() -> Self {
+        Self {
+            schema_id: default_presentation_layout_schema_id(),
+            schema_version: default_presentation_layout_schema_version(),
+            revision: 0,
+            window: WindowSnapshot::default(),
+            character: CharacterLayoutSnapshot::default(),
+            bubble: BubbleLayoutSnapshot::default(),
+        }
+    }
+}
+
+fn default_presentation_layout_schema_id() -> String {
+    PRESENTATION_LAYOUT_SCHEMA_ID.into()
+}
+
+fn default_presentation_layout_schema_version() -> u32 {
+    PRESENTATION_LAYOUT_SCHEMA_VERSION
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharacterLayoutSnapshot {
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub scale_permille: u32,
+}
+
+impl Default for CharacterLayoutSnapshot {
+    fn default() -> Self {
+        Self {
+            offset_x: 0,
+            offset_y: 0,
+            scale_permille: 1000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BubbleLayoutSnapshot {
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub max_width: u32,
+}
+
+impl Default for BubbleLayoutSnapshot {
+    fn default() -> Self {
+        Self {
+            offset_x: 0,
+            offset_y: 0,
+            max_width: 360,
+        }
+    }
 }
 
 /// In-flight speech state at snapshot time. On resync, the host reissues
@@ -66,6 +138,28 @@ mod tests {
                 width: 400,
                 height: 600,
             },
+            presentation_layout: Some(PresentationLayoutSnapshot {
+                schema_id: PRESENTATION_LAYOUT_SCHEMA_ID.into(),
+                schema_version: PRESENTATION_LAYOUT_SCHEMA_VERSION,
+                revision: 3,
+                window: WindowSnapshot {
+                    mode: "overlay".into(),
+                    anchor_x: 100,
+                    anchor_y: 200,
+                    width: 400,
+                    height: 600,
+                },
+                character: CharacterLayoutSnapshot {
+                    offset_x: 20,
+                    offset_y: -10,
+                    scale_permille: 1100,
+                },
+                bubble: BubbleLayoutSnapshot {
+                    offset_x: 5,
+                    offset_y: 10,
+                    max_width: 420,
+                },
+            }),
             speech: Some(SpeechSnapshot {
                 turn_id: "t1".into(),
                 speech_id: "sp1".into(),
@@ -76,5 +170,18 @@ mod tests {
         let json = serde_json::to_string(&snap).unwrap();
         let back: SceneSnapshot = serde_json::from_str(&json).unwrap();
         assert_eq!(snap, back);
+    }
+
+    #[test]
+    fn layout_snapshot_is_optional_for_legacy_recovery_frames() {
+        let json = r#"{
+            "session_id":"legacy",
+            "sequence":1,
+            "character":{"bundle_root":"","outfit_id":"","mood":"","visible":true},
+            "window":{"mode":"overlay","anchor_x":1,"anchor_y":2,"width":720,"height":720},
+            "speech":null
+        }"#;
+        let snapshot: SceneSnapshot = serde_json::from_str(json).unwrap();
+        assert!(snapshot.presentation_layout.is_none());
     }
 }

@@ -19,13 +19,17 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use elaina_render_protocol::command::{kind as command_kind, Handshake};
 use elaina_render_protocol::envelope::ProtocolVersion;
 use elaina_render_protocol::event::{kind as event_kind, SceneApplied};
 use elaina_render_protocol::framing::{encode_frame, MAX_FRAME_BYTES};
-use elaina_render_protocol::snapshot::{SceneSnapshot, WindowSnapshot};
+use elaina_render_protocol::snapshot::{
+    BubbleLayoutSnapshot, CharacterLayoutSnapshot, PresentationLayoutSnapshot, SceneSnapshot,
+    WindowSnapshot,
+};
 use elaina_render_protocol::{Command as RendererCommand, Envelope};
 use tauri::{Emitter, Manager};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -35,6 +39,83 @@ use tokio::sync::broadcast;
 #[derive(Clone)]
 pub struct RendererCommandBus {
     sender: broadcast::Sender<RendererCommand>,
+}
+
+#[derive(Clone, Default)]
+pub struct RendererSceneState {
+    snapshot: Arc<RwLock<Option<SceneSnapshot>>>,
+}
+
+impl RendererSceneState {
+    pub fn replace(&self, snapshot: SceneSnapshot) {
+        if let Ok(mut guard) = self.snapshot.write() {
+            *guard = Some(snapshot);
+        }
+    }
+
+    pub fn snapshot(&self) -> Option<SceneSnapshot> {
+        self.snapshot.read().ok().and_then(|guard| guard.clone())
+    }
+
+    pub fn update_presentation_layout(&self, layout: PresentationLayoutSnapshot) {
+        if let Ok(mut guard) = self.snapshot.write() {
+            if let Some(snapshot) = guard.as_mut() {
+                snapshot.sequence = snapshot.sequence.saturating_add(1);
+                snapshot.window = layout.window.clone();
+                snapshot.presentation_layout = Some(layout);
+            }
+        }
+    }
+
+    fn apply_command(&self, command: &RendererCommand) {
+        match command {
+            RendererCommand::SetLayout(layout) => {
+                if let Ok(mut guard) = self.snapshot.write() {
+                    if let Some(snapshot) = guard.as_mut() {
+                        snapshot.sequence = snapshot.sequence.saturating_add(1);
+                        snapshot.window.anchor_x = layout.anchor_x;
+                        snapshot.window.anchor_y = layout.anchor_y;
+                        snapshot.window.width = layout.width;
+                        snapshot.window.height = layout.height;
+                        if let Some(presentation) = snapshot.presentation_layout.as_mut() {
+                            presentation.window = snapshot.window.clone();
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn presentation_layout_snapshot(
+    layout: &elaina_core::infra::loader::config::CompanionPresentationLayout,
+    fallback_window: &WindowSnapshot,
+) -> PresentationLayoutSnapshot {
+    let mut window = fallback_window.clone();
+    if let (Some(anchor_x), Some(anchor_y)) = (layout.window.anchor_x, layout.window.anchor_y) {
+        window.anchor_x = anchor_x;
+        window.anchor_y = anchor_y;
+    }
+    window.width = layout.window.width;
+    window.height = layout.window.height;
+
+    PresentationLayoutSnapshot {
+        schema_id: elaina_render_protocol::snapshot::PRESENTATION_LAYOUT_SCHEMA_ID.into(),
+        schema_version: elaina_render_protocol::snapshot::PRESENTATION_LAYOUT_SCHEMA_VERSION,
+        revision: layout.revision,
+        window,
+        character: CharacterLayoutSnapshot {
+            offset_x: layout.character.offset_x,
+            offset_y: layout.character.offset_y,
+            scale_permille: layout.character.scale_permille,
+        },
+        bubble: BubbleLayoutSnapshot {
+            offset_x: layout.bubble.offset_x,
+            offset_y: layout.bubble.offset_y,
+            max_width: layout.bubble.max_width,
+        },
+    }
 }
 
 pub fn initial_native_window_snapshot(
@@ -476,7 +557,7 @@ impl RendererSupervisor {
 pub async fn supervise_native_window(
     config: SupervisorConfig,
     runtime_root: PathBuf,
-    snapshot: SceneSnapshot,
+    scene_state: RendererSceneState,
     app_handle: tauri::AppHandle,
     command_bus: RendererCommandBus,
 ) {
@@ -495,6 +576,10 @@ pub async fn supervise_native_window(
     let mut command_rx = command_bus.subscribe();
     let mut restart_count = 0u32;
     loop {
+        let Some(snapshot) = scene_state.snapshot() else {
+            tracing::error!("native renderer scene snapshot was not initialized");
+            return;
+        };
         let cache_dir = PathBuf::from(&snapshot.character.bundle_root);
         tracing::info!(
             host = %host_binary.display(),
@@ -666,6 +751,7 @@ pub async fn supervise_native_window(
                             }
                         }
                     };
+                    scene_state.apply_command(&command);
                     let envelope = renderer_command_envelope(
                         command,
                         config.protocol_version,
@@ -912,6 +998,42 @@ mod tests {
         let snapshot = initial_native_window_snapshot("overlay", Some((-1280, 0, 640, 600)));
         assert_eq!(snapshot.anchor_x, -1280);
         assert_eq!(snapshot.anchor_y, 0);
+    }
+
+    #[test]
+    fn presentation_layout_uses_fallback_anchor_until_committed() {
+        let fallback = initial_native_window_snapshot("overlay", Some((0, 0, 1920, 1080)));
+        let mut layout = elaina_core::infra::loader::config::CompanionPresentationLayout::default();
+        layout.character.offset_x = 45;
+        let snapshot = presentation_layout_snapshot(&layout, &fallback);
+
+        assert_eq!(snapshot.window.anchor_x, fallback.anchor_x);
+        assert_eq!(snapshot.window.anchor_y, fallback.anchor_y);
+        assert_eq!(snapshot.character.offset_x, 45);
+    }
+
+    #[test]
+    fn renderer_scene_state_updates_recovery_layout() {
+        let state = RendererSceneState::default();
+        state.replace(SceneSnapshot {
+            window: initial_native_window_snapshot("overlay", None),
+            ..SceneSnapshot::default()
+        });
+        let mut layout = PresentationLayoutSnapshot::default();
+        layout.revision = 2;
+        layout.window = WindowSnapshot {
+            mode: "overlay".into(),
+            anchor_x: 100,
+            anchor_y: 200,
+            width: 800,
+            height: 900,
+        };
+
+        state.update_presentation_layout(layout.clone());
+        let recovery = state.snapshot().expect("recovery snapshot");
+        assert_eq!(recovery.presentation_layout, Some(layout));
+        assert_eq!(recovery.window.anchor_x, 100);
+        assert_eq!(recovery.sequence, 1);
     }
 
     #[test]

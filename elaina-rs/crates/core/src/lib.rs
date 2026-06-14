@@ -36,6 +36,13 @@ pub enum AppError {
     #[error("Permission denied: {0}")]
     PermissionDenied(String),
 
+    #[error("{message}")]
+    Conflict {
+        code: String,
+        message: String,
+        details: serde_json::Value,
+    },
+
     #[error("{0}")]
     Other(String),
 }

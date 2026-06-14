@@ -128,6 +128,7 @@ fn event_kind(event: &Event) -> &'static str {
         Event::DragStarted(_) => "drag_started",
         Event::DragMoved(_) => "drag_moved",
         Event::DragFinished(_) => "drag_finished",
+        Event::PresentationLayoutChanged(_) => "presentation_layout_changed",
         Event::SpeechStarted(_) => "speech_started",
         Event::SpeechSegmentStarted(_) => "speech_segment_started",
         Event::SpeechSegmentFinished(_) => "speech_segment_finished",

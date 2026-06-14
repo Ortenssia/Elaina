@@ -26,6 +26,8 @@ pub enum Event {
     DragMoved(DragMoved),
     /// A drag operation finished.
     DragFinished(DragFinished),
+    /// The renderer accepted or proposed an absolute shared layout.
+    PresentationLayoutChanged(crate::snapshot::PresentationLayoutSnapshot),
     /// Speech playback started.
     SpeechStarted(SpeechLifecycle),
     /// A specific ordered speech segment started playing.
@@ -58,6 +60,7 @@ pub mod kind {
     pub const DRAG_STARTED: &str = "drag_started";
     pub const DRAG_MOVED: &str = "drag_moved";
     pub const DRAG_FINISHED: &str = "drag_finished";
+    pub const PRESENTATION_LAYOUT_CHANGED: &str = "presentation_layout_changed";
     pub const SPEECH_STARTED: &str = "speech_started";
     pub const SPEECH_SEGMENT_STARTED: &str = "speech_segment_started";
     pub const SPEECH_SEGMENT_FINISHED: &str = "speech_segment_finished";
@@ -218,5 +221,16 @@ mod tests {
     fn support_state_serializes_as_snake_case() {
         let s = serde_json::to_string(&SupportState::Unsupported).unwrap();
         assert_eq!(s, "\"unsupported\"");
+    }
+
+    #[test]
+    fn layout_event_round_trips_with_revision() {
+        let mut layout = crate::snapshot::PresentationLayoutSnapshot::default();
+        layout.revision = 5;
+        let event = Event::PresentationLayoutChanged(layout);
+        let json = serde_json::to_string(&event).unwrap();
+        let back: Event = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, event);
+        assert!(json.contains("\"kind\":\"presentation_layout_changed\""));
     }
 }

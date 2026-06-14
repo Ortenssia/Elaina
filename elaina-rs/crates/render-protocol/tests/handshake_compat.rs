@@ -72,6 +72,7 @@ fn snapshot_round_trips_and_is_independent_of_frames() {
         sequence: 42,
         character: Default::default(),
         window: Default::default(),
+        presentation_layout: None,
         speech: None,
     };
     let payload = serde_json::to_value(&snap).unwrap();

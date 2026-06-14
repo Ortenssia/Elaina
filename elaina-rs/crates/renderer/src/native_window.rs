@@ -142,6 +142,7 @@ pub enum NativeWindowCommand {
     SetMood(SetMood),
     SetVisibility(bool),
     SetLayout(elaina_render_protocol::command::SetLayout),
+    SetPresentationLayout(elaina_render_protocol::snapshot::PresentationLayoutSnapshot),
     SetGazeTarget(SetGazeTarget),
     PlayMotion(PlayMotion),
     BeginSpeech(BeginSpeech),
@@ -1750,6 +1751,11 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
                 envelope_sequence,
                 snapshot,
             } => {
+                let window_layout = snapshot
+                    .presentation_layout
+                    .as_ref()
+                    .map(|layout| layout.window.clone())
+                    .unwrap_or_else(|| snapshot.window.clone());
                 if Path::new(&snapshot.character.bundle_root) != self.cache_dir {
                     if let Err(error) = self.reload_character(
                         window.clone(),
@@ -1774,8 +1780,8 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
                         played_ms: 0,
                     }
                 });
-                apply_layout(&window, &snapshot.window);
-                self.window_mode = snapshot.window.mode;
+                apply_layout(&window, &window_layout);
+                self.window_mode = window_layout.mode;
                 self.visible = snapshot.character.visible && self.window_mode != "hidden";
                 window.set_visible(self.visible);
                 self.needs_redraw = self.visible;
@@ -1815,6 +1821,9 @@ impl ApplicationHandler<NativeWindowCommand> for NativeApp {
             NativeWindowCommand::SetLayout(layout) => {
                 window.set_outer_position(PhysicalPosition::new(layout.anchor_x, layout.anchor_y));
                 let _ = window.request_inner_size(PhysicalSize::new(layout.width, layout.height));
+            }
+            NativeWindowCommand::SetPresentationLayout(layout) => {
+                apply_layout(&window, &layout.window);
             }
             NativeWindowCommand::SetGazeTarget(command) => {
                 self.parameters.set(

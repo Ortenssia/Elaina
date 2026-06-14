@@ -36,6 +36,8 @@ pub enum Command {
     SetVisibility(SetVisibility),
     /// Update the durable layout (window position/size/anchor).
     SetLayout(SetLayout),
+    /// Atomically update the shared window, character, and bubble layout.
+    SetPresentationLayout(crate::snapshot::PresentationLayoutSnapshot),
     /// Point gaze at a target (normalized or absolute as declared).
     SetGazeTarget(SetGazeTarget),
     /// Play a named motion once.
@@ -71,6 +73,7 @@ pub mod kind {
     pub const SET_MOOD: &str = "set_mood";
     pub const SET_VISIBILITY: &str = "set_visibility";
     pub const SET_LAYOUT: &str = "set_layout";
+    pub const SET_PRESENTATION_LAYOUT: &str = "set_presentation_layout";
     pub const SET_GAZE_TARGET: &str = "set_gaze_target";
     pub const PLAY_MOTION: &str = "play_motion";
     pub const BEGIN_SPEECH: &str = "begin_speech";
@@ -306,5 +309,17 @@ mod tests {
         // No base64 PCM field exists on the segment.
         assert!(!json.contains("pcm"));
         assert!(!json.contains("audio_data"));
+    }
+
+    #[test]
+    fn layout_command_round_trips_with_revision() {
+        let mut layout = crate::snapshot::PresentationLayoutSnapshot::default();
+        layout.revision = 9;
+        layout.window.width = 800;
+        let command = Command::SetPresentationLayout(layout);
+        let json = serde_json::to_string(&command).unwrap();
+        let back: Command = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, command);
+        assert!(json.contains("\"kind\":\"set_presentation_layout\""));
     }
 }

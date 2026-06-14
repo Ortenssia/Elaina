@@ -124,17 +124,47 @@ pub enum MultimodalEvent {
 
 #[derive(Clone, Debug, Serialize)]
 pub enum UiEvent {
-    BubbleShow { text: String, duration_ms: u64 },
+    BubbleShow {
+        text: String,
+        duration_ms: u64,
+    },
     BubbleHide,
-    StatusChanged { status: String },
-    IntimacyUpdated { score: f64, level: String },
-    MoodUpdated { mood: String },
-    SkinChanged { path: String, is_preview: bool },
-    SkinCacheRefreshed { path: String },
-    WardrobeConflict { path: String, revision: u64 },
-    BrowserOpen { url: String, title: String },
+    StatusChanged {
+        status: String,
+    },
+    IntimacyUpdated {
+        score: f64,
+        level: String,
+    },
+    MoodUpdated {
+        mood: String,
+    },
+    SkinChanged {
+        path: String,
+        is_preview: bool,
+    },
+    SkinCacheRefreshed {
+        path: String,
+    },
+    WardrobeConflict {
+        path: String,
+        revision: u64,
+    },
+    PresentationLayoutChanged {
+        layout: crate::infra::loader::config::CompanionPresentationLayout,
+    },
+    BrowserOpen {
+        url: String,
+        title: String,
+    },
     BrowserClose,
-    ExternalProcessCrashed { id: String },
-    SettingsUpdated { settings: String },
-    CharacterChanged { id: String },
+    ExternalProcessCrashed {
+        id: String,
+    },
+    SettingsUpdated {
+        settings: String,
+    },
+    CharacterChanged {
+        id: String,
+    },
 }

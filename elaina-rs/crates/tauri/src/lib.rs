@@ -26,6 +26,10 @@ pub struct AppState {
     pub last_user_activity_at: std::time::Instant,
     #[cfg(feature = "native-renderer")]
     pub renderer_command_bus: renderer_supervisor::RendererCommandBus,
+    #[cfg(feature = "native-renderer")]
+    pub renderer_scene_state: renderer_supervisor::RendererSceneState,
+    #[cfg(feature = "native-renderer")]
+    pub presentation_layout: elaina_core::infra::loader::config::CompanionPresentationLayout,
 }
 
 pub type ManagedAppState = Mutex<AppState>;
@@ -453,6 +457,10 @@ pub fn run() {
             last_user_activity_at: std::time::Instant::now(),
             #[cfg(feature = "native-renderer")]
             renderer_command_bus: renderer_supervisor::RendererCommandBus::new(),
+            #[cfg(feature = "native-renderer")]
+            renderer_scene_state: renderer_supervisor::RendererSceneState::default(),
+            #[cfg(feature = "native-renderer")]
+            presentation_layout: Default::default(),
         }))
         .setup(move |app| {
             let app_handle = app.handle().clone();
@@ -467,6 +475,13 @@ pub fn run() {
             let renderer_command_bus_for_supervisor = renderer_command_bus.clone();
             #[cfg(feature = "native-renderer")]
             let renderer_command_bus_for_events = renderer_command_bus;
+            #[cfg(feature = "native-renderer")]
+            let renderer_scene_state = app_handle
+                .state::<ManagedAppState>()
+                .lock()
+                .expect("app state lock")
+                .renderer_scene_state
+                .clone();
 
             if let Err(error) = app
                 .asset_protocol_scope()
@@ -500,6 +515,11 @@ pub fn run() {
                             let state = app_handle.state::<ManagedAppState>();
                             if let Ok(mut s) = state.lock() {
                                 s.app_context = Some(ctx.clone());
+                                #[cfg(feature = "native-renderer")]
+                                {
+                                    s.presentation_layout =
+                                        ctx.runtime.config.companion.presentation_layout.clone();
+                                }
                             }
                             tracing::info!("Bootstrap complete");
 
@@ -541,26 +561,35 @@ pub fn run() {
                                                         )
                                                     }),
                                             );
+                                        let presentation_layout =
+                                            renderer_supervisor::presentation_layout_snapshot(
+                                                &config.companion.presentation_layout,
+                                                &native_window_snapshot,
+                                            );
+                                        let scene_snapshot =
+                                            elaina_render_protocol::snapshot::SceneSnapshot {
+                                                session_id: config
+                                                    .companion
+                                                    .session_id
+                                                    .clone(),
+                                                sequence: 1,
+                                                character:
+                                                    elaina_render_protocol::snapshot::CharacterSnapshot {
+                                                        bundle_root: layout.cache_dir,
+                                                        outfit_id: config.companion.skin.clone(),
+                                                        mood: "Normal".into(),
+                                                        visible: true,
+                                                    },
+                                                window: presentation_layout.window.clone(),
+                                                presentation_layout: Some(presentation_layout),
+                                                speech: None,
+                                            };
+                                        renderer_scene_state.replace(scene_snapshot);
                                         tauri::async_runtime::spawn(
                                             renderer_supervisor::supervise_native_window(
                                                 supervisor_config,
                                                 get_project_root(),
-                                                elaina_render_protocol::snapshot::SceneSnapshot {
-                                                    session_id: config
-                                                        .companion
-                                                        .session_id
-                                                        .clone(),
-                                                    sequence: 1,
-                                                    character:
-                                                        elaina_render_protocol::snapshot::CharacterSnapshot {
-                                                            bundle_root: layout.cache_dir,
-                                                            outfit_id: config.companion.skin.clone(),
-                                                            mood: "Normal".into(),
-                                                            visible: true,
-                                                        },
-                                                    window: native_window_snapshot,
-                                                    speech: None,
-                                                },
+                                                renderer_scene_state.clone(),
                                                 app_handle.clone(),
                                                 renderer_command_bus_for_supervisor.clone(),
                                             ),

@@ -453,6 +453,19 @@ pub(crate) fn mirror_ui_event(
             }),
             None,
         ),
+        UiEvent::PresentationLayoutChanged { layout } => (
+            "runtime.elaina",
+            EventKind::StateChanged,
+            OperationStatus::Finished,
+            serde_json::json!({
+                "domain": "renderer",
+                "event": "presentation_layout_changed",
+                "schema_id": crate::infra::loader::config::PRESENTATION_LAYOUT_SCHEMA_ID,
+                "schema_version": crate::infra::loader::config::PRESENTATION_LAYOUT_SCHEMA_VERSION,
+                "layout": layout,
+            }),
+            None,
+        ),
         UiEvent::BrowserOpen { url, title } => (
             "ui.backend",
             EventKind::StateChanged,
