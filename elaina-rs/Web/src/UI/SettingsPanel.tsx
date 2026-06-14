@@ -264,6 +264,9 @@ function renderTabContent(
           runtimeConfig={runtimeConfig}
           onUpdateCompanion={social.updateCompanion}
           onUpdateRoast={social.updateRoast}
+          visualRoastGrant={social.visualRoastGrant}
+          onToggleVisualRoastGrant={social.toggleVisualRoastGrant}
+          onUpdateProactiveTopicResearch={social.updateProactiveTopicResearch}
         />
       ) : null;
 

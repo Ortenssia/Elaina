@@ -685,12 +685,32 @@ impl CommandHandler for MultimodalEngine {
                         crate::AppError::Parse("Missing 'image_paths' in payload".into())
                     })?;
                     let image_paths: Vec<String> = serde_json::from_value(images_val.clone())?;
+                    // Resolve the bounded follow-up context from the
+                    // payload. Unknown/absent values resolve to manual
+                    // vision so a malformed caller never routes a manual
+                    // result into a proactive-roast follow-up.
+                    let follow_up_kind = command
+                        .payload
+                        .get("follow_up_kind")
+                        .and_then(serde_json::Value::as_str)
+                        .map(crate::service::vision::follow_up::VisionFollowUpKind::from_wire)
+                        .unwrap_or_default();
+                    let capture_path = command
+                        .payload
+                        .get("capture_path")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|s| s.to_string());
+                    let follow_up =
+                        crate::service::vision::follow_up::VisionRequestContext {
+                            follow_up_kind,
+                            capture_path,
+                        };
                     self.analyze_tracked(
                         command.id.clone(),
                         correlation_id,
                         instruction,
                         image_paths,
-                        crate::service::vision::follow_up::VisionRequestContext::manual(),
+                        follow_up,
                     );
                 }
                 _ => {

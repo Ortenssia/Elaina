@@ -147,7 +147,8 @@ impl super::super::AppRuntime {
         }
     }
 
-    /// Settings-write handler for the proactive visual-roast grant toggle.
+    /// Settings-write handler for the proactive visual-roast grant toggle
+    /// and the governed proactive-capture dispatch surface.
     pub(super) async fn dispatch_proactive_write(
         &self,
         action: &str,
@@ -168,6 +169,32 @@ impl super::super::AppRuntime {
                             })
                         }),
                 )
+            }
+            "dispatch_proactive_visual_roast_capture" => {
+                // Governed proactive desktop capture. The dedicated entry
+                // point fixes the source/origin; the nested command
+                // dispatches through the normal security path so the
+                // scoped grant must be active.
+                let result = self.dispatch_proactive_visual_roast_capture().await;
+                Some(result.map(|cr| {
+                    serde_json::json!({
+                        "ok": cr.ok,
+                        "status": format!("{:?}", cr.status),
+                        "payload": cr.payload,
+                        "origin": PROACTIVE_VISUAL_ROAST_ORIGIN,
+                    })
+                }))
+            }
+            "cleanup_capture" => {
+                // Safe cache-scoped capture cleanup. Only paths that
+                // resolve under `.cache/elaina-rs/captures/` are removed.
+                let path = super::super::helpers::payload_str(command, "path");
+                Some(match path {
+                    Ok(path) => crate::service::media::cleanup_capture(path).map(|()| {
+                        serde_json::json!({ "success": true, "path": path })
+                    }),
+                    Err(error) => Err(error),
+                })
             }
             _ => None,
         }

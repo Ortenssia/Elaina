@@ -71,6 +71,13 @@ export interface ProviderConfig {
   temperature: number;
 }
 
+export type ProactiveTopicResearchMode = "off" | "search_only" | "search_and_read";
+
+export interface ProactiveTopicResearchConfig {
+  mode: ProactiveTopicResearchMode;
+  max_tool_calls: number;
+}
+
 export interface CompanionConfig {
   mic_mode: string;
   tts_speech_language: string;
@@ -80,6 +87,13 @@ export interface CompanionConfig {
   voice_thoughts: boolean;
   interactive_mode: boolean;
   proactive_companion?: boolean;
+  /**
+   * Proactive web-research policy for eligible proactive topic turns.
+   * Default `off`; never widens AgentProfile capability exposure. The
+   * visual-roast grant is NOT stored here — it lives in the SecurityGrant
+   * ledger and is read via the proactive grant state command.
+   */
+  proactive_topic_research?: ProactiveTopicResearchConfig;
   skin: string;
   session_id: string;
   alarm_sound: string;

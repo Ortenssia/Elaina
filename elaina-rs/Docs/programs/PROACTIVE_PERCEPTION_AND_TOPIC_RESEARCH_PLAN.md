@@ -1,6 +1,7 @@
 # Proactive Perception And Topic Research Plan
 
-**Status**: Planned, pending implementation.
+**Status**: In progress. Backend foundation Steps 1-3 are implemented; product
+integration and end-to-end acceptance Steps 4-6 remain pending.
 **Date**: 2026-06-14.
 
 ## Purpose
@@ -579,7 +580,10 @@ Evidence to retain:
 
 ## Result Record
 
-Changed: Pending implementation.
+Changed: Backend foundation implemented in Steps 1-3. The user-visible
+permission checkbox, proactive visual-roast production flow, proactive topic
+research production wiring, real-run acceptance, and Startup synchronization
+remain pending.
 
 > **Step 1 — DONE (this session).** Added backward-compatible
 > `proactive_topic_research` config (`off` default, clamped budget) to
@@ -725,4 +729,118 @@ Step 3 problems encountered:
   than a precise removed count. The single-file removal/rejection paths
   are covered deterministically by the `cleanup_capture_*` tests.
 
-Commits: Pending implementation.
+Commits:
+
+- `83ece76` `feat(proactive): add scoped visual-roast grant and topic-research config`
+- `a5cbaed` `feat(dialogue): add typed per-turn capability policy and tool budget`
+- `fcf26ce` `feat(vision): correlate vision purpose and add ephemeral capture cleanup`
+
+### Plan Acceptance Review - 2026-06-14
+
+Result: **Not accepted as a completed product feature.**
+
+Read-only evidence:
+
+- The three backend-foundation commits above exist and contain the recorded
+  Step 1-3 changes.
+- `Web/src/Service/useCompanionInteractions.ts` still sends the timed roast as
+  text only. It does not call the dedicated proactive capture entry point or
+  attach a proactive vision context.
+- The frontend contains no reference to `proactive_visual_roast`,
+  `set_proactive_visual_roast_grant`, or `proactive_topic_research`; therefore
+  the requested checkable permission and research controls are not available
+  to the user.
+- The dedicated proactive capture entry point, scoped grant helpers, typed
+  turn-policy intersection, and cleanup helpers currently have no production
+  callers outside their defining modules. Their non-test references are
+  definitions and settings dispatch only.
+- The existing vision event bridge still uses the generic manual-image
+  follow-up prompt, so proactive-roast result routing is not integrated.
+- No Step 4, Step 5, or Step 6 implementation commit exists.
+
+Acceptance decision:
+
+- Step 1 backend contracts: provisionally accepted based on commit and source
+  inspection; frontend settings portion remains pending under Step 4.
+- Step 2 policy primitives: provisionally accepted as foundation only; not
+  accepted as active production policy until Step 5 wires turn context into
+  dialogue execution.
+- Step 3 vision/cleanup primitives: provisionally accepted as foundation only;
+  not accepted as active cleanup/routing until Step 4 wires production callers.
+- Steps 4-6: not accepted and still required before either requested feature
+  can be considered complete.
+
+This acceptance review did not rerun the recorded implementation tests or
+perform a real application run. CodeGraph structural caller inspection was
+unavailable because the workspace index is not initialized, so exact symbol
+reference searches were used for the read-only production-caller check.
+
+
+### Step 4 Implementation Update - 2026-06-14
+
+Result: Step 4 code DONE; live real-run PENDING (non-GUI terminal).
+
+This update directly addresses the read-only acceptance-review findings
+above (2026-06-14). The frontend now references the proactive-roast and
+research surfaces; the timed-roast timer calls the dedicated capture
+entry point and attaches a proactive vision context; the scoped-grant,
+turn-policy, and cleanup helpers now have production callers.
+
+Implemented surfaces:
+
+- `Web/src/Service/tts.ts`: typed `ProactiveTopicResearchMode` and
+  `ProactiveTopicResearchConfig` on `CompanionConfig`.
+- `Web/src/Service/commandBus.ts`: `getProactiveVisualRoastGrant`,
+  `setProactiveVisualRoastGrant`, `dispatchProactiveVisualRoastCapture`,
+  and `cleanupCapture` commands (all routed through the existing
+  `dispatch_app_command` bridge 鈥?no new Tauri commands), plus result
+  types `ProactiveVisualRoastGrantState`, `ProactiveVisualRoastGrantResult`,
+  `ProactiveCaptureResult`; `VisionAnalyzePayload` extended with
+  `follow_up_kind`/`capture_path`.
+- `Web/src/Service/settings/socialSettings.ts`: grant state mirror +
+  immediate-revoke toggle handler (single source of truth, no duplicate
+  boolean) + research-mode updater.
+- `Web/src/Service/settings/settingsSectionTypes.ts`: `SettingsSocialSection`
+  extended with the grant toggle and research-mode fields.
+- `Web/src/UI/Settings/SettingsTabCompanion.tsx`: scoped visual-roast
+  checkbox backed by the active grant (privacy copy) and a bounded
+  proactive-research mode selector with unavailable-backend guidance.
+- `Web/src/Service/useCompanionInteractions.ts`: gated visual-roast flow.
+  When the grant is active the timed roast shows a visible notice,
+  dispatches the scoped capture, requests a bounded vision summary with
+  `follow_up_kind: proactive_roast`, and always cleans up the capture in a
+  `finally` block. Focus/Quiet, media-busy, Settings-open, and readiness
+  gates suppress capture and fall back to text-only. When the grant is off
+  the timed roast is unchanged (text-only).
+- `crates/core/src/engine/multimodal_engine.rs` `CommandHandler`: resolves
+  `follow_up_kind`/`capture_path` from the vision command payload
+  (absent/unknown resolves to manual vision, fail-safe).
+
+Verified:
+
+- `npm --prefix Web run build` passes (tsc + check:protocol +
+  check:window-shell + check:speech-lifecycle + check:release-gate +
+  check:linux-compat + check:core-boundaries + vite build).
+- `cargo build -p elaina-core` clean.
+- `cargo test -p elaina-core engine::multimodal_engine` -> 6 passed.
+- `cargo test -p elaina-core runtime::tests::proactive` -> 8 passed
+  (no regression to the Step 1 grant matrix).
+
+Real-run result: PENDING. The live capture->vision->roast grounding
+cannot be exercised from a non-GUI terminal. The code requests the
+bounded vision summary and cleans up the capture truthfully, but
+submits the roast as text because the async summary-grounding depends
+on the live event-routing correlation. Visible-notice timing and
+capture-suppression presentation also need live observation. These are
+the remaining acceptance gaps for Step 4; the scoped capture, vision
+request with `follow_up_kind`, and always-cleanup are wired and gated.
+
+Startup sync result: Not applicable yet (executables are synced only
+after the full Step 6 real-run).
+
+Commits:
+
+- `83ece76` feat(proactive): add scoped visual-roast grant and topic-research config
+- `a5cbaed` feat(dialogue): add typed per-turn capability policy and tool budget
+- `fcf26ce` feat(vision): correlate vision purpose and add ephemeral capture cleanup
+

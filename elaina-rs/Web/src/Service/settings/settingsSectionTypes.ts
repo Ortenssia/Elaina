@@ -16,6 +16,7 @@ import type {
   MemoryProfile,
   ProactiveModeId,
   ProactiveOsSnapshot,
+  ProactiveVisualRoastGrantState,
   ReadinessGate,
   SchedulerJob,
   SchedulerState,
@@ -31,6 +32,7 @@ import type {
   CompanionConfig,
   ModelRoute,
   ProviderConfig,
+  ProactiveTopicResearchMode,
   TravelerConfig,
 } from "../tts";
 import type { WardrobeStatus } from "../../UI/Settings/SettingsTabAppearance";
@@ -138,6 +140,10 @@ export interface SettingsAppearanceSection {
 export interface SettingsSocialSection {
   updateCompanion: (patch: Partial<CompanionConfig>) => void;
   updateRoast: (patch: Partial<CompanionConfig["roast"]>) => void;
+  /** Active scoped visual-roast grant state (single source of truth). */
+  visualRoastGrant: ProactiveVisualRoastGrantState | null;
+  toggleVisualRoastGrant: (enabled: boolean) => void;
+  updateProactiveTopicResearch: (mode: ProactiveTopicResearchMode) => void;
 }
 
 // ── Coding Agent Section ────────────────────────────────────────────

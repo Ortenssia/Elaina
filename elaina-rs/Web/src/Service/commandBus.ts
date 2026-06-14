@@ -722,6 +722,12 @@ export interface CustomAgentRequest {
 export interface VisionAnalyzePayload {
   instruction: string;
   image_paths: string[];
+  /** Bounded follow-up kind ("manual_vision" | "proactive_roast").
+   * Omitted/unknown resolves to manual vision. */
+  follow_up_kind?: string;
+  /** Cache-scoped capture path carried through for safe cleanup. Only
+   * the dedicated proactive-capture entry point produces this. */
+  capture_path?: string;
 }
 
 export interface DesktopCapturePayload { include_mascot: boolean; }
@@ -755,6 +761,39 @@ export interface SecurityGrant {
   granted_by: string;
   created_at: string;
   updated_at: string;
+}
+
+// ── Proactive visual-roast grant + governed capture result types ────
+// The grant is the single source of truth for the visual-roast checkbox;
+// there is no duplicate boolean in companion config that could drift.
+
+export interface ProactiveVisualRoastGrantState {
+  /** Fixed principal this grant scopes to. */
+  source: string;
+  /** Fixed capability this grant targets. */
+  target: string;
+  /** Fixed payload origin tag the capture must carry. */
+  origin: string;
+  /** True only when a non-expired matching grant exists. */
+  granted: boolean;
+}
+
+export interface ProactiveVisualRoastGrantResult {
+  success: boolean;
+  source: string;
+  target: string;
+  origin: string;
+  /** Resolved active state after the upsert/revoke. */
+  granted: boolean;
+}
+
+/** Result of a governed proactive desktop capture dispatch. */
+export interface ProactiveCaptureResult {
+  ok: boolean;
+  status: string;
+  /** Nested command payload; carries the capture `path` on success. */
+  payload: { path?: string; [key: string]: unknown };
+  origin: string;
 }
 
 export interface ServiceLogTail {
@@ -2010,4 +2049,48 @@ export const commandBus = {
 
   getMyLabel: () =>
     invoke<string>("get_my_label"),
+
+  // ── Proactive visual-roast grant + capture dispatch ───────────────
+  // The checkbox reflects the active scoped SecurityGrant; there is no
+  // duplicate boolean in companion config. Capture always dispatches
+  // through the backend's dedicated runtime-governed entry point so the
+  // frontend never picks the command source.
+
+  getProactiveVisualRoastGrant: () =>
+    dispatchProtocolPayload<ProactiveVisualRoastGrantState>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "proactive_visual_roast_grant" },
+    ),
+
+  setProactiveVisualRoastGrant: (enabled: boolean) =>
+    dispatchProtocolPayload<ProactiveVisualRoastGrantResult>(
+      "runtime.elaina",
+      "settings_write",
+      {
+        action: "set_proactive_visual_roast_grant",
+        enabled,
+      },
+    ),
+
+  // Dispatch a governed proactive desktop capture. The backend fixes the
+  // source (companion.proactive_visual_roast) and origin, so this takes no
+  // arguments — the frontend cannot spoof the principal. Resolves to the
+  // capture path on success.
+  dispatchProactiveVisualRoastCapture: () =>
+    dispatchProtocolPayload<ProactiveCaptureResult>(
+      "runtime.elaina",
+      "settings_write",
+      { action: "dispatch_proactive_visual_roast_capture" },
+    ),
+
+  // Safe cache-scoped capture cleanup after terminal vision handling.
+  // The backend rejects any path that does not resolve inside the
+  // project capture cache.
+  cleanupCapture: (path: string) =>
+    dispatchProtocolPayload<{ success: boolean; path: string }>(
+      "runtime.elaina",
+      "settings_write",
+      { action: "cleanup_capture", path },
+    ),
 };

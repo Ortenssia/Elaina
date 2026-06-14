@@ -397,6 +397,10 @@ export function MainWindow() {
     setMotionGroup,
     setStatusText,
     speakText: companionVoice.speakText,
+    settingsOpen: showSettings,
+    mediaBusy,
+    visualRoastGrant: settingsController.social.visualRoastGrant,
+    showNotice: showSystemNotice,
   });
 
   useEffect(() => {

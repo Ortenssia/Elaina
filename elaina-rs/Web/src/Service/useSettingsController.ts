@@ -100,6 +100,7 @@ export const useSettingsController = ({
 
   const social = useSocialSettings({
     setRuntimeConfig,
+    showSystemNotice,
   });
 
   const codingAgent = useCodingAgentSettings({

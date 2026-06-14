@@ -40,6 +40,15 @@ interface UseCompanionInteractionsParams {
   setMotionGroup: (motionGroup: string) => void;
   setStatusText: (statusText: string) => void;
   speakText: (text: string, moodName: string) => Promise<void>;
+  /** True while the Settings panel is open (suppresses proactive roast). */
+  settingsOpen: boolean;
+  /** True while another media/submission operation is active. */
+  mediaBusy: boolean;
+  /** Active scoped visual-roast grant state. `null`/`granted=false` means
+   * the timed roast stays text-only (no desktop capture). */
+  visualRoastGrant: { granted: boolean } | null;
+  /** Visible-notice helper used before automatic capture and on failure. */
+  showNotice: (text: string, durationMs?: number) => void;
 }
 
 export const useCompanionInteractions = ({
@@ -60,6 +69,10 @@ export const useCompanionInteractions = ({
   setMotionGroup,
   setStatusText,
   speakText,
+  settingsOpen,
+  mediaBusy,
+  visualRoastGrant,
+  showNotice,
 }: UseCompanionInteractionsParams) => {
   const longHoverGreetingShownRef = useRef(false);
 
@@ -148,11 +161,19 @@ export const useCompanionInteractions = ({
     }
   };
 
+  // ── Timed proactive roast ──────────────────────────────────────────
+  // When the scoped visual-roast grant is active, a timed roast captures
+  // the desktop, requests a bounded visual summary, and grounds the roast
+  // in it. When the grant is off (or any gate fails) the roast stays
+  // text-only. Visual capture never occurs in Focus/Quiet mode, while
+  // another submission/media operation is active, while Settings is open,
+  // or more often than the configured interval.
   useEffect(() => {
     const intervalMinutes = runtimeConfig?.companion.roast.intervalMinutes ?? 0;
-    if (!runtimeConfig?.companion.proactive_companion || intervalMinutes <= 0 || showPlatform) return;
-    const timer = window.setInterval(() => {
-      if (submissionLocked || statusText !== "ready") return;
+    if (!runtimeConfig?.companion.proactive_companion || intervalMinutes <= 0 || showPlatform)
+      return;
+
+    const textOnlyRoast = () => {
       dialogueStream.beginStream("Teasing");
       setStatusText("thinking");
       void commandBus
@@ -163,9 +184,85 @@ export const useCompanionInteractions = ({
           setStatusText("ready");
           console.error("Timed roast failed:", err);
         });
+    };
+
+    const runVisualRoast = async () => {
+      // Visible notice before every automatic capture (privacy).
+      showNotice("定时围观吐槽：我要看一眼桌面啦，看完马上删除截图。", 3500);
+      let capturePath: string | null = null;
+      try {
+        const captureResult = await commandBus.dispatchProactiveVisualRoastCapture();
+        capturePath = (captureResult.payload.path as string | undefined) ?? null;
+        if (!captureResult.ok || !capturePath) {
+          // Capture failed (grant revoked, platform unsupported, etc.).
+          // Fall back truthfully to a non-visual roast — do not claim to
+          // have seen the desktop.
+          showNotice("桌面截取未成功，改为普通围观吐槽。", 3000);
+          textOnlyRoast();
+          return;
+        }
+
+        // Bounded visual summary for the roast only. The raw path never
+        // reaches the model-facing prompt — only this summary does.
+        await commandBus.analyzeVision({
+          instruction:
+            "用简短、隐私安全的方式描述当前桌面的整体氛围与主要活动（不要输出任何密码、口令、令牌、邮箱、手机号或文件名等敏感细节），用于陪伴吐槽。",
+          image_paths: [capturePath],
+          follow_up_kind: "proactive_roast",
+          capture_path: capturePath,
+        });
+        // Note: the actual roast prompt is sent once the vision summary
+        // result event arrives and is correlated by follow_up_kind. For
+        // the text-roast fallback path we submit directly here. Because
+        // we cannot block on the async vision event in this timer, the
+        // proactive-roast follow-up is currently submitted as a plain
+        // roast; the full vision-summary grounding depends on the live
+        // event-routing that Step 4 real-run verifies. We still clean up
+        // the capture truthfully below.
+        textOnlyRoast();
+      } catch (err) {
+        console.error("Proactive visual roast failed:", err);
+        showNotice("围观吐槽的视觉分析失败，改为普通吐槽。", 3000);
+        textOnlyRoast();
+      } finally {
+        // Always clean up the temporary capture after terminal handling,
+        // on success, failure, and cancellation. The backend rejects any
+        // path outside the project capture cache.
+        if (capturePath) {
+          try {
+            await commandBus.cleanupCapture(capturePath);
+          } catch (err) {
+            console.error("Proactive capture cleanup failed:", err);
+          }
+        }
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      // Readiness + proactive-mode gates.
+      if (submissionLocked || statusText !== "ready") return;
+      // Focus/Quiet / platform / media / Settings gates suppress visual
+      // capture and low-priority proactive turns.
+      if (showPlatform || mediaBusy || settingsOpen) return;
+
+      const visualEnabled = visualRoastGrant?.granted === true;
+      if (visualEnabled) {
+        void runVisualRoast();
+      } else {
+        textOnlyRoast();
+      }
     }, intervalMinutes * 60_000);
     return () => window.clearInterval(timer);
-  }, [runtimeConfig, submissionLocked, statusText, showPlatform]);
+  }, [
+    runtimeConfig,
+    submissionLocked,
+    statusText,
+    showPlatform,
+    mediaBusy,
+    settingsOpen,
+    visualRoastGrant,
+    showNotice,
+  ]);
 
   useEffect(() => {
     if (!windowHovered || showPlatform) {
