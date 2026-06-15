@@ -427,10 +427,14 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
 
   const handlePointerDown = async (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
+    // React synthetic events clear `currentTarget` to null once propagation ends.
+    // The awaits below yield the microtask, so we must read the node first.
+    const canvas = e.currentTarget;
     const appWindow = getCurrentWindow();
     const pos = await appWindow.outerPosition();
     const scaleFactor = await appWindow.scaleFactor();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if (!canvas) return;
+    canvas.setPointerCapture(e.pointerId);
     dragStateRef.current = {
       pointerId: e.pointerId,
       startScreenX: e.screenX,
