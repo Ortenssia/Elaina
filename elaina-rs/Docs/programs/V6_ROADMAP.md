@@ -1367,6 +1367,155 @@ Remaining risks/follow-up:
 
 Commit: `fix(activity): stabilize V6.1 werewolf setup`.
 
+#### V6.1 Follow-up: Playable Werewolf Activity Surface
+
+Status: implementation complete. Real browser rendering and interaction
+acceptance passed. Native Startup acceptance remains blocked before React
+bootstrap by the WebView2 initialization issue recorded below.
+
+Scope:
+
+- Replace the unusable transparent, stacked Activity presentation with an
+  opaque, bounded game workspace.
+- Give trusted cartridge renderers a dedicated presentation mode instead of
+  placing them underneath the complete generic diagnostics interface.
+- Preserve lifecycle, checkpoint, error, event, and GOD controls as compact
+  secondary tools without competing with the active game action.
+
+Affected surfaces:
+
+- `Web/src/UI/DialoguePlatform.tsx`
+- `Web/src/UI/StardustActivityPanel.tsx`
+- `Web/src/UI/WerewolfActivityRenderer.tsx`
+- V6 planning evidence
+
+Path/OS compatibility check:
+
+- The repair is frontend-only and introduces no filesystem paths.
+- Layout, scrolling, color, and opacity behavior remain browser/WebView
+  compatible across supported desktop platforms.
+
+Implementation steps:
+
+1. Make the platform workspace visually opaque instead of inheriting the
+   transparent managed-window background.
+2. Add a dedicated-renderer Activity layout with a compact status/control
+   header, a primary scrollable game surface, and collapsible secondary tools.
+3. Redesign the Werewolf renderer into a bounded responsive board with clear
+   player state, action hierarchy, and readable contrast.
+4. Rebuild and launch the exact desktop artifact, then capture the V6.1 game
+   surface at the user's failing scenario.
+5. Synchronize debug and release artifacts to `Startup/`.
+
+Verification:
+
+```text
+npm --prefix Web run build
+cargo build
+cargo build --release
+node scripts/check-planning-record.mjs
+git diff --check
+```
+
+Real-run plan:
+
+- Launch the exact Startup release executable from the repository root.
+- Open the Stardust Werewolf lobby and start a seven-player game.
+- Confirm the desktop does not show through the platform workspace, the game
+  action remains above the fold, controls do not overlap, and vertical
+  scrolling reaches every secondary tool.
+- Preserve a screenshot of the accepted state.
+
+Startup sync plan:
+
+- Copy verified debug and release executables to the repository `Startup/`
+  directory and confirm SHA-256 equality.
+
+Rollback/follow-up risks:
+
+- The generic renderer remains available for cartridges without a trusted UI.
+- This update repairs the V6.1 product surface; broader visual unification for
+  future cartridges should reuse the resulting dedicated-renderer pattern.
+
+Implementation result:
+
+- `DialoguePlatform` now gives Stardust activities an opaque, bounded workspace
+  and removes unrelated lobby tools from the active-game header.
+- Trusted cartridge renderers now receive a dedicated primary layout. Lifecycle
+  and checkpoint controls remain compact, while participant/event/GOD/effect
+  diagnostics are collapsed under `Advanced tools and game record`.
+- The Werewolf renderer now uses a responsive player board plus a fixed action
+  rail, clear phase and role cards, clickable legal targets, visible disabled
+  states, and projection-safe identity disclosure.
+- The seven-player board, random user role projection, action selection, and
+  action reset all render without the previous transparent desktop bleed,
+  overlapping generic diagnostics, or below-the-fold primary action.
+
+Verification result:
+
+```text
+npm --prefix Web run build
+  PASS
+  TypeScript, protocol, window shell, speech lifecycle, release gate,
+  Linux compatibility, core boundary, and Vite production build checks passed.
+
+cargo build
+  PASS
+
+cargo build --release
+  PASS
+
+cargo tauri build
+  PASS
+  Production frontend rebuild, optimized application build, MSI bundle, and
+  NSIS bundle completed.
+
+node scripts/check-planning-record.mjs
+  PASS
+  The command reported the existing inaccessible global git-ignore warning.
+
+git diff --check
+  PASS
+```
+
+Real-run result:
+
+- A temporary, non-committed browser harness rendered the production
+  `StardustActivityPanel` and `WerewolfActivityRenderer` at a 1600 x 1000
+  desktop viewport with a seven-player authoritative projection.
+- Pixel inspection passed: the workspace is opaque; all seven seats are
+  readable; phase, identity, and survival state are visually distinct; the
+  action rail remains visible; advanced controls no longer compete with play.
+- Interaction inspection passed: choosing `Elaina` enables the exile-vote
+  action, and submitting the action resets the selection and disables the
+  action until a new target is selected.
+- Screenshot evidence is preserved at
+  `target/v6-werewolf-ui-acceptance.png`.
+- The temporary harness was deleted after acceptance.
+- Native `Startup/elaina-tauri.exe` creates a responsive window handle but does
+  not reach `Bootstrap complete`; it exits after approximately 75 seconds.
+  Reproduction is unchanged with a fresh isolated WebView2 user-data folder,
+  so no native visual or audio claim is made for this run. The failure occurs
+  before the React surface starts and is tracked as a separate runtime blocker.
+
+Startup sync result:
+
+- `target/debug/elaina-tauri.exe` and
+  `Startup/elaina-tauri-debug.exe`:
+  `B78FEF42754A6271EB1D850938B4BAC85E495713BFD6D2BDD1DC99AF2D18955E`
+- `target/release/elaina-tauri.exe` and `Startup/elaina-tauri.exe`:
+  `1800CF85379808688B404C7AAC9DE89844D302CD32D90FE8D49701AB0872D78D`
+
+Problems and remaining risks:
+
+- Native release acceptance is blocked by WebView2 initialization before Tauri
+  setup and React bootstrap. It must be repaired independently before claiming
+  full exact-artifact desktop acceptance.
+- The generic fallback renderer retains its legacy presentation for cartridges
+  that do not register a trusted renderer.
+
+Commit: `fix(web): make V6.1 werewolf UI playable`.
+
 ### V6.2 Authoritative TRPG And Content Runtime
 
 Goal: replace the current open-ended roleplay scene with a complete playable

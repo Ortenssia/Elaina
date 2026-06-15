@@ -385,11 +385,19 @@ export default function DialoguePlatform({ actions, model }: Props) {
 
   return (
     <div
-      className="w-full h-full bg-[var(--elaina-bg-glass)] backdrop-blur-3xl border border-[var(--elaina-border-glass)] rounded-[32px] shadow-[0_16px_64px_rgba(0,0,0,0.7),inset_0_0_20px_rgba(196,168,245,0.05)] flex flex-col z-30 pointer-events-auto text-[var(--elaina-text-main)] font-sans overflow-hidden transition-all duration-500"
+      className={`w-full h-full border border-[var(--elaina-border-glass)] rounded-[32px] shadow-[0_16px_64px_rgba(0,0,0,0.7),inset_0_0_20px_rgba(196,168,245,0.05)] flex flex-col z-30 pointer-events-auto text-[var(--elaina-text-main)] font-sans overflow-hidden transition-all duration-500 ${
+        view === "stardust"
+          ? "bg-[#08050f]"
+          : "bg-[var(--elaina-bg-glass)] backdrop-blur-3xl"
+      }`}
     >
       {/* HEADER NAVBAR */}
       <div 
-        className="flex justify-between items-center border-b border-[var(--elaina-border-glass)] px-6 py-5 cursor-move select-none bg-[var(--elaina-bg-deep)]/60 backdrop-blur-xl shadow-[0_4px_32px_rgba(0,0,0,0.4)] relative overflow-hidden"
+        className={`flex justify-between items-center border-b border-[var(--elaina-border-glass)] cursor-move select-none shadow-[0_4px_32px_rgba(0,0,0,0.4)] relative overflow-hidden ${
+          view === "stardust"
+            ? "px-6 py-3 bg-[#120a20]"
+            : "px-6 py-5 bg-[var(--elaina-bg-deep)]/60 backdrop-blur-xl"
+        }`}
         data-tauri-drag-region
       >
         <div className="absolute inset-0 bg-gradient-to-r from-transparent via-[var(--elaina-purple-glow)]/10 to-transparent opacity-50 pointer-events-none" />
@@ -397,10 +405,10 @@ export default function DialoguePlatform({ actions, model }: Props) {
           <span className="text-2xl animate-starShimmer" data-tauri-drag-region>✨</span>
           <div data-tauri-drag-region>
             <h3 className="text-lg font-bold bg-gradient-to-r from-[var(--elaina-gold)] to-[var(--elaina-primary-light)] bg-clip-text text-transparent drop-shadow-md" data-tauri-drag-region>
-              {view === "lobby" ? "星辰之屑 (小游戏大厅)" : view === "history" ? "星屑之忆 (往昔记忆)" : view === "stardust" ? "Stardust V6 Activity" : `星辰之屑对话大厅 - ${activeCartridge.name}`}
+              {view === "lobby" ? "星辰之屑 (小游戏大厅)" : view === "history" ? "星屑之忆 (往昔记忆)" : view === "stardust" ? "星辰之屑 · 权威对局" : `星辰之屑对话大厅 - ${activeCartridge.name}`}
             </h3>
             <p className="text-xs text-[var(--elaina-text-muted)] mt-0.5" data-tauri-drag-region>
-              {view === "lobby" ? "与魔女们一起跑团、玩狼人杀、开启群聊派对" : view === "history" ? "翻阅以前和你产生的直接回忆" : "这是一个类似于 Silly Tavern 的沉浸式多代理对话 environments"}
+              {view === "lobby" ? "与魔女们一起跑团、玩狼人杀、开启群聊派对" : view === "history" ? "翻阅以前和你产生的直接回忆" : view === "stardust" ? "规则、身份与行动均由 Rust 权威运行时裁决" : "这是一个类似于 Silly Tavern 的沉浸式多代理对话 environments"}
             </p>
           </div>
         </div>
@@ -422,13 +430,15 @@ export default function DialoguePlatform({ actions, model }: Props) {
               ↩️ 返回大厅
             </button>
           )}
-          <button
-            onClick={() => setShowWorldBookModal(true)}
-            className="px-3 py-1.5 text-xs bg-amber-950/40 border border-[var(--elaina-gold)]/40 text-[var(--elaina-gold)] rounded-xl hover:bg-amber-950/60 hover:shadow-[0_0_12px_var(--elaina-gold-glow)] transition-all font-medium flex items-center gap-1"
-          >
-            📖 世界书召唤
-          </button>
-          {view !== "history" && (
+          {view !== "stardust" && (
+            <button
+              onClick={() => setShowWorldBookModal(true)}
+              className="px-3 py-1.5 text-xs bg-amber-950/40 border border-[var(--elaina-gold)]/40 text-[var(--elaina-gold)] rounded-xl hover:bg-amber-950/60 hover:shadow-[0_0_12px_var(--elaina-gold-glow)] transition-all font-medium flex items-center gap-1"
+            >
+              📖 世界书召唤
+            </button>
+          )}
+          {view !== "history" && view !== "stardust" && (
             <button
               onClick={() => setView("history")}
               className="px-3 py-1.5 text-xs bg-[var(--elaina-primary)]/20 border border-[var(--elaina-primary)]/40 text-[var(--elaina-primary-light)] rounded-xl hover:bg-[var(--elaina-primary)]/40 hover:shadow-[0_0_12px_var(--elaina-purple-glow)] transition-all font-medium"
@@ -495,7 +505,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
       )}
 
       {view === "stardust" && stardustInstanceId && (
-        <div className="flex-1 min-h-0 overflow-y-auto p-5">
+        <div className="flex-1 min-h-0 overflow-hidden bg-[radial-gradient(circle_at_top_left,rgba(124,58,237,0.12),transparent_32%),linear-gradient(145deg,#08050f_0%,#10091a_55%,#07040c_100%)] p-4">
           <StardustActivityPanel
             instanceId={stardustInstanceId}
             participantId="user"
