@@ -28,11 +28,14 @@ These rules apply before every code change.
    relevant planning document with what changed, what was verified, what failed,
    and what risks or follow-up issues remain.
 6. **Build and run functional changes**: after any functional update, rebuild
-   and run the application on a real local instance to verify behavior. Passing
-   static checks is not enough. Record the command, platform, scenario, and
-   observed result. If the app cannot be run, stop and record the blocker rather
-   than treating automated checks as sufficient. Document-only updates may use
-   documentation link checks and release gates instead.
+   and verify the application through background-silent executable tests.
+   Passing static checks is not enough. Prefer app-native harnesses, protocol
+   integration tests, structured events or logs, persisted-state checks, and
+   exact-artifact lifecycle smoke. Record the command, platform, scenario, and
+   observed result. If no executable evidence route is available, stop and
+   record the blocker rather than treating static checks as sufficient.
+   Document-only updates may use documentation link checks and release gates
+   instead.
 7. **Sync built startup executable**: after a successful Windows Tauri build,
    copy or replace the built `.exe` in the repository-root `Startup` deployment
    directory so the project launcher runs the verified build. This is not the
@@ -51,8 +54,8 @@ These rules apply before every code change.
 4. Expand only when a public contract, persistence shape, capability boundary,
    platform behavior, or release gate changes.
 5. Run the smallest automated gate that covers the touched surface.
-6. For functional changes, rebuild and run the app to verify the behavior in
-   practice.
+6. For functional changes, rebuild and verify the app through the strongest
+   available background-silent executable route.
 7. For successful Windows Tauri builds, sync the verified `.exe` to the
    repository-root `Startup` deployment directory through the documented
    project path or script, never the Windows shell login Startup folder.
@@ -60,34 +63,40 @@ These rules apply before every code change.
    risks.
 9. Commit the completed small update before beginning the next one.
 
-## Desktop Functional Real-Run Standard
+## Background-Silent Functional Verification Standard
 
-Desktop acceptance is tool-independent. No plugin, automation framework, or
-specific interaction mechanism is a mandatory or blocking dependency.
+Repository agents must verify functional changes without routine foreground
+desktop interaction. Computer Use and equivalent desktop-control automation
+must not be invoked as part of the default implementation, acceptance, release,
+or Startup-sync workflow.
 
 1. Build the current executable before accepting functional behavior.
-2. Launch the exact debug, release, or Startup artifact being accepted.
-3. Select the strongest available evidence route for each scenario:
-   direct interaction, user-observed interaction, desktop automation,
-   app-native integration or smoke harnesses, browser/webview automation, or
-   runtime event and log observation.
-4. Reproduce the user workflow or its executable behavior contract. Source
-   inspection and static string assertions may support diagnosis but do not
-   prove functional behavior.
-5. Verify sustained and time-dependent states. A window that flashes and
-   closes, a bubble that never expires, or a control that only appears active
-   is a failed observation even if a command returned successfully.
-6. Preserve scenario-specific evidence such as screenshots, event traces,
-   structured logs, test output, process lifecycle results, or provider smoke
-   records. The result record must name the method and its limitations.
-7. When direct UI interaction is unavailable, combine executable behavior
-   tests or harnesses with an exact-artifact startup/lifecycle smoke. Do not use
-   a process-alive check or passive screenshot alone to claim visual,
-   time-dependent, audible, or persistence behavior.
-8. The absence or failure of one interaction tool is not itself a blocker.
-   Mark only the behaviors lacking any adequate evidence route as unverified,
-   and do not claim unobserved live-provider, visual, audible, or persistence
-   results.
+2. Prefer app-native integration or smoke harnesses, executable protocol tests,
+   structured runtime events and logs, persisted-state assertions, and
+   provider-specific smoke commands.
+3. Launch exact debug, release, or Startup artifacts in the background when
+   lifecycle evidence is required. Use the documented project root as the
+   working directory, keep the launch hidden or non-interactive, wait for the
+   scenario's required duration, capture the exit or health result, and stop
+   only the process started by the verification command.
+4. Reproduce the user workflow through its executable behavior contract.
+   Source inspection and static string assertions may support diagnosis but do
+   not prove functional behavior.
+5. Verify sustained and time-dependent states through deterministic harness
+   clocks, event traces, structured logs, process lifecycle checks, or bounded
+   polling. A process-alive check alone does not prove the behavior behind a
+   control, animation, provider, or persistence boundary.
+6. Preserve scenario-specific evidence such as command output, event traces,
+   structured logs, test output, persisted records, process lifecycle results,
+   or provider smoke records. The result record must name the method and its
+   limitations.
+7. Do not infer pixel layout, perceived animation quality, audible output,
+   interaction ergonomics, or live-provider quality from background evidence.
+   Mark those behaviors unverified unless the user explicitly requests a
+   separate foreground visual or interactive acceptance pass.
+8. Historical plans or result records that mention desktop-control automation
+   describe past evidence only. They do not authorize invoking it under the
+   current workflow.
 
 ## Local Planning Guard
 
@@ -203,7 +212,7 @@ correct working-directory/root configuration, and explicit user acceptance.
 | Rust core only | `cargo check --workspace` and relevant `cargo test -p elaina-core ...` |
 | Frontend only | `npm --prefix Web run build` or the narrower check that covers the edited surface |
 | Protocol/settings/capability/release marker | `npm --prefix Web run check:release-gate` |
-| Tauri shell/window/platform behavior | `cargo check --workspace` plus the relevant manual or smoke path |
+| Tauri shell/window/platform behavior | `cargo check --workspace` plus the relevant background lifecycle or app-native smoke path |
 | Functional behavior | Automated gate plus real app rebuild, Startup sync where applicable, and local run verification |
 | Documentation only | Maintained Markdown link check and any affected release gate |
 | Release preparation | [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md) |

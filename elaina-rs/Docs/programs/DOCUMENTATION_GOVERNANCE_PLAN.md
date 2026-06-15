@@ -15,6 +15,109 @@ Keep the engineering documentation usable as a daily work guide:
 - no top-level document unless it is an entry point, status file, or release
   checklist.
 
+## Update Record: Background-Silent Functional Verification
+
+Status: complete.
+
+Scope:
+
+- Remove foreground desktop automation and Computer Use from the default
+  repository verification workflow.
+- Make background-silent executable tests the standard autonomous acceptance
+  route for functional changes.
+- Preserve strict evidence boundaries for behavior that is inherently visual,
+  audible, interactive, or dependent on a live provider.
+
+Affected surfaces:
+
+- `Docs/ENGINEERING_GUIDE.md`
+- `Docs/programs/DOCUMENTATION_GOVERNANCE_PLAN.md`
+
+Path/OS compatibility check:
+
+- The policy is platform-neutral and does not change production paths or
+  runtime behavior.
+- Background launch commands must still use the documented project root,
+  runtime configuration, and platform path helpers.
+
+Implementation steps:
+
+1. Replace the desktop-interaction-oriented real-run standard with a
+   background-silent functional verification standard.
+2. Define the preferred evidence order: app-native harnesses, executable
+   protocol tests, structured events/logs, exact-artifact lifecycle smoke, and
+   persisted-state checks.
+3. Prohibit routine autonomous invocation of foreground desktop automation.
+4. Retain an explicit exception for user-requested visual or interactive
+   acceptance and forbid inferring those results from background evidence.
+
+Verification:
+
+- Run the maintained release documentation gate.
+- Run `git diff --check`.
+- Confirm the active engineering guide contains no instruction to invoke
+  Computer Use or routine desktop automation.
+
+Real-run plan:
+
+- Not applicable; this is a documentation-only policy update.
+
+Startup sync plan:
+
+- Not applicable; no application artifact changes.
+
+Rollback/follow-up risks:
+
+- Background evidence cannot prove pixel layout, perceived audio, or
+  interaction ergonomics. Those behaviors must remain explicitly unverified
+  unless the user requests and observes a dedicated foreground acceptance
+  pass.
+- Existing historical result records may mention prior automation attempts;
+  they are evidence history, not current authorization or workflow policy.
+
+Changed:
+
+- Replaced the desktop-oriented real-run standard with a background-silent
+  functional verification standard.
+- Made app-native harnesses, executable protocol tests, structured events and
+  logs, persisted-state checks, and hidden exact-artifact lifecycle smoke the
+  default evidence routes.
+- Prohibited routine repository-agent invocation of Computer Use and equivalent
+  foreground desktop-control automation.
+- Kept user-requested visual or interactive acceptance as an explicit,
+  separately reported exception.
+
+Verified:
+
+- `npm --prefix Web run check:release-gate`: passed.
+- `node scripts/check-planning-record.mjs`: passed.
+- `git diff --check`: passed with line-ending conversion warnings only.
+- Active-guide search found no instruction to invoke Computer Use, desktop
+  automation, direct interaction, or manual visual verification.
+
+Real-run result:
+
+- Not applicable; this was a documentation-only policy update.
+
+Startup sync result:
+
+- Not applicable; no application artifact changed.
+
+Problems encountered:
+
+- Active program history contains prior Computer Use evidence and old blocked
+  attempts. The new guide explicitly classifies those entries as historical
+  evidence rather than current authorization, avoiding destructive history
+  rewrites.
+
+Remaining risks/follow-up:
+
+- Background verification cannot establish visual polish, perceived audio, or
+  interaction ergonomics. Those claims remain unavailable unless the user
+  explicitly requests a separate foreground acceptance pass.
+
+Commit: `docs: default verification to background silent tests`.
+
 ## Update Record: Tool-Independent Desktop Acceptance
 
 Scope:
