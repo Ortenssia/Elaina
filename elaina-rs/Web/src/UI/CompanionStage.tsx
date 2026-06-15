@@ -33,6 +33,7 @@ export interface CompanionStageModel {
   isControlsVisible: boolean;
   keyboardOpen: boolean;
   mascotMood: string;
+  mascotRenderScale: number;
   mascotOnlyCapture: boolean;
   companionCaptureSuppressed: boolean;
   mediaBusy: boolean;
@@ -412,6 +413,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     currentSkinPath,
     skinRenderRevision,
     mascotMood,
+    mascotRenderScale,
     mascotOnlyCapture,
     companionCaptureSuppressed,
     mediaBusy,
@@ -656,6 +658,7 @@ export default function CompanionStage(props: CompanionStageProps) {
               mouthOpenVal={mouthOpen}
               mood={mascotMood}
               motionGroup={motionGroup}
+              renderScale={mascotRenderScale}
               onHoverChange={onMascotHoverChange}
               onPartClick={onMascotPartClick}
             />

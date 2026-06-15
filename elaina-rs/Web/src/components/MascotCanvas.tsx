@@ -12,6 +12,7 @@ interface MascotCanvasProps {
   mouthOpenVal?: number; // 0.0 to 1.0
   mood?: string; // e.g. "Normal", "Happy", "Teasing", "Sulking", "Angry", "Proud", "Sad", "Depressed"
   motionGroup?: string; // "Idle", "Tap", "Flick"
+  renderScale?: number;
   onPartClick?: (partName: string) => void;
   onHoverChange?: (hovered: boolean) => void;
 }
@@ -27,7 +28,7 @@ const BODY_KEYWORDS = [
   "脖", "颈", "衣", "裙", "腿", "脚", "鞋", "手", "身体"
 ];
 
-export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", motionGroup = "Idle", onPartClick, onHoverChange }: MascotCanvasProps) {
+export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", motionGroup = "Idle", renderScale = 2, onPartClick, onHoverChange }: MascotCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [layout, setLayout] = useState<MascotLayout | null>(null);
@@ -245,9 +246,7 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
       const mood = moodRef.current;
 
       const rect = canvasRectRef.current ?? canvas.getBoundingClientRect();
-      // A 1.5 DPR ceiling keeps the compact mascot crisp while substantially
-      // reducing transparent Canvas2D fill pressure on high-density displays.
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const dpr = Math.min(3, Math.max(2, renderScale));
       const displayWidth = Math.floor(rect.width * dpr);
       const displayHeight = Math.floor(rect.height * dpr);
       if (displayWidth > 0 && displayHeight > 0) {
@@ -255,7 +254,7 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
           canvas.width = displayWidth;
           canvas.height = displayHeight;
           ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = "medium";
+          ctx.imageSmoothingQuality = "high";
         }
       }
 
@@ -432,7 +431,7 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
     animId = requestAnimationFrame(render);
 
     return () => cancelAnimationFrame(animId);
-  }, [loading, images, layout, updateMotion]);
+  }, [loading, images, layout, renderScale, updateMotion]);
 
   // Sync mascot bounds and hit regions to backend compositor
   useEffect(() => {

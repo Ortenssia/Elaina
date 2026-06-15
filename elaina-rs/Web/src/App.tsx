@@ -46,7 +46,7 @@ import {
   capabilityBubbleRemovalDelay,
   shouldAddCapabilityBubble,
 } from "./Service/capabilityBubbleLifecycle";
-import { normalizeEmotionDecorationStyle } from "./Service/tts";
+import { normalizeEmotionDecorationStyle, normalizeMascotRenderScale } from "./Service/tts";
 
 const BUILD_MARK = "rs-ui-2026-06-15-native-layout";
 
@@ -609,6 +609,7 @@ export function MainWindow() {
     intimacy,
     keyboardOpen,
     mascotMood,
+    mascotRenderScale: normalizeMascotRenderScale(runtimeConfig?.companion.mascot_render_scale),
     mascotOnlyCapture,
     companionCaptureSuppressed,
     mediaBusy,

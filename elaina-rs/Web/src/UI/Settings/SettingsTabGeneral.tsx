@@ -9,6 +9,7 @@ import {
   sovitsWeightOptions,
   normalizeTtsProvider,
   normalizeEmotionDecorationStyle,
+  normalizeMascotRenderScale,
   ttsProviderLookupKeys,
   type RuntimeConfig,
   type ModelRoute,
@@ -1073,6 +1074,17 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
               <input value={runtimeConfig.companion.alarm_sound} onChange={(e) => onUpdateCompanion({ alarm_sound: e.target.value })} className={modelInputClass} placeholder="例如 小自恋的得意之声.wav" title="闹钟/提醒使用的音效文件名" />
               <div className="text-[var(--elaina-text-muted)]">会话 ID</div>
               <input value={runtimeConfig.companion.session_id} onChange={(e) => onUpdateCompanion({ session_id: e.target.value })} className={modelInputClass} placeholder="例如 default" title="记忆会话 ID，不同 ID 会分开保存对话上下文" />
+              <div className="text-[var(--elaina-text-muted)]">看板娘清晰度</div>
+              <select
+                value={normalizeMascotRenderScale(runtimeConfig.companion.mascot_render_scale)}
+                onChange={(e) => onUpdateCompanion({ mascot_render_scale: Number(e.target.value) })}
+                className={modelInputClass}
+                title="控制 Canvas 渲染分辨率上限；更高档位会增加显存与合成负载"
+              >
+                <option value={2}>清晰 (2.0x，默认)</option>
+                <option value={2.5}>超清 (2.5x)</option>
+                <option value={3}>极致 (3.0x)</option>
+              </select>
             </div>
           </div>
 

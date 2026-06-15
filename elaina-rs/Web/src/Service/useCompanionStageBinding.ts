@@ -30,6 +30,7 @@ interface UseCompanionStageBindingParams {
   intimacy: number;
   keyboardOpen: boolean;
   mascotMood: string;
+  mascotRenderScale: number;
   mascotOnlyCapture: boolean;
   companionCaptureSuppressed: boolean;
   mediaBusy: boolean;
@@ -86,6 +87,7 @@ export const useCompanionStageBinding = ({
   intimacy,
   keyboardOpen,
   mascotMood,
+  mascotRenderScale,
   mascotOnlyCapture,
   companionCaptureSuppressed,
   mediaBusy,
@@ -148,6 +150,7 @@ export const useCompanionStageBinding = ({
     isControlsVisible,
     keyboardOpen,
     mascotMood,
+    mascotRenderScale,
     mascotOnlyCapture,
     companionCaptureSuppressed,
     mediaBusy,

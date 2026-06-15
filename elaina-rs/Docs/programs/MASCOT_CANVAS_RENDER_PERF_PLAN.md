@@ -249,3 +249,112 @@ Remaining risks/follow-up:
   this update reduces it but does not replace the archived native renderer.
 
 Commit: `perf(web): reduce sustained WebView render load`
+
+## Reopened Update: Configurable Render Resolution (2026-06-15)
+
+Scope:
+
+- Replace the hard-coded `1.5` Canvas DPR ceiling with a durable, user-adjustable
+  mascot backing-store render-scale setting.
+- Restore the default visual quality to the previous `2.0` DPR ceiling and high
+  image-smoothing quality while preserving the idle 30 FPS optimization.
+- Correct the prior performance evidence wording: `18.66` was WebView2 GPU
+  subprocess CPU seconds during a 12-second sample, not GPU utilization.
+
+Affected surfaces:
+
+- `crates/core/src/infra/loader/config.rs`
+- `Web/src/Service/tts.ts`
+- `Web/src/App.tsx`
+- `Web/src/Service/useCompanionStageBinding.ts`
+- `Web/src/UI/CompanionStage.tsx`
+- `Web/src/components/MascotCanvas.tsx`
+- `Web/src/UI/Settings/SettingsTabGeneral.tsx`
+- `Config/setting.yaml`
+
+Implementation steps:
+
+1. Add durable `companion.mascot_render_scale` configuration with a `2.0`
+   legacy/default value and an effective range of `2.0` through `3.0`.
+2. Normalize the value in the frontend runtime configuration.
+3. Expose three settings-page quality presets from clear (`2.0`) through
+   extreme (`3.0`), with the original clear quality as the minimum.
+4. Pass the normalized value through the stage binding to `MascotCanvas`.
+5. Use it as the Canvas backing-store multiplier, independent of OS display
+   scaling, and restore high image-smoothing quality.
+
+Verification:
+
+- `npm --prefix elaina-rs/Web run build`
+- Focused Rust configuration tests
+- `cargo build` in `elaina-rs/crates/tauri`
+- Sync and launch only `Startup/elaina-tauri-debug.exe`
+- `git diff --check`
+
+Build-policy exception:
+
+- Per maintainer direction, this debug-stage iteration must not build or sync
+  release artifacts. Release verification is intentionally deferred.
+
+Real-run plan:
+
+- Launch the exact rebuilt debug artifact and confirm it remains alive.
+- Confirm the current config selects the restored `2.0` clear preset.
+
+Startup sync plan:
+
+- Copy only the rebuilt debug executable to
+  `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks:
+
+- Values above `2.0` intentionally trade GPU/compositor pressure and memory for
+  sharper rendering.
+- Direct GPU utilization attribution still requires GPU engine counters, ETW,
+  or vendor tooling; process CPU-time samples cannot establish GPU percentage.
+
+### Result Record
+
+Changed:
+
+- Added durable `companion.mascot_render_scale` configuration with `2.0` as
+  both the default and minimum.
+- Added clear (`2.0x`), ultra (`2.5x`), and extreme (`3.0x`) presets to the
+  general settings page.
+- Passed the selected scale through the companion stage into `MascotCanvas`.
+- The Canvas now uses the selected backing-store multiplier independent of OS
+  display scaling and restores high image-smoothing quality.
+- The current repository configuration explicitly selects `2.0x`.
+
+Verified:
+
+- `npm --prefix elaina-rs/Web run build` passed.
+- `cargo test -p elaina-core mascot_render_scale` passed: 2 tests.
+- `cargo fmt --all -- --check` passed.
+- `cargo build` passed in `crates/tauri`; no release build was run.
+- `git diff --check` passed.
+
+Real-run result:
+
+- The rebuilt debug artifact started and remained alive through the initial
+  15-second startup check.
+- Later visual inspection was unavailable because the bundled Computer Use
+  plugin imports a private `@oai/sky` subpath that the installed package does
+  not export.
+
+Startup sync result:
+
+- Only `Startup/elaina-tauri-debug.exe` was synchronized.
+- Release artifacts were not rebuilt or synchronized.
+
+Problems encountered:
+
+- Computer Use runtime/plugin mismatch prevented automated visual QA.
+
+Remaining risks/follow-up:
+
+- Direct visual QA should confirm the preferred `2.0x`, `2.5x`, or `3.0x`
+  preset on the maintainer's display.
+- Higher settings intentionally increase Canvas fill and compositor cost.
+
+Commit: `feat(web): make mascot render resolution adjustable`

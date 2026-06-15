@@ -327,6 +327,9 @@ pub struct CompanionConfig {
     /// NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md Slice 8/10.
     #[serde(default = "default_renderer_backend")]
     pub renderer_backend: String,
+    /// Backing-store scale used by the Web Canvas mascot renderer.
+    #[serde(default = "default_mascot_render_scale")]
+    pub mascot_render_scale: f64,
     /// Shared durable layout edited by the Web control shell and applied by
     /// either renderer backend.
     #[serde(default)]
@@ -359,6 +362,7 @@ impl Default for CompanionConfig {
             emotion_decoration_style: Some("natural".into()),
             tts_cross_engine_fallback: true,
             renderer_backend: default_renderer_backend(),
+            mascot_render_scale: default_mascot_render_scale(),
             presentation_layout: CompanionPresentationLayout::default(),
         }
     }
@@ -395,6 +399,14 @@ impl CompanionConfig {
     /// Whether the native renderer backend is selected after normalization.
     pub fn native_renderer_selected(&self) -> bool {
         self.effective_renderer_backend() == "native_wgpu"
+    }
+
+    pub fn effective_mascot_render_scale(&self) -> f64 {
+        if self.mascot_render_scale.is_finite() {
+            self.mascot_render_scale.clamp(2.0, 3.0)
+        } else {
+            default_mascot_render_scale()
+        }
     }
 }
 
@@ -438,6 +450,9 @@ fn default_true_bool() -> bool {
 /// planning record.
 fn default_renderer_backend() -> String {
     "web_canvas".into()
+}
+fn default_mascot_render_scale() -> f64 {
+    2.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -965,6 +980,22 @@ mod tests {
         let yaml = serde_yaml::to_string(&config).unwrap();
         let reloaded: CompanionConfig = serde_yaml::from_str(&yaml).unwrap();
         assert_eq!(reloaded.renderer_backend, "native_wgpu");
+    }
+
+    #[test]
+    fn mascot_render_scale_defaults_to_clear_quality() {
+        let config: CompanionConfig =
+            serde_yaml::from_str("renderer_backend: web_canvas\n").unwrap();
+        assert_eq!(config.mascot_render_scale, 2.0);
+        assert_eq!(config.effective_mascot_render_scale(), 2.0);
+    }
+
+    #[test]
+    fn mascot_render_scale_clamps_to_supported_range() {
+        let low: CompanionConfig = serde_yaml::from_str("mascot_render_scale: 0.5\n").unwrap();
+        let high: CompanionConfig = serde_yaml::from_str("mascot_render_scale: 4.0\n").unwrap();
+        assert_eq!(low.effective_mascot_render_scale(), 2.0);
+        assert_eq!(high.effective_mascot_render_scale(), 3.0);
     }
 
     #[test]

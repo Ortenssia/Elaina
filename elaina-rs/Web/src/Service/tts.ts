@@ -107,6 +107,7 @@ export interface CompanionConfig {
   emotion_decoration_style?: EmotionDecorationStyle;
   tts_cross_engine_fallback?: boolean;
   renderer_backend?: "web_canvas" | "native_wgpu";
+  mascot_render_scale?: number;
   roast: {
     intervalMinutes: number;
     style: string;
@@ -254,6 +255,11 @@ export function interactionLanguageLabel(language?: string) {
   return option?.label ?? "中文";
 }
 
+export function normalizeMascotRenderScale(value?: number) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 2;
+  return Math.min(3, Math.max(2, value));
+}
+
 export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
   const ttsProvider = normalizeTtsProvider(config.tts_primary.provider);
 
@@ -266,6 +272,7 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
       config.companion.emotion_decoration_style,
       config.companion.display_emotion_decoration ?? true,
     ),
+    mascot_render_scale: normalizeMascotRenderScale(config.companion.mascot_render_scale),
   };
   companion.display_emotion_decoration = companion.emotion_decoration_style !== "restrained";
 
