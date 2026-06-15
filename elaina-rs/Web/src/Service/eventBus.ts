@@ -3,39 +3,49 @@ import { commandBus } from "./commandBus";
 import type { CompanionPresentationLayout } from "./commandBus";
 import type { TtsActivationState } from "./tts";
 
+const waitForEventRegistrationTurn = () =>
+  new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+
+const isMissingHandlerIdRace = (error: unknown) =>
+  String(error).includes("handlerId");
+
 /**
  * Wrapper around Tauri's `listen` that hardens the returned unlisten function.
  *
- * Tauri's `_unlisten` accesses `window.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener`
- * without a null check. That internal object is injected by the Rust event
- * plugin during backend startup. If a component registers a listener on mount
- * and unmounts before the plugin is ready, the cleanup throws
- * `Cannot read properties of undefined (reading 'handlerId')`. This is a
- * startup race that is harmless after the backend is ready, but it pollutes
- * the console on every cold start.
- *
- * `safeListen` returns an unlisten that checks the internal object exists
- * before calling the original cleanup, so an early unmount degrades to a
- * no-op instead of throwing.
+ * Tauri resolves `listen()` after queueing its registration script, so React
+ * StrictMode can request cleanup before that script creates the listener
+ * entry. Tauri's unregister script then reads `listeners[eventId].handlerId`
+ * from an entry that does not exist yet. Yielding before cleanup and retrying
+ * only that known race lets the queued registration settle without masking
+ * unrelated failures.
  */
 export const safeListen = async <T>(
   name: string,
   handler: EventCallback<T>,
 ): Promise<UnlistenFn> => {
   const unlisten = await tauriListen(name, handler);
+  let cleanupStarted = false;
+
   return () => {
-    const internals = (
-      window as unknown as {
-        __TAURI_EVENT_PLUGIN_INTERNALS__?: { unregisterListener?: unknown };
+    if (cleanupStarted) return;
+    cleanupStarted = true;
+
+    void (async () => {
+      const maxAttempts = 3;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        await waitForEventRegistrationTurn();
+        try {
+          await unlisten();
+          return;
+        } catch (error) {
+          if (!isMissingHandlerIdRace(error) || attempt === maxAttempts - 1) {
+            throw error;
+          }
+        }
       }
-    ).__TAURI_EVENT_PLUGIN_INTERNALS__;
-    if (!internals || typeof internals.unregisterListener !== "function") {
-      // Backend event plugin not ready yet; nothing to unregister. The
-      // listener registration itself was never completed on the Rust side,
-      // so skipping cleanup is safe and avoids the handlerId TypeError.
-      return;
-    }
-    unlisten();
+    })().catch((error) => {
+      console.warn(`Failed to unregister Tauri event listener '${name}':`, error);
+    });
   };
 };
 

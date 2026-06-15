@@ -87,3 +87,94 @@ Remaining risks/follow-up: None for this fix. Upstream Tauri null-check
 remains the root cause; track `@tauri-apps/api` releases.
 
 Commit: `fix(web): harden Tauri event listeners against startup-race TypeError`
+
+## Reopened Update: Registration-Eval Race (2026-06-15)
+
+Scope:
+
+- Correct the existing `safeListen` wrapper after live DevTools evidence showed
+  that the first fix did not cover Tauri's registration-eval ordering race.
+- Keep React StrictMode enabled and preserve listener behavior.
+
+Affected surfaces:
+
+- `Web/src/Service/eventBus.ts` only.
+
+Path/OS compatibility check:
+
+- Frontend-only lifecycle handling. No paths, OS branches, protocol payloads,
+  or backend event contracts change.
+
+Implementation steps:
+
+1. Make the returned cleanup function idempotent.
+2. Yield before the first unregister attempt so Tauri's queued registration
+   script can populate the listener entry.
+3. Retry only the known missing-`handlerId` race and consume cleanup Promise
+   failures so React cleanup cannot create an unhandled rejection.
+
+Verification:
+
+- `npm --prefix elaina-rs/Web run build`
+- Launch the rebuilt debug artifact, observe the StrictMode cold-start cleanup
+  path, and confirm the `handlerId` TypeError no longer appears.
+
+Real-run plan:
+
+- Launch the exact rebuilt debug artifact with its automatically opened
+  DevTools and inspect the cold-start console.
+
+Startup sync plan:
+
+- Sync both rebuilt debug and release executables to repository `Startup/`
+  after the combined functional verification is complete.
+
+Rollback/follow-up risks:
+
+- Cleanup is delayed by one task turn and may retry the known race a bounded
+  number of times. Unexpected cleanup failures remain visible as warnings.
+
+### Result Record
+
+Changed:
+
+- Replaced the ineffective internal-function existence guard with an
+  idempotent cleanup that yields before unregistering and retries only the
+  known missing-`handlerId` registration-eval race.
+- Cleanup Promise failures are consumed and reported as warnings instead of
+  becoming unhandled rejections from React effect cleanup.
+
+Verified:
+
+- `npm --prefix elaina-rs/Web run build` passed, including TypeScript and all
+  maintained frontend checks.
+- `cargo build` in `crates/tauri` passed.
+- The rebuilt debug artifact launched and remained stable for the cold-start
+  observation window.
+
+Real-run result:
+
+- Exact artifact: `Startup/elaina-tauri-debug.exe`.
+- Scenario: debug cold start with React StrictMode and automatically opened
+  DevTools.
+- Result: process remained stable. Automated DevTools console text inspection
+  was unavailable because the Windows UI inspection connector failed during
+  setup, so direct visual confirmation of console cleanliness remains limited.
+
+Startup sync result:
+
+- Rebuilt debug executable synchronized to
+  `Startup/elaina-tauri-debug.exe`.
+- Release synchronization is deferred to the combined performance update.
+
+Problems encountered:
+
+- Windows UI inspection connector could not initialize because its bundled
+  dependency export was unavailable.
+
+Remaining risks/follow-up:
+
+- Confirm the cold-start console visually after the combined performance
+  rebuild. The cleanup now handles the observed ordering race structurally.
+
+Commit: `fix(web): make Tauri event cleanup race-safe`
