@@ -15,7 +15,7 @@
 // - Checkpoint and branch controls
 // - Observer support
 
-import { useState, useEffect, useCallback, type ComponentType } from "react";
+import { useState, useEffect, useCallback, useRef, type ComponentType } from "react";
 import activityProtocol, {
   type ActivityInstanceView,
   type ActionIntentPayload,
@@ -23,6 +23,9 @@ import activityProtocol, {
   type ActionSchemaView,
   type GodPreview,
   type EffectView,
+  type ActivityTurnStatus,
+  type ActivityControllerStatus,
+  type ActivityLifecycleState,
 } from "../Service/activityProtocol";
 
 // ── Props ────────────────────────────────────────────────────────
@@ -47,6 +50,9 @@ export interface RendererProps {
   projection: unknown;
   submitAction: (schemaId: string, payload: Record<string, unknown>) => Promise<void>;
   recentEvents: EventProjection[];
+  turnStatus: ActivityTurnStatus | null;
+  controllerStatus: ActivityControllerStatus | null;
+  lifecycleState: ActivityLifecycleState;
 }
 
 // ── Component ────────────────────────────────────────────────────
@@ -65,6 +71,8 @@ export function StardustActivityPanel({
   const [godPreview, setGodPreview] = useState<GodPreview | null>(null);
   const [effects, setEffects] = useState<EffectView[]>([]);
   const [actionPayload, setActionPayload] = useState("{}");
+  const [controllerRunning, setControllerRunning] = useState(false);
+  const controllerRunRef = useRef(false);
 
   // ── Poll view ─────────────────────────────────────────────────
 
@@ -80,11 +88,39 @@ export function StardustActivityPanel({
     }
   }, [instanceId, participantId]);
 
+  const runControllers = useCallback(async (resume = false) => {
+    if (controllerRunRef.current) return;
+    controllerRunRef.current = true;
+    setControllerRunning(true);
+    try {
+      const result = await activityProtocol.runControllers(instanceId, resume);
+      if (result.status === "paused") {
+        const reason = result.fault?.reason ?? "大模型角色未能提交合法行动";
+        setError(`角色控制器已暂停对局：${reason}`);
+      } else {
+        setError(null);
+      }
+      await refreshView();
+    } catch (e) {
+      setError(`角色控制器执行失败：${String(e)}`);
+    } finally {
+      controllerRunRef.current = false;
+      setControllerRunning(false);
+    }
+  }, [instanceId, refreshView]);
+
   useEffect(() => {
     refreshView();
     const interval = setInterval(refreshView, 5000);
     return () => clearInterval(interval);
   }, [refreshView]);
+
+  useEffect(() => {
+    const pending = view?.controller_status?.pending_participants.length ?? 0;
+    if (view?.lifecycle_state === "running" && pending > 0 && !controllerRunning) {
+      void runControllers(false);
+    }
+  }, [controllerRunning, runControllers, view]);
 
   // Refresh effects periodically
   useEffect(() => {
@@ -104,7 +140,7 @@ export function StardustActivityPanel({
   const startActivity = async () => {
     try {
       await activityProtocol.transitionLifecycle(instanceId, "running");
-      await refreshView();
+      await runControllers(false);
     } catch (e) {
       setError(String(e));
     }
@@ -121,8 +157,12 @@ export function StardustActivityPanel({
 
   const resumeActivity = async () => {
     try {
-      await activityProtocol.transitionLifecycle(instanceId, "running");
-      await refreshView();
+      if (view?.controller_status?.fault) {
+        await runControllers(true);
+      } else {
+        await activityProtocol.transitionLifecycle(instanceId, "running");
+        await runControllers(false);
+      }
     } catch (e) {
       setError(String(e));
     }
@@ -132,6 +172,10 @@ export function StardustActivityPanel({
 
   const submitAction = async (schemaId: string) => {
     if (!view) return;
+    if (controllerRunning || (view.controller_status?.pending_participants.length ?? 0) > 0) {
+      setError("请等待其他角色完成独立行动。");
+      return;
+    }
     try {
       let payload: Record<string, unknown> = {};
       try {
@@ -151,7 +195,7 @@ export function StardustActivityPanel({
         setError(`Action rejected: ${result.rejected}`);
       } else {
         setActionPayload("{}");
-        await refreshView();
+        await runControllers(false);
       }
     } catch (e) {
       setError(String(e));
@@ -228,6 +272,11 @@ export function StardustActivityPanel({
     payload: Record<string, unknown>,
   ) => {
     if (!view) return;
+    if (controllerRunning || (view.controller_status?.pending_participants.length ?? 0) > 0) {
+      const message = "请等待其他角色完成独立行动。";
+      setError(message);
+      throw new Error(message);
+    }
     try {
       const intent: ActionIntentPayload = {
         action_id: `action_${crypto.randomUUID()}`,
@@ -240,7 +289,7 @@ export function StardustActivityPanel({
       if ("rejected" in result) {
         setError(`行动被拒绝：${result.rejected}`);
       } else {
-        await refreshView();
+        await runControllers(false);
       }
     } catch (e) {
       setError(`行动提交失败：${String(e)}`);
@@ -273,6 +322,10 @@ export function StardustActivityPanel({
       default: return "#757575";
     }
   };
+
+  const pendingControllers = view?.controller_status?.pending_participants ?? [];
+  const controllersPending = controllerRunning
+    || (view?.lifecycle_state === "running" && pendingControllers.length > 0);
 
   // ── Loading ────────────────────────────────────────────────────
 
@@ -352,7 +405,7 @@ export function StardustActivityPanel({
               onClick={resumeActivity}
               className="rounded-lg border border-emerald-400/30 bg-emerald-500/20 px-3 py-1.5 text-xs font-bold text-emerald-100 transition-colors hover:bg-emerald-500/40"
             >
-              继续
+              {view.controller_status?.fault ? "重试角色行动" : "继续"}
             </button>
           )}
           <button
@@ -373,14 +426,41 @@ export function StardustActivityPanel({
         </div>
       )}
 
+      {(controllersPending || view.controller_status?.fault) && (
+        <div className="flex items-center justify-between gap-4 border-b border-violet-400/20 bg-violet-950/50 px-5 py-2.5 text-xs text-violet-100">
+          <div className="min-w-0">
+            <div className="font-bold">
+              {view.controller_status?.fault ? "角色控制器已暂停" : "其他角色正在独立思考"}
+            </div>
+            <div className="mt-0.5 truncate text-violet-200/65">
+              {view.controller_status?.fault
+                ? `${view.controller_status.fault.participant_id} · ${view.controller_status.fault.stage ?? "unknown"}: ${view.controller_status.fault.reason}`
+                : pendingControllers.join("、")}
+            </div>
+          </div>
+          {view.controller_status?.fault && (
+            <button
+              onClick={resumeActivity}
+              disabled={controllerRunning}
+              className="shrink-0 rounded-lg bg-violet-500 px-3 py-1.5 font-bold text-white disabled:opacity-50"
+            >
+              {controllerRunning ? "重试中..." : "重试"}
+            </button>
+          )}
+        </div>
+      )}
+
       <main className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-violet-500/30 hover:[&::-webkit-scrollbar-thumb]:bg-violet-400/50 [&::-webkit-scrollbar-thumb]:rounded-full">
         {/* Render Primary View: either Custom Renderer or Generic Action Form */}
         {Renderer ? (
           <Renderer
-            schemas={view.legal_schemas}
+            schemas={controllersPending ? [] : view.legal_schemas}
             projection={view.cartridge_projection}
             submitAction={submitRendererAction}
             recentEvents={view.recent_events}
+            turnStatus={view.turn_status ?? null}
+            controllerStatus={view.controller_status ?? null}
+            lifecycleState={view.lifecycle_state}
           />
         ) : (
           <div className="mb-6 flex flex-col gap-4 rounded-2xl border border-violet-400/20 bg-black/20 p-5 shadow-lg backdrop-blur-sm">
@@ -389,7 +469,7 @@ export function StardustActivityPanel({
                 <span className="font-medium tracking-wide">以只读观察者身份连接，已禁用行动提交。</span>
               </div>
             ) : (
-              view.active_window && view.lifecycle_state === "running" ? (
+              view.active_window && view.lifecycle_state === "running" && !controllersPending ? (
                 <div className="flex flex-col gap-4">
                   <div className="flex items-center justify-between border-b border-violet-500/20 pb-3">
                     <h3 className="text-sm font-bold text-violet-200">

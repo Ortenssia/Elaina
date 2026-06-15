@@ -3,16 +3,18 @@
 use std::sync::Arc;
 
 use chrono::Utc;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::domain::activity::{
-    cartridge::to_canonical_json, ActionIntent, ActivityEvent, ParticipantId,
+    cartridge::to_canonical_json, ActionIntent, ActionSchema, ActivityEvent, ParticipantId,
 };
 use crate::engine::activity::{
     CsprngRandomProvider, EffectProcessor, ProcessActionResult, ProjectionEngine, RandomProvider,
 };
 use crate::infra::database::AuditRecord;
 use crate::interface::command::AppCommand;
+use crate::interface::{new_protocol_id, CommandKind};
 use crate::service::activity::builtin::{
     resolve_builtin_cartridge, resolve_builtin_cartridge_for_creation,
 };
@@ -23,6 +25,25 @@ use crate::service::migration::{LegacyGameSessionSnapshot, LegacyImportService};
 use crate::{AppError, Result};
 
 use super::super::helpers::payload_str;
+
+const LOCAL_PARTICIPANT_ID: &str = "user";
+const ACTIVITY_CONTROLLER_MAX_ACTIONS: usize = 64;
+const ACTIVITY_CONTROLLER_ATTEMPTS: usize = 2;
+
+#[derive(Debug, Clone)]
+struct ActivityControllerRequest {
+    participant: ParticipantId,
+    projection: serde_json::Value,
+    recent_events: serde_json::Value,
+    legal_schemas: Vec<ActionSchema>,
+    expected_state_hash: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ActivityControllerDecision {
+    schema_id: String,
+    payload: serde_json::Value,
+}
 
 impl super::super::AppRuntime {
     pub(super) fn dispatch_activity_read(
@@ -41,7 +62,7 @@ impl super::super::AppRuntime {
         }
     }
 
-    pub(super) fn dispatch_activity_write(
+    pub(super) async fn dispatch_activity_write(
         &self,
         action: &str,
         command: &AppCommand,
@@ -55,6 +76,7 @@ impl super::super::AppRuntime {
             "activity_cancel_effect" => Some(self.activity_cancel_effect(command)),
             "activity_god_preview" => Some(self.activity_god_preview(command)),
             "activity_god_execute" => Some(self.activity_god_execute(command)),
+            "activity_run_controllers" => Some(self.activity_run_controllers(command).await),
             "legacy_import_saved_game" => Some(self.legacy_import_saved_game(command)),
             "activity_import_legacy_werewolf" => {
                 Some(self.activity_import_legacy_werewolf(command))
@@ -81,6 +103,19 @@ impl super::super::AppRuntime {
                 })?;
         let service = ActivityService::new(self.activity_store.clone(), random_provider);
         let engine = service.create_activity(instance_id, cartridge)?;
+        if engine
+            .cartridge_id()
+            .as_str()
+            .starts_with("stardust.werewolf")
+        {
+            for participant in engine
+                .participants()
+                .into_iter()
+                .filter(|id| id.as_str() != LOCAL_PARTICIPANT_ID)
+            {
+                engine.change_controller(participant.as_str(), "llm", Some("reason_primary"))?;
+            }
+        }
         self.activity_engines
             .lock()
             .map_err(|_| AppError::Other("Activity engine registry lock poisoned".into()))?
@@ -112,6 +147,29 @@ impl super::super::AppRuntime {
                 "Direct UI Activity actions may only act as the requesting participant".into(),
             ));
         }
+        if command.source == "ui.frontend" && participant.as_str() == LOCAL_PARTICIPANT_ID {
+            let pending_controllers = self.with_activity_engine(instance_id, |engine| {
+                if !engine
+                    .cartridge_id()
+                    .as_str()
+                    .starts_with("stardust.werewolf")
+                {
+                    return Ok(Vec::new());
+                }
+                Ok(eligible_controller_participants(engine)
+                    .into_iter()
+                    .map(|id| id.as_str().to_string())
+                    .collect::<Vec<_>>())
+            })?;
+            if !pending_controllers.is_empty() {
+                return Ok(serde_json::json!({
+                    "rejected": format!(
+                        "LLM controllers must finish before the user acts: {}",
+                        pending_controllers.join(", ")
+                    )
+                }));
+            }
+        }
         let result =
             self.with_activity_engine(instance_id, |engine| engine.process_action(intent))?;
         match result {
@@ -140,6 +198,385 @@ impl super::super::AppRuntime {
                 Ok(serde_json::json!({"rejected": reason}))
             }
         }
+    }
+
+    async fn activity_run_controllers(&self, command: &AppCommand) -> Result<serde_json::Value> {
+        let instance_id = payload_str(command, "instance_id")?;
+        let resume = command.payload["resume"].as_bool().unwrap_or(false);
+        let _operation = self.activity_controller_operation.lock().await;
+
+        let instance = self
+            .activity_store
+            .get_instance(instance_id)?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Activity instance '{instance_id}' not found"))
+            })?;
+        if !instance.cartridge_id.starts_with("stardust.werewolf") {
+            return Ok(serde_json::json!({
+                "status": "not_applicable",
+                "actions_submitted": 0
+            }));
+        }
+        if instance.lifecycle_state == "paused" {
+            if !resume {
+                return Ok(serde_json::json!({
+                    "status": "paused",
+                    "actions_submitted": 0,
+                    "fault": self.activity_controller_fault(instance_id)?
+                }));
+            }
+            self.with_activity_engine(instance_id, |engine| {
+                engine.transition_lifecycle("running")
+            })?;
+            self.append_activity_controller_audit(
+                instance_id,
+                "activity_controller_retry",
+                "Retrying paused LLM participant controller",
+                serde_json::json!({"resume": true}),
+            )?;
+            self.activity_controller_faults
+                .lock()
+                .map_err(|_| {
+                    AppError::Other("Activity controller fault registry lock poisoned".into())
+                })?
+                .remove(instance_id);
+        } else if instance.lifecycle_state != "running" {
+            return Ok(serde_json::json!({
+                "status": instance.lifecycle_state,
+                "actions_submitted": 0
+            }));
+        }
+
+        let mut actions_submitted = 0usize;
+        for _ in 0..ACTIVITY_CONTROLLER_MAX_ACTIONS {
+            let Some(request) = self.next_activity_controller_request(instance_id)? else {
+                let current = self
+                    .activity_store
+                    .get_instance(instance_id)?
+                    .ok_or_else(|| {
+                        AppError::NotFound(format!("Activity instance '{instance_id}' not found"))
+                    })?;
+                let user_waiting = self.with_activity_engine(instance_id, |engine| {
+                    Ok(engine
+                        .active_window_for(&ParticipantId::new(LOCAL_PARTICIPANT_ID))
+                        .is_some())
+                })?;
+                return Ok(serde_json::json!({
+                    "status": if current.lifecycle_state == "finished" {
+                        "finished"
+                    } else if user_waiting {
+                        "waiting_human"
+                    } else {
+                        "idle"
+                    },
+                    "actions_submitted": actions_submitted
+                }));
+            };
+
+            let mut last_error: Option<(&'static str, String)> = None;
+            let mut accepted = false;
+            for attempt in 0..ACTIVITY_CONTROLLER_ATTEMPTS {
+                let reply = match self
+                    .request_activity_controller_decision(
+                        instance_id,
+                        &request,
+                        attempt,
+                        last_error.as_ref().map(|(_, reason)| reason.as_str()),
+                    )
+                    .await
+                {
+                    Ok(reply) => reply,
+                    Err(error) => {
+                        last_error = Some(("provider", error.to_string()));
+                        continue;
+                    }
+                };
+                let decision = match parse_activity_controller_decision(&reply) {
+                    Ok(decision) => decision,
+                    Err(error) => {
+                        last_error = Some(("parse", error));
+                        continue;
+                    }
+                };
+                if !request
+                    .legal_schemas
+                    .iter()
+                    .any(|schema| schema.id == decision.schema_id)
+                {
+                    last_error = Some((
+                        "schema",
+                        format!(
+                            "schema '{}' is not legal for participant {}",
+                            decision.schema_id, request.participant
+                        ),
+                    ));
+                    continue;
+                }
+
+                let intent = ActionIntent::new(
+                    decision.schema_id,
+                    request.participant.clone(),
+                    decision.payload,
+                )
+                .with_action_id(new_protocol_id("act_llm"))
+                .with_expected_state_hash(request.expected_state_hash.clone());
+                match self
+                    .with_activity_engine(instance_id, |engine| engine.process_action(intent))?
+                {
+                    ProcessActionResult::Accepted { .. }
+                    | ProcessActionResult::Duplicate { .. } => {
+                        accepted = true;
+                        actions_submitted += 1;
+                        break;
+                    }
+                    ProcessActionResult::Rejected { reason }
+                    | ProcessActionResult::InvalidWindow { reason } => {
+                        last_error = Some(("rule", reason));
+                    }
+                }
+            }
+
+            if !accepted {
+                let (stage, reason) = last_error.unwrap_or((
+                    "unknown",
+                    "LLM controller did not produce a usable decision".to_string(),
+                ));
+                let fault = self.pause_activity_controller(
+                    instance_id,
+                    request.participant.as_str(),
+                    stage,
+                    reason,
+                )?;
+                return Ok(serde_json::json!({
+                    "status": "paused",
+                    "actions_submitted": actions_submitted,
+                    "fault": fault
+                }));
+            }
+        }
+
+        let participant_id = self
+            .next_activity_controller_request(instance_id)?
+            .map(|request| request.participant.as_str().to_string())
+            .unwrap_or_else(|| "unknown".into());
+        let reason = "Controller action limit reached before a human or terminal state";
+        let fault = self.pause_activity_controller(
+            instance_id,
+            &participant_id,
+            "limit",
+            reason.to_string(),
+        )?;
+        Ok(serde_json::json!({
+            "status": "paused",
+            "actions_submitted": actions_submitted,
+            "fault": fault
+        }))
+    }
+
+    fn next_activity_controller_request(
+        &self,
+        instance_id: &str,
+    ) -> Result<Option<ActivityControllerRequest>> {
+        let request = self.with_activity_engine(instance_id, |engine| {
+            let participant = eligible_controller_participants(engine).into_iter().next();
+            let Some(participant) = participant else {
+                return Ok(None);
+            };
+            let window = engine
+                .active_window_for(&participant)
+                .ok_or_else(|| AppError::Other("Controller action window disappeared".into()))?;
+            let legal_schemas = engine
+                .action_schemas_for(&participant)
+                .into_iter()
+                .filter(|schema| window.allowed_schemas.contains(&schema.id))
+                .collect::<Vec<_>>();
+            let projection = engine.participant_projection(&participant);
+            let teams = engine.participant_teams(&participant);
+            Ok(Some((participant, projection, legal_schemas, teams)))
+        })?;
+        let Some((participant, projection, legal_schemas, teams)) = request else {
+            return Ok(None);
+        };
+        let instance = self
+            .activity_store
+            .get_instance(instance_id)?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Activity instance '{instance_id}' not found"))
+            })?;
+        let recent_events =
+            serde_json::to_value(self.projected_events(instance_id, &participant, &teams, 20)?)?;
+        Ok(Some(ActivityControllerRequest {
+            participant,
+            projection,
+            recent_events,
+            legal_schemas,
+            expected_state_hash: instance.state_content_hash,
+        }))
+    }
+
+    async fn request_activity_controller_decision(
+        &self,
+        instance_id: &str,
+        request: &ActivityControllerRequest,
+        attempt: usize,
+        previous_error: Option<&str>,
+    ) -> Result<String> {
+        let dialogue = self
+            .registry
+            .get_object("engine.dialogue")?
+            .ok_or_else(|| AppError::NotFound("Dialogue engine is not registered".into()))?;
+        let handler = dialogue.as_command_handler().ok_or_else(|| {
+            AppError::Unsupported("Dialogue engine does not handle commands".into())
+        })?;
+        let schema_json = serde_json::to_value(&request.legal_schemas)?;
+        let output_schema = activity_controller_output_schema(&request.legal_schemas);
+        let system_prompt = format!(
+            "You are participant '{}' in an authoritative Werewolf game. \
+             Decide only for this participant. Use only the supplied projection and visible \
+             events. Return exactly one JSON object with keys schema_id and payload. \
+             The schema_id must be one of the supplied legal schemas. Do not use markdown, \
+             commentary, hidden knowledge, tools, randomness, or another participant's identity.",
+            request.participant
+        );
+        let mut messages = vec![serde_json::json!({
+            "role": "user",
+            "content": serde_json::to_string(&serde_json::json!({
+                "instance_id": instance_id,
+                "participant_id": request.participant.as_str(),
+                "projection": request.projection,
+                "recent_visible_events": request.recent_events,
+                "legal_schemas": schema_json,
+                "expected_state_hash": request.expected_state_hash,
+            }))?
+        })];
+        if let Some(error) = previous_error {
+            messages.push(serde_json::json!({
+                "role": "user",
+                "content": format!(
+                    "Attempt {} was rejected: {}. Return a corrected JSON decision only.",
+                    attempt, error
+                )
+            }));
+        }
+        let result = handler
+            .handle_command(
+                AppCommand::new(
+                    new_protocol_id("cmd_activity_controller"),
+                    "runtime.activity_controller",
+                    "engine.dialogue",
+                    CommandKind::DialogueCustomAgent,
+                )
+                .with_payload(serde_json::json!({
+                    "provider": "",
+                    "model": "",
+                    "system_prompt": system_prompt,
+                    "messages": messages,
+                    "output_schema": output_schema,
+                })),
+            )
+            .await?;
+        if !result.ok {
+            return Err(AppError::Other(format!(
+                "Dialogue controller request failed: {:?}",
+                result.error
+            )));
+        }
+        result
+            .payload
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| AppError::Parse("Dialogue controller response was not a string".into()))
+    }
+
+    fn activity_controller_fault(&self, instance_id: &str) -> Result<serde_json::Value> {
+        if let Some(fault) = self
+            .activity_controller_faults
+            .lock()
+            .map_err(|_| {
+                AppError::Other("Activity controller fault registry lock poisoned".into())
+            })?
+            .get(instance_id)
+            .cloned()
+        {
+            return Ok(fault);
+        }
+
+        let Some(instance) = self.activity_store.get_instance(instance_id)? else {
+            return Ok(serde_json::Value::Null);
+        };
+        if instance.lifecycle_state != "paused" {
+            return Ok(serde_json::Value::Null);
+        }
+        for audit in self
+            .activity_store
+            .get_audit_entries(instance_id)?
+            .into_iter()
+            .rev()
+        {
+            match audit.kind.as_str() {
+                "activity_controller_retry" => return Ok(serde_json::Value::Null),
+                "activity_controller_fault" => {
+                    return serde_json::from_str(&audit.audit_json).map_err(AppError::from);
+                }
+                _ => {}
+            }
+        }
+        Ok(serde_json::Value::Null)
+    }
+
+    fn pause_activity_controller(
+        &self,
+        instance_id: &str,
+        participant_id: &str,
+        stage: &str,
+        reason: String,
+    ) -> Result<serde_json::Value> {
+        self.with_activity_engine(instance_id, |engine| engine.transition_lifecycle("paused"))?;
+        let fault = serde_json::json!({
+            "participant_id": participant_id,
+            "stage": stage,
+            "reason": reason,
+            "recoverable": true,
+        });
+        self.append_activity_controller_audit(
+            instance_id,
+            "activity_controller_fault",
+            "Paused Activity after an LLM participant controller failure",
+            fault.clone(),
+        )?;
+        self.activity_controller_faults
+            .lock()
+            .map_err(|_| {
+                AppError::Other("Activity controller fault registry lock poisoned".into())
+            })?
+            .insert(instance_id.to_string(), fault.clone());
+        Ok(fault)
+    }
+
+    fn append_activity_controller_audit(
+        &self,
+        instance_id: &str,
+        kind: &str,
+        description: &str,
+        audit: serde_json::Value,
+    ) -> Result<()> {
+        let branch = self
+            .activity_store
+            .get_main_branch(instance_id)?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Activity branch for '{instance_id}' not found"))
+            })?;
+        self.activity_store.append_audit_entry(&AuditRecord {
+            id: new_protocol_id("audit_activity_controller"),
+            instance_id: instance_id.to_string(),
+            branch_id: branch.id,
+            event_id: None,
+            kind: kind.to_string(),
+            description: description.to_string(),
+            audit_json: audit.to_string(),
+            created_at: Utc::now().to_rfc3339(),
+        })?;
+        Ok(())
     }
 
     fn activity_create_checkpoint(&self, command: &AppCommand) -> Result<serde_json::Value> {
@@ -307,6 +744,13 @@ impl super::super::AppRuntime {
             Arc::new(CsprngRandomProvider::new()),
         );
         let engine = service.create_activity(instance_id.as_str(), Box::new(cartridge))?;
+        for participant in engine
+            .participants()
+            .into_iter()
+            .filter(|id| id.as_str() != LOCAL_PARTICIPANT_ID)
+        {
+            engine.change_controller(participant.as_str(), "llm", Some("reason_primary"))?;
+        }
         engine.create_checkpoint()?;
         let branch_id = engine.main_branch_id().as_str().to_string();
         self.activity_store.append_audit_entry(&AuditRecord {
@@ -354,31 +798,46 @@ impl super::super::AppRuntime {
             .ok_or_else(|| {
                 AppError::NotFound(format!("Activity branch for '{instance_id}' not found"))
             })?;
-        let (participants, active_window, schemas, teams, cartridge_projection) = self
-            .with_activity_engine(instance_id, |engine| {
-                let participants = engine.participants();
-                let active_window = engine.active_window_for(&participant);
-                let allowed = active_window
-                    .as_ref()
-                    .map(|window| window.allowed_schemas.clone())
-                    .unwrap_or_default();
-                let schemas = engine
-                    .action_schemas()
-                    .into_iter()
-                    .filter(|schema| allowed.contains(&schema.id))
-                    .collect::<Vec<_>>();
-                let teams = engine.participant_teams(&participant);
-                let cartridge_projection = engine.participant_projection(&participant);
-                Ok((
-                    participants,
-                    active_window,
-                    schemas,
-                    teams,
-                    cartridge_projection,
-                ))
-            })?;
+        let (
+            participants,
+            active_window,
+            schemas,
+            teams,
+            cartridge_projection,
+            turn_status,
+            pending_controllers,
+        ) = self.with_activity_engine(instance_id, |engine| {
+            let participants = engine.participants();
+            let active_window = engine.active_window_for(&participant);
+            let allowed = active_window
+                .as_ref()
+                .map(|window| window.allowed_schemas.clone())
+                .unwrap_or_default();
+            let schemas = engine
+                .action_schemas_for(&participant)
+                .into_iter()
+                .filter(|schema| allowed.contains(&schema.id))
+                .collect::<Vec<_>>();
+            let teams = engine.participant_teams(&participant);
+            let cartridge_projection = engine.participant_projection(&participant);
+            let turn_status = engine.presentation_status(&participant);
+            let pending_controllers = eligible_controller_participants(engine)
+                .into_iter()
+                .map(|id| id.as_str().to_string())
+                .collect::<Vec<_>>();
+            Ok((
+                participants,
+                active_window,
+                schemas,
+                teams,
+                cartridge_projection,
+                turn_status,
+                pending_controllers,
+            ))
+        })?;
         let recent_events = self.projected_events(instance_id, &participant, &teams, 20)?;
-        let has_scripted_controllers = instance.cartridge_id.starts_with("stardust.werewolf");
+        let has_llm_controllers = instance.cartridge_id.starts_with("stardust.werewolf");
+        let controller_fault = self.activity_controller_fault(instance_id)?;
         Ok(serde_json::json!({
             "id": instance.id,
             "lifecycle_state": instance.lifecycle_state,
@@ -387,14 +846,18 @@ impl super::super::AppRuntime {
             "participants": participants.into_iter().map(|id| serde_json::json!({
                 "id": id.as_str(),
                 "display_name": id.as_str(),
-                "controller_kind": if id == participant {
+                "controller_kind": if id.as_str() == LOCAL_PARTICIPANT_ID {
                     "human"
-                } else if has_scripted_controllers {
-                    "scripted"
+                } else if has_llm_controllers {
+                    "llm"
                 } else {
                     "none"
                 },
-                "controller_label": null,
+                "controller_label": if id.as_str() != LOCAL_PARTICIPANT_ID && has_llm_controllers {
+                    Some("reason_primary")
+                } else {
+                    None
+                },
                 "team": if id == participant { teams.first().map(|team| team.as_str()) } else { None },
             })).collect::<Vec<_>>(),
             "observers": [],
@@ -404,6 +867,18 @@ impl super::super::AppRuntime {
             "branch_id": branch.id,
             "is_god_modified": branch.is_god_modified,
             "cartridge_projection": cartridge_projection,
+            "turn_status": turn_status,
+            "controller_status": {
+                "state": if !controller_fault.is_null() {
+                    "faulted"
+                } else if instance.lifecycle_state == "running" && !pending_controllers.is_empty() {
+                    "pending"
+                } else {
+                    "ready"
+                },
+                "pending_participants": pending_controllers,
+                "fault": controller_fault,
+            },
         }))
     }
 
@@ -538,6 +1013,78 @@ impl super::super::AppRuntime {
     }
 }
 
+fn parse_activity_controller_decision(
+    reply: &str,
+) -> std::result::Result<ActivityControllerDecision, String> {
+    let trimmed = reply.trim();
+    let json = if trimmed.starts_with("```") {
+        let body_start = trimmed
+            .find('\n')
+            .ok_or_else(|| "controller response code fence has no body".to_string())?
+            + 1;
+        let body_end = trimmed
+            .rfind("```")
+            .filter(|index| *index >= body_start)
+            .ok_or_else(|| "controller response code fence is not closed".to_string())?;
+        trimmed[body_start..body_end].trim()
+    } else {
+        trimmed
+    };
+    let decision: ActivityControllerDecision = serde_json::from_str(json)
+        .map_err(|error| format!("controller response is not valid decision JSON: {error}"))?;
+    if decision.schema_id.trim().is_empty() {
+        return Err("controller response schema_id is empty".into());
+    }
+    if !decision.payload.is_object() {
+        return Err("controller response payload must be a JSON object".into());
+    }
+    Ok(decision)
+}
+
+fn eligible_controller_participants(
+    engine: &crate::engine::activity::ActivityEngine,
+) -> Vec<ParticipantId> {
+    let active_window = engine
+        .participants()
+        .into_iter()
+        .find_map(|participant| engine.active_window_for(&participant));
+    active_window
+        .map(|window| {
+            window
+                .participants
+                .into_iter()
+                .filter(|participant| engine.active_window_for(participant).is_some())
+                .take_while(|participant| participant.as_str() != LOCAL_PARTICIPANT_ID)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn activity_controller_output_schema(schemas: &[ActionSchema]) -> serde_json::Value {
+    let choices = schemas
+        .iter()
+        .map(|schema| {
+            serde_json::json!({
+                "type": "object",
+                "required": ["schema_id", "payload"],
+                "properties": {
+                    "schema_id": {
+                        "type": "string",
+                        "enum": [schema.id],
+                    },
+                    "payload": schema.payload_schema,
+                },
+                "additionalProperties": false,
+            })
+        })
+        .collect::<Vec<_>>();
+    if choices.len() == 1 {
+        choices.into_iter().next().unwrap()
+    } else {
+        serde_json::json!({"oneOf": choices})
+    }
+}
+
 fn participant_id(command: &AppCommand) -> ParticipantId {
     ParticipantId::new(
         command
@@ -564,4 +1111,28 @@ fn ensure_participant_access(command: &AppCommand, participant: &ParticipantId) 
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod controller_decision_tests {
+    use super::*;
+
+    #[test]
+    fn parses_plain_and_fenced_controller_json() {
+        for reply in [
+            r#"{"schema_id":"vote","payload":{"target":"saya"}}"#,
+            "```json\n{\"schema_id\":\"vote\",\"payload\":{\"target\":\"saya\"}}\n```",
+        ] {
+            let decision = parse_activity_controller_decision(reply).unwrap();
+            assert_eq!(decision.schema_id, "vote");
+            assert_eq!(decision.payload["target"], "saya");
+        }
+    }
+
+    #[test]
+    fn rejects_non_object_controller_payload() {
+        let error = parse_activity_controller_decision(r#"{"schema_id":"vote","payload":"saya"}"#)
+            .unwrap_err();
+        assert!(error.contains("payload must be a JSON object"));
+    }
 }

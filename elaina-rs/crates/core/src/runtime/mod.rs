@@ -71,6 +71,8 @@ pub struct AppRuntime {
     pub presentation_layout_operation: Arc<tokio::sync::Mutex<()>>,
     pub(crate) activity_store: Arc<dyn ActivityStore>,
     pub(crate) activity_engines: Mutex<HashMap<String, crate::engine::activity::ActivityEngine>>,
+    pub(crate) activity_controller_operation: tokio::sync::Mutex<()>,
+    pub(crate) activity_controller_faults: Mutex<HashMap<String, serde_json::Value>>,
     pub(crate) pending_god_batches: Mutex<HashMap<String, crate::service::god::GodPreview>>,
 }
 
@@ -187,6 +189,8 @@ impl AppRuntime {
             presentation_layout_operation: Arc::new(tokio::sync::Mutex::new(())),
             activity_store,
             activity_engines: Mutex::new(HashMap::new()),
+            activity_controller_operation: tokio::sync::Mutex::new(()),
+            activity_controller_faults: Mutex::new(HashMap::new()),
             pending_god_batches: Mutex::new(HashMap::new()),
         };
         runtime.reconcile_queued_life_intents_on_startup();

@@ -40,6 +40,9 @@ pub enum DialogueCommand {
         model: String,
         system_prompt: String,
         messages: Vec<serde_json::Value>,
+        output_schema: Option<serde_json::Value>,
+        conversation_id: Option<String>,
+        participant_id: Option<String>,
         response_tx: oneshot::Sender<crate::Result<String>>,
     },
 }
@@ -250,10 +253,21 @@ impl DialogueEngine {
                         model,
                         system_prompt,
                         messages,
+                        output_schema,
+                        conversation_id,
+                        participant_id,
                         response_tx,
                     } => {
                         let result = service
-                            .chat_custom(&provider, &model, &system_prompt, &messages)
+                            .chat_custom(
+                                &provider,
+                                &model,
+                                &system_prompt,
+                                &messages,
+                                output_schema.as_ref(),
+                                conversation_id.as_deref(),
+                                participant_id.as_deref(),
+                            )
                             .await;
                         let _ = response_tx.send(result);
                     }
@@ -456,6 +470,17 @@ impl CommandHandler for DialogueEngine {
                             crate::AppError::Parse("Missing 'messages' in payload".into())
                         })?,
                     )?;
+                    let output_schema = command.payload.get("output_schema").cloned();
+                    let conversation_id = command
+                        .payload
+                        .get("conversation_id")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string);
+                    let participant_id = command
+                        .payload
+                        .get("participant_id")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string);
                     let (response_tx, response_rx) = oneshot::channel();
                     self.command_tx
                         .send(DialogueCommand::CustomAgent {
@@ -463,6 +488,9 @@ impl CommandHandler for DialogueEngine {
                             model,
                             system_prompt,
                             messages,
+                            output_schema,
+                            conversation_id,
+                            participant_id,
                             response_tx,
                         })
                         .map_err(|_| {

@@ -107,6 +107,43 @@ export interface ActivityInstanceView {
   is_god_modified: boolean;
   state_content_hash: string;
   cartridge_projection: unknown;
+  turn_status?: ActivityTurnStatus | null;
+  controller_status?: ActivityControllerStatus;
+}
+
+export interface ActivityTurnStatus {
+  round?: number | null;
+  phase: string;
+  headline: string;
+  guidance: string;
+  user_action_required: boolean;
+  waiting_for: ParticipantId[];
+  last_resolution?: string | null;
+}
+
+export interface ActivityControllerFault {
+  participant_id: ParticipantId;
+  stage?: "provider" | "parse" | "schema" | "rule" | "limit" | "unknown" | string;
+  reason: string;
+  recoverable: boolean;
+}
+
+export interface ActivityControllerStatus {
+  state: "ready" | "pending" | "faulted";
+  pending_participants: ParticipantId[];
+  fault: ActivityControllerFault | null;
+}
+
+export interface ActivityControllerRunResult {
+  status:
+    | "waiting_human"
+    | "finished"
+    | "idle"
+    | "paused"
+    | "not_applicable"
+    | ActivityLifecycleState;
+  actions_submitted: number;
+  fault?: ActivityControllerFault | null;
 }
 
 // ── GOD types ────────────────────────────────────────────────────
@@ -201,6 +238,18 @@ export const activityProtocol = {
       "runtime.elaina", "settings_write",
       { action: "activity_submit_action", instance_id, participant_id: intent.actor, intent },
     ) as Promise<EventProjection | { rejected: string }>;
+  },
+
+  /** Run runtime-owned LLM controllers until the next human or terminal state. */
+  runControllers: async (
+    instance_id: ActivityInstanceId,
+    resume = false,
+  ): Promise<ActivityControllerRunResult> => {
+    log("runControllers", { instance_id, resume });
+    return dispatchProtocolPayload(
+      "runtime.elaina", "settings_write",
+      { action: "activity_run_controllers", instance_id, resume },
+    ) as Promise<ActivityControllerRunResult>;
   },
 
   /** Import a supported legacy Werewolf snapshot into V6.1 authority. */

@@ -454,6 +454,19 @@ pub trait Cartridge: Send + Sync {
     /// Declare the action schemas this cartridge supports.
     fn action_schemas(&self) -> Vec<ActionSchema>;
 
+    /// Declare the currently legal schemas for one participant.
+    ///
+    /// Cartridges with state-dependent targets or role-specific payloads
+    /// override this method. Static cartridges inherit the complete schema
+    /// catalog unchanged.
+    fn action_schemas_for(
+        &self,
+        _participant: &ParticipantId,
+        _state: &StateEnvelope,
+    ) -> Vec<ActionSchema> {
+        self.action_schemas()
+    }
+
     /// Declare the participant membership policy.
     fn membership_policy(&self) -> MembershipPolicy;
 
@@ -486,6 +499,18 @@ pub trait Cartridge: Send + Sync {
             }
         }
         participants
+    }
+
+    /// Return participant-visible, presentation-ready turn status.
+    ///
+    /// The common runtime treats this as opaque renderer data. Cartridges own
+    /// the wording and may derive it only from the supplied visible state.
+    fn presentation_status(
+        &self,
+        _participant: &ParticipantId,
+        _state: &StateEnvelope,
+    ) -> serde_json::Value {
+        serde_json::Value::Null
     }
 
     /// Return the teams visible to a participant for projection filtering.

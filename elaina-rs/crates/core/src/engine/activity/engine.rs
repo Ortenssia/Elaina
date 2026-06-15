@@ -455,6 +455,16 @@ impl ActivityEngine {
         self.cartridge.action_schemas()
     }
 
+    pub fn action_schemas_for(
+        &self,
+        participant: &crate::domain::activity::ParticipantId,
+    ) -> Vec<crate::domain::activity::ActionSchema> {
+        self.current_state
+            .as_ref()
+            .map(|state| self.cartridge.action_schemas_for(participant, state))
+            .unwrap_or_default()
+    }
+
     pub fn participants(&self) -> Vec<crate::domain::activity::ParticipantId> {
         self.current_state
             .as_ref()
@@ -479,6 +489,16 @@ impl ActivityEngine {
         self.current_state
             .as_ref()
             .map(|state| self.cartridge.project_state(participant, state))
+            .unwrap_or(serde_json::Value::Null)
+    }
+
+    pub fn presentation_status(
+        &self,
+        participant: &crate::domain::activity::ParticipantId,
+    ) -> serde_json::Value {
+        self.current_state
+            .as_ref()
+            .map(|state| self.cartridge.presentation_status(participant, state))
             .unwrap_or(serde_json::Value::Null)
     }
 

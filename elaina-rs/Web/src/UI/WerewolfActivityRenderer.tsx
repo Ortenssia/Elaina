@@ -43,7 +43,7 @@ const phaseLabels: Record<Phase, string> = {
 };
 
 const phaseHints: Record<Phase, string> = {
-  night: "选择并提交你的夜间能力。其他角色的行动由权威规则同时结算。",
+  night: "夜间角色按权威顺序独立行动；没有夜间能力的角色无需提交空操作。",
   day_vote: "从仍存活的玩家中选择一人进行放逐投票。",
   hunter_shot: "你已出局，但仍可带走一名存活玩家。",
   finished: "对局已经结束，全部身份已公开。",
@@ -101,6 +101,9 @@ export function WerewolfActivityRenderer({
   projection,
   submitAction,
   recentEvents,
+  turnStatus,
+  controllerStatus,
+  lifecycleState,
 }: RendererProps) {
   const [target, setTarget] = useState("");
   const [save, setSave] = useState(false);
@@ -159,27 +162,56 @@ export function WerewolfActivityRenderer({
   const selectableTargetIds = new Set(targetOptions.map((player) => player.id));
   const roleVisual = role ? roleVisuals[role] : null;
   const latestEvent = recentEvents[recentEvents.length - 1];
+  const latestEventSummary = latestEvent ? summarizeEvent(latestEvent) : null;
+  const pendingControllers = controllerStatus?.pending_participants ?? [];
+  const responsibility = controllerStatus?.fault
+    ? `角色行动失败：${playerLabels[controllerStatus.fault.participant_id] ?? controllerStatus.fault.participant_id}`
+    : pendingControllers.length > 0
+      ? `正在等待 ${pendingControllers.length} 名角色完成行动`
+      : turnStatus?.user_action_required
+        ? "现在轮到你"
+        : lifecycleState === "running"
+          ? "当前无需你操作"
+          : "等待对局开始";
 
   return (
     <div className="overflow-hidden rounded-3xl border border-white/10 bg-[#100a18] shadow-[0_20px_60px_rgba(0,0,0,0.35)]">
-      <header className="relative overflow-hidden border-b border-white/10 bg-[radial-gradient(circle_at_top_right,rgba(244,63,94,0.18),transparent_35%),linear-gradient(135deg,#1a0d20,#100b1a)] px-5 py-4 md:px-6">
+      <header
+        key={`${state.round}-${state.phase}`}
+        aria-live="polite"
+        className="sticky top-0 z-20 relative overflow-hidden border-b border-rose-300/20 bg-[radial-gradient(circle_at_top_right,rgba(244,63,94,0.3),transparent_38%),linear-gradient(135deg,#351020,#160c20)] px-5 py-5 shadow-[0_14px_40px_rgba(0,0,0,0.45)] md:px-6"
+      >
         <div className="absolute -right-12 -top-20 h-48 w-48 rounded-full bg-rose-500/10 blur-3xl" />
-        <div className="relative flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <div className="text-[10px] font-bold uppercase tracking-[0.28em] text-rose-300/70">
-              V6.1 Authoritative Werewolf
-            </div>
-            <div className="mt-1 flex items-baseline gap-3">
-              <h2 className="text-2xl font-bold text-white">
+        <div className="relative flex flex-wrap items-start justify-between gap-5">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-full border border-rose-200/25 bg-rose-200/10 px-3 py-1 text-xs font-black text-rose-100">
                 第 {state.round} 轮
-              </h2>
-              <span className="text-sm font-bold text-rose-200">
+              </span>
+              <span className="rounded-full bg-white px-3 py-1 text-xs font-black text-[#30101d]">
                 {phaseLabels[state.phase]}
               </span>
+              <span className={`rounded-full border px-3 py-1 text-xs font-bold ${
+                controllerStatus?.fault
+                  ? "border-red-300/40 bg-red-500/20 text-red-100"
+                  : turnStatus?.user_action_required
+                    ? "border-amber-200/40 bg-amber-400/20 text-amber-100"
+                    : "border-violet-200/25 bg-violet-400/10 text-violet-100"
+              }`}>
+                {responsibility}
+              </span>
             </div>
-            <p className="mt-1 max-w-2xl text-xs leading-relaxed text-zinc-400">
-              {phaseHints[state.phase]}
+            <h2 className="mt-4 text-2xl font-black tracking-tight text-white md:text-3xl">
+              {turnStatus?.headline ?? phaseLabels[state.phase]}
+            </h2>
+            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-rose-50/75">
+              {turnStatus?.guidance ?? phaseHints[state.phase]}
             </p>
+            {(turnStatus?.last_resolution || latestEventSummary) && (
+              <div className="mt-3 inline-flex rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-xs text-zinc-200">
+                上一结果：{turnStatus?.last_resolution ?? latestEventSummary}
+              </div>
+            )}
           </div>
           <div className={`rounded-2xl border px-4 py-3 ${roleVisual?.tone ?? "border-white/10 bg-white/5 text-zinc-200"}`}>
             <div className="text-[10px] opacity-60">你的身份</div>
@@ -332,7 +364,13 @@ export function WerewolfActivityRenderer({
 
             {legal.size === 0 && state.phase !== "finished" && (
               <div className="rounded-xl border border-violet-300/15 bg-violet-400/5 p-4 text-xs leading-relaxed text-violet-100/80">
-                对局尚未开始。点击顶部的“开始对局”进入第一夜。
+                {controllerStatus?.fault
+                  ? `对局已暂停：${controllerStatus.fault.reason}`
+                  : pendingControllers.length > 0
+                    ? `正在等待 ${pendingControllers.map((id) => playerLabels[id] ?? id).join("、")} 完成独立行动。`
+                    : lifecycleState !== "running"
+                      ? "对局尚未开始。点击顶部的“开始对局”进入第一夜。"
+                      : "本阶段无需你提交行动，权威规则会在其他角色完成后自动推进。"}
               </div>
             )}
 
@@ -357,14 +395,6 @@ export function WerewolfActivityRenderer({
                 label="确认猎人开枪"
               />
             )}
-            {legal.has("advance") && (
-              <ActionButton
-                disabled={submitting}
-                onClick={() => perform("advance", {})}
-                label="观看其他角色推进回合"
-              />
-            )}
-
             {state.phase === "finished" && (
               <div className="rounded-2xl border border-amber-300/30 bg-amber-400/10 p-5 text-center">
                 <div className="text-2xl">✦</div>
@@ -377,13 +407,50 @@ export function WerewolfActivityRenderer({
 
           <div className="mt-4 border-t border-white/10 pt-3 text-[10px] text-zinc-600">
             {latestEvent
-              ? `最近事件 #${latestEvent.sequence} · ${latestEvent.schema_id}`
+              ? `事件 #${latestEvent.sequence} · ${latestEventSummary ?? "权威状态已更新"}`
               : "等待首个权威事件"}
           </div>
         </aside>
       </div>
     </div>
   );
+}
+
+function summarizeEvent(event: RendererProps["recentEvents"][number]): string {
+  const visible = [...event.visible_cartridge_events].reverse();
+  for (const item of visible) {
+    const payload = typeof item.payload === "object" && item.payload !== null
+      ? item.payload as Record<string, unknown>
+      : {};
+    if (item.kind === "night_resolved") {
+      const deaths = Array.isArray(payload.deaths) ? payload.deaths as string[] : [];
+      return deaths.length > 0
+        ? `昨夜 ${deaths.map((id) => playerLabels[id] ?? id).join("、")} 出局`
+        : "昨夜平安无事";
+    }
+    if (item.kind === "vote_resolved") {
+      const victim = typeof payload.victim === "string" ? payload.victim : null;
+      return victim ? `${playerLabels[victim] ?? victim} 被放逐` : "本轮投票无人出局";
+    }
+    if (item.kind === "hunter_shot") {
+      const target = typeof payload.target === "string" ? payload.target : "";
+      return `猎人带走了 ${playerLabels[target] ?? target}`;
+    }
+    if (item.kind === "inspection_result") {
+      const target = typeof payload.target === "string" ? payload.target : "";
+      return `查验完成：${playerLabels[target] ?? target} 是${payload.is_wolf ? "狼人" : "好人"}`;
+    }
+    if (item.kind === "game_finished") {
+      return payload.winner === "good" ? "好人阵营获胜" : "狼人阵营获胜";
+    }
+  }
+  return event.schema_id === "night_action"
+    ? "一名夜间角色已提交行动"
+    : event.schema_id === "vote"
+      ? "一名玩家已提交投票"
+      : event.schema_id === "hunter_shoot"
+        ? "猎人已经作出决定"
+        : "权威状态已更新";
 }
 
 function TargetSelect({

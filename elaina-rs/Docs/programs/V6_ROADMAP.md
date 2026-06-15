@@ -1651,6 +1651,292 @@ Problems and remaining risks:
 
 Commit: `fix(web): make V6.1 werewolf UI playable`.
 
+#### V6.1 Follow-up: Governed LLM Participant Controllers
+
+Status: complete. The participant-controller contract was completed together
+with the reliability repair below.
+
+Scope:
+
+- Replace the default deterministic scripted decisions for every non-user
+  standard-seven Werewolf participant with independent runtime-owned LLM
+  controller calls.
+- Give each controller only its participant projection, recent visible events,
+  current legal action schemas, and expected state hash.
+- Collect one sealed authoritative action per living participant and resolve
+  the cartridge phase only after every required participant has submitted.
+- Pause the Activity on provider, parsing, stale-state, or legal-action failure
+  after bounded retries. Never substitute random or scripted decisions.
+- Let the UI trigger and retry the governed controller run without allowing the
+  frontend to impersonate participant identities.
+
+Affected surfaces:
+
+- `crates/core/src/service/activity/werewolf.rs`
+- `crates/core/src/runtime/mod.rs`
+- `crates/core/src/runtime/settings/activity.rs`
+- `crates/core/src/runtime/settings/write.rs`
+- `crates/core/src/runtime/tests.rs`
+- `Web/src/Service/activityProtocol.ts`
+- `Web/src/UI/StardustActivityPanel.tsx`
+- V6 planning evidence
+
+Path/OS compatibility check:
+
+- The controller protocol introduces no filesystem paths or OS-specific
+  behavior.
+- Provider access reuses the registered `engine.dialogue` custom-agent route
+  and therefore follows the existing runtime configuration on every platform.
+
+Implementation steps:
+
+1. Refactor the Werewolf cartridge to persist sealed participant submissions,
+   expose only remaining actors after restart, and resolve night, vote, and
+   hunter phases from validated participant actions.
+2. Add an async runtime controller loop that creates participant-scoped
+   prompts, calls `engine.dialogue`, parses strict JSON decisions, and submits
+   them through `ActivityEngine::process_action`.
+3. Retry invalid model output once, then pause the Activity and expose the
+   failed participant and reason. A user retry resumes from the persisted
+   sealed submissions.
+4. Report non-user Werewolf participants as `llm` controllers and expose
+   pending/faulted controller status in the Activity view.
+5. Run controllers before enabling the human action and after each accepted
+   human action so the user never supplies or forwards another participant's
+   authority.
+6. Add cartridge, runtime, projection, restart, failure, and frontend protocol
+   coverage, then build and real-run the exact desktop artifacts.
+
+Verification:
+
+```text
+cargo test -p elaina-core service::activity::werewolf::tests -- --test-threads=1
+cargo test -p elaina-core runtime_stardust_werewolf -- --test-threads=1
+cargo check --workspace
+npm --prefix Web run build
+cargo build
+cargo build --release
+node scripts/check-planning-record.mjs
+git diff --check
+```
+
+Real-run plan:
+
+- Launch the exact release desktop artifact.
+- Start a random-role standard-seven Werewolf Activity.
+- Confirm all six non-user participants are reported as LLM-controlled, their
+  actions advance through the authoritative event chain, and the user cannot
+  act until pending controllers finish.
+- Exercise an unavailable/invalid controller path where practical and confirm
+  the Activity pauses without a scripted or random decision.
+
+Startup sync plan:
+
+- Synchronize verified debug and release executables to repository `Startup/`.
+- Confirm SHA-256 equality between build outputs and synchronized artifacts.
+
+Rollback/follow-up risks:
+
+- All participants currently share the configured `reason_primary` route, but
+  each decision is a separate model call with an isolated participant
+  projection and prompt.
+- Human takeover of a non-user seat remains a separate controller-binding UI
+  slice; this implementation provides pause and retry without reintroducing
+  frontend actor impersonation.
+
+Completion result:
+
+- Every non-user standard-seven participant is runtime-owned and reported as
+  an LLM controller. The authoritative action window now invokes only roles
+  that have a legal decision in the current phase.
+- Controller decisions use participant-scoped projections and constrained
+  structured output. Provider, parse, schema, rule, and retry-limit failures
+  pause the Activity instead of substituting scripted or random actions.
+- Runtime sequencing tests cover controller actions before and after the user
+  seat, restart-safe sealed submissions, and visible classified faults.
+
+Commit: `fix(stardust): make V6.1 chat and werewolf reliable`.
+
+#### V6.1 Reliability Repair: Memory, Legal Decisions, And Turn Presentation
+
+Status: complete.
+
+Scope:
+
+- Make the free-chat custom-agent path retrieve and persist durable
+  participant-scoped room memory instead of relying only on React state and
+  the current request transcript.
+- Replace generic Werewolf controller payload guidance with
+  participant-specific action schemas that enumerate the currently legal
+  targets and exact role payload.
+- Remove no-op night decisions from LLM and human action windows; roles without
+  a night ability must advance automatically without fabricating a model
+  choice.
+- Use a constrained structured-output adapter for LLM participant decisions
+  and preserve explicit parse, provider, schema, and rule failures.
+- Expose an authoritative, presentation-ready turn status and make round,
+  phase, current responsibility, controller progress, and recent resolution
+  prominent in the dedicated Werewolf renderer.
+
+Affected surfaces:
+
+- `crates/core/src/domain/activity/cartridge.rs`
+- `crates/core/src/engine/activity/engine.rs`
+- `crates/core/src/engine/dialogue_engine.rs`
+- `crates/core/src/service/dialogue/service.rs`
+- `crates/core/src/service/activity/werewolf.rs`
+- `crates/core/src/runtime/settings/activity.rs`
+- `Web/src/Service/commandBus.ts`
+- `Web/src/Service/activityProtocol.ts`
+- `Web/src/UI/DialoguePlatform.tsx`
+- `Web/src/UI/StardustActivityPanel.tsx`
+- `Web/src/UI/WerewolfActivityRenderer.tsx`
+- V6 planning evidence
+
+Path/OS compatibility check:
+
+- Room memory reuses the configured memory repository and derives logical
+  session IDs from protocol identifiers; it introduces no filesystem paths.
+- Controller output constraints remain provider-neutral through the existing
+  OpenAI-compatible tool-call surface and fail explicitly when unsupported.
+- Presentation contracts and UI behavior remain platform-neutral.
+
+Implementation steps:
+
+1. Extend the cartridge and engine contracts with participant-specific action
+   schemas and participant-visible presentation status while preserving
+   defaults for existing cartridges.
+2. Generate exact Werewolf night, vote, and hunter schemas from authoritative
+   state, including legal target enums, potion availability, and no-op role
+   exclusion from night windows.
+3. Extend custom-agent dialogue requests with an optional JSON output schema
+   and isolated room-memory scope. Retrieve bounded participant memory before
+   the request and persist the user/participant exchange after success.
+4. Pass a stable free-chat room ID and agent ID from the frontend while keeping
+   Activity controller calls memory-free and authority-scoped.
+5. Add authoritative turn-status data to Activity views and redesign the
+   Werewolf renderer around a high-contrast phase banner, responsibility
+   summary, controller progress, and human-readable recent resolutions.
+6. Add focused backend and frontend contract coverage, then run workspace
+   builds, exact desktop builds, Startup synchronization, and an executable
+   product-path smoke.
+
+Verification:
+
+```text
+cargo test -p elaina-core service::activity::werewolf::tests -- --test-threads=1
+cargo test -p elaina-core controller_decision_tests -- --test-threads=1
+cargo test -p elaina-core dialogue -- --test-threads=1
+cargo test -p elaina-core runtime_stardust_werewolf -- --test-threads=1
+cargo check --workspace
+npm --prefix Web run build
+cargo build
+cargo build --release
+node scripts/check-planning-record.mjs
+git diff --check
+```
+
+Real-run plan:
+
+- Launch the exact release desktop artifact.
+- Open the free-chat room, complete a participant exchange, reopen the room,
+  and verify the same participant receives isolated prior-room memory.
+- Start a random-role standard-seven Werewolf Activity and confirm no-action
+  roles are skipped at night, every model decision receives an exact legal
+  schema, and controller failure remains visible and recoverable.
+- Observe at least one night-to-day and day-to-night transition and confirm the
+  round, phase, current responsibility, controller progress, and latest
+  resolution are unambiguous.
+
+Startup sync plan:
+
+- Synchronize verified debug and release executables to repository `Startup/`.
+- Confirm SHA-256 equality between build outputs and synchronized artifacts.
+
+Rollback/follow-up risks:
+
+- Existing memory tables do not have first-class conversation and participant
+  columns. This slice uses namespaced session IDs as a compatible isolation
+  boundary; V6.3 may migrate them into the durable ConversationStream schema.
+- Provider tool-call compatibility varies. Unsupported structured output must
+  pause the Activity with a classified fault rather than falling back to an
+  unconstrained or random decision.
+- Free-chat participant memory stores successful exchanges only. Failed model
+  calls are not remembered as character dialogue.
+
+Changed:
+
+- Added durable, participant-isolated free-chat room memory retrieval and
+  persistence through namespaced memory sessions.
+- Added participant-specific Werewolf schemas with exact legal targets,
+  potion constraints, and automatic skipping for roles without a current
+  action.
+- Added forced structured-output controller requests and classified failure
+  stages without scripted or random fallback.
+- Added authoritative turn presentation data and a high-contrast Werewolf
+  phase header showing round, phase, responsibility, controller progress, and
+  the latest resolution.
+
+Verified:
+
+- `cargo fmt --all -- --check`: passed.
+- `cargo check --workspace`: passed with existing warnings only.
+- `cargo test -p elaina-core -- --test-threads=1`: 806 passed, 0 failed,
+  7 ignored.
+- Focused Werewolf cartridge tests: 11 passed, 0 failed.
+- Focused runtime Werewolf tests: 4 passed, 0 failed.
+- Dialogue service tests: 22 passed, 0 failed.
+- Scoped room-memory isolation test: passed.
+- `npm --prefix Web run build`: passed, including protocol, window-shell,
+  speech-lifecycle, release-gate, Linux-compatibility, and core-boundary
+  checks.
+- `node scripts/check-planning-record.mjs`: passed.
+- `git diff --check`: passed with line-ending conversion warnings only.
+- Debug and release Tauri desktop builds: passed.
+
+Real-run result:
+
+- The exact synchronized release executable started from `E:\Elaina`, exposed
+  the expected Elaina WebView UI, and remained alive for 15 seconds.
+- A direct automation launch inherited the Codex `WindowsApps` working
+  directory and failed to create its WebView2 data folder. Launching from the
+  documented project root resolved the issue; this was an automation launch
+  context problem, not a product startup regression.
+- A complete visible Werewolf phase traversal and live-provider decision run
+  were not completed in this pass. Those remain product acceptance work and
+  are not claimed by the automated controller tests.
+
+Startup sync result:
+
+- `target/debug/elaina-tauri.exe` and
+  `E:\Elaina\Startup\elaina-tauri-debug.exe`:
+  `C89F4B0D79C79DEADAE6D84455B9C42159A083B7A3AD6B0C00553568B65B0853`.
+- `target/release/elaina-tauri.exe` and
+  `E:\Elaina\Startup\elaina-tauri.exe`:
+  `5E88F0B744F936A41FDFD1054F3741C0B5429086DCD35A212BAF3B62DE788480`.
+
+Problems encountered:
+
+- The previous night window asked villagers and hunters for meaningless no-op
+  model decisions, multiplying provider failures and delaying the user. The
+  window now contains only active role decisions in dependency order.
+- Generic JSON guidance allowed structurally valid but illegal model targets.
+  Controller calls now receive exact state-derived schemas and legal enums.
+- Free-chat messages previously existed only in React state and request-local
+  context. Successful exchanges now persist through participant-isolated room
+  memory.
+
+Remaining risks/follow-up:
+
+- Provider tool-call support still varies. Unsupported providers now produce a
+  visible classified fault, but each configured provider needs a live
+  compatibility acceptance pass.
+- Room memory restores model context, not the historical chat transcript UI.
+- The dedicated phase presentation passed frontend build and native load
+  checks, but still needs a complete visual night-to-day gameplay pass.
+
+Commit: `fix(stardust): make V6.1 chat and werewolf reliable`.
+
 ### V6.2 Authoritative TRPG And Content Runtime
 
 Goal: replace the current open-ended roleplay scene with a complete playable

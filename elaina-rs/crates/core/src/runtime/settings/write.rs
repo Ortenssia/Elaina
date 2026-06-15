@@ -22,7 +22,7 @@ impl super::super::AppRuntime {
         }
 
         // Delegate to domain scope files in priority order.
-        if let Some(result) = self.dispatch_activity_write(action, command) {
+        if let Some(result) = self.dispatch_activity_write(action, command).await {
             return result;
         }
         if let Some(result) = self.dispatch_config_write(action, command).await {

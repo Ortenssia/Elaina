@@ -80,6 +80,140 @@ struct ImmediateCommandHandler {
     metadata: ObjectMetadata,
 }
 
+struct WerewolfControllerHandler {
+    metadata: ObjectMetadata,
+    invalid: bool,
+    calls: Mutex<Vec<String>>,
+}
+
+impl WerewolfControllerHandler {
+    fn valid() -> Self {
+        Self::new(false)
+    }
+
+    fn invalid() -> Self {
+        Self::new(true)
+    }
+
+    fn new(invalid: bool) -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "engine.dialogue",
+                ObjectType::Engine,
+                "Werewolf Controller Test Engine",
+            ),
+            invalid,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn participant_calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl AppObject for WerewolfControllerHandler {
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
+
+    fn as_command_handler(&self) -> Option<&dyn CommandHandler> {
+        Some(self)
+    }
+}
+
+impl CommandHandler for WerewolfControllerHandler {
+    fn handle_command<'a>(&'a self, command: AppCommand) -> BoxFuture<'a, Result<CommandResult>> {
+        Box::pin(async move {
+            if command.payload["output_schema"].is_null() {
+                return Err(AppError::Parse(
+                    "missing constrained controller output schema".into(),
+                ));
+            }
+            if self.invalid {
+                return Ok(CommandResult::finished(
+                    &command,
+                    serde_json::json!("not decision json"),
+                ));
+            }
+            let content = command.payload["messages"][0]["content"]
+                .as_str()
+                .ok_or_else(|| AppError::Parse("missing controller context".into()))?;
+            let context: Value = serde_json::from_str(content)?;
+            let participant = context["participant_id"]
+                .as_str()
+                .ok_or_else(|| AppError::Parse("missing controller participant".into()))?;
+            self.calls.lock().unwrap().push(participant.to_string());
+            let projection = &context["projection"];
+            let schema_id = context["legal_schemas"][0]["id"]
+                .as_str()
+                .ok_or_else(|| AppError::Parse("missing controller schema".into()))?;
+            let living = projection["players"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|player| player["alive"].as_bool().unwrap_or(false))
+                .filter_map(|player| player["id"].as_str())
+                .collect::<Vec<_>>();
+            let first_other = || {
+                living
+                    .iter()
+                    .copied()
+                    .find(|id| *id != participant)
+                    .unwrap_or(participant)
+            };
+            let payload = match schema_id {
+                "night_action" => match projection["user"]["role"].as_str().unwrap_or("") {
+                    "wolf" => {
+                        let known_wolves = projection["known_wolves"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        let target = living
+                            .iter()
+                            .copied()
+                            .find(|id| {
+                                *id != "user"
+                                    && *id != participant
+                                    && !known_wolves.iter().any(|wolf| wolf.as_str() == Some(*id))
+                            })
+                            .unwrap_or_else(first_other);
+                        serde_json::json!({"target": target})
+                    }
+                    "seer" => serde_json::json!({"target": first_other()}),
+                    "witch" => {
+                        serde_json::json!({"save": false, "poison_target": null})
+                    }
+                    "guard" => {
+                        let last_guarded = projection["guard"]["last_guarded_target"].as_str();
+                        let target = living
+                            .iter()
+                            .copied()
+                            .find(|id| Some(*id) != last_guarded)
+                            .unwrap_or_else(first_other);
+                        serde_json::json!({"target": target})
+                    }
+                    _ => serde_json::json!({}),
+                },
+                "vote" | "hunter_shoot" => {
+                    serde_json::json!({"target": first_other()})
+                }
+                other => {
+                    return Err(AppError::Parse(format!(
+                        "unsupported test controller schema '{other}'"
+                    )))
+                }
+            };
+            let reply = serde_json::json!({
+                "schema_id": schema_id,
+                "payload": payload,
+            })
+            .to_string();
+            Ok(CommandResult::finished(&command, serde_json::json!(reply)))
+        })
+    }
+}
+
 impl ImmediateCommandHandler {
     fn new(id: &str) -> Self {
         Self {
@@ -2074,6 +2208,11 @@ async fn runtime_stardust_werewolf_is_secret_safe_and_restores_after_restart() {
     ));
     let instance_id = "runtime_werewolf";
     let (runtime, _rx) = test_runtime_at(&root);
+    let controller = Arc::new(WerewolfControllerHandler::valid());
+    runtime
+        .registry
+        .register_object(controller.clone() as Arc<dyn AppObject>)
+        .unwrap();
     let created = runtime
         .handle_command(
             AppCommand::new(
@@ -2100,6 +2239,12 @@ async fn runtime_stardust_werewolf_is_secret_safe_and_restores_after_restart() {
         .unwrap()
         .iter()
         .all(|player| player["role"].is_null()));
+    assert!(created.payload["participants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|participant| participant["id"] != "user")
+        .all(|participant| participant["controller_kind"] == "llm"));
 
     let unauthorized = runtime
         .handle_command(
@@ -2137,6 +2282,51 @@ async fn runtime_stardust_werewolf_is_secret_safe_and_restores_after_restart() {
         )
         .await
         .unwrap();
+    let premature_user_action = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_premature_user_action",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_submit_action",
+                "instance_id": instance_id,
+                "participant_id": "user",
+                "intent": {
+                    "schema_id": "night_action",
+                    "actor": "user",
+                    "payload": {"target": "elaina"}
+                }
+            })),
+        )
+        .await
+        .unwrap();
+    assert!(premature_user_action.payload["rejected"]
+        .as_str()
+        .unwrap()
+        .contains("LLM controllers"));
+    let controller_result = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_controllers",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_run_controllers",
+                "instance_id": instance_id
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(controller_result.payload["status"], "waiting_human");
+    assert_eq!(controller_result.payload["actions_submitted"], 2);
+    let first_round_calls = controller.participant_calls();
+    assert_eq!(first_round_calls.len(), 2);
+    assert!(!first_round_calls.iter().any(|id| id == "user"));
     let before = runtime
         .handle_command(
             AppCommand::new(
@@ -2154,6 +2344,11 @@ async fn runtime_stardust_werewolf_is_secret_safe_and_restores_after_restart() {
         .await
         .unwrap();
     assert_eq!(before.payload["legal_schemas"][0]["id"], "night_action");
+    assert_eq!(before.payload["turn_status"]["user_action_required"], true);
+    assert_eq!(
+        before.payload["turn_status"]["headline"],
+        "现在轮到你进行夜间行动"
+    );
     let state_hash = before.payload["state_content_hash"].as_str().unwrap();
     let inspected = runtime
         .handle_command(
@@ -2178,10 +2373,24 @@ async fn runtime_stardust_werewolf_is_secret_safe_and_restores_after_restart() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        inspected.payload["visible_cartridge_events"][0]["kind"],
-        "inspection_result"
-    );
+    assert_eq!(inspected.payload["schema_id"], "night_action");
+    let day_controllers = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_day_controllers",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_run_controllers",
+                "instance_id": instance_id
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(day_controllers.payload["status"], "waiting_human");
+    assert_eq!(day_controllers.payload["actions_submitted"], 2);
     drop(runtime);
 
     let (restored, _rx) = test_runtime_at(&root);
@@ -2208,6 +2417,167 @@ async fn runtime_stardust_werewolf_is_secret_safe_and_restores_after_restart() {
     );
     assert_eq!(view.payload["legal_schemas"][0]["id"], "vote");
 
+    drop(restored);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn runtime_stardust_werewolf_pauses_and_retries_controller_failure() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_stardust_werewolf_controller_retry_{}",
+        crate::interface::new_protocol_id("root")
+    ));
+    let (runtime, _rx) = test_runtime_at(&root);
+    let invalid = Arc::new(WerewolfControllerHandler::invalid());
+    runtime
+        .registry
+        .register_object(invalid.clone() as Arc<dyn AppObject>)
+        .unwrap();
+    let instance_id = "runtime_werewolf_controller_retry";
+
+    runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_retry_create",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_create",
+                "instance_id": instance_id,
+                "cartridge_id": "stardust.werewolf.standard7.villager",
+                "participant_id": "user"
+            })),
+        )
+        .await
+        .unwrap();
+    runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_retry_running",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_transition",
+                "instance_id": instance_id,
+                "target": "running"
+            })),
+        )
+        .await
+        .unwrap();
+
+    let failed = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_retry_fail",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_run_controllers",
+                "instance_id": instance_id
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(failed.payload["status"], "paused");
+    assert_eq!(failed.payload["fault"]["participant_id"], "elaina");
+    assert_eq!(failed.payload["fault"]["stage"], "parse");
+    assert_eq!(
+        runtime
+            .activity_store
+            .get_instance(instance_id)
+            .unwrap()
+            .unwrap()
+            .lifecycle_state,
+        "paused"
+    );
+    assert_eq!(
+        runtime
+            .activity_store
+            .get_main_branch(instance_id)
+            .unwrap()
+            .unwrap()
+            .event_count,
+        0
+    );
+    assert_eq!(
+        runtime
+            .activity_store
+            .get_audit_entries(instance_id)
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.kind == "controller_change")
+            .count(),
+        6
+    );
+    assert!(runtime
+        .activity_store
+        .get_audit_entries(instance_id)
+        .unwrap()
+        .iter()
+        .any(|entry| entry.kind == "activity_controller_fault"));
+    drop(runtime);
+
+    let (restored, _rx) = test_runtime_at(&root);
+    let restored_view = restored
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_retry_restored_view",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsRead,
+            )
+            .with_payload(serde_json::json!({
+                "scope": "activity_view",
+                "instance_id": instance_id,
+                "participant_id": "user"
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        restored_view.payload["controller_status"]["state"],
+        "faulted"
+    );
+    assert_eq!(
+        restored_view.payload["controller_status"]["fault"]["participant_id"],
+        "elaina"
+    );
+    let valid = Arc::new(WerewolfControllerHandler::valid());
+    restored
+        .registry
+        .register_object(valid.clone() as Arc<dyn AppObject>)
+        .unwrap();
+    let retried = restored
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_retry_resume",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_run_controllers",
+                "instance_id": instance_id,
+                "resume": true
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(retried.payload["status"], "waiting_human");
+    assert_eq!(retried.payload["actions_submitted"], 5);
+    assert_eq!(valid.participant_calls().len(), 5);
+    assert!(restored
+        .activity_store
+        .get_audit_entries(instance_id)
+        .unwrap()
+        .iter()
+        .any(|entry| entry.kind == "activity_controller_retry"));
     drop(restored);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -2348,13 +2718,19 @@ async fn runtime_stardust_werewolf_migrates_supported_legacy_state_idempotently(
         "legacy_supported_import"
     );
     assert_eq!(first.payload["cartridge_projection"]["phase"], "day_vote");
+    let audits = runtime
+        .activity_store
+        .get_audit_entries(first.payload["id"].as_str().unwrap())
+        .unwrap();
+    assert!(audits
+        .iter()
+        .any(|entry| entry.kind == "legacy_werewolf_migration"));
     assert_eq!(
-        runtime
-            .activity_store
-            .get_audit_entries(first.payload["id"].as_str().unwrap())
-            .unwrap()[0]
-            .kind,
-        "legacy_werewolf_migration"
+        audits
+            .iter()
+            .filter(|entry| entry.kind == "controller_change")
+            .count(),
+        3
     );
 }
 

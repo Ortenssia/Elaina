@@ -938,6 +938,9 @@ impl DialogueService {
         model: &str,
         system_prompt: &str,
         messages: &[serde_json::Value],
+        output_schema: Option<&serde_json::Value>,
+        conversation_id: Option<&str>,
+        participant_id: Option<&str>,
     ) -> Result<String> {
         let provider = if provider.is_empty() {
             &self.config.reason_primary.provider
@@ -954,22 +957,121 @@ impl DialogueService {
             crate::AppError::NotFound(format!("Client not found for provider: {}", provider))
         })?;
 
-        let res = client
-            .chat_agent(model, system_prompt, messages, None, Some(4096))
-            .await?;
-        if let Some(content) = res["choices"][0]["message"]["content"].as_str() {
-            Ok(content.trim().to_string())
-        } else if let Some(content) = res["choices"][0]["message"]["content"].as_array() {
-            let full_text = content
-                .iter()
-                .filter_map(|part| part["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("");
-            Ok(full_text.trim().to_string())
+        let room_scope =
+            conversation_id
+                .zip(participant_id)
+                .filter(|(conversation, participant)| {
+                    !conversation.trim().is_empty() && !participant.trim().is_empty()
+                });
+        let room_context = custom_agent_room_context(messages);
+        let scoped_memory = if let Some((conversation, participant)) = room_scope {
+            self.memory_service.get_scoped_room_memory(
+                conversation,
+                participant,
+                &room_context,
+                16,
+            )?
         } else {
-            Ok("[no final answer returned]".to_string())
+            Vec::new()
+        };
+        let effective_system_prompt =
+            append_scoped_room_memory(system_prompt, participant_id, &scoped_memory);
+
+        let res = if let Some(schema) = output_schema {
+            let tools = vec![serde_json::json!({
+                "type": "function",
+                "function": {
+                    "name": "submit_structured_response",
+                    "description": "Submit the single response object required by the caller.",
+                    "parameters": schema,
+                }
+            })];
+            let tool_choice = serde_json::json!({
+                "type": "function",
+                "function": {"name": "submit_structured_response"}
+            });
+            client
+                .chat_agent_with_tool_choice(
+                    model,
+                    &effective_system_prompt,
+                    messages,
+                    Some(&tools),
+                    Some(&tool_choice),
+                    Some(4096),
+                )
+                .await?
+        } else {
+            client
+                .chat_agent(model, &effective_system_prompt, messages, None, Some(4096))
+                .await?
+        };
+        let reply = extract_custom_agent_reply(&res);
+        if let Some((conversation, participant)) = room_scope {
+            self.memory_service.record_scoped_room_exchange(
+                conversation,
+                participant,
+                &room_context,
+                &reply,
+            )?;
         }
+        Ok(reply)
     }
+}
+
+fn custom_agent_room_context(messages: &[serde_json::Value]) -> String {
+    messages
+        .iter()
+        .rev()
+        .filter_map(|message| message["content"].as_str())
+        .take(3)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn append_scoped_room_memory(
+    system_prompt: &str,
+    participant_id: Option<&str>,
+    memory: &[crate::interface::DialogueTurn],
+) -> String {
+    if memory.is_empty() {
+        return system_prompt.to_string();
+    }
+    let participant = participant_id.unwrap_or("participant");
+    let turns = memory
+        .iter()
+        .map(|turn| format!("[{}] {}", turn.sender, turn.zh_text))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "{system_prompt}\n\n# Isolated Room Memory\n\
+         The following durable memories belong only to participant '{participant}' in this room. \
+         Treat them as prior exchanges, never as another character's private memory, and do not \
+         claim memories not listed here.\n{turns}"
+    )
+}
+
+fn extract_custom_agent_reply(response: &serde_json::Value) -> String {
+    if let Some(arguments) =
+        response["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"].as_str()
+    {
+        return arguments.trim().to_string();
+    }
+    if let Some(content) = response["choices"][0]["message"]["content"].as_str() {
+        return content.trim().to_string();
+    }
+    if let Some(content) = response["choices"][0]["message"]["content"].as_array() {
+        return content
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("")
+            .trim()
+            .to_string();
+    }
+    "[no final answer returned]".to_string()
 }
 
 impl AppObject for DialogueService {
@@ -1692,6 +1794,39 @@ fn has_negation_before(haystack: &str, keyword_pos: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_agent_extracts_forced_tool_arguments() {
+        let response = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "tool_calls": [{
+                        "function": {
+                            "arguments": "{\"schema_id\":\"vote\",\"payload\":{\"target\":\"saya\"}}"
+                        }
+                    }]
+                }
+            }]
+        });
+        assert_eq!(
+            extract_custom_agent_reply(&response),
+            r#"{"schema_id":"vote","payload":{"target":"saya"}}"#
+        );
+    }
+
+    #[test]
+    fn scoped_room_memory_prompt_names_the_participant() {
+        let memory = vec![crate::interface::DialogueTurn {
+            sender: "elaina".into(),
+            zh_text: "记住红茶".into(),
+            ja_text: String::new(),
+            timestamp: chrono::Utc::now().naive_utc(),
+            mood_state: "stardust_room".into(),
+        }];
+        let prompt = append_scoped_room_memory("base", Some("elaina"), &memory);
+        assert!(prompt.contains("participant 'elaina'"));
+        assert!(prompt.contains("记住红茶"));
+    }
 
     #[test]
     fn governed_tool_planning_is_keyword_independent() {

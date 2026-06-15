@@ -90,6 +90,8 @@ pub struct WerewolfState {
     pub witch_poison_available: bool,
     pub last_guarded_target: Option<String>,
     pub pending_hunter: Option<String>,
+    #[serde(default)]
+    pub pending_actions: BTreeMap<String, serde_json::Value>,
     pub last_deaths: Vec<String>,
     pub last_vote_tally: BTreeMap<String, u32>,
     pub winner: Option<String>,
@@ -130,6 +132,7 @@ impl WerewolfState {
             witch_poison_available: true,
             last_guarded_target: None,
             pending_hunter: None,
+            pending_actions: BTreeMap::new(),
             last_deaths: Vec::new(),
             last_vote_tally: BTreeMap::new(),
             winner: None,
@@ -153,14 +156,40 @@ impl WerewolfState {
             .collect()
     }
 
-    fn first_living_matching(
-        &self,
-        mut predicate: impl FnMut(&str, WerewolfRole) -> bool,
-    ) -> Option<String> {
-        self.setup.players.iter().find_map(|id| {
-            let role = self.role(id)?;
-            (self.is_alive(id) && predicate(id, role)).then(|| id.clone())
-        })
+    fn required_actor_ids(&self) -> Vec<String> {
+        match self.phase {
+            WerewolfPhase::Night => [
+                WerewolfRole::Wolf,
+                WerewolfRole::Seer,
+                WerewolfRole::Guard,
+                WerewolfRole::Witch,
+            ]
+            .into_iter()
+            .flat_map(|role| {
+                self.setup
+                    .players
+                    .iter()
+                    .filter(move |id| self.is_alive(id) && self.role(id) == Some(role))
+                    .cloned()
+            })
+            .collect(),
+            WerewolfPhase::DayVote => self.living_ids(),
+            WerewolfPhase::HunterShot => self.pending_hunter.iter().cloned().collect(),
+            WerewolfPhase::Finished => Vec::new(),
+        }
+    }
+
+    fn remaining_actor_ids(&self) -> Vec<String> {
+        self.required_actor_ids()
+            .into_iter()
+            .filter(|id| !self.pending_actions.contains_key(id))
+            .collect()
+    }
+
+    fn has_all_required_actions(&self) -> bool {
+        self.required_actor_ids()
+            .iter()
+            .all(|id| self.pending_actions.contains_key(id))
     }
 }
 
@@ -285,6 +314,7 @@ impl WerewolfCartridge {
             .or_else(|| value.get("last_guarded_target"))
             .and_then(serde_json::Value::as_str)
             .map(str::to_string);
+        state.pending_actions.clear();
         if state.phase == WerewolfPhase::HunterShot {
             let hunter = state
                 .roles
@@ -362,16 +392,16 @@ impl WerewolfCartridge {
     }
 
     fn apply_night(&self, input: TransitionInput, mut state: WerewolfState) -> TransitionOutput {
-        let user_role = state.role(USER_ID).expect("Werewolf setup has user role");
-        let user_alive = state.is_alive(USER_ID);
-        let payload = &input.action.intent.payload;
-        let mut events = Vec::new();
+        let actor = input.action.intent.actor.as_str();
+        state
+            .pending_actions
+            .insert(actor.to_string(), input.action.intent.payload.clone());
+        if !state.has_all_required_actions() {
+            return TransitionOutput::new(self.envelope(&state));
+        }
 
-        let wolf_target = if user_alive && user_role == WerewolfRole::Wolf {
-            payload_target(payload)
-        } else {
-            state.first_living_matching(|_, role| role != WerewolfRole::Wolf)
-        };
+        let mut events = Vec::new();
+        let wolf_target = wolf_target_from_submissions(&state);
         if let Some(target) = &wolf_target {
             events.push(CartridgeEvent::new(
                 "wolf_target_selected",
@@ -380,28 +410,27 @@ impl WerewolfCartridge {
             ));
         }
 
-        if user_alive && user_role == WerewolfRole::Seer {
-            if let Some(target) = payload_target(payload) {
+        for (seer, payload) in role_submissions(&state, WerewolfRole::Seer) {
+            if let Some(target) = payload_target(&payload) {
                 let role = state.role(&target).expect("validated inspection target");
                 state.inspections.insert(target.clone(), role);
                 events.push(CartridgeEvent::new(
                     "inspection_result",
                     serde_json::json!({"target": target, "is_wolf": role == WerewolfRole::Wolf}),
-                    VisibilityScope::Participant(ParticipantId::new(USER_ID)),
+                    VisibilityScope::Participant(ParticipantId::new(seer)),
                 ));
             }
         }
 
-        let guarded_target = if user_alive && user_role == WerewolfRole::Guard {
-            payload_target(payload)
-        } else {
-            state.first_living_matching(|id, role| {
-                role != WerewolfRole::Wolf && Some(id) != state.last_guarded_target.as_deref()
-            })
-        };
+        let guarded_target = role_submissions(&state, WerewolfRole::Guard)
+            .into_iter()
+            .find_map(|(_, payload)| payload_target(&payload));
         let mut saved_target = None;
         let mut poison_target = None;
-        if user_alive && user_role == WerewolfRole::Witch {
+        if let Some((_, payload)) = role_submissions(&state, WerewolfRole::Witch)
+            .into_iter()
+            .next()
+        {
             if payload
                 .get("save")
                 .and_then(serde_json::Value::as_bool)
@@ -434,6 +463,7 @@ impl WerewolfCartridge {
             kill(&mut state, target, &mut deaths);
         }
         state.last_guarded_target = guarded_target;
+        state.pending_actions.clear();
         state.last_deaths = deaths.clone();
         state.last_vote_tally.clear();
         events.push(CartridgeEvent::new(
@@ -443,14 +473,11 @@ impl WerewolfCartridge {
         ));
 
         if let Some(hunter) = dead_hunter(&state, &deaths) {
-            if hunter == USER_ID {
-                state.phase = WerewolfPhase::HunterShot;
-                state.pending_hunter = Some(hunter);
-                return TransitionOutput::new(self.envelope(&state))
-                    .with_events(events)
-                    .with_window_changes(Self::close_window());
-            }
-            scripted_hunter_shot(&mut state, &mut events, &hunter);
+            state.phase = WerewolfPhase::HunterShot;
+            state.pending_hunter = Some(hunter);
+            return TransitionOutput::new(self.envelope(&state))
+                .with_events(events)
+                .with_window_changes(Self::close_window());
         }
 
         if let Some(winner) = winner(&state) {
@@ -463,20 +490,21 @@ impl WerewolfCartridge {
     }
 
     fn apply_vote(&self, input: TransitionInput, mut state: WerewolfState) -> TransitionOutput {
-        let user_target = (input.action.intent.schema_id == "vote")
-            .then(|| payload_target(&input.action.intent.payload))
-            .flatten();
-        let mut votes = BTreeMap::new();
-        for voter in state.living_ids() {
-            let target = if voter == USER_ID {
-                user_target.clone()
-            } else {
-                scripted_vote(&state, &voter)
-            };
-            if let Some(target) = target {
-                votes.insert(voter, target);
-            }
+        let actor = input.action.intent.actor.as_str();
+        state
+            .pending_actions
+            .insert(actor.to_string(), input.action.intent.payload.clone());
+        if !state.has_all_required_actions() {
+            return TransitionOutput::new(self.envelope(&state));
         }
+
+        let votes = state
+            .pending_actions
+            .iter()
+            .filter_map(|(voter, payload)| {
+                payload_target(payload).map(|target| (voter.clone(), target))
+            })
+            .collect::<BTreeMap<_, _>>();
         let mut tally = BTreeMap::new();
         for target in votes.values() {
             *tally.entry(target.clone()).or_insert(0) += 1;
@@ -491,23 +519,21 @@ impl WerewolfCartridge {
         if let Some(victim) = &victim {
             kill(&mut state, victim, &mut deaths);
         }
+        state.pending_actions.clear();
         state.last_deaths = deaths.clone();
         state.last_vote_tally = tally.clone();
-        let mut events = vec![CartridgeEvent::new(
+        let events = vec![CartridgeEvent::new(
             "vote_resolved",
             serde_json::json!({"votes": votes, "tally": tally, "victim": victim}),
             VisibilityScope::Public,
         )];
 
         if let Some(hunter) = dead_hunter(&state, &deaths) {
-            if hunter == USER_ID {
-                state.phase = WerewolfPhase::HunterShot;
-                state.pending_hunter = Some(hunter);
-                return TransitionOutput::new(self.envelope(&state))
-                    .with_events(events)
-                    .with_window_changes(Self::close_window());
-            }
-            scripted_hunter_shot(&mut state, &mut events, &hunter);
+            state.phase = WerewolfPhase::HunterShot;
+            state.pending_hunter = Some(hunter);
+            return TransitionOutput::new(self.envelope(&state))
+                .with_events(events)
+                .with_window_changes(Self::close_window());
         }
         if let Some(winner) = winner(&state) {
             return self.finish_output(state, winner, events);
@@ -524,6 +550,7 @@ impl WerewolfCartridge {
         input: TransitionInput,
         mut state: WerewolfState,
     ) -> TransitionOutput {
+        let hunter = input.action.intent.actor.as_str().to_string();
         let target = payload_target(&input.action.intent.payload).expect("validated hunter target");
         let mut deaths = Vec::new();
         kill(&mut state, &target, &mut deaths);
@@ -531,7 +558,7 @@ impl WerewolfCartridge {
         state.last_deaths = deaths;
         let events = vec![CartridgeEvent::new(
             "hunter_shot",
-            serde_json::json!({"hunter": USER_ID, "target": target}),
+            serde_json::json!({"hunter": hunter, "target": target}),
             VisibilityScope::Public,
         )];
         if let Some(winner) = winner(&state) {
@@ -565,7 +592,7 @@ impl Cartridge for WerewolfCartridge {
         vec![
             ActionSchema::new(
                 "night_action",
-                "Submit the user's role-specific night action",
+                "Submit this participant's role-specific sealed night action",
                 serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -582,12 +609,89 @@ impl Cartridge for WerewolfCartridge {
                 "Hunter shoots one living player after death",
                 target_schema(),
             ),
-            ActionSchema::new(
-                "advance",
-                "Advance scripted controllers while the user is dead",
-                serde_json::json!({"type": "object", "additionalProperties": false}),
-            ),
         ]
+    }
+
+    fn action_schemas_for(
+        &self,
+        participant: &ParticipantId,
+        envelope: &StateEnvelope,
+    ) -> Vec<ActionSchema> {
+        let Ok(state) = self.state(envelope) else {
+            return Vec::new();
+        };
+        let actor = participant.as_str();
+        if !state.remaining_actor_ids().iter().any(|id| id == actor) {
+            return Vec::new();
+        }
+
+        match state.phase {
+            WerewolfPhase::Night => match state.role(actor) {
+                Some(WerewolfRole::Wolf) => vec![ActionSchema::new(
+                    "night_action",
+                    "Choose one living non-wolf target",
+                    target_schema_for(legal_targets(&state, actor, false, true, None)),
+                )],
+                Some(WerewolfRole::Seer) => vec![ActionSchema::new(
+                    "night_action",
+                    "Inspect one other living participant",
+                    target_schema_for(legal_targets(&state, actor, false, false, None)),
+                )],
+                Some(WerewolfRole::Guard) => vec![ActionSchema::new(
+                    "night_action",
+                    "Protect one living participant except the previous protected target",
+                    target_schema_for(legal_targets(
+                        &state,
+                        actor,
+                        true,
+                        false,
+                        state.last_guarded_target.as_deref(),
+                    )),
+                )],
+                Some(WerewolfRole::Witch) => {
+                    let poison_targets = legal_targets(&state, actor, false, false, None);
+                    let can_save = state.witch_save_available
+                        && wolf_target_from_submissions(&state).is_some();
+                    vec![ActionSchema::new(
+                        "night_action",
+                        "Choose whether to use the save potion and optionally poison one target",
+                        serde_json::json!({
+                            "type": "object",
+                            "required": ["save", "poison_target"],
+                            "properties": {
+                                "save": {
+                                    "type": "boolean",
+                                    "enum": if can_save { vec![false, true] } else { vec![false] }
+                                },
+                                "poison_target": if state.witch_poison_available {
+                                    serde_json::json!({
+                                        "anyOf": [
+                                            {"type": "string", "enum": poison_targets},
+                                            {"type": "null"}
+                                        ]
+                                    })
+                                } else {
+                                    serde_json::json!({"type": "null"})
+                                }
+                            },
+                            "additionalProperties": false
+                        }),
+                    )]
+                }
+                Some(WerewolfRole::Hunter | WerewolfRole::Villager) | None => Vec::new(),
+            },
+            WerewolfPhase::DayVote => vec![ActionSchema::new(
+                "vote",
+                "Vote to eliminate one other living participant",
+                target_schema_for(legal_targets(&state, actor, false, false, None)),
+            )],
+            WerewolfPhase::HunterShot => vec![ActionSchema::new(
+                "hunter_shoot",
+                "Shoot one living participant",
+                target_schema_for(legal_targets(&state, actor, false, false, None)),
+            )],
+            WerewolfPhase::Finished => Vec::new(),
+        }
     }
 
     fn membership_policy(&self) -> MembershipPolicy {
@@ -603,23 +707,23 @@ impl Cartridge for WerewolfCartridge {
             return Vec::new();
         };
         let (mode, schemas) = match state.phase {
-            WerewolfPhase::Night if state.is_alive(USER_ID) => {
-                (WindowMode::SimultaneousSealed, vec!["night_action".into()])
-            }
-            WerewolfPhase::Night | WerewolfPhase::DayVote => {
-                if state.is_alive(USER_ID) {
-                    (WindowMode::SimultaneousSealed, vec!["vote".into()])
-                } else {
-                    (WindowMode::Sequential, vec!["advance".into()])
-                }
-            }
+            WerewolfPhase::Night => (WindowMode::SimultaneousSealed, vec!["night_action".into()]),
+            WerewolfPhase::DayVote => (WindowMode::SimultaneousSealed, vec!["vote".into()]),
             WerewolfPhase::HunterShot => (WindowMode::Reaction, vec!["hunter_shoot".into()]),
             WerewolfPhase::Finished => return Vec::new(),
         };
+        let participants = state
+            .remaining_actor_ids()
+            .into_iter()
+            .map(ParticipantId::new)
+            .collect::<Vec<_>>();
+        if participants.is_empty() {
+            return Vec::new();
+        }
         vec![ActionWindow::new(
             WEREWOLF_WINDOW_ID,
             mode,
-            vec![ParticipantId::new(USER_ID)],
+            participants,
             schemas,
         )]
     }
@@ -639,6 +743,88 @@ impl Cartridge for WerewolfCartridge {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn presentation_status(
+        &self,
+        participant: &ParticipantId,
+        envelope: &StateEnvelope,
+    ) -> serde_json::Value {
+        let Ok(state) = self.state(envelope) else {
+            return serde_json::Value::Null;
+        };
+        let actor = participant.as_str();
+        let waiting_for = state.remaining_actor_ids();
+        let user_action_required = waiting_for.iter().any(|id| id == actor);
+        let (phase, headline, guidance) = match state.phase {
+            WerewolfPhase::Night => (
+                "night",
+                if user_action_required {
+                    "现在轮到你进行夜间行动"
+                } else {
+                    "夜幕降临，正在等待夜间角色"
+                },
+                match state.role(actor) {
+                    Some(WerewolfRole::Hunter | WerewolfRole::Villager) => {
+                        "你本阶段没有主动能力，无需提交空行动。"
+                    }
+                    _ if user_action_required => "请按你的真实身份选择一个合法行动。",
+                    _ => "其他角色将按权威行动顺序独立提交决定。",
+                },
+            ),
+            WerewolfPhase::DayVote => (
+                "day_vote",
+                if user_action_required {
+                    "现在轮到你提交放逐票"
+                } else {
+                    "白天投票正在进行"
+                },
+                if user_action_required {
+                    "从仍存活的其他玩家中选择一人。"
+                } else {
+                    "正在等待其他存活角色完成投票。"
+                },
+            ),
+            WerewolfPhase::HunterShot => (
+                "hunter_shot",
+                if user_action_required {
+                    "猎人的最后一枪由你决定"
+                } else {
+                    "正在等待猎人发动最后一枪"
+                },
+                if user_action_required {
+                    "选择一名仍存活的玩家带走。"
+                } else {
+                    "猎人行动完成后，对局会继续结算。"
+                },
+            ),
+            WerewolfPhase::Finished => ("finished", "对局已经结束", "全部身份与胜负结果已经公开。"),
+        };
+        let last_resolution = if state.phase == WerewolfPhase::Finished {
+            state.winner.as_deref().map(|winner| {
+                if winner == "good" {
+                    "好人阵营获胜".to_string()
+                } else {
+                    "狼人阵营获胜".to_string()
+                }
+            })
+        } else if !state.last_deaths.is_empty() {
+            Some(format!("最近出局：{}", state.last_deaths.join("、")))
+        } else if !state.last_vote_tally.is_empty() {
+            Some("上一轮投票无人出局".to_string())
+        } else {
+            None
+        };
+
+        serde_json::json!({
+            "round": state.round,
+            "phase": phase,
+            "headline": headline,
+            "guidance": guidance,
+            "user_action_required": user_action_required,
+            "waiting_for": waiting_for,
+            "last_resolution": last_resolution,
+        })
     }
 
     fn participant_teams(&self, participant: &ParticipantId, state: &StateEnvelope) -> Vec<TeamId> {
@@ -685,9 +871,7 @@ impl Cartridge for WerewolfCartridge {
             .unwrap_or_default();
         let night_victim = (role == Some(WerewolfRole::Witch)
             && state.phase == WerewolfPhase::Night)
-            .then(|| {
-                state.first_living_matching(|_, target_role| target_role != WerewolfRole::Wolf)
-            })
+            .then(|| wolf_target_from_submissions(&state))
             .flatten();
         serde_json::json!({
             "variant": state.setup.variant,
@@ -714,28 +898,22 @@ impl Cartridge for WerewolfCartridge {
 
     fn validate_action(&self, input: &TransitionInput) -> Result<(), String> {
         let state = self.state(input.state)?;
-        if input.action.intent.actor.as_str() != USER_ID {
-            return Err(
-                "V6.1 local product scope accepts direct actions only from the user".into(),
-            );
+        let actor = input.action.intent.actor.as_str();
+        if !state.setup.players.iter().any(|id| id == actor) {
+            return Err(format!("unknown Werewolf participant '{actor}'"));
         }
         let schema = input.action.intent.schema_id.as_str();
         match (state.phase, schema) {
-            (WerewolfPhase::Night, "advance") | (WerewolfPhase::DayVote, "advance")
-                if !state.is_alive(USER_ID) =>
-            {
-                Ok(())
+            (WerewolfPhase::Night, "night_action") if state.is_alive(actor) => {
+                validate_night_payload(&state, actor, &input.action.intent.payload)
             }
-            (WerewolfPhase::Night, "night_action") if state.is_alive(USER_ID) => {
-                validate_night_payload(&state, &input.action.intent.payload)
-            }
-            (WerewolfPhase::DayVote, "vote") if state.is_alive(USER_ID) => {
-                validate_target(&state, &input.action.intent.payload, false, false)
+            (WerewolfPhase::DayVote, "vote") if state.is_alive(actor) => {
+                validate_target(&state, actor, &input.action.intent.payload, false, false)
             }
             (WerewolfPhase::HunterShot, "hunter_shoot")
-                if state.pending_hunter.as_deref() == Some(USER_ID) =>
+                if state.pending_hunter.as_deref() == Some(actor) =>
             {
-                validate_target(&state, &input.action.intent.payload, false, false)
+                validate_target(&state, actor, &input.action.intent.payload, false, false)
             }
             _ => Err(format!(
                 "action '{schema}' is not legal during {:?}",
@@ -774,6 +952,36 @@ fn target_schema() -> serde_json::Value {
     })
 }
 
+fn target_schema_for(targets: Vec<String>) -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "required": ["target"],
+        "properties": {
+            "target": {
+                "type": "string",
+                "enum": targets
+            }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn legal_targets(
+    state: &WerewolfState,
+    actor: &str,
+    allow_self: bool,
+    require_non_wolf: bool,
+    excluded_target: Option<&str>,
+) -> Vec<String> {
+    state
+        .living_ids()
+        .into_iter()
+        .filter(|target| allow_self || target != actor)
+        .filter(|target| !require_non_wolf || state.role(target) != Some(WerewolfRole::Wolf))
+        .filter(|target| excluded_target != Some(target.as_str()))
+        .collect()
+}
+
 fn role_variant(role: WerewolfRole) -> &'static str {
     match role {
         WerewolfRole::Wolf => "wolf",
@@ -806,6 +1014,7 @@ fn payload_target(payload: &serde_json::Value) -> Option<String> {
 
 fn validate_target(
     state: &WerewolfState,
+    actor: &str,
     payload: &serde_json::Value,
     allow_self: bool,
     require_non_wolf: bool,
@@ -814,8 +1023,8 @@ fn validate_target(
     if !state.is_alive(&target) {
         return Err(format!("target '{target}' is not alive"));
     }
-    if !allow_self && target == USER_ID {
-        return Err("target cannot be the user".into());
+    if !allow_self && target == actor {
+        return Err("target cannot be the acting participant".into());
     }
     if require_non_wolf && state.role(&target) == Some(WerewolfRole::Wolf) {
         return Err("wolves cannot target a wolf teammate".into());
@@ -825,13 +1034,14 @@ fn validate_target(
 
 fn validate_night_payload(
     state: &WerewolfState,
+    actor: &str,
     payload: &serde_json::Value,
 ) -> Result<(), String> {
-    match state.role(USER_ID).expect("Werewolf setup has user role") {
-        WerewolfRole::Wolf => validate_target(state, payload, false, true),
-        WerewolfRole::Seer => validate_target(state, payload, false, false),
+    match state.role(actor).expect("Werewolf setup has actor role") {
+        WerewolfRole::Wolf => validate_target(state, actor, payload, false, true),
+        WerewolfRole::Seer => validate_target(state, actor, payload, false, false),
         WerewolfRole::Guard => {
-            validate_target(state, payload, true, false)?;
+            validate_target(state, actor, payload, true, false)?;
             if payload_target(payload).as_deref() == state.last_guarded_target.as_deref() {
                 return Err("guard cannot protect the same target on consecutive nights".into());
             }
@@ -852,13 +1062,19 @@ fn validate_night_payload(
                 if !state.witch_poison_available {
                     return Err("witch poison has already been used".into());
                 }
-                if !state.is_alive(target) || target == USER_ID {
+                if !state.is_alive(target) || target == actor {
                     return Err("witch poison target must be another living player".into());
                 }
             }
             Ok(())
         }
-        WerewolfRole::Hunter | WerewolfRole::Villager => Ok(()),
+        WerewolfRole::Hunter | WerewolfRole::Villager => {
+            if payload.as_object().is_some_and(serde_json::Map::is_empty) {
+                Ok(())
+            } else {
+                Err("this role has no night action and must submit an empty payload".into())
+            }
+        }
     }
 }
 
@@ -876,35 +1092,38 @@ fn dead_hunter(state: &WerewolfState, deaths: &[String]) -> Option<String> {
         .cloned()
 }
 
-fn scripted_hunter_shot(state: &mut WerewolfState, events: &mut Vec<CartridgeEvent>, hunter: &str) {
-    let target = state
-        .first_living_matching(|_, role| role == WerewolfRole::Wolf)
-        .or_else(|| state.first_living_matching(|id, _| id != hunter));
-    if let Some(target) = target {
-        let mut deaths = Vec::new();
-        kill(state, &target, &mut deaths);
-        state.last_deaths.extend(deaths);
-        events.push(CartridgeEvent::new(
-            "hunter_shot",
-            serde_json::json!({"hunter": hunter, "target": target}),
-            VisibilityScope::Public,
-        ));
-    }
+fn role_submissions(state: &WerewolfState, role: WerewolfRole) -> Vec<(String, serde_json::Value)> {
+    state
+        .setup
+        .players
+        .iter()
+        .filter_map(|id| {
+            (state.is_alive(id) && state.role(id) == Some(role))
+                .then(|| {
+                    state
+                        .pending_actions
+                        .get(id)
+                        .map(|payload| (id.clone(), payload.clone()))
+                })
+                .flatten()
+        })
+        .collect()
 }
 
-fn scripted_vote(state: &WerewolfState, voter: &str) -> Option<String> {
-    let role = state.role(voter)?;
-    if role == WerewolfRole::Wolf {
-        state.first_living_matching(|id, target_role| {
-            id != voter && target_role != WerewolfRole::Wolf
-        })
-    } else {
-        state
-            .first_living_matching(|id, target_role| {
-                id != voter && target_role == WerewolfRole::Wolf
-            })
-            .or_else(|| state.first_living_matching(|id, _| id != voter))
+fn wolf_target_from_submissions(state: &WerewolfState) -> Option<String> {
+    let mut tally = BTreeMap::<String, u32>::new();
+    for (_, payload) in role_submissions(state, WerewolfRole::Wolf) {
+        if let Some(target) = payload_target(&payload) {
+            *tally.entry(target).or_insert(0) += 1;
+        }
     }
+    let max = tally.values().copied().max()?;
+    state
+        .setup
+        .players
+        .iter()
+        .find(|id| tally.get(*id).copied() == Some(max))
+        .cloned()
 }
 
 fn winner(state: &WerewolfState) -> Option<&'static str> {
@@ -938,18 +1157,83 @@ mod tests {
     use super::*;
     use crate::domain::activity::{ActionIntent, LogicalTime, ValidatedAction};
 
-    fn input<'a>(
+    fn input_for<'a>(
         state: &'a StateEnvelope,
+        actor: &str,
         schema: &str,
         payload: serde_json::Value,
     ) -> (ValidatedAction, StateEnvelope) {
         let action = ValidatedAction::new(
             "test_action",
-            ActionIntent::new(schema, USER_ID, payload),
+            ActionIntent::new(schema, actor, payload),
             WEREWOLF_WINDOW_ID,
             LogicalTime::new(0),
         );
         (action, state.clone())
+    }
+
+    fn input<'a>(
+        state: &'a StateEnvelope,
+        schema: &str,
+        payload: serde_json::Value,
+    ) -> (ValidatedAction, StateEnvelope) {
+        input_for(state, USER_ID, schema, payload)
+    }
+
+    fn night_payload(state: &WerewolfState, actor: &str) -> serde_json::Value {
+        match state.role(actor).unwrap() {
+            WerewolfRole::Wolf => {
+                let target = state
+                    .living_ids()
+                    .into_iter()
+                    .find(|id| state.role(id) != Some(WerewolfRole::Wolf))
+                    .unwrap();
+                serde_json::json!({"target": target})
+            }
+            WerewolfRole::Seer => {
+                let target = state
+                    .living_ids()
+                    .into_iter()
+                    .find(|id| id != actor)
+                    .unwrap();
+                serde_json::json!({"target": target})
+            }
+            WerewolfRole::Witch => {
+                serde_json::json!({"save": false, "poison_target": null})
+            }
+            WerewolfRole::Guard => serde_json::json!({"target": actor}),
+            WerewolfRole::Hunter | WerewolfRole::Villager => serde_json::json!({}),
+        }
+    }
+
+    fn fill_other_night_actions(state: &mut WerewolfState, except: &str) {
+        for actor in state.living_ids() {
+            if actor != except {
+                state
+                    .pending_actions
+                    .insert(actor.clone(), night_payload(state, &actor));
+            }
+        }
+    }
+
+    fn fill_other_votes(state: &mut WerewolfState, except: &str, preferred: &str) {
+        for actor in state.living_ids() {
+            if actor == except {
+                continue;
+            }
+            let target = if preferred != actor && state.is_alive(preferred) {
+                preferred.to_string()
+            } else {
+                state
+                    .living_ids()
+                    .into_iter()
+                    .find(|id| id != &actor)
+                    .unwrap()
+            };
+            state
+                .pending_actions
+                .insert(actor, serde_json::json!({"target": target}));
+        }
     }
 
     #[test]
@@ -971,6 +1255,11 @@ mod tests {
         let cartridge = WerewolfCartridge::standard_7(WerewolfRole::Hunter);
         let night = cartridge.action_windows_for_state(&cartridge.initial_state());
         assert_eq!(night[0].mode, WindowMode::SimultaneousSealed);
+        assert_eq!(night[0].participants.len(), 5);
+        assert!(!night[0]
+            .participants
+            .iter()
+            .any(|participant| participant.as_str() == USER_ID));
 
         let mut state = cartridge.initial_state.clone();
         state.phase = WerewolfPhase::HunterShot;
@@ -983,7 +1272,9 @@ mod tests {
     #[test]
     fn night_action_envelope_is_public_while_secret_events_stay_scoped() {
         let cartridge = WerewolfCartridge::standard_7(WerewolfRole::Seer);
-        let state = cartridge.initial_state();
+        let mut raw_state = cartridge.initial_state.clone();
+        fill_other_night_actions(&mut raw_state, USER_ID);
+        let state = cartridge.envelope(&raw_state);
         let target = cartridge
             .initial_state
             .roles
@@ -1033,7 +1324,9 @@ mod tests {
     #[test]
     fn seer_night_projection_reveals_only_inspection() {
         let cartridge = WerewolfCartridge::standard_7(WerewolfRole::Seer);
-        let state = cartridge.initial_state();
+        let mut raw_state = cartridge.initial_state.clone();
+        fill_other_night_actions(&mut raw_state, USER_ID);
+        let state = cartridge.envelope(&raw_state);
         let target = cartridge
             .initial_state
             .roles
@@ -1124,6 +1417,7 @@ mod tests {
             }
         }
         state.phase = WerewolfPhase::DayVote;
+        fill_other_votes(&mut state, USER_ID, &last_wolf);
         let envelope = cartridge.envelope(&state);
         let (action, state) = input(&envelope, "vote", serde_json::json!({"target": last_wolf}));
         let output = cartridge.apply(TransitionInput::new(
@@ -1138,5 +1432,84 @@ mod tests {
             cartridge.state(&output.new_state).unwrap().phase,
             WerewolfPhase::Finished
         );
+    }
+
+    #[test]
+    fn sealed_night_waits_for_every_living_participant() {
+        let cartridge = WerewolfCartridge::standard_7(WerewolfRole::Villager);
+        let state = cartridge.initial_state();
+        let actor = cartridge
+            .initial_state
+            .roles
+            .iter()
+            .find_map(|(id, role)| (*role == WerewolfRole::Wolf).then(|| id.clone()))
+            .unwrap();
+        let payload = night_payload(&cartridge.initial_state, &actor);
+        let (action, state) = input_for(&state, &actor, "night_action", payload);
+        let output = cartridge.apply(TransitionInput::new(
+            &action,
+            &state,
+            &[],
+            LogicalTime::new(0),
+        ));
+        let pending = cartridge.state(&output.new_state).unwrap();
+
+        assert_eq!(pending.phase, WerewolfPhase::Night);
+        assert_eq!(pending.pending_actions.len(), 1);
+        assert!(output.cartridge_events.is_empty());
+        let window = cartridge.action_windows_for_state(&output.new_state);
+        assert_eq!(window[0].participants.len(), 4);
+        assert!(!window[0].participants.iter().any(|id| id.as_str() == actor));
+    }
+
+    #[test]
+    fn participant_specific_schema_enumerates_only_legal_targets() {
+        let cartridge = WerewolfCartridge::standard_7(WerewolfRole::Wolf);
+        let state = cartridge.initial_state();
+        let schemas = cartridge.action_schemas_for(&ParticipantId::new(USER_ID), &state);
+        assert_eq!(schemas.len(), 1);
+        let targets = schemas[0].payload_schema["properties"]["target"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(!targets.iter().any(|target| target == USER_ID));
+        for wolf in cartridge
+            .initial_state
+            .roles
+            .iter()
+            .filter_map(|(id, role)| (*role == WerewolfRole::Wolf).then_some(id))
+        {
+            assert!(!targets.iter().any(|target| target == wolf));
+        }
+    }
+
+    #[test]
+    fn non_user_hunter_receives_authoritative_reaction_window() {
+        let cartridge = WerewolfCartridge::standard_7(WerewolfRole::Villager);
+        let mut state = cartridge.initial_state.clone();
+        let hunter = state
+            .roles
+            .iter()
+            .find_map(|(id, role)| (*role == WerewolfRole::Hunter).then(|| id.clone()))
+            .unwrap();
+        state.phase = WerewolfPhase::HunterShot;
+        state.alive.insert(hunter.clone(), false);
+        state.pending_hunter = Some(hunter.clone());
+        let envelope = cartridge.envelope(&state);
+
+        let window = cartridge.action_windows_for_state(&envelope);
+        assert_eq!(window[0].participants, vec![ParticipantId::new(&hunter)]);
+        let target = state
+            .living_ids()
+            .into_iter()
+            .find(|id| id != &hunter)
+            .unwrap();
+        let (action, state) = input_for(
+            &envelope,
+            &hunter,
+            "hunter_shoot",
+            serde_json::json!({"target": target}),
+        );
+        let transition = TransitionInput::new(&action, &state, &[], LogicalTime::new(0));
+        assert!(cartridge.validate_action(&transition).is_ok());
     }
 }

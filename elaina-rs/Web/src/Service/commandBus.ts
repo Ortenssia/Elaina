@@ -769,6 +769,9 @@ export interface CustomAgentRequest {
   model: string;
   system_prompt: string;
   messages: CustomAgentMessage[];
+  output_schema?: Record<string, unknown>;
+  conversation_id?: string;
+  participant_id?: string;
 }
 
 export interface VisionAnalyzePayload {

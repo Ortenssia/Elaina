@@ -11,11 +11,12 @@ pub mod maintenance;
 pub mod profile_builder;
 pub mod semantic_retriever;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::domain::memory::scheduler::WorkingMemoryBudget;
 use crate::infra::database::MemoryRepo;
@@ -23,7 +24,7 @@ use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
-    ObjectMetadata, ObjectType,
+    DialogueTurn, ObjectMetadata, ObjectType,
 };
 use crate::Result;
 
@@ -114,6 +115,57 @@ impl MemoryService {
         .await
     }
 
+    pub fn get_scoped_room_memory(
+        &self,
+        conversation_id: &str,
+        participant_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<DialogueTurn>> {
+        let session_id = scoped_room_session_id(conversation_id, participant_id);
+        let mut turns = self
+            .repo
+            .get_recent_dialogue_turns(limit.max(1), &session_id)?;
+        if !query.trim().is_empty() {
+            turns.extend(
+                self.repo
+                    .search_dialogue_history(query, limit.max(1), &session_id)?,
+            );
+        }
+
+        let mut seen = HashSet::new();
+        turns.retain(|turn| {
+            seen.insert(format!(
+                "{}\0{}\0{}\0{}",
+                turn.timestamp, turn.sender, turn.zh_text, turn.ja_text
+            ))
+        });
+        turns.sort_by_key(|turn| turn.timestamp);
+        if turns.len() > limit {
+            turns.drain(0..turns.len() - limit);
+        }
+        Ok(turns)
+    }
+
+    pub fn record_scoped_room_exchange(
+        &self,
+        conversation_id: &str,
+        participant_id: &str,
+        room_context: &str,
+        participant_reply: &str,
+    ) -> Result<()> {
+        let session_id = scoped_room_session_id(conversation_id, participant_id);
+        self.repo
+            .add_dialogue_turn("room", room_context, "", "stardust_room", &session_id)?;
+        self.repo.add_dialogue_turn(
+            participant_id,
+            participant_reply,
+            "",
+            "stardust_room",
+            &session_id,
+        )
+    }
+
     /// Spawn async consolidation (fire-and-forget, replacing Python's threading.Thread).
     pub fn consolidate_async(
         self: &Arc<Self>,
@@ -192,6 +244,15 @@ impl MemoryService {
     }
 }
 
+fn scoped_room_session_id(conversation_id: &str, participant_id: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(conversation_id.trim().as_bytes());
+    digest.update([0]);
+    digest.update(participant_id.trim().as_bytes());
+    let hash = format!("{:x}", digest.finalize());
+    format!("stardust.room.{}", &hash[..24])
+}
+
 impl AppObject for MemoryService {
     fn metadata(&self) -> &ObjectMetadata {
         &self.metadata
@@ -217,5 +278,41 @@ impl Capability for MemoryService {
                 artifacts: Vec::new(),
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
+
+    #[test]
+    fn scoped_room_memory_isolated_by_participant() {
+        let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
+        let service = MemoryService::new(repo, HashMap::new(), RuntimeConfig::default());
+
+        service
+            .record_scoped_room_exchange(
+                "room-main",
+                "elaina",
+                "我喜欢红茶",
+                "我会记住你喜欢红茶。",
+            )
+            .unwrap();
+        service
+            .record_scoped_room_exchange("room-main", "saya", "我喜欢咖啡", "沙耶记住啦。")
+            .unwrap();
+
+        let elaina = service
+            .get_scoped_room_memory("room-main", "elaina", "红茶", 10)
+            .unwrap();
+        let saya = service
+            .get_scoped_room_memory("room-main", "saya", "咖啡", 10)
+            .unwrap();
+
+        assert!(elaina.iter().any(|turn| turn.zh_text.contains("红茶")));
+        assert!(!elaina.iter().any(|turn| turn.zh_text.contains("咖啡")));
+        assert!(saya.iter().any(|turn| turn.zh_text.contains("咖啡")));
+        assert!(!saya.iter().any(|turn| turn.zh_text.contains("红茶")));
     }
 }
