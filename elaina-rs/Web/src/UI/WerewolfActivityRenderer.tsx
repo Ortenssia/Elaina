@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { RendererProps } from "./StardustActivityPanel";
+import activityProtocol from "../Service/activityProtocol";
 
 type Role = "wolf" | "seer" | "witch" | "hunter" | "guard" | "villager";
 type Phase = "night" | "day_vote" | "hunter_shot" | "finished";
@@ -24,6 +25,8 @@ interface WerewolfProjection {
   last_deaths: string[];
   last_vote_tally: Record<string, number>;
   winner: string | null;
+  pending_night_actions: string[];
+  pending_votes: string[];
 }
 
 const roleLabels: Record<Role, string> = {
@@ -96,19 +99,104 @@ function isProjection(value: unknown): value is WerewolfProjection {
   return typeof value === "object" && value !== null && Array.isArray((value as WerewolfProjection).players);
 }
 
+
+function useWerewolfBotController(
+  instanceId: string,
+  state: WerewolfProjection | null,
+  activeWindow: any,
+  submitAction: (schemaId: string, payload: Record<string, unknown>, actorId?: string) => Promise<void>,
+  fetchAgentResponse?: (agentId: string, prompt: string, history: any[]) => Promise<string>
+) {
+  const processingBots = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!state || !activeWindow || !fetchAgentResponse || state.phase === "finished") return;
+
+    const requiredBots = activeWindow.participants.filter((p: string) => {
+      if (p === "user") return false;
+      if (state.phase === "night" && state.pending_night_actions?.includes(p)) return false;
+      if (state.phase === "day_vote" && state.pending_votes?.includes(p)) return false;
+      return true;
+    });
+
+    if (requiredBots.length === 0) return;
+
+    for (const bot of requiredBots) {
+      if (processingBots.current.has(bot)) continue;
+      processingBots.current.add(bot);
+      (async () => {
+        try {
+          const botView = await activityProtocol.getActivityView(instanceId, bot);
+          if (!botView) return;
+          const proj = botView.cartridge_projection as WerewolfProjection;
+          let schemaId = "";
+          let payload: any = {};
+          if (state.phase === "night") {
+            schemaId = "night_action";
+            const botRole = proj.user.role;
+            if (botRole === "wolf") {
+                const targets = proj.players.filter(p => p.alive && p.id !== bot && !proj.known_wolves.includes(p.id));
+                const targetId = targets[Math.floor(Math.random() * targets.length)]?.id;
+                if (targetId) payload = { target: targetId };
+            } else if (botRole === "seer") {
+                const targets = proj.players.filter(p => p.alive && p.id !== bot);
+                const targetId = targets[Math.floor(Math.random() * targets.length)]?.id;
+                if (targetId) payload = { target: targetId };
+            } else if (botRole === "guard") {
+                const targets = proj.players.filter(p => p.alive && p.id !== proj.guard?.last_guarded_target);
+                const targetId = targets[Math.floor(Math.random() * targets.length)]?.id;
+                if (targetId) payload = { target: targetId };
+            } else if (botRole === "witch") {
+                // simple witch logic: save if possible, no poison
+                payload = { save: proj.witch?.save_available && proj.night_victim !== null };
+            }
+          } else if (state.phase === "day_vote") {
+            schemaId = "vote";
+            const targets = proj.players.filter(p => p.alive && p.id !== bot);
+            const prompt = `你是星辰之屑角色 [${bot}]。现在是白天投票阶段。
+存活玩家: ${targets.map(t => t.id).join(', ')}。
+请输出你想放逐的玩家ID，只需要输出ID本身（比如 user 或者 elaina），不要包含任何其他字符。`;
+            const llmTarget = await fetchAgentResponse(bot, prompt, []);
+            const valid = targets.find(t => t.id.toLowerCase() === llmTarget.trim().toLowerCase());
+            payload = { target: valid ? valid.id : targets[Math.floor(Math.random() * targets.length)].id };
+          } else if (state.phase === "hunter_shot") {
+            schemaId = "hunter_shoot";
+            const targets = proj.players.filter(p => p.alive);
+            payload = { target: targets[Math.floor(Math.random() * targets.length)]?.id };
+          }
+          if (schemaId) {
+             await submitAction(schemaId, payload, bot);
+          }
+        } catch (e) {
+             console.error("Bot controller error for", bot, e);
+        } finally {
+          processingBots.current.delete(bot);
+        }
+      })();
+    }
+  }, [state?.phase, state?.round, state?.pending_night_actions?.length, state?.pending_votes?.length, activeWindow, fetchAgentResponse, submitAction, instanceId]);
+}
+
 export function WerewolfActivityRenderer({
+  instanceId,
   schemas,
   projection,
   submitAction,
   recentEvents,
+  activeWindow,
+  fetchAgentResponse,
 }: RendererProps) {
   const [target, setTarget] = useState("");
   const [save, setSave] = useState(false);
   const [poisonTarget, setPoisonTarget] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+
   const state = isProjection(projection) ? projection : null;
   const legal = useMemo(() => new Set(schemas.map((schema) => schema.id)), [schemas]);
+
+  useWerewolfBotController(instanceId, state, activeWindow, submitAction, fetchAgentResponse);
+
 
   useEffect(() => {
     setTarget("");
