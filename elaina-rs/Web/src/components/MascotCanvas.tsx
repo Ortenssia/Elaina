@@ -164,36 +164,90 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
+    ctx.imageSmoothingQuality = "medium";
 
     // PSD layers are stored back-to-front. Depth is for parallax only and must
     // never replace the authored layer stack.
-    const sortedLayers = [...layout.layers].sort((a, b) => a.z_index - b.z_index);
+    const visibleLayers = layout.layers.filter((layer) => layer.visible !== false);
+    const sortedLayers = [...visibleLayers].sort((a, b) => a.z_index - b.z_index);
 
     let faceDepth = 0.3568;
     let bodyDepth = 0.55;
-    for (const l of layout.layers) {
+    for (const l of visibleLayers) {
       if (l.name.toLowerCase().includes("face") || l.name.includes("脸")) {
         faceDepth = l.depth;
         break;
       }
     }
-    for (const l of layout.layers) {
+    for (const l of visibleLayers) {
       if (l.name.toLowerCase().includes("topwear") || l.name.includes("衣")) {
         bodyDepth = l.depth;
         break;
       }
     }
 
-    const render = () => {
-      const now = Date.now() / 1000;
+    const preparedLayers = sortedLayers.map((layer) => {
+      const nameLower = layer.name.toLowerCase().trim();
+      const isHair = nameLower.includes("hair") || nameLower.includes("发") || nameLower.includes("髪");
+      const isHeadKeyword = HEAD_KEYWORDS.some((keyword) => nameLower.includes(keyword));
+      const isBodyLayer = BODY_KEYWORDS.some((keyword) => nameLower.includes(keyword));
+      return {
+        layer,
+        isHair,
+        isBodyLayer,
+        isHeadLayer: isHeadKeyword || isHair,
+        isMouth: nameLower.includes("mouth") || nameLower.includes("嘴"),
+        isEyebrow: nameLower.includes("eyebrow") || nameLower.includes("眉"),
+        isEye:
+          (nameLower.includes("eyelash")
+            || nameLower.includes("irides")
+            || nameLower.includes("eyewhite")
+            || nameLower.includes("眼"))
+          && !nameLower.includes("eyebrow"),
+        isExactFace: nameLower === "face" || nameLower === "脸",
+        isFaceCandidate:
+          (nameLower.includes("face") || nameLower.includes("脸"))
+          && !nameLower.includes("shadow")
+          && !nameLower.includes("eyebrow")
+          && !nameLower.includes("eyelash"),
+        shiftDepth: isHair ? layer.depth : isHeadKeyword ? faceDepth : bodyDepth,
+        opacity: Math.max(0, Math.min(1, layer.opacity ?? 1)),
+        blendMode: canvasBlendMode(layer.blend_mode),
+      };
+    });
+
+    const characterBounds = visibleLayers.reduce(
+      (bounds, layer) => ({
+        minX: Math.min(bounds.minX, layer.x),
+        maxX: Math.max(bounds.maxX, layer.x + layer.width),
+        minY: Math.min(bounds.minY, layer.y),
+        maxY: Math.max(bounds.maxY, layer.y + layer.height),
+      }),
+      { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity },
+    );
+    const charWidth = characterBounds.maxX - characterBounds.minX;
+    const charHeight = characterBounds.maxY - characterBounds.minY;
+    const characterWidth = charWidth > 0 ? charWidth : layout.canvas_width;
+    const characterHeight = charHeight > 0 ? charHeight : layout.canvas_height;
+    const characterCenterX = characterBounds.minX + characterWidth / 2;
+    const characterCenterY = characterBounds.minY + characterHeight / 2;
+
+    let lastPaintAt = 0;
+    const render = (frameTime: number) => {
       const motion = updateMotion();
+      if (!motion.highFrequency && frameTime - lastPaintAt < 1000 / 30) {
+        animId = requestAnimationFrame(render);
+        return;
+      }
+      lastPaintAt = frameTime;
+
+      const now = Date.now() / 1000;
       const mood = moodRef.current;
 
       const rect = canvasRectRef.current ?? canvas.getBoundingClientRect();
-      // Cap DPR at 2: beyond that the extra pixels burden the 2D compositor
-      // with no perceptible gain on a layered sprite canvas.
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      // A 1.5 DPR ceiling keeps the compact mascot crisp while substantially
+      // reducing transparent Canvas2D fill pressure on high-density displays.
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       const displayWidth = Math.floor(rect.width * dpr);
       const displayHeight = Math.floor(rect.height * dpr);
       if (displayWidth > 0 && displayHeight > 0) {
@@ -201,7 +255,7 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
           canvas.width = displayWidth;
           canvas.height = displayHeight;
           ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = "high";
+          ctx.imageSmoothingQuality = "medium";
         }
       }
 
@@ -210,31 +264,13 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
 
       ctx.clearRect(0, 0, width, height);
 
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minY = Infinity;
-      let maxY = -Infinity;
-
-      layout.layers.forEach((layer) => {
-        if (layer.visible === false) return;
-        minX = Math.min(minX, layer.x);
-        maxX = Math.max(maxX, layer.x + layer.width);
-        minY = Math.min(minY, layer.y);
-        maxY = Math.max(maxY, layer.y + layer.height);
-      });
-
-      const charWidth = maxX - minX;
-      const charHeight = maxY - minY;
-
-      const c_w = charWidth > 0 ? charWidth : layout.canvas_width;
-      const c_h = charHeight > 0 ? charHeight : layout.canvas_height;
-      const charCenterX = minX + c_w / 2;
-      const charCenterY = minY + c_h / 2;
-
       const padding = 0.04;
-      const scale = Math.min((width * (1.0 - padding)) / c_w, (height * (1.0 - padding)) / c_h);
-      const offsetX = width / 2 - charCenterX * scale;
-      const offsetY = height / 2 - charCenterY * scale;
+      const scale = Math.min(
+        (width * (1.0 - padding)) / characterWidth,
+        (height * (1.0 - padding)) / characterHeight,
+      );
+      const offsetX = width / 2 - characterCenterX * scale;
+      const offsetY = height / 2 - characterCenterY * scale;
 
       const focusDepth = 0.55;
       const maxShiftX = 8.0;
@@ -246,21 +282,23 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
       // Clear layers info ref
       renderedLayersRef.current = [];
 
-      sortedLayers.forEach((layer) => {
-        if (layer.visible === false) return;
+      preparedLayers.forEach((prepared) => {
+        const {
+          layer,
+          isHair,
+          isBodyLayer,
+          isHeadLayer,
+          isMouth,
+          isEyebrow,
+          isEye,
+          isExactFace,
+          isFaceCandidate,
+          shiftDepth,
+          opacity,
+          blendMode,
+        } = prepared;
         const img = images[layer.filename];
         if (!img) return;
-
-        const nameLower = layer.name.toLowerCase().trim();
-
-        let shiftDepth = bodyDepth;
-        if (nameLower.includes("hair") || nameLower.includes("发") || nameLower.includes("髪")) {
-          shiftDepth = layer.depth;
-        } else if (HEAD_KEYWORDS.some((kw) => nameLower.includes(kw))) {
-          shiftDepth = faceDepth;
-        } else if (BODY_KEYWORDS.some((kw) => nameLower.includes(kw))) {
-          shiftDepth = bodyDepth;
-        }
 
         const shiftX = (focusDepth - shiftDepth) * maxShiftX * (motion.tilt.x / 30.0);
         const shiftY = (focusDepth - shiftDepth) * maxShiftY * (motion.tilt.y / 30.0);
@@ -270,16 +308,11 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
         let dw = layer.width * scale;
         let dh = layer.height * scale;
 
-        const isMouth = nameLower.includes("mouth") || nameLower.includes("嘴");
-        const isEyebrow = nameLower.includes("eyebrow") || nameLower.includes("眉");
-        const isEye = (nameLower.includes("eyelash") || nameLower.includes("irides") || nameLower.includes("eyewhite") || nameLower.includes("眼")) && !nameLower.includes("eyebrow");
-
-        const isHeadLayer = HEAD_KEYWORDS.some((kw) => nameLower.includes(kw)) || nameLower.includes("hair") || nameLower.includes("发") || nameLower.includes("髪");
         if (isHeadLayer) {
           dx += motion.headX * scale;
           dy += (motion.breathOffset * 0.55 + motion.headY) * scale;
         } else {
-          if (BODY_KEYWORDS.some((kw) => nameLower.includes(kw))) {
+          if (isBodyLayer) {
             const originalH = dh;
             dh = dh * (1.0 + motion.breathExpand * 0.006);
             dy -= (dh - originalH) * 0.42;
@@ -287,9 +320,9 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
           dy += (motion.breathOffset * 0.22 + motion.bodyY) * scale;
         }
 
-        if (nameLower === "face" || nameLower === "脸") {
+        if (isExactFace) {
           faceBounds = [dx, dy, dw, dh];
-        } else if (!faceBounds && (nameLower.includes("face") || nameLower.includes("脸")) && !nameLower.includes("shadow") && !nameLower.includes("eyebrow") && !nameLower.includes("eyelash")) {
+        } else if (!faceBounds && isFaceCandidate) {
           faceBounds = [dx, dy, dw, dh];
         }
 
@@ -329,12 +362,11 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
           mouthBounds = [dx, dy, dw, dh];
         }
 
-        renderedLayersRef.current.unshift({ name: layer.name, filename: layer.filename, dx, dy, dw, dh });
+        renderedLayersRef.current.push({ name: layer.name, filename: layer.filename, dx, dy, dw, dh });
 
-        const isHair = nameLower.includes("hair") || nameLower.includes("发") || nameLower.includes("髪");
         ctx.save();
-        ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity ?? 1));
-        ctx.globalCompositeOperation = canvasBlendMode(layer.blend_mode);
+        ctx.globalAlpha = opacity;
+        ctx.globalCompositeOperation = blendMode;
         if (isHair) {
           const headSway = -motion.tilt.x * 0.0018;
           const motionSway = -motion.headX * 0.008;
@@ -365,6 +397,7 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
         }
         ctx.restore();
       });
+      renderedLayersRef.current.reverse();
 
       if (faceBounds !== null) {
         drawMoodOverlays(ctx, faceBounds[0], faceBounds[1], faceBounds[2], faceBounds[3], mouthBounds, mood, layout.effects ?? null);
@@ -396,7 +429,7 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
       }
     }
 
-    render();
+    animId = requestAnimationFrame(render);
 
     return () => cancelAnimationFrame(animId);
   }, [loading, images, layout, updateMotion]);

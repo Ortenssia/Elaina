@@ -126,3 +126,126 @@ Remaining risks/follow-up: Layer-keyword pre-classification deferred
 to a separate update (low-risk, additive).
 
 Commit: `perf(web): stabilise MascotCanvas RAF loop and reduce per-frame work`
+
+## Reopened Update: Sustained WebView Load (2026-06-15)
+
+Scope:
+
+- Reduce sustained WebView renderer/GPU load after live sampling showed that
+  the current `web_canvas` path still consumes roughly two CPU cores in the
+  debug observation scenario.
+- Remove always-on hidden telemetry work and prevent overlapping system-stat
+  requests.
+
+Affected surfaces:
+
+- `Web/src/components/MascotCanvas.tsx`
+- `Web/src/components/MascotCanvas/MotionController.ts`
+- `Web/src/UI/HeaderBadges.tsx`
+- `Web/src/UI/ControlBar.tsx`
+
+Path/OS compatibility check:
+
+- Frontend-only scheduling and Canvas2D work. No path behavior or OS-specific
+  branches change. The existing cross-platform Tauri telemetry command remains
+  intact.
+
+Implementation steps:
+
+1. Poll system telemetry only while its panel is visible, using recursive
+   scheduling so a slow request cannot overlap the next request.
+2. Run the FPS counter only while telemetry is visible.
+3. Pre-classify mascot layers and cache character bounds outside the frame
+   loop.
+4. Keep active motion, speech, hover, and blink rendering at the monitor-paced
+   target while rendering idle breathing at an adaptive 30 FPS.
+5. Reduce the Canvas DPR ceiling and smoothing cost to lower transparent
+   Canvas2D fill pressure.
+6. Pause decorative CSS animations while their controls are opacity-hidden.
+
+Verification:
+
+- `npm --prefix elaina-rs/Web run build`
+- `cargo build` and `cargo build --release` in `crates/tauri`
+- Sync both artifacts to repository `Startup/`
+- Launch the exact rebuilt debug and release artifacts and compare the WebView
+  process-tree CPU sample against the recorded pre-change debug baseline:
+  GPU process `14.64 CPU seconds / 12 seconds`, renderer process
+  `8.91 CPU seconds / 12 seconds`.
+
+Real-run plan:
+
+- Verify idle startup stability, retained mascot animation, and bounded
+  telemetry child processes.
+- Sample debug and release process trees for 12 seconds after startup.
+
+Startup sync plan:
+
+- Copy rebuilt debug and release executables to repository `Startup/`.
+
+Rollback/follow-up risks:
+
+- A lower DPR ceiling may slightly soften the mascot on high-density screens.
+- Idle animation cadence intentionally drops to 30 FPS; active interaction and
+  speech remain monitor-paced.
+- More aggressive static-group Canvas caching remains deferred until visual
+  regression tooling is available.
+
+### Result Record
+
+Changed:
+
+- `HeaderBadges` now runs its FPS counter and system-stat request loop only
+  while the telemetry panel is actually visible. Stat requests use recursive
+  scheduling after completion, so a slow request cannot overlap the next one.
+- Hidden header and control-bar decorative animations are paused.
+- `MascotCanvas` pre-classifies visible layer behavior, opacity, blend mode,
+  and character bounds outside the frame loop.
+- Idle rendering is adaptively capped at 30 FPS; active tilt, motion, blink,
+  and speech rendering remain monitor-paced.
+- The Canvas DPR ceiling changed from 2 to 1.5 and smoothing quality changed
+  from high to medium.
+
+Verified:
+
+- `npm --prefix elaina-rs/Web run build` passed, including TypeScript and all
+  maintained frontend checks.
+- `cargo build` and `cargo build --release` passed in `crates/tauri`.
+- Both Startup executables contain the current frontend asset
+  `index-jxWKyHtq.js`.
+- `git diff --check` passed.
+
+Real-run result:
+
+- Rebuilt release artifact launched and remained stable.
+- Twelve-second release process-tree sample:
+  - Before: WebView GPU `19.84` CPU seconds; renderer `10.30` CPU seconds.
+  - After: WebView GPU `18.66` CPU seconds; renderer `7.22` CPU seconds.
+  - Renderer CPU decreased about 30%; combined GPU + renderer CPU decreased
+    about 14%.
+- No telemetry PowerShell child process remained during the hidden-panel
+  sample.
+- Debug GPU measurements were noisy while DevTools was open; the release
+  comparison is the accepted performance evidence.
+
+Startup sync result:
+
+- Rebuilt release executable synchronized to `Startup/elaina-tauri.exe`.
+- Rebuilt debug executable synchronized to
+  `Startup/elaina-tauri-debug.exe`.
+
+Problems encountered:
+
+- One unused pre-classification field was caught by TypeScript and removed.
+- Automated visual inspection was unavailable because the Windows UI
+  inspection connector could not initialize.
+
+Remaining risks/follow-up:
+
+- Direct visual QA should confirm that the 1.5 DPR ceiling is sharp enough on
+  the maintainer's display and that active speech/interaction still feels
+  smooth.
+- Transparent full-window WebView composition remains the dominant GPU cost;
+  this update reduces it but does not replace the archived native renderer.
+
+Commit: `perf(web): reduce sustained WebView render load`

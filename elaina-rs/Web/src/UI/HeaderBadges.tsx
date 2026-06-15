@@ -17,23 +17,24 @@ const MoveIcon = () => (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/><polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/></svg>
 );
 
-const getStatusColor = (statusText: string) => {
+const getStatusColor = (statusText: string, animationsEnabled: boolean) => {
   const base = "bg-[var(--elaina-bg-glass)] backdrop-blur-md border";
+  const pulse = animationsEnabled ? "animate-pulse" : "";
   switch (statusText) {
     case "recording":
-      return `${base} border-[#f472b6] text-[#f9a8d4] animate-pulse shadow-[0_0_10px_rgba(244,114,182,0.55)]`;
+      return `${base} border-[#f472b6] text-[#f9a8d4] ${pulse} shadow-[0_0_10px_rgba(244,114,182,0.55)]`;
     case "transcribing":
-      return `${base} border-[#67e8f9] text-[#a5f3fc] animate-pulse shadow-[0_0_10px_rgba(103,232,249,0.45)]`;
+      return `${base} border-[#67e8f9] text-[#a5f3fc] ${pulse} shadow-[0_0_10px_rgba(103,232,249,0.45)]`;
     case "ready":
       return `${base} border-[var(--elaina-gold)] text-[var(--elaina-gold)] shadow-[0_0_8px_var(--elaina-gold-glow)]`;
     case "thinking":
-      return `${base} border-[var(--elaina-primary-light)] text-[var(--elaina-primary-light)] animate-pulse shadow-[0_0_8px_var(--elaina-primary)]`;
+      return `${base} border-[var(--elaina-primary-light)] text-[var(--elaina-primary-light)] ${pulse} shadow-[0_0_8px_var(--elaina-primary)]`;
     case "responding":
       return `${base} border-[#93c5fd] text-[#93c5fd] shadow-[0_0_8px_rgba(147,197,253,0.4)]`;
     case "synthesizing":
-      return `${base} border-[#fbcfe8] text-[#fbcfe8] animate-pulse shadow-[0_0_8px_rgba(251,207,232,0.4)]`;
+      return `${base} border-[#fbcfe8] text-[#fbcfe8] ${pulse} shadow-[0_0_8px_rgba(251,207,232,0.4)]`;
     case "speaking":
-      return `${base} border-[var(--elaina-primary)] text-[var(--elaina-primary-light)] animate-magicFloat shadow-[0_0_12px_var(--elaina-primary)]`;
+      return `${base} border-[var(--elaina-primary)] text-[var(--elaina-primary-light)] ${animationsEnabled ? "animate-magicFloat" : ""} shadow-[0_0_12px_var(--elaina-primary)]`;
     case "error":
       return `${base} border-red-400 text-red-300 shadow-[0_0_8px_rgba(248,113,113,0.5)]`;
     default:
@@ -90,8 +91,11 @@ export default function HeaderBadges(props: HeaderBadgesProps) {
   const [pinTelemetry, setPinTelemetry] = useState<boolean>(false);
   const [hoverTelemetry, setHoverTelemetry] = useState<boolean>(false);
   const isTelemetryVisible = pinTelemetry || hoverTelemetry;
+  const isTelemetryActive = isVisible && isTelemetryVisible;
 
   useEffect(() => {
+    if (!isTelemetryActive) return;
+
     let lastTime = performance.now();
     let frameCount = 0;
     let animationId: number;
@@ -109,12 +113,18 @@ export default function HeaderBadges(props: HeaderBadgesProps) {
 
     animationId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(animationId);
-  }, []);
+  }, [isTelemetryActive]);
 
   useEffect(() => {
+    if (!isTelemetryActive) return;
+
+    let disposed = false;
+    let timeoutId: number | undefined;
+
     const updateStats = async () => {
       try {
         const statsStr = await commandBus.getSystemStats();
+        if (disposed) return;
         const parts = statsStr.split("|");
         if (parts.length >= 3) {
           setCpu(Math.round(parseFloat(parts[0]) || 0));
@@ -143,13 +153,19 @@ export default function HeaderBadges(props: HeaderBadgesProps) {
         }
       } catch (e) {
         // Fallback
+      } finally {
+        if (!disposed) {
+          timeoutId = window.setTimeout(updateStats, 5000);
+        }
       }
     };
 
     void updateStats();
-    const interval = window.setInterval(updateStats, 2000);
-    return () => window.clearInterval(interval);
-  }, []);
+    return () => {
+      disposed = true;
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+    };
+  }, [isTelemetryActive]);
 
 
 
@@ -161,13 +177,13 @@ export default function HeaderBadges(props: HeaderBadgesProps) {
       }`}
     >
       <div className="flex items-center gap-1.5 px-3 py-1 bg-[var(--elaina-bg-glass)] backdrop-blur-md border border-[var(--elaina-border-glass)] rounded-full shadow-[0_4px_12px_rgba(0,0,0,0.3)] text-xs font-semibold text-[var(--elaina-text-main)] pointer-events-auto">
-        <span className="animate-starShimmer text-[14px]">✨</span>
+        <span className={`${isVisible ? "animate-starShimmer" : ""} text-[14px]`}>✨</span>
         <span className="font-serif tracking-widest text-[11px] text-[var(--elaina-text-muted)]">旅程羁绊:</span>
         <span className="text-[var(--elaina-gold)] font-bold font-serif">{intimacy.toFixed(1)}</span>
       </div>
       
       <div
-        className={`flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold font-serif tracking-wide shadow-sm transition-all duration-300 pointer-events-auto ${getStatusColor(statusText)}`}
+        className={`flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold font-serif tracking-wide shadow-sm transition-all duration-300 pointer-events-auto ${getStatusColor(statusText, isVisible)}`}
       >
         {getStatusLabel(statusText, micActive)}
       </div>

@@ -69,7 +69,7 @@ export default function ControlBar(props: ControlBarProps) {
   };
 
   const btnClass = "p-2.5 rounded-full transition-all duration-300 flex items-center justify-center relative hover:scale-110 active:scale-95";
-  const activeClass = `${btnClass} bg-[var(--elaina-gold)] text-[var(--elaina-bg-deep)] scale-[1.15] shadow-[0_0_16px_var(--elaina-gold-glow)] animate-goldPulse`;
+  const activeClass = `${btnClass} bg-[var(--elaina-gold)] text-[var(--elaina-bg-deep)] scale-[1.15] shadow-[0_0_16px_var(--elaina-gold-glow)] ${isControlsVisible ? "animate-goldPulse" : ""}`;
   const inactiveClass = `${btnClass} text-[var(--elaina-text-muted)] hover:text-[var(--elaina-star-bright)] hover:bg-[var(--elaina-bg-deep)] hover:shadow-[0_0_12px_rgba(196,168,245,0.2)]`;
 
   return (
@@ -147,13 +147,13 @@ export default function ControlBar(props: ControlBarProps) {
         )}
       </div>
 
-      <button onClick={onToggleMic} className={micActive ? `${btnClass} bg-teal-400 text-teal-950 scale-[1.15] shadow-[0_0_16px_rgba(45,212,191,0.6)] animate-pulse` : inactiveClass} title="共鸣水晶 (麦克风)">
+      <button onClick={onToggleMic} className={micActive ? `${btnClass} bg-teal-400 text-teal-950 scale-[1.15] shadow-[0_0_16px_rgba(45,212,191,0.6)] ${isControlsVisible ? "animate-pulse" : ""}` : inactiveClass} title="共鸣水晶 (麦克风)">
         <WandIcon />
       </button>
-      <button onClick={onToggleCamera} className={cameraOpen ? `${btnClass} bg-sky-400 text-sky-950 scale-[1.15] shadow-[0_0_16px_rgba(56,189,248,0.6)] animate-pulse` : inactiveClass} title="探知魔眼 (摄像头)">
+      <button onClick={onToggleCamera} className={cameraOpen ? `${btnClass} bg-sky-400 text-sky-950 scale-[1.15] shadow-[0_0_16px_rgba(56,189,248,0.6)] ${isControlsVisible ? "animate-pulse" : ""}` : inactiveClass} title="探知魔眼 (摄像头)">
         <MagicEyeIcon />
       </button>
-      <button onClick={onToggleSettings} className={showSettings ? `${btnClass} bg-indigo-400 text-indigo-950 scale-[1.15] shadow-[0_0_16px_rgba(129,140,248,0.6)] animate-pulse` : inactiveClass} title="星相仪 (魔女设定)">
+      <button onClick={onToggleSettings} className={showSettings ? `${btnClass} bg-indigo-400 text-indigo-950 scale-[1.15] shadow-[0_0_16px_rgba(129,140,248,0.6)] ${isControlsVisible ? "animate-pulse" : ""}` : inactiveClass} title="星相仪 (魔女设定)">
         <AstrolabeIcon />
       </button>
       

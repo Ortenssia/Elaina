@@ -63,6 +63,9 @@ export function useMascotMotion(mouthOpenVal: number, _mood: string, motionGroup
 
     const targetX = isMouseOverMascotRef.current ? targetTiltRef.current.x : 0;
     const targetY = isMouseOverMascotRef.current ? targetTiltRef.current.y : 0;
+    const tiltActive =
+      Math.abs(targetX - tiltRef.current.x) > 0.05
+      || Math.abs(targetY - tiltRef.current.y) > 0.05;
     tiltRef.current.x += (targetX - tiltRef.current.x) * 0.12;
     tiltRef.current.y += (targetY - tiltRef.current.y) * 0.12;
 
@@ -89,10 +92,11 @@ export function useMascotMotion(mouthOpenVal: number, _mood: string, motionGroup
     }
 
     const elapsed = now - motionStartRef.current;
+    const motionActive = elapsed >= 0 && elapsed < motionDurationRef.current;
     let headX = 0;
     let headY = 0;
     let bodyY = 0;
-    if (elapsed >= 0 && elapsed < motionDurationRef.current) {
+    if (motionActive) {
       const progress = elapsed / Math.max(motionDurationRef.current, 0.01);
       const pulse = Math.sin(Math.PI * progress) * (1.0 - 0.18 * progress);
       const mg = activeMotionRef.current;
@@ -126,6 +130,7 @@ export function useMascotMotion(mouthOpenVal: number, _mood: string, motionGroup
     }
 
     const targetMouth = mouthOpenValRef.current;
+    const mouthActive = targetMouth > 0.02 || Math.abs(targetMouth - mouthVisualRef.current) > 0.01;
     mouthVisualRef.current += (targetMouth - mouthVisualRef.current) * (targetMouth > mouthVisualRef.current ? 0.50 : 0.24);
 
     return {
@@ -138,6 +143,7 @@ export function useMascotMotion(mouthOpenVal: number, _mood: string, motionGroup
       headY,
       bodyY,
       mouthVisual: mouthVisualRef.current,
+      highFrequency: tiltActive || motionActive || blinkStartRef.current > 0 || mouthActive,
     };
   }, []);
 
