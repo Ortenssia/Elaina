@@ -11,6 +11,7 @@ import { DialogueHistory } from "./DialoguePlatform/DialogueHistory";
 import { DialogueInput } from "./DialoguePlatform/DialogueInput";
 import type { CartridgeProps } from "./GameCartridge/GameCartridge";
 import StardustActivityPanel from "./StardustActivityPanel";
+import ThornRuinsActivityRenderer from "./ThornRuinsActivityRenderer";
 import WerewolfActivityRenderer from "./WerewolfActivityRenderer";
 import activityProtocol from "../Service/activityProtocol";
 
@@ -243,6 +244,10 @@ export default function DialoguePlatform({ actions, model }: Props) {
     await handleStartStardust(`stardust.werewolf.standard7.${role}`);
   };
 
+  const handleStartAuthoritativeTrpg = async () => {
+    await handleStartStardust("stardust.trpg.thorn_ruins");
+  };
+
   const handleImportLegacyWerewolf = async () => {
     const saved = localStorage.getItem("elaina_saved_game_session");
     if (!saved) return;
@@ -382,6 +387,11 @@ export default function DialoguePlatform({ actions, model }: Props) {
     : { placeholder: "输入你的言论...", disabled: !!typingAgent };
 
   const SidebarPanel = activeCartridge.SidebarPanel;
+  const stardustRenderer = stardustCartridgeId?.startsWith("stardust.werewolf")
+    ? WerewolfActivityRenderer
+    : stardustCartridgeId === "stardust.trpg.thorn_ruins"
+      ? ThornRuinsActivityRenderer
+      : undefined;
 
   return (
     <div
@@ -462,6 +472,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
           onStartGame={handleStartGame}
           onResumeGame={handleResumeGame}
           onImportLegacyWerewolf={handleImportLegacyWerewolf}
+          onStartAuthoritativeTrpg={handleStartAuthoritativeTrpg}
           onStartAuthoritativeWerewolf={handleStartAuthoritativeWerewolf}
           hasSavedGame={!!localStorage.getItem("elaina_saved_game_session")}
         />
@@ -509,7 +520,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
           <StardustActivityPanel
             instanceId={stardustInstanceId}
             participantId="user"
-            renderer={stardustCartridgeId?.startsWith("stardust.werewolf") ? WerewolfActivityRenderer : undefined}
+            renderer={stardustRenderer}
           />
         </div>
       )}

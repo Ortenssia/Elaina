@@ -23,6 +23,7 @@ interface GameSetupLobbyProps {
   onResumeGame?: () => void;
   onImportLegacyWerewolf?: () => void;
   onStartAuthoritativeWerewolf?: (role: string) => void;
+  onStartAuthoritativeTrpg?: () => void;
   hasSavedGame?: boolean;
 }
 
@@ -32,6 +33,7 @@ export default function GameSetupLobby({
   onResumeGame,
   onImportLegacyWerewolf,
   onStartAuthoritativeWerewolf,
+  onStartAuthoritativeTrpg,
   hasSavedGame,
 }: GameSetupLobbyProps) {
   const [lobbySubView, setLobbySubView] = useState<
@@ -48,10 +50,6 @@ export default function GameSetupLobby({
     "sheila",
     "fran",
     "mina",
-  ]);
-  const [trpgCompanionCount, setTrpgCompanionCount] = useState(1);
-  const [trpgSelectedAgents, setTrpgSelectedAgents] = useState<string[]>([
-    "elaina",
   ]);
   const [chatSelectedAgents, setChatSelectedAgents] = useState<string[]>([
     "elaina",
@@ -123,11 +121,11 @@ export default function GameSetupLobby({
               <div className="relative z-10">
                 <h4 className="text-lg font-bold text-amber-200 mb-2 font-serif text-center">冒险跑团 (TRPG)</h4>
                 <p className="text-xs text-[var(--elaina-text-muted)] leading-relaxed text-center">
-                  选择 1 - 4 名同伴前往魔女遗迹探险。内置跑团骰子，KP会根据判定点数公正叙事并改变属性。
+                  进入荆棘遗迹权威模组。检定、生命、理智、物品、目标与结局均由 Rust 规则运行时裁决。
                 </p>
               </div>
               <div className="mt-6 text-xs font-semibold text-[var(--elaina-gold)] group-hover:translate-x-1 transition-transform relative z-10 text-center">
-                配置并开启冒险 →
+                查看模组并开始远征 →
               </div>
             </div>
 
@@ -236,11 +234,14 @@ export default function GameSetupLobby({
 
       {/* SETUP TRPG VIEW */}
       {lobbySubView === "setup_trpg" && (
-        <div className="flex-1 overflow-y-auto p-8 max-w-[800px] w-full mx-auto space-y-6">
+        <div className="flex-1 overflow-y-auto p-8 max-w-[900px] w-full mx-auto space-y-6">
           <div className="flex items-center justify-between border-b border-white/10 pb-4">
             <div>
-              <h4 className="text-xl font-bold text-amber-200">🐉 跑团冒险配置</h4>
-              <p className="text-xs text-zinc-400 mt-1">设置与你同行的伴侣数量和角色，开始奇幻旅行。</p>
+              <div className="text-[10px] font-bold uppercase tracking-[0.28em] text-amber-300/60">
+                V6.2 Authoritative TRPG
+              </div>
+              <h4 className="mt-1 text-2xl font-bold text-amber-100">荆棘遗迹：封印远征</h4>
+              <p className="mt-1 text-xs text-zinc-400">完整单人权威模组。你的选择触发检定，结果由 Stardust 记录并可确定性回放。</p>
             </div>
             <button
               onClick={() => setLobbySubView("modes")}
@@ -250,99 +251,64 @@ export default function GameSetupLobby({
             </button>
           </div>
 
-          <div className="space-y-3">
-            <label className="text-sm font-bold text-zinc-300 block">同行伴侣人数 (1 - 4人)：</label>
-            <div className="flex gap-3">
-              {[1, 2, 3, 4].map((count) => (
-                <button
-                  key={count}
-                  onClick={() => {
-                    setTrpgCompanionCount(count);
-                    const available = Object.keys(characterPool).filter(
-                      (id) => id !== "gm" && id !== "user"
-                    );
-                    setTrpgSelectedAgents(available.slice(0, count));
-                  }}
-                  className={`px-4 py-2 rounded-xl text-sm font-bold border transition-all ${
-                    trpgCompanionCount === count
-                      ? "bg-amber-500/20 border-amber-500 text-amber-200 shadow-[0_0_12px_rgba(245,158,11,0.3)]"
-                      : "bg-white/5 border-white/10 text-zinc-400 hover:bg-white/10"
-                  }`}
-                >
-                  {count} 人同行
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            <div className="flex justify-between items-center">
-              <label className="text-sm font-bold text-zinc-300">
-                选择同行伙伴 (需要选择 {trpgCompanionCount} 位，已选 {trpgSelectedAgents.length} 位)：
-              </label>
-              <button
-                onClick={() => {
-                  const available = Object.keys(characterPool).filter(
-                    (id) => id !== "gm" && id !== "user"
-                  );
-                  const shuffled = shuffleArray(available);
-                  setTrpgSelectedAgents(shuffled.slice(0, trpgCompanionCount));
-                  playClickSound();
-                }}
-                className="px-3 py-1 bg-purple-600/30 border border-purple-500/30 rounded-lg text-xs hover:bg-purple-600/50 text-purple-200"
-              >
-                🎲 随机 Roll 同伴
-              </button>
-            </div>
-
-            <div className="grid grid-cols-4 gap-3">
-              {Object.values(characterPool).map((char) => {
-                if (char.id === "gm") return null;
-                const isSelected = trpgSelectedAgents.includes(char.id);
-                return (
-                  <div
-                    key={char.id}
-                    onClick={() => {
-                      if (isSelected) {
-                        setTrpgSelectedAgents(trpgSelectedAgents.filter((id) => id !== char.id));
-                      } else {
-                        if (trpgSelectedAgents.length < trpgCompanionCount) {
-                          setTrpgSelectedAgents([...trpgSelectedAgents, char.id]);
-                        }
-                      }
-                    }}
-                    className={`p-3 rounded-xl border flex flex-col items-center gap-2 cursor-pointer transition-all ${
-                      isSelected
-                        ? "bg-amber-950/20 border-amber-500/50 shadow-[0_4px_16px_rgba(245,158,11,0.15)] animate-pulse"
-                        : "bg-white/5 border-white/10 hover:bg-white/10 text-zinc-400"
-                    }`}
-                  >
-                    <div className="text-2xl">{char.emoji}</div>
-                    <div className="text-xs font-bold truncate max-w-full text-zinc-200">
-                      {char.name.split(" ")[0]}
+          <div className="overflow-hidden rounded-3xl border border-amber-300/20 bg-[radial-gradient(circle_at_top_right,rgba(245,158,11,0.16),transparent_38%),linear-gradient(145deg,rgba(69,26,3,0.58),rgba(15,10,20,0.92))] p-6 shadow-[0_20px_60px_rgba(0,0,0,0.28)]">
+            <div className="grid gap-6 md:grid-cols-[minmax(0,1.35fr)_minmax(240px,0.65fr)]">
+              <div>
+                <div className="text-xs font-bold text-amber-200">远征简报</div>
+                <p className="mt-3 text-sm leading-7 text-zinc-300">
+                  失落的荆棘遗迹正在泄露不稳定的魔力。你需要调查封印之门，选择破门方式，
+                  并在内殿直面荆棘守卫。生命或理智耗尽都会令远征失败；你也可以随时撤退。
+                </p>
+                <div className="mt-5 grid gap-3 sm:grid-cols-3">
+                  {[
+                    ["调查", "寻找门扉线索并完成洞察检定"],
+                    ["突破", "以奥术或力量开启遗迹封印"],
+                    ["决战", "用攻击或结界处理荆棘守卫"],
+                  ].map(([title, detail]) => (
+                    <div key={title} className="rounded-2xl border border-white/10 bg-black/20 p-3">
+                      <div className="text-xs font-bold text-amber-100">{title}</div>
+                      <div className="mt-1 text-[10px] leading-5 text-zinc-500">{detail}</div>
                     </div>
-                    <div className="text-[9px] text-zinc-500 text-center truncate max-w-full">
-                      {char.personality.split(",")[0]}
-                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="rounded-2xl border border-white/10 bg-black/25 p-4">
+                <div className="text-[10px] font-bold uppercase tracking-[0.22em] text-zinc-500">Authority Contract</div>
+                <div className="mt-3 space-y-3 text-xs text-zinc-300">
+                  <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                    <span>参与者</span>
+                    <span className="font-bold text-white">旅行者</span>
                   </div>
-                );
-              })}
+                  <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                    <span>规则裁决</span>
+                    <span className="font-bold text-amber-200">Rust 权威运行时</span>
+                  </div>
+                  <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                    <span>随机结果</span>
+                    <span className="font-bold text-amber-200">Stardust 已提交检定</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>AI 同伴 / KP</span>
+                    <span className="font-bold text-zinc-400">本切片未接入</span>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div className="pt-4 border-t border-white/10 flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-4">
+            <p className="max-w-xl text-[11px] leading-5 text-zinc-500">
+              新远征将创建独立的权威 Activity。旧版 TRPG 存档仍可从大厅上方的兼容入口继续，不会被覆盖。
+            </p>
             <button
               onClick={() => {
-                if (trpgSelectedAgents.length !== trpgCompanionCount) {
-                  alert(`请选择恰合 ${trpgCompanionCount} 位伙伴！`);
-                  return;
-                }
-                onStartGame("trpg", trpgSelectedAgents);
+                playClickSound();
+                onStartAuthoritativeTrpg?.();
               }}
-              disabled={trpgSelectedAgents.length !== trpgCompanionCount}
-              className="px-6 py-2.5 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-sm font-bold shadow-[0_4px_12px_rgba(245,158,11,0.3)] transition-all"
+              disabled={!onStartAuthoritativeTrpg}
+              className="rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 px-6 py-3 text-sm font-bold text-white shadow-[0_4px_18px_rgba(245,158,11,0.3)] transition hover:from-amber-500 hover:to-orange-500 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              🚀 开始跑团冒险
+              创建权威远征
             </button>
           </div>
         </div>

@@ -1826,6 +1826,157 @@ Problems and remaining risks:
 
 Commit: `feat(activity): add V6.2 authoritative TRPG foundation`.
 
+#### V6.2 Slice 2: Authoritative Thorn Ruins Product Route And Renderer
+
+Status: completed.
+
+Scope:
+
+- Replace the primary new-TRPG lobby path with the authoritative
+  `stardust.trpg.thorn_ruins` cartridge.
+- Remove unsupported companion-selection and open-ended-KP claims from the
+  new-game TRPG setup while retaining legacy save resume compatibility.
+- Add a dedicated Thorn Ruins renderer driven only by participant projection,
+  visible rule events, and the cartridge's currently legal action schemas.
+- Present the complete playable loop with scene state, HP, SAN, objectives,
+  inventory, checks, encounters, recovery, retreat, and terminal outcomes.
+
+Affected surfaces:
+
+- `Web/src/components/GameSetupLobby.tsx`
+- `Web/src/UI/DialoguePlatform.tsx`
+- `Web/src/UI/ThornRuinsActivityRenderer.tsx`
+- `Docs/programs/V6_ROADMAP.md`
+
+Path and OS compatibility:
+
+- This slice changes only the existing React/Tauri product route and adds no
+  filesystem, shell, network, or platform-specific behavior.
+- Existing legacy saves remain resumable through their current compatibility
+  path; only new TRPG launches move to the authoritative cartridge.
+
+Implementation plan:
+
+1. Replace the new-TRPG companion picker with an honest module briefing and a
+   dedicated authoritative launch callback.
+2. Route that callback through `DialoguePlatform` to create the built-in Thorn
+   Ruins Activity and select a trusted cartridge-specific renderer.
+3. Render authoritative projection and legal action schemas as a responsive
+   playable expedition surface without duplicating rules in React.
+4. Verify the complete browser-rendered interaction loop and the exact desktop
+   artifacts, then synchronize Startup executables.
+
+Verification plan:
+
+- `npm --prefix Web run build`
+- `cargo fmt --all -- --check`
+- `cargo check --workspace`
+- `cargo test -p elaina-core service::activity::trpg::tests -- --test-threads=1`
+- `cargo build`
+- `cargo build --release`
+- `node scripts/check-planning-record.mjs`
+- `git diff --check`
+
+Real-run plan:
+
+- Exercise the dedicated renderer at desktop and reduced viewport sizes using
+  authoritative Thorn Ruins projection fixtures and legal action windows.
+- Launch the exact final debug and release Tauri executables and verify startup
+  liveness without claiming any native interaction that was not observed.
+
+Startup sync plan:
+
+- Copy verified debug and release executables to `Startup/` and confirm SHA-256
+  equality with the corresponding target artifacts.
+
+Rollback and follow-up risks:
+
+- Existing legacy TRPG saves continue to use the old compatibility renderer;
+  migrating those saves remains a later V6.2 slice.
+- Natural-language action parsing, governed generated content, richer modules,
+  and model-driven participants remain later V6.2 work and are not represented
+  as complete by this product route.
+
+Implementation result:
+
+- Replaced the primary new-TRPG companion picker and frontend-owned launch with
+  an honest Thorn Ruins module briefing that creates
+  `stardust.trpg.thorn_ruins`.
+- Retained the legacy saved-game resume path without presenting unsupported AI
+  companions or a model-driven KP as part of the authoritative module.
+- Added a dedicated Thorn Ruins renderer for scene state, HP, SAN, objectives,
+  inventory, explorer statistics, checks, encounter health, visible rule
+  events, legal actions, and terminal outcomes.
+- The renderer derives all action availability from the current action schema
+  window and submits typed intents; it does not calculate or mutate
+  authoritative results.
+
+Verification result:
+
+```text
+npm --prefix Web run build
+  PASS
+
+cargo fmt --all -- --check
+  PASS
+
+cargo check --workspace
+  PASS
+
+cargo test -p elaina-core service::activity::trpg::tests -- --test-threads=1
+  PASS (5 tests)
+
+cargo test --workspace -- --test-threads=1
+  PASS (804 elaina-core tests plus all remaining workspace tests and doc-tests)
+
+cargo build
+  PASS
+
+cargo build --release
+  PASS
+
+node scripts/check-planning-record.mjs
+  PASS
+  The command reported the existing inaccessible global git-ignore warning.
+
+git diff --check
+  PASS
+```
+
+Real-run result:
+
+- Mounted the real Thorn Ruins renderer in a temporary local acceptance route,
+  then removed that route before delivery.
+- At `1280x720`, the complete investigate, gate-breach, guardian confrontation,
+  consumed-item disablement, and victory-terminal interaction loop was
+  exercised successfully. The action rail remained inside the viewport with
+  no horizontal overflow.
+- At `1024x768`, all five opening action controls remained available with no
+  horizontal overflow. Browser console inspection reported no errors.
+- Exact debug and release desktop executable startup could not be observed
+  because the Codex external-operation approval was rejected after the current
+  usage limit was reached. No desktop startup success claim is made.
+
+Startup sync result:
+
+- `target/debug/elaina-tauri.exe` and `Startup/elaina-tauri-debug.exe`:
+  `8DEBB85EC4AB854333EDD1E35689B4E2D4619B941DBBCB1354ECC965BA6869F7`
+- `target/release/elaina-tauri.exe` and `Startup/elaina-tauri.exe`:
+  `E8D964BA0E58833C504F17F745B917C18E05A8C19B9E08CCB5536068E115738D`
+
+Problems and remaining risks:
+
+- The first release build commands exceeded their command timeouts while
+  compilation continued in the background; the final incremental release
+  build completed with a successful exit status.
+- The dedicated renderer remains hosted by the shared Stardust lifecycle and
+  advanced-tools shell. A later product-polish slice may give Thorn Ruins
+  cartridge-specific lifecycle labels without moving authority into React.
+- Model-driven participants, natural-language action parsing, dynamic content,
+  and legacy TRPG import remain later V6.2 slices.
+
+Commit: `feat(web): route V6.2 TRPG to authoritative UI`.
+
 ### V6.3 Durable Conversation And Multi-Participant Rooms
 
 Goal: expand the minimum Stardust conversation linkage into the full durable
