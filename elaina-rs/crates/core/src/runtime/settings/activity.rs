@@ -9,11 +9,13 @@ use crate::domain::activity::{
     cartridge::to_canonical_json, ActionIntent, ActivityEvent, ParticipantId,
 };
 use crate::engine::activity::{
-    CsprngRandomProvider, EffectProcessor, ProcessActionResult, ProjectionEngine,
+    CsprngRandomProvider, EffectProcessor, ProcessActionResult, ProjectionEngine, RandomProvider,
 };
 use crate::infra::database::AuditRecord;
 use crate::interface::command::AppCommand;
-use crate::service::activity::builtin::resolve_builtin_cartridge;
+use crate::service::activity::builtin::{
+    resolve_builtin_cartridge, resolve_builtin_cartridge_for_creation,
+};
 use crate::service::activity::werewolf::WerewolfCartridge;
 use crate::service::activity::ActivityService;
 use crate::service::god::{GodExecutionResult, GodService};
@@ -69,15 +71,15 @@ impl super::super::AppRuntime {
                 "Activity instance '{instance_id}' already exists"
             )));
         }
-        let cartridge = resolve_builtin_cartridge(cartridge_id).ok_or_else(|| {
-            AppError::NotFound(format!(
-                "Activity cartridge '{cartridge_id}' is not installed"
-            ))
-        })?;
-        let service = ActivityService::new(
-            self.activity_store.clone(),
-            Arc::new(CsprngRandomProvider::new()),
-        );
+        let random_provider: Arc<dyn RandomProvider> = Arc::new(CsprngRandomProvider::new());
+        let cartridge =
+            resolve_builtin_cartridge_for_creation(cartridge_id, random_provider.as_ref())
+                .ok_or_else(|| {
+                    AppError::NotFound(format!(
+                        "Activity cartridge '{cartridge_id}' is not installed"
+                    ))
+                })?;
+        let service = ActivityService::new(self.activity_store.clone(), random_provider);
         let engine = service.create_activity(instance_id, cartridge)?;
         self.activity_engines
             .lock()

@@ -2098,6 +2098,85 @@ async fn runtime_stardust_werewolf_is_secret_safe_and_restores_after_restart() {
 }
 
 #[tokio::test]
+async fn runtime_stardust_werewolf_random_role_persists_after_restart() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_stardust_werewolf_random_{}",
+        crate::interface::new_protocol_id("root")
+    ));
+    let instance_id = "runtime_werewolf_random";
+    let requested_cartridge_id = "stardust.werewolf.standard7.random";
+    let (runtime, _rx) = test_runtime_at(&root);
+    let created = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_random_create",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_create",
+                "instance_id": instance_id,
+                "cartridge_id": requested_cartridge_id,
+                "participant_id": "user"
+            })),
+        )
+        .await
+        .unwrap();
+    let resolved_cartridge_id = created.payload["cartridge_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let resolved_role = created.payload["cartridge_projection"]["user"]["role"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    assert!(resolved_cartridge_id.starts_with("stardust.werewolf.standard7."));
+    assert_ne!(resolved_cartridge_id, requested_cartridge_id);
+    assert!(matches!(
+        resolved_role.as_str(),
+        "wolf" | "seer" | "witch" | "hunter" | "guard" | "villager"
+    ));
+    assert_eq!(
+        runtime
+            .activity_store
+            .get_instance(instance_id)
+            .unwrap()
+            .unwrap()
+            .cartridge_id,
+        resolved_cartridge_id
+    );
+    drop(runtime);
+
+    let (restored, _rx) = test_runtime_at(&root);
+    let view = restored
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_random_restored",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsRead,
+            )
+            .with_payload(serde_json::json!({
+                "scope": "activity_view",
+                "instance_id": instance_id,
+                "participant_id": "user"
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(view.payload["cartridge_id"], resolved_cartridge_id);
+    assert_eq!(
+        view.payload["cartridge_projection"]["user"]["role"],
+        resolved_role
+    );
+
+    drop(restored);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn runtime_stardust_werewolf_migrates_supported_legacy_state_idempotently() {
     let (runtime, _rx) = test_runtime();
     let payload = serde_json::json!({

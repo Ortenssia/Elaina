@@ -9,11 +9,22 @@ use crate::domain::activity::{
     MembershipPolicy, ParticipantId, StateEnvelope, TeamId, TerminalResult, TransitionInput,
     TransitionOutput, VisibilityScope, WindowChangeKind, WindowMode,
 };
+use crate::engine::activity::RandomProvider;
 
 pub const WEREWOLF_CARTRIDGE_PREFIX: &str = "stardust.werewolf.standard7";
+pub const WEREWOLF_RANDOM_CARTRIDGE_ID: &str = "stardust.werewolf.standard7.random";
 const USER_ID: &str = "user";
 const PLAYER_IDS: [&str; 7] = [
     USER_ID, "elaina", "saya", "amnesia", "sheila", "fran", "mina",
+];
+const STANDARD_7_ROLE_POOL: [WerewolfRole; 7] = [
+    WerewolfRole::Wolf,
+    WerewolfRole::Wolf,
+    WerewolfRole::Seer,
+    WerewolfRole::Witch,
+    WerewolfRole::Hunter,
+    WerewolfRole::Guard,
+    WerewolfRole::Villager,
 ];
 const WEREWOLF_WINDOW_ID: &str = "werewolf_turn";
 
@@ -86,16 +97,7 @@ pub struct WerewolfState {
 
 impl WerewolfState {
     fn standard_7(user_role: WerewolfRole) -> Self {
-        let role_pool = [
-            WerewolfRole::Wolf,
-            WerewolfRole::Wolf,
-            WerewolfRole::Seer,
-            WerewolfRole::Witch,
-            WerewolfRole::Hunter,
-            WerewolfRole::Guard,
-            WerewolfRole::Villager,
-        ];
-        let mut remaining = role_pool.to_vec();
+        let mut remaining = STANDARD_7_ROLE_POOL.to_vec();
         let remove_at = remaining
             .iter()
             .position(|role| *role == user_role)
@@ -173,6 +175,20 @@ impl WerewolfCartridge {
             cartridge_id: format!("{WEREWOLF_CARTRIDGE_PREFIX}.{}", role_variant(user_role)),
             initial_state: WerewolfState::standard_7(user_role),
         }
+    }
+
+    pub fn random_standard_7(random_provider: &dyn RandomProvider) -> Self {
+        let result = random_provider.random_int(
+            "werewolf.standard7.user_role",
+            STANDARD_7_ROLE_POOL.len() as u64,
+        );
+        let index = result
+            .value
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|index| *index < STANDARD_7_ROLE_POOL.len())
+            .unwrap_or(0);
+        Self::standard_7(STANDARD_7_ROLE_POOL[index])
     }
 
     pub fn from_id(id: &str) -> Option<Self> {

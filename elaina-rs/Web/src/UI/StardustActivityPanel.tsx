@@ -15,7 +15,7 @@
 // - Checkpoint and branch controls
 // - Observer support
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, type ComponentType } from "react";
 import activityProtocol, {
   type ActivityInstanceView,
   type ActionIntentPayload,
@@ -39,7 +39,7 @@ interface StardustActivityPanelProps {
    * Optional renderer override for cartridge-specific UI.
    * Receives the current schemas and a submitAction callback.
    */
-  renderer?: (props: RendererProps) => React.ReactNode;
+  renderer?: ComponentType<RendererProps>;
 }
 
 export interface RendererProps {
@@ -57,6 +57,7 @@ export function StardustActivityPanel({
   isObserver = false,
   renderer,
 }: StardustActivityPanelProps) {
+  const Renderer = renderer;
   const [view, setView] = useState<ActivityInstanceView | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -351,11 +352,11 @@ export function StardustActivityPanel({
           )}
 
           {/* Custom renderer or generic form */}
-          {renderer ? (
-            renderer({
-              schemas: view.legal_schemas,
-              projection: view.cartridge_projection,
-              submitAction: async (schemaId, payload) => {
+          {Renderer ? (
+            <Renderer
+              schemas={view.legal_schemas}
+              projection={view.cartridge_projection}
+              submitAction={async (schemaId, payload) => {
                 const intent: ActionIntentPayload = {
                   action_id: `action_${crypto.randomUUID()}`,
                   schema_id: schemaId,
@@ -369,9 +370,9 @@ export function StardustActivityPanel({
                 } else {
                   await refreshView();
                 }
-              },
-              recentEvents: view.recent_events,
-            })
+              }}
+              recentEvents={view.recent_events}
+            />
           ) : (
             <div className="stardust-action-form">
               <select

@@ -229,9 +229,9 @@ export default function DialoguePlatform({ actions, model }: Props) {
   const handleStartStardust = async (cartridgeId = "stardust.counter") => {
     const instanceId = `stardust_${Date.now()}`;
     try {
-      await activityProtocol.createActivity(instanceId, cartridgeId);
-      setStardustInstanceId(instanceId);
-      setStardustCartridgeId(cartridgeId);
+      const created = await activityProtocol.createActivity(instanceId, cartridgeId);
+      setStardustInstanceId(created.id);
+      setStardustCartridgeId(created.cartridge_id);
       setView("stardust");
       playClickSound();
     } catch (error) {

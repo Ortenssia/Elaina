@@ -39,13 +39,15 @@ export default function GameSetupLobby({
   >("modes");
 
   // Game setup states
-  const [wwPlayerCount, setWwPlayerCount] = useState(5);
+  const [wwPlayerCount, setWwPlayerCount] = useState(7);
   const [wwPlayerRoleChoice, setWwPlayerRoleChoice] = useState<string>("random");
   const [wwSelectedAgents, setWwSelectedAgents] = useState<string[]>([
     "elaina",
     "saya",
     "amnesia",
     "sheila",
+    "fran",
+    "mina",
   ]);
   const [trpgCompanionCount, setTrpgCompanionCount] = useState(1);
   const [trpgSelectedAgents, setTrpgSelectedAgents] = useState<string[]>([
@@ -138,7 +140,7 @@ export default function GameSetupLobby({
               <div className="relative z-10">
                 <h4 className="text-lg font-bold text-rose-200 mb-2 font-serif text-center">狼人杀对决</h4>
                 <p className="text-xs text-[var(--elaina-text-muted)] leading-relaxed text-center">
-                  自定义 4 - 8人局，自由分配AI角色或一键随机 Roll 选填满席位。夜间密谋查验，白天推理公决。
+                  标准 7 人权威对局，自由分配 AI 角色或一键随机 Roll 选填满席位。夜间密谋查验，白天推理公决。
                 </p>
               </div>
               <div className="mt-6 text-xs font-semibold text-rose-300 group-hover:translate-x-1 transition-transform relative z-10 text-center">
@@ -365,7 +367,7 @@ export default function GameSetupLobby({
           <div className="space-y-3">
             <label className="text-sm font-bold text-zinc-300 block">对局总人数 (含玩家)：</label>
             <div className="flex gap-3">
-              {[4, 5, 6, 7, 8].map((count) => (
+              {[7].map((count) => (
                 <button
                   key={count}
                   onClick={() => {
@@ -374,12 +376,6 @@ export default function GameSetupLobby({
                       (id) => id !== "gm" && id !== "user"
                     );
                     setWwSelectedAgents(available.slice(0, count - 1));
-                    if (count < 6 && wwPlayerRoleChoice === "hunter") {
-                      setWwPlayerRoleChoice("random");
-                    }
-                    if (count < 7 && wwPlayerRoleChoice === "guard") {
-                      setWwPlayerRoleChoice("random");
-                    }
                   }}
                   className={`px-4 py-2 rounded-xl text-sm font-bold border transition-all ${
                     wwPlayerCount === count
@@ -392,11 +388,7 @@ export default function GameSetupLobby({
               ))}
             </div>
             <p className="text-[11px] text-zinc-500">
-              {wwPlayerCount === 4 && "规则：1 狼人, 1 预言家, 1 女巫, 1 村民 （屠边局：狼人杀光村民或神职获胜）"}
-              {wwPlayerCount === 5 && "规则：1 狼人, 1 预言家, 1 女巫, 2 村民 （屠边局：狼人杀光村民或神职获胜）"}
-              {wwPlayerCount === 6 && "规则：2 狼人, 1 预言家, 1 女巫, 1 猎人, 1 村民 （屠边局：狼人杀光村民或神职获胜）"}
               {wwPlayerCount === 7 && "规则：2 狼人, 1 预言家, 1 女巫, 1 猎人, 1 守卫, 1 村民 （屠边局：狼人杀光村民或神职获胜）"}
-              {wwPlayerCount === 8 && "规则：2 狼人, 1 预言家, 1 女巫, 1 猎人, 1 守卫, 2 村民 （屠边局：狼人杀光村民或神职获胜）"}
             </p>
           </div>
 
@@ -496,9 +488,9 @@ export default function GameSetupLobby({
                   playClickSound();
                   onStartAuthoritativeWerewolf(wwPlayerRoleChoice);
                 }}
-                disabled={wwPlayerCount !== 7 || wwPlayerRoleChoice === "random"}
+                disabled={wwPlayerCount !== 7}
                 className="px-6 py-2.5 border border-cyan-400/40 bg-cyan-950/40 hover:bg-cyan-900/60 disabled:opacity-40 disabled:cursor-not-allowed text-cyan-100 rounded-xl text-sm font-bold transition-all"
-                title="V6.1 权威规则固定为标准 7 人局，并要求明确选择玩家身份"
+                title="V6.1 权威规则固定为标准 7 人局；随机身份由 Rust 后端分配"
               >
                 开始 V6.1 权威 7 人局
               </button>

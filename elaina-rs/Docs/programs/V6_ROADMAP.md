@@ -1210,6 +1210,163 @@ Problems and remaining risks:
 
 Commit: `feat(activity): complete V6.1 authoritative werewolf cartridge`.
 
+#### V6.1 Follow-up: Renderer Boundary And Random User Role
+
+Status: complete.
+
+Scope:
+
+- Replace the custom Activity renderer callback contract with a React component
+  contract so cartridge renderers own their Hook lifecycle.
+- Make the supported new-game Werewolf setup start at the authoritative
+  standard seven-player variant.
+- Accept `stardust.werewolf.standard7.random` only at Activity creation, choose
+  the user's role through the runtime CSPRNG, and persist the resolved concrete
+  `stardust.werewolf.standard7.<role>` cartridge identity.
+
+Affected surfaces:
+
+- `crates/core/src/service/activity/builtin.rs`
+- `crates/core/src/service/activity/werewolf.rs`
+- `crates/core/src/runtime/settings/activity.rs`
+- `crates/core/src/runtime/tests.rs`
+- `Web/src/components/GameSetupLobby.tsx`
+- `Web/src/UI/DialoguePlatform.tsx`
+- `Web/src/UI/StardustActivityPanel.tsx`
+- V6 planning evidence
+
+Path/OS compatibility check:
+
+- The change introduces no filesystem paths or platform-specific behavior.
+- Random role selection remains runtime-owned and uses the existing
+  cross-platform CSPRNG provider.
+- The resolved concrete cartridge ID and initial state are persisted, so
+  restart does not redraw the role.
+
+Implementation steps:
+
+1. Change the renderer override to `React.ComponentType<RendererProps>` and
+   mount it through JSX.
+2. Add creation-only resolution for the random standard-seven role and keep
+   normal cartridge loading restricted to concrete role IDs.
+3. Update the Werewolf lobby defaults and controls to the supported
+   seven-player floor and allow the random role option to start V6.1.
+4. Add cartridge/runtime regression coverage for concrete random-role
+   persistence and restart stability.
+5. Rebuild the frontend and desktop artifacts, run focused and workspace
+   checks, perform a real-run smoke, and synchronize Startup artifacts.
+
+Verification:
+
+```text
+cargo fmt --all -- --check
+cargo test -p elaina-core werewolf -- --test-threads=1
+cargo test -p elaina-core runtime_stardust_werewolf -- --test-threads=1
+cargo check --workspace
+npm --prefix Web run build
+cargo build
+cargo build --release
+node scripts/check-planning-record.mjs
+git diff --check
+```
+
+Real-run plan:
+
+- Launch the exact rebuilt Windows desktop artifact.
+- Start a V6.1 standard seven-player game with random user role.
+- Confirm the specialized renderer loads without React error 310 and exposes
+  the resolved user role while hiding other roles.
+- Restart the Activity and confirm the same concrete cartridge ID and role.
+
+Startup sync plan:
+
+- Synchronize verified debug and release executables to the repository
+  `Startup/` directory and verify SHA-256 equality.
+
+Rollback/follow-up risks:
+
+- V6.1 still provides only the standard seven-player authoritative variant;
+  larger player counts require separate cartridge variants.
+- Creation-time random selection is represented by the persisted concrete
+  cartridge ID and initial state. A future setup-event model may add a
+  dedicated creation audit event without changing the cartridge contract.
+
+Changed:
+
+- Replaced the renderer callback contract with
+  `React.ComponentType<RendererProps>` and JSX mounting, restoring a real
+  component Hook boundary for the trusted Werewolf renderer.
+- Added the creation-only
+  `stardust.werewolf.standard7.random` route. The runtime CSPRNG selects from
+  the standard seven-player role pool, then persists the resolved concrete
+  `stardust.werewolf.standard7.<role>` cartridge ID and matching initial state.
+- Updated the frontend to trust the cartridge ID returned by Activity
+  creation, so random setup immediately uses the canonical persisted identity.
+- Changed the Werewolf lobby default and supported new-game selection to the
+  authoritative seven-player variant, preselected six AI participants, and
+  enabled the random user-role option.
+- Added focused cartridge and runtime regression tests proving creation-only
+  random resolution, concrete cartridge persistence, secret-safe projection,
+  and restart-stable role identity.
+
+Verified:
+
+- `cargo fmt --all -- --check`: passed.
+- `cargo test -p elaina-core werewolf -- --test-threads=1`: 13 passed,
+  0 failed.
+- `cargo check --workspace`: passed with pre-existing warnings.
+- `npm --prefix Web run build`: passed, including protocol, window-shell,
+  speech-lifecycle, release, Linux-compatibility, and core-boundary checks.
+- `cargo build` and `cargo build --release` from `crates/tauri`: passed.
+- `node scripts/check-planning-record.mjs`: passed; Git emitted only an
+  environment-level global-ignore permission warning.
+- `git diff --check`: passed with expected Windows line-ending warnings.
+- `cargo test --workspace -- --test-threads=1`: 790 passed, 1 failed,
+  7 ignored. The only failure remains the pre-existing unrelated
+  `service::speech::tts_incremental_lifecycle::tests::lifecycle_primary_always_hot`
+  Windows `Instant` subtraction overflow.
+
+Real-run result:
+
+- The exact Startup release and debug executables each remained alive and
+  responsive for 15 seconds with the repository root as their working
+  directory, then closed cleanly.
+- Runtime-level execution created a random-role Werewolf instance, returned a
+  secret-safe participant projection, persisted a concrete cartridge ID, and
+  restored the same user role after restart.
+- Direct post-initialization UI clicking could not be completed because the
+  Windows automation capture failed with
+  `foreground window did not report a process id`. The first automation launch
+  also demonstrated that launching without the repository working directory
+  is invalid because runtime-data discovery targets the launcher directory.
+
+Startup sync result:
+
+- Debug artifact and `Startup/elaina-tauri-debug.exe` SHA-256:
+  `108C8F193CF0CC8CF0FEC36334BFEE18E455B4EA48B706AED37C5E96FB56CD9D`.
+- Release artifact and `Startup/elaina-tauri.exe` SHA-256:
+  `EB39BD5BE90A4DDB1DA352B5BB97668A1B9568464EAECD79E4A98264030AEEB5`.
+
+Problems encountered:
+
+- The initial release build command exceeded its command timeout while the
+  compiler continued in the background. The process completed successfully,
+  and an immediate second `cargo build --release` confirmed the artifact was
+  current.
+- Windows UI automation could inspect the initial window but lost the process
+  identity during the later capture, so visual interaction evidence remains
+  weaker than the runtime and artifact evidence.
+
+Remaining risks/follow-up:
+
+- A manual visible click-through of lobby -> random-role seven-player start
+  should still be performed when Windows capture is stable. No automated,
+  build, runtime, persistence, or process-lifecycle failure remains in the
+  changed path.
+- Additional player counts remain separate authoritative cartridge work.
+
+Commit: `fix(activity): stabilize V6.1 werewolf setup`.
+
 ### V6.2 Authoritative TRPG And Content Runtime
 
 Goal: replace the current open-ended roleplay scene with a complete playable
