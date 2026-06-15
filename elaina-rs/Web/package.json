@@ -13,6 +13,7 @@
     "check:release-gate": "node scripts/check-release-gate.mjs",
     "check:linux-compat": "node scripts/check-linux-compatibility.mjs",
     "check:core-boundaries": "node scripts/check-core-boundaries.mjs",
+    "check:knip": "knip",
     "smoke:readiness": "cargo run -p elaina-core --bin readiness_smoke",
     "smoke:tts-provider": "cargo run -p elaina-core --bin tts_provider_smoke --",
     "smoke:plugin-runtime": "cargo run -p elaina-core --bin plugin_runtime_smoke",
@@ -24,8 +25,6 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
-    "@tauri-apps/plugin-opener": "^2",
-    "pixi.js": "^8.18.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
@@ -35,8 +34,7 @@
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^4.6.0",
-    "autoprefixer": "^10.5.0",
-    "postcss": "^8.5.15",
+    "knip": "^6.16.1",
     "tailwindcss": "^4.3.0",
     "typescript": "~5.8.3",
     "vite": "^7.0.4"

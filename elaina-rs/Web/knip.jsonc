@@ -1,0 +1,19 @@
+{
+  // knip configuration for the elaina-tauri-client (Web) package.
+  //
+  // knip scans the TypeScript/React source graph for unused files, exports,
+  // and dependencies. It complements the repository's bespoke check:* scripts
+  // (which enforce architecture boundaries) by catching dead code that
+  // boundary checks do not cover. Run with `npm run check:knip`.
+  //
+  // Entry resolution: `index.html` is the Vite entry and pulls in src/main.tsx
+  // transitively. The build-time scripts/*.mjs are auto-discovered from the
+  // `check:*` npm scripts in package.json, so they do not need explicit entry
+  // declarations.
+
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+
+  "entry": ["index.html"],
+
+  "project": ["src/**/*.{ts,tsx}"]
+}
