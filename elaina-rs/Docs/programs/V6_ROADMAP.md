@@ -1041,6 +1041,175 @@ Acceptance:
 - the game remains operable through structured actions if narration is
   unavailable.
 
+#### V6.1 Execution Record
+
+Status: complete.
+
+Scope:
+
+- Replace the frontend-owned Werewolf authority with a trusted built-in Rust
+  Activity cartridge.
+- Deliver a complete deterministic standard seven-player rules variant with
+  explicit setup, roles, phases, night resolution, day voting, hunter
+  reaction, secret projections, and terminal results.
+- Keep structured actions fully playable without an LLM. Non-human
+  participants use explicit deterministic scripted controllers in this
+  milestone; governed LLM controller requests may replace them later without
+  changing rule authority.
+- Add participant-specific Werewolf state projections, a specialized trusted
+  renderer, and an additive migration path for supported legacy Werewolf
+  snapshots.
+
+Affected surfaces:
+
+- `crates/core/src/domain/activity/`
+- `crates/core/src/engine/activity/`
+- `crates/core/src/service/activity/`
+- `crates/core/src/service/migration/`
+- `crates/core/src/runtime/settings/`
+- `crates/core/src/runtime/tests.rs`
+- `Web/src/Service/activityProtocol.ts`
+- `Web/src/UI/DialoguePlatform.tsx`
+- `Web/src/UI/StardustActivityPanel.tsx`
+- `Web/src/UI/WerewolfActivityRenderer.tsx`
+- V6 release/status documentation
+
+Path/OS compatibility check:
+
+- The cartridge is pure deterministic Rust and introduces no filesystem or
+  platform-specific behavior.
+- Legacy migration uses the existing runtime-owned Activity database and the
+  existing browser localStorage read path.
+- UI and protocol additions remain platform-neutral.
+
+Implementation steps:
+
+1. Extend the Activity cartridge contract with state-aware action windows,
+   participant teams, participant-visible cartridge projections, and dynamic
+   action visibility while preserving defaults for existing cartridges.
+2. Implement the strong Rust Werewolf state and standard seven-player
+   cartridge, including configurable user role, deterministic scripted
+   controllers, night rules, voting, hunter reaction, terminal results, GOD
+   mutation rejection, and secret-safe events/projections.
+3. Register the Werewolf cartridge variants, expose participant-safe
+   projections through the runtime protocol, and add an additive supported
+   legacy Werewolf snapshot migration command.
+4. Add the specialized Werewolf renderer and product entry/import controls;
+   leave the previous TypeScript Werewolf implementation readable only as a
+   legacy migration source.
+5. Verify rule legality, secret isolation, structured offline play,
+   deterministic replay/restart, migration, frontend build, full workspace
+   gates, exact desktop artifacts, and Startup synchronization.
+
+Verification:
+
+```text
+cargo fmt --all -- --check
+cargo check --workspace
+cargo test -p elaina-core werewolf -- --test-threads=1
+cargo test -p elaina-core runtime_stardust_werewolf -- --test-threads=1
+cargo test --workspace -- --test-threads=1
+npm --prefix Web run build
+node scripts/check-planning-record.mjs
+git diff --check
+```
+
+Real-run plan:
+
+- Build and launch the exact Windows debug and release desktop artifacts.
+- Start a V6.1 Werewolf Activity from the dialogue lobby.
+- Verify the user sees only their own role/team knowledge, can complete night
+  and vote actions through the specialized renderer, and receives a terminal
+  result.
+- Restart a running game and verify the same participant projection and replay
+  state.
+- Import a representative legacy Werewolf localStorage snapshot without
+  deleting the source.
+
+Startup sync plan:
+
+- Build debug and release Tauri artifacts after the final verified frontend
+  build.
+- Synchronize both exact artifacts to the repository `Startup/` directory and
+  verify SHA-256 equality.
+
+Rollback/follow-up risks:
+
+- The first production variant is the standard seven-player ruleset. Additional
+  player counts and house-rule variants require explicit cartridge variants.
+- Scripted non-human controllers are deterministic and intentionally simple;
+  richer governed LLM controller behavior remains follow-up work.
+- Legacy snapshots that cannot be mapped to the supported role/phase schema
+  remain preserved through the V6.0 read-only import channel.
+
+Result:
+
+- Added the built-in `stardust.werewolf.standard7.<role>` cartridge family
+  with strong Rust setup, role, phase, night, vote, hunter reaction, reveal,
+  and terminal-result authority.
+- Added state-aware sealed/reaction windows, participant/team discovery,
+  dynamic action visibility, secret-safe participant projections, and
+  restart-safe window reconstruction to the Activity runtime.
+- Added deterministic scripted controllers, structured offline actions,
+  participant-safe event projection, direct-UI participant anti-spoofing, and
+  terminal good/wolf result handling.
+- Added additive, idempotent migration for supported legacy Werewolf
+  snapshots, including inspections and pending user-hunter reactions. Source
+  localStorage data is not deleted.
+- Added the trusted Werewolf Activity renderer and made V6.1 the only new-game
+  Werewolf route. Existing legacy saves can still be continued or migrated.
+
+Verification result:
+
+- `cargo fmt --all -- --check`: passed.
+- `cargo check --workspace`: passed.
+- `cargo test -p elaina-core werewolf -- --test-threads=1`: 11 passed.
+- `cargo test -p elaina-core runtime_stardust_werewolf -- --test-threads=1`:
+  2 passed.
+- `cargo test -p elaina-core activity -- --test-threads=1`: 163 passed.
+- `cargo test --workspace -- --test-threads=1`: 788 passed, 1 failed, 7
+  ignored. The only failure is the pre-existing unrelated
+  `service::speech::tts_incremental_lifecycle::tests::lifecycle_primary_always_hot`
+  Windows `Instant` subtraction overflow.
+- `npm --prefix Web run build`: passed, including protocol, window-shell,
+  speech-lifecycle, release, Linux-compatibility, and core-boundary gates.
+- `node scripts/check-planning-record.mjs`: passed.
+- `git diff --check`: passed.
+- Debug and release `elaina-tauri` builds: passed.
+
+Real-run result:
+
+- Runtime-level real runs created a V6.1 Seer game, enforced secret-safe
+  projections and illegal participant access, submitted a structured night
+  action, restored the same authoritative state after restart, and migrated a
+  representative legacy snapshot idempotently.
+- Exact native debug/release process launch and manual renderer clicking were
+  not executed because the environment rejected the required GUI-process
+  escalation after its approval usage limit was reached. This is recorded as
+  residual desktop acceptance, not a product-code failure.
+
+Startup sync result:
+
+- `Startup/elaina-tauri-debug.exe` matches the final debug artifact SHA-256
+  `DEEAE02C6EA22B73D21F39208BA26CDA59FB4FF92D911CE5C7566380B616388F`.
+- `Startup/elaina-tauri.exe` matches the final release artifact SHA-256
+  `1EA0DB2D00367F3D0BC757B10B219092D376103AFFE74484086F814ABEC781A2`.
+
+Problems and remaining risks:
+
+- A restart defect that reapplied historical window-close records over the
+  rebuilt final state was found and fixed.
+- Initial scripted good-player voting could mechanically eliminate a good
+  player even when the final wolf was known; deterministic good controllers
+  now prefer living wolves.
+- The first production variant remains fixed to standard seven-player edge
+  elimination. Richer governed LLM controllers and additional explicit
+  variants remain follow-up work.
+- Exact native launch/manual-click evidence remains pending due to the
+  environment approval limit described above.
+
+Commit: `feat(activity): complete V6.1 authoritative werewolf cartridge`.
+
 ### V6.2 Authoritative TRPG And Content Runtime
 
 Goal: replace the current open-ended roleplay scene with a complete playable

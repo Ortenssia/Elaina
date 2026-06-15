@@ -21,6 +21,8 @@ interface GameSetupLobbyProps {
     werewolfPlayerRoleChoice?: string
   ) => void;
   onResumeGame?: () => void;
+  onImportLegacyWerewolf?: () => void;
+  onStartAuthoritativeWerewolf?: (role: string) => void;
   hasSavedGame?: boolean;
 }
 
@@ -28,6 +30,8 @@ export default function GameSetupLobby({
   characterPool,
   onStartGame,
   onResumeGame,
+  onImportLegacyWerewolf,
+  onStartAuthoritativeWerewolf,
   hasSavedGame,
 }: GameSetupLobbyProps) {
   const [lobbySubView, setLobbySubView] = useState<
@@ -65,15 +69,28 @@ export default function GameSetupLobby({
                   <p className="text-xs text-zinc-400 mt-0.5">上次离开时您还有一局正在进行的游戏，是否继续上次的旅程？</p>
                 </div>
               </div>
-              <button
-                onClick={() => {
-                  playClickSound();
-                  onResumeGame();
-                }}
-                className="px-4 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-bold rounded-xl shadow-lg hover:shadow-purple-500/20 hover:scale-105 active:scale-95 transition-all"
-              >
-                继续上次游戏 ⚡
-              </button>
+              <div className="flex gap-2">
+                {onImportLegacyWerewolf && (
+                  <button
+                    onClick={() => {
+                      playClickSound();
+                      onImportLegacyWerewolf();
+                    }}
+                    className="px-4 py-2 border border-cyan-400/40 bg-cyan-950/40 text-cyan-100 text-xs font-bold rounded-xl hover:bg-cyan-900/50 transition-all"
+                  >
+                    导入 V6.1
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    playClickSound();
+                    onResumeGame();
+                  }}
+                  className="px-4 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-bold rounded-xl shadow-lg hover:shadow-purple-500/20 hover:scale-105 active:scale-95 transition-all"
+                >
+                  继续旧版游戏
+                </button>
+              </div>
             </div>
           )}
 
@@ -469,20 +486,23 @@ export default function GameSetupLobby({
             </div>
           </div>
 
-          <div className="pt-4 border-t border-white/10 flex justify-end">
-            <button
-              onClick={() => {
-                if (wwSelectedAgents.length !== wwPlayerCount - 1) {
-                  alert(`请恰好选择 ${wwPlayerCount - 1} 位 AI 伴侣加入游戏！`);
-                  return;
-                }
-                onStartGame("werewolf", wwSelectedAgents, wwPlayerCount, wwPlayerRoleChoice);
-              }}
-              disabled={wwSelectedAgents.length !== wwPlayerCount - 1}
-              className="px-6 py-2.5 bg-gradient-to-r from-rose-600 to-orange-600 hover:from-rose-500 hover:to-orange-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-sm font-bold shadow-[0_4px_12px_rgba(244,63,94,0.3)] transition-all"
-            >
-              🚀 开始狼人杀对局
-            </button>
+          <div className="pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-[11px] text-zinc-500">
+              新狼人杀对局由 V6.1 Rust 权威规则接管；旧版存档仍可在大厅继续或迁移。
+            </p>
+            {onStartAuthoritativeWerewolf && (
+              <button
+                onClick={() => {
+                  playClickSound();
+                  onStartAuthoritativeWerewolf(wwPlayerRoleChoice);
+                }}
+                disabled={wwPlayerCount !== 7 || wwPlayerRoleChoice === "random"}
+                className="px-6 py-2.5 border border-cyan-400/40 bg-cyan-950/40 hover:bg-cyan-900/60 disabled:opacity-40 disabled:cursor-not-allowed text-cyan-100 rounded-xl text-sm font-bold transition-all"
+                title="V6.1 权威规则固定为标准 7 人局，并要求明确选择玩家身份"
+              >
+                开始 V6.1 权威 7 人局
+              </button>
+            )}
           </div>
         </div>
       )}

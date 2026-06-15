@@ -106,6 +106,7 @@ export interface ActivityInstanceView {
   branch_id: BranchId;
   is_god_modified: boolean;
   state_content_hash: string;
+  cartridge_projection: unknown;
 }
 
 // ── GOD types ────────────────────────────────────────────────────
@@ -198,8 +199,19 @@ export const activityProtocol = {
     log("submitAction", { instance_id, intent });
     return dispatchProtocolPayload(
       "runtime.elaina", "settings_write",
-      { action: "activity_submit_action", instance_id, intent },
+      { action: "activity_submit_action", instance_id, participant_id: intent.actor, intent },
     ) as Promise<EventProjection | { rejected: string }>;
+  },
+
+  /** Import a supported legacy Werewolf snapshot into V6.1 authority. */
+  importLegacyWerewolf: async (
+    snapshot: unknown,
+  ): Promise<ActivityInstanceView> => {
+    log("importLegacyWerewolf");
+    return dispatchProtocolPayload(
+      "runtime.elaina", "settings_write",
+      { action: "activity_import_legacy_werewolf", snapshot },
+    ) as Promise<ActivityInstanceView>;
   },
 
   /** Get legal action schemas for the current window. */

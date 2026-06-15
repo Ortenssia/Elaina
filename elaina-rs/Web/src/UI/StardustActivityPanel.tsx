@@ -42,9 +42,10 @@ interface StardustActivityPanelProps {
   renderer?: (props: RendererProps) => React.ReactNode;
 }
 
-interface RendererProps {
+export interface RendererProps {
   schemas: ActionSchemaView[];
-  submitIntent: (intent: ActionIntentPayload) => Promise<void>;
+  projection: unknown;
+  submitAction: (schemaId: string, payload: Record<string, unknown>) => Promise<void>;
   recentEvents: EventProjection[];
 }
 
@@ -336,22 +337,32 @@ export function StardustActivityPanel({
       </div>
 
       {/* Active window */}
-      {view.active_window && view.lifecycle_state === "running" && !isObserver && (
+      {!isObserver && (renderer || (view.active_window && view.lifecycle_state === "running")) && (
         <div className="stardust-action-window">
-          <h3>
-            Action Window: {view.active_window.mode}
-            {view.active_window.participants.length > 0 && (
-              <span className="stardust-window-participants">
-                {" "}— {view.active_window.participants.join(", ")}
-              </span>
-            )}
-          </h3>
+          {view.active_window && view.lifecycle_state === "running" && (
+            <h3>
+              Action Window: {view.active_window.mode}
+              {view.active_window.participants.length > 0 && (
+                <span className="stardust-window-participants">
+                  {" "}— {view.active_window.participants.join(", ")}
+                </span>
+              )}
+            </h3>
+          )}
 
           {/* Custom renderer or generic form */}
           {renderer ? (
             renderer({
               schemas: view.legal_schemas,
-              submitIntent: async (intent) => {
+              projection: view.cartridge_projection,
+              submitAction: async (schemaId, payload) => {
+                const intent: ActionIntentPayload = {
+                  action_id: `action_${crypto.randomUUID()}`,
+                  schema_id: schemaId,
+                  actor: participantId,
+                  payload,
+                  expected_state_hash: view.state_content_hash,
+                };
                 const result = await activityProtocol.submitAction(instanceId, intent);
                 if ("rejected" in result) {
                   setError(`Action rejected: ${result.rejected}`);

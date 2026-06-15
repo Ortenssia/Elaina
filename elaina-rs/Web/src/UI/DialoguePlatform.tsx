@@ -11,6 +11,7 @@ import { DialogueHistory } from "./DialoguePlatform/DialogueHistory";
 import { DialogueInput } from "./DialoguePlatform/DialogueInput";
 import type { CartridgeProps } from "./GameCartridge/GameCartridge";
 import StardustActivityPanel from "./StardustActivityPanel";
+import WerewolfActivityRenderer from "./WerewolfActivityRenderer";
 import activityProtocol from "../Service/activityProtocol";
 
 export interface DialogueMessage {
@@ -43,6 +44,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
   // Navigation: "history" | "lobby" | "game"
   const [view, setView] = useState<"history" | "lobby" | "game" | "stardust">("lobby");
   const [stardustInstanceId, setStardustInstanceId] = useState<string | null>(null);
+  const [stardustCartridgeId, setStardustCartridgeId] = useState<string | null>(null);
   const [gameMode, setGameMode] = useState<GameMode>("free_chat");
 
   // History states
@@ -224,15 +226,35 @@ export default function DialoguePlatform({ actions, model }: Props) {
     scrollToBottom();
   };
 
-  const handleStartStardust = async () => {
+  const handleStartStardust = async (cartridgeId = "stardust.counter") => {
     const instanceId = `stardust_${Date.now()}`;
     try {
-      await activityProtocol.createActivity(instanceId, "stardust.counter");
+      await activityProtocol.createActivity(instanceId, cartridgeId);
       setStardustInstanceId(instanceId);
+      setStardustCartridgeId(cartridgeId);
       setView("stardust");
       playClickSound();
     } catch (error) {
       console.error("Failed to create Stardust Activity:", error);
+    }
+  };
+
+  const handleStartAuthoritativeWerewolf = async (role: string) => {
+    await handleStartStardust(`stardust.werewolf.standard7.${role}`);
+  };
+
+  const handleImportLegacyWerewolf = async () => {
+    const saved = localStorage.getItem("elaina_saved_game_session");
+    if (!saved) return;
+    try {
+      const imported = await activityProtocol.importLegacyWerewolf(JSON.parse(saved));
+      setStardustInstanceId(imported.id);
+      setStardustCartridgeId(imported.cartridge_id);
+      setView("stardust");
+      playClickSound();
+    } catch (error) {
+      console.error("Failed to migrate legacy Werewolf game:", error);
+      alert("该存档不是受支持的旧版狼人杀状态，原存档未被修改。");
     }
   };
 
@@ -386,7 +408,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
         <div className="flex items-center gap-3 relative z-10" data-no-drag>
           {view === "lobby" && (
             <button
-              onClick={handleStartStardust}
+              onClick={() => void handleStartStardust()}
               className="px-3 py-1.5 text-xs bg-cyan-950/40 border border-cyan-400/40 text-cyan-200 rounded-xl hover:bg-cyan-900/60 transition-all font-medium"
             >
               Stardust V6
@@ -429,6 +451,8 @@ export default function DialoguePlatform({ actions, model }: Props) {
           characterPool={characterPool}
           onStartGame={handleStartGame}
           onResumeGame={handleResumeGame}
+          onImportLegacyWerewolf={handleImportLegacyWerewolf}
+          onStartAuthoritativeWerewolf={handleStartAuthoritativeWerewolf}
           hasSavedGame={!!localStorage.getItem("elaina_saved_game_session")}
         />
       )}
@@ -475,6 +499,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
           <StardustActivityPanel
             instanceId={stardustInstanceId}
             participantId="user"
+            renderer={stardustCartridgeId?.startsWith("stardust.werewolf") ? WerewolfActivityRenderer : undefined}
           />
         </div>
       )}

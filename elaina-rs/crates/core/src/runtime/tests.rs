@@ -1951,6 +1951,219 @@ async fn runtime_legacy_import_accepts_frontend_shape_and_is_idempotent() {
         .is_empty());
 }
 
+#[tokio::test]
+async fn runtime_stardust_werewolf_is_secret_safe_and_restores_after_restart() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_stardust_werewolf_{}",
+        crate::interface::new_protocol_id("root")
+    ));
+    let instance_id = "runtime_werewolf";
+    let (runtime, _rx) = test_runtime_at(&root);
+    let created = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_create",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_create",
+                "instance_id": instance_id,
+                "cartridge_id": "stardust.werewolf.standard7.seer",
+                "participant_id": "user"
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        created.payload["cartridge_projection"]["user"]["role"],
+        "seer"
+    );
+    assert!(created.payload["cartridge_projection"]["players"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|player| player["role"].is_null()));
+
+    let unauthorized = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_secret_probe",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsRead,
+            )
+            .with_payload(serde_json::json!({
+                "scope": "activity_view",
+                "instance_id": instance_id,
+                "participant_id": "elaina"
+            })),
+        )
+        .await;
+    assert!(matches!(
+        unauthorized,
+        Err(crate::AppError::PermissionDenied(_))
+    ));
+
+    runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_start",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_transition",
+                "instance_id": instance_id,
+                "target": "running"
+            })),
+        )
+        .await
+        .unwrap();
+    let before = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_before",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsRead,
+            )
+            .with_payload(serde_json::json!({
+                "scope": "activity_view",
+                "instance_id": instance_id,
+                "participant_id": "user"
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(before.payload["legal_schemas"][0]["id"], "night_action");
+    let state_hash = before.payload["state_content_hash"].as_str().unwrap();
+    let inspected = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_inspect",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_submit_action",
+                "instance_id": instance_id,
+                "participant_id": "user",
+                "intent": {
+                    "action_id": "werewolf_inspect_1",
+                    "schema_id": "night_action",
+                    "actor": "user",
+                    "payload": {"target": "elaina"},
+                    "expected_state_hash": state_hash
+                }
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        inspected.payload["visible_cartridge_events"][0]["kind"],
+        "inspection_result"
+    );
+    drop(runtime);
+
+    let (restored, _rx) = test_runtime_at(&root);
+    let view = restored
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_restored",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsRead,
+            )
+            .with_payload(serde_json::json!({
+                "scope": "activity_view",
+                "instance_id": instance_id,
+                "participant_id": "user"
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(view.payload["cartridge_projection"]["phase"], "day_vote");
+    assert_eq!(
+        view.payload["cartridge_projection"]["inspections"]["elaina"],
+        "wolf"
+    );
+    assert_eq!(view.payload["legal_schemas"][0]["id"], "vote");
+
+    drop(restored);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn runtime_stardust_werewolf_migrates_supported_legacy_state_idempotently() {
+    let (runtime, _rx) = test_runtime();
+    let payload = serde_json::json!({
+        "action": "activity_import_legacy_werewolf",
+        "snapshot": {
+            "gameMode": "werewolf",
+            "roomMessages": [{"sender": "gm", "text": "legacy game"}],
+            "werewolfState": {
+                "phase": "day_voting",
+                "round": 3,
+                "roles": {
+                    "user": "预言家",
+                    "elaina": "狼人",
+                    "saya": "村民",
+                    "amnesia": "女巫"
+                },
+                "alive": {
+                    "user": true,
+                    "elaina": true,
+                    "saya": false,
+                    "amnesia": true
+                },
+                "witchSaveUsed": true
+            }
+        }
+    });
+    let first = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_migrate_first",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(payload.clone()),
+        )
+        .await
+        .unwrap();
+    let second = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_werewolf_migrate_second",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(payload),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.payload["id"], second.payload["id"]);
+    assert_eq!(
+        first.payload["cartridge_projection"]["variant"],
+        "legacy_supported_import"
+    );
+    assert_eq!(first.payload["cartridge_projection"]["phase"], "day_vote");
+    assert_eq!(
+        runtime
+            .activity_store
+            .get_audit_entries(first.payload["id"].as_str().unwrap())
+            .unwrap()[0]
+            .kind,
+        "legacy_werewolf_migration"
+    );
+}
+
 // ── Proactive Visual Roast: scoped SecurityGrant toggle (Step 1) ──────
 //
 // These tests cover the grant/permission matrix from

@@ -123,7 +123,7 @@ impl ActivityEngine {
         self.store.create_branch(&branch)?;
 
         // Initialize windows
-        let windows = self.cartridge.action_windows();
+        let windows = self.cartridge.action_windows_for_state(&initial_state);
         self.window_manager.initialize(windows);
 
         self.current_state = Some(initial_state);
@@ -159,25 +159,24 @@ impl ActivityEngine {
 
         // Rebuild state from latest checkpoint + remaining events
         let state = self.rebuild_state(&branch)?;
-        self.current_state = Some(state);
 
         // Rebuild action windows from cartridge declarations
-        let windows = self.cartridge.action_windows();
+        let windows = self.cartridge.action_windows_for_state(&state);
         self.window_manager.initialize(windows);
+        self.current_state = Some(state);
 
-        // Rebuild window state from stored events
-        if branch.event_count > 0 {
+        if !self.cartridge.reconstruct_windows_from_state() && branch.event_count > 0 {
             let events = self.store.get_branch_events(
                 self.main_branch_id.as_str(),
                 0,
                 branch.event_count,
             )?;
             for event in &events {
-                // Re-apply window changes from stored events
                 let parsed: std::result::Result<ActivityEvent, _> =
                     serde_json::from_str(&event.event_json);
-                if let Ok(ae) = parsed {
-                    self.window_manager.apply_changes(ae.window_changes);
+                if let Ok(activity_event) = parsed {
+                    self.window_manager
+                        .apply_changes(activity_event.window_changes);
                 }
             }
         }
@@ -280,19 +279,12 @@ impl ActivityEngine {
 
         // 8. Apply transition
         let apply_input = TransitionInput::new(&action, state, &random_results, logical_time);
+        let visibility = self.cartridge.action_visibility(&apply_input);
         let output = self.cartridge.apply(apply_input);
 
         // 9. Compute the chained canonical event hash.
         let canonical_payload_hash =
             self.compute_event_hash(&action, &output, previous_event_hash.as_deref(), sequence);
-        let visibility = self
-            .cartridge
-            .action_schemas()
-            .into_iter()
-            .find(|schema| schema.id == intent.schema_id)
-            .map(|schema| schema.visibility)
-            .unwrap_or(crate::domain::activity::VisibilityScope::AuthorityOnly);
-
         // 10. Record the action in the window
         self.window_manager.record_action(&window.id, &intent.actor);
 
@@ -378,7 +370,7 @@ impl ActivityEngine {
         self.window_manager
             .apply_changes(output.window_changes.clone());
         if self.window_manager.is_idle() {
-            let windows = self.cartridge.action_windows();
+            let windows = self.cartridge.action_windows_for_state(&output.new_state);
             self.window_manager.initialize(windows);
         }
 
@@ -464,15 +456,30 @@ impl ActivityEngine {
     }
 
     pub fn participants(&self) -> Vec<crate::domain::activity::ParticipantId> {
-        let mut participants = Vec::new();
-        for window in self.cartridge.action_windows() {
-            for participant in window.participants {
-                if !participants.contains(&participant) {
-                    participants.push(participant);
-                }
-            }
-        }
-        participants
+        self.current_state
+            .as_ref()
+            .map(|state| self.cartridge.participants(state))
+            .unwrap_or_default()
+    }
+
+    pub fn participant_teams(
+        &self,
+        participant: &crate::domain::activity::ParticipantId,
+    ) -> Vec<crate::domain::activity::TeamId> {
+        self.current_state
+            .as_ref()
+            .map(|state| self.cartridge.participant_teams(participant, state))
+            .unwrap_or_default()
+    }
+
+    pub fn participant_projection(
+        &self,
+        participant: &crate::domain::activity::ParticipantId,
+    ) -> serde_json::Value {
+        self.current_state
+            .as_ref()
+            .map(|state| self.cartridge.project_state(participant, state))
+            .unwrap_or(serde_json::Value::Null)
     }
 
     pub fn active_window_for(

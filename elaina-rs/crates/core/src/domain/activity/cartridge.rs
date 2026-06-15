@@ -5,7 +5,7 @@ use super::action::{
     ActionSchema, ActionWindow, ActionWindowChange, RandomResult, ValidatedAction,
 };
 use super::fault::FaultContext;
-use super::participant::{MembershipPolicy, VisibilityScope};
+use super::participant::{MembershipPolicy, ParticipantId, TeamId, VisibilityScope};
 use super::time::LogicalTime;
 use super::{CorrelationId, EffectId};
 
@@ -460,6 +460,52 @@ pub trait Cartridge: Send + Sync {
     /// Declare the initial action windows.
     fn action_windows(&self) -> Vec<ActionWindow>;
 
+    /// Declare action windows for the current authoritative state.
+    ///
+    /// Phase-based cartridges override this while simple cartridges can keep
+    /// using their static declarations.
+    fn action_windows_for_state(&self, _state: &StateEnvelope) -> Vec<ActionWindow> {
+        self.action_windows()
+    }
+
+    /// Whether restart should reconstruct active windows directly from the
+    /// final authoritative state instead of replaying historical window
+    /// changes.
+    fn reconstruct_windows_from_state(&self) -> bool {
+        false
+    }
+
+    /// Declare every stable participant in the current Activity state.
+    fn participants(&self, state: &StateEnvelope) -> Vec<ParticipantId> {
+        let mut participants = Vec::new();
+        for window in self.action_windows_for_state(state) {
+            for participant in window.participants {
+                if !participants.contains(&participant) {
+                    participants.push(participant);
+                }
+            }
+        }
+        participants
+    }
+
+    /// Return the teams visible to a participant for projection filtering.
+    fn participant_teams(
+        &self,
+        _participant: &ParticipantId,
+        _state: &StateEnvelope,
+    ) -> Vec<TeamId> {
+        Vec::new()
+    }
+
+    /// Build a participant-safe cartridge state projection.
+    fn project_state(
+        &self,
+        _participant: &ParticipantId,
+        _state: &StateEnvelope,
+    ) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+
     /// Declare required and optional capabilities.
     fn capabilities(&self) -> Vec<CapabilityDeclaration> {
         Vec::new()
@@ -476,6 +522,15 @@ pub trait Cartridge: Send + Sync {
     /// This is the core deterministic rule function. It must not have
     /// side effects beyond the returned `TransitionOutput`.
     fn apply(&self, input: TransitionInput) -> TransitionOutput;
+
+    /// Determine visibility for the committed action envelope.
+    fn action_visibility(&self, input: &TransitionInput) -> VisibilityScope {
+        self.action_schemas()
+            .into_iter()
+            .find(|schema| schema.id == input.action.intent.schema_id)
+            .map(|schema| schema.visibility)
+            .unwrap_or(VisibilityScope::AuthorityOnly)
+    }
 
     // ── GOD authority hooks (optional, with defaults) ───────────
 

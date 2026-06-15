@@ -10,7 +10,7 @@ notes are preserved in
 
 ## Verified Baseline
 
-Latest full project-health verification: 2026-06-11.
+Latest full project-health verification: 2026-06-15.
 
 - `npm run build`: passed, including protocol, window-shell, speech lifecycle,
   release, Linux compatibility, and core-boundary gates.
@@ -26,6 +26,11 @@ Latest full project-health verification: 2026-06-11.
 - Native settings clicking was not executed because the user explicitly
   prohibited Computer Use. The same flows passed through the governed
   protocol acceptance smoke.
+- V6.1 Authoritative Werewolf verification passed the frontend release build,
+  workspace check, 11 focused Werewolf tests, 163 Activity tests, deterministic
+  restart/migration runtime coverage, debug/release builds, and Startup hash
+  synchronization. Full workspace tests remain at 788 passed, 1 pre-existing
+  unrelated TTS `Instant` overflow failure, and 7 ignored.
 
 ## Current Architecture
 
@@ -57,10 +62,10 @@ Latest full project-health verification: 2026-06-11.
   [V5_ROADMAP.md](./archive/V5_ROADMAP.md).
 - The active product route is
   [V6_ROADMAP.md](./programs/V6_ROADMAP.md): V6.0 Activity Runtime Foundation
-  is complete. V6.1 (Authoritative Werewolf Cartridge) is the next milestone.
-  Stardust Activity adds a discrete-event LLM game framework, governed
-  Activity runtime, native prompt/packaging, and game cartridge system without
-  replacing Lumos.
+  and V6.1 Authoritative Werewolf Cartridge are complete. V6.2 Authoritative
+  TRPG And Content Runtime is the next milestone. Stardust Activity adds a
+  discrete-event LLM game framework, governed Activity runtime, native
+  prompt/packaging, and game cartridge system without replacing Lumos.
 
 ### Coding Agents And Control Surfaces
 
@@ -106,15 +111,15 @@ Latest full project-health verification: 2026-06-11.
 | [SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./programs/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) | Continue settings information architecture and product polish. |
 | [SOCIAL_ACCOUNT_AGENT_PLAN.md](./programs/SOCIAL_ACCOUNT_AGENT_PLAN.md) | Complete external QQ/social credential smoke and productization. |
 | [TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md](./programs/TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md) | Own the still-open end-to-end TTS acceptance matrix. |
-| [V6_ROADMAP.md](./programs/V6_ROADMAP.md) | V6.0 Activity Runtime Foundation complete (Slices 0–10). Next: V6.1 Werewolf cartridge. |
+| [V6_ROADMAP.md](./programs/V6_ROADMAP.md) | V6.0 Activity Runtime Foundation and V6.1 Authoritative Werewolf complete. Next: V6.2 Authoritative TRPG And Content Runtime. |
 
 ## Known Release Risks
 
-- Native desktop UI clicking is intentionally unverified in this delivery
-  because Computer Use was prohibited.
-- The frontend main JavaScript chunk remains approximately 722 KB.
-- CodeGraph index reads currently fail with `database disk image is malformed`;
-  exact-file fallback was used after the required structural lookup attempts.
+- V6.1 exact native process launch and manual renderer clicking remain
+  unverified because the environment rejected GUI-process escalation after its
+  approval usage limit was reached.
+- The frontend main JavaScript chunk remains approximately 778 KB.
+- CodeGraph structural reads were healthy during V6.1 implementation.
 - Windows incremental compilation falls back from hard links to copies.
 - Linux packaged artifact and launch verification remain incomplete.
 
