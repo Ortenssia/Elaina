@@ -1675,6 +1675,157 @@ Acceptance:
 - at least one complete module can be started, paused, resumed, branched, won
   or lost, and replayed deterministically.
 
+#### V6.2 Slice 1: Authoritative Thorn Ruins Cartridge Foundation
+
+Status: completed.
+
+Scope:
+
+- Add one complete built-in Rust TRPG cartridge for the Thorn Ruins module.
+- Put attributes, skills, HP, SAN, inventory, objectives, encounters, checks,
+  damage, recovery, failure, and terminal results under cartridge authority.
+- Use Stardust-supplied named random results for every check and prove
+  deterministic replay through the Activity engine.
+- Register the cartridge in the existing built-in resolver and cover the
+  runtime product path without replacing the legacy TRPG UI in this slice.
+
+Affected surfaces:
+
+- `crates/core/src/service/activity/trpg.rs`
+- `crates/core/src/service/activity/mod.rs`
+- `crates/core/src/service/activity/builtin.rs`
+- `crates/core/src/runtime/tests.rs`
+- `Docs/programs/V6_ROADMAP.md`
+
+Path and OS compatibility:
+
+- The cartridge is pure Rust and introduces no filesystem, network, shell, or
+  platform-specific paths.
+- Existing Windows, Linux, and Startup artifact behavior must remain unchanged.
+
+Implementation plan:
+
+1. Define a versioned Thorn Ruins state and typed action schemas for
+   investigation, gate traversal, guardian confrontation, recovery, and
+   retreat.
+2. Validate legal actions and resources from authoritative state, consume only
+   committed named random results, and emit explicit public rule events.
+3. Produce definitive win and loss terminal results and reconstruct legal
+   action windows directly from state.
+4. Register the cartridge as `stardust.trpg.thorn_ruins` and add focused tests
+   for authority, success, failure, lifecycle, restart, and replay.
+
+Verification plan:
+
+- `cargo fmt --all -- --check`
+- `cargo check --workspace`
+- focused `elaina-core` TRPG tests
+- `cargo test --workspace -- --test-threads=1`
+- `node scripts/check-planning-record.mjs`
+- `git diff --check`
+
+Real-run plan:
+
+- Exercise the runtime product path by creating, starting, pausing, resuming,
+  winning, losing, and replaying authoritative Thorn Ruins activities.
+- Build and launch the exact debug and release desktop artifacts, recording any
+  existing native startup blocker without claiming unobserved UI behavior.
+
+Startup sync plan:
+
+- Copy verified debug and release executables to `Startup/` and confirm SHA-256
+  equality when this functional slice changes those artifacts.
+
+Rollback and follow-up risks:
+
+- The legacy frontend TRPG remains non-authoritative until a later V6.2 slice
+  replaces its launch and renderer path.
+- Governed generated content schemas, natural-language action parsing, legacy
+  TRPG import, and richer content packs remain later V6.2 slices.
+
+Implementation result:
+
+- Added the built-in `stardust.trpg.thorn_ruins` Rust cartridge with versioned
+  authoritative state for attributes, skills, HP, SAN, inventory, objectives,
+  scenes, the Thorn Guardian encounter, checks, and terminal outcomes.
+- Investigation, gate entry, guardian confrontation, recovery, and retreat are
+  typed actions. The cartridge exposes only the actions legal for the current
+  authoritative phase and rejects invalid resources, approaches, actors, and
+  repeated objectives.
+- Every rule check consumes a named d20 result committed by Stardust before the
+  pure transition. Rule events record checks, resource changes, objective and
+  scene progress, encounter resolution, and the definitive module result.
+- The complete module can be won, lost through HP or SAN depletion, or
+  abandoned. Finished state closes all action windows and deterministic replay
+  reproduces the same final state hash.
+- The built-in resolver and AppRuntime product path now recognize the cartridge
+  and restore its projection and terminal lifecycle after restart.
+
+Verification result:
+
+```text
+cargo fmt --all -- --check
+  PASS
+
+cargo check --workspace
+  PASS
+
+cargo test -p elaina-core service::activity::trpg::tests -- --test-threads=1
+  PASS (5 tests)
+
+cargo test -p elaina-core runtime_thorn_ruins_can_pause_resume_finish_and_restore -- --test-threads=1
+  PASS (1 test)
+
+cargo test --workspace -- --test-threads=1
+  PASS (804 elaina-core tests plus all remaining workspace tests and doc-tests)
+
+cargo build
+  PASS
+
+cargo build --release
+  PASS
+
+node scripts/check-planning-record.mjs
+  PASS
+  The command reported the existing inaccessible global git-ignore warning.
+
+git diff --check
+  PASS
+```
+
+Real-run result:
+
+- Focused Activity-engine acceptance used fixed committed d20 results to prove
+  both the complete victory path and SAN-depletion failure path, then replayed
+  the winning event chain to the identical final state hash.
+- AppRuntime acceptance created the built-in cartridge through the real command
+  bus, started it, paused it, resumed it, submitted a terminal retreat action,
+  restarted the runtime, and restored the finished authoritative projection.
+- Exact `target/debug/elaina-tauri.exe` and
+  `target/release/elaina-tauri.exe` artifacts each remained running for 20
+  seconds and were then closed by their verified process IDs. No visual UI
+  claim is made because this slice does not replace the legacy TRPG frontend.
+
+Startup sync result:
+
+- `target/debug/elaina-tauri.exe` and
+  `Startup/elaina-tauri-debug.exe`:
+  `74BF6A239D4CF9C8A821FCC31CF2A3A1EC7D572D168D3538B5ACEE8B9D9C6635`
+- `target/release/elaina-tauri.exe` and `Startup/elaina-tauri.exe`:
+  `F2E71E50B29B174BCBFCFE00F972044B41D13A7EEB17CF46C8F3EF3E3A66DE31`
+
+Problems and remaining risks:
+
+- The legacy TRPG lobby and renderer still launch the frontend-owned open-ended
+  scene. A later V6.2 slice must route product launch and rendering to the
+  authoritative cartridge before the TRPG is user-playable through the UI.
+- Branching is provided by the shared Activity engine but this slice does not
+  yet add a Thorn Ruins branch/replay product control.
+- Dynamic content validation and committed content events remain the next
+  structural V6.2 capability.
+
+Commit: `feat(activity): add V6.2 authoritative TRPG foundation`.
+
 ### V6.3 Durable Conversation And Multi-Participant Rooms
 
 Goal: expand the minimum Stardust conversation linkage into the full durable

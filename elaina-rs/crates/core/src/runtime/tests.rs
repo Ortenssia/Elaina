@@ -1757,6 +1757,121 @@ async fn runtime_stardust_product_path_is_idempotent_and_restores_after_restart(
 }
 
 #[tokio::test]
+async fn runtime_thorn_ruins_can_pause_resume_finish_and_restore() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_thorn_ruins_runtime_{}",
+        crate::interface::new_protocol_id("root")
+    ));
+    let instance_id = "runtime_thorn_ruins";
+    let (runtime, _rx) = test_runtime_at(&root);
+
+    let created = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_trpg_create",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_create",
+                "instance_id": instance_id,
+                "cartridge_id": "stardust.trpg.thorn_ruins",
+                "participant_id": "user"
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.payload["lifecycle_state"], "lobby");
+    assert_eq!(
+        created.payload["cartridge_projection"]["phase"],
+        "thorn_gate"
+    );
+    assert!(created.payload["legal_schemas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|schema| schema["id"] == "investigate"));
+
+    for (command_id, target) in [
+        ("cmd_trpg_start", "running"),
+        ("cmd_trpg_pause", "paused"),
+        ("cmd_trpg_resume", "running"),
+    ] {
+        runtime
+            .handle_command(
+                AppCommand::new(
+                    command_id,
+                    "ui.frontend",
+                    "runtime.elaina",
+                    CommandKind::SettingsWrite,
+                )
+                .with_payload(serde_json::json!({
+                    "action": "activity_transition",
+                    "instance_id": instance_id,
+                    "target": target
+                })),
+            )
+            .await
+            .unwrap();
+    }
+
+    let finished = runtime
+        .handle_command(
+            AppCommand::new(
+                "cmd_trpg_retreat",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(serde_json::json!({
+                "action": "activity_submit_action",
+                "instance_id": instance_id,
+                "intent": {
+                    "action_id": "runtime_trpg_retreat_1",
+                    "schema_id": "retreat",
+                    "actor": "user",
+                    "payload": {}
+                }
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        finished.payload["terminal_result"]["outcome"],
+        "expedition_abandoned"
+    );
+    drop(runtime);
+
+    let (restored, _rx) = test_runtime_at(&root);
+    let view = restored
+        .handle_command(
+            AppCommand::new(
+                "cmd_trpg_read_restored",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsRead,
+            )
+            .with_payload(serde_json::json!({
+                "scope": "activity_view",
+                "instance_id": instance_id,
+                "participant_id": "user"
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(view.payload["lifecycle_state"], "finished");
+    assert_eq!(
+        view.payload["cartridge_projection"]["outcome"],
+        "expedition_abandoned"
+    );
+    assert!(view.payload["legal_schemas"].as_array().unwrap().is_empty());
+
+    drop(restored);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn runtime_god_batch_requires_user_confirmation_and_replays_after_restart() {
     let root = std::env::temp_dir().join(format!(
         "elaina_stardust_god_{}",

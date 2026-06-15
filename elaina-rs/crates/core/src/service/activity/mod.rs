@@ -6,6 +6,7 @@
 
 pub mod builtin;
 pub mod parser;
+pub mod trpg;
 pub mod werewolf;
 
 use std::sync::Arc;

@@ -12,6 +12,7 @@ pub const COUNTER_CARTRIDGE_ID: &str = "stardust.counter";
 pub fn resolve_builtin_cartridge(id: &str) -> Option<Box<dyn Cartridge>> {
     match id {
         COUNTER_CARTRIDGE_ID => Some(Box::new(CounterCartridge)),
+        super::trpg::THORN_RUINS_CARTRIDGE_ID => Some(Box::new(super::trpg::ThornRuinsCartridge)),
         _ => super::werewolf::WerewolfCartridge::from_id(id)
             .map(|cartridge| Box::new(cartridge) as Box<dyn Cartridge>),
     }
@@ -188,6 +189,7 @@ mod tests {
     #[test]
     fn builtin_resolution_is_explicit() {
         assert!(resolve_builtin_cartridge(COUNTER_CARTRIDGE_ID).is_some());
+        assert!(resolve_builtin_cartridge(super::super::trpg::THORN_RUINS_CARTRIDGE_ID).is_some());
         assert!(resolve_builtin_cartridge("stardust.werewolf.standard7.seer").is_some());
         assert!(
             resolve_builtin_cartridge(super::super::werewolf::WEREWOLF_RANDOM_CARTRIDGE_ID)
