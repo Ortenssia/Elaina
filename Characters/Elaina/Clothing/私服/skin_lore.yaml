@@ -3,5 +3,8 @@ skin_prompt: |
 description: 克制整洁的日常学姐私服
 voice:
   default_mood: Neutral
-  speed: 0.98
-  style_weight: 0.95
+  speed: 0.95
+  style_weight: 1.0
+  rhythm_variation: 0.4
+  voice_variation: 0.6
+  pause_variation: 0.9
