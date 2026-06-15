@@ -38,6 +38,11 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
 
   const { updateMotion, isMouseOverMascotRef } = useMascotMotion(mouthOpenVal, mood, motionGroup);
 
+  // The animation effect reads mood from this ref so prop changes do not
+  // tear down and relaunch the RAF loop on every parent render.
+  const moodRef = useRef(mood);
+  moodRef.current = mood;
+
   // Ref to track drawn coordinates of each layer for hit testing
   const renderedLayersRef = useRef<RenderedLayer[]>([]);
   const dragStateRef = useRef<{
@@ -132,6 +137,22 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
     });
   }, [layout]);
 
+  // Cache the canvas content rect. Reading getBoundingClientRect() inside the
+  // RAF loop forces a synchronous layout (reflow) every frame.
+  const canvasRectRef = useRef<{ width: number; height: number } | null>(null);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const measure = () => {
+      const r = canvas.getBoundingClientRect();
+      canvasRectRef.current = { width: r.width, height: r.height };
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, [loading]);
+
   // Main rendering loop
   useEffect(() => {
     if (loading || !layout || Object.keys(images).length === 0) return;
@@ -142,6 +163,8 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
 
     // PSD layers are stored back-to-front. Depth is for parallax only and must
     // never replace the authored layer stack.
@@ -165,9 +188,12 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
     const render = () => {
       const now = Date.now() / 1000;
       const motion = updateMotion();
+      const mood = moodRef.current;
 
-      const rect = canvas.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
+      const rect = canvasRectRef.current ?? canvas.getBoundingClientRect();
+      // Cap DPR at 2: beyond that the extra pixels burden the 2D compositor
+      // with no perceptible gain on a layered sprite canvas.
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const displayWidth = Math.floor(rect.width * dpr);
       const displayHeight = Math.floor(rect.height * dpr);
       if (displayWidth > 0 && displayHeight > 0) {
@@ -183,8 +209,6 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
       const height = canvas.height;
 
       ctx.clearRect(0, 0, width, height);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "high";
 
       let minX = Infinity;
       let maxX = -Infinity;
@@ -375,7 +399,7 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
     render();
 
     return () => cancelAnimationFrame(animId);
-  }, [loading, images, layout, updateMotion, mood]);
+  }, [loading, images, layout, updateMotion]);
 
   // Sync mascot bounds and hit regions to backend compositor
   useEffect(() => {
