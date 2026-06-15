@@ -21,7 +21,6 @@ import activityProtocol, {
   type ActionIntentPayload,
   type EventProjection,
   type ActionSchemaView,
-  type ActionWindowView,
   type GodPreview,
   type EffectView,
 } from "../Service/activityProtocol";
@@ -41,20 +40,13 @@ interface StardustActivityPanelProps {
    * Receives the current schemas and a submitAction callback.
    */
   renderer?: ComponentType<RendererProps>;
-  /**
-   * Optional LLM fetcher for the Bot Controller.
-   */
-  fetchAgentResponse?: (agentId: string, prompt: string, history: any[]) => Promise<string>;
 }
 
 export interface RendererProps {
-  instanceId: string;
   schemas: ActionSchemaView[];
   projection: unknown;
-  submitAction: (schemaId: string, payload: Record<string, unknown>, actorId?: string) => Promise<void>;
+  submitAction: (schemaId: string, payload: Record<string, unknown>) => Promise<void>;
   recentEvents: EventProjection[];
-  activeWindow: ActionWindowView | null;
-  fetchAgentResponse?: (agentId: string, prompt: string, history: any[]) => Promise<string>;
 }
 
 // ── Component ────────────────────────────────────────────────────
@@ -64,7 +56,6 @@ export function StardustActivityPanel({
   participantId,
   isObserver = false,
   renderer,
-  fetchAgentResponse,
 }: StardustActivityPanelProps) {
   const Renderer = renderer;
   const [view, setView] = useState<ActivityInstanceView | null>(null);
@@ -235,14 +226,13 @@ export function StardustActivityPanel({
   const submitRendererAction = async (
     schemaId: string,
     payload: Record<string, unknown>,
-    actorOverride?: string,
   ) => {
     if (!view) return;
     try {
       const intent: ActionIntentPayload = {
         action_id: `action_${crypto.randomUUID()}`,
         schema_id: schemaId,
-        actor: actorOverride || participantId,
+        actor: participantId,
         payload,
         expected_state_hash: view.state_content_hash,
       };
@@ -387,13 +377,10 @@ export function StardustActivityPanel({
         {/* Render Primary View: either Custom Renderer or Generic Action Form */}
         {Renderer ? (
           <Renderer
-            instanceId={instanceId}
             schemas={view.legal_schemas}
             projection={view.cartridge_projection}
             submitAction={submitRendererAction}
             recentEvents={view.recent_events}
-            activeWindow={view.active_window}
-            fetchAgentResponse={fetchAgentResponse}
           />
         ) : (
           <div className="mb-6 flex flex-col gap-4 rounded-2xl border border-violet-400/20 bg-black/20 p-5 shadow-lg backdrop-blur-sm">

@@ -1367,6 +1367,141 @@ Remaining risks/follow-up:
 
 Commit: `fix(activity): stabilize V6.1 werewolf setup`.
 
+#### V6.1 Correction: Restore Authoritative Scripted Controllers
+
+Status: complete.
+
+Scope:
+
+- Remove the frontend Werewolf bot controller introduced by the incomplete
+  checkpoint `48a5a2b`.
+- Restore the V6.1 deterministic scripted-controller behavior inside the
+  trusted Rust Werewolf cartridge.
+- Restore direct UI action submission to the requesting human participant
+  only.
+- Preserve the standard seven-player setup, runtime-owned random user role,
+  secret-safe projections, and unrelated Stardust panel layout improvements.
+
+Affected surfaces:
+
+- `crates/core/src/service/activity/werewolf.rs`
+- `Web/src/UI/DialoguePlatform.tsx`
+- `Web/src/UI/StardustActivityPanel.tsx`
+- `Web/src/UI/WerewolfActivityRenderer.tsx`
+- V6 planning records
+
+Path/OS compatibility check:
+
+- The correction introduces no paths or OS-specific behavior.
+- Scripted decisions remain pure deterministic Rust cartridge behavior.
+
+Implementation steps:
+
+1. Remove frontend LLM/random NPC decisions and actor override submission.
+2. Restore Rust-owned deterministic night, vote, and hunter decisions for
+   non-human participants.
+3. Restore user-only action windows and validation while preserving
+   structured `advance` actions after user elimination.
+4. Remove the duplicate temporary UI/AI planning records and keep this roadmap
+   as the authoritative V6 planning record.
+5. Run focused and full automated gates, then rebuild, real-run, and
+   synchronize the exact debug/release artifacts.
+
+Verification:
+
+```text
+cargo fmt --all -- --check
+cargo check --workspace
+cargo test -p elaina-core werewolf -- --test-threads=1
+cargo test -p elaina-core runtime_stardust_werewolf -- --test-threads=1
+npm --prefix Web run build
+git diff --check
+```
+
+Real-run plan:
+
+- Build and launch the corrected Windows desktop artifact.
+- Start a random-role standard seven-player Werewolf activity.
+- Submit a user night action and a day vote, confirming scripted participants
+  resolve without frontend impersonation or LLM access.
+
+Startup sync plan:
+
+- Build debug and release Tauri artifacts after verification.
+- Synchronize both exact artifacts to repository `Startup/` and verify hashes.
+
+Rollback/follow-up risks:
+
+- V6.1 scripted participants are intentionally simple and are not independent
+  LLM agents.
+- Rich LLM-controlled participants must be implemented later through governed
+  Stardust controller bindings, visible projections, legal actions, and
+  pause/retry/human-takeover behavior.
+
+Result:
+
+- Removed the frontend Werewolf bot controller, shared-model vote call,
+  random NPC decisions, pending NPC submission state, and renderer actor
+  override.
+- Restored deterministic Rust-owned scripted night, vote, and hunter
+  decisions for non-human participants.
+- Restored user-only direct actions and structured `advance` behavior after
+  user elimination.
+- Preserved the standard seven-player setup, runtime-owned random user role,
+  secret-safe projections, and the unrelated unified Stardust panel layout.
+- Removed the duplicate temporary UI and AI planning records introduced by
+  the incomplete checkpoint.
+
+Verification result:
+
+- `cargo fmt --all -- --check`: passed.
+- `cargo check --workspace`: passed.
+- `cargo test -p elaina-core werewolf -- --test-threads=1`: 13 passed.
+- `cargo test -p elaina-core runtime_stardust_werewolf -- --test-threads=1`:
+  3 passed.
+- `cargo test --workspace -- --test-threads=1`: passed.
+- `npm --prefix Web run build`: passed, including protocol, window-shell,
+  speech-lifecycle, release, Linux compatibility, and core-boundary checks.
+- `node scripts/check-planning-record.mjs`: passed.
+- Source scan found no Werewolf frontend bot controller, actor override,
+  pending NPC submission state, injected LLM callback, or `Math.random()`
+  decision path.
+- `git diff --check`: passed.
+
+Real-run result:
+
+- Runtime-level Werewolf tests exercised random-role persistence,
+  participant-secret projection, structured user night action, scripted
+  resolution, restart recovery, and legacy migration.
+- Exact synchronized release and debug Startup executables each remained
+  running for 20 seconds and stopped cleanly.
+- Direct visible UI clicking was not performed in this correction; runtime
+  workflow tests plus exact-artifact lifecycle acceptance provide the
+  executable evidence.
+
+Startup sync result:
+
+- Debug artifact and `Startup/elaina-tauri-debug.exe` SHA-256:
+  `0C51E1999965B02576BD566F2AF97DB32741854A3781E17FA210A25235DB791D`.
+- Release artifact and `Startup/elaina-tauri.exe` SHA-256:
+  `54D0B8673AFA008B5EEEDB56C1ADD4F625FFA49B11703348F12612EFB9C3EB7B`.
+
+Problems encountered:
+
+- The incomplete checkpoint violated the V6.1 controller boundary by moving
+  NPC decisions and identity submission into React. Restoring the previous
+  authoritative cartridge also restored the failed secret/restart regression.
+
+Remaining risks/follow-up:
+
+- V6.1 scripted participants remain deliberately simple. Independent LLM
+  participants are still future governed-controller work, not part of this
+  correction.
+- Manual visible interaction remains useful for evaluating the retained
+  Stardust panel layout, but no corrected controller behavior depends on it.
+
+Commit: `fix(activity): restore V6.1 scripted controllers`.
+
 #### V6.1 Follow-up: Playable Werewolf Activity Surface
 
 Status: implementation complete. Real browser rendering and interaction

@@ -510,7 +510,6 @@ export default function DialoguePlatform({ actions, model }: Props) {
             instanceId={stardustInstanceId}
             participantId="user"
             renderer={stardustCartridgeId?.startsWith("stardust.werewolf") ? WerewolfActivityRenderer : undefined}
-            fetchAgentResponse={fetchAgentResponse}
           />
         </div>
       )}
