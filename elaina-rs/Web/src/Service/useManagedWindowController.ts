@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { safeListen } from "./eventBus";
 import { commandBus } from "./commandBus";
 import { MANAGED_WINDOWS, type ManagedWindowId } from "./managedWindows";
 
@@ -13,7 +13,7 @@ export const useManagedWindowController = (id: ManagedWindowId) => {
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    void listen<ManagedWindowClosedPayload>("managed-window-closed", (event) => {
+    void safeListen<ManagedWindowClosedPayload>("managed-window-closed", (event) => {
       if (event.payload.id === id) {
         setIsOpen(false);
       }

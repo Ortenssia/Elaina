@@ -1,5 +1,5 @@
 import React, { useEffect, useCallback, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { safeListen } from "./Service/eventBus";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import CompanionStage from "./UI/CompanionStage";
 import DialoguePlatform from "./UI/DialoguePlatform";
@@ -529,7 +529,7 @@ export function MainWindow() {
     if (runtimeConfig?.companion.renderer_backend !== "native_wgpu") return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    void listen<NativeRendererEnvelope>("native-renderer-event", (event) => {
+    void safeListen<NativeRendererEnvelope>("native-renderer-event", (event) => {
       const envelope = event.payload;
       const payload = envelope.payload;
       if (envelope.kind === "presentation_layout_changed") {

@@ -88,7 +88,7 @@ if (!/useManagedWindowController\("platform"\)/.test(files.windowShell)) {
   violations.push("platform window must use useManagedWindowController(\"platform\")");
 }
 
-if (!/listen<ManagedWindowClosedPayload>\("managed-window-closed"/.test(files.controller)) {
+if (!/(?:safe)?[Ll]isten<ManagedWindowClosedPayload>\([\s\S]*managed-window-closed/.test(files.controller)) {
   violations.push("managed window controller must listen for managed-window-closed");
 }
 

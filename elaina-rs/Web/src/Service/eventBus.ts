@@ -1,7 +1,44 @@
-import { listen } from "@tauri-apps/api/event";
+import { listen as tauriListen, type EventCallback, type UnlistenFn } from "@tauri-apps/api/event";
 import { commandBus } from "./commandBus";
 import type { CompanionPresentationLayout } from "./commandBus";
 import type { TtsActivationState } from "./tts";
+
+/**
+ * Wrapper around Tauri's `listen` that hardens the returned unlisten function.
+ *
+ * Tauri's `_unlisten` accesses `window.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener`
+ * without a null check. That internal object is injected by the Rust event
+ * plugin during backend startup. If a component registers a listener on mount
+ * and unmounts before the plugin is ready, the cleanup throws
+ * `Cannot read properties of undefined (reading 'handlerId')`. This is a
+ * startup race that is harmless after the backend is ready, but it pollutes
+ * the console on every cold start.
+ *
+ * `safeListen` returns an unlisten that checks the internal object exists
+ * before calling the original cleanup, so an early unmount degrades to a
+ * no-op instead of throwing.
+ */
+export const safeListen = async <T>(
+  name: string,
+  handler: EventCallback<T>,
+): Promise<UnlistenFn> => {
+  const unlisten = await tauriListen(name, handler);
+  return () => {
+    const internals = (
+      window as unknown as {
+        __TAURI_EVENT_PLUGIN_INTERNALS__?: { unregisterListener?: unknown };
+      }
+    ).__TAURI_EVENT_PLUGIN_INTERNALS__;
+    if (!internals || typeof internals.unregisterListener !== "function") {
+      // Backend event plugin not ready yet; nothing to unregister. The
+      // listener registration itself was never completed on the Rust side,
+      // so skipping cleanup is safe and avoids the handlerId TypeError.
+      return;
+    }
+    unlisten();
+  };
+};
+
 
 export interface ObjectEventEnvelope {
   protocol_version: string;
@@ -71,14 +108,14 @@ const parsePayload = (payload: unknown) => {
 };
 
 export const listenTtsActivationState = (handler: (state: TtsActivationState) => void) =>
-  listen("multimodal-event", (event) => {
+  safeListen("multimodal-event", (event) => {
     const payload = parsePayload(event.payload);
     if (!payload || typeof payload !== "object" || !("TtsActivationState" in payload)) return;
     handler(payload.TtsActivationState as TtsActivationState);
   });
 
 export const listenForWardrobeConflict = (handler: (path: string) => void) =>
-  listen("ui-event", (event) => {
+  safeListen("ui-event", (event) => {
     const payload = parsePayload(event.payload);
     if (!payload || typeof payload !== "object" || !("WardrobeConflict" in payload)) return;
     const path = String((payload.WardrobeConflict as { path?: string }).path ?? "");
@@ -86,7 +123,7 @@ export const listenForWardrobeConflict = (handler: (path: string) => void) =>
   });
 
 export const listenForSkinChanges = (handler: (path: string, isPreview: boolean) => void) =>
-  listen("ui-event", (event) => {
+  safeListen("ui-event", (event) => {
     const payload = parsePayload(event.payload);
     if (!payload || typeof payload !== "object" || !("SkinChanged" in payload)) return;
     const data = payload.SkinChanged as { path?: string; is_preview?: boolean };
@@ -98,7 +135,7 @@ export const listenForSkinChanges = (handler: (path: string, isPreview: boolean)
 export const listenForPresentationLayoutChanges = (
   handler: (layout: CompanionPresentationLayout) => void,
 ) =>
-  listen("ui-event", (event) => {
+  safeListen("ui-event", (event) => {
     const payload = parsePayload(event.payload);
     if (!payload || typeof payload !== "object" || !("PresentationLayoutChanged" in payload)) {
       return;
@@ -110,14 +147,14 @@ export const listenForPresentationLayoutChanges = (
   });
 
 export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers) => {
-  const unObject = await listen("object-event", (event) => {
+  const unObject = await safeListen("object-event", (event) => {
     const payload = parsePayload(event.payload);
     if (!payload || typeof payload !== "object") return;
     if (typeof payload.id !== "string" || typeof payload.source !== "string") return;
     handlers.onObjectEvent?.(payload as unknown as ObjectEventEnvelope);
   });
 
-  const unDialogue = await listen("dialogue-event", (event) => {
+  const unDialogue = await safeListen("dialogue-event", (event) => {
     const payload = parsePayload(event.payload);
     if (!payload || typeof payload !== "object") return;
 
@@ -156,7 +193,7 @@ export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers)
     }
   });
 
-  const unMultimodal = await listen("multimodal-event", (event) => {
+  const unMultimodal = await safeListen("multimodal-event", (event) => {
     const payload = parsePayload(event.payload);
     if (!payload || typeof payload !== "object") return;
 
@@ -186,7 +223,7 @@ export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers)
     }
   });
 
-  const unUi = await listen("ui-event", (event) => {
+  const unUi = await safeListen("ui-event", (event) => {
     const payload = parsePayload(event.payload);
     if (!payload || typeof payload !== "object") return;
     if ("SkinChanged" in payload) {
@@ -229,7 +266,7 @@ export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers)
     }
   });
 
-  const unSemantic = await listen("semantic-event", (event) => {
+  const unSemantic = await safeListen("semantic-event", (event) => {
     const payload = parsePayload(event.payload);
     if (!payload || typeof payload !== "object") return;
     handlers.onSemanticEvent?.(payload as unknown as SemanticEventPayload);
