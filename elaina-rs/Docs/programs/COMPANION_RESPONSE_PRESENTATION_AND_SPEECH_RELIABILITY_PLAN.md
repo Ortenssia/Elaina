@@ -570,6 +570,100 @@ Commit checkpoint:
 
 ## Result Record
 
+## 2026-06-24 Speech Bubble Quick Hide
+
+Status: **Completed**.
+
+Scope:
+
+- Add a quick-hide affordance to the main companion speech bubble so the user
+  can immediately clear an on-screen response without stopping audio or
+  changing conversation state.
+
+Affected surfaces:
+
+- `Web/src/Service/useCompanionSpeechBubbles.ts`
+- `Web/src/Service/useCompanionStageBinding.ts`
+- `Web/src/UI/CompanionStage.tsx`
+- `Web/src/UI/SpeechBubble.tsx`
+- this planning and result record
+
+Path/OS compatibility check:
+
+- No filesystem path behavior changes.
+- The feature is frontend-local React state and remains platform-neutral.
+
+Implementation steps:
+
+1. Add a reusable `hideBubble` action that clears the active hide timer and
+   sets the companion bubble invisible without erasing the current text.
+2. Pass the action from `App` through the companion stage binding.
+3. Render a compact icon button on the visible companion speech bubble with
+   accessible title/label text.
+4. Verify the frontend build gate.
+
+Verification:
+
+- `npm --prefix elaina-rs/Web run build`
+- `git diff --check`
+
+Real-run plan:
+
+- Use the frontend build and static interaction wiring as the scoped evidence
+  for this UI-only state change. Direct visual/foreground interaction remains
+  unverified unless requested separately.
+
+Startup sync plan:
+
+- Not planned for this narrow frontend-only update unless a full Tauri build is
+  explicitly requested; no Rust or startup artifact surfaces change.
+
+Rollback/follow-up risks:
+
+- Hiding the bubble does not stop audio; the existing stop/decline button
+  remains the audio control.
+- If future voice-sync behavior intentionally reopens hidden bubbles during the
+  same turn, add a per-turn suppression flag.
+
+Changed:
+
+- Added a frontend-local `hideBubble` action that clears the active bubble
+  timer and hides the current companion speech bubble without deleting its
+  text or interrupting audio.
+- Passed the action through `useCompanionStageBinding` and `CompanionStage`.
+- Added a compact accessible icon button to `SpeechBubble` alongside the
+  existing audio stop control.
+
+Verified:
+
+- `npm --prefix elaina-rs/Web run build`: passed, including protocol,
+  window-shell, speech-lifecycle, release-gate, Linux compatibility, and
+  core-boundary checks.
+- `git diff --check`: passed with CRLF conversion warnings only.
+
+Real-run result:
+
+- Not run. This was a scoped frontend-only state and render-control change;
+  direct foreground visual interaction remains unverified.
+
+Startup sync result:
+
+- Not applicable for this narrow frontend-only update. No Rust or Startup
+  executable artifacts were rebuilt or synchronized.
+
+Problems encountered:
+
+- The existing audio stop button used absolute positioning; it was moved into
+  the new button group so the quick-hide and stop controls do not overlap.
+
+Remaining risks/follow-up:
+
+- If product behavior later requires hidden voice-sync turns to stay suppressed
+  even when a future playback event tries to reveal them, add explicit
+  per-turn suppression state.
+
+Commit: `fix(companion): add speech bubble quick hide`.
+
 ## 2026-06-14 Acceptance Repair Update
 
 Status: **Completed with tool-independent acceptance**.

@@ -74,6 +74,11 @@ export const useCompanionSpeechBubbles = () => {
     [clearBubbleTimer],
   );
 
+  const hideBubble = useCallback(() => {
+    clearBubbleTimer();
+    setBubbleVisible(false);
+  }, [clearBubbleTimer]);
+
   const resetBubble = useCallback(() => {
     clearBubbleTimer();
     bubbleTextRef.current = "";
@@ -100,6 +105,7 @@ export const useCompanionSpeechBubbles = () => {
     clearBubbleTimer,
     clearUserBubbleTimer,
     cleanup,
+    hideBubble,
     resetBubble,
     scheduleBubbleHide,
     setBubbleActionText,

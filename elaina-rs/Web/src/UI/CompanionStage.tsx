@@ -68,6 +68,7 @@ export interface CompanionStageActions {
   onDesktopVision: (withMascot: boolean) => void;
   onMascotHoverChange: (hovered: boolean) => void;
   onMascotPartClick: (partName: string) => void;
+  onHideBubble: () => void;
   onOpenHistory: () => void;
   onPromptChange: (value: string) => void;
   onSendPrompt: () => void;
@@ -597,24 +598,25 @@ export default function CompanionStage(props: CompanionStageProps) {
       )}
 
       {!mascotOnlyCapture && !nativeRendererActive && (
-      <DraggableWrapper
-        id="bubble"
-        baseRect={baseRects.bubble}
-        isEditable={isLayoutEditable}
-        offset={layoutOffsets.bubble || { x: 0, y: 0 }}
-        onOffsetChange={handleOffsetChange}
-        className="z-50"
-        label="魔女气泡"
-      >
-        <SpeechBubble
+        <DraggableWrapper
+          id="bubble"
+          baseRect={baseRects.bubble}
+          isEditable={isLayoutEditable}
+          offset={layoutOffsets.bubble || { x: 0, y: 0 }}
+          onOffsetChange={handleOffsetChange}
+          className="z-50"
+          label="魔女气泡"
+        >
+          <SpeechBubble
             bubbleVisible={bubbleVisible || isLayoutEditable}
             bubbleText={bubbleText || (isLayoutEditable ? "这是一条魔女气泡示例，用于调整布局位置。" : "")}
             subtitleText={bubbleSubtitleText}
             actionText={bubbleActionText}
+            onHide={actions.onHideBubble}
             onStopAudio={actions.onStopAudio}
             hasActiveAudio={model.hasActiveAudio}
           />
-      </DraggableWrapper>
+        </DraggableWrapper>
       )}
 
       {!mascotOnlyCapture && (

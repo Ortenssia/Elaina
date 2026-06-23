@@ -633,6 +633,7 @@ export function MainWindow() {
     activeTtsProvider: runtimeConfig?.tts_primary.provider,
     onCaptureCameraFrame: captureCameraFrame,
     onDesktopVision: handleDesktopVision,
+    onHideBubble: speechBubbles.hideBubble,
     onMascotHoverChange: setWindowHovered,
     onMascotPartClick: companionInteractions.handlePartClick,
     onOpenHistory: windowShell.openPlatform,

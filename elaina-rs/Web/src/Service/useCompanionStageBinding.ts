@@ -52,6 +52,7 @@ interface UseCompanionStageBindingParams {
   onDesktopVision: (withMascot: boolean) => void;
   onMascotHoverChange: (hovered: boolean) => void;
   onMascotPartClick: (partName: string) => void;
+  onHideBubble: () => void;
   onOpenHistory: () => void;
   onPromptChange: (value: string) => void;
   onQuit: () => void;
@@ -109,6 +110,7 @@ export const useCompanionStageBinding = ({
   onDesktopVision,
   onMascotHoverChange,
   onMascotPartClick,
+  onHideBubble,
   onOpenHistory,
   onPromptChange,
   onQuit,
@@ -187,6 +189,7 @@ export const useCompanionStageBinding = ({
     onDesktopVision,
     onMascotHoverChange,
     onMascotPartClick,
+    onHideBubble,
     onOpenHistory,
     onPromptChange,
     onQuit,
