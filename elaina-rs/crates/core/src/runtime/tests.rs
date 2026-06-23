@@ -360,13 +360,13 @@ fn diary_schedule_uses_retryable_queue_without_marking_completion_early() {
     ));
     let (event_bus, _rx) = EventBus::new(16);
     let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
-    let runtime = AppRuntime::new_with_root(
+    let runtime = Arc::new(AppRuntime::new_with_root(
         RuntimeConfig::default(),
         repo,
         event_bus,
         Arc::new(crate::infra::vfs::VfsMount::new()),
         &root,
-    );
+    ));
     runtime.lumos.write().unwrap().config.diary_generation_hour = 0;
 
     let (_, due, date) = runtime.tick_lumos_impl();
@@ -406,6 +406,54 @@ fn diary_schedule_uses_retryable_queue_without_marking_completion_early() {
     assert_eq!(
         engine.state.lumos_task_queue.items[0].status,
         crate::domain::life::narrative::LumosTaskStatus::Pending
+    );
+}
+
+#[test]
+fn startup_lumos_tick_defers_diary_generation_until_interval() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_diary_startup_deferral_test_{}",
+        crate::interface::new_protocol_id("root")
+    ));
+    let (event_bus, _rx) = EventBus::new(16);
+    let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
+    let runtime = Arc::new(AppRuntime::new_with_root(
+        RuntimeConfig::default(),
+        repo,
+        event_bus,
+        Arc::new(crate::infra::vfs::VfsMount::new()),
+        &root,
+    ));
+    runtime.lumos.write().unwrap().config.diary_generation_hour = 0;
+
+    runtime.tick_lumos_startup();
+
+    {
+        let engine = runtime.lumos.read().unwrap();
+        assert!(
+            engine.state.narrative.last_diary_date.is_none(),
+            "startup tick must not mark diary generation complete"
+        );
+        let diary_tasks = engine
+            .state
+            .lumos_task_queue
+            .items
+            .iter()
+            .filter(|item| {
+                item.kind == crate::domain::life::narrative::LumosTaskKind::DiaryGeneration
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(diary_tasks.len(), 1);
+        assert_eq!(
+            diary_tasks[0].status,
+            crate::domain::life::narrative::LumosTaskStatus::Pending
+        );
+    }
+
+    let (_, due, _) = runtime.tick_lumos_impl();
+    assert!(
+        due,
+        "normal interval tick must still report the deferred diary as due"
     );
 }
 

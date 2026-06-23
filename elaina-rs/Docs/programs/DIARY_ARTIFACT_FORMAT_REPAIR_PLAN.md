@@ -146,3 +146,84 @@ document.
 ### Commit
 
 - `fix(diary): write rich diaries as valid html`
+
+## 2026-06-24 Startup Diary Deferral
+
+### Status
+
+Completed.
+
+### Scope
+
+- Prevent the first Lumos scheduler tick during desktop startup from launching
+  diary generation immediately.
+- Preserve the normal diary due check on later interval ticks, forced life
+  ticks, and existing retryable task behavior.
+- Rebuild and sync the release executable to the repository `Startup`
+  directory after verification.
+
+### Affected Surfaces
+
+- `crates/core/src/runtime/mod.rs`
+- `crates/core/src/runtime/tests.rs`
+- `crates/tauri/src/lib.rs`
+- this planning and result record
+
+### Path And OS Compatibility
+
+- No filesystem path behavior changes.
+- The runtime change is platform-neutral; Startup sync remains repository-local
+  Windows artifact deployment.
+
+### Implementation Steps
+
+1. Add a runtime startup tick path that updates Lumos state and enqueues normal
+   LifeIntent work without spawning diary generation.
+2. Use that startup tick in the Tauri scheduler loop before the startup
+   scheduler tick.
+3. Add a regression test proving startup tick can defer diary generation while
+   the following normal tick still reports diary due.
+4. Run focused runtime tests, workspace check, frontend build, and release
+   build.
+5. Sync the release executable to `Startup` and run a bounded background smoke
+   check.
+
+### Verification
+
+- `cargo fmt --all -- --check`
+- `cargo test -p elaina-core runtime::tests::startup_lumos_tick_defers_diary_generation_until_interval -- --test-threads=1`
+- `cargo test -p elaina-core runtime::tests::diary_schedule_uses_retryable_queue_without_marking_completion_early -- --test-threads=1`
+- `cargo check --workspace`
+- `npm --prefix elaina-rs/Web run build`
+- `cargo build --release`
+- `git diff --check`
+
+### Real Run
+
+- `cargo fmt --all -- --check` passed.
+- Both focused runtime regression tests passed.
+- `cargo check --workspace` passed with existing Rust warnings.
+- `npm --prefix elaina-rs/Web run build` passed with existing Vite chunk
+  warnings.
+- `cargo build --release` passed with existing Rust warnings.
+- `git diff --check` passed with CRLF normalization notices only.
+- The synchronized Startup release executable remained alive for 20 seconds and
+  was then stopped cleanly.
+
+### Startup Sync
+
+- Release build synchronized to `Startup/elaina-tauri.exe`.
+- Built and Startup SHA-256 hashes matched:
+  `09591D603F54F8880D6048BCB5A47C2BB5CD3C9FE52B926BEE589584E74D4643`.
+
+### Problems And Remaining Risks
+
+- The normal interval tick can still generate a due diary after the first
+  60-second scheduler interval. A future product policy can add idle-time or
+  session-duration gates if immediate post-start generation still feels too
+  eager.
+- Existing Rust warnings and Vite chunk warnings remain unchanged.
+
+### Commit
+
+- `fix(diary): defer startup generation`

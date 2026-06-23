@@ -235,10 +235,19 @@ impl AppRuntime {
 
     /// Tick the Lumos engine. Called from the system scheduler loop alongside scheduler ticks.
     pub fn tick_lumos(self: &Arc<Self>) {
+        self.tick_lumos_with_diary_generation(true);
+    }
+
+    /// Tick Lumos during app startup without immediately launching due diary work.
+    pub fn tick_lumos_startup(self: &Arc<Self>) {
+        self.tick_lumos_with_diary_generation(false);
+    }
+
+    fn tick_lumos_with_diary_generation(self: &Arc<Self>, allow_diary_generation: bool) {
         let (pending, diary_due, today_str) = self.tick_lumos_impl();
         self.enqueue_life_intents(pending);
 
-        if diary_due {
+        if diary_due && allow_diary_generation {
             let self_clone = self.clone();
             if tokio::runtime::Handle::try_current().is_ok() {
                 tokio::spawn(async move {
@@ -251,6 +260,10 @@ impl AppRuntime {
             } else {
                 tracing::warn!("No Tokio runtime active; skipping background diary generation");
             }
+        } else if diary_due {
+            tracing::info!(
+                "Diary task for {today_str} is due but deferred during startup Lumos tick"
+            );
         }
     }
 

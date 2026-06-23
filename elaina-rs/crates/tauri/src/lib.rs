@@ -36,7 +36,7 @@ pub type ManagedAppState = Mutex<AppState>;
 
 fn start_scheduler_loop(runtime: Arc<AppRuntime>, app_handle: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
-        runtime.tick_lumos();
+        runtime.tick_lumos_startup();
 
         if let Err(error) = runtime.tick_scheduler_from_system("startup", None).await {
             tracing::warn!("Startup scheduler tick failed: {error}");
