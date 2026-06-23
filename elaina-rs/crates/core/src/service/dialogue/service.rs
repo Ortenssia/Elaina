@@ -1272,6 +1272,42 @@ fn derive_voice_text_candidate(
     }
 }
 
+fn select_voice_text_rewrite_source(
+    reply: &crate::service::dialogue::reply_pipeline::ParsedReply,
+    target_language: &str,
+) -> String {
+    let candidates: [&str; 5] = match target_language {
+        "zh" => [
+            reply.display_zh.as_str(),
+            reply.zh_text.as_str(),
+            reply.display_ja.as_str(),
+            reply.display_en.as_str(),
+            reply.voice_text.as_str(),
+        ],
+        "en" => [
+            reply.display_en.as_str(),
+            reply.display_zh.as_str(),
+            reply.display_ja.as_str(),
+            reply.zh_text.as_str(),
+            reply.voice_text.as_str(),
+        ],
+        _ => [
+            reply.display_ja.as_str(),
+            reply.ja_text.as_str(),
+            reply.display_zh.as_str(),
+            reply.display_en.as_str(),
+            reply.voice_text.as_str(),
+        ],
+    };
+
+    candidates
+        .into_iter()
+        .map(str::trim)
+        .find(|text| !text.is_empty())
+        .unwrap_or_else(|| reply.raw.trim())
+        .to_string()
+}
+
 fn resolve_turn_origin(
     origin: crate::interface::reply::TurnOrigin,
     tool_executed: bool,
@@ -1354,13 +1390,13 @@ fn validate_and_rewrite_voice_text(
             let clients = clients.clone();
             let provider = config.reason_primary.provider.clone();
             let model = config.reason_primary.model.clone();
-            let text_to_rewrite = reply.voice_text.clone();
+            let text_to_rewrite = select_voice_text_rewrite_source(reply, &target_language);
             let event_bus_clone = event_bus.clone();
             let correlation_id = event_bus.correlation_id().unwrap_or_default();
             let mood = reply.mood.clone();
 
             tokio::spawn(async move {
-                let prompt = format!("The previous TTS candidate was rejected due to {reason}. Please rewrite the following text into natural {target_language} suitable for text-to-speech. Reply ONLY with the rewritten text, no explanations.");
+                let prompt = format!("The previous TTS candidate was rejected due to {reason}. Translate or rewrite the following source text into natural {target_language} suitable for text-to-speech. Preserve the meaning, remove markup/decorations, and reply ONLY with the rewritten text, no explanations.");
                 let messages = vec![serde_json::json!({
                     "role": "user",
                     "content": text_to_rewrite
@@ -1931,6 +1967,54 @@ mod tests {
                 "ja",
             ),
             "explicit_voice"
+        );
+    }
+
+    fn sample_parsed_reply_for_rewrite() -> crate::service::dialogue::reply_pipeline::ParsedReply {
+        crate::service::dialogue::reply_pipeline::ParsedReply {
+            display_zh: String::new(),
+            display_ja: String::new(),
+            display_en: String::new(),
+            voice_text: "Hello こんにちは".into(),
+            voice_language: "ja".into(),
+            mood: "neutral".into(),
+            action_labels: Vec::new(),
+            raw: "<zh>你好</zh><ja>こんにちは</ja>".into(),
+            metadata: std::collections::HashMap::new(),
+            ja_text: String::new(),
+            zh_text: String::new(),
+            action_text: "none".into(),
+            origin: crate::interface::reply::TurnOrigin::Direct,
+            tool_executed: false,
+        }
+    }
+
+    #[test]
+    fn voice_text_rewrite_source_prefers_target_display_text() {
+        let mut reply = sample_parsed_reply_for_rewrite();
+        reply.display_zh = "请重新翻译这句。".into();
+        reply.display_ja = "この文をもう一度翻訳してください。".into();
+
+        assert_eq!(
+            select_voice_text_rewrite_source(&reply, "ja"),
+            "この文をもう一度翻訳してください。"
+        );
+        assert_eq!(
+            select_voice_text_rewrite_source(&reply, "zh"),
+            "请重新翻译这句。"
+        );
+    }
+
+    #[test]
+    fn voice_text_rewrite_source_uses_visible_output_before_invalid_voice_text() {
+        let mut reply = sample_parsed_reply_for_rewrite();
+        reply.display_zh = "外文朗读文本出错时，用可见回复重新翻译。".into();
+        reply.display_ja.clear();
+        reply.ja_text.clear();
+
+        assert_eq!(
+            select_voice_text_rewrite_source(&reply, "ja"),
+            "外文朗读文本出错时，用可见回复重新翻译。"
         );
     }
 

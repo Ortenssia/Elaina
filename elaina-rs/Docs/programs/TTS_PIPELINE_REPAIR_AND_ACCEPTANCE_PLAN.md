@@ -204,6 +204,105 @@ Remaining risks/follow-up:
 
 Commit: `fix(tts): extend voice text rewrite timeout`.
 
+## 2026-06-24 Voice Text Rewrite Source Repair
+
+Status: **Completed**.
+
+Scope:
+
+- When `voice_text` fails validation because it is foreign-language or mixed,
+  retry the rewrite from the parsed visible response instead of only rewriting
+  the already-invalid `voice_text`.
+- Preserve the validator boundary: the rewritten text must still pass target
+  language validation before it is emitted as `voice_text_ready`.
+
+Affected surfaces:
+
+- `crates/core/src/service/dialogue/service.rs`
+- this planning and result record
+
+Path/OS compatibility check:
+
+- No filesystem path behavior changes.
+- The change is pure backend prompt/source selection and remains
+  platform-neutral.
+
+Implementation steps:
+
+1. Add a helper that chooses a rewrite source from parsed display fields,
+   preferring the target display language and falling back to other visible
+   display text before the invalid `voice_text`.
+2. Change the rewrite prompt from generic rewrite to explicit
+   translate-or-rewrite into the target speech language.
+3. Add focused unit coverage for rewrite-source selection.
+4. Run focused dialogue tests, workspace check, formatting, and diff hygiene.
+
+Verification:
+
+- `cargo fmt --all -- --check`
+- `cargo test -p elaina-core service::dialogue -- --test-threads=1`
+- `cargo check --workspace`
+- `git diff --check`
+
+Real-run plan:
+
+- Not run for this focused backend source-selection repair. Runtime behavior
+  still depends on the configured reason model returning within the bounded
+  rewrite timeout.
+
+Startup sync plan:
+
+- Not applicable for this narrow backend repair unless a full Tauri artifact
+  rebuild is requested.
+
+Rollback/follow-up risks:
+
+- If parsed display text is incomplete, rewrite may still fail validation and
+  safely emit `voice_text_failed`.
+- A future stronger repair should make the primary model produce a correct
+  dedicated `voice_text` more reliably so this rewrite path is rarely needed.
+
+Changed:
+
+- Added `select_voice_text_rewrite_source()` to choose rewrite input from the
+  parsed visible reply, preferring the target display language, then other
+  visible display text, and only then the invalid `voice_text`.
+- Updated the rewrite prompt to translate or rewrite the selected source text
+  into the target speech language, while preserving meaning and removing
+  markup/decorations.
+- Added focused unit coverage proving target display text is preferred and
+  visible output is used before invalid mixed-language `voice_text`.
+
+Verified:
+
+- `cargo fmt --all -- --check`: passed.
+- `cargo test -p elaina-core service::dialogue -- --test-threads=1`: passed,
+  89 tests.
+- `cargo check --workspace`: passed with existing warnings.
+- `git diff --check`: passed with CRLF conversion warnings only.
+
+Real-run result:
+
+- Not run. The scoped evidence is focused unit coverage plus workspace check;
+  live rewrite quality still depends on the configured reason model.
+
+Startup sync result:
+
+- Not applicable for this narrow backend source-selection repair. No Tauri
+  artifacts were rebuilt or synchronized.
+
+Problems encountered:
+
+- None.
+
+Remaining risks/follow-up:
+
+- If the primary response lacks useful visible display text, rewrite can still
+  fail safely. The durable fix remains strengthening the primary structured
+  reply contract so `voice_text` is correct on first pass.
+
+Commit: `fix(tts): rewrite voice text from visible reply`.
+
 ## Current Diagnosis / Baseline
 
 The following ten items are the historical baseline that originally caused
