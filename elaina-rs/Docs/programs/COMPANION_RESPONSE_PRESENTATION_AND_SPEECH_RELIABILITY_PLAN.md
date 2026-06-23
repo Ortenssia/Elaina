@@ -664,6 +664,88 @@ Remaining risks/follow-up:
 
 Commit: `fix(companion): add speech bubble quick hide`.
 
+## 2026-06-24 Speech Bubble Quick Hide Placement
+
+Status: **Completed**.
+
+Scope:
+
+- Move the quick-hide speech bubble control to the top-left corner so the
+  top-right corner remains dedicated to the existing audio stop/pause control.
+- Preserve the behavior that hiding only collapses the text bubble and does
+  not stop speech playback.
+
+Affected surfaces:
+
+- `Web/src/UI/SpeechBubble.tsx`
+- this planning and result record
+
+Path/OS compatibility check:
+
+- No path behavior or OS-specific production behavior changes.
+- The update is frontend-local positioning and interaction copy.
+
+Implementation steps:
+
+1. Render the hide button as its own top-left absolute control.
+2. Keep the audio stop button top-right and behaviorally unchanged.
+3. Verify the frontend build gate and whitespace check.
+
+Verification:
+
+- `npm --prefix elaina-rs/Web run build`
+- `git diff --check`
+
+Real-run plan:
+
+- Use the frontend build as scoped evidence for this narrow placement change.
+  Direct visual foreground interaction remains unverified.
+
+Startup sync plan:
+
+- Not applicable for this frontend-only placement update.
+
+Rollback/follow-up risks:
+
+- Hide and stop remain intentionally separate controls. If users expect hide
+  to mute speech, add separate product copy or a combined control rather than
+  changing this button silently.
+
+Changed:
+
+- Moved the quick-hide button to the speech bubble's top-left corner.
+- Restored the audio stop/pause control as the only top-right speech bubble
+  control.
+- Updated the hide button title and accessible label to clarify that speech
+  continues playing.
+
+Verified:
+
+- `npm --prefix elaina-rs/Web run build`: passed, including protocol,
+  window-shell, speech-lifecycle, release-gate, Linux compatibility, and
+  core-boundary checks.
+- `git diff --check`: passed with CRLF conversion warnings only.
+
+Real-run result:
+
+- Not run. The scoped evidence is the frontend build and static positioning
+  update; direct foreground visual interaction remains unverified.
+
+Startup sync result:
+
+- Not applicable for this frontend-only placement update.
+
+Problems encountered:
+
+- None.
+
+Remaining risks/follow-up:
+
+- Hide remains intentionally independent from audio playback. The top-right
+  stop/pause control remains the speech-interruption path.
+
+Commit: `fix(companion): move bubble hide control left`.
+
 ## 2026-06-14 Acceptance Repair Update
 
 Status: **Completed with tool-independent acceptance**.

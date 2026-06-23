@@ -96,37 +96,33 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
           {actionLabel}
         </div>
       )}
-      {(onHide || hasActiveAudio || onStopAudio) && (
-        <div className="absolute -top-3 -right-3 flex items-center gap-2">
-          {onHide && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                onHide();
-              }}
-              title="隐藏气泡"
-              aria-label="隐藏当前气泡"
-              className="p-1.5 rounded-full bg-[var(--elaina-bg-deep)] border border-[var(--elaina-border-glass)] text-[var(--elaina-text-muted)] hover:text-white hover:bg-[var(--elaina-primary)]/80 transition-all shadow-md"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
-                <path d="M6 12h12" />
-              </svg>
-            </button>
-          )}
-          {(hasActiveAudio || onStopAudio) && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                onStopAudio?.({ kind: "polite_stop", requestedAt: Date.now() });
-              }}
-              title="婉拒 (停止当前语音及动画)"
-              aria-label="婉拒并停止当前语音"
-              className={`p-1.5 rounded-full bg-[var(--elaina-bg-deep)] border border-[var(--elaina-border-glass)] text-[var(--elaina-text-muted)] hover:text-white hover:bg-red-500/80 transition-all shadow-md ${!hasActiveAudio ? "opacity-0 pointer-events-none" : "opacity-100 pointer-events-auto"}`}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" /></svg>
-            </button>
-          )}
-        </div>
+      {onHide && (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onHide();
+          }}
+          title="隐藏气泡 (语音继续播放)"
+          aria-label="隐藏当前气泡，语音继续播放"
+          className="absolute -top-3 -left-3 p-1.5 rounded-full bg-[var(--elaina-bg-deep)] border border-[var(--elaina-border-glass)] text-[var(--elaina-text-muted)] hover:text-white hover:bg-[var(--elaina-primary)]/80 transition-all shadow-md"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+            <path d="M6 12h12" />
+          </svg>
+        </button>
+      )}
+      {(hasActiveAudio || onStopAudio) && (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onStopAudio?.({ kind: "polite_stop", requestedAt: Date.now() });
+          }}
+          title="婉拒 (停止当前语音及动画)"
+          aria-label="婉拒并停止当前语音"
+          className={`absolute -top-3 -right-3 p-1.5 rounded-full bg-[var(--elaina-bg-deep)] border border-[var(--elaina-border-glass)] text-[var(--elaina-text-muted)] hover:text-white hover:bg-red-500/80 transition-all shadow-md ${!hasActiveAudio ? "opacity-0 pointer-events-none" : "opacity-100 pointer-events-auto"}`}
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" /></svg>
+        </button>
       )}
       {/* Small tail pointing to Elaina */}
       <div className="absolute top-[40px] -right-[6px] w-3 h-3 bg-[var(--elaina-bg-glass)] border-t border-r border-[var(--elaina-border-glass)] transform rotate-45 backdrop-blur-2xl"></div>
