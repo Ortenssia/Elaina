@@ -106,6 +106,104 @@ Related planning records:
 - `Docs/archive/HIGGS_AUDIO_TTS_PLAN.md`
   - Existing lazy-loaded provider and runtime-resource context.
 
+## 2026-06-24 Voice Text Rewrite Timeout Repair
+
+Status: **Completed**.
+
+Scope:
+
+- Reduce false `tts.voice_text.rewrite_timeout` failures caused by the
+  hard-coded six-second rewrite budget being too short for local or remote
+  reason-model latency.
+- Preserve the existing safety boundary: mixed-language or target-language
+  mismatched text must not be sent directly to TTS merely because rewrite is
+  slow.
+
+Affected surfaces:
+
+- `crates/core/src/service/dialogue/service.rs`
+- this planning and result record
+
+Path/OS compatibility check:
+
+- No filesystem path behavior changes.
+- The change is provider-independent Rust dialogue timing behavior and remains
+  platform-neutral.
+
+Implementation steps:
+
+1. Replace the inline six-second timeout with a named rewrite timeout constant.
+2. Increase the rewrite wait budget enough for common local model latency while
+   still bounding the turn.
+3. Verify focused dialogue tests, workspace check, and diff hygiene.
+
+Verification:
+
+- `cargo test -p elaina-core service::dialogue -- --test-threads=1`
+- `cargo check --workspace`
+- `git diff --check`
+
+Real-run plan:
+
+- Not run for this focused timing repair. Existing behavior still emits a
+  structured `voice_text_failed` if rewrite cannot complete within the bounded
+  timeout.
+
+Startup sync plan:
+
+- Not applicable for this narrow backend timing update unless a full Tauri
+  artifact rebuild is requested.
+
+Rollback/follow-up risks:
+
+- The user may wait longer before a no-voice outcome if the reason model is
+  actually unavailable. A later settings-level timeout knob could make this
+  configurable per model.
+- Do not bypass the validator by sending mismatched-language text directly to
+  TTS; that was the original quality/safety failure this rewrite path guards.
+
+Changed:
+
+- Replaced the inline six-second voice-text rewrite timeout with a named
+  `VOICE_TEXT_REWRITE_TIMEOUT_SECS` constant.
+- Increased the rewrite budget to 20 seconds so normal local or remote
+  reason-model latency is less likely to emit a false
+  `tts.voice_text.rewrite_timeout`.
+- Preserved the validator behavior: if rewrite still times out, the turn emits
+  structured `voice_text_failed` instead of sending unsafe mixed-language text
+  to the TTS provider.
+
+Verified:
+
+- `cargo fmt --all -- --check`: passed.
+- `cargo test -p elaina-core service::dialogue -- --test-threads=1`: passed,
+  87 tests.
+- `cargo check --workspace`: passed with existing warnings.
+- `git diff --check`: passed with CRLF conversion warnings only.
+
+Real-run result:
+
+- Not run. The scoped change is a bounded backend timeout adjustment; provider
+  synthesis behavior is unchanged.
+
+Startup sync result:
+
+- Not applicable for this narrow backend timing update. No Tauri artifacts were
+  rebuilt or synchronized.
+
+Problems encountered:
+
+- None.
+
+Remaining risks/follow-up:
+
+- If the configured reason provider is offline or routinely slower than 20
+  seconds, the user can still see `tts.voice_text.rewrite_timeout`; the next
+  product step should make this timeout configurable or avoid rewrite by
+  improving the prompt's dedicated `voice_text` contract.
+
+Commit: `fix(tts): extend voice text rewrite timeout`.
+
 ## Current Diagnosis / Baseline
 
 The following ten items are the historical baseline that originally caused

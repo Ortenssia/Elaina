@@ -24,6 +24,8 @@ use crate::service::dialogue::stream_runner::stream_agent_chat_with_route;
 use crate::service::memory::MemoryService;
 use crate::Result;
 
+const VOICE_TEXT_REWRITE_TIMEOUT_SECS: u64 = 20;
+
 pub struct DialogueService {
     metadata: ObjectMetadata,
     config: RuntimeConfig,
@@ -1379,8 +1381,11 @@ fn validate_and_rewrite_voice_text(
                     None
                 };
 
-                let rewrite_result =
-                    tokio::time::timeout(std::time::Duration::from_secs(6), rewrite_future).await;
+                let rewrite_result = tokio::time::timeout(
+                    std::time::Duration::from_secs(VOICE_TEXT_REWRITE_TIMEOUT_SECS),
+                    rewrite_future,
+                )
+                .await;
 
                 let failure_reason = match rewrite_result {
                     Ok(Some(rewritten)) => {
