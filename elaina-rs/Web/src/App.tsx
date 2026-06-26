@@ -398,6 +398,7 @@ export function MainWindow() {
     addCapabilityBubble,
     dismissCapabilityBubble,
     clearAllCapabilityBubbles,
+    voiceEnabled,
     onSkinChanged: (path, _isPreview) => {
       // Update runtime snapshot so MascotCanvas remounts with the current effective skin
       setCurrentSkinPath(path);

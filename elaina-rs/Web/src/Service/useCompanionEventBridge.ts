@@ -73,6 +73,7 @@ interface CompanionEventBridgeOptions {
   onSkinCacheRefreshed?: (path: string) => void;
   onCharacterChanged?: (id: string) => void;
   nativeRendererActive?: boolean;
+  voiceEnabled: boolean;
 }
 
 const VOICE_OUTCOME_WATCHDOG_MS = 15000;
@@ -101,6 +102,7 @@ export const useCompanionEventBridge = ({
   onSkinCacheRefreshed,
   onCharacterChanged,
   nativeRendererActive = false,
+  voiceEnabled,
 }: CompanionEventBridgeOptions) => {
   const objectRuntimeStateRef = useRef(createObjectRuntimeState());
   const statusTextRef = useRef(statusText);
@@ -112,6 +114,7 @@ export const useCompanionEventBridge = ({
   const latestOriginRef = useRef<string>("unknown");
   const voiceOutcomeConsumedRef = useRef<boolean>(false);
   const nativeRendererActiveRef = useRef(nativeRendererActive);
+  const voiceEnabledRef = useRef(voiceEnabled);
 
   useEffect(() => {
     statusTextRef.current = statusText;
@@ -120,6 +123,10 @@ export const useCompanionEventBridge = ({
   useEffect(() => {
     nativeRendererActiveRef.current = nativeRendererActive;
   }, [nativeRendererActive]);
+
+  useEffect(() => {
+    voiceEnabledRef.current = voiceEnabled;
+  }, [voiceEnabled]);
 
   const clearPendingVoiceFinish = () => {
     if (pendingVoiceFinishTimerRef.current) {
@@ -324,7 +331,7 @@ export const useCompanionEventBridge = ({
       }
       const playbackTurnId = effect.turnId;
 
-      if (!effect.ttsWavPath) {
+      if (!effect.ttsWavPath || !voiceEnabledRef.current) {
         setStatusText("ready");
         if (playbackTurnId) dialogueStream.revealFullText();
       } else {
