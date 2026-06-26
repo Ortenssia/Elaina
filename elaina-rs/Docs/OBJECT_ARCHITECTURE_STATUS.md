@@ -74,6 +74,10 @@ Latest full project-health verification: 2026-06-15.
 - PC-side orchestration is implemented.
 - Remaining work is MCP server extraction, stronger isolation, mobile
   productization, pairing/event transport, and external social-channel smoke.
+- **[V7 Agent Runtime](./programs/V7_AGENT_RUNTIME_PLAN.md)** — parallel platform
+  track for unified agent loop, new capabilities (execute_command, execute_code,
+  write_file, agent_memory), task planning, and sub-agent delegation. Proposed,
+  not yet implemented.
 
 ### Speech And Multimodal
 

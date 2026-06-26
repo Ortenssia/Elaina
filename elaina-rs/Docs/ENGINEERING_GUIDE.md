@@ -125,6 +125,7 @@ requirement to read this guide and update the plan before implementation.
 | Linux, WebKitGTK, platform capability fallback, packaging | [reference/LINUX_COMPATIBILITY_PLAN.md](./reference/LINUX_COMPATIBILITY_PLAN.md) |
 | Settings productization and section-model architecture | [programs/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./programs/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) |
 | Coding-agent orchestration, worktrees, approvals, MCP bridge | [programs/CODING_AGENT_ORCHESTRATION_PLAN.md](./programs/CODING_AGENT_ORCHESTRATION_PLAN.md) |
+| Unified agent runtime loop, task planning, agent memory, command/code execution capabilities | [programs/V7_AGENT_RUNTIME_PLAN.md](./programs/V7_AGENT_RUNTIME_PLAN.md) |
 | Mobile control plane, pairing, event transport | [programs/MOBILE_APP_CONTROL_PLANE_PLAN.md](./programs/MOBILE_APP_CONTROL_PLANE_PLAN.md) |
 | Social connector or QQ/message-channel integration | [programs/SOCIAL_ACCOUNT_AGENT_PLAN.md](./programs/SOCIAL_ACCOUNT_AGENT_PLAN.md) |
 | Documentation structure or engineering-guide policy | [programs/DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) |
