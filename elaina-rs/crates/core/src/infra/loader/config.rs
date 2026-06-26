@@ -496,6 +496,143 @@ pub struct RuntimeConfig {
     pub memory: MemoryConfig,
     #[serde(default)]
     pub lumos: LumosConfig,
+    /// V7 Agent Runtime configuration. Optional during migration; missing
+    /// config falls back to sensible defaults at the call site.
+    #[serde(default)]
+    pub agent_runtime: AgentRuntimeConfig,
+}
+
+/// Configuration for the V7 Unified Agent Runtime.
+///
+/// Controls the agent loop iteration budget, sandbox directories for
+/// execution capabilities, execution timeouts, and agent memory settings.
+/// All fields have sensible defaults so the config section is optional.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentRuntimeConfig {
+    /// Maximum iterations the agent loop will run per turn (default 10).
+    /// The actual limit is `min(max_iterations, turn_budget)` when a
+    /// per-turn budget is set by dialogue policy.
+    #[serde(default = "default_max_iterations")]
+    pub max_iterations: u32,
+
+    /// Sandbox directories for execute_command / execute_code.
+    /// Paths are relative to project root or absolute. Default: `["."]`
+    /// (project root).
+    #[serde(default = "default_sandbox_dirs")]
+    pub sandbox_dirs: Vec<String>,
+
+    /// Execution resource limits.
+    #[serde(default)]
+    pub execution: ExecutionConfig,
+
+    /// Agent memory persistence settings.
+    #[serde(default)]
+    pub memory: AgentMemoryConfig,
+}
+
+impl Default for AgentRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            max_iterations: default_max_iterations(),
+            sandbox_dirs: default_sandbox_dirs(),
+            execution: ExecutionConfig::default(),
+            memory: AgentMemoryConfig::default(),
+        }
+    }
+}
+
+fn default_max_iterations() -> u32 {
+    10
+}
+
+fn default_sandbox_dirs() -> Vec<String> {
+    vec![".".into()]
+}
+
+/// Resource limits for execute_command and execute_code.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecutionConfig {
+    /// Timeout for execute_command in seconds (default 30).
+    #[serde(default = "default_command_timeout")]
+    pub command_timeout_secs: u64,
+
+    /// Timeout for execute_code in seconds (default 60).
+    #[serde(default = "default_code_timeout")]
+    pub code_timeout_secs: u64,
+
+    /// Maximum output bytes captured per stream (stdout/stderr, default 50 KB).
+    #[serde(default = "default_max_output_bytes")]
+    pub max_output_bytes: usize,
+
+    /// Maximum command string length (default 4096).
+    #[serde(default = "default_max_command_length")]
+    pub max_command_length: usize,
+
+    /// Maximum code string length (default 32768).
+    #[serde(default = "default_max_code_length")]
+    pub max_code_length: usize,
+}
+
+impl Default for ExecutionConfig {
+    fn default() -> Self {
+        Self {
+            command_timeout_secs: default_command_timeout(),
+            code_timeout_secs: default_code_timeout(),
+            max_output_bytes: default_max_output_bytes(),
+            max_command_length: default_max_command_length(),
+            max_code_length: default_max_code_length(),
+        }
+    }
+}
+
+fn default_command_timeout() -> u64 {
+    30
+}
+
+fn default_code_timeout() -> u64 {
+    60
+}
+
+fn default_max_output_bytes() -> usize {
+    50 * 1024
+}
+
+fn default_max_command_length() -> usize {
+    4096
+}
+
+fn default_max_code_length() -> usize {
+    32768
+}
+
+/// Agent memory persistence settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentMemoryConfig {
+    /// Maximum number of entries before LRU eviction (default 1000).
+    #[serde(default = "default_memory_max_entries")]
+    pub max_entries: usize,
+
+    /// SQLite database path, relative to project root (default
+    /// "Config/agent_memory.db").
+    #[serde(default = "default_memory_db_path")]
+    pub db_path: String,
+}
+
+impl Default for AgentMemoryConfig {
+    fn default() -> Self {
+        Self {
+            max_entries: default_memory_max_entries(),
+            db_path: default_memory_db_path(),
+        }
+    }
+}
+
+fn default_memory_max_entries() -> usize {
+    1000
+}
+
+fn default_memory_db_path() -> String {
+    "Config/agent_memory.db".into()
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -630,6 +767,7 @@ impl ConfigFile {
             traveler: self.traveler,
             memory,
             lumos: LumosConfig::default(),
+            agent_runtime: AgentRuntimeConfig::default(),
         })
     }
 }

@@ -1534,3 +1534,106 @@ Commit:
   cd1bfa5 docs: add V7 Agent Runtime plan — unified agent loop, new capabilities,
   planning and delegation
 ```
+
+## 2026-06-26 Step 1 Runtime Scaffold
+
+Status: completed as a migration scaffold.
+
+Scope:
+
+- Add the first reusable `AgentRuntime` implementation for the V7 loop without
+  changing the production dialogue call path yet.
+- Add optional runtime configuration defaults for future agent-loop limits,
+  execution resource limits, and agent-memory settings.
+- Keep the legacy `chat_runner::run_bounded_planning` path available while the
+  runtime is introduced and tested behind a narrow boundary.
+
+Affected surfaces:
+
+- `crates/core/Cargo.toml`
+- `crates/core/src/infra/loader/config.rs`
+- `crates/core/src/service/agent/mod.rs`
+- `crates/core/src/service/agent/runtime.rs`
+- `crates/core/src/service/dialogue/chat_runner.rs`
+- this planning and result record
+
+Path/OS compatibility check:
+
+- No production filesystem, shell, process, or platform execution behavior is
+  introduced in this step.
+- New config defaults use relative paths only, including
+  `Config/agent_memory.db`; the database and execution capabilities are not
+  created or invoked by this scaffold.
+
+Implementation steps:
+
+1. Add `AgentRuntime` with layered `max_iterations` and per-turn tool budget
+   enforcement.
+2. Preserve required-first-tool and single-use-tool policy behavior from the
+   existing dialogue runner.
+3. Add a `legacy_chat_runner` feature flag as the compatibility escape hatch
+   for the gradual migration.
+4. Add runtime-config structs and defaults while leaving active dialogue
+   integration for a later V7 step.
+5. Add focused unit tests for budget, iteration, state recording, and elapsed
+   diagnostics.
+
+Verification:
+
+- `cargo check -p elaina-core`
+- `cargo test -p elaina-core service::agent::runtime`
+- `git diff --check`
+
+Real-run plan:
+
+- No executable app run is required for this scaffold-only step because the
+  production dialogue path is not switched to `AgentRuntime` yet. The later
+  dialogue integration step must run the full executable dialogue acceptance
+  route before changing user-visible behavior.
+
+Startup sync plan:
+
+- Not required for this scaffold-only Rust library update. Startup sync becomes
+  required when the runtime is wired into the Tauri dialogue behavior or when a
+  Windows Tauri build is produced as part of the acceptance pass.
+
+Changed:
+
+- Added `AgentRuntime` as a reusable per-turn tool loop scaffold.
+- Added optional `agent_runtime` configuration defaults to `RuntimeConfig`.
+- Exported `service::agent::runtime`.
+- Kept legacy dialogue planning behavior active; no production call path was
+  switched in this step.
+
+Verified:
+
+- `cargo check -p elaina-core`: passed with existing warnings plus scaffold
+  warnings for helper methods not yet used by production code.
+- `cargo test -p elaina-core service::agent::runtime`: passed, 15 tests.
+- `git diff --check`: passed with line-ending conversion notices only.
+
+Real-run result:
+
+- Not applicable for this scaffold-only step; no user-facing runtime behavior
+  was switched.
+
+Startup sync result:
+
+- Not applicable for this scaffold-only step.
+
+Problems encountered:
+
+- The initial feature comment described the feature direction ambiguously; it
+  was corrected to state that `legacy_chat_runner` preserves the legacy path.
+
+Remaining risks/follow-up:
+
+- `AgentRuntime::run` is not yet covered by mock-client integration tests and
+  is not wired into dialogue production behavior.
+- Future V7 steps must prove required-first-tool, single-use, early-final, and
+  multi-turn tool-loop behavior through executable tests before replacing the
+  legacy runner.
+
+Commit:
+
+- Pending.

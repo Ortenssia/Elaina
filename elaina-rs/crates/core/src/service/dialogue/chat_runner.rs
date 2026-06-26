@@ -47,7 +47,7 @@ pub fn budget_exhausted(executed_tool_calls: usize, max_tool_calls: Option<u32>)
     }
 }
 
-fn normalized_tool_name(name: &str) -> &str {
+pub fn normalized_tool_name(name: &str) -> &str {
     name.strip_prefix("capability.").unwrap_or(name)
 }
 
