@@ -16,7 +16,6 @@ from Loader.config_loader import RuntimeConfig
 
 COSYVOICE_SERVER_URL = os.getenv("COSYVOICE_SERVER_URL", "http://127.0.0.1:5001")
 GPT_SOVITS_V2PROPLUS_SERVER_URL = os.getenv("GPT_SOVITS_SERVER_URL", "http://127.0.0.1:9880")
-GPT_SOVITS_V4_SERVER_URL = os.getenv("GPT_SOVITS_V4_SERVER_URL", "http://127.0.0.1:9881")
 STYLE_BERT_VITS2_EXTRA_SERVER_URL = os.getenv("STYLE_BERT_VITS2_SERVER_URL", "http://127.0.0.1:5000")
 ELAINA_REF_AUDIO = Path(os.getenv("ELAINA_REF_AUDIO", "F:/Elaina/Characters/Elaina/Voice/ref/Neutral/Neutral_Soft_01.wav"))
 DEFAULT_GPT_SOVITS_PROMPT = "他の受験生があまり幸いにも弱かったので"
@@ -159,7 +158,7 @@ class TTSService:
                     },
                     timeout=(5, 45)
                 )
-            elif provider in ("gpt-sovits", "gpt-sovits-v2proplus", "gpt-sovits-v4"):
+            elif provider in ("gpt-sovits", "gpt-sovits-v2proplus"):
                 mode = getattr(self.config.companion, "tts_speech_mode", "ja_only")
                 if mode == "zh_only":
                     lang = "zh"
@@ -168,7 +167,7 @@ class TTSService:
                 else:
                     lang = "ja"
                 
-                url = GPT_SOVITS_V2PROPLUS_SERVER_URL if provider in ("gpt-sovits", "gpt-sovits-v2proplus") else GPT_SOVITS_V4_SERVER_URL
+                url = GPT_SOVITS_V2PROPLUS_SERVER_URL
                 
                 try:
                     resp = requests.post(
@@ -189,28 +188,7 @@ class TTSService:
                         timeout=(5, 90),
                     )
                 except Exception as exc:
-                    if provider == "gpt-sovits-v4":
-                        # Automatic high-availability fallback to port 9880
-                        fallback_url = GPT_SOVITS_V2PROPLUS_SERVER_URL
-                        resp = requests.post(
-                            f"{fallback_url}/tts",
-                            json={
-                                "text": clean,
-                                "text_lang": lang,
-                                "ref_audio_path": str(ref_audio),
-                                "prompt_text": ref_prompt,
-                                "prompt_lang": "ja",
-                                "text_split_method": "cut5",
-                                "batch_size": 1,
-                                "parallel_infer": False,
-                                "sample_steps": 32,
-                                "speed_factor": 1.0,
-                                "streaming_mode": False,
-                            },
-                            timeout=(5, 90),
-                        )
-                    else:
-                        raise exc
+                    raise exc
             elif self._is_style_bert_provider(provider):
                 # Style-Bert-VITS2 docs recommend POST for /voice; GET can be
                 # fragile with longer unicode query strings. The bundled
@@ -328,16 +306,6 @@ class TTSService:
             elif provider in ("gpt-sovits", "gpt-sovits-v2proplus"):
                 resp = requests.get(f"{GPT_SOVITS_V2PROPLUS_SERVER_URL}/", timeout=5)
                 return resp.status_code in (200, 404)
-            elif provider == "gpt-sovits-v4":
-                try:
-                    resp = requests.get(f"{GPT_SOVITS_V4_SERVER_URL}/", timeout=5)
-                    if resp.status_code in (200, 404):
-                        return True
-                except Exception:
-                    pass
-                # HA Fallback check
-                resp = requests.get(f"{GPT_SOVITS_V2PROPLUS_SERVER_URL}/", timeout=5)
-                return resp.status_code in (200, 404)
             elif provider in ("style-bert-vits2", "style_bert_vits2", "style-bert-vits", "style-bert-vits2-extra"):
                 resp = requests.get(f"{STYLE_BERT_VITS2_EXTRA_SERVER_URL}/models/info", timeout=5)
                 return resp.status_code == 200
@@ -444,8 +412,6 @@ class TTSService:
             return STYLE_BERT_VITS2_EXTRA_SERVER_URL
         if provider in ("gpt-sovits", "gpt-sovits-v2proplus"):
             return GPT_SOVITS_V2PROPLUS_SERVER_URL
-        if provider == "gpt-sovits-v4":
-            return GPT_SOVITS_V4_SERVER_URL
         if provider == "cosyvoice":
             return COSYVOICE_SERVER_URL
         return provider

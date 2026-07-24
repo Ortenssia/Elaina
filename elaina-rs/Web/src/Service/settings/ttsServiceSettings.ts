@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   commandBus,
   type ServiceLogTail,
@@ -33,6 +33,16 @@ export function useTtsServiceSettings({
 }: UseTtsServiceSettingsParams) {
   const [serviceLogTail, setServiceLogTail] = useState<ServiceLogTail | null>(null);
   const [activationState, setActivationState] = useState<TtsActivationState | null>(null);
+  const activationClearTimerRef = useRef<number | null>(null);
+
+  const clearActivationState = useCallback(() => {
+    setActivationState(null);
+    setTtsServiceBusy(null);
+    if (activationClearTimerRef.current !== null) {
+      window.clearTimeout(activationClearTimerRef.current);
+      activationClearTimerRef.current = null;
+    }
+  }, [setTtsServiceBusy]);
 
   useEffect(() => {
     let disposed = false;
@@ -46,6 +56,22 @@ export function useTtsServiceSettings({
           ? null
           : `activation:${state.target_provider}`,
       );
+
+      // Clear terminal activation states after 30s so stale phases
+      // (e.g. "stopping_previous" → "正在释放旧引擎", "rolling_back" →
+      // "启动失败，正在恢复旧引擎") don't linger in the settings UI and
+      // mislead the user into thinking a fallback is still in progress.
+      if (state.phase === "ready" || state.phase === "failed") {
+        if (activationClearTimerRef.current !== null) {
+          window.clearTimeout(activationClearTimerRef.current);
+        }
+        activationClearTimerRef.current = window.setTimeout(() => {
+          activationClearTimerRef.current = null;
+          if (!disposed) {
+            setActivationState(null);
+          }
+        }, 30_000);
+      }
     }).then((cleanup) => {
       if (disposed) {
         cleanup();
@@ -57,6 +83,10 @@ export function useTtsServiceSettings({
     return () => {
       disposed = true;
       unlisten?.();
+      if (activationClearTimerRef.current !== null) {
+        window.clearTimeout(activationClearTimerRef.current);
+        activationClearTimerRef.current = null;
+      }
     };
   }, [setTtsServiceBusy]);
 
@@ -159,6 +189,10 @@ export function useTtsServiceSettings({
   };
 
   const ensureCurrentTtsServiceReady = async () => {
+    // Clear any lingering activation feedback before synthesis so stale
+    // "stopping_previous" / "rolling_back" phases don't mislead the user.
+    clearActivationState();
+
     const provider = runtimeConfig?.tts_primary.provider ?? "Style-Bert-VITS2-JPEXTRA";
     const serviceId = ttsServiceIdForProvider(provider);
     const services = await commandBus.getTtsServiceStatus();
@@ -174,6 +208,22 @@ export function useTtsServiceSettings({
         );
       }
       return current;
+    }
+
+    // Before starting the configured service, check whether the *other*
+    // engine is unexpectedly online (e.g. a previous activation stopped the
+    // configured engine but the backup stayed alive).  This avoids silently
+    // falling back through the Rust cross-engine path without the user
+    // understanding why the voice sounds different.
+    const otherServiceId = serviceId === "style-bert-vits2-jpextra"
+      ? "gpt-sovits-v2proplus"
+      : "style-bert-vits2-jpextra";
+    const otherService = services.find((item) => item.service === otherServiceId);
+    if (otherService?.online) {
+      showSystemNotice(
+        `你选择的 ${normalizeTtsProvider(provider)} 当前未运行，但 ${otherService.label} 仍在线。合成时将自动回退。建议在设置中重新激活所选引擎。`,
+        8000,
+      );
     }
 
     await commandBus.startTtsService(serviceId);
@@ -257,8 +307,16 @@ export function useTtsServiceSettings({
         model = ttsEntry.models.find((item) => item !== "default")
           ?? ttsEntry.models[0]
           ?? "default";
-      } else if (ttsEntry?.type === "gpt-sovits" && ttsEntry.default_or_recommended_pair) {
-        model = `${ttsEntry.default_or_recommended_pair[0]} | ${ttsEntry.default_or_recommended_pair[1]}`;
+      } else if (ttsEntry?.type === "gpt-sovits") {
+        if (ttsEntry.default_or_recommended_pair) {
+          model = `${ttsEntry.default_or_recommended_pair[0]} | ${ttsEntry.default_or_recommended_pair[1]}`;
+        } else {
+          showSystemNotice(
+            "GPT-SoVITS 未找到可用模型权重对，请先在 Voice/Engines/GPT-SoVITS 下安装 GPT.ckpt 与 SoVITS.pth。",
+            8000,
+          );
+          return;
+        }
       }
       await activateTtsProvider(
         normalized,
@@ -278,6 +336,7 @@ export function useTtsServiceSettings({
     serviceLogTail,
     setServiceLogTail,
     activationState,
+    clearActivationState,
     refreshTtsServiceStatus,
     startAllTtsServices,
     startTtsService,

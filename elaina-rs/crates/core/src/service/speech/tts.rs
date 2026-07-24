@@ -191,27 +191,59 @@ impl TtsService {
         }
         let provider = normalize_tts_provider(&config.tts_primary.provider)?;
 
-        // Preflight validation 1: Language support
-        let voice_lang = if config.companion.tts_speech_language.is_empty() {
+        // Preflight validation 1: Language support & text-language detection.
+        //
+        // When the configured language (e.g. "zh") doesn't match the actual
+        // text language (e.g. a Japanese startup greeting like おはよう…),
+        // the preflight rejects the text as a language mismatch.  We detect
+        // the real text language and retry so that mixed-language dialogue
+        // (Japanese openings, Chinese chat bubbles, etc.) still works.
+        let mut voice_lang = if config.companion.tts_speech_language.is_empty() {
             "ja".to_string()
         } else {
             config.companion.tts_speech_language.clone()
         };
+
         let supported_langs = match provider {
             "style-bert-vits2-jpextra" => vec!["ja"],
             "gpt-sovits-v2proplus" => vec!["zh", "en", "ja"],
             _ => vec![],
         };
+
+        let clean = match preflight_voice_text_for_synthesis(text, &voice_lang) {
+            Ok(Some(cleaned)) => cleaned,
+            Ok(None) => return Ok(String::new()),
+            Err(preflight_err) => {
+                // If the configured language mismatches the text, try the
+                // detected language before giving up.
+                let detected = super::tts_preflight::detect_text_language(text);
+                if detected != voice_lang
+                    && supported_langs.contains(&detected)
+                {
+                    tracing::info!(
+                        configured_lang = %voice_lang,
+                        detected_lang = detected,
+                        "TTS preflight rejected text; retrying with detected language"
+                    );
+                    match preflight_voice_text_for_synthesis(text, detected) {
+                        Ok(Some(cleaned)) => {
+                            voice_lang = detected.to_string();
+                            cleaned
+                        }
+                        Ok(None) => return Ok(String::new()),
+                        Err(_) => return Err(preflight_err),
+                    }
+                } else {
+                    return Err(preflight_err);
+                }
+            }
+        };
+
         if !supported_langs.contains(&voice_lang.as_str()) {
             return Err(crate::AppError::Api(format!(
                 "Provider '{provider}' does not support voice language '{voice_lang}' (supported: {supported_langs:?})"
             )));
         }
-
-        let clean = match preflight_voice_text_for_synthesis(text, &voice_lang)? {
-            Some(cleaned) => cleaned,
-            None => return Ok(String::new()),
-        };
 
         let root = crate::infra::loader::paths::get_project_root();
         let model_identity = config.tts_primary.model.clone();
@@ -550,12 +582,16 @@ impl TtsService {
         Ok(effective_cache_path.to_string_lossy().to_string())
     }
 
+    /// Whether segment-based incremental synthesis should be used.
+    /// Returns `true` for all currently supported providers — splitting text
+    /// into stable sentences and synthesizing them concurrently with a
+    /// pre-buffer of 2 gives the user audible speech faster than waiting for
+    /// the full text to finish.
     pub fn incremental_renderer_selected(&self) -> bool {
-        self.config
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .companion
-            .native_renderer_selected()
+        // Formerly gated on native_wgpu renderer selection; now enabled for
+        // all backends (web_canvas included) because the frontend segment
+        // player handles sequential WAV playback.
+        true
     }
 
     /// Check if the TTS service is reachable.

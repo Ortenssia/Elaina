@@ -5675,3 +5675,96 @@ Startup sync:
 Commit:
 
 - Pending.
+
+### Step 39: Incremental Segment Synthesis, Language Auto-Detect, Fallback Notices, And Drop GPT-SoVITS V4
+
+Goal: land the working-tree TTS changes as a governed, atomic commit and record
+the reduced engine matrix.
+
+Scope:
+
+- Backend emits per-segment incremental synthesis events so text reveal and
+  audio can start on the first segment instead of waiting for the whole turn.
+- Preflight gains text-language detection so a configured language that does not
+  match the actual text (e.g. a Japanese opening under a `zh` config) retries
+  under the detected language instead of failing.
+- The companion event bridge plays incremental segments sequentially through the
+  existing `audio.playWav()` queue and surfaces cross-engine fallback notices.
+- Settings clears terminal activation phases after 30s and warns when the
+  non-configured engine is unexpectedly the only one online.
+- GPT-SoVITS V4 is removed from the Python provider path, launch script,
+  model checker, and high-availability fallback. `GPT-SoVITS-V2ProPlus` and
+  `Style-Bert-VITS2-JPEXTRA` remain the supported product engines.
+
+### Result Record 39: Incremental Segment Synthesis, Language Auto-Detect, Fallback Notices, And Drop GPT-SoVITS V4
+
+Changed:
+
+- `crates/core/src/service/speech/tts_preflight.rs`: added
+  `detect_text_language`, returning `ja`/`zh`/`en` from kana, Han, and Latin
+  script counts with a `ja` default.
+- `crates/core/src/service/speech/tts.rs`: on a preflight language-mismatch
+  rejection, detect the real text language and retry once under the detected,
+  provider-supported language before returning the original error.
+- `Web/src/Service/objectRuntimeState.ts`: parse new `tts_incremental_started`,
+  `tts_segment_synthesized`, and `tts_incremental_committed` speech events into
+  runtime effects.
+- `Web/src/Service/useCompanionEventBridge.ts`: sequential incremental segment
+  playback keyed on operation id, first-segment reveal, finalize-on-last-segment
+  completion, and a `tts_fallback:<from>-><to>:<lang>` cross-engine notice.
+- `Web/src/Service/settings/ttsServiceSettings.ts`: auto-clear terminal
+  activation phases after 30s and warn when only the non-configured engine is
+  online so an implicit fallback is not silent.
+- `Tool/character/Service/speech/tts.py`,
+  `Tool/launch/start_gpt_sovits_server.ps1`,
+  `Tool/maintenance/check_gpt_sovits_models.py`: removed the GPT-SoVITS V4
+  provider branch, V4 server URL, V4 HA fallback, V4 model set, and V4 CLI
+  option.
+- `start_elaina.bat`: stop pre-launching a TTS engine; the Rust supervisor now
+  starts the configured provider on demand.
+
+Verified:
+
+- Static review only in this session's Linux sandbox: the Rust change is
+  type-consistent (`detect_text_language` defined and referenced once;
+  `ScriptProfile` exposes `han`/`kana`/`latin_letters`); the new frontend events
+  are produced in `objectRuntimeState.ts` and consumed in the event bridge; no
+  stubs, TODOs, or dangling references were introduced.
+- A full `cargo`/`npm` gate was not run here because the Windows checkout cannot
+  be built for the Linux target over the session mount. The mandatory desktop
+  gate (`npm run build`, `cargo check --workspace`, `cargo test --workspace`,
+  debug/release builds) must be re-run on the Windows host before release.
+
+Real-run result:
+
+- Not run in this session (no local TTS services or GUI). The incremental
+  reveal timing remains the conservative segment-level estimate noted in the
+  Step 36 result record.
+
+Startup sync:
+
+- Not synchronized. No rebuilt artifact was produced in this session; Startup
+  remains unchanged until the desktop gate is re-run on the Windows host.
+
+Acceptance-matrix impact:
+
+- The supported engine matrix drops from three to two. The
+  `Style-Bert-VITS2-JPEXTRA` and `GPT-SoVITS-V2ProPlus` desktop matrix stays
+  required; the `GPT-SoVITS-V4` column in Step 36's follow-up is retired.
+
+Problems encountered:
+
+- The working tree also carried a repository-wide CRLF conversion across ~66
+  otherwise-unchanged files. Only the nine substantively changed files were
+  normalized back to LF and staged; the CRLF-only churn was intentionally left
+  out of this commit. Repository line-ending normalization, if wanted, is a
+  separate `.gitattributes` change.
+
+Remaining risks/follow-up:
+
+- Re-run the desktop gate on Windows and record real provider smoke evidence for
+  the two remaining engines before closing this step.
+
+Commit:
+
+- `feat(tts): incremental segment synthesis, language auto-detect, and fallback notices; drop GPT-SoVITS V4`

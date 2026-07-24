@@ -4,11 +4,11 @@ echo =======================================================
 echo   Elaina - Starting Voice Server and Client...
 echo =======================================================
 
-rem 1. Start Style-Bert-VITS2 Voice Server minimized
-echo [Start] Starting Style-Bert-VITS2 Voice Server in background...
-start /min "Style-Bert-VITS2 Voice Server" cmd /c "cd /d F:\Elaina\Voice\Engines\Style-Bert-VITS2 && Server.bat"
+rem 1. TTS services are started on demand by the Rust supervisor
+rem    based on the configured provider — no need to pre-launch
+rem    either engine here.
 
-rem 2. Wait 3 seconds for Voice Server initialization
+rem 2. Wait 3 seconds for Tauri window initialization
 timeout /t 3 /nobreak > NUL
 
 rem 3. Load mobile relay config from the social connector .env.

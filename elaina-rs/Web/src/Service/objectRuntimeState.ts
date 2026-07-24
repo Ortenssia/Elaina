@@ -46,6 +46,14 @@ export interface ObjectRuntimeEffect {
   intimacy?: number | null;
   streamFinished?: boolean;
   ttsWavPath?: string;
+  /** Incremental segment synthesis — first segment triggers text reveal. */
+  ttsSegmentWavPath?: string;
+  ttsSegmentId?: number;
+  ttsSegmentSequence?: number;
+  ttsSegmentDurationMs?: number;
+  ttsIncrementalStarted?: boolean;
+  ttsIncrementalCommitted?: boolean;
+  ttsIncrementalDisplayText?: string;
   turnId?: string;
   voiceLanguage?: string;
   visionSummary?: string;
@@ -166,6 +174,28 @@ export const applyObjectRuntimeEvent = (
       const turnId = typeof payload.turn_id === "string" ? payload.turn_id : undefined;
       const voiceLanguage = typeof payload.voice_language === "string" ? payload.voice_language : undefined;
       return { operationId, role, phase: "delta", ttsWavPath: wavPath, turnId, voiceLanguage };
+    }
+
+    if (role === "speech" && eventName === "tts_incremental_started") {
+      const turnId = typeof payload.turn_id === "string" ? payload.turn_id : undefined;
+      const displayText = typeof payload.display_text === "string" ? payload.display_text : "";
+      return { operationId, role, phase: "delta", ttsIncrementalStarted: true, ttsIncrementalDisplayText: displayText, turnId };
+    }
+
+    if (role === "speech" && eventName === "tts_segment_synthesized") {
+      const wavPath = typeof payload.wav_path === "string" ? payload.wav_path : "";
+      const segmentId = typeof payload.segment_id === "number" ? payload.segment_id : 0;
+      const sequence = typeof payload.sequence === "number" ? payload.sequence : 0;
+      const durationMs = typeof payload.duration_ms === "number" ? payload.duration_ms : 0;
+      const turnId = typeof payload.turn_id === "string" ? payload.turn_id : undefined;
+      const voiceLanguage = typeof payload.voice_language === "string" ? payload.voice_language : undefined;
+      return { operationId, role, phase: "delta", ttsSegmentWavPath: wavPath, ttsSegmentId: segmentId, ttsSegmentSequence: sequence, ttsSegmentDurationMs: durationMs, turnId, voiceLanguage };
+    }
+
+    if (role === "speech" && eventName === "tts_incremental_committed") {
+      const turnId = typeof payload.turn_id === "string" ? payload.turn_id : undefined;
+      const voiceLanguage = typeof payload.voice_language === "string" ? payload.voice_language : undefined;
+      return { operationId, role, phase: "delta", ttsIncrementalCommitted: true, turnId, voiceLanguage };
     }
 
     if (role === "speech" && eventName === "tts_cancelled") {

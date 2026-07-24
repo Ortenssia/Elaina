@@ -1,6 +1,5 @@
 # Start GPT-SoVITS API server.
-# Default model config: v2ProPlus. For v4 A/B testing:
-#   $env:GPT_SOVITS_TTS_CONFIG="F:\Elaina\Voice\Engines\GPT-SoVITS\GPT_SoVITS\configs\tts_infer_v4.yaml"
+# Default model config: v2ProPlus.
 
 $ErrorActionPreference = "Stop"
 $env:PYTHONUNBUFFERED = 1

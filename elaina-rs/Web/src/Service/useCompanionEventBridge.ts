@@ -115,6 +115,16 @@ export const useCompanionEventBridge = ({
   const voiceOutcomeConsumedRef = useRef<boolean>(false);
   const nativeRendererActiveRef = useRef(nativeRendererActive);
   const voiceEnabledRef = useRef(voiceEnabled);
+  // Incremental TTS segment tracking — segments arrive asynchronously via
+  // tts_segment_synthesized events and are played sequentially through the
+  // existing audio.playWav() queue.
+  const incrementalRef = useRef<{
+    speechId: string;
+    turnId?: string;
+    started: boolean;
+    finalized: boolean;
+    lastSegmentSequence: number;
+  } | null>(null);
 
   useEffect(() => {
     statusTextRef.current = statusText;
@@ -143,6 +153,7 @@ export const useCompanionEventBridge = ({
     activeSpeechOperationIdRef.current = null;
     voiceOutcomeConsumedRef.current = false;
     latestOriginRef.current = "unknown";
+    incrementalRef.current = null;
   };
 
   const finishPendingDialogueTurn = (voiceOverride?: VoiceTextOverride) => {
@@ -170,6 +181,27 @@ export const useCompanionEventBridge = ({
 
   const trackObjectEvent = (event: ObjectEventEnvelope) => {
     const payload = event.payload ?? {};
+
+    // Handle TTS cross-engine fallback notifications (StatusChanged with
+    // "tts_fallback:<from>-><to>:<lang>" payload).  The Rust backend emits
+    // this when the primary engine fails and the backup engine is used
+    // instead — the user needs to know the voice may sound different.
+    if (payload.event === "status_changed") {
+      const status = typeof payload.status === "string" ? payload.status : "";
+      if (status.startsWith("tts_fallback:")) {
+        const parts = status.slice("tts_fallback:".length).split("->");
+        if (parts.length === 2) {
+          const fromProvider = parts[0];
+          const toAndLang = parts[1].split(":");
+          const toProvider = toAndLang[0];
+          showSystemNotice(
+            `⚠️ 主语音引擎 ${fromProvider} 合成失败，已自动回退到 ${toProvider}。`,
+            8000,
+          );
+        }
+        return;
+      }
+    }
 
     // Handle speech recognition capability lifecycle
     if (payload.capability_id === "capability.speech_recognition") {
@@ -376,6 +408,89 @@ export const useCompanionEventBridge = ({
         audio.playWav(effect.ttsWavPath, callbacks);
       }
     }
+
+    // ── Incremental TTS segment playback ───────────────────────────
+    // Segments arrive via tts_segment_synthesized events and are played
+    // sequentially through the existing audio.playWav() queue.  The first
+    // segment triggers text reveal (voice-sync); the last segment
+    // (detected when tts_incremental_committed fires and no later segments
+    // remain) finishes the reveal.
+    if (effect.ttsIncrementalStarted) {
+      incrementalRef.current = {
+        speechId: effect.operationId,
+        turnId: effect.turnId,
+        started: false,
+        finalized: false,
+        lastSegmentSequence: 0,
+      };
+      return;
+    }
+
+    if (effect.ttsSegmentWavPath !== undefined && !nativeRendererActiveRef.current) {
+      const inc = incrementalRef.current;
+      if (!inc || inc.speechId !== effect.operationId) return;
+      if (!effect.ttsSegmentWavPath || !voiceEnabledRef.current) return;
+
+      inc.lastSegmentSequence = Math.max(inc.lastSegmentSequence, effect.ttsSegmentSequence ?? 0);
+      const isFirstSegment = !inc.started;
+      inc.started = true;
+
+      const playbackTurnId = effect.turnId;
+      const segmentSeq = effect.ttsSegmentSequence ?? 0;
+
+      const finishSegment = () => {
+        // Only finish the reveal when the last known segment completes
+        // AND the batch has been finalized.
+        if (
+          inc.finalized &&
+          segmentSeq >= inc.lastSegmentSequence &&
+          acceptsSpeechPlaybackCompletion(
+            effect.operationId,
+            playbackTurnId,
+            activeSpeechOperationIdRef.current,
+            dialogueStream.getCurrentTurnId(),
+          )
+        ) {
+          if (playbackTurnId) dialogueStream.revealFullText();
+          setStatusText("ready");
+          if (!playbackTurnId) bubbles.scheduleBubbleHide();
+        }
+      };
+
+      const callbacks: CompanionAudioPlaybackCallbacks = {
+        speechId: effect.operationId,
+        turnId: playbackTurnId,
+        onCompleted: finishSegment,
+        onStarted: isFirstSegment
+          ? () => {
+              audio.transitionSpeechPlayback("reveal_started");
+              if (playbackTurnId) dialogueStream.startReveal(playbackTurnId);
+            }
+          : undefined,
+        onTimeUpdate: (currentTime, duration) => {
+          if (playbackTurnId) {
+            dialogueStream.updateRevealPacing(playbackTurnId, currentTime, duration);
+          }
+        },
+        onFailed: finishSegment,
+        onStopped: finishSegment,
+      };
+      audio.playWav(effect.ttsSegmentWavPath, callbacks);
+      return;
+    }
+
+    if (effect.ttsIncrementalCommitted && !nativeRendererActiveRef.current) {
+      const inc = incrementalRef.current;
+      if (!inc || inc.speechId !== effect.operationId) return;
+      inc.finalized = true;
+      // If no segments are queued/active, finish immediately.
+      if (!inc.started && voiceEnabledRef.current) {
+        setStatusText("ready");
+        if (effect.turnId) dialogueStream.revealFullText();
+      }
+      return;
+    }
+
     if (effect.visionSummary !== undefined) {
       const visionContext = effect.visionSummary.trim();
       if (visionContext) {

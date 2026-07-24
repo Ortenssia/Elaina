@@ -304,6 +304,23 @@ pub fn has_meaningful_latin_words(text: &str) -> bool {
     script_profile(text).latin_letters >= 2
 }
 
+/// Detect the most likely spoken language of `text` by counting kana, CJK
+/// ideographs, and Latin letters.  Returns "ja" when kana are present, "zh"
+/// when Han ideographs dominate, "en" when Latin letters form words, and "ja"
+/// as a safe default otherwise (Elaina is a Japanese-speaking character).
+pub fn detect_text_language(text: &str) -> &str {
+    let profile = script_profile(text);
+    if profile.kana > 0 {
+        "ja"
+    } else if profile.han > 0 {
+        "zh"
+    } else if profile.latin_letters >= 2 {
+        "en"
+    } else {
+        "ja"
+    }
+}
+
 fn is_kana(ch: char) -> bool {
     matches!(
         ch,

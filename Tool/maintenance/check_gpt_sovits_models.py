@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Check or download GPT-SoVITS v2ProPlus/v4 base model files."""
+"""Check or download GPT-SoVITS v2ProPlus base model files."""
 from __future__ import annotations
 
 import argparse
@@ -29,10 +29,7 @@ MODEL_FILES = {
         "v2Pro/s2Dv2Pro.pth",
         "sv/pretrained_eres2netv2w24s4ep4.ckpt",
     ],
-    "v4": [
-        "gsv-v4-pretrained/s2Gv4.pth",
-        "gsv-v4-pretrained/vocoder.pth",
-    ],
+
 }
 
 
@@ -71,12 +68,12 @@ def _download(rel: str) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Check/download GPT-SoVITS v2ProPlus and v4 weights.")
-    parser.add_argument("--version", choices=("v2ProPlus", "v4", "all"), default="all")
+    parser = argparse.ArgumentParser(description="Check/download GPT-SoVITS v2ProPlus weights.")
+    parser.add_argument("--version", choices=("v2ProPlus",), default="v2ProPlus")
     parser.add_argument("--download", action="store_true", help="Download missing files from Hugging Face.")
     args = parser.parse_args()
 
-    versions = ["v2ProPlus", "v4"] if args.version == "all" else [args.version]
+    versions = [args.version]
     PRETRAINED.mkdir(parents=True, exist_ok=True)
 
     any_missing = False
