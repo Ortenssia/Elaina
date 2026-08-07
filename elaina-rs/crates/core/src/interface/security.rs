@@ -149,52 +149,74 @@ impl SecurityGuard {
     pub fn authorize(&self, command: &AppCommand) -> SecurityDecision {
         let source_id = command.source.to_string();
 
-        let Some(allowed_sources) = self.acl.get(&command.kind) else {
+        if let Err(error) = command.kind.validate_unambiguous() {
             return SecurityDecision {
                 command_id: command.id.clone(),
                 source: source_id,
+                target: command.target.clone(),
+                kind: command.kind.clone(),
+                protected: true,
+                allowed: false,
+                reason: error.to_string(),
+                allowed_sources: Vec::new(),
+            };
+        }
+
+        let mut decision = if let Some(allowed_sources) = self.acl.get(&command.kind) {
+            let is_allowed = allowed_sources.iter().any(|allowed| {
+                if allowed == "*" {
+                    true
+                } else if allowed.ends_with(".*") {
+                    let prefix = &allowed[..allowed.len() - 2];
+                    source_id.starts_with(prefix)
+                } else {
+                    source_id == *allowed
+                }
+            });
+            let reason = if is_allowed {
+                format!(
+                    "Caller '{}' is authorized to invoke command '{:?}'",
+                    source_id, command.kind
+                )
+            } else {
+                format!(
+                    "Caller '{}' is not authorized to invoke command '{:?}'",
+                    source_id, command.kind
+                )
+            };
+            SecurityDecision {
+                command_id: command.id.clone(),
+                source: source_id.clone(),
+                target: command.target.clone(),
+                kind: command.kind.clone(),
+                protected: true,
+                allowed: is_allowed,
+                reason,
+                allowed_sources: allowed_sources.clone(),
+            }
+        } else {
+            SecurityDecision {
+                command_id: command.id.clone(),
+                source: source_id.clone(),
                 target: command.target.clone(),
                 kind: command.kind.clone(),
                 protected: false,
                 allowed: true,
                 reason: "Command kind is not ACL protected".into(),
                 allowed_sources: Vec::new(),
-            };
-        };
-
-        let is_allowed = allowed_sources.iter().any(|allowed| {
-            if allowed == "*" {
-                true
-            } else if allowed.ends_with(".*") {
-                let prefix = &allowed[..allowed.len() - 2];
-                source_id.starts_with(prefix)
-            } else {
-                source_id == *allowed
             }
-        });
-
-        let reason = if is_allowed {
-            format!(
-                "Caller '{}' is authorized to invoke command '{:?}'",
-                source_id, command.kind
-            )
-        } else {
-            format!(
-                "Caller '{}' is not authorized to invoke command '{:?}'",
-                source_id, command.kind
-            )
         };
 
-        SecurityDecision {
-            command_id: command.id.clone(),
-            source: source_id,
-            target: command.target.clone(),
-            kind: command.kind.clone(),
-            protected: true,
-            allowed: is_allowed,
-            reason,
-            allowed_sources: allowed_sources.clone(),
+        if source_id.starts_with("plugin.") {
+            decision.protected = true;
+            decision.allowed = false;
+            decision.reason = format!(
+                "Plugin principal '{}' requires an explicit security grant for capability '{}'",
+                source_id, command.target
+            );
         }
+
+        decision
     }
 
     pub fn check_permission(&self, command: &AppCommand) -> Result<()> {
@@ -250,6 +272,38 @@ mod tests {
             .allowed_sources
             .iter()
             .any(|source| source == "ui.frontend"));
+    }
+
+    #[test]
+    fn plugin_custom_capability_requires_explicit_grant() {
+        let guard = SecurityGuard::new();
+        let cmd = AppCommand::new(
+            "cmd_plugin_custom",
+            "plugin.weather",
+            "service.plugin.weather.refresh",
+            CommandKind::Custom("weather_refresh".into()),
+        );
+
+        let decision = guard.authorize(&cmd);
+        assert!(decision.protected);
+        assert!(!decision.allowed);
+        assert!(decision.reason.contains("explicit security grant"));
+    }
+
+    #[test]
+    fn reserved_custom_wire_alias_is_denied() {
+        let guard = SecurityGuard::new();
+        let cmd = AppCommand::new(
+            "cmd_plugin_alias",
+            "plugin.weather",
+            "capability.plugin.weather.camera",
+            CommandKind::Custom("camera_capture".into()),
+        );
+
+        let decision = guard.authorize(&cmd);
+        assert!(decision.protected);
+        assert!(!decision.allowed);
+        assert!(decision.reason.contains("reserved built-in"));
     }
 
     #[test]

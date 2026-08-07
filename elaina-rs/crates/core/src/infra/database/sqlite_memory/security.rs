@@ -151,6 +151,7 @@ impl SecurityLedger for super::SQLiteMemoryRepository {
 }
 
 fn command_kind_key(kind: &CommandKind) -> Result<String> {
+    kind.validate_unambiguous()?;
     serde_json::to_string(kind).map_err(Into::into)
 }
 

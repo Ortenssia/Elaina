@@ -46,7 +46,7 @@ async fn main() -> Result<()> {
     }
     runtime.repo.upsert_security_grant(
         "plugin.echo",
-        "capability.camera_capture",
+        "capability.plugin.echo.camera_capture",
         Some(&CommandKind::CameraCapture),
         "Allow plugin runtime smoke camera capability",
         &serde_json::json!({ "payload_equals": { "user_confirmed": true } }),
@@ -63,9 +63,7 @@ async fn main() -> Result<()> {
                 CommandKind::PluginInvoke,
             )
             .with_payload(serde_json::json!({
-                "source": "plugin.echo",
-                "target": "capability.camera_capture",
-                "kind": "camera_capture",
+                "target": "capability.plugin.echo.camera_capture",
                 "payload": {"user_confirmed": true}
             }))
             .with_correlation("plugin_runtime_smoke"),
@@ -78,7 +76,7 @@ async fn main() -> Result<()> {
         && nested.payload["message"] == "plugin-runtime-smoke"
         && audit.iter().any(|entry| {
             entry["source"] == "plugin.echo"
-                && entry["target"] == "capability.camera_capture"
+                && entry["target"] == "capability.plugin.echo.camera_capture"
                 && entry["allowed"] == 1
         });
 
@@ -153,10 +151,10 @@ version: 0.1.0
 source_id: plugin.echo
 runtime_impl: {}
 permissions:
-  - capability: capability.camera_capture
+  - capability: capability.plugin.echo.camera_capture
     reason: Plugin runtime smoke exercises the grant and audit path.
 capabilities:
-  - id: capability.camera_capture
+  - id: capability.plugin.echo.camera_capture
     kind: camera_capture
     name: Echo Camera Capability
     input_schema:

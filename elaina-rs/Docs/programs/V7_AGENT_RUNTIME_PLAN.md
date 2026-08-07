@@ -1742,7 +1742,7 @@ Commit:
 
 ## 2026-08-07 Principal Identity Hardening Follow-Up
 
-Status: in progress.
+Status: completed and verified; commit pending.
 
 Problem:
 
@@ -1895,6 +1895,174 @@ Remaining risks/follow-up:
 ### Commit
 
 - `fix(agent): enforce canonical profile identities`
+
+## 2026-08-07 PluginInvoke Binding Hardening Follow-Up
+
+Status: in progress.
+
+Problem:
+
+- `PluginInvoke` accepts `source`, `target`, and `kind` from an outer
+  `ui.frontend` payload. The handler checks only that the claimed source starts
+  with `plugin.` before creating a nested command.
+- UI code can therefore name an arbitrary plugin principal and consume that
+  principal's existing SecurityGrant without proving that the target capability
+  belongs to the plugin.
+
+Security invariant:
+
+- A nested plugin command may use only the source and command kind bound to its
+  registered capability descriptor. Caller payload is never identity authority.
+- Missing plugin metadata, a non-plugin source, or legacy binding fields that
+  disagree with the registered descriptor must fail before nested dispatch.
+- Plugin capability descriptor IDs must use the `capability.*` namespace;
+  malformed targets are rejected at manifest load and again at dispatch.
+- Every `plugin.*` capability invocation is grant-protected, including custom
+  kinds and manifests that omit `requires_grant`; plugin metadata is not a
+  trusted authority for relaxing the runtime boundary.
+- Plugin IDs, plugin object IDs, and capability targets are unique at load time.
+  A later manifest must not overwrite a registered principal or capability and
+  inherit its grants.
+- Custom capability kinds must not alias a reserved built-in command wire name.
+
+Affected surfaces:
+
+- `crates/core/src/runtime/settings/mod.rs`
+- `crates/core/src/runtime/mod.rs`
+- `crates/core/src/runtime/tests.rs`
+- `crates/core/src/interface/registry.rs`
+- `crates/core/src/interface/security.rs`
+- `crates/core/src/interface/command.rs`
+- `crates/core/src/infra/database/sqlite_memory/security.rs`
+- `crates/core/src/plugin/manifest.rs`
+- `crates/core/src/plugin/runtime.rs` tests
+- `crates/core/src/bin/plugin_runtime_smoke.rs`
+- `crates/core/src/infra/loader/bootstrap.rs`
+- `Web/src/Service/commandBus.ts`
+- this planning and result record
+
+Implementation steps:
+
+1. Resolve the target through the runtime registry and require a registered
+   plugin `source_id` binding in descriptor metadata.
+2. Derive the nested `CommandKind` from the registered `CapabilityKind` through
+   one explicit mapping; do not accept an arbitrary caller-selected kind.
+3. Retain compatibility with legacy payload fields only when their values match
+   the derived binding; reject mismatches.
+4. Remove `source` and `kind` from the frontend request contract and from the
+   real plugin smoke, proving they are no longer needed for valid dispatch.
+5. Cover unbound-target denial, spoofed-binding denial, registered binding/grant
+   success, audit identity, and the real sidecar invocation path.
+6. Make plugin nested dispatch deny without a matching SecurityGrant regardless
+   of capability kind or manifest flags, and reject custom kinds that collide
+   with reserved command wire names.
+7. Reject duplicate plugin principals and capability targets before a later
+   manifest can overwrite registry state; cover the collision path with a
+   malicious second manifest.
+8. Require the plugin capability target namespace at both manifest-validation
+   and dispatch boundaries, while forcing every `plugin.*` principal through
+   grant lookup even if a malformed programmatic target bypasses a loader.
+
+Verification:
+
+- Run focused runtime PluginInvoke and plugin runtime tests plus the plugin
+  runtime smoke binary.
+- Run registry duplicate-registration and custom/no-grant security regressions.
+- Run the full `elaina-core` library suite, workspace check, Tauri library tests,
+  frontend production build, and release gate.
+- Run targeted formatting, the staged planning-record guard, and staged diff
+  validation.
+
+Real-run plan:
+
+- Execute the isolated plugin runtime smoke against its temporary sidecar and
+  in-memory grant store; do not invoke a user-installed plugin or live device.
+
+Startup sync plan:
+
+- Rebuild Debug and Release Tauri binaries, synchronize the repository-root
+  `Startup/` artifacts, and verify exact hashes before commit.
+
+Rollback/follow-up risks:
+
+- Existing callers that send correct legacy `source`/`kind` fields remain
+  compatible. A mismatch that was previously accepted is intentionally denied.
+- The CapabilityKind-to-CommandKind mapping must remain explicit when new kinds
+  are introduced; unknown custom values remain custom command kinds.
+- Duplicate claims across the discovered plugin set fail the entire scan before
+  registration. This is deliberately fail-closed but means one conflicting
+  manifest can temporarily disable otherwise valid plugins until removed.
+- Non-canonical `source_id`, non-`capability.*` targets, and custom kinds that
+  alias built-in command wire names are intentionally incompatible and rejected.
+
+Implementation results:
+
+- The frontend no longer supplies plugin principal or command kind. Runtime
+  dispatch resolves the registered capability, derives the canonical
+  `plugin.{id}` principal and command kind, and verifies a registered Plugin
+  object before creating the nested command.
+- Every `plugin.*` principal is grant-protected regardless of target spelling,
+  custom kind, `trusted`, `requires_grant`, or permission metadata. Exact grants
+  remain able to authorize the final audited decision.
+- Ambiguous `CommandKind::Custom` wire aliases are rejected by command
+  validation, SecurityGuard, plugin mapping/manifest validation, and the SQLite
+  security-grant key boundary.
+- Plugin manifests require canonical principals and `capability.*` capability
+  IDs. The handler repeats the target namespace check for programmatically
+  constructed descriptors.
+- `ObjectRegistry` now prevalidates object/capability/provider IDs under a fixed
+  three-lock order and commits a batch only after all conflict checks pass.
+  Single-item registration shares the same duplicate-rejecting path.
+- Discovery rejects duplicate principals or descriptor claims across the whole
+  plugin set before returning any plugin. Core providers and engines register
+  before plugins, preventing a manifest from reserving a future core identity.
+- The sidecar smoke now uses the plugin-owned target
+  `capability.plugin.echo.camera_capture`, avoiding a core capability shadow.
+
+Verification results:
+
+- `cargo test -p elaina-core plugin_invoke --lib -- --nocapture`: 7 passed.
+- Focused plugin manifest/runtime, registry, SecurityGuard, command-kind, exact
+  grant, duplicate-order, atomic-collision, malformed-target, and reserved-alias
+  regressions passed.
+- `cargo run -p elaina-core --bin plugin_runtime_smoke`: `ready: true` using the
+  isolated temporary sidecar and in-memory grant store.
+- `cargo test -p elaina-core --lib`: 904 passed, 0 failed, 7 ignored.
+- `cargo check --workspace`: passed.
+- `cargo test -p elaina-tauri --lib`: 2 passed.
+- `npm --prefix Web run build`: TypeScript, protocol/window/speech/release/Linux
+  and core-boundary gates plus Vite production build passed.
+- Targeted `rustfmt`, `git diff --check`, and final planning-record/staged diff
+  checks passed or are required immediately before commit.
+- `cargo build -p elaina-tauri` and `cargo build -p elaina-tauri --release` both
+  passed on the final source tree.
+
+Problems encountered:
+
+- Initial handler-denial tests expected a nested `CommandResult`; validation
+  errors correctly return `PermissionDenied` before nested dispatch, so the
+  assertions were corrected.
+- Adversarial review found three deeper paths before commit: Custom capabilities
+  without metadata could skip grants, later manifests could overwrite an
+  existing principal/target and inherit its grant, and a non-`capability.*`
+  target could bypass target-prefix policy. Runtime, loader, registry, and tests
+  were strengthened and all full gates were rerun.
+- The first final Release build was deliberately stopped after the late
+  namespace finding; both Debug and Release were rebuilt from the corrected tree.
+- Existing compiler warnings, Vite chunking warnings, and the unrelated
+  `service/speech/tts.rs` full-workspace rustfmt difference remain outside this
+  change.
+
+Startup sync status:
+
+- Debug source and `Startup/elaina-tauri-debug.exe` SHA-256 both equal
+  `42BA77563592D4707EC440464757F3D4316DBEFF1D6373F020534281A5D1C9A4`.
+- Release source and `Startup/elaina-tauri.exe` SHA-256 both equal
+  `E12E23B6D08C96FC88BE2C370CCD1BDDCC3FD329D5B04D79E44E4A7F621AE2EB`.
+
+Commit subject:
+
+- `fix(plugin): harden invoke identity and grants`
 
 ## 2026-08-07 Windows Recovery And Security Hardening
 

@@ -423,7 +423,27 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     registry.register_capability(coding_approve_step)?;
     registry.register_capability(coding_discard_session)?;
 
-    // Scan and load plugin manifests + discover runtime implementations
+    for provider in build_provider_catalog(&config) {
+        registry.register_provider(provider)?;
+    }
+
+    let dialogue_engine = Arc::new(DialogueEngine::spawn(
+        dialogue_service.clone(),
+        asr_service.clone(),
+        event_bus.clone(),
+    ));
+    registry.register_object(dialogue_engine.clone() as Arc<dyn AppObject>)?;
+
+    let multimodal_engine = Arc::new(MultimodalEngine::spawn(
+        tts_service.clone(),
+        asr_service.clone(),
+        vision_service.clone(),
+        event_bus.clone(),
+    ));
+    registry.register_object(multimodal_engine.clone() as Arc<dyn AppObject>)?;
+
+    // Plugins register only after every core object, capability, provider, and
+    // engine so a manifest cannot reserve a core identity before bootstrap.
     let plugins_dir = get_project_root().join("Plugins");
     if plugins_dir.exists() {
         match crate::plugin::runtime::scan_plugins(&plugins_dir) {
@@ -450,25 +470,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
             }
         }
     }
-
-    for provider in build_provider_catalog(&config) {
-        registry.register_provider(provider)?;
-    }
-
-    let dialogue_engine = Arc::new(DialogueEngine::spawn(
-        dialogue_service.clone(),
-        asr_service.clone(),
-        event_bus.clone(),
-    ));
-    registry.register_object(dialogue_engine.clone() as Arc<dyn AppObject>)?;
-
-    let multimodal_engine = Arc::new(MultimodalEngine::spawn(
-        tts_service.clone(),
-        asr_service.clone(),
-        vision_service.clone(),
-        event_bus.clone(),
-    ));
-    registry.register_object(multimodal_engine.clone() as Arc<dyn AppObject>)?;
 
     // ── Coding-agent restart recovery: scan orphaned sessions ──────────
     // Only runs when coding_sessions directory exists (no-op on first run).

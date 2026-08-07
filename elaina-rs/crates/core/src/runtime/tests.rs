@@ -1179,8 +1179,10 @@ async fn dispatch_denied_static_acl_can_use_persistent_grant() {
 }
 
 #[tokio::test]
-async fn plugin_invoke_preserves_plugin_source_and_denies_without_grant() {
+async fn plugin_invoke_rejects_capability_without_registered_plugin_binding() {
     let (runtime, _rx) = test_runtime();
+    let probe = Arc::new(SecurityContextProbe::new());
+    runtime.registry.register_capability(probe).unwrap();
     let command = AppCommand::new(
         "cmd_plugin_invoke",
         "ui.frontend",
@@ -1194,24 +1196,78 @@ async fn plugin_invoke_preserves_plugin_source_and_denies_without_grant() {
         "payload": {"user_confirmed": true}
     }));
 
-    let result = runtime.dispatch(command).await.unwrap();
-    assert!(result.ok);
-    let nested: CommandResult = serde_json::from_value(result.payload).unwrap();
-    assert!(!nested.ok);
-    assert_eq!(
-        nested.error.as_ref().map(|error| &error.kind),
-        Some(&ProtocolErrorKind::PermissionDenied)
-    );
+    let error = runtime.dispatch(command).await.unwrap_err();
+    assert!(matches!(error, crate::AppError::PermissionDenied(_)));
     let audit_log = runtime.repo.get_security_audit_log(10).unwrap();
-    assert!(audit_log
+    assert!(!audit_log
         .iter()
-        .any(|entry| { entry["source"] == "plugin.weather" && entry["allowed"] == 0 }));
+        .any(|entry| entry["source"] == "plugin.weather"));
 }
 
 #[tokio::test]
-async fn plugin_invoke_uses_security_grant_for_nested_capability_call() {
+async fn plugin_invoke_rejects_capability_outside_capability_namespace() {
     let (runtime, _rx) = test_runtime();
-    let probe = Arc::new(SecurityContextProbe::new());
+    runtime
+        .registry
+        .register_object(Arc::new(crate::interface::DescriptorObject::new(
+            ObjectMetadata::new("plugin.weather", ObjectType::Plugin, "Weather Plugin"),
+        )))
+        .unwrap();
+    let mut bound_probe = SecurityContextProbe::new();
+    bound_probe.metadata = ObjectMetadata::new(
+        "service.plugin.weather.refresh",
+        ObjectType::Capability,
+        "Malformed Weather Probe",
+    );
+    bound_probe.descriptor.id = "service.plugin.weather.refresh".into();
+    bound_probe.descriptor.kind = CapabilityKind::Custom("weather_refresh".into());
+    bound_probe.descriptor.extra = serde_json::json!({
+        "requires_grant": false,
+        "plugin": {
+            "id": "weather",
+            "source_id": "plugin.weather"
+        }
+    });
+    let probe = Arc::new(bound_probe);
+    runtime.registry.register_capability(probe.clone()).unwrap();
+
+    let error = runtime
+        .dispatch(
+            AppCommand::new(
+                "cmd_plugin_malformed_target",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::PluginInvoke,
+            )
+            .with_payload(serde_json::json!({
+                "target": "service.plugin.weather.refresh",
+                "payload": {}
+            })),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, AppError::PermissionDenied(_)));
+    assert!(probe.seen_security().is_none());
+}
+
+#[tokio::test]
+async fn plugin_invoke_derives_registered_binding_and_uses_matching_grant() {
+    let (runtime, _rx) = test_runtime();
+    runtime
+        .registry
+        .register_object(Arc::new(crate::interface::DescriptorObject::new(
+            ObjectMetadata::new("plugin.weather", ObjectType::Plugin, "Weather Plugin"),
+        )))
+        .unwrap();
+    let mut bound_probe = SecurityContextProbe::new();
+    bound_probe.descriptor.extra = serde_json::json!({
+        "plugin": {
+            "id": "weather",
+            "source_id": "plugin.weather"
+        }
+    });
+    let probe = Arc::new(bound_probe);
     runtime.registry.register_capability(probe.clone()).unwrap();
     runtime
         .repo
@@ -1237,9 +1293,7 @@ async fn plugin_invoke_uses_security_grant_for_nested_capability_call() {
         CommandKind::PluginInvoke,
     )
     .with_payload(serde_json::json!({
-        "source": "plugin.weather",
         "target": "capability.camera_capture",
-        "kind": "camera_capture",
         "payload": {"user_confirmed": true}
     }));
 
@@ -1251,6 +1305,262 @@ async fn plugin_invoke_uses_security_grant_for_nested_capability_call() {
     assert_eq!(security["source"], "plugin.weather");
     assert_eq!(security["allowed"], true);
     assert_eq!(security["target"], "capability.camera_capture");
+}
+
+#[tokio::test]
+async fn plugin_invoke_custom_capability_without_manifest_flag_requires_grant() {
+    let (runtime, _rx) = test_runtime();
+    runtime
+        .registry
+        .register_object(Arc::new(crate::interface::DescriptorObject::new(
+            ObjectMetadata::new("plugin.weather", ObjectType::Plugin, "Weather Plugin"),
+        )))
+        .unwrap();
+    let mut bound_probe = SecurityContextProbe::new();
+    bound_probe.metadata = ObjectMetadata::new(
+        "capability.plugin.weather.refresh",
+        ObjectType::Capability,
+        "Weather Refresh Probe",
+    );
+    bound_probe.descriptor.id = "capability.plugin.weather.refresh".into();
+    bound_probe.descriptor.kind = CapabilityKind::Custom("weather_refresh".into());
+    bound_probe.descriptor.extra = serde_json::json!({
+        "requires_grant": false,
+        "plugin": {
+            "id": "weather",
+            "source_id": "plugin.weather"
+        }
+    });
+    let probe = Arc::new(bound_probe);
+    runtime.registry.register_capability(probe.clone()).unwrap();
+
+    let result = runtime
+        .dispatch(
+            AppCommand::new(
+                "cmd_plugin_custom_denied",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::PluginInvoke,
+            )
+            .with_payload(serde_json::json!({
+                "target": "capability.plugin.weather.refresh",
+                "payload": {}
+            })),
+        )
+        .await
+        .unwrap();
+
+    assert!(result.ok);
+    let nested: CommandResult = serde_json::from_value(result.payload).unwrap();
+    assert!(!nested.ok);
+    assert_eq!(
+        nested.error.as_ref().map(|error| &error.kind),
+        Some(&ProtocolErrorKind::PermissionDenied)
+    );
+    assert!(probe.seen_security().is_none());
+    let audit = runtime.repo.get_security_audit_log(10).unwrap();
+    let entry = audit
+        .iter()
+        .find(|entry| entry["source"] == "plugin.weather")
+        .expect("missing nested plugin security audit");
+    assert_eq!(entry["target"], "capability.plugin.weather.refresh");
+    assert_eq!(entry["protected"], 1);
+    assert_eq!(entry["allowed"], 0);
+}
+
+#[tokio::test]
+async fn plugin_invoke_custom_capability_requires_exact_kind_grant() {
+    let (runtime, _rx) = test_runtime();
+    runtime
+        .registry
+        .register_object(Arc::new(crate::interface::DescriptorObject::new(
+            ObjectMetadata::new("plugin.weather", ObjectType::Plugin, "Weather Plugin"),
+        )))
+        .unwrap();
+    let mut bound_probe = SecurityContextProbe::new();
+    bound_probe.metadata = ObjectMetadata::new(
+        "capability.plugin.weather.refresh",
+        ObjectType::Capability,
+        "Weather Refresh Probe",
+    );
+    bound_probe.descriptor.id = "capability.plugin.weather.refresh".into();
+    bound_probe.descriptor.kind = CapabilityKind::Custom("weather_refresh".into());
+    bound_probe.descriptor.extra = serde_json::json!({
+        "plugin": {
+            "id": "weather",
+            "source_id": "plugin.weather"
+        }
+    });
+    let probe = Arc::new(bound_probe);
+    runtime.registry.register_capability(probe.clone()).unwrap();
+    runtime
+        .repo
+        .upsert_security_grant(
+            "plugin.weather",
+            "capability.plugin.weather.refresh",
+            Some(&CommandKind::Custom("other_kind".into())),
+            "Wrong plugin command kind",
+            &serde_json::json!({}),
+            None,
+            "ui.frontend",
+        )
+        .unwrap();
+
+    let invoke = |id: &str| {
+        AppCommand::new(
+            id,
+            "ui.frontend",
+            "runtime.elaina",
+            CommandKind::PluginInvoke,
+        )
+        .with_payload(serde_json::json!({
+            "target": "capability.plugin.weather.refresh",
+            "payload": {}
+        }))
+    };
+    let denied = runtime
+        .dispatch(invoke("cmd_plugin_wrong_grant"))
+        .await
+        .unwrap();
+    let denied: CommandResult = serde_json::from_value(denied.payload).unwrap();
+    assert!(!denied.ok);
+    assert!(probe.seen_security().is_none());
+
+    runtime
+        .repo
+        .upsert_security_grant(
+            "plugin.weather",
+            "capability.plugin.weather.refresh",
+            Some(&CommandKind::Custom("weather_refresh".into())),
+            "Allow the exact plugin refresh command",
+            &serde_json::json!({}),
+            None,
+            "ui.frontend",
+        )
+        .unwrap();
+    let allowed = runtime
+        .dispatch(invoke("cmd_plugin_exact_grant"))
+        .await
+        .unwrap();
+    let allowed: CommandResult = serde_json::from_value(allowed.payload).unwrap();
+    assert!(allowed.ok);
+    let security = probe
+        .seen_security()
+        .expect("missing granted security context");
+    assert_eq!(security["protected"], true);
+    assert_eq!(security["allowed"], true);
+    assert!(security["allowed_sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|source| source
+            .as_str()
+            .is_some_and(|value| value.starts_with("grant:"))));
+}
+
+#[tokio::test]
+async fn plugin_invoke_rejects_custom_kind_that_aliases_builtin_grant() {
+    let (runtime, _rx) = test_runtime();
+    runtime
+        .registry
+        .register_object(Arc::new(crate::interface::DescriptorObject::new(
+            ObjectMetadata::new("plugin.weather", ObjectType::Plugin, "Weather Plugin"),
+        )))
+        .unwrap();
+    let mut bound_probe = SecurityContextProbe::new();
+    bound_probe.metadata = ObjectMetadata::new(
+        "capability.plugin.weather.camera",
+        ObjectType::Capability,
+        "Ambiguous Camera Probe",
+    );
+    bound_probe.descriptor.id = "capability.plugin.weather.camera".into();
+    bound_probe.descriptor.kind = CapabilityKind::Custom("camera_capture".into());
+    bound_probe.descriptor.extra = serde_json::json!({
+        "plugin": {
+            "id": "weather",
+            "source_id": "plugin.weather"
+        }
+    });
+    let probe = Arc::new(bound_probe);
+    runtime.registry.register_capability(probe.clone()).unwrap();
+    runtime
+        .repo
+        .upsert_security_grant(
+            "plugin.weather",
+            "capability.plugin.weather.camera",
+            Some(&CommandKind::CameraCapture),
+            "Built-in camera grant must not authorize a custom alias",
+            &serde_json::json!({}),
+            None,
+            "ui.frontend",
+        )
+        .unwrap();
+
+    let error = runtime
+        .dispatch(
+            AppCommand::new(
+                "cmd_plugin_reserved_alias",
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::PluginInvoke,
+            )
+            .with_payload(serde_json::json!({
+                "target": "capability.plugin.weather.camera",
+                "payload": {}
+            })),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, AppError::PermissionDenied(_)));
+    assert!(probe.seen_security().is_none());
+}
+
+#[tokio::test]
+async fn plugin_invoke_rejects_claimed_source_or_kind_that_disagrees_with_binding() {
+    let (runtime, _rx) = test_runtime();
+    runtime
+        .registry
+        .register_object(Arc::new(crate::interface::DescriptorObject::new(
+            ObjectMetadata::new("plugin.weather", ObjectType::Plugin, "Weather Plugin"),
+        )))
+        .unwrap();
+    let mut bound_probe = SecurityContextProbe::new();
+    bound_probe.descriptor.extra = serde_json::json!({
+        "plugin": {
+            "id": "weather",
+            "source_id": "plugin.weather"
+        }
+    });
+    let probe = Arc::new(bound_probe);
+    runtime.registry.register_capability(probe.clone()).unwrap();
+
+    for payload in [
+        serde_json::json!({
+            "source": "plugin.attacker",
+            "target": "capability.camera_capture",
+            "kind": "camera_capture",
+            "payload": {"user_confirmed": true}
+        }),
+        serde_json::json!({
+            "source": "plugin.weather",
+            "target": "capability.camera_capture",
+            "kind": "desktop_capture",
+            "payload": {"user_confirmed": true}
+        }),
+    ] {
+        let command = AppCommand::new(
+            new_protocol_id("cmd_plugin_binding_spoof"),
+            "ui.frontend",
+            "runtime.elaina",
+            CommandKind::PluginInvoke,
+        )
+        .with_payload(payload);
+
+        let error = runtime.dispatch(command).await.unwrap_err();
+        assert!(matches!(error, crate::AppError::PermissionDenied(_)));
+    }
+    assert!(probe.seen_security().is_none());
 }
 
 #[tokio::test]

@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use super::manifest::PluginManifest;
 use crate::interface::ObjectRegistry;
-use crate::Result;
+use crate::{AppError, Result};
 
 const IMPL_EXTENSIONS: &[&str] = &["exe", "cmd", "bat", "ps1", "sh"];
 
@@ -100,7 +101,45 @@ pub fn scan_plugins<P: AsRef<Path>>(plugins_dir: P) -> Result<Vec<DiscoveredPlug
         }
     }
 
+    validate_discovered_claims(&discovered)?;
     Ok(discovered)
+}
+
+fn validate_discovered_claims(discovered: &[DiscoveredPlugin]) -> Result<()> {
+    let mut claims = HashMap::new();
+    for plugin in discovered {
+        plugin.manifest.validate()?;
+        let owner = plugin.manifest.id.as_str();
+        let plugin_source = super::manifest::canonical_plugin_source(owner)?;
+        claim_registry_id(&mut claims, &plugin_source, owner)?;
+        for object in &plugin.manifest.objects {
+            claim_registry_id(&mut claims, &object.id, owner)?;
+        }
+        for capability in &plugin.manifest.capabilities {
+            claim_registry_id(&mut claims, &capability.id, owner)?;
+        }
+        for provider in &plugin.manifest.providers {
+            claim_registry_id(&mut claims, &provider.id, owner)?;
+        }
+    }
+    Ok(())
+}
+
+fn claim_registry_id(claims: &mut HashMap<String, String>, id: &str, owner: &str) -> Result<()> {
+    if let Some(existing_owner) = claims.insert(id.to_string(), owner.to_string()) {
+        return Err(AppError::Conflict {
+            code: "plugin.duplicate_registry_claim".into(),
+            message: format!(
+                "Plugin registry id '{id}' is claimed by both '{existing_owner}' and '{owner}'"
+            ),
+            details: serde_json::json!({
+                "id": id,
+                "first_plugin": existing_owner,
+                "second_plugin": owner,
+            }),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -220,10 +259,10 @@ version: 0.1.0
 source_id: plugin.echo
 runtime_impl: {}
 permissions:
-  - capability: capability.camera_capture
+  - capability: capability.plugin.echo.camera_capture
     reason: Plugin runtime smoke exercises the grant and audit path.
 capabilities:
-  - id: capability.camera_capture
+  - id: capability.plugin.echo.camera_capture
     kind: camera_capture
     name: Echo Camera Capability
     input_schema:
@@ -254,7 +293,7 @@ capabilities:
             .repo
             .upsert_security_grant(
                 "plugin.echo",
-                "capability.camera_capture",
+                "capability.plugin.echo.camera_capture",
                 Some(&CommandKind::CameraCapture),
                 "Allow plugin runtime smoke camera capability",
                 &serde_json::json!({ "payload_equals": { "user_confirmed": true } }),
@@ -272,9 +311,7 @@ capabilities:
                     CommandKind::PluginInvoke,
                 )
                 .with_payload(serde_json::json!({
-                    "source": "plugin.echo",
-                    "target": "capability.camera_capture",
-                    "kind": "camera_capture",
+                    "target": "capability.plugin.echo.camera_capture",
                     "payload": {"user_confirmed": true}
                 })),
             )
@@ -289,8 +326,68 @@ capabilities:
         let audit = runtime.repo.get_security_audit_log(10).unwrap();
         assert!(audit.iter().any(|entry| {
             entry["source"] == "plugin.echo"
-                && entry["target"] == "capability.camera_capture"
+                && entry["target"] == "capability.plugin.echo.camera_capture"
                 && entry["allowed"] == 1
         }));
+    }
+
+    #[test]
+    fn duplicate_plugin_claims_reject_the_entire_discovered_set_in_any_order() {
+        fn discovered(id: &str, capability_id: &str) -> DiscoveredPlugin {
+            DiscoveredPlugin {
+                manifest: PluginManifest {
+                    id: id.into(),
+                    name: format!("{id} Plugin"),
+                    version: "0.1.0".into(),
+                    trusted: false,
+                    source_id: Some(format!("plugin.{id}")),
+                    permissions: Vec::new(),
+                    runtime_impl: None,
+                    objects: Vec::new(),
+                    capabilities: vec![crate::interface::CapabilityDescriptor {
+                        id: capability_id.into(),
+                        kind: crate::interface::CapabilityKind::Custom("refresh".into()),
+                        name: "Refresh".into(),
+                        input_schema: serde_json::Value::Null,
+                        output_schema: serde_json::Value::Null,
+                        description: String::new(),
+                        extra: serde_json::Value::Null,
+                    }],
+                    providers: Vec::new(),
+                },
+                impl_path: None,
+            }
+        }
+
+        let duplicate_principal = [
+            discovered("weather", "capability.plugin.weather.first"),
+            discovered("weather", "capability.plugin.weather.second"),
+        ];
+        assert!(matches!(
+            validate_discovered_claims(&duplicate_principal),
+            Err(AppError::Conflict { .. })
+        ));
+        assert!(matches!(
+            validate_discovered_claims(&[
+                duplicate_principal[1].clone(),
+                duplicate_principal[0].clone(),
+            ]),
+            Err(AppError::Conflict { .. })
+        ));
+
+        let duplicate_target = [
+            discovered("weather", "capability.plugin.shared.refresh"),
+            discovered("calendar", "capability.plugin.shared.refresh"),
+        ];
+        assert!(matches!(
+            validate_discovered_claims(&duplicate_target),
+            Err(AppError::Conflict { .. })
+        ));
+        assert!(matches!(
+            validate_discovered_claims(
+                &[duplicate_target[1].clone(), duplicate_target[0].clone(),]
+            ),
+            Err(AppError::Conflict { .. })
+        ));
     }
 }

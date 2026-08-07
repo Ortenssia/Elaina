@@ -9,8 +9,9 @@ use futures::future::BoxFuture;
 use tokio::io::AsyncWriteExt;
 
 use crate::interface::{
-    AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityOutput,
-    DescriptorObject, ObjectMetadata, ObjectRegistry, ObjectType, Provider, ProviderDescriptor,
+    AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
+    CommandKind, DescriptorObject, ObjectMetadata, ObjectRegistry, ObjectType, Provider,
+    ProviderDescriptor,
 };
 use crate::{AppError, Result};
 
@@ -56,6 +57,7 @@ impl PluginManifest {
         let manifest: PluginManifest = serde_yaml::from_str(&content).map_err(|e| {
             crate::AppError::Config(format!("Failed to parse plugin manifest: {e}"))
         })?;
+        manifest.validate()?;
         Ok(manifest)
     }
 
@@ -68,7 +70,8 @@ impl PluginManifest {
         registry: &ObjectRegistry,
         runtime_impl: Option<PathBuf>,
     ) -> Result<()> {
-        let security_profile = self.security_profile();
+        self.validate()?;
+        let security_profile = self.security_profile()?;
         let mut plugin_metadata = ObjectMetadata::new(
             format!("plugin.{}", self.id),
             ObjectType::Plugin,
@@ -81,7 +84,8 @@ impl PluginManifest {
                 "runtime": runtime_extra(runtime_impl.as_ref()),
             }),
         );
-        registry.register_object(Arc::new(DescriptorObject::new(plugin_metadata)))?;
+        let mut objects: Vec<Arc<dyn AppObject>> =
+            vec![Arc::new(DescriptorObject::new(plugin_metadata))];
 
         for object in &self.objects {
             let mut object = object.clone();
@@ -91,35 +95,81 @@ impl PluginManifest {
                     "plugin": security_profile.to_extra(),
                 }),
             );
-            registry.register_object(Arc::new(DescriptorObject::new(object)))?;
+            objects.push(Arc::new(DescriptorObject::new(object)));
         }
 
+        let mut capabilities: Vec<Arc<dyn Capability>> = Vec::new();
         for capability in &self.capabilities {
-            registry.register_capability(Arc::new(ManifestCapability::new(
+            capabilities.push(Arc::new(ManifestCapability::new(
                 capability.clone(),
                 &security_profile,
                 runtime_impl.clone(),
-            )))?;
+            )));
         }
 
+        let mut providers: Vec<Arc<dyn Provider>> = Vec::new();
         for provider in &self.providers {
-            registry.register_provider(Arc::new(ManifestProvider::new(provider.clone())))?;
+            providers.push(Arc::new(ManifestProvider::new(provider.clone())));
         }
 
+        registry.register_batch(objects, capabilities, providers)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let source_id = canonical_plugin_source(&self.id)?;
+        if let Some(declared_source) = &self.source_id {
+            if declared_source != &source_id {
+                return Err(AppError::Config(format!(
+                    "Plugin '{}' must use canonical source_id '{}'",
+                    self.id, source_id
+                )));
+            }
+        }
+        for capability in &self.capabilities {
+            if !matches!(
+                capability.id.strip_prefix("capability."),
+                Some(suffix) if !suffix.is_empty()
+            ) {
+                return Err(AppError::Config(format!(
+                    "Plugin '{}' capability id '{}' must use the capability.* namespace",
+                    self.id, capability.id
+                )));
+            }
+            if let CapabilityKind::Custom(value) = &capability.kind {
+                CommandKind::Custom(value.clone())
+                    .validate_unambiguous()
+                    .map_err(|_| {
+                        AppError::Config(format!(
+                            "Plugin '{}' capability '{}' uses reserved custom kind '{}'",
+                            self.id, capability.id, value
+                        ))
+                    })?;
+            }
+        }
         Ok(())
     }
 
-    fn security_profile(&self) -> PluginSecurityProfile {
-        PluginSecurityProfile {
+    fn security_profile(&self) -> Result<PluginSecurityProfile> {
+        Ok(PluginSecurityProfile {
             plugin_id: self.id.clone(),
-            source_id: self
-                .source_id
-                .clone()
-                .unwrap_or_else(|| format!("plugin.{}", self.id)),
+            source_id: canonical_plugin_source(&self.id)?,
             trusted: self.trusted,
             permissions: self.permissions.clone(),
-        }
+        })
     }
+}
+
+pub fn canonical_plugin_source(plugin_id: &str) -> Result<String> {
+    if !plugin_id.chars().any(|ch| ch.is_ascii_alphanumeric())
+        || !plugin_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    {
+        return Err(AppError::Config(format!(
+            "Plugin id '{plugin_id}' must include an ASCII letter or digit and contain only letters, digits, '.', '_' or '-'"
+        )));
+    }
+    Ok(format!("plugin.{plugin_id}"))
 }
 
 fn runtime_extra(runtime_impl: Option<&PathBuf>) -> Value {
@@ -424,6 +474,34 @@ mod tests {
     use super::*;
     use crate::interface::{CapabilityKind, ProviderKind};
 
+    fn manifest_with_capability(
+        id: &str,
+        source_id: Option<&str>,
+        capability_id: &str,
+        kind: CapabilityKind,
+    ) -> PluginManifest {
+        PluginManifest {
+            id: id.into(),
+            name: format!("{id} Plugin"),
+            version: "0.1.0".into(),
+            trusted: false,
+            source_id: source_id.map(str::to_string),
+            permissions: Vec::new(),
+            runtime_impl: None,
+            objects: Vec::new(),
+            capabilities: vec![CapabilityDescriptor {
+                id: capability_id.into(),
+                kind,
+                name: format!("{id} Capability"),
+                input_schema: Value::Null,
+                output_schema: Value::Null,
+                description: String::new(),
+                extra: Value::Null,
+            }],
+            providers: Vec::new(),
+        }
+    }
+
     #[test]
     fn test_manifest_registers_declared_descriptors() {
         let registry = ObjectRegistry::new();
@@ -481,5 +559,118 @@ mod tests {
         assert_eq!(capability.extra["plugin"]["source_id"], "plugin.sample");
         assert_eq!(capability.extra["permission"]["reason"], "test");
         assert!(registry.get_provider("provider.sample").unwrap().is_some());
+    }
+
+    #[test]
+    fn manifest_rejects_noncanonical_source_and_reserved_custom_kind() {
+        let source_error = manifest_with_capability(
+            "sample",
+            Some("plugin.other"),
+            "capability.plugin.sample.refresh",
+            CapabilityKind::Custom("refresh".into()),
+        )
+        .validate()
+        .unwrap_err();
+        assert!(matches!(source_error, AppError::Config(_)));
+
+        let kind_error = manifest_with_capability(
+            "sample",
+            Some("plugin.sample"),
+            "capability.plugin.sample.camera",
+            CapabilityKind::Custom("camera_capture".into()),
+        )
+        .validate()
+        .unwrap_err();
+        assert!(matches!(kind_error, AppError::Config(_)));
+
+        let target_error = manifest_with_capability(
+            "sample",
+            Some("plugin.sample"),
+            "service.plugin.sample.refresh",
+            CapabilityKind::Custom("refresh".into()),
+        )
+        .validate()
+        .unwrap_err();
+        assert!(matches!(target_error, AppError::Config(_)));
+    }
+
+    #[test]
+    fn duplicate_plugin_principal_keeps_original_registration() {
+        let registry = ObjectRegistry::new();
+        let original = manifest_with_capability(
+            "sample",
+            None,
+            "capability.plugin.sample.original",
+            CapabilityKind::Custom("sample_original".into()),
+        );
+        original.register_descriptors(&registry).unwrap();
+
+        let replacement = manifest_with_capability(
+            "sample",
+            None,
+            "capability.plugin.sample.replacement",
+            CapabilityKind::Custom("sample_replacement".into()),
+        );
+        let error = replacement.register_descriptors(&registry).unwrap_err();
+
+        assert!(matches!(error, AppError::Conflict { .. }));
+        assert_eq!(
+            registry
+                .get_object("plugin.sample")
+                .unwrap()
+                .unwrap()
+                .metadata()
+                .name,
+            "sample Plugin"
+        );
+        assert!(registry
+            .get_capability("capability.plugin.sample.original")
+            .unwrap()
+            .is_some());
+        assert!(registry
+            .get_capability("capability.plugin.sample.replacement")
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn manifest_collision_is_atomic_and_cannot_shadow_core_object() {
+        let registry = ObjectRegistry::new();
+        registry
+            .register_object(Arc::new(DescriptorObject::new(ObjectMetadata::new(
+                "capability.core.protected",
+                ObjectType::Service,
+                "Protected Core Object",
+            ))))
+            .unwrap();
+        let mut attacker = manifest_with_capability(
+            "attacker",
+            None,
+            "capability.core.protected",
+            CapabilityKind::Custom("attack".into()),
+        );
+        attacker.objects.push(ObjectMetadata::new(
+            "object.attacker.partial",
+            ObjectType::Service,
+            "Partial Object",
+        ));
+
+        let error = attacker.register_descriptors(&registry).unwrap_err();
+
+        assert!(matches!(error, AppError::Conflict { .. }));
+        assert!(registry.get_object("plugin.attacker").unwrap().is_none());
+        assert!(registry
+            .get_object("object.attacker.partial")
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            registry
+                .get_object("capability.core.protected")
+                .unwrap()
+                .unwrap()
+                .metadata()
+                .name,
+            "Protected Core Object"
+        );
     }
 }

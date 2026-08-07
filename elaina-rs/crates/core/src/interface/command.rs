@@ -140,6 +140,18 @@ impl CommandKind {
             CommandKind::Custom(kind) => Cow::Borrowed(kind.as_str()),
         }
     }
+
+    pub fn validate_unambiguous(&self) -> Result<()> {
+        let CommandKind::Custom(kind) = self else {
+            return Ok(());
+        };
+        if matches!(CommandKind::from_wire(kind), CommandKind::Custom(_)) {
+            return Ok(());
+        }
+        Err(AppError::PermissionDenied(format!(
+            "Custom command kind '{kind}' aliases a reserved built-in command kind"
+        )))
+    }
 }
 
 impl Serialize for CommandKind {
@@ -482,6 +494,17 @@ mod tests {
 
         let serialized = serde_json::to_string(&kind).unwrap();
         assert_eq!(serialized, "\"coding_agent_start_session\"");
+    }
+
+    #[test]
+    fn custom_command_kind_cannot_alias_reserved_wire_name() {
+        assert!(CommandKind::Custom("weather_refresh".into())
+            .validate_unambiguous()
+            .is_ok());
+        let error = CommandKind::Custom("camera_capture".into())
+            .validate_unambiguous()
+            .unwrap_err();
+        assert!(matches!(error, AppError::PermissionDenied(_)));
     }
 
     #[test]

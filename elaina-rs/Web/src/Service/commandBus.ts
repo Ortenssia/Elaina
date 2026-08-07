@@ -939,9 +939,7 @@ export interface V3ReleaseEvidenceWriteResult {
 }
 
 export interface PluginInvokePayload {
-  source: string;
   target: string;
-  kind: CommandKind;
   payload?: Record<string, unknown>;
 }
 
@@ -1538,9 +1536,7 @@ export const commandBus = {
 
   invokePlugin: (request: PluginInvokePayload) =>
     dispatchProtocolPayload<CommandResultEnvelope>("runtime.elaina", "plugin_invoke", {
-      source: request.source,
       target: request.target,
-      kind: request.kind,
       payload: request.payload ?? {},
     }),
 
