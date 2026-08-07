@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::RwLock;
 
 use crate::domain::memory::semantic::{cosine_similarity, stable_text_hash};
@@ -8,6 +8,10 @@ use crate::interface::LoreEntry;
 use crate::Result;
 
 const DEFAULT_SEMANTIC_THRESHOLD: f32 = 0.70;
+/// Upper bound on distinct embeddings kept in the process-memory cache. The
+/// durable per-text embedding cache in the database remains the source of
+/// truth; this only avoids repeated DB/network lookups within a session.
+const EMBEDDING_CACHE_CAP: usize = 4096;
 
 #[derive(Debug, Clone)]
 pub struct ScoredLoreEntry {
@@ -15,17 +19,66 @@ pub struct ScoredLoreEntry {
     pub similarity: f32,
 }
 
+/// A capacity-bounded embedding cache with FIFO eviction, so long-running
+/// sessions cannot grow process memory without limit.
+struct BoundedEmbeddingCache {
+    map: HashMap<String, Vec<f32>>,
+    order: VecDeque<String>,
+    cap: usize,
+}
+
+impl BoundedEmbeddingCache {
+    fn new(cap: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            cap: cap.max(1),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<Vec<f32>> {
+        self.map.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: String, value: Vec<f32>) {
+        if self.map.insert(key.clone(), value).is_some() {
+            return; // already present; value refreshed, order unchanged
+        }
+        self.order.push_back(key);
+        while self.map.len() > self.cap {
+            match self.order.pop_front() {
+                Some(evicted) => {
+                    self.map.remove(&evicted);
+                }
+                None => break,
+            }
+        }
+    }
+}
+
 pub struct SemanticMemoryRetriever {
-    embedding_cache: RwLock<HashMap<String, Vec<f32>>>,
+    embedding_cache: RwLock<BoundedEmbeddingCache>,
 }
 
 impl SemanticMemoryRetriever {
     pub fn new() -> Self {
         Self {
-            embedding_cache: RwLock::new(HashMap::new()),
+            embedding_cache: RwLock::new(BoundedEmbeddingCache::new(EMBEDDING_CACHE_CAP)),
         }
     }
 
+    /// Read from the in-memory cache, scoping the read guard to this call so it
+    /// can never overlap a later write acquisition on the same lock.
+    fn cache_get(&self, key: &str) -> Option<Vec<f32>> {
+        self.embedding_cache.read().unwrap().get(key)
+    }
+
+    /// Insert into the in-memory cache, scoping the write guard to this call.
+    fn cache_put(&self, key: String, value: Vec<f32>) {
+        self.embedding_cache.write().unwrap().insert(key, value);
+    }
+
+    /// Resolve a single embedding (in-memory cache → DB cache → network).
     pub async fn get_embedding(
         &self,
         repo: &dyn MemoryRepo,
@@ -36,25 +89,82 @@ impl SemanticMemoryRetriever {
         let namespace = embedding_namespace(client, model);
         let text_hash = stable_text_hash(text);
         let cache_key = format!("{namespace}:{text_hash}");
-        {
-            let cache = self.embedding_cache.read().unwrap();
-            if let Some(emb) = cache.get(&cache_key) {
-                return Ok(emb.clone());
+        if let Some(emb) = self.cache_get(&cache_key) {
+            return Ok(emb);
+        }
+        if let Ok(Some(emb)) = repo.get_cached_embedding(&namespace, &text_hash) {
+            self.cache_put(cache_key, emb.clone());
+            return Ok(emb);
+        }
+        let emb = client.embeddings(model, text).await?;
+        let _ = repo.insert_cached_embedding(&namespace, &text_hash, text, &emb);
+        self.cache_put(cache_key, emb.clone());
+        Ok(emb)
+    }
+
+    /// Resolve embeddings for many texts, aligned with the input order. Cached
+    /// hits (in-memory or DB) are served without a network call; all remaining
+    /// misses are fetched in ONE batch request instead of serially.
+    async fn resolve_embeddings(
+        &self,
+        repo: &dyn MemoryRepo,
+        client: &OpenAiCompatClient,
+        model: &str,
+        namespace: &str,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>> {
+        let mut resolved: Vec<Option<Vec<f32>>> = vec![None; texts.len()];
+        let mut missing: Vec<usize> = Vec::new();
+
+        for (index, text) in texts.iter().enumerate() {
+            let text_hash = stable_text_hash(text);
+            let cache_key = format!("{namespace}:{text_hash}");
+            if let Some(emb) = self.cache_get(&cache_key) {
+                if !emb.is_empty() {
+                    resolved[index] = Some(emb);
+                    continue;
+                }
+            }
+            if let Ok(Some(emb)) = repo.get_cached_embedding(namespace, &text_hash) {
+                if !emb.is_empty() {
+                    self.cache_put(cache_key, emb.clone());
+                    resolved[index] = Some(emb);
+                    continue;
+                }
+            }
+            missing.push(index);
+        }
+
+        if !missing.is_empty() {
+            let missing_texts: Vec<&str> = missing.iter().map(|&i| texts[i].as_str()).collect();
+            let fetched = client.embeddings_batch(model, &missing_texts).await?;
+            if fetched.len() != missing.len() {
+                return Err(crate::AppError::Api(format!(
+                    "Batch embeddings result count mismatch: expected {}, got {}",
+                    missing.len(),
+                    fetched.len()
+                )));
+            }
+            for (&index, emb) in missing.iter().zip(fetched) {
+                let text_hash = stable_text_hash(&texts[index]);
+                let cache_key = format!("{namespace}:{text_hash}");
+                let _ = repo.insert_cached_embedding(namespace, &text_hash, &texts[index], &emb);
+                self.cache_put(cache_key, emb.clone());
+                resolved[index] = Some(emb);
             }
         }
 
-        if let Ok(Some(emb)) = repo.get_cached_embedding(&namespace, &text_hash) {
-            let mut cache = self.embedding_cache.write().unwrap();
-            cache.insert(cache_key, emb.clone());
-            return Ok(emb);
-        }
-
-        let emb = client.embeddings(model, text).await?;
-        let _ = repo.insert_cached_embedding(&namespace, &text_hash, text, &emb);
-
-        let mut cache = self.embedding_cache.write().unwrap();
-        cache.insert(cache_key, emb.clone());
-        Ok(emb)
+        resolved
+            .into_iter()
+            .enumerate()
+            .map(|(index, value)| {
+                value.ok_or_else(|| {
+                    crate::AppError::Api(format!(
+                        "Embedding resolution left input index {index} unresolved"
+                    ))
+                })
+            })
+            .collect()
     }
 
     pub async fn rank_lore_entries(
@@ -70,20 +180,27 @@ impl SemanticMemoryRetriever {
             return Ok(Vec::new());
         }
 
-        let query_emb = self.get_embedding(repo, client, model, query).await?;
+        let namespace = embedding_namespace(client, model);
 
-        let mut scored_entries = Vec::new();
+        // Index 0 is the query; the rest are entry contents, in entry order.
+        let mut texts: Vec<String> = Vec::with_capacity(entries.len() + 1);
+        texts.push(query.to_string());
         for entry in entries {
-            let content = format!("{} {}", entry.key, entry.value);
-            let entry_emb = match self.get_embedding(repo, client, model, &content).await {
-                Ok(emb) => emb,
-                Err(e) => {
-                    tracing::error!("Failed to get embedding for entry content: {:?}", e);
-                    continue;
-                }
-            };
+            texts.push(format!("{} {}", entry.key, entry.value));
+        }
 
-            let similarity = cosine_similarity(&query_emb, &entry_emb);
+        let embeddings = self
+            .resolve_embeddings(repo, client, model, &namespace, &texts)
+            .await?;
+        let query_emb = &embeddings[0];
+
+        let mut scored_entries: Vec<(LoreEntry, f32)> = Vec::new();
+        for (offset, entry) in entries.iter().enumerate() {
+            let entry_emb = &embeddings[offset + 1];
+            if entry_emb.is_empty() {
+                continue;
+            }
+            let similarity = cosine_similarity(query_emb, entry_emb);
             if similarity > DEFAULT_SEMANTIC_THRESHOLD {
                 scored_entries.push((entry.clone(), similarity));
             }
@@ -91,15 +208,40 @@ impl SemanticMemoryRetriever {
 
         scored_entries.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
-        let result: Vec<ScoredLoreEntry> = scored_entries
+        Ok(scored_entries
             .into_iter()
             .take(limit)
             .map(|(entry, similarity)| ScoredLoreEntry { entry, similarity })
-            .collect();
-        Ok(result)
+            .collect())
     }
 }
 
 fn embedding_namespace(client: &OpenAiCompatClient, model: &str) -> String {
     format!("{}::{model}", client.base_url())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_cache_evicts_oldest_beyond_capacity() {
+        let mut cache = BoundedEmbeddingCache::new(2);
+        cache.insert("a".into(), vec![1.0]);
+        cache.insert("b".into(), vec![2.0]);
+        cache.insert("c".into(), vec![3.0]); // evicts "a"
+        assert!(cache.get("a").is_none());
+        assert_eq!(cache.get("b"), Some(vec![2.0]));
+        assert_eq!(cache.get("c"), Some(vec![3.0]));
+        assert!(cache.map.len() <= 2);
+    }
+
+    #[test]
+    fn bounded_cache_refresh_does_not_grow_order() {
+        let mut cache = BoundedEmbeddingCache::new(2);
+        cache.insert("a".into(), vec![1.0]);
+        cache.insert("a".into(), vec![9.0]); // refresh, not a new slot
+        assert_eq!(cache.get("a"), Some(vec![9.0]));
+        assert_eq!(cache.order.len(), 1);
+    }
 }

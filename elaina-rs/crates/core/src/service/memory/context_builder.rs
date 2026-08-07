@@ -41,6 +41,7 @@ pub async fn build_memory_context(
     outfit_scope: &[String],
     memory_budget: WorkingMemoryBudget,
     lore_budget: LoreBudget,
+    cached_lore: Option<Vec<LoreEntry>>,
 ) -> Result<MemoryContext> {
     build_memory_context_with_keywords(
         repo,
@@ -54,6 +55,7 @@ pub async fn build_memory_context(
         &[],
         memory_budget,
         lore_budget,
+        cached_lore,
     )
     .await
 }
@@ -70,6 +72,7 @@ pub async fn build_memory_context_with_keywords(
     outfit_keywords: &[String],
     memory_budget: WorkingMemoryBudget,
     lore_budget: LoreBudget,
+    cached_lore: Option<Vec<LoreEntry>>,
 ) -> Result<MemoryContext> {
     let raw_context = build_memory_context_inner(
         repo,
@@ -82,6 +85,7 @@ pub async fn build_memory_context_with_keywords(
         outfit_scope,
         outfit_keywords,
         lore_budget,
+        cached_lore,
     )
     .await?;
     let scheduler = WorkingMemoryScheduler::from_budget(memory_budget);
@@ -98,6 +102,7 @@ pub async fn build_memory_context_with_budget(
     active_skin: &str,
     outfit_scope: &[String],
     budget: LoreBudget,
+    cached_lore: Option<Vec<LoreEntry>>,
 ) -> Result<MemoryContext> {
     build_memory_context_inner(
         repo,
@@ -110,6 +115,7 @@ pub async fn build_memory_context_with_budget(
         outfit_scope,
         &[],
         budget,
+        cached_lore,
     )
     .await
 }
@@ -125,6 +131,7 @@ async fn build_memory_context_inner(
     outfit_scope: &[String],
     outfit_keywords: &[String],
     budget: LoreBudget,
+    cached_lore: Option<Vec<LoreEntry>>,
 ) -> Result<MemoryContext> {
     let short_term_history = repo.get_recent_dialogue_turns(12, session_id)?;
 
@@ -142,7 +149,10 @@ async fn build_memory_context_inner(
 
     let mut lore_entries = Vec::new();
     if !user_query.trim().is_empty() {
-        let all_lore = repo.get_all_lore_entries()?;
+        let all_lore = match cached_lore {
+            Some(entries) => entries,
+            None => repo.get_all_lore_entries()?,
+        };
         let query_clean = user_query.to_lowercase();
         let active_skin_clean = active_skin.to_lowercase();
 

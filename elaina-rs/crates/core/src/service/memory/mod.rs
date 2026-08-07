@@ -12,7 +12,8 @@ pub mod profile_builder;
 pub mod semantic_retriever;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use serde_json::Value;
@@ -24,9 +25,14 @@ use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
-    DialogueTurn, ObjectMetadata, ObjectType,
+    DialogueTurn, LoreEntry, ObjectMetadata, ObjectType,
 };
 use crate::Result;
+
+/// How long the world-book snapshot is reused before a fresh full read. World
+/// book edits are rare, so a short TTL removes the per-turn full-table scan
+/// while keeping worst-case staleness bounded.
+const LORE_CACHE_TTL: Duration = Duration::from_secs(20);
 
 pub use context_builder::LoreBudget;
 
@@ -39,6 +45,9 @@ pub struct MemoryService {
     clients: HashMap<String, OpenAiCompatClient>,
     config: RuntimeConfig,
     retriever: SemanticMemoryRetriever,
+    /// Cached world-book snapshot with the time it was read, refreshed after
+    /// [`LORE_CACHE_TTL`]. Avoids a full lore table scan on every turn.
+    lore_cache: RwLock<Option<(Instant, Vec<LoreEntry>)>>,
 }
 
 impl MemoryService {
@@ -82,7 +91,38 @@ impl MemoryService {
             clients,
             config,
             retriever: SemanticMemoryRetriever::new(),
+            lore_cache: RwLock::new(None),
         }
+    }
+
+    /// Return the world-book entries, reusing the cached snapshot when it is
+    /// newer than [`LORE_CACHE_TTL`] and otherwise doing one fresh full read.
+    fn cached_lore_snapshot(&self) -> Result<Vec<LoreEntry>> {
+        {
+            let guard = self.lore_cache.read().map_err(|_| {
+                crate::AppError::Other("Lore snapshot cache read lock poisoned".into())
+            })?;
+            if let Some((read_at, entries)) = guard.as_ref() {
+                if read_at.elapsed() < LORE_CACHE_TTL {
+                    return Ok(entries.clone());
+                }
+            }
+        }
+
+        // Serialize refreshes and check again after acquiring the write lock.
+        // Without this double-check, concurrent callers can all read the full
+        // table and a slower stale read can overwrite a newer snapshot.
+        let mut guard = self.lore_cache.write().map_err(|_| {
+            crate::AppError::Other("Lore snapshot cache write lock poisoned".into())
+        })?;
+        if let Some((read_at, entries)) = guard.as_ref() {
+            if read_at.elapsed() < LORE_CACHE_TTL {
+                return Ok(entries.clone());
+            }
+        }
+        let entries = self.repo.get_all_lore_entries()?;
+        *guard = Some((Instant::now(), entries.clone()));
+        Ok(entries)
     }
 
     pub async fn get_memory_context(
@@ -100,6 +140,11 @@ impl MemoryService {
         let client = self.clients.get(&self.config.reason_primary.provider);
         let embedding_model = std::env::var("ELAINA_EMBEDDING_MODEL")
             .unwrap_or_else(|_| self.config.memory.embedding_model.clone());
+        let cached_lore = if user_query.trim().is_empty() {
+            None
+        } else {
+            Some(self.cached_lore_snapshot()?)
+        };
         context_builder::build_memory_context(
             self.repo.as_ref(),
             Some(&self.retriever),
@@ -111,6 +156,7 @@ impl MemoryService {
             outfit_scope,
             WorkingMemoryBudget::from(&self.config.memory),
             LoreBudget::from(&self.config.memory),
+            cached_lore,
         )
         .await
     }
