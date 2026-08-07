@@ -149,3 +149,139 @@ Completed on 2026-06-13.
 ### Commit
 
 - `docs(startup): distinguish project deployment from Windows autostart`
+
+## 2026-08-07 Portable Project Launcher Follow-Up
+
+Status: in progress.
+
+Scope:
+
+- Repair `start_elaina.bat`, which currently hard-codes both the social
+  connector environment file and release executable to `F:\Elaina` and cannot
+  launch the current `E:\Elaina` checkout or any relocated checkout.
+- Make project-root discovery deterministic even when the launcher is invoked
+  from another working directory.
+- Restore the documented `ELAINA_ROOT` override contract. The current runtime
+  scans `cwd` ancestors first, so an isolation root is ignored whenever a smoke
+  or test starts inside the real checkout and can consequently open live
+  configuration and SQLite state.
+
+Affected surfaces:
+
+- `start_elaina.bat`
+- `crates/core/src/infra/loader/paths.rs`
+- repository `.gitattributes` line-ending policy for Windows batch launchers
+- this planning and result record
+
+Path/OS compatibility check:
+
+- Resolve every repository path from `%~dp0`; do not embed a drive letter,
+  username, or caller working directory.
+- Quote all resolved paths so checkouts containing spaces remain supported.
+- Set `ELAINA_ROOT` and the launched process working directory to the script
+  directory so runtime root discovery cannot fall back to `System32`.
+
+Implementation steps:
+
+1. Define script-relative environment and executable paths.
+2. Fail clearly when the release executable is absent instead of letting
+   `start` fail asynchronously.
+3. Add a non-launching `--check` mode that validates the same resolved paths.
+4. Remove the pre-launch delay whose comment claimed to wait for a window that
+   had not yet been started.
+5. Enforce CRLF checkout for `.bat` files; LF-only batch input is misparsed by
+   Windows `cmd.exe`.
+6. Resolve a non-empty `ELAINA_ROOT` before automatic ancestor detection and
+   cover the precedence rule through a pure helper rather than mutating process
+   environment in parallel tests.
+
+Verification:
+
+- Run `--check` from the repository root.
+- Run the same absolute launcher path with the caller working directory set to
+  `C:\Windows\System32`.
+- Copy the launcher into a temporary path containing spaces with a matching
+  dummy release layout and prove `--check` succeeds there.
+- Confirm the file contains no `F:\Elaina`, `E:\Elaina`, or user-profile path.
+- Run focused project-root tests for override precedence, empty override, and
+  automatic marker discovery.
+- Run the same root-resolution probe from both the real checkout and a temporary
+  working directory; both must choose the explicit isolation root.
+- Run `cargo check -p elaina-core`.
+- Run `node scripts/check-planning-record.mjs` and `git diff --check`.
+
+Real-run plan:
+
+- Use `--check` for background-silent evidence. Do not open the desktop GUI as
+  part of this launcher-only portability repair.
+
+Startup sync plan:
+
+- Not applicable. The launcher change does not rebuild the application or
+  change the governed repository-root `Startup/` artifacts.
+
+Rollback/follow-up risks:
+
+- `target\release\elaina-tauri.exe` remains a developer-build location; a
+  separately packaged distribution should use its own launcher layout.
+- The social connector `.env` remains optional. Check mode must report its
+  resolved path without printing secrets or failing solely because it is absent.
+
+### Result
+
+Completed and verified on 2026-08-07.
+
+- `start_elaina.bat` now derives the project root, optional connector
+  environment file, release executable, and child working directory from
+  `%~dp0`. It contains no drive-letter or user-profile path.
+- The launcher now reports a missing release executable synchronously and
+  provides `--check` to validate the exact launch paths without opening the GUI.
+- Repository batch files are checked out with CRLF through `.gitattributes`.
+  This is required because `cmd.exe` misparsed the initially generated LF-only
+  launcher by dropping leading characters from commands.
+- A non-empty `ELAINA_ROOT` now wins before ancestor auto-detection. Empty or
+  absent overrides retain marker-based discovery, and the precedence rules are
+  covered by three environment-independent tests.
+
+Verification results:
+
+- `start_elaina.bat --check` passed from the repository root and when invoked
+  by absolute path from `C:\Windows\System32`.
+- A copied launcher passed `--check` from a temporary project path containing
+  spaces with a dummy release executable and no connector `.env`.
+- Literal-path scanning found no embedded drive-letter or user-profile path in
+  the launcher.
+- All three focused project-root resolution tests passed.
+- `cargo check -p elaina-core` passed.
+- The first full `elaina-core` library run had one unrelated intermittent
+  coding-agent worktree assertion failure. The exact test then passed, and a
+  clean full rerun passed with 878 tests passed, 0 failed, and 7 ignored.
+- All tracked batch launchers report a CRLF working-tree encoding.
+- Targeted `rustfmt --check`, the staged planning-record guard, and
+  `git diff --cached --check` passed.
+
+Problems encountered:
+
+- The first LF-only launcher revision failed under real `cmd.exe`; converting
+  it to CRLF and adding the repository line-ending rule fixed the parser error.
+- The planning guard was invoked once while only the launcher had been staged,
+  so it correctly rejected the incomplete staged set. The plan and all scoped
+  files were staged together before the final guard run.
+
+Remaining risks:
+
+- The GUI itself was intentionally not launched; `--check` supplies the
+  background-silent launcher verification requested by this plan.
+- A packaged distribution may need a different executable layout than the
+  developer `target\release` tree.
+- This change proves root-selection precedence in isolation. It does not run a
+  destructive full-bootstrap smoke against live configuration or SQLite data.
+
+Startup sync status:
+
+- Not applicable. No application binary or repository-root `Startup/` artifact
+  changed in this follow-up.
+
+### Commit
+
+- `fix(startup): make project root resolution portable`

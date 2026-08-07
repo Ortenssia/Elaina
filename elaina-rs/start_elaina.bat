@@ -1,20 +1,22 @@
 @echo off
+setlocal EnableExtensions
 chcp 65001 > NUL
 echo =======================================================
 echo   Elaina - Starting Voice Server and Client...
 echo =======================================================
 
+set "SCRIPT_DIR=%~dp0"
+set "SOCIAL_CONNECTOR_ENV=%SCRIPT_DIR%social-connector\.env"
+set "ELAINA_EXE=%SCRIPT_DIR%target\release\elaina-tauri.exe"
+set "ELAINA_ROOT=%SCRIPT_DIR%"
+
 rem 1. TTS services are started on demand by the Rust supervisor
 rem    based on the configured provider — no need to pre-launch
 rem    either engine here.
 
-rem 2. Wait 3 seconds for Tauri window initialization
-timeout /t 3 /nobreak > NUL
-
-rem 3. Load mobile relay config from the social connector .env.
+rem 2. Load mobile relay config from the social connector .env.
 rem    Values are not printed; the Tauri process inherits them.
-set "SOCIAL_CONNECTOR_ENV=F:\Elaina\elaina-rs\social-connector\.env"
-set "ELAINA_MOBILE_HTTP_PORT=11451"
+if "%ELAINA_MOBILE_HTTP_PORT%"=="" set "ELAINA_MOBILE_HTTP_PORT=11451"
 if exist "%SOCIAL_CONNECTOR_ENV%" (
     for /f "usebackq tokens=1,* delims==" %%A in ("%SOCIAL_CONNECTOR_ENV%") do (
         if "%%A"=="ELAINA_RUNTIME_URL" set "ELAINA_RUNTIME_URL=%%B"
@@ -32,6 +34,33 @@ if "%ELAINA_MOBILE_AUTH_TOKEN%"=="" (
     echo [Start] Mobile relay configured on 127.0.0.1:%ELAINA_MOBILE_HTTP_PORT%
 )
 
-rem 4. Start packaged Tauri client
+rem 3. Validate the same resolved paths without opening the desktop client.
+if /i "%~1"=="--check" (
+    echo [Check] Project root: "%ELAINA_ROOT%"
+    echo [Check] Release executable: "%ELAINA_EXE%"
+    if not exist "%ELAINA_EXE%" (
+        echo [Error] Release executable not found. Run cargo build -p elaina-tauri --release first.
+        exit /B 1
+    )
+    if exist "%SOCIAL_CONNECTOR_ENV%" (
+        echo [Check] Social connector environment file found.
+    ) else (
+        echo [Check] Social connector environment file is absent ^(optional^).
+    )
+    echo [Check] Launcher paths are valid.
+    exit /B 0
+)
+
+rem 4. Start the release client with a deterministic project root and cwd.
 echo [Start] Launching Elaina Tauri Client...
-start "" "F:\Elaina\elaina-rs\target\release\elaina-tauri.exe"
+if not exist "%ELAINA_EXE%" (
+    echo [Error] Release executable not found: "%ELAINA_EXE%"
+    echo         Run cargo build -p elaina-tauri --release first.
+    exit /B 1
+)
+start "" /D "%SCRIPT_DIR%" "%ELAINA_EXE%"
+if errorlevel 1 (
+    echo [Error] Failed to start Elaina Tauri Client.
+    exit /B 1
+)
+exit /B 0

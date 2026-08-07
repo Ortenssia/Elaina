@@ -1,2 +1,3 @@
 .githooks/* text eol=lf
 elaina-rs/scripts/*.mjs text eol=lf
+*.bat text eol=crlf

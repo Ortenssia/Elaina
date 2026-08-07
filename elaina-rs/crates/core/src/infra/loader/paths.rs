@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Walk upward from cwd to find project root.
 ///
@@ -7,6 +7,16 @@ use std::path::PathBuf;
 /// of the root marker.
 pub fn get_project_root() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let override_root = std::env::var_os("ELAINA_ROOT")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    resolve_project_root(&cwd, override_root)
+}
+
+fn resolve_project_root(cwd: &Path, override_root: Option<PathBuf>) -> PathBuf {
+    if let Some(root) = override_root.filter(|root| !root.as_os_str().is_empty()) {
+        return root;
+    }
     for ancestor in cwd.ancestors() {
         if ancestor.join("Config").is_dir()
             && ancestor
@@ -18,10 +28,7 @@ pub fn get_project_root() -> PathBuf {
             return ancestor.to_path_buf();
         }
     }
-    if let Ok(dir) = std::env::var("ELAINA_ROOT") {
-        return PathBuf::from(dir);
-    }
-    cwd
+    cwd.to_path_buf()
 }
 
 pub fn get_config_dir() -> PathBuf {
@@ -80,4 +87,70 @@ pub fn list_available_skins() -> Vec<(String, String)> {
         }
     }
     skins
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct ProjectFixture {
+        root: PathBuf,
+    }
+
+    impl ProjectFixture {
+        fn new() -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!("elaina_root_test_{nanos}_{unique}"));
+            std::fs::create_dir_all(root.join("Config")).unwrap();
+            let character_dir = root.join("Characters").join("Elaina");
+            std::fs::create_dir_all(&character_dir).unwrap();
+            std::fs::write(character_dir.join("character.yaml"), "name: Elaina\n").unwrap();
+            Self { root }
+        }
+    }
+
+    impl Drop for ProjectFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn explicit_root_override_wins_over_detected_checkout() {
+        let detected = ProjectFixture::new();
+        let override_root = std::env::temp_dir().join("isolated_elaina_root");
+        let cwd = detected.root.join("crates").join("core");
+
+        assert_eq!(
+            resolve_project_root(&cwd, Some(override_root.clone())),
+            override_root
+        );
+    }
+
+    #[test]
+    fn empty_override_falls_back_to_ancestor_detection() {
+        let detected = ProjectFixture::new();
+        let cwd = detected.root.join("nested").join("working");
+
+        assert_eq!(
+            resolve_project_root(&cwd, Some(PathBuf::new())),
+            detected.root
+        );
+    }
+
+    #[test]
+    fn ancestor_markers_define_root_without_override() {
+        let detected = ProjectFixture::new();
+        let cwd = detected.root.join("nested").join("working");
+
+        assert_eq!(resolve_project_root(&cwd, None), detected.root);
+    }
 }
