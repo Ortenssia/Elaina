@@ -8,6 +8,10 @@ members = [
     "crates/renderer-app",
     "crates/render-bundle",
 ]
+default-members = [
+    "crates/core",
+    "crates/tauri",
+]
 
 [profile.release]
 opt-level = 3

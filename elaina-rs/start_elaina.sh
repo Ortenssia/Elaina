@@ -147,6 +147,6 @@ else
     elif command -v npx >/dev/null 2>&1; then
         npx tauri dev
     else
-        cargo run --bin elaina-tauri
+        cargo run -p elaina-tauri --bin elaina-tauri
     fi
 fi
