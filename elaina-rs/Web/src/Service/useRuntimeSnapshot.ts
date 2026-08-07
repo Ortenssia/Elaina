@@ -1,4 +1,4 @@
-import { useReducer } from "react";
+import { useMemo, useReducer } from "react";
 import type { LoreEntry, MemoryCounts, SkinInfo } from "./commandBus";
 import {
   createRuntimeSnapshot,
@@ -14,8 +14,7 @@ export const useRuntimeSnapshot = () => {
     createRuntimeSnapshot,
   );
 
-  return {
-    snapshot,
+  const actions = useMemo(() => ({
     setCharacterState: (intimacy?: number | null, mood?: string | null) =>
       dispatch({ type: "set_character_state", intimacy, mood }),
     setIntimacy: (intimacy: number) =>
@@ -38,5 +37,10 @@ export const useRuntimeSnapshot = () => {
       dispatch({ type: "set_tts_services", ttsServices }),
     setTtsServiceBusy: (ttsServiceBusy: string | null) =>
       dispatch({ type: "set_tts_service_busy", ttsServiceBusy }),
-  };
+  }), [dispatch]);
+
+  return useMemo(() => ({
+    snapshot,
+    ...actions,
+  }), [actions, snapshot]);
 };

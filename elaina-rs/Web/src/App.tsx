@@ -256,7 +256,7 @@ export function MainWindow() {
   });
   const { showPlatform } = windowShell;
 
-  const mouthOpen = companionAudio.mouthOpen;
+  const mouthSignal = companionAudio.mouthSignal;
 
   const wizard = useFirstRunWizard();
 
@@ -616,7 +616,7 @@ export function MainWindow() {
     mediaBusy,
     micActive,
     motionGroup,
-    mouthOpen,
+    mouthSignal,
     // Do not mount the legacy mascot while runtime configuration is still
     // loading. Native mode otherwise briefly shows both renderers at startup.
     nativeRendererActive:

@@ -8,6 +8,7 @@ import {
   transitionSpeechPlaybackPhase,
   type SpeechPlaybackEvent,
 } from "./speechPlaybackLifecycle";
+import { createMouthSignal } from "./mouthSignal";
 import type {
   DialogueInterruptionKind,
   DialogueInterruptionRequest,
@@ -25,6 +26,11 @@ export interface CompanionAudioPlaybackCallbacks {
 
 export const useCompanionAudio = () => {
   const activeAudioRef = useRef<AudioPlaybackHandle | null>(null);
+  const mouthSignalRef = useRef<ReturnType<typeof createMouthSignal> | null>(null);
+  if (mouthSignalRef.current === null) {
+    mouthSignalRef.current = createMouthSignal();
+  }
+  const mouthSignal = mouthSignalRef.current;
   const activePlaybackRef = useRef<{
     turnId?: string;
     speechId?: string;
@@ -34,7 +40,6 @@ export const useCompanionAudio = () => {
   const queueRef = useRef<
     { wavPath: string; callbacks: CompanionAudioPlaybackCallbacks }[]
   >([]);
-  const [mouthOpen, setMouthOpen] = useState(0.0);
   const [audioActive, setAudioActive] = useState(false);
   const [speechPhase, dispatchSpeechEvent] = useReducer(
     transitionSpeechPlaybackPhase,
@@ -61,12 +66,12 @@ export const useCompanionAudio = () => {
     };
     activeAudioRef.current = playAudioWithLipSync(
       next.wavPath,
-      (volume) => setMouthOpen(volume),
+      (volume) => mouthSignal.publish(volume),
       (result) => {
         activeAudioRef.current = null;
         activePlaybackRef.current = null;
         setAudioActive(false);
-        setMouthOpen(0);
+        mouthSignal.reset();
         if (result.status === "completed") {
           transitionSpeechPlayback("playback_completed");
           next.callbacks.onCompleted?.();
@@ -91,7 +96,7 @@ export const useCompanionAudio = () => {
         next.callbacks.onTimeUpdate?.(currentTime, duration);
       },
     );
-  }, [transitionSpeechPlayback]);
+  }, [mouthSignal, transitionSpeechPlayback]);
 
   const stopAudio = useCallback((reason: AudioStopReason = "replacement") => {
     queueRef.current = [];
@@ -102,8 +107,8 @@ export const useCompanionAudio = () => {
     }
     activePlaybackRef.current = null;
     setAudioActive(false);
-    setMouthOpen(0);
-  }, [transitionSpeechPlayback]);
+    mouthSignal.reset();
+  }, [mouthSignal, transitionSpeechPlayback]);
 
   const playWav = useCallback(
     (wavPath: string, callbacks: CompanionAudioPlaybackCallbacks = {}) => {
@@ -139,7 +144,7 @@ export const useCompanionAudio = () => {
 
   return {
     audioActive,
-    mouthOpen,
+    mouthSignal,
     playWav,
     speechPhase,
     stopAudio,

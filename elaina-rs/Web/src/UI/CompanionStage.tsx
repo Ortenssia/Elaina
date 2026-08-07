@@ -11,6 +11,7 @@ import SpeechBubble from "./SpeechBubble";
 import type { CompanionSpeechStopAction } from "./SpeechBubble";
 import UserSpeechBubble from "./UserSpeechBubble";
 import type { TtsServiceStatus } from "../Service/tts";
+import type { MouthSignal } from "../Service/mouthSignal";
 import { useRegisterHitRegion } from "../Renderer/HitRegionRegistry";
 import type {
   CompanionPresentationLayout,
@@ -39,7 +40,7 @@ export interface CompanionStageModel {
   mediaBusy: boolean;
   micActive: boolean;
   motionGroup: string;
-  mouthOpen: number;
+  mouthSignal: MouthSignal;
   nativeRendererActive: boolean;
   presentationLayout: CompanionPresentationLayout | null;
   presentationLayoutSaving: boolean;
@@ -420,7 +421,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     mediaBusy,
     micActive,
     motionGroup,
-    mouthOpen,
+    mouthSignal,
     nativeRendererActive,
     presentationLayout,
     presentationLayoutSaving,
@@ -657,7 +658,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           <div className="relative w-full h-full">
             <MascotCanvas
               key={`${currentSkinPath}:${skinRenderRevision}`}
-              mouthOpenVal={mouthOpen}
+              mouthSignal={mouthSignal}
               mood={mascotMood}
               motionGroup={motionGroup}
               renderScale={mascotRenderScale}

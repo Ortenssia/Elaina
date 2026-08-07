@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useManagedWindowController } from "./useManagedWindowController";
 import { useWindowLayerCoordinator } from "./useWindowLayerCoordinator";
 
@@ -25,14 +25,14 @@ export const useCompanionPresentation = ({
   const [submissionLocked, setSubmissionLocked] = useState(false);
   const systemNoticeTimerRef = useRef<number | null>(null);
 
-  const clearSystemNoticeTimer = () => {
+  const clearSystemNoticeTimer = useCallback(() => {
     if (systemNoticeTimerRef.current) {
       clearTimeout(systemNoticeTimerRef.current);
       systemNoticeTimerRef.current = null;
     }
-  };
+  }, []);
 
-  const showSystemNotice = (text: string, durationMs: number = 6000) => {
+  const showSystemNotice = useCallback((text: string, durationMs: number = 6000) => {
     setSystemNotice(text);
     clearSystemNoticeTimer();
     if (durationMs > 0) {
@@ -41,7 +41,7 @@ export const useCompanionPresentation = ({
         systemNoticeTimerRef.current = null;
       }, durationMs);
     }
-  };
+  }, [clearSystemNoticeTimer]);
 
   const toggleKeyboard = () => setKeyboardOpen((open) => !open);
 
@@ -71,7 +71,7 @@ export const useCompanionPresentation = ({
 
   useEffect(() => {
     return () => clearSystemNoticeTimer();
-  }, []);
+  }, [clearSystemNoticeTimer]);
 
   // ── Window layer coordination ────────────────────────────────────
   // Temporarily demote the companion always‑on‑top while Settings is

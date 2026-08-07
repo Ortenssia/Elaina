@@ -1,18 +1,12 @@
 import { useCallback, useEffect, useRef } from "react";
+import type { MouthSignal } from "../../Service/mouthSignal";
 
-export function useMascotMotion(mouthOpenVal: number, _mood: string, motionGroup: string) {
+export function useMascotMotion(mouthSignal: MouthSignal, _mood: string, motionGroup: string) {
   const tiltRef = useRef({ x: 0, y: 0 });
   const targetTiltRef = useRef({ x: 0, y: 0 });
   const isMouseOverMascotRef = useRef(false);
   const breathPhaseRef = useRef(Math.random() * Math.PI * 2);
   const mouthVisualRef = useRef(0);
-  // Mirror the prop into a ref so updateMotion can stay referentially
-  // stable (it reads only refs). Without this, MascotCanvas's render
-  // effect restarts its RAF loop on every parent re-render.
-  const mouthOpenValRef = useRef(mouthOpenVal);
-  useEffect(() => {
-    mouthOpenValRef.current = mouthOpenVal;
-  }, [mouthOpenVal]);
 
   // Motion states
   const motionStartRef = useRef(Date.now() / 1000);
@@ -129,7 +123,7 @@ export function useMascotMotion(mouthOpenVal: number, _mood: string, motionGroup
       }
     }
 
-    const targetMouth = mouthOpenValRef.current;
+    const targetMouth = mouthSignal.read();
     const mouthActive = targetMouth > 0.02 || Math.abs(targetMouth - mouthVisualRef.current) > 0.01;
     mouthVisualRef.current += (targetMouth - mouthVisualRef.current) * (targetMouth > mouthVisualRef.current ? 0.50 : 0.24);
 
@@ -145,7 +139,7 @@ export function useMascotMotion(mouthOpenVal: number, _mood: string, motionGroup
       mouthVisual: mouthVisualRef.current,
       highFrequency: tiltActive || motionActive || blinkStartRef.current > 0 || mouthActive,
     };
-  }, []);
+  }, [mouthSignal]);
 
   return {
     updateMotion,

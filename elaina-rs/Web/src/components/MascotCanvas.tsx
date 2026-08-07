@@ -7,9 +7,12 @@ import { MascotLayout, drawMoodOverlays, drawProceduralMouth } from "./MascotCan
 import { useMascotMotion } from "./MascotCanvas/MotionController";
 import { RenderedLayer, triggerPartAtClientPoint } from "./MascotCanvas/HitTestController";
 import { syncRenderObject } from "../Renderer/RenderObjectSync";
+import type { MouthSignal } from "../Service/mouthSignal";
+
+const CLOSED_MOUTH_SIGNAL: MouthSignal = Object.freeze({ read: () => 0 });
 
 interface MascotCanvasProps {
-  mouthOpenVal?: number; // 0.0 to 1.0
+  mouthSignal?: MouthSignal;
   mood?: string; // e.g. "Normal", "Happy", "Teasing", "Sulking", "Angry", "Proud", "Sad", "Depressed"
   motionGroup?: string; // "Idle", "Tap", "Flick"
   renderScale?: number;
@@ -28,7 +31,7 @@ const BODY_KEYWORDS = [
   "脖", "颈", "衣", "裙", "腿", "脚", "鞋", "手", "身体"
 ];
 
-export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", motionGroup = "Idle", renderScale = 2, onPartClick, onHoverChange }: MascotCanvasProps) {
+export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood = "Normal", motionGroup = "Idle", renderScale = 2, onPartClick, onHoverChange }: MascotCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [layout, setLayout] = useState<MascotLayout | null>(null);
@@ -37,7 +40,7 @@ export default function MascotCanvas({ mouthOpenVal = 0.0, mood = "Normal", moti
   const [error, setError] = useState<string | null>(null);
   const [hitZones, setHitZones] = useState<HitZoneDescriptor[]>([]);
 
-  const { updateMotion, isMouseOverMascotRef } = useMascotMotion(mouthOpenVal, mood, motionGroup);
+  const { updateMotion, isMouseOverMascotRef } = useMascotMotion(mouthSignal, mood, motionGroup);
 
   // The animation effect reads mood from this ref so prop changes do not
   // tear down and relaunch the RAF loop on every parent render.

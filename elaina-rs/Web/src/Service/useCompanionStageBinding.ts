@@ -2,6 +2,7 @@ import { useRef, type RefObject } from "react";
 import type React from "react";
 import { useToolbarRenderSync } from "../Renderer/useToolbarRenderSync";
 import type { TtsServiceStatus } from "./tts";
+import type { MouthSignal } from "./mouthSignal";
 import type { CapabilityBubbleData } from "../UI/CapabilityBubble";
 import type {
   CompanionPresentationLayout,
@@ -36,7 +37,7 @@ interface UseCompanionStageBindingParams {
   mediaBusy: boolean;
   micActive: boolean;
   motionGroup: string;
-  mouthOpen: number;
+  mouthSignal: MouthSignal;
   nativeRendererActive: boolean;
   presentationLayout: CompanionPresentationLayout | null;
   presentationLayoutSaving: boolean;
@@ -94,7 +95,7 @@ export const useCompanionStageBinding = ({
   mediaBusy,
   micActive,
   motionGroup,
-  mouthOpen,
+  mouthSignal,
   nativeRendererActive,
   presentationLayout,
   presentationLayoutSaving,
@@ -158,7 +159,7 @@ export const useCompanionStageBinding = ({
     mediaBusy,
     micActive,
     motionGroup,
-    mouthOpen,
+    mouthSignal,
     nativeRendererActive,
     presentationLayout,
     presentationLayoutSaving,
