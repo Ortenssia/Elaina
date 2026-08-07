@@ -246,28 +246,7 @@ impl MemoryRepo for SQLiteMemoryRepository {
     // ── Maintenance ──────────────────────────────────────────────
     fn get_memory_counts(&self) -> Result<HashMap<String, i64>> {
         let conn = self.lock_conn();
-        Ok(HashMap::from([
-            ("dialogue_history".into(), count(&conn, "dialogue_history")?),
-            ("user_facts".into(), count(&conn, "user_facts")?),
-            (
-                "episodic_milestones".into(),
-                count(&conn, "episodic_milestones")?,
-            ),
-            ("world_book_total".into(), count(&conn, "world_book")?),
-            (
-                "security_audit_log".into(),
-                count(&conn, "security_audit_log")?,
-            ),
-            ("security_grants".into(), count(&conn, "security_grants")?),
-            (
-                "world_book_custom".into(),
-                conn.query_row(
-                    "SELECT COUNT(*) FROM world_book WHERE COALESCE(source,'manual') != 'manual'",
-                    [],
-                    |r| r.get(0),
-                )?,
-            ),
-        ]))
+        get_memory_counts_with_conn(&conn)
     }
 
     fn get_memory_snapshot(&self, limit: usize) -> Result<serde_json::Value> {
@@ -311,7 +290,7 @@ impl MemoryRepo for SQLiteMemoryRepository {
             params![],
         )?;
 
-        let counts = self.get_memory_counts()?;
+        let counts = get_memory_counts_with_conn(&conn)?;
 
         Ok(serde_json::json!({
             "counts": counts,
@@ -548,6 +527,31 @@ fn count(conn: &rusqlite::Connection, table: &str) -> rusqlite::Result<i64> {
     conn.query_row(&format!("SELECT COUNT(*) FROM {}", table), [], |r| r.get(0))
 }
 
+fn get_memory_counts_with_conn(conn: &rusqlite::Connection) -> Result<HashMap<String, i64>> {
+    Ok(HashMap::from([
+        ("dialogue_history".into(), count(conn, "dialogue_history")?),
+        ("user_facts".into(), count(conn, "user_facts")?),
+        (
+            "episodic_milestones".into(),
+            count(conn, "episodic_milestones")?,
+        ),
+        ("world_book_total".into(), count(conn, "world_book")?),
+        (
+            "security_audit_log".into(),
+            count(conn, "security_audit_log")?,
+        ),
+        ("security_grants".into(), count(conn, "security_grants")?),
+        (
+            "world_book_custom".into(),
+            conn.query_row(
+                "SELECT COUNT(*) FROM world_book WHERE COALESCE(source,'manual') != 'manual'",
+                [],
+                |r| r.get(0),
+            )?,
+        ),
+    ]))
+}
+
 impl AppObject for SQLiteMemoryRepository {
     fn metadata(&self) -> &ObjectMetadata {
         &self.metadata
@@ -557,6 +561,56 @@ impl AppObject for SQLiteMemoryRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_snapshot_returns_counts_and_keeps_repository_usable() {
+        let repo = SQLiteMemoryRepository::new_in_memory().unwrap();
+        repo.add_dialogue_turn("user", "你好", "こんにちは", "normal", "snapshot-test")
+            .unwrap();
+        repo.upsert_user_fact("favorite_color", "purple", 1.0)
+            .unwrap();
+
+        let snapshot = repo.get_memory_snapshot(10).unwrap();
+        let top_level = snapshot.as_object().unwrap();
+        assert_eq!(top_level.len(), 7);
+        for key in [
+            "counts",
+            "dialogue_history",
+            "user_facts",
+            "episodic_milestones",
+            "world_book",
+            "security_audit_log",
+            "security_grants",
+        ] {
+            assert!(top_level.contains_key(key), "missing snapshot key: {key}");
+        }
+
+        let counts = snapshot["counts"].as_object().unwrap();
+        assert_eq!(counts.len(), 7);
+        for key in [
+            "dialogue_history",
+            "user_facts",
+            "episodic_milestones",
+            "world_book_total",
+            "security_audit_log",
+            "security_grants",
+            "world_book_custom",
+        ] {
+            assert!(counts.contains_key(key), "missing count key: {key}");
+        }
+        assert_eq!(counts["dialogue_history"], 1);
+        assert_eq!(counts["user_facts"], 1);
+
+        repo.add_dialogue_turn(
+            "assistant",
+            "后续回复",
+            "後続の返信",
+            "happy",
+            "snapshot-test",
+        )
+        .unwrap();
+        assert_eq!(repo.get_memory_counts().unwrap()["dialogue_history"], 2);
+    }
 
     #[test]
     fn lock_conn_recovers_from_poisoned_mutex() {
