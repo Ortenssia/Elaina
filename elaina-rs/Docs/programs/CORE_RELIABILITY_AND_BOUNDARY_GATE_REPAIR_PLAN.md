@@ -1,6 +1,6 @@
 # Core Reliability And Boundary Gate Repair Plan
 
-Status: in progress
+Status: complete
 
 ## Scope
 
@@ -149,16 +149,45 @@ Commit: `fix(memory): avoid nested snapshot lock`.
 
 ### Update B
 
-Changed: pending.
+Changed: replaced shell-string boundary scans with fail-closed `spawnSync`
+argument arrays and ripgrep JSON parsing; made paths, lines, submatches, file
+targets, grouped imports, and alias imports explicit; added exact production
+and test-only baselines; and added the missing service-to-runtime/engine family
+of boundary rules. The gate now reports 28 known production debt occurrences
+instead of claiming the tree is clean, while rejecting any new, moved, removed,
+or duplicated occurrence.
 
-Verified: pending.
+Verified: `node Web/scripts/check-core-boundaries.mjs --self-test` passed;
+`npm --prefix Web run check:core-boundaries` passed with 28 known debt
+occurrences and zero new violations; `npm --prefix Web run build` passed all
+TypeScript, protocol, window-shell, speech-lifecycle, release-gate,
+Linux-compatibility, core-boundary, and Vite gates (153 modules); and
+`git diff --check` passed. An independent read-only review found no remaining
+blocker after the final changes.
 
-Real-run result: pending.
+Real-run result: on Windows, the production gate executed ripgrep without a
+shell, identified five interface, one domain/life, five engine-to-infra, and
+seventeen service-to-runtime/engine production debt occurrences, excluded
+sixteen exact test-only occurrences, and completed with zero unrecognized
+violations. Its isolated self-test also proved direct, grouped, and alias import
+detection; line-bound debt movement; duplicate counting; stale baselines;
+ripgrep status 1; and missing-ripgrep failure behavior.
 
-Startup sync result: pending.
+Startup sync result: not applicable; the Web build did not produce a Tauri
+executable and no Startup artifact was replaced.
 
-Problems encountered: pending.
+Problems encountered: the first portable scan exposed previously hidden
+architecture debt. Review also found that the initial revision omitted the
+service boundary, did not bind production debt to lines, and missed grouped and
+alias imports. Those gaps were corrected before acceptance. The implementation
+was reduced from an over-complex Rust test-module parser to explicit,
+fail-closed test fingerprints, keeping the gate dependency-free.
 
-Remaining risks/follow-up: pending.
+Remaining risks/follow-up: the 28 production entries remain architectural debt
+and should be removed through separate ownership migrations. The lexical
+grouped-import rule may conservatively flag a comment or nested same-name path;
+because no grouped violation is baselined, that case fails closed for review.
+The Web build still reports the pre-existing single-chunk and mixed
+static/dynamic-import warnings; bundle splitting remains outside this update.
 
-Commit: pending.
+Commit: `fix(tooling): make core boundary gate portable`.
