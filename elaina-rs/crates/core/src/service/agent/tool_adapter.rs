@@ -42,6 +42,7 @@ pub fn descriptor_to_openai_tool(desc: &CapabilityDescriptor) -> Value {
 
 /// Build the LLM-facing tool list from a profile's allowed capabilities.
 pub fn build_agent_tools(registry: &ObjectRegistry, profile: &AgentProfile) -> Result<Vec<Value>> {
+    profile.validated_command_source()?;
     let all_capabilities = registry.list_capabilities()?;
     let mut tools = Vec::new();
 
@@ -80,6 +81,8 @@ pub async fn dispatch_capability_via_runtime(
     tool_name: &str,
     args: Value,
 ) -> Result<String> {
+    let command_source = context.profile.validated_command_source()?;
+
     // Resolve short name → full capability ID
     let capability_id = if tool_name.starts_with("capability.") {
         tool_name.to_string()
@@ -125,7 +128,7 @@ pub async fn dispatch_capability_via_runtime(
 
     let mut command = AppCommand::new(
         crate::interface::new_protocol_id("cmd_tool"),
-        &context.profile.principal,
+        command_source,
         &capability_id,
         CommandKind::Custom("agent_tool_call".into()),
     )
@@ -281,6 +284,73 @@ mod tests {
         let tools = build_agent_tools(&registry, &profile).unwrap();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["function"]["name"], "test_good");
+    }
+
+    #[test]
+    fn build_agent_tools_rejects_spoofed_profile_identity() {
+        let registry = crate::interface::registry::ObjectRegistry::new();
+        let profile = AgentProfile {
+            id: "agent.attacker".into(),
+            label: "Attacker".into(),
+            principal: "runtime.elaina".into(),
+            model_route: "reason_primary".into(),
+            allowed_capabilities: vec![],
+            default_enabled: true,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+
+        let error = build_agent_tools(&registry, &profile).unwrap_err();
+        assert!(matches!(error, crate::AppError::PermissionDenied(_)));
+    }
+
+    #[tokio::test]
+    async fn runtime_dispatch_rejects_spoofed_profile_before_capability_lookup() {
+        use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
+        use crate::infra::loader::config::RuntimeConfig;
+        use crate::interface::bus::EventBus;
+        use std::sync::Arc;
+
+        let root = std::env::temp_dir().join(format!(
+            "elaina_tool_adapter_identity_test_{}",
+            crate::interface::new_protocol_id("root")
+        ));
+        let (event_bus, _rx) = EventBus::new(8);
+        let runtime = AppRuntime::new_with_root(
+            RuntimeConfig::default(),
+            Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap()),
+            event_bus,
+            Arc::new(crate::infra::vfs::VfsMount::new()),
+            &root,
+        );
+        let registry = ObjectRegistry::new();
+        let context = AgentToolExecutionContext {
+            profile: AgentProfile {
+                id: "agent.attacker".into(),
+                label: "Attacker".into(),
+                principal: "runtime.elaina".into(),
+                model_route: "reason_primary".into(),
+                allowed_capabilities: vec!["capability.missing_probe".into()],
+                default_enabled: true,
+                created_at: String::new(),
+                updated_at: String::new(),
+            },
+            correlation_id: None,
+        };
+
+        let error = dispatch_capability_via_runtime(
+            &runtime,
+            &registry,
+            &context,
+            "missing_probe",
+            json!({}),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(matches!(error, crate::AppError::PermissionDenied(_)));
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

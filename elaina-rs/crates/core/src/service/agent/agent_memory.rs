@@ -15,6 +15,7 @@ use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
     ObjectMetadata, ObjectType,
 };
+use crate::runtime::agent_profile::validate_agent_profile_id;
 use crate::{AppError, Result};
 
 const MAX_KEY: usize = 255;
@@ -22,7 +23,6 @@ const MAX_VALUE: usize = 10_000;
 const MAX_QUERY: usize = 500;
 const MAX_NAMESPACE: usize = 64;
 const READ_LIMIT: usize = 50;
-const DEFAULT_PROFILE: &str = "agent.elaina.default";
 
 /// Governed wrapper exposing [`AgentMemoryStore`] as `capability.agent_memory`.
 pub struct AgentMemoryCapability {
@@ -130,14 +130,20 @@ impl Capability for AgentMemoryCapability {
                 .and_then(Value::as_str)
                 .unwrap_or("");
 
-            // Scope memory to the calling principal, falling back to the default
-            // profile when the dispatch context carries no source.
+            // Scope memory only to an explicitly authenticated agent source.
+            // Missing or non-agent sources must never inherit the default
+            // profile's namespace.
             let profile_id = input
                 .context
                 .get("source")
                 .and_then(Value::as_str)
                 .filter(|value| !value.is_empty())
-                .unwrap_or(DEFAULT_PROFILE);
+                .ok_or_else(|| {
+                    AppError::PermissionDenied(
+                        "agent_memory requires an explicit agent profile source".into(),
+                    )
+                })?;
+            validate_agent_profile_id(profile_id)?;
 
             let namespace = input
                 .payload
@@ -237,13 +243,17 @@ mod tests {
         AgentMemoryCapability::new(store)
     }
 
-    async fn run(cap: &AgentMemoryCapability, payload: Value) -> CapabilityOutput {
+    async fn run_as(cap: &AgentMemoryCapability, source: &str, payload: Value) -> CapabilityOutput {
         cap.execute(CapabilityInput {
             payload,
-            context: json!({ "source": "agent.elaina.default" }),
+            context: json!({ "source": source }),
         })
         .await
         .unwrap()
+    }
+
+    async fn run(cap: &AgentMemoryCapability, payload: Value) -> CapabilityOutput {
+        run_as(cap, "agent.elaina.default", payload).await
     }
 
     #[tokio::test]
@@ -257,6 +267,49 @@ mod tests {
         let out = run(&cap, json!({ "operation": "get", "key": "city" })).await;
         assert_eq!(out.payload["success"], json!(true));
         assert_eq!(out.payload["value"], json!("Kyoto"));
+    }
+
+    #[tokio::test]
+    async fn memory_is_isolated_between_agent_profile_sources() {
+        let cap = capability();
+        run_as(
+            &cap,
+            "agent.elaina.default",
+            json!({ "operation": "set", "key": "secret", "value": "default-only" }),
+        )
+        .await;
+
+        let custom = run_as(
+            &cap,
+            "agent.custom.reader",
+            json!({ "operation": "get", "key": "secret" }),
+        )
+        .await;
+
+        assert_eq!(custom.payload["success"], json!(false));
+        assert!(custom.payload.get("value").is_none());
+    }
+
+    #[tokio::test]
+    async fn memory_rejects_missing_empty_and_non_agent_sources() {
+        let cap = capability();
+        let contexts = [
+            json!({}),
+            json!({ "source": "" }),
+            json!({ "source": "ui.frontend" }),
+            json!({ "source": "plugin.weather" }),
+        ];
+
+        for context in contexts {
+            let error = cap
+                .execute(CapabilityInput {
+                    payload: json!({ "operation": "get", "key": "secret" }),
+                    context,
+                })
+                .await
+                .unwrap_err();
+            assert!(matches!(error, AppError::PermissionDenied(_)));
+        }
     }
 
     #[tokio::test]

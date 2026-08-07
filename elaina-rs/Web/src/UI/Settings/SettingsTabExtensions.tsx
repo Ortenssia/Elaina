@@ -234,8 +234,7 @@ const MIGRATION_MARKER = "elaina_agent_profiles_migrated_v2";
 /// verify every legacy ID was preserved, then clear localStorage.
 ///
 /// Merge rule (enforced server-side):
-/// - Same ID exists + backend is newer → keep backend
-/// - Same ID exists + legacy is newer → update from legacy
+/// - Same ID exists → keep backend (legacy data cannot replace an identity)
 /// - Missing ID → insert from legacy
 async function migrateAgentProfilesToBackend(): Promise<boolean> {
   // Migration already completed
@@ -251,8 +250,8 @@ async function migrateAgentProfilesToBackend(): Promise<boolean> {
   const legacyIds = new Set(legacy.map((p) => p.id));
 
   try {
-    // Send all legacy profiles via protocol. The backend merge logic
-    // preserves newer backend versions.
+    // Send all legacy profiles via protocol. The backend merge logic preserves
+    // every existing backend identity and inserts only missing custom IDs.
     await commandBus.migrateAgentProfilesViaProtocol(JSON.stringify(legacy));
 
     // Verify: every legacy ID must now exist in backend
@@ -564,10 +563,11 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
           <button
             onClick={() => {
               const now = new Date().toISOString();
+              const profileId = `agent.custom.${Date.now()}`;
               const profile: AgentProfile = {
-                id: `agent.custom.${Date.now()}`,
+                id: profileId,
                 label: "自定义 Agent",
-                principal: `agent.custom.${Date.now()}`,
+                principal: profileId,
                 model_route: "reason_primary",
                 allowed_capabilities: [],
                 default_enabled: false, // Step 4: new profiles are NOT active by default

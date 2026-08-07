@@ -1740,6 +1740,162 @@ Commit:
 
 - Pending local verification.
 
+## 2026-08-07 Principal Identity Hardening Follow-Up
+
+Status: in progress.
+
+Problem:
+
+- `AgentProfile.principal` is writable through both Tauri CRUD and protocol
+  migration paths, while tool dispatch uses that value as `AppCommand.source`.
+- A custom profile can therefore claim `runtime.elaina` or a `system.*` source
+  and bypass `requires_grant`, or claim another agent profile's source and
+  cross the `agent_memory` namespace boundary.
+
+Security invariant:
+
+- Every newly persisted or executed profile ID must be a non-empty `agent.*`
+  identity, and its principal must exactly equal its ID.
+- User-editable profile data must never choose a separate runtime command
+  source. Tool dispatch derives the source from the validated profile ID.
+
+Affected surfaces:
+
+- `crates/core/src/runtime/agent_profile.rs`
+- `crates/core/src/runtime/settings/agent_profiles.rs`
+- `crates/core/src/service/agent/tool_adapter.rs`
+- `crates/core/src/service/agent/agent_memory.rs` tests
+- `crates/tauri/src/commands/agent.rs`
+- `Web/src/UI/Settings/SettingsTabExtensions.tsx`
+- this planning and result record
+
+Implementation steps:
+
+1. Add one runtime-owned identity validator and call it from store upsert.
+2. Validate an entire legacy-import batch before writing any item, reject
+   duplicate IDs, and make migration insert-only so caller-controlled timestamps
+   cannot replace an existing identity. Keep already persisted custom records
+   loadable for recovery, but fail closed when building or dispatching tools
+   instead of deleting user data during startup.
+3. Canonicalize the built-in default profile defensively during reconciliation.
+4. Validate again at tool discovery and execution, and derive `AppCommand.source`
+   from `profile.id`, never the independently deserialized `principal` field.
+5. Make active-profile switching validate only the requested target and update
+   all active flags in one store flush, so an inert corrupt legacy record cannot
+   block recovery to a valid profile.
+6. Reject missing, empty, and non-agent sources inside `agent_memory`; never
+   fall back to the default profile identity.
+7. Generate a custom profile ID once in the frontend and mirror that exact
+   value into `principal` before optimistic persistence.
+8. Cover reserved-source spoofing, invalid IDs, migration takeover/duplicates,
+   default-profile repair, recovery activation, execution-boundary rejection,
+   fail-closed memory admission, and cross-profile memory isolation.
+
+Verification:
+
+- Run focused agent-profile, tool-adapter, and agent-memory tests.
+- Run `cargo check -p elaina-core` and the full `elaina-core` library suite.
+- Run the frontend production build and release gate for the profile creation
+  path and protocol/settings surface.
+- Run targeted formatting, the staged planning-record guard, and staged diff
+  validation.
+
+Real-run plan:
+
+- No external side effect is required. Prove the admission boundary with
+  deterministic tests; do not grant or execute a real dangerous capability.
+
+Startup sync plan:
+
+- Rebuild Debug and Release Tauri binaries after the full gate, synchronize the
+  governed repository-root `Startup/` artifacts, and verify exact hashes before
+  commit because runtime behavior changes.
+
+Rollback/follow-up risks:
+
+- Existing valid profiles already use matching `agent.*` IDs and principals.
+  A manually corrupted custom profile remains visible for recovery but cannot
+  expose or execute tools until its identity is corrected.
+- Legacy import pre-validates identities and duplicate IDs before writing, but
+  it is not a general multi-file transaction against later filesystem failure.
+- The public serialized `principal` field remains for frontend compatibility;
+  it is now a mirrored identity rather than an independent authority.
+
+### Result
+
+Completed and verified on 2026-08-07.
+
+- Agent IDs are constrained to a non-empty, ASCII-safe `agent.*` namespace,
+  and the serialized principal must exactly mirror the ID. Identity violations
+  return `PermissionDenied` before cache mutation, tool discovery, or dispatch.
+- Runtime tool commands now derive their source from the validated profile ID;
+  a hand-built profile cannot bypass the store and claim `runtime.elaina`, a
+  `system.*` source, or another agent principal.
+- Legacy import validates the complete batch, rejects duplicate IDs, never
+  imports the runtime-owned default identity, and inserts only missing custom
+  profiles. Caller-controlled timestamps can no longer replace existing
+  profiles or inherit their memory/grants through migration.
+- The default profile repairs a tampered mirrored principal. A corrupt custom
+  record remains visible but inert, and no longer blocks switching back to a
+  valid profile because active flags are updated with one validated store
+  operation and one flush.
+- `agent_memory` now requires an explicit valid agent source. Missing, empty,
+  UI, and plugin sources fail closed instead of inheriting the default memory
+  namespace; valid agent profiles remain isolated.
+- The frontend generates each custom profile ID once and mirrors the same value
+  into `principal`, removing the cross-millisecond persistence race introduced
+  by strict identity validation.
+
+Verification results:
+
+- Agent-profile tests passed: 25 passed, 0 failed.
+- Tool-adapter tests passed: 7 passed, 0 failed.
+- Agent-memory tests passed: 7 passed, 0 failed.
+- Final full `elaina-core` library suite passed: 890 passed, 0 failed, 7 ignored.
+- `cargo check --workspace` passed.
+- `cargo test -p elaina-tauri --lib` passed: 2 passed, 0 failed.
+- The complete frontend production build passed, including protocol, window,
+  speech lifecycle, release, Linux compatibility, and core-boundary gates.
+- Targeted `rustfmt --check` and `git diff --check` passed.
+
+Problems encountered:
+
+- An early full-suite run hit one unrelated intermittent coding-agent worktree
+  approval test (`Option::unwrap()` on a missing transient record). Its exact
+  rerun passed, and both subsequent full-suite runs completed with zero failures.
+- Adversarial review found and closed three pre-commit regressions: migration
+  same-ID takeover/duplicate ordering, corrupt-profile activation blocking, and
+  the frontend's two independent `Date.now()` identity values.
+- Workspace warnings and the pre-existing whole-workspace formatting difference
+  in `service/speech/tts.rs` remain outside this change; all touched Rust files
+  pass targeted formatting.
+
+Real-run result:
+
+- No real dangerous capability was granted or executed. Runtime-boundary tests
+  exercised the spoofed identity path and proved it fails with
+  `PermissionDenied` before capability lookup.
+
+Startup sync result:
+
+- Debug build and `Startup/elaina-tauri-debug.exe` both have SHA-256
+  `65A4513D2CC27D0C0511E48E6FA50AC7ECABA3C40DF88E58F6F78C681C1B0EA8`.
+- Release build and `Startup/elaina-tauri.exe` both have SHA-256
+  `FE18F68E7B9276D852AA77D358B50CB57BB88A5DE2E6DDBFC8D2FB638587C993`.
+- Only the governed repository-root deployment directory was synchronized; the
+  Windows login Startup folder was not touched.
+
+Remaining risks/follow-up:
+
+- Existing invalid custom records are deliberately retained for manual
+  recovery and remain unusable until corrected.
+- The independently discovered `PluginInvoke` confused-deputy path is outside
+  profile identity storage and will be repaired in a separate follow-up commit.
+
+### Commit
+
+- `fix(agent): enforce canonical profile identities`
+
 ## 2026-08-07 Windows Recovery And Security Hardening
 
 Status: completed and verified; commit pending.

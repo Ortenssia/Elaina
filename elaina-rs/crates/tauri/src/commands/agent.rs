@@ -3,7 +3,9 @@
 // These replace the frontend localStorage-based agent profile management
 // with a backend-owned JSON store under Config/agent_profiles.json.
 
-use elaina_core::runtime::agent_profile::{AgentProfile, AgentProfileStore};
+use elaina_core::runtime::agent_profile::{
+    merge_legacy_agent_profiles, AgentProfile, AgentProfileStore,
+};
 use tauri::State;
 
 use crate::ManagedAppState;
@@ -77,9 +79,9 @@ pub fn set_active_agent_profile(
 /// One-time migration: merge agent profiles from frontend localStorage.
 ///
 /// Merge rule:
-/// - Same ID exists in backend AND backend updated_at >= legacy updated_at → keep backend
-/// - Same ID exists in backend AND backend updated_at <  legacy updated_at → update from legacy
-/// - Missing ID → insert legacy
+/// - Same ID exists in backend → keep backend
+/// - Missing custom ID → insert legacy
+/// - The runtime-owned default ID is never imported
 ///
 /// Never deletes existing backend profiles.
 #[tauri::command]
@@ -98,18 +100,5 @@ pub fn migrate_agent_profiles_from_localstorage(
         .ok_or_else(|| "App context not initialized".to_string())?;
     let store = &ctx.runtime.agent_profile_store;
 
-    let existing = store.list().map_err(|e| e.to_string())?;
-
-    for legacy_profile in legacy {
-        if let Some(existing_profile) = existing.iter().find(|p| p.id == legacy_profile.id) {
-            // Keep the newer version
-            if existing_profile.updated_at >= legacy_profile.updated_at {
-                continue; // backend is newer or same — skip
-            }
-        }
-        // Insert or update from legacy
-        store.upsert(legacy_profile).map_err(|e| e.to_string())?;
-    }
-
-    Ok(())
+    merge_legacy_agent_profiles(store.as_ref(), legacy).map_err(|e| e.to_string())
 }

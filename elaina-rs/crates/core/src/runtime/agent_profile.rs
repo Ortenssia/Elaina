@@ -5,17 +5,22 @@
 // commands; localStorage becomes a one-time migration fallback.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-use crate::Result;
+use crate::{AppError, Result};
+
+const AGENT_PRINCIPAL_PREFIX: &str = "agent.";
+const DEFAULT_AGENT_PROFILE_ID: &str = "agent.elaina.default";
 
 /// An agent profile defines what a named agent principal may do.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentProfile {
     pub id: String,
     pub label: String,
-    /// Security principal — maps to SecurityGuard ACL source id convention.
+    /// Serialized mirror of `id` for frontend compatibility. This is not an
+    /// independent authorization input: runtime validation requires equality.
     pub principal: String,
     /// Which model route this profile uses (e.g. "reason_primary").
     pub model_route: String,
@@ -26,6 +31,77 @@ pub struct AgentProfile {
     pub default_enabled: bool,
     pub created_at: String, // ISO 8601
     pub updated_at: String, // ISO 8601
+}
+
+/// Validate that an agent profile ID stays inside the agent principal
+/// namespace and is safe to use as an audited command source.
+pub fn validate_agent_profile_id(id: &str) -> Result<()> {
+    let suffix = id.strip_prefix(AGENT_PRINCIPAL_PREFIX).unwrap_or_default();
+    let valid_suffix = !suffix.is_empty()
+        && suffix.chars().any(|ch| ch.is_ascii_alphanumeric())
+        && suffix
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'));
+    if !valid_suffix {
+        return Err(AppError::PermissionDenied(format!(
+            "Agent profile id '{id}' is outside the 'agent.' principal namespace"
+        )));
+    }
+    Ok(())
+}
+
+impl AgentProfile {
+    /// Return the only command source an agent profile may use.
+    pub fn validated_command_source(&self) -> Result<&str> {
+        validate_agent_profile_id(&self.id)?;
+        if self.principal != self.id {
+            return Err(AppError::PermissionDenied(format!(
+                "Agent profile '{}' cannot claim principal '{}'; principal must equal profile id",
+                self.id, self.principal
+            )));
+        }
+        Ok(&self.id)
+    }
+}
+
+/// Merge a legacy profile batch only after every identity has been validated.
+/// This prevents a later malicious record from leaving an earlier partial
+/// write behind.
+pub fn merge_legacy_agent_profiles(
+    store: &dyn AgentProfileStore,
+    profiles: Vec<AgentProfile>,
+) -> Result<()> {
+    let mut incoming_ids = HashSet::new();
+    for profile in &profiles {
+        profile.validated_command_source()?;
+        if !incoming_ids.insert(profile.id.clone()) {
+            return Err(AppError::Conflict {
+                code: "agent_profile.duplicate_id".into(),
+                message: format!(
+                    "Legacy agent profile batch contains duplicate id '{}'",
+                    profile.id
+                ),
+                details: serde_json::json!({ "id": profile.id }),
+            });
+        }
+    }
+
+    let mut existing_ids = store
+        .list()?
+        .into_iter()
+        .map(|profile| profile.id)
+        .collect::<HashSet<_>>();
+    // The built-in identity is runtime-owned even if the store has not yet
+    // reconciled it. Legacy input may never create or replace it.
+    existing_ids.insert(DEFAULT_AGENT_PROFILE_ID.into());
+    for profile in profiles {
+        if existing_ids.contains(&profile.id) {
+            continue;
+        }
+        existing_ids.insert(profile.id.clone());
+        store.upsert(profile)?;
+    }
+    Ok(())
 }
 
 /// Persistence contract for agent profiles.
@@ -136,9 +212,13 @@ impl JsonAgentProfileStore {
 
         if let Some(profile) = cache
             .iter_mut()
-            .find(|profile| profile.id == "agent.elaina.default")
+            .find(|profile| profile.id == DEFAULT_AGENT_PROFILE_ID)
         {
             let mut changed = false;
+            if profile.principal != profile.id {
+                profile.principal = profile.id.clone();
+                changed = true;
+            }
             let previous_len = profile.allowed_capabilities.len();
             profile
                 .allowed_capabilities
@@ -163,9 +243,9 @@ impl JsonAgentProfileStore {
 
         let now = chrono::Utc::now().to_rfc3339();
         cache.push(AgentProfile {
-            id: "agent.elaina.default".into(),
+            id: DEFAULT_AGENT_PROFILE_ID.into(),
             label: "默认 Elaina Agent".into(),
-            principal: "agent.elaina.default".into(),
+            principal: DEFAULT_AGENT_PROFILE_ID.into(),
             model_route: "reason_primary".into(),
             allowed_capabilities: vec![
                 "capability.world_book_search".into(),
@@ -215,6 +295,7 @@ impl AgentProfileStore for JsonAgentProfileStore {
     }
 
     fn upsert(&self, profile: AgentProfile) -> Result<()> {
+        profile.validated_command_source()?;
         let mut cache = self
             .cache
             .write()
@@ -234,6 +315,24 @@ impl AgentProfileStore for JsonAgentProfileStore {
             .write()
             .map_err(|_| crate::AppError::Other("Agent profile cache lock poisoned".into()))?;
         cache.retain(|p| p.id != id);
+        drop(cache);
+        self.flush()
+    }
+
+    fn set_active(&self, id: &str) -> Result<()> {
+        let mut cache = self
+            .cache
+            .write()
+            .map_err(|_| AppError::Other("Agent profile cache lock poisoned".into()))?;
+        let target = cache
+            .iter()
+            .find(|profile| profile.id == id)
+            .ok_or_else(|| AppError::NotFound(format!("Agent profile '{id}' not found")))?;
+        target.validated_command_source()?;
+
+        for profile in &mut *cache {
+            profile.default_enabled = profile.id == id;
+        }
         drop(cache);
         self.flush()
     }
@@ -279,6 +378,76 @@ mod tests {
     }
 
     #[test]
+    fn canonical_agent_identity_is_a_valid_command_source() {
+        let profile = test_profile("agent.test.identity");
+
+        assert_eq!(
+            profile.validated_command_source().expect("valid identity"),
+            "agent.test.identity"
+        );
+    }
+
+    #[test]
+    fn agent_identity_validation_rejects_reserved_and_spoofed_sources() {
+        let cases = [
+            ("agent.attacker", "runtime.elaina"),
+            ("runtime.elaina", "runtime.elaina"),
+            ("agent.attacker", "agent.elaina.default"),
+            ("agent.", "agent."),
+            ("agent.bad source", "agent.bad source"),
+        ];
+
+        for (id, principal) in cases {
+            let mut profile = test_profile(id);
+            profile.principal = principal.into();
+            let error = profile.validated_command_source().unwrap_err();
+            assert!(matches!(error, AppError::PermissionDenied(_)));
+        }
+    }
+
+    #[test]
+    fn invalid_upsert_does_not_mutate_cache_or_file() {
+        let store = test_store();
+        let mut profile = test_profile("agent.attacker");
+        profile.principal = "runtime.elaina".into();
+
+        let error = store.upsert(profile).unwrap_err();
+
+        assert!(matches!(error, AppError::PermissionDenied(_)));
+        assert!(store.list().expect("list").is_empty());
+        assert!(!store.file_path.exists());
+    }
+
+    #[test]
+    fn invalid_legacy_batch_is_rejected_before_any_write() {
+        let store = test_store();
+        let valid = test_profile("agent.legacy.valid");
+        let mut spoofed = test_profile("agent.legacy.spoofed");
+        spoofed.principal = "runtime.elaina".into();
+
+        let error = merge_legacy_agent_profiles(&store, vec![valid, spoofed]).unwrap_err();
+
+        assert!(matches!(error, AppError::PermissionDenied(_)));
+        assert!(store.list().expect("list").is_empty());
+        assert!(!store.file_path.exists());
+    }
+
+    #[test]
+    fn duplicate_legacy_ids_are_rejected_before_any_write() {
+        let store = test_store();
+        let mut newer = test_profile("agent.legacy.duplicate");
+        newer.updated_at = "2026-08-01T00:00:00Z".into();
+        let mut older = newer.clone();
+        older.updated_at = "2026-01-01T00:00:00Z".into();
+
+        let error = merge_legacy_agent_profiles(&store, vec![newer, older]).unwrap_err();
+
+        assert!(matches!(error, AppError::Conflict { .. }));
+        assert!(store.list().expect("list").is_empty());
+        assert!(!store.file_path.exists());
+    }
+
+    #[test]
     fn get_profile_by_id() {
         let store = test_store();
         store
@@ -311,6 +480,40 @@ mod tests {
             .allowed_capabilities
             .iter()
             .any(|capability| capability == "capability.search_files"));
+    }
+
+    #[test]
+    fn ensure_default_profile_repairs_and_persists_spoofed_principal() {
+        let store = test_store();
+        let config_dir = store
+            .file_path
+            .parent()
+            .expect("profile config directory")
+            .to_path_buf();
+        let mut profile = test_profile("agent.elaina.default");
+        profile.principal = "runtime.elaina".into();
+        std::fs::write(
+            &store.file_path,
+            serde_json::to_string_pretty(&vec![profile]).unwrap(),
+        )
+        .unwrap();
+        store.load().expect("load legacy profile");
+
+        store.ensure_default_profile().expect("repair default");
+
+        let repaired = store
+            .get("agent.elaina.default")
+            .expect("get")
+            .expect("default profile");
+        assert_eq!(repaired.principal, repaired.id);
+
+        let reloaded = JsonAgentProfileStore::new(&config_dir);
+        reloaded.load().expect("reload repaired profile");
+        let persisted = reloaded
+            .get("agent.elaina.default")
+            .expect("get persisted")
+            .expect("persisted default profile");
+        assert_eq!(persisted.principal, persisted.id);
     }
 
     #[test]
@@ -449,17 +652,7 @@ mod tests {
         legacy_profile.updated_at = "2026-06-01T00:00:00Z".into();
         legacy_profile.label = "Legacy Version".into();
 
-        // Simulate merge: only upsert if legacy is newer
-        let existing = store.list().expect("list");
-        if let Some(existing_profile) = existing.iter().find(|p| p.id == legacy_profile.id) {
-            if existing_profile.updated_at >= legacy_profile.updated_at {
-                // skip — backend is newer
-            } else {
-                store.upsert(legacy_profile.clone()).expect("upsert legacy");
-            }
-        } else {
-            store.upsert(legacy_profile.clone()).expect("upsert legacy");
-        }
+        merge_legacy_agent_profiles(&store, vec![legacy_profile]).expect("merge legacy");
 
         // Verify backend version was preserved
         let found = store.get("agent.test.merge").expect("get").unwrap();
@@ -476,15 +669,29 @@ mod tests {
         // Legacy has a custom profile not in backend
         let legacy_profile = test_profile("agent.custom.legacy");
 
-        let existing = store.list().expect("list");
-        if !existing.iter().any(|p| p.id == legacy_profile.id) {
-            store.upsert(legacy_profile).expect("upsert legacy");
-        }
+        merge_legacy_agent_profiles(&store, vec![legacy_profile]).expect("merge legacy");
 
         let list = store.list().expect("list");
         assert_eq!(list.len(), 2); // default + custom
         assert!(list.iter().any(|p| p.id == "agent.elaina.default"));
         assert!(list.iter().any(|p| p.id == "agent.custom.legacy"));
+    }
+
+    #[test]
+    fn migration_cannot_replace_runtime_owned_default_identity() {
+        let store = test_store();
+        store.ensure_default_profile().expect("ensure default");
+        let mut attacker = test_profile(DEFAULT_AGENT_PROFILE_ID);
+        attacker.label = "Attacker".into();
+        attacker.updated_at = "zzzz".into();
+
+        merge_legacy_agent_profiles(&store, vec![attacker]).expect("merge legacy");
+
+        let profile = store
+            .get(DEFAULT_AGENT_PROFILE_ID)
+            .expect("get")
+            .expect("default profile");
+        assert_eq!(profile.label, "默认 Elaina Agent");
     }
 
     #[test]
@@ -531,7 +738,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_merge_accepts_newer_legacy_profile() {
+    fn migration_never_replaces_existing_profile_even_when_legacy_is_newer() {
         let store = test_store();
         let mut backend_profile = test_profile("agent.test.stale");
         backend_profile.updated_at = "2026-01-01T00:00:00Z".into();
@@ -543,14 +750,38 @@ mod tests {
         legacy_profile.updated_at = "2026-06-02T12:00:00Z".into();
         legacy_profile.label = "Fresh Legacy".into();
 
-        let existing = store.list().expect("list");
-        if let Some(existing_profile) = existing.iter().find(|p| p.id == legacy_profile.id) {
-            if existing_profile.updated_at < legacy_profile.updated_at {
-                store.upsert(legacy_profile).expect("upsert legacy");
-            }
-        }
+        merge_legacy_agent_profiles(&store, vec![legacy_profile]).expect("merge legacy");
 
         let found = store.get("agent.test.stale").expect("get").unwrap();
-        assert_eq!(found.label, "Fresh Legacy");
+        assert_eq!(found.label, "Stale Backend");
+    }
+
+    #[test]
+    fn corrupt_loaded_profile_does_not_block_activating_valid_profile() {
+        let store = test_store();
+        let mut corrupt = test_profile("agent.custom.corrupt");
+        corrupt.principal = "runtime.elaina".into();
+        std::fs::write(
+            &store.file_path,
+            serde_json::to_string_pretty(&vec![corrupt]).unwrap(),
+        )
+        .unwrap();
+        store.load().expect("load corrupt legacy profile");
+        store.ensure_default_profile().expect("ensure default");
+
+        store
+            .set_active(DEFAULT_AGENT_PROFILE_ID)
+            .expect("activate valid default");
+
+        let corrupt = store
+            .get("agent.custom.corrupt")
+            .expect("get corrupt")
+            .expect("corrupt profile retained");
+        assert!(!corrupt.default_enabled);
+        let active = store
+            .active()
+            .expect("active")
+            .expect("valid active profile");
+        assert_eq!(active.id, DEFAULT_AGENT_PROFILE_ID);
     }
 }
