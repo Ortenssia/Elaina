@@ -520,9 +520,8 @@ impl AppRuntime {
 
         // Sources that may invoke requires_grant capabilities without
         // a user SecurityGrant. These are internal system services.
-        let is_system_source = command.source.starts_with("system.")
-            || command.source == "runtime.elaina"
-            || command.source == "ui.frontend";
+        let is_system_source =
+            command.source.starts_with("system.") || command.source == "runtime.elaina";
 
         // ── requires_grant: deny-by-default ──────────────────────
         if requires_grant {

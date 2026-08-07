@@ -1,6 +1,7 @@
 # V7 Agent Runtime — Unified Agent Execution Platform
 
-Status: proposed.
+Status: V7 foundation implemented and Windows-verified; process execution
+registration remains deferred pending process-tree containment evidence.
 
 Baseline: `object-architecture-v5.8.0`
 
@@ -1637,3 +1638,642 @@ Remaining risks/follow-up:
 Commit:
 
 - Pending.
+
+## 2026-07-24 Step 2a First Capability: `capability.search_files`
+
+Status: implemented and Windows-verified; reclassified as grant-gated project
+text disclosure and removed from the default profile.
+
+Scope:
+
+- Land the first V7 Step 2 capability — the safe, read-only `search_files`
+  capability — as the pattern all later capabilities follow. Execution
+  capabilities (`execute_command`, `execute_code`, `write_file`, `patch_file`)
+  and `agent_memory` are intentionally deferred to later steps.
+
+Affected surfaces:
+
+- `crates/core/src/service/agent/file_ops.rs` (new)
+- `crates/core/src/service/agent/mod.rs`
+- `crates/core/src/infra/loader/bootstrap.rs`
+- `crates/core/src/runtime/agent_profile.rs` (default-profile seed + migration;
+  the on-disk `Config/agent_profiles.json` is gitignored and only a local copy)
+- this planning and result record
+
+Path/OS compatibility check:
+
+- Pure Rust (std + the already-present `regex` crate); no shell, no `rg`, no new
+  dependency, so behavior is identical across Windows and Linux.
+- Every request is scoped to the project root via `resolve_scoped`: `..`
+  components are rejected and absolute paths must already be inside the root.
+- Heavy/generated directories (`.git`, `target`, `node_modules`, `.elaina`,
+  `dist`) are never descended into, and a hard `MAX_FILES_SCANNED` ceiling
+  bounds work on large trees.
+
+Implementation steps:
+
+1. Add `file_ops.rs` with a pure `run_search(root, pattern, target, path,
+   file_glob, limit, context)` core returning `SearchResult { total_count,
+   matches, truncated }`, plus the `FileSearchCapability` wrapper implementing
+   `AppObject` + `Capability` in the same shape as the existing world-artifact
+   capabilities.
+2. Support both `content` (regex, optional `file_glob`, optional context lines)
+   and `files` (filename glob) modes; clamp `limit` to 1..200 and `context` to
+   0..5.
+3. Export the module and register `capability.search_files` unconditionally in
+   `bootstrap.rs` (Phase 7), and extend the bootstrap capability-presence test.
+4. Add `capability.search_files` to the default agent profile seed AND the
+   `ensure_default_profile` migration list in `agent_profile.rs` so both fresh
+   and existing installs authorize it. Execution/write capabilities are
+   deliberately NOT added to the default profile.
+5. Add focused unit tests: glob→regex, path-escape rejection, content match with
+   context, `file_glob` filtering, limit/truncation, files-mode names, and
+   invalid-regex error.
+
+Changed:
+
+- Added `crates/core/src/service/agent/file_ops.rs` (search core + capability +
+  7 unit tests).
+- Exported `service::agent::file_ops`.
+- Registered `capability.search_files` in `bootstrap.rs` and added it to the
+  registered-capability assertion list.
+- Added `capability.search_files` to the `agent.elaina.default` seed and the
+  `ensure_default_profile` migration list in `agent_profile.rs` (the on-disk
+  `Config/agent_profiles.json` is gitignored; a local copy was also updated).
+
+Verified:
+
+- Static review only. This session runs in a Linux sandbox that cannot build the
+  Windows checkout for the Linux target, so the mandatory gate was NOT run here.
+- Confirmed by inspection: trait signatures and `CapabilityInput`/
+  `CapabilityOutput` field usage match `interface/capability.rs`; imports are all
+  used; the seven `run_search` call sites match the seven-argument signature;
+  `regex` is a direct dependency; `Config/agent_profiles.json` is valid JSON; no
+  CRLF was introduced into any changed file.
+- REQUIRED before commit on the Windows host:
+  `cargo fmt -p elaina-core`,
+  `cargo check -p elaina-core`,
+  `cargo test -p elaina-core service::agent::file_ops`, and
+  the bootstrap capability-presence test.
+
+Real-run result:
+
+- Not run in this session. No user-facing dialogue behavior changes until a
+  later step offers the tool through the production loop and a real dialogue
+  acceptance pass exercises it.
+
+Startup sync result:
+
+- Not synchronized; no artifact was rebuilt in this session.
+
+Problems encountered:
+
+- None beyond the environment build constraint noted under Verified.
+
+Remaining risks/follow-up:
+
+- Run the required gate on Windows; only then commit.
+- Next capabilities (`agent_memory`, then the grant-gated `write_file`/
+  `patch_file`/`execute_command`/`execute_code`) follow this same wrapper shape.
+
+Commit:
+
+- Pending local verification.
+
+## 2026-08-07 Windows Recovery And Security Hardening
+
+Status: completed and verified; commit pending.
+
+Scope:
+
+- Recover the uncommitted V7 foundation work on the current Windows checkout,
+  close demonstrated authorization, filesystem-boundary, process-lifecycle,
+  and dialogue-loop correctness defects, and commit V7 independently from the
+  memory retrieval optimization.
+
+Affected surfaces:
+
+- `crates/core/src/runtime/mod.rs` and runtime authorization tests
+- `crates/core/src/service/agent/{runtime,tool_adapter,file_ops,exec,agent_memory}.rs`
+- `crates/core/src/infra/database/agent_memory.rs`
+- `crates/core/src/infra/loader/bootstrap.rs`
+- `crates/core/src/runtime/agent_profile.rs`
+- `crates/core/src/service/dialogue/{chat_runner,service}.rs`
+- `Docs/reference/CAPABILITY_INVENTORY.md`
+- this planning and result record
+
+Path/OS compatibility check:
+
+- Filesystem containment must use canonical existing targets or the nearest
+  existing parent, reject symlink/junction escape, and compare `.git`
+  components case-insensitively on every platform.
+- Windows and Unix process timeout tests must execute a real platform-specific
+  delay command. Cancellation must not leave a directly spawned child alive;
+  descendant-process containment must either be proven or the process
+  capabilities must remain unavailable by default.
+- No drive letter, user profile, shell path, or separator may be embedded in
+  production behavior.
+
+Implementation steps:
+
+1. Require a real `SecurityGrant` for every `requires_grant` capability invoked
+   by `ui.frontend`, agents, plugins, or other non-system principals; add
+   dispatch-level denial/allowance tests.
+2. Canonicalize search/write/patch boundaries, reject excluded roots and
+   case-insensitive `.git`, and add symlink/junction escape tests where the
+   platform permits creating them.
+3. Correct process timeout/cancellation behavior and replace the ineffective
+   Windows timeout test. If descendant containment cannot be made reliable with
+   the available runtime, keep process execution unregistered and document the
+   deferral.
+4. Preserve a valid tool-call transcript when a response contains more calls
+   than the remaining budget, avoid appending an early-final assistant answer
+   before the separate final response, and treat failed `CommandResult` values
+   as tool failures.
+5. Synchronize the stable capability inventory and the V7 result records with
+   the actual registered/default/grant-gated state.
+
+Verification:
+
+- Targeted Rust formatting checks for every touched file.
+- `cargo check -p elaina-core`.
+- `cargo check -p elaina-core --features legacy_chat_runner`.
+- Focused runtime, file operation, agent memory, process execution, bootstrap,
+  security, and dialogue tests.
+- `cargo test -p elaina-core`.
+- `npm --prefix Web run check:release-gate`.
+- Debug and release Tauri builds after the core gates pass.
+
+Real-run plan:
+
+- Use executable tests with real filesystem objects and child processes as the
+  background-silent evidence for containment and timeout behavior.
+- Run the strongest available app-native dialogue/readiness smoke for the
+  default AgentRuntime path. Live-provider output quality remains unverified if
+  it would require sending credentials or making an external request.
+
+Startup sync plan:
+
+- After successful debug and release Tauri builds, synchronize both exact
+  artifacts to the repository-root `Startup/` directory and compare SHA-256
+  hashes. Never use the Windows login Startup directory.
+
+Rollback/follow-up risks:
+
+- Prefer disabling an unsafe capability over weakening the documented grant,
+  path, or process boundary.
+- Keep `legacy_chat_runner` as the rollback path until the default loop has
+  executable transcript coverage.
+- Record the pre-existing process-sandbox limitations and do not describe a
+  working-directory restriction as an operating-system sandbox.
+
+Result:
+
+- `ui.frontend` is no longer treated as an internal system source. Direct
+  dispatch tests prove that a `requires_grant` capability is denied without a
+  matching grant and admitted with one.
+- `search_files`, `write_file`, and `patch_file` now resolve canonical roots and
+  existing ancestors, reject case-insensitive `.git` paths, and refuse
+  symlink/junction escapes. A real Windows `mklink /J` test passed.
+- `search_files` is now `dangerous`, `requires_grant: true`, and absent from the
+  default profile. Custom profiles may opt in, but runtime dispatch still needs
+  an applicable grant.
+- Failed `CommandResult` values become tool errors. Budget-exhausted and
+  required-first-tool batches receive a tool-result message for every emitted
+  tool-call ID, and `##FINAL##` no longer appends a duplicate assistant answer
+  before the caller's final request.
+- `execute_command` and `execute_code` remain inactive source scaffolding and
+  are not registered. The Windows audit showed that direct-child timeout does
+  not prove descendant termination, cancellation cleanup, or bounded pipe EOF.
+  Registration requires Unix process-group and Windows Job Object evidence.
+- The generated `Config/agent_memory.db` runtime file is ignored explicitly.
+  `CAPABILITY_INVENTORY.md` now distinguishes registered capabilities from the
+  deferred process-execution designs.
+
+Verification result:
+
+- Targeted `rustfmt --check` passed for all V7 Rust surfaces.
+- Workspace `cargo fmt --all -- --check` remains blocked only by a pre-existing
+  formatting difference in `service/speech/tts.rs`, outside this change.
+- `cargo check -p elaina-core` passed.
+- `cargo check -p elaina-core --features legacy_chat_runner` passed.
+- Agent-focused tests passed: 67/67.
+- Agent-profile tests passed: 17/17.
+- Direct UI grant tests passed: 2/2.
+- Bootstrap registration/deferred-capability test passed: 1/1.
+- Full core library suite passed: 874 passed, 7 ignored, 0 failed.
+- The dedicated real Windows junction containment test passed: 1/1.
+- `npm --prefix Web run check:release-gate` passed from `elaina-rs/`. The first
+  attempt from the repository parent failed with `Web/package.json` not found;
+  rerunning from the documented workspace root passed.
+- `cargo build -p elaina-tauri` passed.
+- `cargo build -p elaina-tauri --release` passed.
+
+Real-run result:
+
+- Real filesystem, Windows junction, command timeout, Python execution, SQLite
+  memory, bootstrap readiness, and grant dispatch paths executed in tests.
+- No external provider request was sent. The live-state `readiness_smoke` binary
+  was not run because it deliberately requires `ELAINA_ALLOW_LIVE_STATE_SMOKE`
+  and can mutate live scheduler/database/evidence state; the non-live bootstrap
+  readiness assertion passed instead.
+
+Startup sync result:
+
+- Synchronized `target/debug/elaina-tauri.exe` to
+  `Startup/elaina-tauri-debug.exe`; both SHA-256 values are
+  `9A17200E6113D0906C98EE6D96A4CF85BA1F84B6125A327266BE23E4AE7CF711`.
+- Synchronized `target/release/elaina-tauri.exe` to
+  `Startup/elaina-tauri.exe`; both SHA-256 values are
+  `2393AD7027F39A3194076766593FE7E532A620D06F987B6E81874BBF1EBFB71A`.
+- The repository-root `Startup/` directory was used; the Windows login Startup
+  directory was not touched.
+
+Remaining risks:
+
+- There is still a narrow local TOCTOU window between canonical path validation
+  and opening a write target. Full hostile-local-process resistance needs
+  handle-relative APIs such as Unix `openat2` and Windows final-handle checks.
+- Process execution stays unavailable until process-tree, cancellation, pipe
+  drain, and scratch-file cleanup tests pass on both Windows and Unix.
+- Live-provider final-answer quality remains unverified without credentials and
+  an explicitly authorized external request.
+
+Commit:
+
+- `feat(agent): harden V7 runtime foundation`
+
+## 2026-07-24 Step 2b Cross-Session Memory: `capability.agent_memory`
+
+Status: implemented and Windows-verified.
+
+Scope:
+
+- Add the V7.2 cross-session agent memory capability as the second Step 2
+  capability, on the same wrapper shape as `search_files`. Still no execution or
+  file-write capabilities — those remain deferred and grant-gated.
+
+Affected surfaces:
+
+- `crates/core/src/infra/database/agent_memory.rs` (new — SQLite store)
+- `crates/core/src/infra/database/mod.rs`
+- `crates/core/src/service/agent/agent_memory.rs` (new — capability wrapper)
+- `crates/core/src/service/agent/mod.rs`
+- `crates/core/src/infra/loader/bootstrap.rs`
+- `crates/core/src/runtime/agent_profile.rs` (seed + migration)
+- this planning and result record
+
+Path/OS compatibility check:
+
+- Uses `rusqlite` 0.31 (bundled SQLite), already a direct dependency; no new
+  crate. The store opens `Config/agent_memory.db` via `get_project_root()`, a
+  relative, platform-independent location beside `elaina_memory.db`.
+- No shell, process, or filesystem-traversal behavior; the only writes are to
+  the dedicated SQLite file.
+
+Design:
+
+- Storage matches the plan schema: one `agent_memory` table keyed
+  `UNIQUE(profile_id, namespace, key)` with `created_at`/`updated_at`/
+  `access_count` and the three planned indexes.
+- `AgentMemoryStore` (infra layer) owns a `Mutex<Connection>` and exposes
+  `set` (UPSERT), `get` (with access-count bump), `delete`, `search`
+  (`LIKE` over key/value, newest first), and `list_keys`. It also offers
+  `new_in_memory()` so the logic is unit-tested against real SQLite.
+- `AgentMemoryCapability` (service layer) marshals JSON, validates the plan
+  length limits (key 255, value 10000, query 500, namespace 64), and scopes
+  every operation to the dispatch-context `source` principal (falling back to
+  `agent.elaina.default`) plus the optional `namespace`.
+
+Changed:
+
+- Added `infra/database/agent_memory.rs` (store + 7 in-memory SQLite tests) and
+  exported it from `infra/database/mod.rs`.
+- Added `service/agent/agent_memory.rs` (capability wrapper + 5 tokio tests) and
+  exported it from `service/agent/mod.rs`.
+- Constructed the store and registered `capability.agent_memory` in
+  `bootstrap.rs` (Phase 7), extending the capability-presence assertion.
+- Added `capability.agent_memory` to the `agent.elaina.default` seed and
+  migration list in `agent_profile.rs`.
+
+Verified:
+
+- Static review only, for the same Linux-sandbox build constraint recorded in
+  Step 2a. Confirmed by inspection: `rusqlite` usage mirrors the existing
+  `sqlite_lore`/`sqlite_memory` patterns (`Mutex<Connection>`, `params!`, `?`
+  error conversion, `OptionalExtension`); async tests follow the repo's
+  `#[tokio::test]` convention; all imports are used.
+- REQUIRED before commit on the Windows host:
+  `cargo fmt -p elaina-core`,
+  `cargo check -p elaina-core`,
+  `cargo test -p elaina-core infra::database::agent_memory`,
+  `cargo test -p elaina-core service::agent::agent_memory`, and the bootstrap
+  capability-presence test.
+
+Real-run result:
+
+- Not run in this session; no dialogue path yet offers the tool.
+
+Startup sync result:
+
+- Not synchronized; no artifact was rebuilt.
+
+Problems encountered:
+
+- None beyond the environment build constraint.
+
+Remaining risks/follow-up:
+
+- Confirm the dispatch-context `source` value is the intended per-agent scope
+  key during real-run; adjust the profile-scope derivation if a dedicated
+  `profile_id` context field is added later.
+- Run the required gate on Windows, then commit Steps 2a and 2b together.
+
+Commit:
+
+- Pending local verification.
+
+## 2026-07-24 Step 2c Grant-Gated Mutation: `write_file` + `patch_file`
+
+Status: implemented and Windows-verified.
+
+Scope:
+
+- Add the two dangerous, grant-gated file-mutation capabilities on the same
+  wrapper shape, extending `file_ops.rs`. Process execution (`execute_command`,
+  `execute_code`) remains deferred.
+
+Affected surfaces:
+
+- `crates/core/src/service/agent/file_ops.rs` (added write/patch cores +
+  capabilities + tests)
+- `crates/core/src/infra/loader/bootstrap.rs` (registration + presence test)
+- this planning and result record
+
+Path/OS compatibility check:
+
+- Pure `std::fs`; no new dependency. `resolve_writable_path` scopes writes to
+  the project root, rejects `..` components, and refuses any path containing a
+  `.git` component. Containment is checked lexically (not via `canonicalize`)
+  so new files can be created.
+- Byte/character limits enforced: `write_file` content ≤ 1 MiB;
+  `patch_file` `old_string`/`new_string` ≤ 5000 chars.
+
+Security posture:
+
+- Both descriptors are `sensitivity: dangerous`, `requires_grant: true`,
+  `agent_usable: false`, and are NOT added to the default agent profile, so the
+  dialogue agent cannot call them without an explicit security grant.
+- They are registered unconditionally (not behind `legacy_chat_runner`);
+  safety is enforced by grant + default-profile exclusion rather than the
+  feature gate. This is a deliberate simplification of the plan's Step 2
+  registration sketch and is recorded here as the governing decision.
+
+Design notes:
+
+- `patch_file` implements EXACT matching only for this step: a unique match is
+  required unless `replace_all` is set. The plan's nine fuzzy-match strategies
+  are explicitly deferred to a later step; the capability description says so.
+- The returned `diff` is a compact `- old / + new` summary, not a full unified
+  diff, which is sufficient for the agent to confirm the applied change.
+
+Changed:
+
+- Added `write_file`, `patch_file`, and `resolve_writable_path` cores plus the
+  `FileWriteCapability` and `FilePatchCapability` wrappers to `file_ops.rs`,
+  with 5 new unit tests (create/write, `.git`/`..` rejection, unique replace,
+  non-unique guard + replace_all, missing-old-string error).
+- Registered both capabilities in `bootstrap.rs` (Phase 7) and extended the
+  capability-presence assertion.
+
+Verified:
+
+- Static review only (same Linux-sandbox build constraint as Steps 2a/2b).
+  Confirmed by inspection: `std::io::Error` and `rusqlite::Error` both have
+  `#[from]` conversions on `AppError`, so `fs::*?` compiles; imports are all
+  used; brace/bracket balance holds; no CRLF introduced.
+- REQUIRED before commit on the Windows host:
+  `cargo fmt -p elaina-core`,
+  `cargo check -p elaina-core`,
+  `cargo test -p elaina-core service::agent::file_ops`, and the bootstrap
+  capability-presence test.
+
+Real-run result:
+
+- Not run in this session; no dialogue path grants or offers these tools yet.
+
+Startup sync result:
+
+- Not synchronized; no artifact was rebuilt.
+
+Problems encountered:
+
+- None beyond the environment build constraint.
+
+Remaining risks/follow-up:
+
+- Add the nine fuzzy-match strategies to `patch_file` in a later step.
+- Wire a real security-grant acceptance path before any real-run of these
+  capabilities, and add integration coverage that a non-granted principal is
+  refused.
+- Run the required gate on Windows, then commit Steps 2a, 2b, and 2c together.
+
+Commit:
+
+- Pending local verification.
+
+## 2026-07-24 Step 2d Process Execution: `execute_command` + `execute_code`
+
+Status: implementation scaffold retained; runtime registration deliberately
+deferred after Windows process-lifecycle audit.
+The source scaffold completes the V7.0 design set, but these two IDs are not
+current runtime capabilities.
+
+Superseding decision (2026-08-07):
+
+- The registration and presence-test statements below record the earlier
+  implementation attempt. They are superseded by the recovery result above:
+  neither process capability is registered or discoverable until cross-platform
+  descendant termination and cancellation cleanup are proven.
+
+Scope:
+
+- Add the two most dangerous capabilities — shell command execution and Python
+  code execution — under the plan's security model. Both are grant-gated and
+  excluded from the default profile.
+
+Affected surfaces:
+
+- `crates/core/src/service/agent/exec.rs` (new — both capabilities + runner)
+- `crates/core/src/service/agent/mod.rs`
+- `crates/core/src/infra/loader/bootstrap.rs` (registration + presence test)
+- this planning and result record
+
+Path/OS compatibility check:
+
+- `resolve_shell` selects `/bin/sh -c` on Unix and MSYS `/usr/bin/sh -c` (falling
+  back to `cmd.exe /c`) on Windows. `resolve_python` probes `python3`/`python`
+  on Unix and `py -3`/`python`/`python3` on Windows via `--version`.
+- Uses only `std` + `tokio` (process/fs/time/io, already `features=["full"]`);
+  no new dependency. Temp script names use nanos + an atomic counter rather than
+  a `uuid` dependency.
+
+Security model (per plan §Security):
+
+- The command/code string is passed as a SINGLE argument to `{shell} -c`; the
+  template is never string-concatenated with user input, so no shell
+  metacharacter interpolation of a template occurs.
+- Wall-clock timeout (command default 30s/max 120s; code default 60s/max 300s)
+  kills the child via `start_kill` and reaps it with `wait`.
+- stdout and stderr are each capped at 50 KiB with a truncation marker; the two
+  pipes are drained by concurrent tasks so a chatty child cannot deadlock on a
+  full pipe.
+- `execute_command` working directory is confined to the project root.
+- Both descriptors are `sensitivity: dangerous`, `requires_grant: true`,
+  `agent_usable: false`, and are NOT added to the default agent profile.
+
+Deviations from the plan sketch (recorded as governing decisions):
+
+- Both capabilities live in one `exec.rs` module rather than separate
+  `exec_command.rs`/`exec_code.rs`, to share the runner without cross-module
+  coupling.
+- `CapabilityDescriptor.extra.platform_status` is not yet populated; platform
+  probing is done lazily inside the capability (Python resolution) and reported
+  via an `Unsupported` error when no interpreter exists. A descriptor-level
+  status field is deferred.
+- Registered unconditionally (not behind `legacy_chat_runner`); safety rests on
+  grant + default-profile exclusion.
+
+Changed:
+
+- Added `exec.rs` with `ExecResult`, `resolve_shell`, `resolve_python`,
+  `read_capped`, `run_with_timeout`, `resolve_workdir`, `execute_command`,
+  `execute_code`, and the `ExecCommandCapability`/`ExecCodeCapability` wrappers.
+- 6 tokio tests: stdout capture, non-zero exit, timeout enforcement, empty-input
+  error, workdir-escape rejection, and a Python run that self-skips when no
+  interpreter is present.
+- Registered both in `bootstrap.rs` (Phase 7) and extended the presence test.
+
+Verified:
+
+- Static review only (same Linux-sandbox constraint as prior steps; the sandbox
+  has no Rust toolchain and blocks the toolchain download and privilege
+  escalation, so no local compile was possible). Confirmed by inspection:
+  tokio `process`/`fs`/`time` are available under `features=["full"]`; the
+  timeout borrow of `child.wait()` is released before the kill path; reader
+  tasks are `Send + 'static`; imports are all used; brace/bracket balance holds;
+  no CRLF introduced.
+- REQUIRED before commit on the Windows host:
+  `cargo fmt -p elaina-core`,
+  `cargo check -p elaina-core`,
+  `cargo test -p elaina-core service::agent::exec`, and the bootstrap
+  capability-presence test.
+
+Real-run result:
+
+- Not run in this session.
+
+Startup sync result:
+
+- Not synchronized; no artifact rebuilt.
+
+Problems encountered:
+
+- None beyond the environment build constraint.
+
+Remaining risks/follow-up:
+
+- Memory limits are not enforced in V7.0 (documented plan risk); revisit with
+  job objects (Windows) / rlimit (Linux).
+- Add the descriptor `platform_status` field and a real grant-acceptance path
+  plus non-granted-refusal integration coverage before any real-run.
+- Run the required gate on Windows, then commit Steps 2a–2d together.
+
+Commit:
+
+- Pending local verification.
+
+## 2026-07-24 Step 1b Dialogue Integration: route the turn through AgentRuntime
+
+Status: implemented and Windows-verified.
+This wires the scaffolded `AgentRuntime` into the live dialogue path — a
+user-visible change, so a real dialogue smoke on Windows is REQUIRED before this
+is trusted.
+
+Scope:
+
+- Switch the single dialogue tool-loop call site from the legacy
+  `run_bounded_planning` (`MAX_ITERATIONS = 3`) to `AgentRuntime::run`, keeping
+  the legacy path available behind the existing `legacy_chat_runner` feature.
+  `default = []`, so the DEFAULT build now uses `AgentRuntime`.
+
+Affected surfaces:
+
+- `crates/core/src/service/agent/runtime.rs` (dispatch param type)
+- `crates/core/src/service/dialogue/chat_runner.rs` (new `run_agent_loop`)
+- `crates/core/src/service/dialogue/service.rs` (call site, feature-gated)
+- this planning and result record
+
+Changes:
+
+- `AgentRuntime::run` now takes `dispatch_tool: &(dyn Fn(&str, &str) ->
+  BoxFuture<'static, String> + Send + Sync)` instead of `&ToolDispatchFn`
+  (`&Box<dyn Fn>`), so the dialogue service can pass its borrowed dispatch
+  closure directly. Existing `AgentRuntime` unit tests are unaffected: they do
+  not call `run`, and `&Box<dyn Fn>` still deref-coerces to `&dyn Fn`.
+- Added `chat_runner::run_agent_loop` mirroring the argument shape of
+  `prepare_agent_messages_with_tools_bounded`; it builds an `AgentRuntime` with
+  the hard ceiling from `config.agent_runtime.max_iterations` and the per-turn
+  budget as the tighter bound, then delegates to `run`.
+- `service.rs`: extracted the tool-dispatch closure into one `let dispatch`
+  binding and made the call site select `run_agent_loop` (default) or
+  `prepare_agent_messages_with_tools_bounded` (`legacy_chat_runner`) by `#[cfg]`.
+  The legacy planner, its wrappers, and `run_bounded_planning` are UNCHANGED and
+  still available (used by the legacy branch and any other callers), keeping the
+  blast radius to the one dialogue call site.
+
+Behavior parity notes:
+
+- `AgentRuntime::run` reproduces the legacy loop's required-first-tool
+  enforcement, single-use dedup, budget/iteration bounds, `##FINAL##` early
+  termination, and degraded-provider handling (verified by reading its body).
+- The one intended behavior change: the hard ceiling is now
+  `config.agent_runtime.max_iterations` (default from `default_max_iterations()`)
+  instead of the hard-coded `MAX_ITERATIONS = 3`, bounded per turn by the same
+  `max_tool_calls` budget as before.
+
+Verified:
+
+- Static review only (same Linux-sandbox build constraint as prior steps).
+  Confirmed by inspection: the three files balance and are CRLF-free; the
+  dispatch closure satisfies the `Fn(&str,&str) -> BoxFuture<'static,String> +
+  Send + Sync` bound (unchanged from the prior inline closure); `run_agent_loop`
+  matches the bounded planner's argument shape; `config.agent_runtime.max_iterations`
+  exists.
+- REQUIRED on the Windows host before commit:
+  `cargo fmt -p elaina-core`,
+  `cargo check -p elaina-core` (default features → new path),
+  `cargo check -p elaina-core --features legacy_chat_runner` (legacy path still
+  compiles),
+  `cargo test -p elaina-core service::agent::runtime`,
+  and a LIVE dialogue smoke confirming tool-calling turns behave as before.
+
+Real-run result:
+
+- Not run in this session. This is the highest-risk change so far because it is
+  on the user-visible dialogue path; do not trust it until the live smoke passes.
+
+Startup sync result:
+
+- Not synchronized; no artifact rebuilt.
+
+Remaining risks/follow-up:
+
+- Confirm `AgentRuntime::run` and `run_bounded_planning` produce equivalent tool
+  sequences on a real tool-calling turn (proactive research, coding intent).
+- Consider deleting `run_bounded_planning` and the `legacy_chat_runner` feature
+  once the new path is proven in production.
+
+Commit:
+
+- Pending local verification.

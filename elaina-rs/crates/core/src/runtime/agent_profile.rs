@@ -126,8 +126,8 @@ impl JsonAgentProfileStore {
         Ok(())
     }
 
-    /// Create the default Elaina profile when absent and merge safe,
-    /// repository-owned additions into an existing default profile.
+    /// Create the default Elaina profile when absent, merge safe repository
+    /// additions, and remove capabilities that are no longer safe-by-default.
     pub fn ensure_default_profile(&self) -> Result<()> {
         let mut cache = self
             .cache
@@ -139,7 +139,12 @@ impl JsonAgentProfileStore {
             .find(|profile| profile.id == "agent.elaina.default")
         {
             let mut changed = false;
-            for capability_id in ["capability.read_system_time"] {
+            let previous_len = profile.allowed_capabilities.len();
+            profile
+                .allowed_capabilities
+                .retain(|capability_id| capability_id != "capability.search_files");
+            changed |= profile.allowed_capabilities.len() != previous_len;
+            for capability_id in ["capability.read_system_time", "capability.agent_memory"] {
                 if !profile
                     .allowed_capabilities
                     .iter()
@@ -180,6 +185,7 @@ impl JsonAgentProfileStore {
                 "capability.set_system_volume".into(),
                 "capability.change_avatar_skin".into(),
                 "capability.read_system_time".into(),
+                "capability.agent_memory".into(),
                 "capability.speech_synthesis".into(),
             ],
             default_enabled: true,
@@ -301,6 +307,10 @@ mod tests {
         let list = store.list().expect("list");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, "agent.elaina.default");
+        assert!(!list[0]
+            .allowed_capabilities
+            .iter()
+            .any(|capability| capability == "capability.search_files"));
     }
 
     #[test]
@@ -353,6 +363,27 @@ mod tests {
     }
 
     #[test]
+    fn ensure_default_profile_removes_search_files_after_grant_reclassification() {
+        let store = test_store();
+        let mut profile = test_profile("agent.elaina.default");
+        profile
+            .allowed_capabilities
+            .push("capability.search_files".into());
+        store.upsert(profile).expect("upsert");
+
+        store.ensure_default_profile().expect("ensure");
+
+        let migrated = store
+            .get("agent.elaina.default")
+            .expect("get")
+            .expect("default profile");
+        assert!(!migrated
+            .allowed_capabilities
+            .iter()
+            .any(|id| id == "capability.search_files"));
+    }
+
+    #[test]
     fn ensure_default_profile_does_not_expand_custom_profile() {
         let store = test_store();
         let profile = test_profile("agent.custom.one");
@@ -365,6 +396,27 @@ mod tests {
             .expect("get")
             .expect("custom profile");
         assert_eq!(custom.allowed_capabilities, expected_capabilities);
+    }
+
+    #[test]
+    fn ensure_default_profile_preserves_custom_search_files_opt_in() {
+        let store = test_store();
+        let mut profile = test_profile("agent.custom.search");
+        profile
+            .allowed_capabilities
+            .push("capability.search_files".into());
+        store.upsert(profile).expect("upsert");
+
+        store.ensure_default_profile().expect("ensure");
+
+        let custom = store
+            .get("agent.custom.search")
+            .expect("get")
+            .expect("custom profile");
+        assert!(custom
+            .allowed_capabilities
+            .iter()
+            .any(|id| id == "capability.search_files"));
     }
 
     #[test]

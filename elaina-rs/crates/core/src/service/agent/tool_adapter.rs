@@ -12,7 +12,7 @@
 use serde_json::Value;
 
 use crate::interface::capability::CapabilityDescriptor;
-use crate::interface::command::{AppCommand, CommandKind};
+use crate::interface::command::{AppCommand, CommandKind, CommandResult};
 use crate::interface::registry::ObjectRegistry;
 use crate::runtime::agent_profile::AgentProfile;
 use crate::runtime::AppRuntime;
@@ -136,8 +136,20 @@ pub async fn dispatch_capability_via_runtime(
     }
 
     let result = runtime.dispatch(command).await?;
+    command_result_to_tool_text(&capability_id, result)
+}
 
-    // ── Extract tool result text ──────────────────────────────────
+fn command_result_to_tool_text(capability_id: &str, result: CommandResult) -> Result<String> {
+    if !result.ok {
+        let detail = result
+            .error
+            .as_ref()
+            .map(|error| error.message.as_str())
+            .unwrap_or("runtime dispatch returned an unsuccessful command result");
+        return Err(crate::AppError::Other(format!(
+            "Capability '{capability_id}' failed: {detail}"
+        )));
+    }
 
     Ok(result
         .payload
@@ -280,6 +292,45 @@ mod tests {
         assert_eq!(
             _resolve_tool_name("capability.web_search"),
             "capability.web_search"
+        );
+    }
+
+    #[test]
+    fn unsuccessful_command_result_is_a_tool_error() {
+        use crate::interface::protocol::{ProtocolError, ProtocolErrorKind};
+
+        let command = AppCommand::new(
+            "cmd_failed_tool",
+            "agent.test",
+            "capability.test_good",
+            CommandKind::Custom("agent_tool_call".into()),
+        );
+        let result = CommandResult::failed(
+            &command,
+            ProtocolError::new(
+                ProtocolErrorKind::PermissionDenied,
+                "security.denied",
+                "explicit grant required",
+            ),
+        );
+
+        let error = command_result_to_tool_text("capability.test_good", result).unwrap_err();
+        assert!(error.to_string().contains("explicit grant required"));
+    }
+
+    #[test]
+    fn successful_command_result_extracts_plain_text() {
+        let command = AppCommand::new(
+            "cmd_successful_tool",
+            "agent.test",
+            "capability.test_good",
+            CommandKind::Custom("agent_tool_call".into()),
+        );
+        let result = CommandResult::finished(&command, json!({ "result": "done" }));
+
+        assert_eq!(
+            command_result_to_tool_text("capability.test_good", result).unwrap(),
+            "done"
         );
     }
 }

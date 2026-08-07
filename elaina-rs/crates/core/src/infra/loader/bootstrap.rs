@@ -283,6 +283,33 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     registry.register_capability(change_avatar_skin)?;
     registry.register_capability(read_system_time)?;
 
+    // Phase 7 (V7 Agent Runtime): foundation capabilities. search_files is
+    // read-only but grant-gated because it discloses project text; agent_memory
+    // is a safe, profile-scoped key-value store.
+    let search_files = Arc::new(crate::service::agent::file_ops::FileSearchCapability::new());
+    registry.register_capability(search_files)?;
+    let agent_memory_store = Arc::new(crate::infra::database::agent_memory::AgentMemoryStore::new(
+        get_project_root()
+            .join("Config")
+            .join("agent_memory.db")
+            .to_string_lossy()
+            .as_ref(),
+    )?);
+    let agent_memory = Arc::new(
+        crate::service::agent::agent_memory::AgentMemoryCapability::new(agent_memory_store),
+    );
+    registry.register_capability(agent_memory)?;
+    // Dangerous, grant-gated file mutation. Registered so a granted principal
+    // can use it, but excluded from the default agent profile — invocation
+    // requires an explicit security grant.
+    let write_file_cap = Arc::new(crate::service::agent::file_ops::FileWriteCapability::new());
+    registry.register_capability(write_file_cap)?;
+    let patch_file_cap = Arc::new(crate::service::agent::file_ops::FilePatchCapability::new());
+    registry.register_capability(patch_file_cap)?;
+    // Process-execution implementations remain inactive scaffolding. They are
+    // intentionally not registered until cross-platform process-tree cleanup,
+    // cancellation, and pipe-drain behavior have executable evidence.
+
     // Phase 1 (coding_agent): Register service.coding_agent + read-only capabilities
     registry.register_object(Arc::new(DescriptorObject::new(ObjectMetadata::new(
         "service.coding_agent",
@@ -537,10 +564,22 @@ mod tests {
             "capability.set_system_volume",
             "capability.change_avatar_skin",
             "capability.read_system_time",
+            // Phase 7: V7 Agent Runtime foundation capabilities
+            "capability.search_files",
+            "capability.agent_memory",
+            // Phase 7: grant-gated file mutation (registered, not default-profile)
+            "capability.write_file",
+            "capability.patch_file",
         ] {
             assert!(
                 capability_ids.iter().any(|id| id == expected),
                 "missing registered capability {expected}"
+            );
+        }
+        for deferred in ["capability.execute_command", "capability.execute_code"] {
+            assert!(
+                !capability_ids.iter().any(|id| id == deferred),
+                "deferred process capability must not be registered: {deferred}"
             );
         }
 

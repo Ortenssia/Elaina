@@ -2908,6 +2908,62 @@ async fn proactive_visual_roast_capture_denied_without_grant() {
 }
 
 #[tokio::test]
+async fn ui_frontend_cannot_bypass_a_required_grant() {
+    let (runtime, _rx) = test_runtime();
+    let probe = Arc::new(DesktopCaptureProbe::new());
+    runtime.registry.register_capability(probe.clone()).unwrap();
+
+    let command = AppCommand::new(
+        "cmd_ui_capture_without_grant",
+        "ui.frontend",
+        "capability.desktop_capture",
+        CommandKind::DesktopCapture,
+    )
+    .with_payload(serde_json::json!({}));
+
+    let result = runtime.dispatch(command).await.unwrap();
+    assert!(
+        !result.ok,
+        "UI-originated dangerous commands require a grant"
+    );
+    assert!(probe.seen_payload().is_none());
+}
+
+#[tokio::test]
+async fn ui_frontend_dangerous_command_runs_with_matching_grant() {
+    let (runtime, _rx) = test_runtime();
+    let probe = Arc::new(DesktopCaptureProbe::new());
+    runtime.registry.register_capability(probe.clone()).unwrap();
+    runtime
+        .repo
+        .upsert_security_grant(
+            "ui.frontend",
+            "capability.desktop_capture",
+            Some(&CommandKind::DesktopCapture),
+            "Allow an explicitly granted UI capture",
+            &serde_json::json!({}),
+            None,
+            "test",
+        )
+        .unwrap();
+
+    let command = AppCommand::new(
+        "cmd_ui_capture_with_grant",
+        "ui.frontend",
+        "capability.desktop_capture",
+        CommandKind::DesktopCapture,
+    )
+    .with_payload(serde_json::json!({}));
+
+    let result = runtime.dispatch(command).await.unwrap();
+    assert!(
+        result.ok,
+        "a matching UI grant should authorize the command"
+    );
+    assert!(probe.seen_payload().is_some());
+}
+
+#[tokio::test]
 async fn proactive_visual_roast_capture_allowed_with_scoped_grant() {
     let (runtime, _rx) = test_runtime();
     let probe = Arc::new(DesktopCaptureProbe::new());

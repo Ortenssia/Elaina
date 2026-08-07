@@ -1,7 +1,7 @@
 # Capability Inventory
 
 > Generated: 2026-06-02 during Phase 0.
-> Updated: 2026-06-02 after Agent Capability Governance close-out.
+> Updated: 2026-08-07 for the V7 Agent Runtime foundation capability and exposure policy.
 >
 > The original Phase 0 inventory recorded the old split between hard-coded LLM tools and runtime capabilities. That gap is now closed for production dialogue: LLM-facing tools are generated from registered `CapabilityDescriptor` values, filtered by the active `AgentProfile`, and executed through `AppRuntime::dispatch`.
 
@@ -40,6 +40,8 @@ These capabilities may be exposed to the LLM only when the active profile allows
 | 15 | `capability.set_system_volume` | system | sensitive | false | sync | `service/agent/capabilities.rs` |
 | 16 | `capability.change_avatar_skin` | renderer | sensitive | false | sync | `service/agent/capabilities.rs` |
 | 17 | `capability.read_system_time` | system | safe | false | sync | `service/agent/capabilities.rs` |
+| 18 | `capability.search_files` | system | dangerous | true | sync | `service/agent/file_ops.rs` |
+| 19 | `capability.agent_memory` | memory | safe | false | sync | `service/agent/agent_memory.rs` + `infra/database/agent_memory.rs` |
 
 ## Internal Runtime Capabilities
 
@@ -54,6 +56,63 @@ These capabilities are registered in the runtime, but are not exposed to the LLM
 | 5 | `capability.vision_analysis` | vision | sensitive | false | sync | `service/vision/service.rs` |
 | 6 | `capability.desktop_capture` | vision | dangerous | true | sync | `service/media.rs` |
 | 7 | `capability.camera_capture` | vision | dangerous | true | sync | `service/media.rs` |
+| 8 | `capability.write_file` | system | dangerous | true | sync | `service/agent/file_ops.rs` |
+| 9 | `capability.patch_file` | system | dangerous | true | sync | `service/agent/file_ops.rs` |
+
+## V7 Agent Runtime Exposure Policy
+
+`capability.search_files` is registered with `extra.agent_usable: true`, but it
+uses `sensitivity: dangerous` and `extra.requires_grant: true` because project
+text may contain credentials or other sensitive material. It is intentionally
+absent from `agent.elaina.default`; adding it to a custom profile does not
+bypass runtime grant admission.
+
+`capability.agent_memory` is registered with `extra.agent_usable: true`, uses
+`sensitivity: safe` and `extra.requires_grant: false`, and is seeded and
+migrated into `agent.elaina.default`. Its storage is scoped by profile and
+namespace, and calls still execute through `AppRuntime::dispatch`.
+
+`capability.write_file` and `capability.patch_file` are registered for governed
+runtime discovery, but use `sensitivity: dangerous`,
+`extra.requires_grant: true`, and `extra.agent_usable: false`. They are absent
+from the default profile and are not emitted as LLM tool schemas. Registry
+presence is not authorization: successful invocation requires an admitted
+runtime principal and an applicable `SecurityGrant`, and remains subject to
+audit and project-root path constraints.
+
+Current implementation boundaries:
+
+```text
+search_files  -> project-root-scoped regex/glob search; grant required; not in the default profile
+agent_memory  -> profile-and-namespace-scoped SQLite key/value memory; present in the default profile
+write_file    -> project-root-scoped whole-file write; refuses .git paths; not agent-usable
+patch_file    -> project-root-scoped exact-match replacement; not agent-usable; fuzzy matching deferred
+```
+
+### Deferred Process-Execution Capability Designs
+
+`capability.execute_command` and `capability.execute_code` are proposed V7
+capability IDs, not current runtime capabilities. Their source-level
+implementations remain inactive scaffolding: they are not registered in
+`ObjectRegistry`, are not discoverable through capability schemas, are absent
+from all default profiles, and cannot be successfully dispatched through
+`AppRuntime`.
+
+| Proposed Capability ID | Planned Category | Planned Sensitivity | Planned Grant Policy | Current Status | Intended Implementation |
+|---|---|---|---|---|---|
+| `capability.execute_command` | system | dangerous | required | implementation scaffold present; registration intentionally deferred | `service/agent/exec.rs` |
+| `capability.execute_code` | system | dangerous | required | implementation scaffold present; registration intentionally deferred | `service/agent/exec.rs` |
+
+Registration remains blocked until the repository has executable evidence for:
+
+- explicit-grant acceptance and non-granted refusal;
+- Windows and Unix shell/interpreter discovery;
+- project-root working-directory confinement;
+- timeout, child termination, and process reaping;
+- independent stdout/stderr caps without pipe deadlock;
+- truthful unsupported-platform reporting;
+- exact debug/release artifact smoke and Startup synchronization where
+  applicable.
 
 ## Coding-Agent Capabilities (Slices A-E: Registered Backend Surface)
 
@@ -134,3 +193,112 @@ CapabilityDescriptor
 - A capability must have `extra.agent_usable == true` before it can be exposed to an agent profile.
 - `extra.requires_grant == true` is deny-by-default unless runtime static policy or a persistent grant allows the call.
 - Missing registry, missing active profile, or missing runtime results in no tool exposure or an explicit tool-call error; it never falls back to hard-coded execution.
+- Source code or a `CapabilityDescriptor` alone does not make a capability
+  available. A current runtime capability must be registered in
+  `ObjectRegistry`; an unregistered design belongs in a deferred section and
+  must not appear in either registered-capability table.
+
+## Update Record: V7 Foundation Capability Inventory
+
+Status: implemented; pending commit.
+
+Scope:
+
+- Synchronize the stable capability inventory with the V7 foundation exposure
+  and registration policy.
+- Record `search_files` as agent-usable but dangerous and grant-gated, while
+  keeping it out of the default profile.
+- Record `agent_memory` as the safe V7 capability present in the default
+  profile, file mutation as registered internal runtime capability, and process
+  execution as inactive, unregistered scaffolding.
+
+Affected surfaces:
+
+- `Docs/reference/CAPABILITY_INVENTORY.md`
+
+Path/OS compatibility check:
+
+- Documentation-only update; no production path or platform behavior changes.
+- The inventory will preserve the runtime's platform-neutral registration
+  language and will not claim process-execution support on any host.
+
+Implementation steps:
+
+1. Refresh the inventory update date.
+2. Add the registered V7 capabilities to the existing agent-usable and internal
+   runtime tables according to their descriptor and default-profile policy.
+3. Add a V7 exposure-policy section and a separate deferred-design table for
+   the unregistered process-execution scaffolds.
+4. Add the rule that source code or a descriptor does not establish runtime
+   availability without `ObjectRegistry` registration.
+
+Verification:
+
+- Confirm the inventory entries match the capability descriptors, bootstrap
+  registration assertions, and default-profile seed/migration policy.
+- Run the release documentation gate.
+- Run `git diff --check` for this file.
+
+Real-run plan:
+
+- Not applicable; this update changes documentation only.
+
+Startup sync plan:
+
+- Not applicable; no application artifact is produced.
+
+Rollback/follow-up risks:
+
+- The inventory will become stale if registration, descriptor metadata, or
+  default-profile policy changes without a matching reference update.
+- Deferred process capabilities must not be moved into a registered table until
+  executable acceptance closes their platform and lifecycle risks.
+
+Changed:
+
+- Updated the inventory date for the V7 foundation capability policy.
+- Added `search_files` and `agent_memory` to the agent-usable table with their
+  distinct grant and default-profile policies.
+- Added registered `write_file` and `patch_file` capabilities to the internal
+  runtime table.
+- Added the V7 exposure policy and recorded `execute_command` and
+  `execute_code` only as inactive, unregistered scaffolding in a deferred-design
+  table.
+- Added the rule that descriptor source alone does not establish runtime
+  capability availability without `ObjectRegistry` registration.
+
+Verified:
+
+- `npm --prefix elaina-rs/Web run check:release-gate`: passed.
+- Descriptor/registration/default-profile cross-check: passed for all six V7
+  IDs, including explicit absence of process-execution registration.
+- Scoped Markdown link check: passed; this document contains no Markdown link
+  targets.
+- `git diff --check -- elaina-rs/Docs/reference/CAPABILITY_INVENTORY.md`:
+  passed with a line-ending conversion notice only.
+
+Real-run result:
+
+- Not applicable; this was a documentation-only contract synchronization.
+
+Startup sync result:
+
+- Not applicable; no application artifact was produced.
+
+Problems encountered:
+
+- The first combined patch did not match the exact existing Important Rules
+  sentence and was rejected without changing content. The update was reapplied
+  as smaller verified patches.
+
+Remaining risks/follow-up:
+
+- This reference describes matching uncommitted runtime changes and must be
+  committed with them; committing the inventory alone would make it disagree
+  with the current repository `HEAD`.
+- Process-execution registration remains blocked on the acceptance evidence
+  listed in the deferred section.
+
+Commit:
+
+- `feat(agent): harden V7 runtime foundation`

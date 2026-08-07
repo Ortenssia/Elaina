@@ -25,8 +25,8 @@
 //!
 //! The LLM can signal "I have enough context, produce final answer" by
 //! including the literal marker `##FINAL##` in its response content. The
-//! marker is stripped before appending to `messages` and the loop exits
-//! immediately.
+//! marker ends planning immediately. The planning response is not appended to
+//! `messages`, because the caller performs the single final-answer request.
 //!
 //! ## Usage
 //!
@@ -57,8 +57,17 @@ use crate::Result;
 /// Accepts a tool name (short form, without `capability.` prefix) and
 /// a JSON-serialized arguments string. Returns the result string to feed
 /// back to the LLM.
-pub type ToolDispatchFn =
-    Box<dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync>;
+pub type ToolDispatchFn = Box<dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync>;
+
+fn append_skipped_tool_results(messages: &mut Vec<Value>, tool_calls: &[Value], reason: &str) {
+    for tool_call in tool_calls {
+        messages.push(serde_json::json!({
+            "role": "tool",
+            "tool_call_id": tool_call["id"],
+            "content": reason,
+        }));
+    }
+}
 
 /// The unified agent execution runtime.
 ///
@@ -162,7 +171,7 @@ impl AgentRuntime {
         system_prompt: &str,
         messages: &mut Vec<Value>,
         tools: Option<&[Value]>,
-        dispatch_tool: &ToolDispatchFn,
+        dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
         model_route: Option<&str>,
     ) -> Result<ToolPlanningResult> {
         self.start_time = Some(Instant::now());
@@ -235,13 +244,6 @@ impl AgentRuntime {
             // Check for early-termination marker in content
             if let Some(content) = message["content"].as_str() {
                 if content.contains("##FINAL##") {
-                    // Strip the marker and append the cleaned message
-                    let cleaned = content.replace("##FINAL##", "");
-                    let mut msg = message.clone();
-                    if let Some(obj) = msg.as_object_mut() {
-                        obj.insert("content".into(), Value::String(cleaned));
-                    }
-                    messages.push(msg);
                     tracing::debug!(
                         "Agent loop early-terminated via ##FINAL## marker at {} calls",
                         self.executed_tool_calls
@@ -252,7 +254,10 @@ impl AgentRuntime {
 
             // Check for no tool calls — LLM is ready to answer
             let tool_calls = message["tool_calls"].clone();
-            if tool_calls.is_null() || tool_calls.as_array().map_or(true, |a| a.is_empty()) {
+            let Some(tool_calls) = tool_calls.as_array() else {
+                return Ok(self.build_result());
+            };
+            if tool_calls.is_empty() {
                 return Ok(self.build_result());
             }
 
@@ -260,8 +265,13 @@ impl AgentRuntime {
             messages.push(message);
 
             // Process each tool call
-            for tc in tool_calls.as_array().unwrap_or(&vec![]) {
+            for (index, tc) in tool_calls.iter().enumerate() {
                 if self.is_budget_exhausted() || self.is_iteration_ceiling_reached() {
+                    append_skipped_tool_results(
+                        messages,
+                        &tool_calls[index..],
+                        "Tool call skipped: agent tool-call budget exhausted.",
+                    );
                     break;
                 }
 
@@ -285,6 +295,11 @@ impl AgentRuntime {
                             tracing::warn!(
                                 "Agent loop: first tool '{name}' did not match required '{required}', \
                                  returning degraded result"
+                            );
+                            append_skipped_tool_results(
+                                messages,
+                                &tool_calls[index + 1..],
+                                "Tool call skipped: planning stopped after a required-first-tool policy rejection.",
                             );
                             return Ok(self.build_result());
                         }
@@ -312,14 +327,10 @@ impl AgentRuntime {
                 // Dispatch the tool call
                 let tool_result = dispatch_tool(name, args).await;
 
-                if !name.is_empty() {
-                    self.executed_tool_names.push(name.to_string());
-                    self.executed_tool_calls += 1;
-                    if tool_result_succeeded(name, &tool_result) {
-                        self.successful_tool_names.push(name.to_string());
-                    }
+                if tool_result_succeeded(name, &tool_result) {
+                    self.record_success(name);
                 } else {
-                    self.executed_tool_calls += 1;
+                    self.record_failure(name);
                 }
 
                 messages.push(serde_json::json!({
@@ -449,6 +460,22 @@ mod tests {
     }
 
     #[test]
+    fn skipped_tool_results_pair_every_remaining_call_id() {
+        let mut messages = Vec::new();
+        let tool_calls = vec![
+            serde_json::json!({ "id": "call_1" }),
+            serde_json::json!({ "id": "call_2" }),
+        ];
+
+        append_skipped_tool_results(&mut messages, &tool_calls, "budget exhausted");
+
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["tool_call_id"], "call_1");
+        assert_eq!(messages[1]["tool_call_id"], "call_2");
+        assert_eq!(messages[0]["content"], "budget exhausted");
+    }
+
+    #[test]
     fn elapsed_returns_none_before_run() {
         let rt = AgentRuntime::new(10, None, None, &[]);
         assert!(rt.elapsed().is_none());
@@ -464,10 +491,7 @@ mod tests {
     #[test]
     fn required_first_tool_stored() {
         let rt = AgentRuntime::new(10, None, Some("capability.web_search"), &[]);
-        assert_eq!(
-            rt.required_first_tool,
-            Some("capability.web_search".into())
-        );
+        assert_eq!(rt.required_first_tool, Some("capability.web_search".into()));
     }
 
     #[test]

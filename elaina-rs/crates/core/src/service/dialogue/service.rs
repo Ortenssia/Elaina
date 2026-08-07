@@ -729,6 +729,39 @@ impl DialogueService {
             };
             let tool_schemas = governed_tool_schemas_for_turn(&narrowed_tools, user_prompt);
 
+            // Shared tool-dispatch closure, bound once so the call site can
+            // select the V7 AgentRuntime loop (default) or the legacy bounded
+            // planner (`legacy_chat_runner` feature) without duplicating it.
+            let dispatch = move |name: &str, args: &str| -> BoxFuture<'static, String> {
+                let reg = registry_ref.clone();
+                let rt = runtime_ref.clone();
+                let profile = captured_profile.clone();
+                let n = name.to_string();
+                let a = args.to_string();
+                Box::pin(async move {
+                    let parsed_args: serde_json::Value =
+                        serde_json::from_str(&a).unwrap_or(serde_json::Value::Null);
+
+                    dispatch_dialogue_tool_call(reg, rt, profile, n, parsed_args).await
+                }) as BoxFuture<'static, String>
+            };
+
+            #[cfg(not(feature = "legacy_chat_runner"))]
+            let planning_result = crate::service::dialogue::chat_runner::run_agent_loop(
+                &config,
+                &self.clients,
+                &prompt.system_prompt,
+                &mut messages,
+                tool_schemas,
+                &dispatch,
+                active_model_route.as_deref(),
+                turn_budget,
+                required_first_tool,
+                &single_use_tools,
+            )
+            .await?;
+
+            #[cfg(feature = "legacy_chat_runner")]
             let planning_result =
                 crate::service::dialogue::chat_runner::prepare_agent_messages_with_tools_bounded(
                     &config,
@@ -736,19 +769,7 @@ impl DialogueService {
                     &prompt.system_prompt,
                     &mut messages,
                     tool_schemas,
-                    &move |name, args| {
-                        let reg = registry_ref.clone();
-                        let rt = runtime_ref.clone();
-                        let profile = captured_profile.clone();
-                        let n = name.to_string();
-                        let a = args.to_string();
-                        Box::pin(async move {
-                            let parsed_args: serde_json::Value =
-                                serde_json::from_str(&a).unwrap_or(serde_json::Value::Null);
-
-                            dispatch_dialogue_tool_call(reg, rt, profile, n, parsed_args).await
-                        }) as BoxFuture<'static, String>
-                    },
+                    &dispatch,
                     active_model_route.as_deref(),
                     turn_budget,
                     required_first_tool,

@@ -190,6 +190,43 @@ pub async fn prepare_agent_messages_with_tools_bounded(
     .await
 }
 
+/// V7 path: run the unified `AgentRuntime` loop instead of the legacy
+/// `run_bounded_planning`. Argument shape mirrors
+/// `prepare_agent_messages_with_tools_bounded` so the dialogue call site can
+/// switch between them behind the `legacy_chat_runner` feature. The hard
+/// iteration ceiling comes from `config.agent_runtime.max_iterations`; the
+/// per-turn budget (`max_tool_calls`) remains the tighter bound.
+pub async fn run_agent_loop(
+    config: &RuntimeConfig,
+    clients: &HashMap<String, OpenAiCompatClient>,
+    system_prompt: &str,
+    messages: &mut Vec<Value>,
+    tools: Option<&[Value]>,
+    dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
+    model_route: Option<&str>,
+    max_tool_calls: Option<u32>,
+    required_first_tool: Option<&str>,
+    single_use_tools: &[String],
+) -> Result<ToolPlanningResult> {
+    let mut runtime = crate::service::agent::runtime::AgentRuntime::new(
+        config.agent_runtime.max_iterations,
+        max_tool_calls,
+        required_first_tool,
+        single_use_tools,
+    );
+    runtime
+        .run(
+            config,
+            clients,
+            system_prompt,
+            messages,
+            tools,
+            dispatch_tool,
+            model_route,
+        )
+        .await
+}
+
 async fn run_bounded_planning(
     config: &RuntimeConfig,
     clients: &HashMap<String, OpenAiCompatClient>,

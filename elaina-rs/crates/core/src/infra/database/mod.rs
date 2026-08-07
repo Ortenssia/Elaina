@@ -1,3 +1,4 @@
+pub mod agent_memory;
 pub mod migrations;
 pub mod models;
 pub mod social_account_ledger;

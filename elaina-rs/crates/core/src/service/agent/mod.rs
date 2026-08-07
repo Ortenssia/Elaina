@@ -1,4 +1,7 @@
+pub mod agent_memory;
 pub mod capabilities;
+pub mod exec;
+pub mod file_ops;
 pub mod runtime;
 pub mod tool_adapter;
 pub mod tools;
