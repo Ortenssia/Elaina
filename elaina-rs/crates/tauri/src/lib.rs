@@ -277,14 +277,29 @@ fn get_gpu_stats_linux() -> (u32, u32, String) {
     (0, 0, "[]".to_string())
 }
 
-#[tauri::command]
-async fn get_system_stats() -> std::result::Result<String, String> {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
+#[cfg(any(target_os = "windows", test))]
+const SYSTEM_STATS_FALLBACK: &str = "0|0|0";
 
-        let script = r#"
+#[cfg(any(target_os = "windows", test))]
+async fn run_system_stats_collector<F>(collector: F) -> String
+where
+    F: FnOnce() -> String + Send + 'static,
+{
+    match tokio::task::spawn_blocking(collector).await {
+        Ok(stats) => stats,
+        Err(error) => {
+            tracing::warn!("System stats collector task failed: {error}");
+            SYSTEM_STATS_FALLBACK.to_string()
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn collect_system_stats_windows() -> String {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    let script = r#"
             $cpuCounter = Get-Counter '\Processor Information(_Total)\% Processor Utility' -ErrorAction SilentlyContinue;
             if ($cpuCounter) {
                 $cpu = [Math]::Round($cpuCounter.CounterSamples[0].CookedValue);
@@ -355,22 +370,62 @@ async fn get_system_stats() -> std::result::Result<String, String> {
             Write-Output "$cpu|$memPercent|$appMemMB|$cpuTemp|$gpu|$gpuTemp|$gpuJson"
         "#;
 
-        let mut cmd = Command::new("powershell");
-        cmd.args(&["-NoProfile", "-Command", script]);
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-Command", script]);
 
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
 
-        if let Ok(output) = cmd.output() {
-            if output.status.success() {
-                let out_str = String::from_utf8_lossy(&output.stdout);
-                let trimmed = out_str.trim().to_string();
-                if !trimmed.is_empty() {
-                    return Ok(trimmed);
-                }
+    if let Ok(output) = cmd.output() {
+        if output.status.success() {
+            let out_str = String::from_utf8_lossy(&output.stdout);
+            let trimmed = out_str.trim().to_string();
+            if !trimmed.is_empty() {
+                return trimmed;
             }
         }
-        Ok("0|0|0".to_string())
+    }
+    SYSTEM_STATS_FALLBACK.to_string()
+}
+
+#[cfg(test)]
+mod system_stats_collector_tests {
+    use super::{run_system_stats_collector, SYSTEM_STATS_FALLBACK};
+
+    #[tokio::test]
+    async fn system_stats_collector_preserves_result() {
+        let stats = run_system_stats_collector(|| "1|2|3|4|5|6|[]".to_string()).await;
+        assert_eq!(stats, "1|2|3|4|5|6|[]");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn system_stats_collector_runs_off_the_async_runtime_thread() {
+        let runtime_thread = std::thread::current().id();
+        let execution_thread = run_system_stats_collector(move || {
+            if std::thread::current().id() == runtime_thread {
+                "runtime"
+            } else {
+                "blocking"
+            }
+            .to_string()
+        })
+        .await;
+
+        assert_eq!(execution_thread, "blocking");
+    }
+
+    #[tokio::test]
+    async fn system_stats_collector_join_failure_uses_fallback() {
+        let stats = run_system_stats_collector(|| panic!("collector failure")).await;
+        assert_eq!(stats, SYSTEM_STATS_FALLBACK);
+    }
+}
+
+#[tauri::command]
+async fn get_system_stats() -> std::result::Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        return Ok(run_system_stats_collector(collect_system_stats_windows).await);
     }
 
     #[cfg(target_os = "linux")]
