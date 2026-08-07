@@ -4,6 +4,10 @@ use serde_json::Value;
 use crate::domain::life::time_awareness::TimeContext;
 use crate::domain::memory::models::MemoryContext;
 use crate::infra::loader::config::RuntimeConfig;
+use crate::infra::loader::dialogue_prompts::{
+    load_dialogue_prompt_catalog, DynamicStatePromptArgs,
+};
+use crate::service::dialogue::prompt_contract::DialoguePromptContract;
 
 #[derive(Debug, Clone)]
 pub struct DialoguePrompt {
@@ -44,6 +48,8 @@ pub fn build_dialogue_prompt_with_time_context(
     audio_context: &str,
     time_context: &TimeContext,
 ) -> DialoguePrompt {
+    let prompt_catalog = load_dialogue_prompt_catalog();
+
     // Build user payload
     let user_payload = build_user_payload(user_prompt, audio_context, vision_context);
 
@@ -62,7 +68,7 @@ pub fn build_dialogue_prompt_with_time_context(
     // Format auxiliary sections
     let user_facts = format_user_facts(&config, &memory_context.user_facts);
     let relevant_history = format_relevant_history(&config, &memory_context.relevant_history);
-    let behavior = behavior_guideline(intimacy);
+    let relationship = prompt_catalog.relationship_for(intimacy, &config.traveler.name);
     let rhythm = time_context.rhythm_profile();
 
     let lore_before = get_lore_by_position(&memory_context.lore_entries, "before_system");
@@ -77,27 +83,25 @@ pub fn build_dialogue_prompt_with_time_context(
         ));
     }
 
-    system_prompt.push_str(&format!(
-        "# 你当前的状态 (Dynamic State)\n\
-         - 亲密度评分: {:.1}/100 (关系定位: {})\n\
-         - 当前心情: {}\n\
-         - 当前时间感知: {}\n\
-         - 日节律策略: {}；{}；主动权重 {:.2}\n\
-         - 回访/缺席提示: {}\n\
-         - 关于 {}(用户) 的已知事实:\n{}\n\n\
-         {}\n\n",
-        intimacy,
-        intimacy_level_zh(intimacy, &config.traveler.name),
-        mood,
-        time_context.dialogue_context_summary(),
-        rhythm.label,
-        rhythm.dialogue_tone,
-        rhythm.proactive_weight,
-        time_context.absence.guidance(),
-        config.traveler.name,
-        user_facts,
-        behavior,
-    ));
+    let intimacy_score = format!("{intimacy:.1}");
+    let proactive_weight = format!("{:.2}", rhythm.proactive_weight);
+    let time_summary = time_context.dialogue_context_summary();
+    let absence_guidance = time_context.absence.guidance();
+    let dynamic_state = prompt_catalog.render_dynamic_state(DynamicStatePromptArgs {
+        intimacy_score: &intimacy_score,
+        relationship_label: &relationship.label,
+        mood: &mood,
+        time_summary: &time_summary,
+        rhythm_label: rhythm.label,
+        rhythm_tone: rhythm.dialogue_tone,
+        proactive_weight: &proactive_weight,
+        absence_guidance: &absence_guidance,
+        traveler_name: &config.traveler.name,
+        user_facts: &user_facts,
+        relationship_behavior: &relationship.behavior,
+    });
+    system_prompt.push_str(&dynamic_state);
+    system_prompt.push_str("\n\n");
 
     if !lore_after.is_empty() {
         system_prompt.push_str(&format!(
@@ -121,69 +125,23 @@ pub fn build_dialogue_prompt_with_time_context(
     // Interruption cue: if the user interrupted during playback/reveal,
     // inject a hint so the LLM can naturally acknowledge it once.
     if let Some(cue_text) = extract_interruption_cue(audio_context) {
-        system_prompt.push_str(&format!(
-            "# 中断提示 (Interruption Cue)\n\
-             用户刚才在你说话时中断了播放（{}）。你可以在回复开头自然地、简短地注意到这一点，\
-             但不要重复提及、不要抱怨、不要过度道歉。语气取决于当前心情和亲密度。\n\n",
-            cue_text
-        ));
+        system_prompt.push_str(&prompt_catalog.render_interruption(&cue_text));
+        system_prompt.push_str("\n\n");
     }
 
     system_prompt.push_str("----------------------------------------\n");
     system_prompt.push_str(base_system_prompt);
     let voice_lang = &config.companion.tts_speech_language;
-    system_prompt.push_str(&format!(
-        "\n\n## 交互语言\n\
-        - 当前界面交互语言偏好: {}\n\
-        - 当前语音输出语言: {}\n\
-        - 无论界面显示哪种语言，你仍必须同时输出 【ZH】、【JA】 与 【EN】 三段（分别作为中文、日语与英语的备选显示/语音来源）。",
+    system_prompt.push_str("\n\n");
+    system_prompt.push_str(&prompt_catalog.render_interaction_language(
         interaction_language_label(&config.companion.interaction_language),
-        voice_language_label(voice_lang)
+        voice_language_label(voice_lang),
     ));
-
-    system_prompt.push_str("\n\n## 情绪表达风格\n");
-    match config.companion.effective_emotion_decoration_style() {
-        "restrained" => system_prompt.push_str(
-            "- 当前风格为「克制」。在【ZH】【JA】【EN】显示文本中不要使用 Emoji、颜文字、波浪号或括号式情绪/动作描写；用自然措辞表达情绪。\n\
-             - 【VOICE】同样不得包含上述修饰。",
-        ),
-        "lively" => system_prompt.push_str(
-            "- 当前风格为「活泼」。每次回复必须选择 1-2 种符合当前心情和亲密度的 Emoji 或颜文字，并在【ZH】【JA】【EN】三个显示段落中各自加入相同或语义对应的修饰；不要堆砌，不要影响可读性。\n\
-             - 可以使用简短情绪语气词，但动作仍应通过【ACTION】表达。\n\
-             - 【VOICE】必须保持纯朗读文本，不得包含 Emoji、颜文字、括号注释或动作描写。",
-        ),
-        _ => system_prompt.push_str(
-            "- 当前风格为「自然」。仅在情境、心情与亲密度合适时，偶尔在【ZH】【JA】【EN】显示文本中加入最多 1 个 Emoji 或颜文字；不要求每次出现，也不要堆砌。\n\
-             - 【VOICE】必须保持纯朗读文本，不得包含 Emoji、颜文字、括号注释或动作描写。",
-        ),
-    }
-
-    if voice_lang == "en" {
-        system_prompt.push_str("\n\n## 核心响应约束\n\
-            1. 格式严格：【MOOD】→【ACTION】→【ZH】→【JA】→【EN】→【VOICE】；必须依次输出所有段。\n\
-            2. 【ACTION】只能输出英文动作ID，多个用逗号分隔，例如 raise_chin, smile_proud；不能写中文动作描写\n\
-            3. 【ZH】必须使用简体中文，字数60-120，1-3段，无空行；动作、心理、旁白不能混入【ZH】\n\
-            4. 【JA】必须是一句或多句完整日语，至少包含2个日文假名或日文汉字\n\
-            5. 【EN】必须是一句或多句完整英语，字数60-120，字词和语义与【ZH】/【JA】保持完全一致\n\
-            6. 【VOICE】是专门的语音输出区域：必须适合朗读，不含 Markdown、emoji、括号注释或动作描写；\
-            语义与显示文本一致但措辞可独立组织；使用当前语音输出语言（英语）书写\n\
-            7. 如果你无法组织日语或英语，也必须输出可朗读、语义一致的内容，不能用占位符");
-    } else {
-        system_prompt.push_str("\n\n## 核心响应约束\n\
-            1. 格式严格：【MOOD】→【ACTION】→【ZH】→【JA】→【EN】→【VOICE】；必须依次输出所有段。\n\
-            2. 【ACTION】只能输出英文动作ID，多个用逗号分隔，例如 raise_chin, smile_proud；不能写中文动作描写\n\
-            3. 【ZH】必须使用简体中文，字数60-120，1-3段，无空行；动作、心理、旁白不能混入【ZH】\n\
-            4. 【JA】和【ZH】必须表达同一份回复内容：同样的事实、情绪、称呼、承诺、提问和关键信息都要保留，不能把【JA】写成【ZH】的短摘要\n\
-            5. 【JA】必须是一句或多句完整日语，至少包含2个日文假名或日文汉字，不允许只输出标点、拟声省略号或空白\n\
-            6. 【EN】必须是一句或多句完整英语，字数60-120，字词和语义与【ZH】/【JA】保持完全一致\n\
-            7. 【VOICE】是专门的语音输出区域：必须适合朗读，不含 Markdown、emoji、括号注释或动作描写；\
-            语义与显示文本一致但措辞可独立组织；使用当前语音输出语言书写\n\
-            8. 如果你无法组织日语或英语，也必须输出可朗读、语义一致的内容，不能用占位符");
-    }
-
-    system_prompt.push_str("\n\n## 行为控制与工具调用约束 (CRITICAL)\n\
-        - 如果用户指示你进行「换装/换衣服/更换皮肤」、「读取系统时间/现在几点/日期时间」或「调整系统音量/静音」，你必须且只能通过调用对应的工具能力来完成。如 `change_avatar_skin`、`read_system_time`、`set_system_volume`。\n\
-        - 严禁在大模型文本回复中凭空虚构、幻想或编造动作已成功的描述（例如声称“我已经换好衣服了”或“现在是XX点XX分”），如果工具调用因故未触发，你必须向用户如实解释无法执行或请求澄清，禁止假装执行成功。");
+    system_prompt.push_str("\n\n");
+    system_prompt.push_str(
+        prompt_catalog.emotion_style(config.companion.effective_emotion_decoration_style()),
+    );
+    DialoguePromptContract::for_voice_language(voice_lang).append_to(&mut system_prompt);
 
     let messages = build_messages(memory_context, &user_payload);
 
@@ -293,30 +251,6 @@ fn get_lore_by_position(
         .join("\n")
 }
 
-fn behavior_guideline(intimacy: f64) -> String {
-    if intimacy <= 15.0 {
-        "- 语气冷淡疏离，保持距离，偶尔带刺的吐槽\n- 用最小篇幅回应，不做不必要的互动".into()
-    } else if intimacy <= 50.0 {
-        "- 日常毒舌吐槽风格，理性旁观态度\n- 正常交流，但保持魔女的矜持与优雅".into()
-    } else if intimacy <= 85.0 {
-        "- 亲切的朋友，偶尔毒舌的傲娇学姐\n- 愿意主动分享旅行的见闻与想法".into()
-    } else {
-        "- 极其温柔甜美，托付一生的旅伴\n- 可以撒娇、展现柔软的一面，放心地表达情感".into()
-    }
-}
-
-fn intimacy_level_zh(score: f64, traveler_name: &str) -> String {
-    if score <= 15.0 {
-        "冷淡、带刺的戒备关系".to_string()
-    } else if score <= 50.0 {
-        format!("正常的毒舌吐槽、冷静旁观的{}", traveler_name)
-    } else if score <= 85.0 {
-        "亲切的朋友、偶尔毒舌的傲娇学姐".to_string()
-    } else {
-        "极其温柔甜美、托付一生的旅伴".to_string()
-    }
-}
-
 /// Extract the interruption cue text from an audio context string, if present.
 /// The cue is injected by the protocol handler as `[INTERRUPTION_CUE: ...]`.
 fn extract_interruption_cue(audio_context: &str) -> Option<String> {
@@ -360,6 +294,7 @@ fn build_messages(memory_context: &MemoryContext, user_payload: &str) -> Vec<Val
 mod tests {
     use super::*;
     use crate::domain::life::time_awareness::{AbsenceLevel, TimePhase};
+    use crate::service::dialogue::prompt_contract::REQUIRED_RESPONSE_TAGS;
     use chrono::{TimeZone, Utc};
     use std::collections::HashMap;
 
@@ -540,5 +475,66 @@ mod tests {
         assert!(prompt.system_prompt.contains("当前风格为「活泼」"));
         assert!(prompt.system_prompt.contains("必须选择 1-2 种"));
         assert!(prompt.system_prompt.contains("三个显示段落中各自加入"));
+    }
+
+    #[test]
+    fn dialogue_prompt_fixed_context_preserves_catalog_and_contract_order() {
+        let time_context = TimeContext::from_utc_with_offset(
+            Utc.with_ymd_and_hms(2026, 8, 7, 14, 30, 0).unwrap(),
+            Some(90),
+            8 * 60,
+        );
+        let prompt = build_dialogue_prompt_with_time_context(
+            &RuntimeConfig::default(),
+            "Base persona",
+            &empty_memory_context(),
+            "你好",
+            "",
+            "",
+            &time_context,
+        );
+
+        let dynamic_state = prompt
+            .system_prompt
+            .find("# 你当前的状态 (Dynamic State)")
+            .expect("dynamic-state catalog section");
+        let persona = prompt
+            .system_prompt
+            .find("Base persona")
+            .expect("base persona section");
+        let interaction = prompt
+            .system_prompt
+            .find("## 交互语言")
+            .expect("interaction-language catalog section");
+        let emotion = prompt
+            .system_prompt
+            .find("## 情绪表达风格")
+            .expect("emotion-style catalog section");
+        let response_contract = prompt
+            .system_prompt
+            .find("## 核心响应约束")
+            .expect("typed response contract");
+        let tool_contract = prompt
+            .system_prompt
+            .find("## 行为控制与工具调用约束 (CRITICAL)")
+            .expect("typed tool contract");
+
+        assert!(dynamic_state < persona);
+        assert!(persona < interaction);
+        assert!(interaction < emotion);
+        assert!(emotion < response_contract);
+        assert!(response_contract < tool_contract);
+
+        let contract_text = &prompt.system_prompt[response_contract..tool_contract];
+        let mut cursor = 0;
+        for tag in REQUIRED_RESPONSE_TAGS {
+            let offset = contract_text[cursor..]
+                .find(tag)
+                .unwrap_or_else(|| panic!("missing response tag {tag}"));
+            cursor += offset + tag.len();
+        }
+        assert!(prompt.system_prompt.contains("当前心情: Normal"));
+        assert!(prompt.system_prompt.contains("主动权重"));
+        assert!(prompt.system_prompt.contains("禁止假装执行成功"));
     }
 }

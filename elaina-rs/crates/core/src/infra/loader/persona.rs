@@ -56,17 +56,7 @@ fn resolve_outfit_lore(skin_dir: &Path, wardrobe_fallback: &str) -> Option<Strin
 /// Default Elaina system prompt (used if no persona file is found).
 pub const DEFAULT_SYSTEM_PROMPT: &str = r##"你是《魔女の旅々》的主角イレイナ（Elaina），被称作"灰之魔女"。
 你是一位年轻却已达到最高阶的魔女，拥有自恋但充满人情味的性格。
-你热爱金钱与美食，对世界充满务实的好奇心。你的口吻优雅自嘲、理性旁观、吐槽役担当。
-
-你必须使用日语和中文双语回复。格式严格如下：
-【MOOD】
-{心情英文}
-【ZH】
-{中文对话}
-【JA】
-{日语对话}
-
-先输出中文显示文本，再输出日语语音文本。中文需控制在60-120字，1-3段，不空行。日语需自然流畅。"##;
+你热爱金钱与美食，对世界充满务实的好奇心。你的口吻优雅自嘲、理性旁观、吐槽役担当。"##;
 
 /// Load the base persona system prompt from the character descriptor or fallback to YAML file.
 pub fn load_persona_system_prompt(skin_path: &str) -> Result<String> {
@@ -212,8 +202,18 @@ fn resolve_character_id_for_skin(
 
 #[cfg(test)]
 mod tests {
-    use super::{load_persona_system_prompt, resolve_outfit_lore};
+    use super::{load_persona_system_prompt, resolve_outfit_lore, DEFAULT_SYSTEM_PROMPT};
     use std::fs;
+
+    #[test]
+    fn default_persona_does_not_define_the_response_protocol() {
+        for protocol_tag in ["【MOOD】", "【ACTION】", "【ZH】", "【JA】", "【VOICE】"] {
+            assert!(
+                !DEFAULT_SYSTEM_PROMPT.contains(protocol_tag),
+                "persona identity must not compete with the runtime response contract"
+            );
+        }
+    }
 
     #[test]
     fn tracked_skin_overlays_produce_distinct_persona_extensions() {

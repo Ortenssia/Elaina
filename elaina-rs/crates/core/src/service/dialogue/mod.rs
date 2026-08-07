@@ -4,6 +4,7 @@ pub mod coding_intent;
 pub mod fast_reply;
 pub mod json_parser;
 pub mod prompt_builder;
+pub mod prompt_contract;
 pub mod reply_pipeline;
 pub mod service;
 pub mod stream_runner;

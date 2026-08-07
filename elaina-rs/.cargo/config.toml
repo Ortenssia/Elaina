@@ -1,0 +1,6 @@
+[build]
+# This workspace lives on a Windows filesystem where Cargo's incremental cache
+# cannot hard-link artifacts and falls back to copying them. The copied cache
+# grew past 37 GiB, so prefer bounded reproducible builds over incremental disk
+# amplification.
+incremental = false
