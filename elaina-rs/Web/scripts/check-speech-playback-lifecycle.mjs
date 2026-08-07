@@ -33,7 +33,10 @@ import {
   acceptsVoiceTextOutcome,
   voiceTextOutcomeNotice,
 } from "../src/Service/voiceTextOutcome.ts";
-import { objectCapabilityOperationId } from "../src/Service/objectEvents.ts";
+import {
+  objectCapabilityOperationId,
+  objectOperationId,
+} from "../src/Service/objectEvents.ts";
 import {
   isProactiveRoastFollowUp,
   TIMED_ROAST_TURN_CONTEXT,
@@ -272,6 +275,46 @@ assert.equal(
     causation_id: "cmd-capability-1",
   }),
   "cmd-capability-1",
+);
+const incrementalSpeechEvents = [
+  {
+    id: "evt-start",
+    correlation_id: "speech-live",
+    payload: { capability_id: "capability.speech_synthesis" },
+  },
+  {
+    id: "evt-incremental-start",
+    payload: {
+      capability_id: "capability.speech_synthesis",
+      event: "tts_incremental_started",
+      speech_id: "speech-live",
+    },
+  },
+  {
+    id: "evt-segment",
+    correlation_id: "legacy-wrong-correlation",
+    payload: {
+      capability_id: "capability.speech_synthesis",
+      event: "tts_segment_synthesized",
+      speech_id: "speech-live",
+    },
+  },
+  {
+    id: "evt-commit",
+    payload: {
+      capability_id: "capability.speech_synthesis",
+      event: "tts_incremental_committed",
+      speech_id: "speech-live",
+    },
+  },
+];
+assert.deepEqual(
+  incrementalSpeechEvents.map(objectOperationId),
+  ["speech-live", "speech-live", "speech-live", "speech-live"],
+);
+assert.equal(
+  objectOperationId({ id: "evt-fallback", correlation_id: "speech-fallback", payload: { speech_id: "   " } }),
+  "speech-fallback",
 );
 assert.equal(isProactiveRoastFollowUp("proactive_roast"), true);
 assert.equal(isProactiveRoastFollowUp("manual_vision"), false);

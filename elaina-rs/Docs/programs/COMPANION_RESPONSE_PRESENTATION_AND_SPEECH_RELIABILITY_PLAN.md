@@ -1132,3 +1132,135 @@ Remaining risks/follow-up:
 - Foreground visual and audible acceptance remains unverified in this pass.
 
 Commit: `fix(voice): prevent speech playback when voice is disabled`.
+
+## 2026-08-07 Incremental Speech Event Identity Repair
+
+Status: **Completed**.
+
+Scope:
+
+- Restore synthesized startup greetings and all other web-canvas TTS playback
+  that currently remains stuck at `synthesizing` / `咏唱中`.
+- Preserve one speech operation identity across incremental-start, segment, and
+  incremental-commit events.
+- Add a defensive frontend identity fallback for legacy or partially scoped
+  speech events without weakening stale-speech rejection.
+
+Confirmed diagnosis:
+
+- The TTS provider successfully generated valid RIFF/WAVE segments for the
+  startup greeting, so provider synthesis is not the failing boundary.
+- Incremental lifecycle start uses the speech correlation ID, while the three
+  incremental legacy events are emitted from an unscoped event bus. Their
+  mirrored object events therefore receive unrelated event IDs even though
+  `payload.speech_id` is correct.
+- The frontend keys incremental state with those unrelated operation IDs,
+  rejects every segment and commit as stale, and never receives a playback
+  callback that can restore the visible status to `ready`.
+
+Affected surfaces:
+
+- `crates/core/src/engine/multimodal_engine.rs`
+- `Web/src/Service/objectEvents.ts`
+- `Web/scripts/check-speech-playback-lifecycle.mjs`
+- this planning and result record
+
+Path/OS compatibility check:
+
+- No path-resolution or OS-specific production behavior changes.
+- The identity contract is shared by Windows, Linux, and macOS event delivery.
+
+Implementation steps:
+
+1. Emit incremental-start, segment, and commit events through an event bus
+   scoped with the speech correlation ID and original command causation ID.
+2. Make the frontend speech operation resolver prefer a non-empty
+   `payload.speech_id`, then fall back to `correlation_id` and the event ID.
+3. Add Rust coverage for mirrored incremental event context and frontend
+   coverage proving a complete started/segment/commit sequence resolves to one
+   speech operation.
+
+Verification:
+
+- `cargo test -p elaina-core engine::multimodal_engine::tests -- --nocapture`
+- `npm --prefix Web run check:speech-lifecycle`
+- `cargo check -p elaina-core`
+- `npm --prefix Web run build`
+- `cargo build -p elaina-tauri` (debug only)
+- `git diff --check`
+
+Real-run plan:
+
+- Launch the exact rebuilt debug desktop executable with the current `web_canvas`
+  renderer and confirm the startup greeting transitions from synthesis to
+  audible playback and then back to ready.
+- Confirm both cached and newly generated segments are accepted by the same
+  speech identity.
+
+Startup sync plan:
+
+- Synchronize only the verified debug executable to repository `Startup/` and
+  record matching hashes.
+- Per the user directive on 2026-08-07, routine changes must not build or sync
+  release artifacts unless release is explicitly requested; debug verification
+  is sufficient.
+
+Rollback/follow-up risks:
+
+- The frontend fallback is limited to non-empty speech IDs already supplied by
+  the backend; turn identity checks remain unchanged.
+- Native-renderer playback is outside the observed web-canvas regression and
+  must remain behaviorally unchanged.
+
+Changed:
+
+- Incremental-start, segment-ready, and incremental-commit events now use one
+  scoped speech correlation ID and retain the original command causation ID.
+- Frontend object-event identity resolution now prefers a non-empty
+  `payload.speech_id`, with the existing correlation/event fallback preserved.
+- Rust and frontend regression coverage now assert a single operation identity
+  across the complete incremental speech sequence.
+
+Verified:
+
+- `cargo test -p elaina-core engine::multimodal_engine::tests -- --nocapture`:
+  passed, 8 tests.
+- `npm --prefix Web run check:speech-lifecycle`: passed.
+- `cargo check -p elaina-core`: passed with existing unrelated warnings.
+- `npm --prefix Web run build`: passed, including all maintained frontend
+  protocol, shell, lifecycle, release-gate, compatibility, and boundary checks.
+- `cargo build -p elaina-tauri`: debug build passed with existing unrelated
+  warnings.
+- `git diff --check`: passed with line-ending conversion notices only.
+
+Real-run result:
+
+- Provider/runtime evidence showed the affected startup greeting produced valid
+  RIFF/WAVE segments, including both cache hits and newly synthesized files.
+- A foreground audible UI run was not performed from this coding session; the
+  deterministic producer/consumer identity sequence is covered by the new
+  cross-layer tests.
+
+Startup sync result:
+
+- Synchronized only the verified debug executable to
+  `Startup/elaina-tauri-debug.exe`.
+- Built and Startup debug hashes match:
+  `A0A29E50004067971C8B68DFEA83A28918303B7810DD5487AC7FEBABE4DAC1C2`.
+- No release executable was synchronized.
+
+Problems encountered:
+
+- A release build had started under the previous default verification workflow.
+  It was terminated as soon as the user directed that routine work must be
+  debug-only; no release result is claimed.
+
+Remaining risks/follow-up:
+
+- Audible foreground acceptance of the exact startup greeting remains a manual
+  observation, although the previously broken event identities are now
+  deterministic and covered in both producer and consumer tests.
+- Routine future verification remains debug-only unless the user explicitly
+  requests a release build.
+
+Commit: `fix(voice): preserve incremental speech identity`.

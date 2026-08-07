@@ -157,8 +157,11 @@ impl MultimodalEngine {
                             segment_text,
                             duration_ms,
                         } = &completion {
-                            if active_speech.contains_key(speech_id) {
-                                event_bus.emit(AppEvent::Multimodal(
+                            if let Some(active) = active_speech.get(speech_id) {
+                                emit_scoped_speech_event(
+                                    &event_bus,
+                                    speech_id,
+                                    &active.causation_id,
                                     MultimodalEvent::TtsSegmentSynthesized {
                                         speech_id: speech_id.clone(),
                                         turn_id: turn_id.clone(),
@@ -168,7 +171,7 @@ impl MultimodalEngine {
                                         segment_text: segment_text.clone(),
                                         duration_ms: *duration_ms,
                                     },
-                                ));
+                                );
                             }
                             continue;
                         }
@@ -187,12 +190,15 @@ impl MultimodalEngine {
                                 correlation_id,
                                 causation_id,
                             } => {
-                                event_bus.emit(AppEvent::Multimodal(
+                                emit_scoped_speech_event(
+                                    &event_bus,
+                                    &speech_id,
+                                    &causation_id,
                                     MultimodalEvent::TtsIncrementalCommitted {
-                                        speech_id,
+                                        speech_id: speech_id.clone(),
                                         turn_id: turn_id.clone(),
                                     },
-                                ));
+                                );
                                 let mut payload = serde_json::json!({
                                     "capability_id": "capability.speech_synthesis",
                                     "incremental": true,
@@ -337,13 +343,16 @@ impl MultimodalEngine {
                                     .then(|| stable_speech_segments(&text))
                                     .unwrap_or_default();
                                 if incremental {
-                                    event_bus.emit(AppEvent::Multimodal(
+                                    emit_scoped_speech_event(
+                                        &event_bus,
+                                        &correlation_id,
+                                        &causation_id,
                                         MultimodalEvent::TtsIncrementalStarted {
                                             speech_id: correlation_id.clone(),
                                             turn_id: turn_id.clone(),
                                             display_text: text.clone(),
                                         },
-                                    ));
+                                    );
                                 }
 
                                 // Spawn synthesis as an independent task
@@ -930,6 +939,22 @@ fn emit_multimodal_lifecycle(
     event_bus.emit_object(event);
 }
 
+fn emit_scoped_speech_event(
+    event_bus: &EventBus,
+    speech_id: &str,
+    causation_id: &str,
+    event: MultimodalEvent,
+) {
+    event_bus
+        .with_context(
+            "engine.multimodal",
+            Some("ui.frontend".into()),
+            Some(speech_id.to_string()),
+            Some(causation_id.to_string()),
+        )
+        .emit(AppEvent::Multimodal(event));
+}
+
 fn claim_speech_completion(
     active_speech: &mut HashMap<String, ActiveSpeech>,
     completion: &SpeechCompletion,
@@ -1092,6 +1117,53 @@ mod tests {
             stable_speech_segments("第一句。第二句！最后一段"),
             vec!["第一句。", "第二句！", "最后一段"]
         );
+    }
+
+    #[tokio::test]
+    async fn incremental_speech_events_share_operation_context() {
+        let (event_bus, mut events) = EventBus::new(16);
+        let speech_id = "speech_incremental_42";
+        let causation_id = "cmd_speech_42";
+
+        for event in [
+            MultimodalEvent::TtsIncrementalStarted {
+                speech_id: speech_id.to_string(),
+                turn_id: Some("turn_42".to_string()),
+                display_text: "こんにちは。".to_string(),
+            },
+            MultimodalEvent::TtsSegmentSynthesized {
+                speech_id: speech_id.to_string(),
+                turn_id: Some("turn_42".to_string()),
+                segment_id: 0,
+                sequence: 0,
+                wav_path: "segment.wav".to_string(),
+                segment_text: "こんにちは。".to_string(),
+                duration_ms: 400,
+            },
+            MultimodalEvent::TtsIncrementalCommitted {
+                speech_id: speech_id.to_string(),
+                turn_id: Some("turn_42".to_string()),
+            },
+        ] {
+            emit_scoped_speech_event(&event_bus, speech_id, causation_id, event);
+        }
+
+        let mut mirrored = Vec::new();
+        while mirrored.len() < 3 {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(1), events.recv())
+                .await
+                .expect("incremental speech event timeout")
+                .expect("event bus closed");
+            if let AppEvent::Object(event) = event {
+                mirrored.push(event);
+            }
+        }
+
+        for event in mirrored {
+            assert_eq!(event.correlation_id.as_deref(), Some(speech_id));
+            assert_eq!(event.causation_id.as_deref(), Some(causation_id));
+            assert_eq!(event.payload["speech_id"].as_str(), Some(speech_id));
+        }
     }
 
     /// Verifies that the speech lifecycle payload includes turn_id and

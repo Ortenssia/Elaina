@@ -48,6 +48,8 @@ export const objectOperationRole = (event: ObjectEventEnvelope): ObjectOperation
 };
 
 export const objectOperationId = (event: ObjectEventEnvelope) => {
+  const speechId = event.payload?.speech_id;
+  if (typeof speechId === "string" && speechId.trim()) return speechId;
   return event.correlation_id || event.id;
 };
 
