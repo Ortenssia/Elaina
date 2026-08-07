@@ -32,6 +32,10 @@ impl ToolPlanningResult {
     }
 }
 
+fn should_skip_tool_planning(tools: Option<&[Value]>, required_first_tool: Option<&str>) -> bool {
+    required_first_tool.is_none() && tools.map_or(true, |schemas| schemas.is_empty())
+}
+
 /// Decide whether the per-turn tool-call budget is exhausted.
 ///
 /// `None` preserves the legacy `MAX_ITERATIONS`-only bound. This is the
@@ -208,6 +212,14 @@ pub async fn run_agent_loop(
     required_first_tool: Option<&str>,
     single_use_tools: &[String],
 ) -> Result<ToolPlanningResult> {
+    if should_skip_tool_planning(tools, required_first_tool) {
+        tracing::debug!(
+            planning_skipped = true,
+            "Skipping tool planner because no tools are available"
+        );
+        return Ok(ToolPlanningResult::new());
+    }
+
     let mut runtime = crate::service::agent::runtime::AgentRuntime::new(
         config.agent_runtime.max_iterations,
         max_tool_calls,
@@ -239,6 +251,14 @@ async fn run_bounded_planning(
     required_first_tool: Option<&str>,
     single_use_tools: &[String],
 ) -> Result<ToolPlanningResult> {
+    if should_skip_tool_planning(tools, required_first_tool) {
+        tracing::debug!(
+            planning_skipped = true,
+            "Skipping legacy tool planner because no tools are available"
+        );
+        return Ok(ToolPlanningResult::new());
+    }
+
     // Resolve model route from profile, fall back to reason_primary
     let route = match model_route.unwrap_or("reason_primary") {
         "reason_primary" => &config.reason_primary,
@@ -381,6 +401,127 @@ mod tests {
             provider: provider.into(),
             model: model.into(),
         }
+    }
+
+    fn unused_dispatch(_name: &str, _args: &str) -> BoxFuture<'static, String> {
+        Box::pin(async { panic!("empty-tool planning must not dispatch a tool") })
+    }
+
+    fn user_messages() -> Vec<Value> {
+        vec![serde_json::json!({
+            "role": "user",
+            "content": "hello"
+        })]
+    }
+
+    #[test]
+    fn empty_tool_planner_bypass_is_strict() {
+        let empty: Vec<Value> = Vec::new();
+        let one_tool = vec![serde_json::json!({ "type": "function" })];
+
+        assert!(should_skip_tool_planning(None, None));
+        assert!(should_skip_tool_planning(Some(&empty), None));
+        assert!(!should_skip_tool_planning(Some(&one_tool), None));
+        assert!(!should_skip_tool_planning(
+            None,
+            Some("capability.web_search")
+        ));
+        assert!(!should_skip_tool_planning(None, Some("")));
+        assert!(!should_skip_tool_planning(
+            Some(&one_tool),
+            Some("capability.web_search")
+        ));
+    }
+
+    #[tokio::test]
+    async fn empty_tool_agent_loop_skips_provider_lookup_and_preserves_messages() {
+        let config = RuntimeConfig::default();
+        let clients = HashMap::new();
+        let mut messages = user_messages();
+        let original = messages.clone();
+
+        let result = run_agent_loop(
+            &config,
+            &clients,
+            "system",
+            &mut messages,
+            None,
+            &unused_dispatch,
+            None,
+            None,
+            None,
+            &[],
+        )
+        .await
+        .expect("an empty tool set must bypass provider lookup");
+
+        assert_eq!(result, ToolPlanningResult::new());
+        assert_eq!(messages, original);
+    }
+
+    #[tokio::test]
+    async fn empty_tool_legacy_loop_skips_provider_lookup_and_preserves_messages() {
+        let config = RuntimeConfig::default();
+        let clients = HashMap::new();
+        let mut messages = user_messages();
+        let original = messages.clone();
+
+        let result = prepare_agent_messages_with_tools_bounded(
+            &config,
+            &clients,
+            "system",
+            &mut messages,
+            None,
+            &unused_dispatch,
+            None,
+            None,
+            None,
+            &[],
+        )
+        .await
+        .expect("an empty tool set must bypass legacy provider lookup");
+
+        assert_eq!(result, ToolPlanningResult::new());
+        assert_eq!(messages, original);
+    }
+
+    #[tokio::test]
+    async fn planner_bypass_rejects_required_or_nonempty_tool_turns() {
+        let config = RuntimeConfig::default();
+        let clients = HashMap::new();
+
+        let mut required_messages = user_messages();
+        assert!(run_agent_loop(
+            &config,
+            &clients,
+            "system",
+            &mut required_messages,
+            None,
+            &unused_dispatch,
+            None,
+            None,
+            Some("capability.web_search"),
+            &[],
+        )
+        .await
+        .is_err());
+
+        let tools = vec![serde_json::json!({ "type": "function" })];
+        let mut tool_messages = user_messages();
+        assert!(prepare_agent_messages_with_tools_bounded(
+            &config,
+            &clients,
+            "system",
+            &mut tool_messages,
+            Some(&tools),
+            &unused_dispatch,
+            None,
+            None,
+            None,
+            &[],
+        )
+        .await
+        .is_err());
     }
 
     #[test]
