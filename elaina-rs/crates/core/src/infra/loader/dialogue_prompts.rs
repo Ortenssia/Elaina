@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use std::sync::OnceLock;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 use serde::Deserialize;
 
@@ -164,16 +166,30 @@ impl DialoguePromptCatalog {
 
 /// Load product-tunable dialogue wording for the current turn.
 ///
-/// The runtime file is deliberately read on every call so a valid edit is
-/// visible on the next dialogue turn. Any read, parse, version, schema, or
-/// placeholder failure falls back to the embedded copy of the same tracked
-/// catalog.
-pub fn load_dialogue_prompt_catalog() -> DialoguePromptCatalog {
+/// The runtime file is checked on every call so a valid edit is visible on the
+/// next dialogue turn. Unchanged files reuse the parsed catalog, while an
+/// invalid edit retains the last known good value (or the embedded catalog on
+/// first load).
+pub fn load_dialogue_prompt_catalog() -> Arc<DialoguePromptCatalog> {
     let path = crate::infra::loader::paths::get_project_root()
         .join("Config")
         .join("prompts")
         .join("dialogue.yaml");
-    load_dialogue_prompt_catalog_from_path(&path).catalog
+
+    static LOADERS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<DialoguePromptCatalogLoader>>>> =
+        OnceLock::new();
+    let loader = {
+        let mut loaders = LOADERS
+            .get_or_init(|| Mutex::new(BTreeMap::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(
+            loaders
+                .entry(path.clone())
+                .or_insert_with(|| Arc::new(DialoguePromptCatalogLoader::new(path))),
+        )
+    };
+    loader.load().catalog
 }
 
 #[cfg(test)]
@@ -184,34 +200,180 @@ enum DialoguePromptCatalogSource {
 }
 
 struct LoadedDialoguePromptCatalog {
-    catalog: DialoguePromptCatalog,
+    catalog: Arc<DialoguePromptCatalog>,
     #[cfg(test)]
     source: DialoguePromptCatalogSource,
 }
 
-fn load_dialogue_prompt_catalog_from_path(path: &Path) -> LoadedDialoguePromptCatalog {
-    let runtime = std::fs::read_to_string(path)
-        .map_err(AppError::from)
-        .and_then(|content| parse_and_validate_catalog(&content));
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DialoguePromptFileStamp {
+    Present {
+        length: u64,
+        modified: Option<SystemTime>,
+    },
+    Unavailable {
+        kind: ErrorKind,
+        raw_os_error: Option<i32>,
+    },
+}
 
-    match runtime {
-        Ok(catalog) => LoadedDialoguePromptCatalog {
-            catalog,
-            #[cfg(test)]
-            source: DialoguePromptCatalogSource::Runtime,
+fn dialogue_prompt_file_stamp(path: &Path) -> DialoguePromptFileStamp {
+    match std::fs::metadata(path) {
+        Ok(metadata) => DialoguePromptFileStamp::Present {
+            length: metadata.len(),
+            modified: metadata.modified().ok(),
         },
-        Err(error) => {
+        Err(error) => DialoguePromptFileStamp::Unavailable {
+            kind: error.kind(),
+            raw_os_error: error.raw_os_error(),
+        },
+    }
+}
+
+struct DialoguePromptCacheState {
+    catalog: Option<Arc<DialoguePromptCatalog>>,
+    #[cfg(test)]
+    source: DialoguePromptCatalogSource,
+    accepted_stamp: Option<DialoguePromptFileStamp>,
+    failed_stamp: Option<DialoguePromptFileStamp>,
+    warned_transient_stamp: Option<DialoguePromptFileStamp>,
+    parse_attempts: usize,
+}
+
+impl Default for DialoguePromptCacheState {
+    fn default() -> Self {
+        Self {
+            catalog: None,
+            #[cfg(test)]
+            source: DialoguePromptCatalogSource::EmbeddedFallback,
+            accepted_stamp: None,
+            failed_stamp: None,
+            warned_transient_stamp: None,
+            parse_attempts: 0,
+        }
+    }
+}
+
+struct DialoguePromptCatalogLoader {
+    path: PathBuf,
+    state: Mutex<DialoguePromptCacheState>,
+}
+
+impl DialoguePromptCatalogLoader {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            state: Mutex::new(DialoguePromptCacheState::default()),
+        }
+    }
+
+    fn load(&self) -> LoadedDialoguePromptCatalog {
+        self.load_with_reader(|path| std::fs::read_to_string(path))
+    }
+
+    fn load_with_reader(
+        &self,
+        read: impl FnOnce(&Path) -> std::io::Result<String>,
+    ) -> LoadedDialoguePromptCatalog {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let stamp_before = dialogue_prompt_file_stamp(&self.path);
+
+        if state.accepted_stamp.as_ref() == Some(&stamp_before)
+            || state.failed_stamp.as_ref() == Some(&stamp_before)
+        {
+            return loaded_catalog_from_state(&mut state);
+        }
+
+        let runtime = read(&self.path);
+        let stamp_after = dialogue_prompt_file_stamp(&self.path);
+        if stamp_before != stamp_after {
             tracing::warn!(
-                path = %path.display(),
-                error = %error,
-                "Dialogue prompt catalog is unavailable or invalid; using embedded defaults"
+                path = %self.path.display(),
+                "Dialogue prompt catalog changed while being read; retaining last known good value"
             );
-            LoadedDialoguePromptCatalog {
-                catalog: embedded_dialogue_prompt_catalog().clone(),
+            return loaded_catalog_from_state(&mut state);
+        }
+
+        let content = match runtime {
+            Ok(content) => {
+                state.warned_transient_stamp = None;
+                content
+            }
+            Err(error) => {
+                let stable_failure = error.kind() == ErrorKind::InvalidData
+                    || matches!(&stamp_before, DialoguePromptFileStamp::Unavailable { .. });
+                if stable_failure {
+                    tracing::warn!(
+                        path = %self.path.display(),
+                        error = %error,
+                        "Dialogue prompt catalog is unavailable or invalid; retaining last known good value"
+                    );
+                    state.failed_stamp = Some(stamp_before);
+                } else {
+                    if state.warned_transient_stamp.as_ref() != Some(&stamp_before) {
+                        tracing::warn!(
+                            path = %self.path.display(),
+                            error = %error,
+                            "Dialogue prompt catalog could not be read; will retry on the next turn"
+                        );
+                    }
+                    state.warned_transient_stamp = Some(stamp_before);
+                }
+                return loaded_catalog_from_state(&mut state);
+            }
+        };
+
+        state.parse_attempts += 1;
+        let runtime = parse_and_validate_catalog(&content);
+        match runtime {
+            Ok(catalog) => {
+                let catalog = Arc::new(catalog);
+                state.catalog = Some(Arc::clone(&catalog));
                 #[cfg(test)]
-                source: DialoguePromptCatalogSource::EmbeddedFallback,
+                {
+                    state.source = DialoguePromptCatalogSource::Runtime;
+                }
+                state.accepted_stamp = Some(stamp_before);
+                state.failed_stamp = None;
+                state.warned_transient_stamp = None;
+                LoadedDialoguePromptCatalog {
+                    catalog,
+                    #[cfg(test)]
+                    source: DialoguePromptCatalogSource::Runtime,
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    path = %self.path.display(),
+                    error = %error,
+                    "Dialogue prompt catalog is unavailable or invalid; retaining last known good value"
+                );
+                state.failed_stamp = Some(stamp_before);
+                loaded_catalog_from_state(&mut state)
             }
         }
+    }
+
+    #[cfg(test)]
+    fn parse_attempts(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .parse_attempts
+    }
+}
+
+fn loaded_catalog_from_state(state: &mut DialoguePromptCacheState) -> LoadedDialoguePromptCatalog {
+    let catalog = state
+        .catalog
+        .get_or_insert_with(|| Arc::new(embedded_dialogue_prompt_catalog().clone()));
+    LoadedDialoguePromptCatalog {
+        catalog: Arc::clone(catalog),
+        #[cfg(test)]
+        source: state.source,
     }
 }
 
@@ -447,16 +609,25 @@ mod tests {
         let path = temporary_catalog_path("hot_reload");
         let first = EMBEDDED_DIALOGUE_PROMPTS.replace("当前心情", "第一次加载的心情");
         fs::write(&path, first).expect("write first prompt override");
+        let loader = DialoguePromptCatalogLoader::new(path.clone());
 
-        let loaded = load_dialogue_prompt_catalog_from_path(&path);
+        let loaded = loader.load();
         assert_eq!(loaded.source, DialoguePromptCatalogSource::Runtime);
         assert!(loaded.catalog.dynamic_state.contains("第一次加载的心情"));
+        let unchanged = loader.load();
+        assert!(Arc::ptr_eq(&loaded.catalog, &unchanged.catalog));
+        assert_eq!(loader.parse_attempts(), 1);
 
-        let second = EMBEDDED_DIALOGUE_PROMPTS.replace("当前心情", "第二次加载的心情");
+        let second = EMBEDDED_DIALOGUE_PROMPTS.replace("当前心情", "第二次加载且长度不同的心情");
         fs::write(&path, second).expect("write second prompt override");
-        let reloaded = load_dialogue_prompt_catalog_from_path(&path);
+        let reloaded = loader.load();
         assert_eq!(reloaded.source, DialoguePromptCatalogSource::Runtime);
-        assert!(reloaded.catalog.dynamic_state.contains("第二次加载的心情"));
+        assert!(reloaded
+            .catalog
+            .dynamic_state
+            .contains("第二次加载且长度不同的心情"));
+        assert!(!Arc::ptr_eq(&loaded.catalog, &reloaded.catalog));
+        assert_eq!(loader.parse_attempts(), 2);
 
         fs::remove_dir_all(path.parent().expect("temporary parent"))
             .expect("remove temporary prompt directory");
@@ -465,7 +636,8 @@ mod tests {
     #[test]
     fn dialogue_prompt_missing_or_malformed_runtime_catalog_falls_back() {
         let path = temporary_catalog_path("fallback");
-        let missing = load_dialogue_prompt_catalog_from_path(&path);
+        let loader = DialoguePromptCatalogLoader::new(path.clone());
+        let missing = loader.load();
         assert_eq!(
             missing.source,
             DialoguePromptCatalogSource::EmbeddedFallback
@@ -473,7 +645,7 @@ mod tests {
 
         fs::write(&path, "version: 1\ndynamic_state: [broken")
             .expect("write malformed prompt override");
-        let malformed = load_dialogue_prompt_catalog_from_path(&path);
+        let malformed = loader.load();
         assert_eq!(
             malformed.source,
             DialoguePromptCatalogSource::EmbeddedFallback
@@ -482,6 +654,182 @@ mod tests {
             malformed.catalog.dynamic_state,
             embedded_dialogue_prompt_catalog().dynamic_state
         );
+        assert!(Arc::ptr_eq(&missing.catalog, &malformed.catalog));
+        assert_eq!(loader.parse_attempts(), 1);
+        let repeated = loader.load();
+        assert!(Arc::ptr_eq(&malformed.catalog, &repeated.catalog));
+        assert_eq!(loader.parse_attempts(), 1);
+
+        fs::remove_dir_all(path.parent().expect("temporary parent"))
+            .expect("remove temporary prompt directory");
+    }
+
+    #[test]
+    fn dialogue_prompt_missing_file_recovers_when_created() {
+        let path = temporary_catalog_path("missing_recovery");
+        let loader = DialoguePromptCatalogLoader::new(path.clone());
+        let missing = loader.load();
+        assert_eq!(
+            missing.source,
+            DialoguePromptCatalogSource::EmbeddedFallback
+        );
+
+        fs::write(
+            &path,
+            EMBEDDED_DIALOGUE_PROMPTS.replace("当前心情", "文件创建后恢复的心情"),
+        )
+        .expect("create prompt override after missing load");
+        let recovered = loader.load();
+        assert_eq!(recovered.source, DialoguePromptCatalogSource::Runtime);
+        assert!(recovered
+            .catalog
+            .dynamic_state
+            .contains("文件创建后恢复的心情"));
+        assert_eq!(loader.parse_attempts(), 1);
+
+        fs::remove_dir_all(path.parent().expect("temporary parent"))
+            .expect("remove temporary prompt directory");
+    }
+
+    #[test]
+    fn dialogue_prompt_transient_read_error_retries_same_stamp() {
+        let path = temporary_catalog_path("transient_read");
+        fs::write(
+            &path,
+            EMBEDDED_DIALOGUE_PROMPTS.replace("当前心情", "读取恢复后的心情"),
+        )
+        .expect("write prompt override");
+        let loader = DialoguePromptCatalogLoader::new(path.clone());
+
+        let unavailable = loader.load_with_reader(|_| {
+            Err(std::io::Error::new(
+                ErrorKind::PermissionDenied,
+                "simulated temporary sharing violation",
+            ))
+        });
+        assert_eq!(
+            unavailable.source,
+            DialoguePromptCatalogSource::EmbeddedFallback
+        );
+        assert_eq!(loader.parse_attempts(), 0);
+
+        let recovered = loader.load();
+        assert_eq!(recovered.source, DialoguePromptCatalogSource::Runtime);
+        assert!(recovered.catalog.dynamic_state.contains("读取恢复后的心情"));
+        assert_eq!(loader.parse_attempts(), 1);
+
+        fs::remove_dir_all(path.parent().expect("temporary parent"))
+            .expect("remove temporary prompt directory");
+    }
+
+    #[test]
+    fn dialogue_prompt_invalid_refresh_retains_last_known_good() {
+        let path = temporary_catalog_path("last_known_good");
+        let valid = EMBEDDED_DIALOGUE_PROMPTS.replace("当前心情", "稳定版本的心情");
+        fs::write(&path, valid).expect("write valid prompt override");
+        let loader = DialoguePromptCatalogLoader::new(path.clone());
+        let initial = loader.load();
+        assert_eq!(initial.source, DialoguePromptCatalogSource::Runtime);
+
+        fs::write(&path, "version: 1\ndynamic_state: [temporarily broken")
+            .expect("write invalid prompt override");
+        let retained = loader.load();
+        assert_eq!(retained.source, DialoguePromptCatalogSource::Runtime);
+        assert!(Arc::ptr_eq(&initial.catalog, &retained.catalog));
+        assert!(retained.catalog.dynamic_state.contains("稳定版本的心情"));
+        assert_eq!(loader.parse_attempts(), 2);
+
+        let repeated = loader.load();
+        assert!(Arc::ptr_eq(&retained.catalog, &repeated.catalog));
+        assert_eq!(loader.parse_attempts(), 2);
+
+        let repaired = EMBEDDED_DIALOGUE_PROMPTS.replace("当前心情", "修复后且长度明显不同的心情");
+        fs::write(&path, repaired).expect("repair prompt override");
+        let refreshed = loader.load();
+        assert_eq!(refreshed.source, DialoguePromptCatalogSource::Runtime);
+        assert!(refreshed
+            .catalog
+            .dynamic_state
+            .contains("修复后且长度明显不同的心情"));
+        assert_eq!(loader.parse_attempts(), 3);
+
+        fs::remove_dir_all(path.parent().expect("temporary parent"))
+            .expect("remove temporary prompt directory");
+    }
+
+    #[test]
+    fn dialogue_prompt_cache_is_path_scoped() {
+        let first_path = temporary_catalog_path("path_a");
+        let second_path = temporary_catalog_path("path_b");
+        fs::write(
+            &first_path,
+            EMBEDDED_DIALOGUE_PROMPTS.replace("当前心情", "路径甲的心情"),
+        )
+        .expect("write first path");
+        fs::write(
+            &second_path,
+            EMBEDDED_DIALOGUE_PROMPTS.replace("当前心情", "路径乙且长度不同的心情"),
+        )
+        .expect("write second path");
+
+        let first_loader = DialoguePromptCatalogLoader::new(first_path.clone());
+        let second_loader = DialoguePromptCatalogLoader::new(second_path.clone());
+        let first = first_loader.load();
+        let second = second_loader.load();
+        assert!(first.catalog.dynamic_state.contains("路径甲的心情"));
+        assert!(second
+            .catalog
+            .dynamic_state
+            .contains("路径乙且长度不同的心情"));
+        assert!(!Arc::ptr_eq(&first.catalog, &second.catalog));
+
+        fs::remove_dir_all(first_path.parent().expect("first temporary parent"))
+            .expect("remove first temporary prompt directory");
+        fs::remove_dir_all(second_path.parent().expect("second temporary parent"))
+            .expect("remove second temporary prompt directory");
+    }
+
+    #[test]
+    fn dialogue_prompt_concurrent_refresh_parses_once() {
+        let path = temporary_catalog_path("concurrent");
+        fs::write(
+            &path,
+            EMBEDDED_DIALOGUE_PROMPTS.replace("当前心情", "并发刷新前的心情"),
+        )
+        .expect("write concurrent prompt override");
+        let loader = Arc::new(DialoguePromptCatalogLoader::new(path.clone()));
+        let initial = loader.load();
+        assert_eq!(loader.parse_attempts(), 1);
+
+        fs::write(
+            &path,
+            EMBEDDED_DIALOGUE_PROMPTS.replace("当前心情", "并发刷新后且长度不同的心情"),
+        )
+        .expect("refresh concurrent prompt override");
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let handles = (0..8)
+            .map(|_| {
+                let loader = Arc::clone(&loader);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    loader.load().catalog
+                })
+            })
+            .collect::<Vec<_>>();
+        let catalogs = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("join concurrent loader"))
+            .collect::<Vec<_>>();
+
+        assert_eq!(loader.parse_attempts(), 2);
+        assert!(!Arc::ptr_eq(&initial.catalog, &catalogs[0]));
+        assert!(catalogs[0]
+            .dynamic_state
+            .contains("并发刷新后且长度不同的心情"));
+        for catalog in &catalogs[1..] {
+            assert!(Arc::ptr_eq(&catalogs[0], catalog));
+        }
 
         fs::remove_dir_all(path.parent().expect("temporary parent"))
             .expect("remove temporary prompt directory");
