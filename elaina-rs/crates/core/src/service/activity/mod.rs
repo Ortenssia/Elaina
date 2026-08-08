@@ -1,115 +1,20 @@
-//! Activity orchestration service.
-//!
-//! The `ActivityService` provides the high-level API for creating,
-//! managing, and driving Activity instances. It coordinates the
-//! engine, store, random provider, and lifecycle.
+//! Activity application abilities: cartridges and action parsing.
 
 pub mod builtin;
 pub mod parser;
 pub mod trpg;
 pub mod werewolf;
 
-use std::sync::Arc;
-
-use crate::domain::activity::{ActionSchema, ActivityInstanceId, Cartridge, RandomProvider};
-use crate::engine::activity::ActivityEngine;
-use crate::interface::{ActivityStore, BranchRecord};
-
-/// High-level service for Activity lifecycle and action processing.
-pub struct ActivityService {
-    store: Arc<dyn ActivityStore>,
-    random_provider: Arc<dyn RandomProvider>,
-}
-
-impl ActivityService {
-    /// Create a new activity service backed by the given store.
-    pub fn new(store: Arc<dyn ActivityStore>, random_provider: Arc<dyn RandomProvider>) -> Self {
-        Self {
-            store,
-            random_provider,
-        }
-    }
-
-    /// Create a new Activity instance with the given cartridge.
-    pub fn create_activity(
-        &self,
-        instance_id: impl Into<ActivityInstanceId>,
-        cartridge: Box<dyn Cartridge>,
-    ) -> crate::Result<ActivityEngine> {
-        let instance_id = instance_id.into();
-        let main_branch_id =
-            crate::domain::activity::BranchId::new(format!("{}.main", instance_id.as_str()));
-
-        let mut engine = ActivityEngine::new(
-            instance_id,
-            main_branch_id,
-            cartridge,
-            self.store.clone(),
-            self.random_provider.clone(),
-        );
-
-        engine.initialize()?;
-
-        // Transition to lobby after initialization
-        engine.transition_lifecycle("lobby")?;
-
-        Ok(engine)
-    }
-
-    /// Load an existing Activity instance for resume or inspection.
-    pub fn load_activity(
-        &self,
-        instance_id: impl Into<ActivityInstanceId>,
-        cartridge: Box<dyn Cartridge>,
-    ) -> crate::Result<ActivityEngine> {
-        let instance_id = instance_id.into();
-        let main_branch_id =
-            crate::domain::activity::BranchId::new(format!("{}.main", instance_id.as_str()));
-
-        let mut engine = ActivityEngine::new(
-            instance_id,
-            main_branch_id,
-            cartridge,
-            self.store.clone(),
-            self.random_provider.clone(),
-        );
-
-        engine.load()?;
-        Ok(engine)
-    }
-
-    /// Get the action schemas declared by a cartridge.
-    pub fn cartridge_schemas(&self, cartridge: &dyn Cartridge) -> Vec<ActionSchema> {
-        cartridge.action_schemas()
-    }
-
-    /// Check whether an instance exists and its state.
-    pub fn instance_status(&self, instance_id: &str) -> crate::Result<Option<String>> {
-        let instance = self.store.get_instance(instance_id)?;
-        Ok(instance.map(|i| i.lifecycle_state))
-    }
-
-    /// List all branches for an instance.
-    pub fn instance_branches(&self, instance_id: &str) -> crate::Result<Vec<BranchRecord>> {
-        self.store.get_instance_branches(instance_id)
-    }
-
-    /// Verify event chain integrity for a branch.
-    pub fn verify_chain(&self, branch_id: &str, from: i64) -> crate::Result<Vec<String>> {
-        self.store.verify_event_chain(branch_id, from)
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::domain::activity::{
-        ActionIntent, ActionSchema, ActionWindow, ActionWindowChange, CartridgeId,
-        MembershipPolicy, RandomRequest, StateEnvelope, TransitionInput, TransitionOutput,
-        WindowChangeKind, WindowMode,
+        ActionIntent, ActionSchema, ActionWindow, ActionWindowChange, Cartridge, CartridgeId,
+        MembershipPolicy, RandomProvider, RandomRequest, StateEnvelope, TransitionInput,
+        TransitionOutput, WindowChangeKind, WindowMode,
     };
-    use crate::engine::activity::{ProcessActionResult, SeededRandomProvider};
+    use crate::engine::activity::{ActivityService, ProcessActionResult, SeededRandomProvider};
     use crate::infra::database::sqlite_activity::SqliteActivityRepository;
+    use crate::interface::ActivityStore;
     use std::sync::Arc;
 
     /// Minimal test cartridge — uses simultaneous sealed window so the

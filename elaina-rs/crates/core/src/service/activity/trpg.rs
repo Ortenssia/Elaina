@@ -704,10 +704,9 @@ fn enum_payload_schema(field: &str, values: &[&str]) -> serde_json::Value {
 mod tests {
     use super::*;
     use crate::domain::activity::ActionIntent;
-    use crate::engine::activity::{ProcessActionResult, ReplayRandomProvider};
+    use crate::engine::activity::{ActivityService, ProcessActionResult, ReplayRandomProvider};
     use crate::infra::database::sqlite_activity::SqliteActivityRepository;
     use crate::interface::ActivityStore;
-    use crate::service::activity::ActivityService;
     use std::sync::Arc;
 
     fn engine_with_roll(id: &str, raw_roll: u64) -> crate::engine::activity::ActivityEngine {

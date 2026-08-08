@@ -11,7 +11,7 @@ use crate::domain::activity::{
     RandomProvider,
 };
 use crate::engine::activity::{
-    CsprngRandomProvider, EffectProcessor, ProcessActionResult, ProjectionEngine,
+    ActivityService, CsprngRandomProvider, EffectProcessor, ProcessActionResult, ProjectionEngine,
 };
 use crate::interface::command::AppCommand;
 use crate::interface::{new_protocol_id, AuditRecord, CommandKind};
@@ -19,7 +19,6 @@ use crate::service::activity::builtin::{
     resolve_builtin_cartridge, resolve_builtin_cartridge_for_creation,
 };
 use crate::service::activity::werewolf::WerewolfCartridge;
-use crate::service::activity::ActivityService;
 use crate::service::god::{GodExecutionResult, GodService};
 use crate::service::migration::{LegacyGameSessionSnapshot, LegacyImportService};
 use crate::{AppError, Result};

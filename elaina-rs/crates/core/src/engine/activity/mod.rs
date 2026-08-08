@@ -25,6 +25,7 @@ mod engine;
 mod projection;
 mod prompt;
 mod randomness;
+mod service;
 #[cfg(test)]
 mod test_cartridges;
 mod window;
@@ -36,3 +37,4 @@ pub use prompt::{
     AssembledPrompt, PromptAssembler, PromptAssemblyTrace, PromptBudget, PromptComponent,
 };
 pub use randomness::{CsprngRandomProvider, ReplayRandomProvider, SeededRandomProvider};
+pub use service::ActivityService;

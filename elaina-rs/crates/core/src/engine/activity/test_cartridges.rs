@@ -288,7 +288,7 @@ fn run_consistency_test(
     let random: Arc<SeededRandomProvider> = Arc::new(SeededRandomProvider::new(42));
 
     let mut engine = {
-        let s = crate::service::activity::ActivityService::new(store.clone(), random.clone());
+        let s = crate::engine::activity::ActivityService::new(store.clone(), random.clone());
         let e = s.create_activity(instance_id, cartridge).expect("create");
         e.transition_lifecycle("running").expect("transition");
         e
@@ -353,7 +353,7 @@ fn consistency_effects_cartridge_requests_effects() {
     let random: Arc<SeededRandomProvider> = Arc::new(SeededRandomProvider::new(42));
 
     let mut engine = {
-        let s = crate::service::activity::ActivityService::new(store.clone(), random.clone());
+        let s = crate::engine::activity::ActivityService::new(store.clone(), random.clone());
         let e = s
             .create_activity("consistency_effects", Box::new(EffectsCartridge))
             .unwrap();
@@ -386,7 +386,7 @@ fn consistency_replay_produces_same_hashes() {
     let random: Arc<SeededRandomProvider> = Arc::new(SeededRandomProvider::new(42));
 
     let mut engine1 = {
-        let s = crate::service::activity::ActivityService::new(store.clone(), random.clone());
+        let s = crate::engine::activity::ActivityService::new(store.clone(), random.clone());
         let e = s
             .create_activity("consistency_hash", Box::new(CounterCartridge::new(1)))
             .unwrap();
@@ -410,7 +410,7 @@ fn consistency_replay_produces_same_hashes() {
 
     // Create a fresh engine and replay
     let mut engine2 = {
-        let s = crate::service::activity::ActivityService::new(store.clone(), random.clone());
+        let s = crate::engine::activity::ActivityService::new(store.clone(), random.clone());
         let e = s
             .load_activity("consistency_hash", Box::new(CounterCartridge::new(1)))
             .unwrap();
@@ -489,7 +489,7 @@ fn consistency_branch_creation_and_fork() {
     let random: Arc<SeededRandomProvider> = Arc::new(SeededRandomProvider::new(42));
 
     let mut engine = {
-        let s = crate::service::activity::ActivityService::new(store.clone(), random.clone());
+        let s = crate::engine::activity::ActivityService::new(store.clone(), random.clone());
         let e = s
             .create_activity("branch_test", Box::new(CounterCartridge::new(1)))
             .unwrap();
