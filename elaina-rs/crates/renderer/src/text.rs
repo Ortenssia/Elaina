@@ -683,8 +683,8 @@ fn stroke(width: f32) -> tiny_skia::Stroke {
 #[cfg(feature = "platform")]
 pub fn rasterize_mood_overlay(face_bounds: [f32; 4], mood: &str) -> Option<BubbleBitmap> {
     use tiny_skia::{
-        FillRule, GradientStop, LineCap, Paint, PathBuilder, Pixmap, RadialGradient, Shader,
-        SpreadMode, Stroke, Transform,
+        FillRule, GradientStop, LineCap, Paint, PathBuilder, Pixmap, RadialGradient, SpreadMode,
+        Stroke, Transform,
     };
 
     let [fx, fy, fw, fh] = face_bounds;
