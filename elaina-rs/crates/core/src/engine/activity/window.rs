@@ -215,11 +215,6 @@ impl ActionWindowManager {
     pub fn is_idle(&self) -> bool {
         self.windows.is_empty()
     }
-
-    /// Number of currently active windows.
-    pub fn active_count(&self) -> usize {
-        self.windows.len()
-    }
 }
 
 impl Default for ActionWindowManager {
@@ -333,9 +328,9 @@ mod tests {
         let mut mgr = ActionWindowManager::new();
         mgr.initialize(vec![make_window("w1", WindowMode::Sequential, vec!["a"])]);
 
-        assert_eq!(mgr.active_count(), 1);
+        assert!(!mgr.is_idle());
         mgr.apply_changes(vec![ActionWindowChange::new("w1", WindowChangeKind::Close)]);
-        assert_eq!(mgr.active_count(), 0);
+        assert!(mgr.is_idle());
     }
 
     #[test]

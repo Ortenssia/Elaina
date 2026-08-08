@@ -64,7 +64,7 @@ impl GodParser {
 
                 // Find matching closing delimiter
                 let mut depth = 1i32;
-                let mut cmd_start = i;
+                let cmd_start = i;
                 let mut cmd_end = len;
                 let mut has_nesting = false;
 

@@ -187,7 +187,9 @@ pub(crate) fn sync_app_context_config(state: &ManagedAppState) -> Result<(), Str
     #[cfg(feature = "native-renderer")]
     let committed_layout = new_config.companion.presentation_layout.clone();
 
-    let mut state = state.lock().map_err(|e| format!("Lock poisoned: {e}"))?;
+    let state = state.lock().map_err(|e| format!("Lock poisoned: {e}"))?;
+    #[cfg(feature = "native-renderer")]
+    let mut state = state;
     {
         if let Some(ctx) = state.app_context.as_ref() {
             let mut guard = ctx

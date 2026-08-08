@@ -97,8 +97,7 @@ impl ProjectionEngine {
 mod tests {
     use super::*;
     use crate::domain::activity::{
-        ActionId, ActionIntent, ActionWindowChange, BranchId, LogicalTime, ValidatedAction,
-        VisibilityScope,
+        ActionId, ActionIntent, BranchId, LogicalTime, ValidatedAction, VisibilityScope,
     };
 
     fn make_event(

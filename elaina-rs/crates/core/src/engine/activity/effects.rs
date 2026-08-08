@@ -10,8 +10,6 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
-
 use crate::domain::activity::EffectRequest;
 use crate::infra::database::{ActivityStore, EffectRecord};
 
@@ -77,7 +75,6 @@ impl EffectProcessor {
         effect: &EffectRequest,
         execute_fn: impl Fn(&EffectRequest) -> std::result::Result<serde_json::Value, String>,
     ) -> crate::Result<EffectStatus> {
-        let now = Utc::now().to_rfc3339();
         self.store
             .update_effect_status(&effect.id.as_str(), "running", None, None)?;
 
@@ -106,7 +103,6 @@ impl EffectProcessor {
 
     /// Mark an effect as paused (for human takeover).
     pub fn pause_effect(&self, effect_id: &str) -> crate::Result<()> {
-        let now = Utc::now().to_rfc3339();
         self.store
             .update_effect_status(effect_id, "paused", None, None)?;
         Ok(())
@@ -115,7 +111,6 @@ impl EffectProcessor {
     /// Retry a failed or paused effect.
     pub fn retry_effect(&self, effect_id: &str) -> crate::Result<()> {
         // Reset to pending so the executor picks it up again
-        let now = Utc::now().to_rfc3339();
         self.store
             .update_effect_status(effect_id, "pending", None, None)?;
         Ok(())
@@ -123,7 +118,6 @@ impl EffectProcessor {
 
     /// Cancel a pending or running effect.
     pub fn cancel_effect(&self, effect_id: &str) -> crate::Result<()> {
-        let now = Utc::now().to_rfc3339();
         self.store
             .update_effect_status(effect_id, "cancelled", None, Some("cancelled by user"))?;
         Ok(())

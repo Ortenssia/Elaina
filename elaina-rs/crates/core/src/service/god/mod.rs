@@ -362,7 +362,6 @@ mod tests {
     use super::*;
     use crate::domain::activity::{
         ActionSchema, ActionWindow, CartridgeId, MembershipPolicy, StateEnvelope, TransitionOutput,
-        WindowMode,
     };
     use crate::infra::database::{sqlite_activity::SqliteActivityRepository, BranchRecord};
 

@@ -11,7 +11,7 @@
 //! 5. Ambiguous/high-risk: return for preview + confirmation
 //! 6. Re-validate through cartridge before commit
 
-use crate::domain::activity::{ActionIntent, ActionSchema, ParticipantId, ValidatedAction};
+use crate::domain::activity::{ActionIntent, ActionSchema, ParticipantId};
 
 /// Risk classification for a parsed action.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,7 +175,7 @@ If the input is not a valid action, respond with: {{ "error": "explanation" }}
         user_input: &str,
         legal_schemas: &[ActionSchema],
         participant: &ParticipantId,
-        visible_context: &str,
+        _visible_context: &str,
     ) -> Option<ParseResult> {
         let input_lower = user_input.to_lowercase().trim().to_string();
 

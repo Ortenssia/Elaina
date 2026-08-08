@@ -16,11 +16,10 @@ use std::sync::Arc;
 
 use crate::domain::activity::{
     ActionIntent, ActionSchema, ActionWindow, ActionWindowChange, Cartridge, CartridgeId, EffectId,
-    EffectRequest, MembershipPolicy, ParticipantId, RandomResult, StateEnvelope, TransitionInput,
-    TransitionOutput, VisibilityScope, WindowChangeKind, WindowMode,
+    EffectRequest, MembershipPolicy, ParticipantId, StateEnvelope, TransitionInput,
+    TransitionOutput, WindowChangeKind, WindowMode,
 };
-use crate::domain::activity::{GodIntent, GodRisk, TerminalResult};
-use crate::engine::activity::{ActivityEngine, ProcessActionResult, SeededRandomProvider};
+use crate::engine::activity::{ProcessActionResult, SeededRandomProvider};
 use crate::infra::database::{sqlite_activity::SqliteActivityRepository, ActivityStore};
 
 // ── CounterCartridge ──────────────────────────────────────────────
@@ -289,7 +288,7 @@ fn run_consistency_test(
 
     let mut engine = {
         let s = crate::service::activity::ActivityService::new(store.clone(), random.clone());
-        let mut e = s.create_activity(instance_id, cartridge).expect("create");
+        let e = s.create_activity(instance_id, cartridge).expect("create");
         e.transition_lifecycle("running").expect("transition");
         e
     };
@@ -354,7 +353,7 @@ fn consistency_effects_cartridge_requests_effects() {
 
     let mut engine = {
         let s = crate::service::activity::ActivityService::new(store.clone(), random.clone());
-        let mut e = s
+        let e = s
             .create_activity("consistency_effects", Box::new(EffectsCartridge))
             .unwrap();
         e.transition_lifecycle("running").unwrap();
@@ -387,7 +386,7 @@ fn consistency_replay_produces_same_hashes() {
 
     let mut engine1 = {
         let s = crate::service::activity::ActivityService::new(store.clone(), random.clone());
-        let mut e = s
+        let e = s
             .create_activity("consistency_hash", Box::new(CounterCartridge::new(1)))
             .unwrap();
         e.transition_lifecycle("running").unwrap();
@@ -411,7 +410,7 @@ fn consistency_replay_produces_same_hashes() {
     // Create a fresh engine and replay
     let mut engine2 = {
         let s = crate::service::activity::ActivityService::new(store.clone(), random.clone());
-        let mut e = s
+        let e = s
             .load_activity("consistency_hash", Box::new(CounterCartridge::new(1)))
             .unwrap();
         // Restore lifecycle state for processing
@@ -490,7 +489,7 @@ fn consistency_branch_creation_and_fork() {
 
     let mut engine = {
         let s = crate::service::activity::ActivityService::new(store.clone(), random.clone());
-        let mut e = s
+        let e = s
             .create_activity("branch_test", Box::new(CounterCartridge::new(1)))
             .unwrap();
         e.transition_lifecycle("running").unwrap();
@@ -558,9 +557,7 @@ fn consistency_effects_cartridge_declares_capabilities() {
 
 /// Deterministic fixture data for consistency tests.
 pub mod fixtures {
-    use crate::domain::activity::{
-        ActionIntent, LogicalTime, ParticipantId, RandomResult, ValidatedAction,
-    };
+    use crate::domain::activity::{ActionIntent, ParticipantId};
 
     /// Create a standard test action intent.
     pub fn increment(player: &str, amount: i64) -> ActionIntent {
@@ -569,26 +566,5 @@ pub mod fixtures {
             ParticipantId::new(player),
             serde_json::json!({"amount": amount}),
         )
-    }
-
-    /// Create a validated action with fixed random results.
-    pub fn validated_increment(
-        player: &str,
-        amount: i64,
-        time: u64,
-        window: &str,
-    ) -> ValidatedAction {
-        let intent = increment(player, amount);
-        ValidatedAction::new(
-            format!("act_{}", time),
-            intent,
-            window,
-            LogicalTime::new(time),
-        )
-    }
-
-    /// A fixed random result for testing.
-    pub fn dice_result(value: i64) -> RandomResult {
-        RandomResult::new("dice", serde_json::json!(value))
     }
 }
