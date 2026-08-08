@@ -14,28 +14,12 @@ pub enum AppEvent {
 
 #[derive(Clone, Debug, Serialize)]
 pub enum DialogueEvent {
-    MoodChanged {
-        mood: String,
-        intimacy: f64,
-    },
-    ActionChanged {
-        action: String,
-    },
-    ZhToken {
-        text: String,
-    },
-    JaSentence {
-        text: String,
-    },
+    MoodChanged { mood: String, intimacy: f64 },
+    ActionChanged { action: String },
+    ZhToken { text: String },
+    JaSentence { text: String },
     StreamFinished,
-    Consolidated {
-        mood: String,
-        intimacy: f64,
-        new_lore: Option<serde_json::Value>,
-    },
-    Error {
-        text: String,
-    },
+    Error { text: String },
 }
 
 #[derive(Clone, Debug, Serialize)]

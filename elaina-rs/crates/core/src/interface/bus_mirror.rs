@@ -66,23 +66,6 @@ pub(crate) fn mirror_dialogue_event(
             }),
             None,
         ),
-        DialogueEvent::Consolidated {
-            mood,
-            intimacy,
-            new_lore,
-        } => (
-            "service.memory",
-            EventKind::StateChanged,
-            OperationStatus::Delta,
-            serde_json::json!({
-                "domain": "memory",
-                "event": "consolidated",
-                "mood": mood,
-                "intimacy": intimacy,
-                "new_lore": new_lore
-            }),
-            None,
-        ),
         DialogueEvent::Error { text } => (
             "engine.dialogue",
             EventKind::OutputDelta,

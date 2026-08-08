@@ -104,10 +104,10 @@ const RULES = [
 // Moving, changing, removing, or duplicating an occurrence requires review.
 const KNOWN_DEBT = [
   ["interface-concrete-layer", "interface/object.rs", 87, ") -> Option<&dyn crate::infra::providers::tts_provider_trait::TtsProvider> {"],
-  ["interface-concrete-layer", "interface/event_types.rs", 111, "follow_up_kind: crate::service::vision::follow_up::VisionFollowUpKind,"],
-  ["interface-concrete-layer", "interface/event_types.rs", 154, "layout: crate::infra::loader::config::CompanionPresentationLayout,"],
-  ["interface-concrete-layer", "interface/bus_mirror.rs", 463, '"schema_id": crate::infra::loader::config::PRESENTATION_LAYOUT_SCHEMA_ID,'],
-  ["interface-concrete-layer", "interface/bus_mirror.rs", 464, '"schema_version": crate::infra::loader::config::PRESENTATION_LAYOUT_SCHEMA_VERSION,'],
+  ["interface-concrete-layer", "interface/event_types.rs", 95, "follow_up_kind: crate::service::vision::follow_up::VisionFollowUpKind,"],
+  ["interface-concrete-layer", "interface/event_types.rs", 138, "layout: crate::infra::loader::config::CompanionPresentationLayout,"],
+  ["interface-concrete-layer", "interface/bus_mirror.rs", 446, '"schema_id": crate::infra::loader::config::PRESENTATION_LAYOUT_SCHEMA_ID,'],
+  ["interface-concrete-layer", "interface/bus_mirror.rs", 447, '"schema_version": crate::infra::loader::config::PRESENTATION_LAYOUT_SCHEMA_VERSION,'],
   ["domain-life-concrete-layer", "domain/life/time_awareness.rs", 57, "config: &crate::infra::loader::config::LumosConfig,"],
   ["engine-direct-infra", "engine/activity/engine.rs", 23, "use crate::infra::database::{"],
   ["engine-direct-infra", "engine/activity/engine.rs", 96, "let instance = crate::infra::database::ActivityInstanceRecord {"],
