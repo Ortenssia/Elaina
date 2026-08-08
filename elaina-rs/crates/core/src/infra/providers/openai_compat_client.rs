@@ -1,10 +1,140 @@
-use std::pin::Pin;
+use std::{collections::VecDeque, pin::Pin};
 
 use futures::{stream, Stream, StreamExt};
 use reqwest::Client as HttpClient;
 use serde_json::{json, Value};
 
 use crate::Result;
+
+const MAX_SSE_BUFFER_BYTES: usize = 1024 * 1024;
+
+#[derive(Default)]
+struct OpenAiSseDecoder {
+    pending: Vec<u8>,
+    data_lines: Vec<String>,
+    data_bytes: usize,
+    done: bool,
+}
+
+impl OpenAiSseDecoder {
+    fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>> {
+        if self.done {
+            return Ok(Vec::new());
+        }
+
+        self.pending.extend_from_slice(bytes);
+        let mut tokens = Vec::new();
+        let mut consumed = 0;
+        while let Some(relative_newline) = self.pending[consumed..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+        {
+            let newline = consumed + relative_newline;
+            let mut line_end = newline;
+            if line_end > consumed && self.pending[line_end - 1] == b'\r' {
+                line_end -= 1;
+            }
+            let line = self.pending[consumed..line_end].to_vec();
+            consumed = newline + 1;
+            self.process_line(line, &mut tokens)?;
+            if self.done {
+                consumed = self.pending.len();
+                break;
+            }
+        }
+        if consumed > 0 {
+            self.pending.drain(..consumed);
+        }
+        self.ensure_buffer_limit()?;
+        Ok(tokens)
+    }
+
+    fn finish(&mut self) -> Result<Vec<String>> {
+        if self.done {
+            return Ok(Vec::new());
+        }
+
+        let mut tokens = Vec::new();
+        if !self.pending.is_empty() {
+            let mut line = std::mem::take(&mut self.pending);
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            self.process_line(line, &mut tokens)?;
+        }
+        self.dispatch_event(&mut tokens)?;
+        self.done = true;
+        Ok(tokens)
+    }
+
+    fn is_done(&self) -> bool {
+        self.done
+    }
+
+    fn process_line(&mut self, line: Vec<u8>, tokens: &mut Vec<String>) -> Result<()> {
+        if line.len() > MAX_SSE_BUFFER_BYTES {
+            return Err(crate::AppError::Api(format!(
+                "SSE line exceeded the {MAX_SSE_BUFFER_BYTES}-byte buffer limit"
+            )));
+        }
+        let line = String::from_utf8(line).map_err(|error| {
+            crate::AppError::Api(format!("SSE stream contained invalid UTF-8: {error}"))
+        })?;
+        if line.is_empty() {
+            return self.dispatch_event(tokens);
+        }
+        if line.starts_with(':') {
+            return Ok(());
+        }
+
+        let (field, value) = line.split_once(':').unwrap_or((&line, ""));
+        if field == "data" {
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            self.data_bytes = self
+                .data_bytes
+                .saturating_add(value.len())
+                .saturating_add(usize::from(!self.data_lines.is_empty()));
+            if self.data_bytes > MAX_SSE_BUFFER_BYTES {
+                return Err(crate::AppError::Api(format!(
+                    "SSE event exceeded the {MAX_SSE_BUFFER_BYTES}-byte buffer limit"
+                )));
+            }
+            self.data_lines.push(value.to_string());
+        }
+        Ok(())
+    }
+
+    fn dispatch_event(&mut self, tokens: &mut Vec<String>) -> Result<()> {
+        if self.data_lines.is_empty() {
+            return Ok(());
+        }
+
+        let data = self.data_lines.join("\n");
+        self.data_lines.clear();
+        self.data_bytes = 0;
+        if data.trim() == "[DONE]" {
+            self.done = true;
+            return Ok(());
+        }
+
+        let parsed = serde_json::from_str::<Value>(&data).map_err(|error| {
+            crate::AppError::Api(format!("Malformed JSON in SSE data event: {error}"))
+        })?;
+        if let Some(content) = parsed["choices"][0]["delta"]["content"].as_str() {
+            tokens.push(content.to_string());
+        }
+        Ok(())
+    }
+
+    fn ensure_buffer_limit(&self) -> Result<()> {
+        if self.pending.len() > MAX_SSE_BUFFER_BYTES {
+            return Err(crate::AppError::Api(format!(
+                "SSE line exceeded the {MAX_SSE_BUFFER_BYTES}-byte buffer limit"
+            )));
+        }
+        Ok(())
+    }
+}
 
 /// OpenAI-compatible HTTP client. All AI models accessed via the same API surface.
 #[derive(Clone)]
@@ -203,51 +333,53 @@ impl OpenAiCompatClient {
             .await?
             .error_for_status()?;
 
-        let stream = resp
-            .bytes_stream()
-            .map(|chunk| -> Result<Vec<u8>> {
-                match chunk {
-                    Ok(b) => Ok(b.to_vec()),
-                    Err(e) => Err(crate::AppError::Api(format!(
-                        "Stream connection error: {}",
-                        e
-                    ))),
-                }
-            })
-            .map(|bytes_result| -> Result<Vec<String>> {
-                let bytes = bytes_result?;
-                let text = String::from_utf8_lossy(&bytes).to_string();
-                let mut tokens = Vec::new();
-                for line in text.lines() {
-                    let line = line.trim();
-                    if line.is_empty() {
-                        continue;
+        let source = Box::pin(resp.bytes_stream());
+        let stream = stream::unfold(
+            (
+                source,
+                OpenAiSseDecoder::default(),
+                VecDeque::<Result<String>>::new(),
+                false,
+            ),
+            |(mut source, mut decoder, mut ready, mut terminal)| async move {
+                loop {
+                    if let Some(item) = ready.pop_front() {
+                        return Some((item, (source, decoder, ready, terminal)));
                     }
-                    let data = if let Some(d) = line.strip_prefix("data: ") {
-                        d
-                    } else if line.starts_with("data:") {
-                        &line[5..].trim()
-                    } else {
-                        continue;
-                    };
-                    if data == "[DONE]" {
-                        break;
+                    if terminal {
+                        return None;
                     }
-                    if let Ok(parsed) = serde_json::from_str::<Value>(data) {
-                        if let Some(content) = parsed["choices"][0]["delta"]["content"].as_str() {
-                            tokens.push(content.to_string());
+
+                    match source.next().await {
+                        Some(Ok(bytes)) => match decoder.push(&bytes) {
+                            Ok(tokens) => {
+                                ready.extend(tokens.into_iter().map(Ok));
+                                terminal = decoder.is_done();
+                            }
+                            Err(error) => {
+                                terminal = true;
+                                return Some((Err(error), (source, decoder, ready, terminal)));
+                            }
+                        },
+                        Some(Err(error)) => {
+                            terminal = true;
+                            let error =
+                                crate::AppError::Api(format!("Stream connection error: {error}"));
+                            return Some((Err(error), (source, decoder, ready, terminal)));
+                        }
+                        None => {
+                            terminal = true;
+                            match decoder.finish() {
+                                Ok(tokens) => ready.extend(tokens.into_iter().map(Ok)),
+                                Err(error) => {
+                                    return Some((Err(error), (source, decoder, ready, terminal)));
+                                }
+                            }
                         }
                     }
                 }
-                Ok(tokens)
-            })
-            .map(|tokens_result| -> Vec<crate::Result<String>> {
-                match tokens_result {
-                    Ok(tokens) => tokens.into_iter().map(Ok).collect(),
-                    Err(e) => vec![Err(e)],
-                }
-            })
-            .flat_map(|results| stream::iter(results));
+            },
+        );
 
         Ok(Box::pin(stream))
     }
@@ -487,7 +619,10 @@ fn encode_image(path: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_thinking_mode, parse_embeddings_batch_response, OpenAiCompatClient};
+    use super::{
+        apply_thinking_mode, parse_embeddings_batch_response, OpenAiCompatClient, OpenAiSseDecoder,
+        MAX_SSE_BUFFER_BYTES,
+    };
     use futures::StreamExt;
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -546,11 +681,160 @@ mod tests {
         (format!("http://{address}"), task)
     }
 
+    async fn spawn_chunked_stream_server(
+        response_chunks: Vec<Vec<u8>>,
+    ) -> (String, tokio::task::JoinHandle<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind chunked mock server");
+        let address = listener.local_addr().expect("chunked mock server address");
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept request");
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 4096];
+            loop {
+                let read = socket.read(&mut buffer).await.expect("read request");
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("write chunked response headers");
+            for chunk in response_chunks {
+                socket
+                    .write_all(format!("{:X}\r\n", chunk.len()).as_bytes())
+                    .await
+                    .expect("write chunk length");
+                socket
+                    .write_all(&chunk)
+                    .await
+                    .expect("write response chunk");
+                socket
+                    .write_all(b"\r\n")
+                    .await
+                    .expect("finish response chunk");
+                socket.flush().await.expect("flush response chunk");
+                tokio::task::yield_now().await;
+            }
+            socket
+                .write_all(b"0\r\n\r\n")
+                .await
+                .expect("finish chunked response");
+            String::from_utf8(request).expect("request must be UTF-8")
+        });
+        (format!("http://{address}"), task)
+    }
+
     fn captured_json_body(request: &str) -> serde_json::Value {
         let (_, body) = request
             .split_once("\r\n\r\n")
             .expect("captured request must contain a body");
         serde_json::from_str(body).expect("captured request body must be JSON")
+    }
+
+    #[test]
+    fn sse_decoder_preserves_content_at_every_byte_split() {
+        let payload = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"你好，Elaina\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .as_bytes();
+
+        for split in 0..=payload.len() {
+            let mut decoder = OpenAiSseDecoder::default();
+            let mut tokens = decoder.push(&payload[..split]).expect("first fragment");
+            tokens.extend(decoder.push(&payload[split..]).expect("second fragment"));
+            tokens.extend(decoder.finish().expect("finish decoder"));
+            assert_eq!(tokens, ["你好，Elaina"], "split at byte {split}");
+        }
+
+        let mut decoder = OpenAiSseDecoder::default();
+        let mut tokens = Vec::new();
+        for byte in payload.chunks(1) {
+            tokens.extend(decoder.push(byte).expect("single-byte fragment"));
+        }
+        tokens.extend(decoder.finish().expect("finish single-byte stream"));
+        assert_eq!(tokens, ["你好，Elaina"]);
+    }
+
+    #[test]
+    fn sse_decoder_handles_crlf_multiline_data_and_done() {
+        let payload = concat!(
+            ": keepalive\r\n",
+            "event: message\r\n",
+            "data: {\"choices\":[{\"delta\":\r\n",
+            "data: {\"content\":\"ok\"}}]}\r\n\r\n",
+            "data: [DONE]\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ignored\"}}]}\r\n\r\n"
+        );
+        let mut decoder = OpenAiSseDecoder::default();
+        let tokens = decoder.push(payload.as_bytes()).expect("valid CRLF stream");
+        assert_eq!(tokens, ["ok"]);
+        assert!(decoder.is_done());
+    }
+
+    #[test]
+    fn sse_decoder_flushes_a_final_event_at_eof() {
+        let payload = b"data: {\"choices\":[{\"delta\":{\"content\":\"tail\"}}]}";
+        let mut decoder = OpenAiSseDecoder::default();
+        assert!(decoder
+            .push(payload)
+            .expect("unterminated event")
+            .is_empty());
+        assert_eq!(decoder.finish().expect("EOF flush"), ["tail"]);
+    }
+
+    #[test]
+    fn sse_decoder_rejects_malformed_json_invalid_utf8_and_oversized_lines() {
+        let mut malformed = OpenAiSseDecoder::default();
+        let error = malformed
+            .push(b"data: {not-json}\n\n")
+            .expect_err("malformed JSON must fail");
+        assert!(error.to_string().contains("Malformed JSON"));
+
+        let mut invalid_utf8 = OpenAiSseDecoder::default();
+        let error = invalid_utf8
+            .push(b"data: \xff\n\n")
+            .expect_err("invalid UTF-8 must fail");
+        assert!(error.to_string().contains("invalid UTF-8"));
+
+        let mut oversized = OpenAiSseDecoder::default();
+        let error = oversized
+            .push(&vec![b'x'; MAX_SSE_BUFFER_BYTES + 1])
+            .expect_err("unterminated oversized line must fail");
+        assert!(error.to_string().contains("buffer limit"));
+    }
+
+    #[tokio::test]
+    async fn production_stream_preserves_byte_sized_http_chunks() {
+        let payload = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"中文流\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .as_bytes();
+        let response_chunks = payload.iter().map(|byte| vec![*byte]).collect();
+        let (url, server) = spawn_chunked_stream_server(response_chunks).await;
+        let client = OpenAiCompatClient::new(url, "key".into(), 5, 128, 0.2);
+
+        let tokens = client
+            .chat_agent_stream("model", "system", &[])
+            .await
+            .expect("stream request")
+            .collect::<Vec<_>>()
+            .await;
+
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].as_ref().expect("stream token"), "中文流");
+        server.await.expect("chunked server");
     }
 
     #[test]
