@@ -9,6 +9,10 @@ use crate::Result;
 use futures::future::BoxFuture;
 
 const MAX_ITERATIONS: usize = 3;
+const TOOL_PLANNING_INSTRUCTION: &str = r#"## Internal tool-planning pass
+Decide only whether one or more provided tools are required for this turn.
+If a tool is required, emit the tool call. If no tool is required, output exactly ##FINAL##.
+Do not draft, translate, or format the user-visible answer in this pass."#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolPlanningResult {
@@ -34,6 +38,10 @@ impl ToolPlanningResult {
 
 fn should_skip_tool_planning(tools: Option<&[Value]>, required_first_tool: Option<&str>) -> bool {
     required_first_tool.is_none() && tools.map_or(true, |schemas| schemas.is_empty())
+}
+
+fn tool_planning_system_prompt(system_prompt: &str) -> String {
+    format!("{system_prompt}\n\n{TOOL_PLANNING_INSTRUCTION}")
 }
 
 /// Decide whether the per-turn tool-call budget is exhausted.
@@ -226,11 +234,12 @@ pub async fn run_agent_loop(
         required_first_tool,
         single_use_tools,
     );
+    let planning_system_prompt = tool_planning_system_prompt(system_prompt);
     runtime
         .run(
             config,
             clients,
-            system_prompt,
+            &planning_system_prompt,
             messages,
             tools,
             dispatch_tool,
@@ -278,6 +287,7 @@ async fn run_bounded_planning(
     })?;
 
     let mut result = ToolPlanningResult::new();
+    let planning_system_prompt = tool_planning_system_prompt(system_prompt);
     for _iteration in 0..MAX_ITERATIONS {
         // Enforce the per-turn budget in code. The legacy path passes
         // `None` and is bounded only by MAX_ITERATIONS.
@@ -291,13 +301,14 @@ async fn run_bounded_planning(
             None
         };
         let response = match client
-            .chat_agent_with_tool_choice(
+            .chat_agent_with_tool_choice_and_thinking(
                 &route.model,
-                system_prompt,
+                &planning_system_prompt,
                 messages,
                 tools,
                 first_tool_choice.as_ref(),
                 None,
+                route.effective_thinking_mode(),
             )
             .await
         {
@@ -400,6 +411,7 @@ mod tests {
         ModelRoute {
             provider: provider.into(),
             model: model.into(),
+            thinking_mode: None,
         }
     }
 
@@ -431,6 +443,14 @@ mod tests {
             Some(&one_tool),
             Some("capability.web_search")
         ));
+    }
+
+    #[test]
+    fn planning_prompt_requests_only_tool_decision_or_final_sentinel() {
+        let prompt = tool_planning_system_prompt("canonical dialogue contract");
+        assert!(prompt.starts_with("canonical dialogue contract"));
+        assert!(prompt.contains("output exactly ##FINAL##"));
+        assert!(prompt.contains("Do not draft, translate, or format"));
     }
 
     #[tokio::test]

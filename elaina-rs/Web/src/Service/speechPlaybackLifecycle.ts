@@ -49,3 +49,49 @@ export const transitionSpeechPlaybackPhase = (
   }
 };
 
+export interface IncrementalSpeechBatchState {
+  finalized: boolean;
+  pendingSegments: number;
+  playbackStarted: boolean;
+}
+
+export type IncrementalSpeechBatchEvent =
+  | "segment_queued"
+  | "playback_started"
+  | "segment_settled"
+  | "committed";
+
+export type IncrementalSpeechVisibleStatus =
+  | "synthesizing"
+  | "speaking"
+  | "ready";
+
+export const createIncrementalSpeechBatchState = (): IncrementalSpeechBatchState => ({
+  finalized: false,
+  pendingSegments: 0,
+  playbackStarted: false,
+});
+
+export const transitionIncrementalSpeechBatch = (
+  state: IncrementalSpeechBatchState,
+  event: IncrementalSpeechBatchEvent,
+): IncrementalSpeechBatchState => {
+  switch (event) {
+    case "segment_queued":
+      return { ...state, pendingSegments: state.pendingSegments + 1 };
+    case "playback_started":
+      return { ...state, playbackStarted: true };
+    case "segment_settled":
+      return { ...state, pendingSegments: Math.max(0, state.pendingSegments - 1) };
+    case "committed":
+      return { ...state, finalized: true };
+  }
+};
+
+export const incrementalSpeechVisibleStatus = (
+  state: IncrementalSpeechBatchState,
+): IncrementalSpeechVisibleStatus => {
+  if (state.finalized && state.pendingSegments === 0) return "ready";
+  if (state.playbackStarted) return "speaking";
+  return "synthesizing";
+};

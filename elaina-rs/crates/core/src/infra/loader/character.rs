@@ -2,14 +2,11 @@ use crate::{AppError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
 
 pub use crate::interface::character_types::{
     BehaviorDescriptor, CharacterDescriptor, ExpressionMap, HitRect, HitZone, OutfitDescriptor,
     OutfitRenderConfig, OutfitVoiceGroups, VoiceDescriptor,
 };
-
-static LEGACY_PERSONA_DISCOVERY_WARNING: Once = Once::new();
 
 pub(crate) fn normalize_skin_path(skin_path: &str) -> Result<String> {
     let normalized = skin_path.trim().replace('\\', "/");
@@ -90,31 +87,21 @@ impl CharacterDescriptor {
         }
 
         let persona_dir = dir.join("Persona");
-        let explicit_persona_sources = desc.persona_sources.clone();
-        let strict_persona_loading = explicit_persona_sources.is_some();
-        let persona_sources = match explicit_persona_sources {
-            Some(sources) => resolve_explicit_persona_sources(&persona_dir, &sources)?,
-            None => {
-                warn_legacy_persona_discovery(dir);
-                discover_persona_sources(&persona_dir)
-            }
-        };
-        if strict_persona_loading {
-            desc.persona_sources = Some(
-                persona_sources
-                    .iter()
-                    .map(|source| source.relative_path.clone())
-                    .collect(),
-            );
-        }
+        let declared_persona_sources = desc.persona_sources.clone().unwrap_or_default();
+        let persona_sources =
+            resolve_explicit_persona_sources(&persona_dir, &declared_persona_sources)?;
+        desc.persona_sources = Some(
+            persona_sources
+                .iter()
+                .map(|source| source.relative_path.clone())
+                .collect(),
+        );
         desc.persona_files = persona_sources
             .iter()
             .map(|source| source.relative_path.clone())
             .collect();
 
-        if let Some(persona_prompt) =
-            load_persona_sources_prompt(&persona_sources, strict_persona_loading)?
-        {
+        if let Some(persona_prompt) = load_persona_sources_prompt(&persona_sources)? {
             if desc.system_prompt.trim().is_empty() {
                 desc.system_prompt = persona_prompt;
             } else {
@@ -148,15 +135,6 @@ struct PersonaSection {
 struct ResolvedPersonaSource {
     relative_path: String,
     path: PathBuf,
-}
-
-fn warn_legacy_persona_discovery(character_dir: &Path) {
-    LEGACY_PERSONA_DISCOVERY_WARNING.call_once(|| {
-        tracing::warn!(
-            character_dir = %character_dir.display(),
-            "Character manifest omits persona_sources; using deprecated automatic Persona/ discovery. Add an ordered persona_sources list, or persona_sources: [] to use only the base system_prompt."
-        );
-    });
 }
 
 fn resolve_explicit_persona_sources(
@@ -260,27 +238,19 @@ fn normalize_persona_source(source: &str) -> Result<String> {
     Ok(normalized)
 }
 
-fn load_persona_sources_prompt(
-    sources: &[ResolvedPersonaSource],
-    strict: bool,
-) -> Result<Option<String>> {
+fn load_persona_sources_prompt(sources: &[ResolvedPersonaSource]) -> Result<Option<String>> {
     let mut fragments = Vec::new();
 
     for source in sources {
-        let fragment = match read_persona_fragment(&source.path) {
-            Ok(fragment) => fragment,
-            Err(error) if strict => return Err(error),
-            Err(_) => continue,
-        };
+        let fragment = read_persona_fragment(&source.path)?;
         let fragment = match fragment {
             Some(fragment) => fragment,
-            None if strict => {
+            None => {
                 return Err(AppError::Config(format!(
                     "Explicit persona source contains no prompt content: {}",
                     source.relative_path
                 )));
             }
-            None => continue,
         };
         let label = Path::new(&source.relative_path)
             .file_stem()
@@ -293,67 +263,6 @@ fn load_persona_sources_prompt(
         Ok(None)
     } else {
         Ok(Some(fragments.join("\n\n")))
-    }
-}
-
-fn discover_persona_sources(persona_dir: &Path) -> Vec<ResolvedPersonaSource> {
-    if !persona_dir.exists() {
-        return Vec::new();
-    }
-
-    let mut files: Vec<PathBuf> = match std::fs::read_dir(persona_dir) {
-        Ok(entries) => entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                let file_name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
-                path.is_file()
-                    && !file_name.ends_with("_generated.md")
-                    && matches!(
-                        path.extension()
-                            .and_then(|ext| ext.to_str())
-                            .map(|ext| ext.to_ascii_lowercase())
-                            .as_deref(),
-                        Some("md") | Some("yaml") | Some("yml")
-                    )
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-
-    files.sort_by(|a, b| {
-        persona_file_rank(a)
-            .cmp(&persona_file_rank(b))
-            .then_with(|| a.file_name().cmp(&b.file_name()))
-    });
-    files
-        .into_iter()
-        .filter_map(|path| {
-            let relative_path = path
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())?;
-            Some(ResolvedPersonaSource {
-                relative_path,
-                path,
-            })
-        })
-        .collect()
-}
-
-fn persona_file_rank(path: &Path) -> usize {
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    match name.as_str() {
-        "base.md" | "base.yaml" | "base.yml" => 0,
-        "speaking_style.md" | "speaking_style.yaml" | "speaking_style.yml" => 1,
-        "boundaries.md" | "boundaries.yaml" | "boundaries.yml" => 2,
-        "behavior.md" | "behavior.yaml" | "behavior.yml" => 3,
-        _ => 10,
     }
 }
 
@@ -851,31 +760,20 @@ mod tests {
     }
 
     #[test]
-    fn missing_persona_sources_keeps_sorted_legacy_discovery() {
-        let dir = temporary_character_dir("legacy");
+    fn missing_persona_sources_do_not_discover_sidecars() {
+        let dir = temporary_character_dir("missing_sources");
         let persona_dir = dir.join("Persona");
         fs::create_dir_all(&persona_dir).expect("create Persona directory");
-        fs::write(persona_dir.join("speaking_style.md"), "LEGACY STYLE")
-            .expect("write legacy style source");
-        fs::write(persona_dir.join("base.md"), "LEGACY BASE").expect("write legacy base source");
-        fs::write(persona_dir.join("draft_generated.md"), "GENERATED")
-            .expect("write generated Persona output");
+        fs::write(persona_dir.join("undeclared.md"), "MUST NOT LOAD")
+            .expect("write undeclared Persona source");
         write_character_manifest(&dir, None);
 
-        let desc = CharacterDescriptor::load_from_dir(&dir).expect("load legacy Persona sources");
+        let desc = CharacterDescriptor::load_from_dir(&dir)
+            .expect("missing Persona declaration should use only the base prompt");
 
-        assert_eq!(desc.persona_sources, None);
-        assert_eq!(desc.persona_files, vec!["base.md", "speaking_style.md"]);
-        let base = desc
-            .system_prompt
-            .find("LEGACY BASE")
-            .expect("legacy base source must load");
-        let style = desc
-            .system_prompt
-            .find("LEGACY STYLE")
-            .expect("legacy style source must load");
-        assert!(base < style, "legacy rank order must remain compatible");
-        assert!(!desc.system_prompt.contains("GENERATED"));
+        assert_eq!(desc.persona_sources, Some(Vec::new()));
+        assert!(desc.persona_files.is_empty());
+        assert_eq!(desc.system_prompt, "base persona");
 
         fs::remove_dir_all(dir).expect("remove temporary character directory");
     }
@@ -890,14 +788,9 @@ mod tests {
             assert_eq!(desc.name, "Elaina");
             assert!(!desc.system_prompt.is_empty());
             assert!(desc.languages.contains(&"zh".to_string()));
-            if char_dir.join("Persona").join("elaina.yaml").exists() {
-                assert!(desc.system_prompt.contains("Persona Directory Extensions"));
-                assert!(desc.persona_files.iter().any(|file| file == "elaina.yaml"));
-                assert!(!desc
-                    .persona_files
-                    .iter()
-                    .any(|file| file.ends_with("_generated.md")));
-            }
+            assert_eq!(desc.persona_sources.as_deref(), Some(&[][..]));
+            assert!(desc.persona_files.is_empty());
+            assert!(!desc.system_prompt.contains("Persona Directory Extensions"));
 
             let character = Character::new(desc);
             assert_eq!(character.id(), "character.elaina");

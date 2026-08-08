@@ -7,7 +7,7 @@ echo =======================================================
 
 set "SCRIPT_DIR=%~dp0"
 set "SOCIAL_CONNECTOR_ENV=%SCRIPT_DIR%social-connector\.env"
-set "ELAINA_EXE=%SCRIPT_DIR%target\release\elaina-tauri.exe"
+set "ELAINA_EXE=%SCRIPT_DIR%..\Startup\elaina-tauri-debug.exe"
 set "ELAINA_ROOT=%SCRIPT_DIR%"
 
 rem 1. TTS services are started on demand by the Rust supervisor
@@ -37,9 +37,9 @@ if "%ELAINA_MOBILE_AUTH_TOKEN%"=="" (
 rem 3. Validate the same resolved paths without opening the desktop client.
 if /i "%~1"=="--check" (
     echo [Check] Project root: "%ELAINA_ROOT%"
-    echo [Check] Release executable: "%ELAINA_EXE%"
+    echo [Check] Debug executable: "%ELAINA_EXE%"
     if not exist "%ELAINA_EXE%" (
-        echo [Error] Release executable not found. Run cargo build -p elaina-tauri --release first.
+        echo [Error] Debug executable not found. Build debug and sync it to Startup first.
         exit /B 1
     )
     if exist "%SOCIAL_CONNECTOR_ENV%" (
@@ -51,11 +51,11 @@ if /i "%~1"=="--check" (
     exit /B 0
 )
 
-rem 4. Start the release client with a deterministic project root and cwd.
+rem 4. Start the synchronized debug client with a deterministic project root and cwd.
 echo [Start] Launching Elaina Tauri Client...
 if not exist "%ELAINA_EXE%" (
-    echo [Error] Release executable not found: "%ELAINA_EXE%"
-    echo         Run cargo build -p elaina-tauri --release first.
+    echo [Error] Debug executable not found: "%ELAINA_EXE%"
+    echo         Run cargo build -p elaina-tauri, then sync target\debug\elaina-tauri.exe to Startup.
     exit /B 1
 )
 start "" /D "%SCRIPT_DIR%" "%ELAINA_EXE%"

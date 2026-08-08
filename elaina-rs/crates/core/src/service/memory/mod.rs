@@ -12,7 +12,7 @@ pub mod profile_builder;
 pub mod semantic_retriever;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Once, RwLock};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 
 use crate::domain::memory::scheduler::WorkingMemoryBudget;
 use crate::infra::database::MemoryRepo;
-use crate::infra::loader::config::RuntimeConfig;
+use crate::infra::loader::config::{MemoryConfig, RuntimeConfig};
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
@@ -33,6 +33,7 @@ use crate::Result;
 /// book edits are rare, so a short TTL removes the per-turn full-table scan
 /// while keeping worst-case staleness bounded.
 const LORE_CACHE_TTL: Duration = Duration::from_secs(20);
+static EMBEDDING_CONFIG_WARNING: Once = Once::new();
 
 pub use context_builder::LoreBudget;
 
@@ -137,9 +138,19 @@ impl MemoryService {
         user_query: &str,
         outfit_scope: &[String],
     ) -> Result<crate::domain::memory::models::MemoryContext> {
-        let client = self.clients.get(&self.config.reason_primary.provider);
         let embedding_model = std::env::var("ELAINA_EMBEDDING_MODEL")
             .unwrap_or_else(|_| self.config.memory.embedding_model.clone());
+        let client =
+            resolve_embedding_client(&self.config.memory, &self.clients, embedding_model.as_str());
+        if self.config.memory.effective_embedding_provider().is_some() && client.is_none() {
+            EMBEDDING_CONFIG_WARNING.call_once(|| {
+                tracing::warn!(
+                    embedding_provider = ?self.config.memory.effective_embedding_provider(),
+                    embedding_model = %embedding_model,
+                    "Semantic lore retrieval is disabled because the explicit embedding route is incomplete or unavailable"
+                );
+            });
+        }
         let cached_lore = if user_query.trim().is_empty() {
             None
         } else {
@@ -229,6 +240,7 @@ impl MemoryService {
                     self_ref.repo.as_ref(),
                     client,
                     &self_ref.config.reason_primary.model,
+                    self_ref.config.reason_primary.effective_thinking_mode(),
                     &user_input,
                     &ja_text,
                     &zh_text,
@@ -288,6 +300,18 @@ impl MemoryService {
     pub fn repo(&self) -> &dyn MemoryRepo {
         self.repo.as_ref()
     }
+}
+
+fn resolve_embedding_client<'a>(
+    memory: &MemoryConfig,
+    clients: &'a HashMap<String, OpenAiCompatClient>,
+    embedding_model: &str,
+) -> Option<&'a OpenAiCompatClient> {
+    if embedding_model.trim().is_empty() {
+        return None;
+    }
+    let provider = memory.effective_embedding_provider()?;
+    clients.get(provider)
 }
 
 fn scoped_room_session_id(conversation_id: &str, participant_id: &str) -> String {
@@ -360,5 +384,55 @@ mod tests {
         assert!(!elaina.iter().any(|turn| turn.zh_text.contains("咖啡")));
         assert!(saya.iter().any(|turn| turn.zh_text.contains("咖啡")));
         assert!(!saya.iter().any(|turn| turn.zh_text.contains("红茶")));
+    }
+
+    #[test]
+    fn semantic_retrieval_requires_an_explicit_registered_embedding_provider() {
+        let mut clients = HashMap::new();
+        clients.insert(
+            "EmbeddingsAPI".into(),
+            OpenAiCompatClient::new("https://example.invalid".into(), "test".into(), 1, 32, 0.0),
+        );
+
+        let default_memory = MemoryConfig::default();
+        assert!(resolve_embedding_client(&default_memory, &clients, "text-embedding-v4").is_none());
+
+        let mut configured = MemoryConfig::default();
+        configured.embedding_provider = Some("MissingAPI".into());
+        assert!(resolve_embedding_client(&configured, &clients, "text-embedding-v4").is_none());
+
+        configured.embedding_provider = Some("EmbeddingsAPI".into());
+        assert!(resolve_embedding_client(&configured, &clients, "text-embedding-v4").is_some());
+        assert!(resolve_embedding_client(&configured, &clients, "  ").is_none());
+    }
+
+    #[tokio::test]
+    async fn keyword_lore_remains_available_without_semantic_provider() {
+        let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
+        repo.add_lore_entry(
+            "灰之魔女",
+            "伊蕾娜是一位旅行中的魔女。",
+            true,
+            "test",
+            "",
+            100,
+            "in_context",
+            0,
+            "global",
+            "substring",
+            false,
+        )
+        .unwrap();
+        let service = MemoryService::new(repo, HashMap::new(), RuntimeConfig::default());
+
+        let context = service
+            .get_memory_context("灰之魔女今天在做什么？")
+            .await
+            .expect("keyword-only memory context");
+
+        assert!(context
+            .lore_entries
+            .iter()
+            .any(|entry| entry.key == "灰之魔女"));
     }
 }

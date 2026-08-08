@@ -31,6 +31,7 @@ pub async fn consolidate_memory_exchange(
     repo: &dyn MemoryRepo,
     client: &OpenAiCompatClient,
     model: &str,
+    thinking_mode: Option<&str>,
     user_input: &str,
     ja_text: &str,
     zh_text: &str,
@@ -72,7 +73,12 @@ pub async fn consolidate_memory_exchange(
 
     // 4. Call LLM
     let raw = client
-        .chat(model, CONSOLIDATION_SYSTEM_PROMPT, &user_prompt)
+        .chat_with_thinking(
+            model,
+            CONSOLIDATION_SYSTEM_PROMPT,
+            &user_prompt,
+            thinking_mode,
+        )
         .await?;
     let data = crate::service::dialogue::json_parser::extract_json(&raw)?;
 
@@ -237,6 +243,7 @@ mod tests {
             &repo,
             &client,
             "unused-model",
+            None,
             "嗯",
             "うん",
             "嗯",

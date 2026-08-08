@@ -6,6 +6,13 @@ import {
   acceptsSpeechPlayback,
   acceptsSpeechPlaybackCompletion,
 } from "./speechPlaybackIdentity";
+import {
+  createIncrementalSpeechBatchState,
+  incrementalSpeechVisibleStatus,
+  transitionIncrementalSpeechBatch,
+  type IncrementalSpeechBatchState,
+} from "./speechPlaybackLifecycle";
+import { replyDisplaySnapshotForTurn } from "./dialogueDisplayLanguage";
 import { acceptsVoiceTextOutcome, voiceTextOutcomeNotice } from "./voiceTextOutcome";
 import type { TtsServiceStatus } from "./tts";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
@@ -23,7 +30,7 @@ interface CompanionDialogueStreamController {
   clearIdleTimer: () => void;
   finish: (speak?: boolean) => { hasVoice: boolean; mood: string; speech: string };
   markFinalized: () => void;
-  replaceText: (zh: string, ja: string) => void;
+  replaceText: (zh: string, ja: string, en?: string) => void;
   scheduleIdleFinish: (finish: () => void, durationMs?: number) => void;
   setAction: (action: string) => void;
   setMood: (mood: string) => void;
@@ -47,6 +54,13 @@ interface CompanionBubbleController {
 interface VoiceTextOverride {
   text: string;
   mood?: string;
+}
+
+interface IncrementalPlaybackTracker {
+  speechId: string;
+  turnId?: string;
+  completed: boolean;
+  batch: IncrementalSpeechBatchState;
 }
 
 interface CompanionEventBridgeOptions {
@@ -118,13 +132,7 @@ export const useCompanionEventBridge = ({
   // Incremental TTS segment tracking — segments arrive asynchronously via
   // tts_segment_synthesized events and are played sequentially through the
   // existing audio.playWav() queue.
-  const incrementalRef = useRef<{
-    speechId: string;
-    turnId?: string;
-    started: boolean;
-    finalized: boolean;
-    lastSegmentSequence: number;
-  } | null>(null);
+  const incrementalRef = useRef<IncrementalPlaybackTracker | null>(null);
 
   useEffect(() => {
     statusTextRef.current = statusText;
@@ -159,6 +167,35 @@ export const useCompanionEventBridge = ({
   const finishPendingDialogueTurn = (voiceOverride?: VoiceTextOverride) => {
     resetVoiceTextGate();
     finishDialogueTurn(true, voiceOverride);
+  };
+
+  const completeIncrementalPlayback = (
+    incremental: IncrementalPlaybackTracker,
+    turnId?: string,
+  ) => {
+    if (
+      incremental.completed ||
+      incrementalSpeechVisibleStatus(incremental.batch) !== "ready"
+    ) {
+      return;
+    }
+
+    const playbackTurnId = turnId ?? incremental.turnId;
+    if (
+      !acceptsSpeechPlaybackCompletion(
+        incremental.speechId,
+        playbackTurnId,
+        activeSpeechOperationIdRef.current,
+        dialogueStream.getCurrentTurnId(),
+      )
+    ) {
+      return;
+    }
+
+    incremental.completed = true;
+    if (playbackTurnId) dialogueStream.revealFullText();
+    setStatusText("ready");
+    if (!playbackTurnId) bubbles.scheduleBubbleHide();
   };
 
   const submitProactiveTimedRoast = async (
@@ -419,9 +456,8 @@ export const useCompanionEventBridge = ({
       incrementalRef.current = {
         speechId: effect.operationId,
         turnId: effect.turnId,
-        started: false,
-        finalized: false,
-        lastSegmentSequence: 0,
+        completed: false,
+        batch: createIncrementalSpeechBatchState(),
       };
       return;
     }
@@ -431,42 +467,26 @@ export const useCompanionEventBridge = ({
       if (!inc || inc.speechId !== effect.operationId) return;
       if (!effect.ttsSegmentWavPath || !voiceEnabledRef.current) return;
 
-      inc.lastSegmentSequence = Math.max(inc.lastSegmentSequence, effect.ttsSegmentSequence ?? 0);
-      const isFirstSegment = !inc.started;
-      inc.started = true;
+      inc.batch = transitionIncrementalSpeechBatch(inc.batch, "segment_queued");
 
       const playbackTurnId = effect.turnId;
-      const segmentSeq = effect.ttsSegmentSequence ?? 0;
 
       const finishSegment = () => {
-        // Only finish the reveal when the last known segment completes
-        // AND the batch has been finalized.
-        if (
-          inc.finalized &&
-          segmentSeq >= inc.lastSegmentSequence &&
-          acceptsSpeechPlaybackCompletion(
-            effect.operationId,
-            playbackTurnId,
-            activeSpeechOperationIdRef.current,
-            dialogueStream.getCurrentTurnId(),
-          )
-        ) {
-          if (playbackTurnId) dialogueStream.revealFullText();
-          setStatusText("ready");
-          if (!playbackTurnId) bubbles.scheduleBubbleHide();
-        }
+        inc.batch = transitionIncrementalSpeechBatch(inc.batch, "segment_settled");
+        completeIncrementalPlayback(inc, playbackTurnId);
       };
 
       const callbacks: CompanionAudioPlaybackCallbacks = {
         speechId: effect.operationId,
         turnId: playbackTurnId,
         onCompleted: finishSegment,
-        onStarted: isFirstSegment
-          ? () => {
-              audio.transitionSpeechPlayback("reveal_started");
-              if (playbackTurnId) dialogueStream.startReveal(playbackTurnId);
-            }
-          : undefined,
+        onStarted: () => {
+          if (inc.batch.playbackStarted) return;
+          inc.batch = transitionIncrementalSpeechBatch(inc.batch, "playback_started");
+          setStatusText("speaking");
+          audio.transitionSpeechPlayback("reveal_started");
+          if (playbackTurnId) dialogueStream.startReveal(playbackTurnId);
+        },
         onTimeUpdate: (currentTime, duration) => {
           if (playbackTurnId) {
             dialogueStream.updateRevealPacing(playbackTurnId, currentTime, duration);
@@ -482,12 +502,8 @@ export const useCompanionEventBridge = ({
     if (effect.ttsIncrementalCommitted && !nativeRendererActiveRef.current) {
       const inc = incrementalRef.current;
       if (!inc || inc.speechId !== effect.operationId) return;
-      inc.finalized = true;
-      // If no segments are queued/active, finish immediately.
-      if (!inc.started && voiceEnabledRef.current) {
-        setStatusText("ready");
-        if (effect.turnId) dialogueStream.revealFullText();
-      }
+      inc.batch = transitionIncrementalSpeechBatch(inc.batch, "committed");
+      completeIncrementalPlayback(inc, effect.turnId);
       return;
     }
 
@@ -559,12 +575,15 @@ export const useCompanionEventBridge = ({
       onSemanticEvent: (event) => {
         if (event.event_type === "reply_parsed") {
           const reply = event.payload?.reply;
+          const snapshot = replyDisplaySnapshotForTurn(
+            event.payload,
+            dialogueStream.getCurrentTurnId(),
+          );
+          if (!snapshot) return;
           if (reply?.origin) {
             latestOriginRef.current = reply.origin;
           }
-          const zh = typeof reply?.display_zh === "string" ? reply.display_zh : (typeof reply?.zh_text === "string" ? reply.zh_text : "");
-          const ja = typeof reply?.display_ja === "string" ? reply.display_ja : (typeof reply?.ja_text === "string" ? reply.ja_text : "");
-          if (zh || ja) dialogueStream.replaceText(zh, ja);
+          dialogueStream.replaceText(snapshot.zh, snapshot.ja, snapshot.en);
           if (typeof reply?.mood === "string" && reply.mood) {
             dialogueStream.setMood(reply.mood);
             setMascotMood(reply.mood);

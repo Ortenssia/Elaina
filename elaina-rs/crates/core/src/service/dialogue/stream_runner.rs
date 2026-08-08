@@ -54,7 +54,12 @@ pub async fn stream_agent_chat_with_route(
     })?;
 
     match client
-        .chat_agent_stream(&primary.model, system_prompt, messages)
+        .chat_agent_stream_with_thinking(
+            &primary.model,
+            system_prompt,
+            messages,
+            primary.effective_thinking_mode(),
+        )
         .await
     {
         Ok(stream) => return Ok(stream),
@@ -69,7 +74,12 @@ pub async fn stream_agent_chat_with_route(
 
     if let Some(client) = clients.get(&fallback.provider) {
         return client
-            .chat_agent_stream(&fallback.model, system_prompt, messages)
+            .chat_agent_stream_with_thinking(
+                &fallback.model,
+                system_prompt,
+                messages,
+                fallback.effective_thinking_mode(),
+            )
             .await;
     }
 

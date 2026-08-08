@@ -4,7 +4,12 @@ import {
   acceptsSpeechPlayback,
   acceptsSpeechPlaybackCompletion,
 } from "../src/Service/speechPlaybackIdentity.ts";
-import { transitionSpeechPlaybackPhase } from "../src/Service/speechPlaybackLifecycle.ts";
+import {
+  createIncrementalSpeechBatchState,
+  incrementalSpeechVisibleStatus,
+  transitionIncrementalSpeechBatch,
+  transitionSpeechPlaybackPhase,
+} from "../src/Service/speechPlaybackLifecycle.ts";
 import { applyVisibleInterruptionOutcome } from "../src/Service/interruptionOutcome.ts";
 import { shouldApplyVoiceSyncReveal } from "../src/Service/responseDisplayMode.ts";
 import { followLatestBubbleText } from "../src/Service/bubbleScroll.ts";
@@ -42,6 +47,12 @@ import {
   TIMED_ROAST_TURN_CONTEXT,
   visionFollowUpPrompt,
 } from "../src/Service/proactiveVisionRouting.ts";
+import {
+  hasVisibleDialogueText,
+  replyDisplaySnapshotForTurn,
+  selectPrimaryDisplayText,
+} from "../src/Service/dialogueDisplayLanguage.ts";
+import { patchProviderScopedModelRoute } from "../src/Service/settings/modelRoutePolicy.ts";
 
 const run = (...events) =>
   events.reduce(transitionSpeechPlaybackPhase, "idle");
@@ -78,6 +89,41 @@ assert.equal(
   transitionSpeechPlaybackPhase("failed", "audio_buffering"),
   "buffering",
 );
+
+const advanceIncremental = (state, event) =>
+  transitionIncrementalSpeechBatch(state, event);
+
+let commitBeforeSettle = createIncrementalSpeechBatchState();
+assert.equal(incrementalSpeechVisibleStatus(commitBeforeSettle), "synthesizing");
+commitBeforeSettle = advanceIncremental(commitBeforeSettle, "segment_queued");
+commitBeforeSettle = advanceIncremental(commitBeforeSettle, "playback_started");
+assert.equal(incrementalSpeechVisibleStatus(commitBeforeSettle), "speaking");
+commitBeforeSettle = advanceIncremental(commitBeforeSettle, "committed");
+assert.equal(incrementalSpeechVisibleStatus(commitBeforeSettle), "speaking");
+commitBeforeSettle = advanceIncremental(commitBeforeSettle, "segment_settled");
+assert.equal(incrementalSpeechVisibleStatus(commitBeforeSettle), "ready");
+
+let settleBeforeCommit = createIncrementalSpeechBatchState();
+settleBeforeCommit = advanceIncremental(settleBeforeCommit, "segment_queued");
+settleBeforeCommit = advanceIncremental(settleBeforeCommit, "playback_started");
+settleBeforeCommit = advanceIncremental(settleBeforeCommit, "segment_settled");
+assert.equal(incrementalSpeechVisibleStatus(settleBeforeCommit), "speaking");
+settleBeforeCommit = advanceIncremental(settleBeforeCommit, "committed");
+assert.equal(incrementalSpeechVisibleStatus(settleBeforeCommit), "ready");
+
+let disabledBeforePlayback = createIncrementalSpeechBatchState();
+disabledBeforePlayback = advanceIncremental(disabledBeforePlayback, "committed");
+assert.equal(incrementalSpeechVisibleStatus(disabledBeforePlayback), "ready");
+
+let disabledWithQueuedSegments = createIncrementalSpeechBatchState();
+disabledWithQueuedSegments = advanceIncremental(disabledWithQueuedSegments, "segment_queued");
+disabledWithQueuedSegments = advanceIncremental(disabledWithQueuedSegments, "segment_queued");
+disabledWithQueuedSegments = advanceIncremental(disabledWithQueuedSegments, "playback_started");
+disabledWithQueuedSegments = advanceIncremental(disabledWithQueuedSegments, "committed");
+disabledWithQueuedSegments = advanceIncremental(disabledWithQueuedSegments, "segment_settled");
+assert.equal(incrementalSpeechVisibleStatus(disabledWithQueuedSegments), "speaking");
+disabledWithQueuedSegments = advanceIncremental(disabledWithQueuedSegments, "segment_settled");
+assert.equal(incrementalSpeechVisibleStatus(disabledWithQueuedSegments), "ready");
 
 assert.deepEqual(resolveChatSubmissionPolicy(true), {
   inputEditable: true,
@@ -159,6 +205,92 @@ assert.equal(shouldApplyVoiceSyncReveal(undefined), false);
 assert.equal(normalizeEmotionDecorationStyle(undefined, true), "natural");
 assert.equal(normalizeEmotionDecorationStyle(undefined, false), "restrained");
 assert.equal(normalizeEmotionDecorationStyle("lively", false), "lively");
+
+assert.equal(
+  selectPrimaryDisplayText(
+    "zh",
+    "你好，旅行者。",
+    "こんにちは、旅人さん。",
+    "Hello, traveler.",
+  ),
+  "你好，旅行者。",
+);
+assert.equal(
+  selectPrimaryDisplayText(
+    "zh",
+    "",
+    "こんにちは、旅人さん。",
+    "Hello, traveler.",
+  ),
+  "",
+);
+assert.equal(
+  selectPrimaryDisplayText(
+    "ja",
+    "你好，旅行者。",
+    "こんにちは、旅人さん。",
+    "Hello, traveler.",
+  ),
+  "こんにちは、旅人さん。",
+);
+assert.equal(
+  selectPrimaryDisplayText("ja", "你好，旅行者。", "", "Hello, traveler."),
+  "",
+);
+assert.equal(
+  selectPrimaryDisplayText("en", "你好，旅行者。", "こんにちは。", ""),
+  "",
+);
+
+assert.deepEqual(
+  replyDisplaySnapshotForTurn(
+    {
+      correlation_id: "turn-current",
+      reply: { display_zh: "你好。", display_ja: "こんにちは。", display_en: "Hello." },
+    },
+    "turn-current",
+  ),
+  { zh: "你好。", ja: "こんにちは。", en: "Hello." },
+);
+assert.equal(
+  replyDisplaySnapshotForTurn(
+    { correlation_id: "turn-old", reply: { display_zh: "旧回复" } },
+    "turn-current",
+  ),
+  null,
+);
+assert.equal(
+  replyDisplaySnapshotForTurn({ reply: { display_zh: "旧回复" } }, "turn-current"),
+  null,
+);
+assert.deepEqual(
+  replyDisplaySnapshotForTurn(
+    {
+      correlation_id: "turn-current",
+      reply: { display_zh: "", display_ja: "", display_en: "" },
+    },
+    "turn-current",
+  ),
+  { zh: "", ja: "", en: "" },
+);
+assert.equal(hasVisibleDialogueText("", ""), false);
+assert.equal(hasVisibleDialogueText("你好。", ""), true);
+assert.equal(hasVisibleDialogueText("", "こんにちは。"), true);
+
+assert.deepEqual(
+  patchProviderScopedModelRoute(
+    { provider: "MainmodelAPI", model: "deepseek-v4-flash", thinking_mode: "disabled" },
+    { provider: "OpenAI" },
+  ),
+  { provider: "OpenAI", model: "deepseek-v4-flash" },
+);
+assert.deepEqual(
+  patchProviderScopedModelRoute(
+    { provider: "MainmodelAPI", model: "deepseek-v4-flash", thinking_mode: "disabled" },
+    { provider: "DeepSeek", thinking_mode: "enabled" },
+  ),
+  { provider: "DeepSeek", model: "deepseek-v4-flash", thinking_mode: "enabled" },
+);
 
 const scannedTtsModels = {
   "style-bert-vits2-jpextra": ["Elaina/Elaina_e100_s41000", "default"],

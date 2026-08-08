@@ -51,7 +51,7 @@ const getStatusLabel = (statusText: string, micActive: boolean) => {
     case "ready":
       return micActive ? "✦ 聆听中" : "✦ 魔力充沛";
     case "thinking":
-      return "✦ 翻阅魔导书";
+      return "✦ 思考中";
     case "responding":
       return "✦ 编织话语";
     case "synthesizing":

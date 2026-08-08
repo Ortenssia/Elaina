@@ -49,7 +49,18 @@ impl OpenAiCompatClient {
         system_prompt: &str,
         user_prompt: &str,
     ) -> Result<String> {
-        let body = json!({
+        self.chat_with_thinking(model, system_prompt, user_prompt, None)
+            .await
+    }
+
+    pub async fn chat_with_thinking(
+        &self,
+        model: &str,
+        system_prompt: &str,
+        user_prompt: &str,
+        thinking_mode: Option<&str>,
+    ) -> Result<String> {
+        let mut body = json!({
             "model": model,
             "messages": [
                 {"role": "system", "content": system_prompt},
@@ -58,13 +69,15 @@ impl OpenAiCompatClient {
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
         });
+        apply_thinking_mode(&mut body, thinking_mode);
         let resp = self
             .client
             .post(self.endpoint())
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
         let data: Value = resp.json().await?;
         Ok(extract_text(&data))
     }
@@ -99,6 +112,28 @@ impl OpenAiCompatClient {
         tool_choice: Option<&Value>,
         max_tokens_override: Option<u32>,
     ) -> Result<Value> {
+        self.chat_agent_with_tool_choice_and_thinking(
+            model,
+            system_prompt,
+            messages,
+            tools,
+            tool_choice,
+            max_tokens_override,
+            None,
+        )
+        .await
+    }
+
+    pub async fn chat_agent_with_tool_choice_and_thinking(
+        &self,
+        model: &str,
+        system_prompt: &str,
+        messages: &[Value],
+        tools: Option<&[Value]>,
+        tool_choice: Option<&Value>,
+        max_tokens_override: Option<u32>,
+        thinking_mode: Option<&str>,
+    ) -> Result<Value> {
         let mut full_messages = vec![json!({"role": "system", "content": system_prompt})];
         full_messages.extend(messages.iter().cloned());
 
@@ -114,6 +149,7 @@ impl OpenAiCompatClient {
         if let Some(tool_choice) = tool_choice {
             body["tool_choice"] = tool_choice.clone();
         }
+        apply_thinking_mode(&mut body, thinking_mode);
 
         let resp = self
             .client
@@ -121,7 +157,8 @@ impl OpenAiCompatClient {
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
 
         Ok(resp.json().await?)
     }
@@ -134,16 +171,28 @@ impl OpenAiCompatClient {
         system_prompt: &str,
         messages: &[Value],
     ) -> Result<Pin<Box<dyn Stream<Item = Result<String>> + Send>>> {
+        self.chat_agent_stream_with_thinking(model, system_prompt, messages, None)
+            .await
+    }
+
+    pub async fn chat_agent_stream_with_thinking(
+        &self,
+        model: &str,
+        system_prompt: &str,
+        messages: &[Value],
+        thinking_mode: Option<&str>,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<String>> + Send>>> {
         let mut full_messages = vec![json!({"role": "system", "content": system_prompt})];
         full_messages.extend(messages.iter().cloned());
 
-        let body = json!({
+        let mut body = json!({
             "model": model,
             "messages": full_messages,
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
             "stream": true,
         });
+        apply_thinking_mode(&mut body, thinking_mode);
 
         let resp = self
             .client
@@ -151,7 +200,8 @@ impl OpenAiCompatClient {
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
 
         let stream = resp
             .bytes_stream()
@@ -239,7 +289,8 @@ impl OpenAiCompatClient {
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
         let data: Value = resp.json().await?;
         Ok(extract_text(&data))
     }
@@ -258,7 +309,8 @@ impl OpenAiCompatClient {
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
         let data: Value = resp.json().await?;
 
         let embedding_val = &data["data"][0]["embedding"];
@@ -294,7 +346,8 @@ impl OpenAiCompatClient {
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
         let data: Value = resp.json().await?;
         parse_embeddings_batch_response(&data, inputs.len())
     }
@@ -311,6 +364,12 @@ impl OpenAiCompatClient {
 }
 
 // ── Helpers ─────────────────────────────────────────────────────
+
+fn apply_thinking_mode(body: &mut Value, thinking_mode: Option<&str>) {
+    if let Some(mode @ ("enabled" | "disabled")) = thinking_mode {
+        body["thinking"] = json!({ "type": mode });
+    }
+}
 
 fn parse_embeddings_batch_response(data: &Value, expected_len: usize) -> Result<Vec<Vec<f32>>> {
     let items = data["data"].as_array().ok_or_else(|| {
@@ -428,8 +487,71 @@ fn encode_image(path: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_embeddings_batch_response;
+    use super::{apply_thinking_mode, parse_embeddings_batch_response, OpenAiCompatClient};
+    use futures::StreamExt;
     use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn spawn_capture_server(
+        status: &str,
+        content_type: &str,
+        response_body: &str,
+    ) -> (String, tokio::task::JoinHandle<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock server");
+        let address = listener.local_addr().expect("mock server address");
+        let status = status.to_string();
+        let content_type = content_type.to_string();
+        let response_body = response_body.to_string();
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept request");
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            loop {
+                let read = socket.read(&mut chunk).await.expect("read request");
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+                let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n")
+                else {
+                    continue;
+                };
+                let headers = String::from_utf8_lossy(&request[..header_end]);
+                let content_length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or_default();
+                if request.len() >= header_end + 4 + content_length {
+                    break;
+                }
+            }
+
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                response_body.len()
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write response");
+            String::from_utf8(request).expect("request must be UTF-8")
+        });
+        (format!("http://{address}"), task)
+    }
+
+    fn captured_json_body(request: &str) -> serde_json::Value {
+        let (_, body) = request
+            .split_once("\r\n\r\n")
+            .expect("captured request must contain a body");
+        serde_json::from_str(body).expect("captured request body must be JSON")
+    }
 
     #[test]
     fn batch_embeddings_are_reordered_by_response_index() {
@@ -475,5 +597,91 @@ mod tests {
 
         let error = parse_embeddings_batch_response(&response, 1).unwrap_err();
         assert!(error.to_string().contains("non-numeric"));
+    }
+
+    #[test]
+    fn thinking_mode_is_emitted_only_when_explicit_and_valid() {
+        let mut absent = json!({"model": "example"});
+        apply_thinking_mode(&mut absent, None);
+        assert!(absent.get("thinking").is_none());
+
+        let mut disabled = json!({"model": "example"});
+        apply_thinking_mode(&mut disabled, Some("disabled"));
+        assert_eq!(disabled["thinking"], json!({"type": "disabled"}));
+
+        let mut enabled = json!({"model": "example"});
+        apply_thinking_mode(&mut enabled, Some("enabled"));
+        assert_eq!(enabled["thinking"], json!({"type": "enabled"}));
+
+        let mut invalid = json!({"model": "example"});
+        apply_thinking_mode(&mut invalid, Some("fast"));
+        assert!(invalid.get("thinking").is_none());
+    }
+
+    #[tokio::test]
+    async fn explicit_thinking_mode_reaches_chat_agent_and_stream_request_bodies() {
+        let chat_response = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
+        let (chat_url, chat_server) =
+            spawn_capture_server("200 OK", "application/json", chat_response).await;
+        let chat_client = OpenAiCompatClient::new(chat_url, "key".into(), 5, 128, 0.2);
+        chat_client
+            .chat_with_thinking("model", "system", "user", Some("disabled"))
+            .await
+            .expect("chat request");
+        let chat_body = captured_json_body(&chat_server.await.expect("chat server"));
+        assert_eq!(chat_body["thinking"], json!({"type": "disabled"}));
+
+        let (agent_url, agent_server) =
+            spawn_capture_server("200 OK", "application/json", chat_response).await;
+        let agent_client = OpenAiCompatClient::new(agent_url, "key".into(), 5, 128, 0.2);
+        agent_client
+            .chat_agent_with_tool_choice_and_thinking(
+                "model",
+                "system",
+                &[json!({"role": "user", "content": "hello"})],
+                None,
+                None,
+                None,
+                Some("enabled"),
+            )
+            .await
+            .expect("agent request");
+        let agent_body = captured_json_body(&agent_server.await.expect("agent server"));
+        assert_eq!(agent_body["thinking"], json!({"type": "enabled"}));
+
+        let stream_response =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+        let (stream_url, stream_server) =
+            spawn_capture_server("200 OK", "text/event-stream", stream_response).await;
+        let stream_client = OpenAiCompatClient::new(stream_url, "key".into(), 5, 128, 0.2);
+        let tokens = stream_client
+            .chat_agent_stream_with_thinking(
+                "model",
+                "system",
+                &[json!({"role": "user", "content": "hello"})],
+                Some("disabled"),
+            )
+            .await
+            .expect("stream request")
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].as_ref().expect("stream token"), "ok");
+        let stream_body = captured_json_body(&stream_server.await.expect("stream server"));
+        assert_eq!(stream_body["thinking"], json!({"type": "disabled"}));
+    }
+
+    #[tokio::test]
+    async fn streaming_http_error_is_rejected_before_sse_parsing() {
+        let (url, server) =
+            spawn_capture_server("400 Bad Request", "application/json", r#"{"error":"bad"}"#).await;
+        let client = OpenAiCompatClient::new(url, "key".into(), 5, 128, 0.2);
+        let error = client
+            .chat_agent_stream_with_thinking("model", "system", &[], Some("disabled"))
+            .await
+            .err()
+            .expect("HTTP 400 must fail before returning a stream");
+        server.await.expect("error server");
+        assert!(error.to_string().contains("400"));
     }
 }

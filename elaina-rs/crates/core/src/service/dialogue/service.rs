@@ -172,10 +172,11 @@ impl DialogueService {
             .ok_or_else(|| crate::AppError::NotFound("Primary client not found".into()))?;
 
         let raw = client
-            .chat(
+            .chat_with_thinking(
                 &config.reason_primary.model,
                 &prompt.system_prompt,
                 &prompt.user_payload,
+                config.reason_primary.effective_thinking_mode(),
             )
             .await?;
 
@@ -889,7 +890,11 @@ impl DialogueService {
             let had_streaming_ja = !ja_accum.trim().is_empty();
             let had_streaming_zh = !zh_accum.trim().is_empty();
             let final_ja = select_final_stream_voice_text(&ja_accum, &parsed.ja_text);
-            let final_zh = select_more_complete_final_text(&zh_accum, &parsed.zh_text);
+            // The complete bilingual parse is the sole authority for Chinese
+            // display and persistence. Streaming text is intentionally never
+            // used as a fallback because it may have come from a mislabeled
+            // language region that the complete parser rejected.
+            let final_zh = parsed.zh_text.clone();
             if !had_streaming_ja && !final_ja.is_empty() {
                 event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
                     text: final_ja.clone(),
@@ -1113,19 +1118,6 @@ fn select_final_stream_voice_text(streaming_ja: &str, parsed_ja: &str) -> String
         return parsed.to_string();
     }
     if compact_text_len(parsed) >= compact_text_len(streaming) {
-        parsed.to_string()
-    } else {
-        streaming.to_string()
-    }
-}
-
-fn select_more_complete_final_text(streaming_text: &str, parsed_text: &str) -> String {
-    let streaming = streaming_text.trim();
-    let parsed = parsed_text.trim();
-    if parsed.is_empty() {
-        return streaming.to_string();
-    }
-    if streaming.is_empty() || compact_text_len(parsed) >= compact_text_len(streaming) {
         parsed.to_string()
     } else {
         streaming.to_string()
@@ -1411,6 +1403,10 @@ fn validate_and_rewrite_voice_text(
             let clients = clients.clone();
             let provider = config.reason_primary.provider.clone();
             let model = config.reason_primary.model.clone();
+            let thinking_mode = config
+                .reason_primary
+                .effective_thinking_mode()
+                .map(str::to_owned);
             let text_to_rewrite = select_voice_text_rewrite_source(reply, &target_language);
             let event_bus_clone = event_bus.clone();
             let correlation_id = event_bus.correlation_id().unwrap_or_default();
@@ -1426,7 +1422,15 @@ fn validate_and_rewrite_voice_text(
                 let rewrite_future = async {
                     if let Some(client) = clients.get(&provider) {
                         if let Ok(res) = client
-                            .chat_agent(&model, &prompt, &messages, None, Some(512))
+                            .chat_agent_with_tool_choice_and_thinking(
+                                &model,
+                                &prompt,
+                                &messages,
+                                None,
+                                None,
+                                Some(512),
+                                thinking_mode.as_deref(),
+                            )
                             .await
                         {
                             if let Some(content) = res["choices"][0]["message"]["content"].as_str()

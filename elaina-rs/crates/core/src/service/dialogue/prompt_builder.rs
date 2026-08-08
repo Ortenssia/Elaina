@@ -213,16 +213,25 @@ fn format_relevant_history(
     }
     turns
         .iter()
-        .map(|t| {
+        .filter_map(|t| {
+            if should_skip_assistant_history(t) {
+                return None;
+            }
             let role = if t.sender == "user" {
                 &config.traveler.name
             } else {
                 "イレイナ"
             };
-            format!("{}: {}", role, t.zh_text)
+            Some(format!("{}: {}", role, t.zh_text))
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn should_skip_assistant_history(turn: &crate::infra::database::models::DialogueTurn) -> bool {
+    turn.sender != "user"
+        && (turn.zh_text.trim().is_empty()
+            || super::bilingual_parser::looks_like_japanese(&turn.zh_text))
 }
 
 fn get_lore_by_position(
@@ -271,6 +280,9 @@ fn build_messages(memory_context: &MemoryContext, user_payload: &str) -> Vec<Val
                 "content": turn.zh_text,
             }));
         } else {
+            if should_skip_assistant_history(turn) {
+                continue;
+            }
             let content = format!(
                 "【ACTION】\nnone\n【ZH】\n{}\n【JA】\n{}",
                 turn.zh_text, turn.ja_text
@@ -306,6 +318,37 @@ mod tests {
             relevant_history: Vec::new(),
             lore_entries: Vec::new(),
         }
+    }
+
+    #[test]
+    fn polluted_japanese_zh_history_is_not_reinjected_as_chinese() {
+        let mut memory = empty_memory_context();
+        memory
+            .short_term_history
+            .push(crate::interface::memory_types::DialogueTurn {
+                sender: "elaina".into(),
+                zh_text: "本日は魔法学院休校です。".into(),
+                ja_text: "本日は魔法学院休校です。".into(),
+                timestamp: Utc::now().naive_utc(),
+                mood_state: "Neutral".into(),
+            });
+        memory
+            .short_term_history
+            .push(crate::interface::memory_types::DialogueTurn {
+                sender: "elaina".into(),
+                zh_text: String::new(),
+                ja_text: "中国語欄が欠けた応答です。".into(),
+                timestamp: Utc::now().naive_utc(),
+                mood_state: "Neutral".into(),
+            });
+
+        let messages = build_messages(&memory, "下一条消息");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["content"].as_str(), Some("下一条消息"));
+
+        let relevant =
+            format_relevant_history(&RuntimeConfig::default(), &memory.short_term_history);
+        assert!(relevant.is_empty());
     }
 
     #[test]

@@ -7,7 +7,8 @@ use crate::service::dialogue::reply_pipeline::validate_japanese::is_speakable_te
 pub type BilingualReply = ParsedReply;
 
 /// Parse a complete LLM response into its JA/ZH/MOOD components.
-/// Port of Python's parse_bilingual with 4-layer fallback strategy.
+/// Missing display-language regions stay empty instead of borrowing text from
+/// another language.
 pub fn parse_bilingual(raw: &str, target_voice_lang: &str) -> ParsedReply {
     // Extract MOOD
     let mood_re = LazyLock::new(|| Regex::new(r"【MOOD】\s*\n?([a-zA-Z\s]+)(【|\[|$)").unwrap());
@@ -128,7 +129,6 @@ pub fn parse_bilingual(raw: &str, target_voice_lang: &str) -> ParsedReply {
             .any(|c| ('\u{3040}'..='\u{309F}').contains(&c));
         if has_kana {
             ja = stripped.trim().to_string();
-            zh = stripped.trim().to_string();
         } else {
             zh = stripped.trim().to_string();
         }
@@ -144,14 +144,11 @@ pub fn parse_bilingual(raw: &str, target_voice_lang: &str) -> ParsedReply {
         en.clear();
     }
 
-    // Layer 4: single-field missing
-    if zh.is_empty() && !ja.is_empty() {
-        zh = ja.clone();
-    }
-    if ja.is_empty() && !zh.is_empty() {
-        if zh.chars().any(|c| ('\u{3040}'..='\u{309F}').contains(&c)) {
-            ja = zh.clone();
-        }
+    // A mislabeled Japanese response must not reach the Chinese display field.
+    // The threshold deliberately tolerates isolated kana in Chinese prose,
+    // such as a character name, while rejecting Japanese-dominant passages.
+    if looks_like_japanese(&zh) {
+        zh.clear();
     }
 
     let voice_language = target_voice_lang.trim().to_lowercase();
@@ -211,6 +208,52 @@ pub fn parse_bilingual(raw: &str, target_voice_lang: &str) -> ParsedReply {
     }
 }
 
+pub(super) fn looks_like_japanese(text: &str) -> bool {
+    let mut kana = 0;
+    let mut hiragana = 0;
+    let mut han = 0;
+
+    for ch in text.chars() {
+        if matches!(ch, '\u{3040}'..='\u{309f}') {
+            kana += 1;
+            hiragana += 1;
+        } else if matches!(
+            ch,
+            '\u{30a0}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' | '\u{ff66}'..='\u{ff9f}'
+        ) {
+            kana += 1;
+        } else if matches!(
+            ch,
+            '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'
+        ) {
+            han += 1;
+        }
+    }
+
+    const GRAMMAR_MARKERS: &[&str] = &[
+        "です",
+        "ます",
+        "でした",
+        "ません",
+        "ください",
+        "ている",
+        "でいる",
+        "でしょう",
+        "じゃない",
+        "ではない",
+        "だよ",
+        "だね",
+        "よね",
+        "だ。",
+        "だ！",
+        "だ？",
+    ];
+    let has_japanese_grammar =
+        hiragana >= 2 && GRAMMAR_MARKERS.iter().any(|marker| text.contains(marker));
+
+    (kana >= 4 && kana > han) || has_japanese_grammar
+}
+
 // ── Streaming parser ───────────────────────────────────────────
 
 pub struct BilingualStreamParser {
@@ -225,6 +268,7 @@ pub struct BilingualStreamParser {
     last_zh_idx: usize,
     last_ja_idx: usize,
     last_en_idx: usize,
+    zh_region_complete: bool,
 }
 
 impl BilingualStreamParser {
@@ -241,6 +285,7 @@ impl BilingualStreamParser {
             last_zh_idx: 0,
             last_ja_idx: 0,
             last_en_idx: 0,
+            zh_region_complete: false,
         }
     }
 
@@ -264,13 +309,20 @@ impl BilingualStreamParser {
             }
         }
 
-        // Emit new Chinese text
-        let zh_chars: Vec<char> = self.zh_text.chars().collect();
-        if zh_chars.len() > self.last_zh_idx {
-            let new_zh: String = zh_chars[self.last_zh_idx..].iter().collect();
-            self.last_zh_idx = zh_chars.len();
-            if !new_zh.is_empty() {
-                events.push(("zh_token".into(), new_zh));
+        // A ZH region is buffered until its following tag arrives. This lets
+        // us validate the whole language region before any mislabeled
+        // Japanese text can reach the UI as a Chinese streaming token.
+        if self.zh_region_complete {
+            let zh_chars: Vec<char> = self.zh_text.chars().collect();
+            if zh_chars.len() > self.last_zh_idx {
+                let new_zh: String = zh_chars[self.last_zh_idx..].iter().collect();
+                self.last_zh_idx = zh_chars.len();
+                if is_speakable_text(&self.zh_text)
+                    && !looks_like_japanese(&self.zh_text)
+                    && !new_zh.is_empty()
+                {
+                    events.push(("zh_token".into(), new_zh));
+                }
             }
         }
 
@@ -328,7 +380,11 @@ impl BilingualStreamParser {
         let zh_chars: Vec<char> = self.zh_text.chars().collect();
         if zh_chars.len() > self.last_zh_idx {
             let new_zh: String = zh_chars[self.last_zh_idx..].iter().collect();
-            if !new_zh.is_empty() {
+            self.last_zh_idx = zh_chars.len();
+            if is_speakable_text(&self.zh_text)
+                && !looks_like_japanese(&self.zh_text)
+                && !new_zh.is_empty()
+            {
                 events.push(("zh_token".into(), new_zh));
             }
         }
@@ -351,6 +407,7 @@ impl BilingualStreamParser {
     }
 
     fn reparse_buffer(&mut self, allow_partial: bool) {
+        self.zh_region_complete = false;
         let tags = [
             ("【MOOD】", "mood"),
             ("[MOOD]", "mood"),
@@ -429,6 +486,8 @@ impl BilingualStreamParser {
         self.en_text = en;
         self.action_text = sanitize_action_text(&action);
         self.mood_text = mood.trim().to_string();
+        let has_zh_region = positions.iter().any(|(_, _, region)| *region == "zh");
+        self.zh_region_complete = has_zh_region && (!allow_partial || current_region != "zh");
     }
 }
 
@@ -477,6 +536,54 @@ mod tests {
     }
 
     #[test]
+    fn japanese_only_tag_does_not_fill_chinese_display() {
+        let raw = "【MOOD】\nNormal\n【JA】\nこんにちは、旅人さん。";
+        let result = parse_bilingual(raw, "ja");
+
+        assert_eq!(result.ja_text, "こんにちは、旅人さん。");
+        assert!(result.zh_text.is_empty());
+        assert_eq!(result.voice_text, "こんにちは、旅人さん。");
+    }
+
+    #[test]
+    fn untagged_japanese_is_only_japanese() {
+        let result = parse_bilingual("お疲れさまです。少し休みましょう。", "ja");
+
+        assert_eq!(result.ja_text, "お疲れさまです。少し休みましょう。");
+        assert!(result.zh_text.is_empty());
+    }
+
+    #[test]
+    fn japanese_dominant_chinese_region_is_rejected() {
+        let raw = "【ZH】\nおっと、疲れたなら私の肩に少し寄りかかってもいいですよ。\n【JA】\nおっと、疲れたなら休んでください。";
+        let result = parse_bilingual(raw, "ja");
+
+        assert!(result.zh_text.is_empty());
+        assert!(result.ja_text.contains("休んでください"));
+    }
+
+    #[test]
+    fn kanji_heavy_japanese_grammar_in_chinese_region_is_rejected() {
+        let raw = "【ZH】\n本日は魔法学院休校です。\n【JA】\n本日は魔法学院休校です。";
+        let result = parse_bilingual(raw, "ja");
+
+        assert!(result.zh_text.is_empty());
+        assert_eq!(result.ja_text, "本日は魔法学院休校です。");
+    }
+
+    #[test]
+    fn chinese_with_incidental_kana_remains_chinese() {
+        let raw = "【ZH】\n我喜欢《魔女の旅々》，也认识伊蕾娜（イレイナ）。";
+        let result = parse_bilingual(raw, "ja");
+
+        assert_eq!(
+            result.zh_text,
+            "我喜欢《魔女の旅々》，也认识伊蕾娜（イレイナ）。"
+        );
+        assert!(result.ja_text.is_empty());
+    }
+
+    #[test]
     fn test_parse_english_format() {
         let raw = "【MOOD】\nHappy\n【ZH】\n你好，旅行者。\n【JA】\nこんにちは。\n【EN】\nHello, traveler.";
         let result = parse_bilingual(raw, "en");
@@ -495,6 +602,42 @@ mod tests {
     }
 
     #[test]
+    fn stream_parser_holds_chinese_until_its_region_is_closed() {
+        let mut parser = BilingualStreamParser::new();
+
+        let first = parser.add_chunk("【ZH】\n你好，旅行者。\n【J");
+        assert!(!first.iter().any(|(event, _)| event == "zh_token"));
+
+        let second = parser.add_chunk("A】\nこんにちは、旅人さん。");
+        let zh_events = second
+            .iter()
+            .filter(|(event, _)| event == "zh_token")
+            .collect::<Vec<_>>();
+        assert_eq!(zh_events.len(), 1);
+        assert!(zh_events[0].1.contains("你好，旅行者。"));
+    }
+
+    #[test]
+    fn stream_parser_never_emits_japanese_mislabeled_as_chinese() {
+        let mut parser = BilingualStreamParser::new();
+        let mut events = Vec::new();
+
+        for chunk in [
+            "【MOOD】\nNormal\n【ZH】\nおっと、疲れたなら",
+            "私の肩に少し寄りかかってもいいですよ。\n【J",
+            "A】\nおっと、疲れたなら休んでください。",
+        ] {
+            let chunk_events = parser.add_chunk(chunk);
+            assert!(!chunk_events.iter().any(|(event, _)| event == "zh_token"));
+            events.extend(chunk_events);
+        }
+        events.extend(parser.finalize());
+
+        assert!(!events.iter().any(|(event, _)| event == "zh_token"));
+        assert!(parse_bilingual(&parser.buffer(), "ja").zh_text.is_empty());
+    }
+
+    #[test]
     fn test_punctuation_only_ja_is_rejected() {
         let raw = "【MOOD】\nNormal\n【JA】\n。。。！\n【ZH】\n你好，旅行者。";
         let result = parse_bilingual(raw, "ja");
@@ -505,7 +648,8 @@ mod tests {
     #[test]
     fn test_stream_parser_ignores_punctuation_only_ja() {
         let mut parser = BilingualStreamParser::new();
-        let events = parser.add_chunk("【JA】\n。。。！\n【ZH】\n你好。");
+        let mut events = parser.add_chunk("【JA】\n。。。！\n【ZH】\n你好。");
+        events.extend(parser.finalize());
         assert!(!events.iter().any(|(t, _)| t == "ja_sentence"));
         assert!(events.iter().any(|(t, _)| t == "zh_token"));
     }

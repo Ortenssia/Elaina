@@ -15,9 +15,10 @@ import {
   type TtsModelCatalogEntry,
 } from "../tts";
 import type { NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
+import { patchProviderScopedModelRoute } from "./modelRoutePolicy";
 
 export const MODEL_PRESETS: Record<string, string[]> = {
-  DeepSeek: ["deepseek-v4-flash", "deepseek-chat", "deepseek-reasoner"],
+  DeepSeek: ["deepseek-v4-flash", "deepseek-v4-pro"],
   Bailian: ["qwen3.5-omni-plus-2026-03-15", "qwen-vl-plus", "qwen-vl-max"],
   "Alibaba Cloud": ["qwen3.5-omni-plus-2026-03-15", "qwen3-asr-flash", "qwen3-tts-vd-2026-01-26"],
   OpenAI: ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo"],
@@ -85,7 +86,7 @@ export function useModelSettings({
     setRuntimeConfig((current) => {
       if (!current) return current;
       const currentRoute = current[key];
-      const nextRoute = { ...currentRoute, ...patch };
+      const nextRoute = patchProviderScopedModelRoute(currentRoute, patch);
       if (key === "tts_primary" && patch.provider) {
         const provider = normalizeTtsProvider(patch.provider);
         const ttsEntry = getTtsCatalogEntry(provider);

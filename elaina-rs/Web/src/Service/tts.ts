@@ -61,6 +61,7 @@ export function normalizeEmotionDecorationStyle(
 export interface ModelRoute {
   provider: string;
   model: string;
+  thinking_mode?: "enabled" | "disabled" | null;
 }
 
 export interface ProviderConfig {
@@ -125,6 +126,7 @@ export interface MemoryConfig {
   minDialogueTokens: number;
   maxLoreChars: number;
   maxLoreEntries: number;
+  embeddingProvider?: string | null;
   embeddingModel: string;
 }
 

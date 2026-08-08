@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { bubbleDurationForText, currentSpeechText, renderInteractionText } from "./dialogue";
+import { hasVisibleDialogueText } from "./dialogueDisplayLanguage";
 import { shouldApplyVoiceSyncReveal } from "./responseDisplayMode";
 import { splitVoiceSyncSegments, voiceSyncRevealCounts } from "./voiceSyncReveal";
 import type { EmotionDecorationStyle } from "./tts";
@@ -168,7 +169,7 @@ export const useCompanionDialogueStream = ({
     );
     bubbles.setBubbleText(text);
     bubbles.setBubbleSubtitleText(subtitle || "");
-    bubbles.setBubbleVisible(true);
+    bubbles.setBubbleVisible(hasVisibleDialogueText(text, subtitle));
   }, [bubbles]);
 
   const appendZh = useCallback(
@@ -255,7 +256,8 @@ export const useCompanionDialogueStream = ({
       );
       const hasVoice = Boolean(speak && speech && turnOptionsRef.current.voiceEnabled);
 
-      if (finalBubbleText) {
+      if (hasVisibleDialogueText(finalBubbleText, finalBubbleSubtitleText)) {
+        const durationText = finalBubbleText || finalBubbleSubtitleText || "";
         const isVoiceSync =
           shouldApplyVoiceSyncReveal(turnOptionsRef.current.responseDisplayMode) && hasVoice;
         if (isVoiceSync) {
@@ -270,7 +272,7 @@ export const useCompanionDialogueStream = ({
           bubbles.setBubbleSubtitleText(finalBubbleSubtitleText || "");
           bubbles.setBubbleVisible(true);
           if (!hasVoice) {
-            bubbles.scheduleBubbleHide(bubbleDurationForText(finalBubbleText), finalBubbleText);
+            bubbles.scheduleBubbleHide(bubbleDurationForText(durationText), durationText);
           }
         }
       }
@@ -297,11 +299,12 @@ export const useCompanionDialogueStream = ({
       turnOptionsRef.current.displaySubtitleLanguage,
       turnOptionsRef.current.emotionDecorationStyle,
     );
-    if (finalBubbleText) {
+    if (hasVisibleDialogueText(finalBubbleText, finalBubbleSubtitleText)) {
+      const durationText = finalBubbleText || finalBubbleSubtitleText || "";
       bubbles.setBubbleText(finalBubbleText);
       bubbles.setBubbleSubtitleText(finalBubbleSubtitleText || "");
       bubbles.setBubbleVisible(true);
-      bubbles.scheduleBubbleHide(bubbleDurationForText(finalBubbleText), finalBubbleText);
+      bubbles.scheduleBubbleHide(bubbleDurationForText(durationText), durationText);
     }
   }, [bubbles, clearReveal]);
 
@@ -324,7 +327,7 @@ export const useCompanionDialogueStream = ({
       turnOptionsRef.current.displaySubtitleLanguage,
       turnOptionsRef.current.emotionDecorationStyle,
     );
-    if (!finalBubbleText) return;
+    if (!hasVisibleDialogueText(finalBubbleText, finalBubbleSubtitleText)) return;
 
     pendingBubbleTextRef.current = finalBubbleText;
     pendingSegmentsRef.current = splitVoiceSyncSegments(finalBubbleText);

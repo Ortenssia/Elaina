@@ -215,13 +215,14 @@ impl AgentRuntime {
 
             // Call LLM with current messages + tools
             let response = match client
-                .chat_agent_with_tool_choice(
+                .chat_agent_with_tool_choice_and_thinking(
                     &route.model,
                     system_prompt,
                     messages,
                     tools,
                     tool_choice.as_ref(),
                     None,
+                    route.effective_thinking_mode(),
                 )
                 .await
             {

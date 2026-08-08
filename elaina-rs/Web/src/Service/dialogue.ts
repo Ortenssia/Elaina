@@ -4,6 +4,7 @@ import {
   normalizeEmotionDecorationStyle,
   type EmotionDecorationStyle,
 } from "./tts";
+import { selectPrimaryDisplayText } from "./dialogueDisplayLanguage";
 
 export const renderInteractionText = (
   _mode: string,
@@ -15,7 +16,7 @@ export const renderInteractionText = (
   subtitleLang: string = "ja",
   emotionDecorationStyle: EmotionDecorationStyle | string = "natural",
 ): { text: string; subtitle?: string } => {
-  let primaryText = primaryLang === "ja" ? ja || zh : primaryLang === "en" ? en || ja || zh : zh || ja;
+  let primaryText = selectPrimaryDisplayText(primaryLang, zh, ja, en);
   let subtitleText = subtitleLang === "ja" ? ja : subtitleLang === "en" ? en : zh;
 
   if (subtitleLang === primaryLang) subtitleText = "";

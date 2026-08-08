@@ -99,7 +99,11 @@ export const useCompanionAudio = () => {
   }, [mouthSignal, transitionSpeechPlayback]);
 
   const stopAudio = useCallback((reason: AudioStopReason = "replacement") => {
+    const queued = queueRef.current;
     queueRef.current = [];
+    for (const entry of queued) {
+      entry.callbacks.onStopped?.(reason);
+    }
     if (activeAudioRef.current) {
       transitionSpeechPlayback("stop_requested");
       activeAudioRef.current.stop(reason);

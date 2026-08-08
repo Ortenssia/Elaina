@@ -33,6 +33,21 @@ fn default_temperature() -> f64 {
 pub struct ModelRoute {
     pub provider: String,
     pub model: String,
+    /// Optional provider-specific thinking-mode control. When absent, no
+    /// proprietary request field is emitted and the provider keeps its own
+    /// default behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_mode: Option<String>,
+}
+
+impl ModelRoute {
+    pub fn effective_thinking_mode(&self) -> Option<&str> {
+        match self.thinking_mode.as_deref().map(str::trim) {
+            Some("enabled") => Some("enabled"),
+            Some("disabled") => Some("disabled"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -699,6 +714,10 @@ pub struct MemoryConfig {
     pub min_dialogue_tokens: u32,
     pub max_lore_chars: usize,
     pub max_lore_entries: usize,
+    /// Provider used for semantic lore embeddings. No provider means semantic
+    /// retrieval is disabled; the reasoning provider is never reused
+    /// implicitly because chat-compatible endpoints may not support embeddings.
+    pub embedding_provider: Option<String>,
     pub embedding_model: String,
 }
 
@@ -714,6 +733,7 @@ impl Default for MemoryConfig {
             min_dialogue_tokens: 500,
             max_lore_chars: 3500,
             max_lore_entries: 16,
+            embedding_provider: None,
             embedding_model: "text-embedding-3-small".into(),
         }
     }
@@ -724,6 +744,13 @@ impl MemoryConfig {
         self.context_window_tokens
             .saturating_sub(self.reserved_output_tokens)
             .max(self.min_dialogue_tokens) as usize
+    }
+
+    pub fn effective_embedding_provider(&self) -> Option<&str> {
+        self.embedding_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|provider| !provider.is_empty())
     }
 }
 
@@ -875,6 +902,9 @@ traveler:
 runtime:
   memory:
     contextWindowTokens: 8192
+    # Semantic lore retrieval is opt-in. Configure both fields only when the
+    # selected provider exposes an OpenAI-compatible /embeddings endpoint.
+    embeddingProvider: null
     embeddingModel: text-embedding-3-small
     factsRatio: 0.15
     loreRatio: 0.25
@@ -888,10 +918,12 @@ runtime:
   models:
     reason_primary:
       provider: MainmodelAPI
-      model: deepseek-chat
+      model: deepseek-v4-flash
+      thinking_mode: disabled
     reason_backup:
       provider: MainmodelAPI
-      model: deepseek-chat
+      model: deepseek-v4-pro
+      thinking_mode: disabled
     vision_primary:
       provider: MultimodelAPI
       model: qwen-vl-plus
@@ -1016,6 +1048,64 @@ mod tests {
     fn test_env_expand_inline_key() {
         let result = env_expand("${sk-abc123}");
         assert_eq!(result, "sk-abc123");
+    }
+
+    #[test]
+    fn model_route_thinking_mode_is_explicit_and_validated() {
+        let absent: ModelRoute = serde_yaml::from_str("provider: example\nmodel: chat\n").unwrap();
+        assert_eq!(absent.effective_thinking_mode(), None);
+
+        let disabled: ModelRoute =
+            serde_yaml::from_str("provider: example\nmodel: chat\nthinking_mode: disabled\n")
+                .unwrap();
+        assert_eq!(disabled.effective_thinking_mode(), Some("disabled"));
+
+        let invalid: ModelRoute =
+            serde_yaml::from_str("provider: example\nmodel: chat\nthinking_mode: sometimes\n")
+                .unwrap();
+        assert_eq!(invalid.effective_thinking_mode(), None);
+
+        let roundtrip: ModelRoute =
+            serde_yaml::from_str(&serde_yaml::to_string(&disabled).unwrap()).unwrap();
+        assert_eq!(roundtrip.effective_thinking_mode(), Some("disabled"));
+    }
+
+    #[test]
+    fn embedded_defaults_use_supported_fast_and_backup_reasoning_routes() {
+        let defaults: serde_yaml::Value =
+            serde_yaml::from_str(DEFAULT_SETTING_YAML).expect("embedded settings must parse");
+        let primary = &defaults["runtime"]["models"]["reason_primary"];
+        let backup = &defaults["runtime"]["models"]["reason_backup"];
+
+        assert_eq!(primary["model"].as_str(), Some("deepseek-v4-flash"));
+        assert_eq!(backup["model"].as_str(), Some("deepseek-v4-pro"));
+        assert_eq!(primary["thinking_mode"].as_str(), Some("disabled"));
+        assert_eq!(backup["thinking_mode"].as_str(), Some("disabled"));
+    }
+
+    #[test]
+    fn semantic_embeddings_require_an_explicit_provider() {
+        let default_config = MemoryConfig::default();
+        assert_eq!(default_config.effective_embedding_provider(), None);
+
+        let blank: MemoryConfig = serde_yaml::from_str("embeddingProvider: '  '\n").unwrap();
+        assert_eq!(blank.effective_embedding_provider(), None);
+
+        let configured: MemoryConfig = serde_yaml::from_str(
+            "embeddingProvider: EmbeddingsAPI\nembeddingModel: text-embedding-v4\n",
+        )
+        .unwrap();
+        assert_eq!(
+            configured.effective_embedding_provider(),
+            Some("EmbeddingsAPI")
+        );
+        let roundtrip: MemoryConfig =
+            serde_yaml::from_str(&serde_yaml::to_string(&configured).unwrap()).unwrap();
+        assert_eq!(
+            roundtrip.effective_embedding_provider(),
+            Some("EmbeddingsAPI")
+        );
+        assert_eq!(roundtrip.embedding_model, "text-embedding-v4");
     }
 
     #[test]
