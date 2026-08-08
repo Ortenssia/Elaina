@@ -352,7 +352,7 @@ async fn probe_route(
         "en" => "Voice engine activation check.",
         _ => "これは音声エンジンの起動確認です。",
     };
-    let synthesis = crate::infra::providers::tts_provider_trait::TtsSynthesisContext {
+    let synthesis = crate::interface::TtsSynthesisContext {
         text,
         mood: "Normal",
         language: voice_language,

@@ -82,9 +82,7 @@ pub trait AppObject: Send + Sync {
         None
     }
 
-    fn as_tts_provider(
-        &self,
-    ) -> Option<&dyn crate::infra::providers::tts_provider_trait::TtsProvider> {
+    fn as_tts_provider(&self) -> Option<&dyn crate::interface::provider::TtsProvider> {
         None
     }
 }

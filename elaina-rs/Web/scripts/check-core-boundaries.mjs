@@ -103,13 +103,12 @@ const RULES = [
 // Exact production debt: rule + path + line + complete trimmed source + count.
 // Moving, changing, removing, or duplicating an occurrence requires review.
 const KNOWN_DEBT = [
-  ["interface-concrete-layer", "interface/object.rs", 87, ") -> Option<&dyn crate::infra::providers::tts_provider_trait::TtsProvider> {"],
   ["domain-life-concrete-layer", "domain/life/time_awareness.rs", 57, "config: &crate::infra::loader::config::LumosConfig,"],
   ["engine-direct-infra", "engine/activity/engine.rs", 23, "use crate::infra::database::{"],
   ["engine-direct-infra", "engine/activity/engine.rs", 96, "let instance = crate::infra::database::ActivityInstanceRecord {"],
   ["engine-direct-infra", "engine/activity/engine.rs", 525, "let audit = crate::infra::database::AuditRecord {"],
   ["engine-direct-infra", "engine/activity/engine.rs", 547, "let audit = crate::infra::database::AuditRecord {"],
-  ["engine-direct-infra", "engine/activity/effects.rs", 16, "use crate::infra::database::{ActivityStore, EffectRecord};"],
+  ["engine-direct-infra", "engine/activity/effects.rs", 14, "use crate::infra::database::{ActivityStore, EffectRecord};"],
   ["service-concrete-layer", "service/agent/tool_adapter.rs", 17, "use crate::runtime::agent_profile::AgentProfile;"],
   ["service-concrete-layer", "service/agent/tool_adapter.rs", 18, "use crate::runtime::AppRuntime;"],
   ["service-concrete-layer", "service/activity/mod.rs", 15, "use crate::engine::activity::{ActivityEngine, RandomProvider};"],
@@ -140,9 +139,9 @@ const KNOWN_DEBT = [
 // an explicit review instead of silently broadening the exception.
 const TEST_ONLY_MATCHES = [
   ["engine-direct-infra", "engine/expression_resolver.rs", 66, "use crate::infra::loader::character::{"],
-  ["engine-direct-infra", "engine/activity/effects.rs", 151, "use crate::infra::database::sqlite_activity::SqliteActivityRepository;"],
-  ["engine-direct-infra", "engine/activity/test_cartridges.rs", 24, "use crate::infra::database::{sqlite_activity::SqliteActivityRepository, ActivityStore};"],
-  ["engine-direct-infra", "engine/activity/test_cartridges.rs", 511, "let fork_branch = crate::infra::database::BranchRecord {"],
+  ["engine-direct-infra", "engine/activity/effects.rs", 145, "use crate::infra::database::sqlite_activity::SqliteActivityRepository;"],
+  ["engine-direct-infra", "engine/activity/test_cartridges.rs", 23, "use crate::infra::database::{sqlite_activity::SqliteActivityRepository, ActivityStore};"],
+  ["engine-direct-infra", "engine/activity/test_cartridges.rs", 510, "let fork_branch = crate::infra::database::BranchRecord {"],
   ["engine-raw-external-io", "engine/life/mod.rs", 826, 'std::fs::create_dir_all(&path).expect("create test dir");'],
   ["engine-raw-external-io", "engine/life/mod.rs", 944, "std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();"],
   ["engine-raw-external-io", "engine/life/mod.rs", 946, "std::fs::write(&state_path, future).unwrap();"],
@@ -154,7 +153,7 @@ const TEST_ONLY_MATCHES = [
   ["service-concrete-layer", "service/activity/trpg.rs", 712, "fn engine_with_roll(id: &str, raw_roll: u64) -> crate::engine::activity::ActivityEngine {"],
   ["service-concrete-layer", "service/activity/trpg.rs", 730, "engine: &mut crate::engine::activity::ActivityEngine,"],
   ["service-concrete-layer", "service/activity/trpg.rs", 739, "fn state(engine: &crate::engine::activity::ActivityEngine) -> ThornRuinsState {"],
-  ["service-concrete-layer", "service/speech/tts.rs", 1128, "use crate::runtime::WardrobeState;"],
+  ["service-concrete-layer", "service/speech/tts.rs", 1124, "use crate::runtime::WardrobeState;"],
 ].map(([ruleId, path, line, source]) => ({
   ruleId,
   path,

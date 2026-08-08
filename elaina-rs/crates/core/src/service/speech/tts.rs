@@ -11,10 +11,10 @@ use super::tts_wav::looks_like_audio;
 
 use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::loader::outfit_profile::OutfitProfile;
-use crate::infra::providers::tts_provider_trait::StyleBertVoiceTuning;
 use crate::interface::{
     AppCommand, AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind,
     CapabilityOutput, CommandHandler, CommandKind, CommandResult, ObjectMetadata, ObjectType,
+    StyleBertVoiceTuning, TtsSynthesisContext, VoiceDescriptor,
 };
 use crate::Result;
 
@@ -75,7 +75,7 @@ pub struct TtsService {
     wardrobe_state: Arc<std::sync::RwLock<crate::runtime::WardrobeState>>,
     active_character_id: Arc<dyn Fn() -> String + Send + Sync>,
     cache_dir: PathBuf,
-    voice_desc: Option<crate::infra::loader::voice_descriptor::VoiceDescriptor>,
+    voice_desc: Option<VoiceDescriptor>,
     registry: Arc<ObjectRegistry>,
     supervisor: Arc<crate::infra::supervisor::ExternalProcessSupervisor>,
     event_bus: crate::interface::bus::EventBus,
@@ -99,10 +99,7 @@ impl TtsService {
         let voice_path = root.join("Characters").join("Elaina").join("voice.yaml");
         let voice_desc = if voice_path.exists() {
             if let Ok(content) = std::fs::read_to_string(&voice_path) {
-                serde_yaml::from_str::<crate::infra::loader::voice_descriptor::VoiceDescriptor>(
-                    &content,
-                )
-                .ok()
+                serde_yaml::from_str::<VoiceDescriptor>(&content).ok()
             } else {
                 None
             }
@@ -396,7 +393,7 @@ impl TtsService {
         let provider_id = format!("provider.{provider}");
         let primary_result = if let Ok(Some(obj)) = self.registry.get_object(&provider_id) {
             if let Some(tts_prov) = obj.as_tts_provider() {
-                let ctx = crate::infra::providers::tts_provider_trait::TtsSynthesisContext {
+                let ctx = TtsSynthesisContext {
                     text: &clean,
                     mood: &effective_mood,
                     language: &voice_lang,
@@ -491,8 +488,7 @@ impl TtsService {
                     let fallback_result =
                         if let Ok(Some(obj)) = self.registry.get_object(&fallback_provider_id) {
                             if let Some(tts_prov) = obj.as_tts_provider() {
-                                let ctx =
-                                crate::infra::providers::tts_provider_trait::TtsSynthesisContext {
+                                let ctx = TtsSynthesisContext {
                                     text: &clean,
                                     mood: &effective_mood,
                                     language: &voice_lang,

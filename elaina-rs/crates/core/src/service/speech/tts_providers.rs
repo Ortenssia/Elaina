@@ -1,5 +1,5 @@
 use super::tts_wav::{combine_wav_chunks, looks_like_audio};
-use crate::infra::providers::tts_provider_trait::StyleBertVoiceTuning;
+use crate::interface::{StyleBertVoiceTuning, VoiceDescriptor};
 use crate::Result;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -63,7 +63,7 @@ pub async fn prewarm_style_bert(model_identity: &str) -> Result<()> {
 pub async fn synthesize_style_bert(
     text: &str,
     mood: &str,
-    voice_desc: Option<&crate::infra::loader::voice_descriptor::VoiceDescriptor>,
+    voice_desc: Option<&VoiceDescriptor>,
     model_identity: &str,
     cancellation_flag: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
     outfit_speed: Option<f64>,

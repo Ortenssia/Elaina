@@ -1,6 +1,7 @@
-use super::tts_provider_trait::{TtsProvider, TtsSynthesisContext};
 use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
-use crate::interface::provider::{Provider, ProviderDescriptor, ProviderKind};
+use crate::interface::provider::{
+    Provider, ProviderDescriptor, ProviderKind, TtsProvider, TtsSynthesisContext,
+};
 use crate::Result;
 use futures::future::BoxFuture;
 use serde_json::json;
