@@ -8,9 +8,10 @@ use sha2::{Digest, Sha256};
 
 use crate::domain::activity::{
     cartridge::to_canonical_json, ActionIntent, ActionSchema, ActivityEvent, ParticipantId,
+    RandomProvider,
 };
 use crate::engine::activity::{
-    CsprngRandomProvider, EffectProcessor, ProcessActionResult, ProjectionEngine, RandomProvider,
+    CsprngRandomProvider, EffectProcessor, ProcessActionResult, ProjectionEngine,
 };
 use crate::interface::command::AppCommand;
 use crate::interface::{new_protocol_id, AuditRecord, CommandKind};

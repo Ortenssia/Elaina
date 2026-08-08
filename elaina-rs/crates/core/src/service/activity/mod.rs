@@ -11,8 +11,8 @@ pub mod werewolf;
 
 use std::sync::Arc;
 
-use crate::domain::activity::{ActionSchema, ActivityInstanceId, Cartridge};
-use crate::engine::activity::{ActivityEngine, RandomProvider};
+use crate::domain::activity::{ActionSchema, ActivityInstanceId, Cartridge, RandomProvider};
+use crate::engine::activity::ActivityEngine;
 use crate::interface::{ActivityStore, BranchRecord};
 
 /// High-level service for Activity lifecycle and action processing.

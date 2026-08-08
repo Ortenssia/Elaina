@@ -35,6 +35,4 @@ pub use projection::{ParticipantEventProjection, ProjectionEngine};
 pub use prompt::{
     AssembledPrompt, PromptAssembler, PromptAssemblyTrace, PromptBudget, PromptComponent,
 };
-pub use randomness::{
-    CsprngRandomProvider, RandomProvider, ReplayRandomProvider, SeededRandomProvider,
-};
+pub use randomness::{CsprngRandomProvider, ReplayRandomProvider, SeededRandomProvider};

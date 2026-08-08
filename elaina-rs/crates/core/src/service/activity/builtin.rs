@@ -2,10 +2,10 @@
 
 use crate::domain::activity::{
     ActionSchema, ActionWindow, ActionWindowChange, Cartridge, CartridgeEvent, CartridgeId,
-    GodIntent, GodRisk, MembershipPolicy, ParticipantId, StateEnvelope, TerminalResult,
-    TransitionInput, TransitionOutput, VisibilityScope, WindowChangeKind, WindowMode,
+    GodIntent, GodRisk, MembershipPolicy, ParticipantId, RandomProvider, StateEnvelope,
+    TerminalResult, TransitionInput, TransitionOutput, VisibilityScope, WindowChangeKind,
+    WindowMode,
 };
-use crate::engine::activity::RandomProvider;
 
 pub const COUNTER_CARTRIDGE_ID: &str = "stardust.counter";
 

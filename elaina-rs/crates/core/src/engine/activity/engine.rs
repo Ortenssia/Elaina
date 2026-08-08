@@ -17,15 +17,14 @@ use chrono::Utc;
 use crate::domain::activity::{
     cartridge::to_canonical_json, ActionId, ActionIntent, ActivityEvent, ActivityInstanceId,
     ActivityLifecycleState, BranchId, Cartridge, CheckpointId, LogicalTime, LogicalTimeSource,
-    RandomRequest, RandomResult, StateEnvelope, TerminalResult, TransitionInput, TransitionOutput,
-    ValidatedAction,
+    RandomProvider, RandomRequest, RandomResult, StateEnvelope, TerminalResult, TransitionInput,
+    TransitionOutput, ValidatedAction,
 };
 use crate::interface::{
     ActivityInstanceRecord, ActivityStore, BranchRecord, BranchUpdate, CheckpointRecord,
     EffectRecord, EventRecord,
 };
 
-use super::randomness::RandomProvider;
 use super::window::ActionWindowManager;
 
 /// The result of processing a single action.

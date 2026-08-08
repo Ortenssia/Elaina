@@ -22,6 +22,7 @@ pub mod event;
 pub mod fault;
 pub mod package;
 pub mod participant;
+pub mod randomness;
 pub mod time;
 
 use serde::{Deserialize, Serialize};
@@ -391,6 +392,7 @@ pub use participant::{
     ControllerBinding, ControllerKind, MembershipPolicy, Observer, Participant, ParticipantId,
     Team, TeamId, VisibilityScope,
 };
+pub use randomness::RandomProvider;
 pub use time::{LogicalTime, LogicalTimeSource, TickCount};
 
 #[cfg(test)]

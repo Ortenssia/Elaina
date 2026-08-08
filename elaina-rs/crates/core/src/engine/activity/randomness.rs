@@ -6,19 +6,7 @@
 
 use std::collections::HashMap;
 
-use crate::domain::activity::RandomResult;
-
-/// A source of named random values for an Activity instance.
-///
-/// Implementations can be backed by a CSPRNG (for live play) or a
-/// fixed-value map (for deterministic replay and testing).
-pub trait RandomProvider: Send + Sync {
-    /// Request a random integer in `[0, max)` for the given name.
-    fn random_int(&self, name: &str, max: u64) -> RandomResult;
-
-    /// Request a shuffle permutation of N elements for the given name.
-    fn random_permutation(&self, name: &str, n: usize) -> RandomResult;
-}
+use crate::domain::activity::{RandomProvider, RandomResult};
 
 // ---------------------------------------------------------------------------
 // CSPRNG-backed provider (live play)

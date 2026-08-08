@@ -6,10 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::activity::{
     ActionSchema, ActionWindow, ActionWindowChange, Cartridge, CartridgeEvent, CartridgeId,
-    MembershipPolicy, ParticipantId, StateEnvelope, TeamId, TerminalResult, TransitionInput,
-    TransitionOutput, VisibilityScope, WindowChangeKind, WindowMode,
+    MembershipPolicy, ParticipantId, RandomProvider, StateEnvelope, TeamId, TerminalResult,
+    TransitionInput, TransitionOutput, VisibilityScope, WindowChangeKind, WindowMode,
 };
-use crate::engine::activity::RandomProvider;
 
 pub const WEREWOLF_CARTRIDGE_PREFIX: &str = "stardust.werewolf.standard7";
 pub const WEREWOLF_RANDOM_CARTRIDGE_ID: &str = "stardust.werewolf.standard7.random";

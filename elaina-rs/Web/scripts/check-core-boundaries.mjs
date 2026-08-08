@@ -105,9 +105,7 @@ const RULES = [
 const KNOWN_DEBT = [
   ["service-concrete-layer", "service/agent/tool_adapter.rs", 17, "use crate::runtime::agent_profile::AgentProfile;"],
   ["service-concrete-layer", "service/agent/tool_adapter.rs", 18, "use crate::runtime::AppRuntime;"],
-  ["service-concrete-layer", "service/activity/mod.rs", 15, "use crate::engine::activity::{ActivityEngine, RandomProvider};"],
-  ["service-concrete-layer", "service/activity/builtin.rs", 8, "use crate::engine::activity::RandomProvider;"],
-  ["service-concrete-layer", "service/activity/werewolf.rs", 12, "use crate::engine::activity::RandomProvider;"],
+  ["service-concrete-layer", "service/activity/mod.rs", 15, "use crate::engine::activity::ActivityEngine;"],
   ["service-concrete-layer", "service/agent/tools.rs", 324, "let current = crate::runtime::settings::config::normalize_skin_path(current_skin)"],
   ["service-concrete-layer", "service/agent/tools.rs", 489, "async fn change_avatar_skin(skin_name: &str, runtime: &crate::runtime::AppRuntime) -> String {"],
   ["service-concrete-layer", "service/agent/tools.rs", 622, "runtime: &crate::runtime::AppRuntime,"],
