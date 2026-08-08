@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::infra::loader::env::env_expand;
+use crate::interface::CompanionPresentationLayout;
 use crate::Result;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,116 +179,6 @@ impl ProactiveTopicResearchConfig {
             "search_only" => self.max_tool_calls.clamp(1, 1),
             "search_and_read" => self.max_tool_calls.clamp(1, 2),
             _ => 0,
-        }
-    }
-}
-
-pub const PRESENTATION_LAYOUT_SCHEMA_ID: &str = "elaina.renderer.presentation_layout";
-pub const PRESENTATION_LAYOUT_SCHEMA_VERSION: u32 = 1;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct CompanionPresentationLayout {
-    pub revision: u64,
-    pub window: PresentationWindowLayout,
-    pub character: PresentationCharacterLayout,
-    pub bubble: PresentationBubbleLayout,
-}
-
-impl Default for CompanionPresentationLayout {
-    fn default() -> Self {
-        Self {
-            revision: 0,
-            window: PresentationWindowLayout::default(),
-            character: PresentationCharacterLayout::default(),
-            bubble: PresentationBubbleLayout::default(),
-        }
-    }
-}
-
-impl CompanionPresentationLayout {
-    pub fn validate(&self) -> std::result::Result<(), String> {
-        if self.window.anchor_x.is_some() != self.window.anchor_y.is_some() {
-            return Err("window anchors must either both be set or both be omitted".into());
-        }
-        if !(240..=3840).contains(&self.window.width) {
-            return Err("window width must be between 240 and 3840 pixels".into());
-        }
-        if !(240..=2160).contains(&self.window.height) {
-            return Err("window height must be between 240 and 2160 pixels".into());
-        }
-        if !(-4096..=4096).contains(&self.character.offset_x)
-            || !(-4096..=4096).contains(&self.character.offset_y)
-        {
-            return Err("character offsets must be between -4096 and 4096 pixels".into());
-        }
-        if !(250..=3000).contains(&self.character.scale_permille) {
-            return Err("character scale must be between 250 and 3000 permille".into());
-        }
-        if !(-4096..=4096).contains(&self.bubble.offset_x)
-            || !(-4096..=4096).contains(&self.bubble.offset_y)
-        {
-            return Err("bubble offsets must be between -4096 and 4096 pixels".into());
-        }
-        if !(160..=1600).contains(&self.bubble.max_width) {
-            return Err("bubble max width must be between 160 and 1600 pixels".into());
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PresentationWindowLayout {
-    pub anchor_x: Option<i32>,
-    pub anchor_y: Option<i32>,
-    pub width: u32,
-    pub height: u32,
-}
-
-impl Default for PresentationWindowLayout {
-    fn default() -> Self {
-        Self {
-            anchor_x: None,
-            anchor_y: None,
-            width: 720,
-            height: 720,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PresentationCharacterLayout {
-    pub offset_x: i32,
-    pub offset_y: i32,
-    pub scale_permille: u32,
-}
-
-impl Default for PresentationCharacterLayout {
-    fn default() -> Self {
-        Self {
-            offset_x: 0,
-            offset_y: 0,
-            scale_permille: 1000,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PresentationBubbleLayout {
-    pub offset_x: i32,
-    pub offset_y: i32,
-    pub max_width: u32,
-}
-
-impl Default for PresentationBubbleLayout {
-    fn default() -> Self {
-        Self {
-            offset_x: 0,
-            offset_y: 0,
-            max_width: 360,
         }
     }
 }

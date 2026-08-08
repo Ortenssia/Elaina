@@ -89,7 +89,7 @@ impl RendererSceneState {
 }
 
 pub fn presentation_layout_snapshot(
-    layout: &elaina_core::infra::loader::config::CompanionPresentationLayout,
+    layout: &elaina_core::interface::CompanionPresentationLayout,
     fallback_window: &WindowSnapshot,
 ) -> PresentationLayoutSnapshot {
     let mut window = fallback_window.clone();
@@ -120,8 +120,8 @@ pub fn presentation_layout_snapshot(
 
 fn companion_presentation_layout(
     layout: &PresentationLayoutSnapshot,
-) -> elaina_core::infra::loader::config::CompanionPresentationLayout {
-    use elaina_core::infra::loader::config::{
+) -> elaina_core::interface::CompanionPresentationLayout {
+    use elaina_core::interface::{
         CompanionPresentationLayout, PresentationBubbleLayout, PresentationCharacterLayout,
         PresentationWindowLayout,
     };
@@ -1082,7 +1082,7 @@ mod tests {
     #[test]
     fn presentation_layout_uses_fallback_anchor_until_committed() {
         let fallback = initial_native_window_snapshot("overlay", Some((0, 0, 1920, 1080)));
-        let mut layout = elaina_core::infra::loader::config::CompanionPresentationLayout::default();
+        let mut layout = elaina_core::interface::CompanionPresentationLayout::default();
         layout.character.offset_x = 45;
         let snapshot = presentation_layout_snapshot(&layout, &fallback);
 

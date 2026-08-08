@@ -29,7 +29,7 @@ pub struct AppState {
     #[cfg(feature = "native-renderer")]
     pub renderer_scene_state: renderer_supervisor::RendererSceneState,
     #[cfg(feature = "native-renderer")]
-    pub presentation_layout: elaina_core::infra::loader::config::CompanionPresentationLayout,
+    pub presentation_layout: elaina_core::interface::CompanionPresentationLayout,
 }
 
 pub type ManagedAppState = Mutex<AppState>;

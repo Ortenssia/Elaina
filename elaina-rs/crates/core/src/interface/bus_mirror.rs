@@ -1,5 +1,8 @@
 use super::event_types::{DialogueEvent, MultimodalEvent, UiEvent};
-use super::{EventKind, OperationStatus, ProtocolError, ProtocolErrorKind};
+use super::{
+    EventKind, OperationStatus, ProtocolError, ProtocolErrorKind, PRESENTATION_LAYOUT_SCHEMA_ID,
+    PRESENTATION_LAYOUT_SCHEMA_VERSION,
+};
 
 pub(crate) fn mirror_dialogue_event(
     event: &DialogueEvent,
@@ -456,8 +459,8 @@ pub(crate) fn mirror_ui_event(
             serde_json::json!({
                 "domain": "renderer",
                 "event": "presentation_layout_changed",
-                "schema_id": crate::infra::loader::config::PRESENTATION_LAYOUT_SCHEMA_ID,
-                "schema_version": crate::infra::loader::config::PRESENTATION_LAYOUT_SCHEMA_VERSION,
+                "schema_id": PRESENTATION_LAYOUT_SCHEMA_ID,
+                "schema_version": PRESENTATION_LAYOUT_SCHEMA_VERSION,
                 "layout": layout,
             }),
             None,

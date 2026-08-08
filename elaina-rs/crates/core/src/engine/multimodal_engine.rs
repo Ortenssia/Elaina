@@ -62,7 +62,7 @@ pub enum MultimodalCommand {
         /// roast cannot consume each other's result, and so the
         /// cache-scoped capture path is available for safe cleanup.
         /// Defaults to manual vision for legacy callers.
-        follow_up: crate::service::vision::follow_up::VisionRequestContext,
+        follow_up: crate::interface::VisionRequestContext,
     },
 }
 
@@ -880,7 +880,7 @@ impl MultimodalEngine {
                             } => {
                                 let proactive_capture_path =
                                     (follow_up.follow_up_kind
-                                        == crate::service::vision::follow_up::VisionFollowUpKind::ProactiveRoast)
+                                        == crate::interface::VisionFollowUpKind::ProactiveRoast)
                                         .then(|| follow_up.capture_path.clone())
                                         .flatten();
                                 let op_bus = event_bus.with_context(
@@ -1079,7 +1079,7 @@ impl MultimodalEngine {
             new_protocol_id("task"),
             instruction,
             image_paths,
-            crate::service::vision::follow_up::VisionRequestContext::manual(),
+            crate::interface::VisionRequestContext::manual(),
         );
     }
 
@@ -1089,7 +1089,7 @@ impl MultimodalEngine {
         correlation_id: CorrelationId,
         instruction: &str,
         image_paths: Vec<String>,
-        follow_up: crate::service::vision::follow_up::VisionRequestContext,
+        follow_up: crate::interface::VisionRequestContext,
     ) {
         let _ = self.command_tx.send(MultimodalCommand::AnalyzeVision {
             causation_id,
@@ -1251,14 +1251,14 @@ impl CommandHandler for MultimodalEngine {
                         .payload
                         .get("follow_up_kind")
                         .and_then(serde_json::Value::as_str)
-                        .map(crate::service::vision::follow_up::VisionFollowUpKind::from_wire)
+                        .map(crate::interface::VisionFollowUpKind::from_wire)
                         .unwrap_or_default();
                     let capture_path = command
                         .payload
                         .get("capture_path")
                         .and_then(serde_json::Value::as_str)
                         .map(|s| s.to_string());
-                    let follow_up = crate::service::vision::follow_up::VisionRequestContext {
+                    let follow_up = crate::interface::VisionRequestContext {
                         follow_up_kind,
                         capture_path,
                     };

@@ -1,13 +1,14 @@
 pub(crate) use crate::infra::loader::character::normalize_skin_path;
 use crate::infra::loader::config::{
-    load_runtime_config, save_runtime_config_vfs, update_skin_in_settings_vfs,
-    CompanionPresentationLayout, RuntimeConfig, PRESENTATION_LAYOUT_SCHEMA_ID,
-    PRESENTATION_LAYOUT_SCHEMA_VERSION,
+    load_runtime_config, save_runtime_config_vfs, update_skin_in_settings_vfs, RuntimeConfig,
 };
 use crate::infra::loader::paths::{get_config_dir, get_project_root, list_available_skins};
 use crate::infra::vfs::{VfsMount, VfsNode, VfsPath};
 use crate::interface::command::AppCommand;
 use crate::interface::event_types::{AppEvent, UiEvent};
+use crate::interface::{
+    CompanionPresentationLayout, PRESENTATION_LAYOUT_SCHEMA_ID, PRESENTATION_LAYOUT_SCHEMA_VERSION,
+};
 use crate::renderer::resource::{
     ensure_psd_cache_for_character, regenerate_psd_cache_for_character,
 };
@@ -836,7 +837,7 @@ mod tests {
         canonicalize_layout_commit, expire_preview_if_needed, normalize_skin_path,
         validate_preview_session,
     };
-    use crate::infra::loader::config::CompanionPresentationLayout;
+    use crate::interface::CompanionPresentationLayout;
     use crate::runtime::settings::config::{PreviewSession, WardrobeState};
     use crate::AppError;
 

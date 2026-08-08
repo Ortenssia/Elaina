@@ -110,7 +110,7 @@ pub enum MultimodalEvent {
         /// proactive roast into the generic image prompt or vice versa.
         /// Defaults to manual vision for legacy/untagged emitters.
         #[serde(default)]
-        follow_up_kind: crate::service::vision::follow_up::VisionFollowUpKind,
+        follow_up_kind: super::VisionFollowUpKind,
         /// Cache-scoped capture path for safe terminal cleanup. Only the
         /// dedicated proactive-capture entry point produces this; manual
         /// vision leaves it empty.
@@ -153,7 +153,7 @@ pub enum UiEvent {
         revision: u64,
     },
     PresentationLayoutChanged {
-        layout: crate::infra::loader::config::CompanionPresentationLayout,
+        layout: super::CompanionPresentationLayout,
     },
     BrowserOpen {
         url: String,
