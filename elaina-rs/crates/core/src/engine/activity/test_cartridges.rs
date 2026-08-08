@@ -20,7 +20,8 @@ use crate::domain::activity::{
     TransitionOutput, WindowChangeKind, WindowMode,
 };
 use crate::engine::activity::{ProcessActionResult, SeededRandomProvider};
-use crate::infra::database::{sqlite_activity::SqliteActivityRepository, ActivityStore};
+use crate::infra::database::sqlite_activity::SqliteActivityRepository;
+use crate::interface::{ActivityStore, BranchRecord};
 
 // ── CounterCartridge ──────────────────────────────────────────────
 
@@ -507,7 +508,7 @@ fn consistency_branch_creation_and_fork() {
     // Create a fork branch
     let fork_id = BranchId::new("branch_test.fork_1");
     let now = chrono::Utc::now().to_rfc3339();
-    let fork_branch = crate::infra::database::BranchRecord {
+    let fork_branch = BranchRecord {
         id: fork_id.as_str().to_string(),
         instance_id: "branch_test".to_string(),
         parent_branch_id: Some("branch_test.main".into()),

@@ -16,7 +16,7 @@ use chrono::Utc;
 use sha2::{Digest, Sha256};
 
 use crate::domain::activity::{cartridge::to_canonical_json, ActivityInstanceId, BranchId};
-use crate::infra::database::{
+use crate::interface::{
     ActivityInstanceRecord, ActivityStore, AuditRecord, BranchRecord, EventRecord,
 };
 use crate::Result;

@@ -20,8 +20,9 @@ use crate::domain::activity::{
     RandomRequest, RandomResult, StateEnvelope, TerminalResult, TransitionInput, TransitionOutput,
     ValidatedAction,
 };
-use crate::infra::database::{
-    ActivityStore, BranchRecord, BranchUpdate, CheckpointRecord, EffectRecord, EventRecord,
+use crate::interface::{
+    ActivityInstanceRecord, ActivityStore, BranchRecord, BranchUpdate, CheckpointRecord,
+    EffectRecord, EventRecord,
 };
 
 use super::randomness::RandomProvider;
@@ -93,7 +94,7 @@ impl ActivityEngine {
             serde_json::to_string(&initial_state.payload).unwrap_or_else(|_| "{}".to_string());
 
         // Create instance record
-        let instance = crate::infra::database::ActivityInstanceRecord {
+        let instance = ActivityInstanceRecord {
             id: self.instance_id.as_str().to_string(),
             lifecycle_state: "draft".to_string(),
             cartridge_id: self.cartridge.cartridge_id().as_str().to_string(),
@@ -522,7 +523,7 @@ impl ActivityEngine {
         let description = format!("controller change: {} -> {}", participant_id, new_kind);
 
         // Record as an audit entry
-        let audit = crate::infra::database::AuditRecord {
+        let audit = crate::interface::AuditRecord {
             id: format!("ctrl_{}", now),
             instance_id: self.instance_id.as_str().to_string(),
             branch_id: self.main_branch_id.as_str().to_string(),
@@ -544,7 +545,7 @@ impl ActivityEngine {
     /// Add an observer (read-only participant) to the activity.
     pub fn add_observer(&self, observer_id: &str, display_name: &str) -> crate::Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
-        let audit = crate::infra::database::AuditRecord {
+        let audit = crate::interface::AuditRecord {
             id: format!("obs_{}", now),
             instance_id: self.instance_id.as_str().to_string(),
             branch_id: self.main_branch_id.as_str().to_string(),

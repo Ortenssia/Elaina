@@ -23,9 +23,7 @@ use crate::domain::activity::{
     cartridge::to_canonical_json, ActionIntent, ActivityEvent, Cartridge, CartridgeEvent,
     CheckpointId, GodIntent, GodRisk, LogicalTime, StateEnvelope, ValidatedAction, VisibilityScope,
 };
-use crate::infra::database::{
-    ActivityStore, AuditRecord, BranchUpdate, CheckpointRecord, EventRecord,
-};
+use crate::interface::{ActivityStore, AuditRecord, BranchUpdate, CheckpointRecord, EventRecord};
 use parser::{GodCommand, GodParseResult, GodParser};
 
 /// The result of previewing a GOD batch.
@@ -363,7 +361,8 @@ mod tests {
     use crate::domain::activity::{
         ActionSchema, ActionWindow, CartridgeId, MembershipPolicy, StateEnvelope, TransitionOutput,
     };
-    use crate::infra::database::{sqlite_activity::SqliteActivityRepository, BranchRecord};
+    use crate::infra::database::sqlite_activity::SqliteActivityRepository;
+    use crate::interface::{ActivityInstanceRecord, BranchRecord};
 
     struct TestGodCartridge;
 
@@ -446,7 +445,7 @@ mod tests {
     fn setup_instance(store: &Arc<dyn ActivityStore>, id: &str) -> (String, String) {
         let now = chrono::Utc::now().to_rfc3339();
         let state = TestGodCartridge.initial_state();
-        let instance = crate::infra::database::ActivityInstanceRecord {
+        let instance = ActivityInstanceRecord {
             id: id.to_string(),
             lifecycle_state: "running".into(),
             cartridge_id: "test.god".into(),

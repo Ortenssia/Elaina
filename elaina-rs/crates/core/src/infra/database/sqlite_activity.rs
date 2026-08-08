@@ -2,7 +2,7 @@ use rusqlite::params;
 use std::sync::Mutex;
 
 use super::migrations::apply_migrations;
-use super::{
+use crate::interface::{
     ActivityInstanceRecord, ActivityStore, AuditRecord, BranchRecord, BranchUpdate,
     CheckpointRecord, EffectRecord, EventRecord, PlaySessionRecord,
 };

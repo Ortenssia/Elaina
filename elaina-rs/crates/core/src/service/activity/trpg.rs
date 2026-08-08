@@ -705,7 +705,8 @@ mod tests {
     use super::*;
     use crate::domain::activity::ActionIntent;
     use crate::engine::activity::{ProcessActionResult, ReplayRandomProvider};
-    use crate::infra::database::{sqlite_activity::SqliteActivityRepository, ActivityStore};
+    use crate::infra::database::sqlite_activity::SqliteActivityRepository;
+    use crate::interface::ActivityStore;
     use crate::service::activity::ActivityService;
     use std::sync::Arc;
 

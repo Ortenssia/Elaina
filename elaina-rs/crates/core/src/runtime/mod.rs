@@ -29,7 +29,7 @@ use crate::domain::memory::rules::classify_intimacy_level;
 use crate::domain::task::{ActionPlanStore, TaskStore};
 use crate::engine::life::LumosEngine;
 use crate::infra::database::json_rp::JsonRpSessionStore;
-use crate::infra::database::{ActivityStore, MemoryRepo};
+use crate::infra::database::MemoryRepo;
 use crate::infra::loader::character::CharacterCatalog;
 use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::loader::paths::get_project_root;
@@ -40,6 +40,7 @@ use crate::interface::command::{AppCommand, CommandHandler, CommandKind, Command
 use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
 use crate::interface::registry::ObjectRegistry;
 use crate::interface::security::SecurityDecision;
+use crate::interface::ActivityStore;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus, ProtocolError};
 use crate::service::coding_agent::adapter_registry::AdapterRegistry;
 use crate::service::proactive_os::ProactiveModeId;

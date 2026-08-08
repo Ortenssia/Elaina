@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use crate::domain::activity::EffectRequest;
-use crate::infra::database::{ActivityStore, EffectRecord};
+use crate::interface::{ActivityStore, EffectRecord};
 
 /// Status of a durable effect.
 #[derive(Debug, Clone, PartialEq, Eq)]

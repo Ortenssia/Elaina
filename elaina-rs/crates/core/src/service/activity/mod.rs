@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use crate::domain::activity::{ActionSchema, ActivityInstanceId, Cartridge};
 use crate::engine::activity::{ActivityEngine, RandomProvider};
-use crate::infra::database::{ActivityStore, BranchRecord};
+use crate::interface::{ActivityStore, BranchRecord};
 
 /// High-level service for Activity lifecycle and action processing.
 pub struct ActivityService {

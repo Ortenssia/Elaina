@@ -12,9 +12,8 @@ use crate::domain::activity::{
 use crate::engine::activity::{
     CsprngRandomProvider, EffectProcessor, ProcessActionResult, ProjectionEngine, RandomProvider,
 };
-use crate::infra::database::AuditRecord;
 use crate::interface::command::AppCommand;
-use crate::interface::{new_protocol_id, CommandKind};
+use crate::interface::{new_protocol_id, AuditRecord, CommandKind};
 use crate::service::activity::builtin::{
     resolve_builtin_cartridge, resolve_builtin_cartridge_for_creation,
 };

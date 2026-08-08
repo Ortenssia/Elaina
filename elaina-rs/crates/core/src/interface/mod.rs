@@ -1,3 +1,4 @@
+pub mod activity_store;
 pub mod bus;
 pub(crate) mod bus_mirror;
 pub mod capability;
@@ -24,6 +25,7 @@ pub mod social_account;
 pub mod speech_stream;
 pub mod vision;
 
+pub use activity_store::*;
 pub use capability::*;
 pub use character::*;
 pub use character_types::*;
