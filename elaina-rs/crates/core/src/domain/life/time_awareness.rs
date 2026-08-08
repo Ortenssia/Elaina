@@ -5,6 +5,16 @@
 use chrono::{DateTime, Datelike, FixedOffset, Local, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
+/// Pure time overrides supplied by an application boundary.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TimeContextOverrides<'a> {
+    pub timezone_offset_minutes: Option<i32>,
+    pub custom_time_enabled: bool,
+    pub custom_hour: Option<u8>,
+    pub custom_day_of_week: Option<u8>,
+    pub custom_season: Option<&'a str>,
+}
+
 /// The time context embedded in LifeState at each tick.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimeContext {
@@ -48,29 +58,27 @@ impl TimeContext {
         Self::from_utc_with_offset(now, minutes_since_last_interaction, 0)
     }
 
-    /// Create a TimeContext from the given UTC time and LumosConfig.
-    /// Respects timezone_offset_minutes override and custom_time settings
-    /// for otherworld/alternative timezone scenarios.
-    pub fn from_config(
+    /// Create a TimeContext with optional application-supplied time overrides.
+    pub fn from_overrides(
         now: DateTime<Utc>,
         minutes_since_last_interaction: Option<i64>,
-        config: &crate::infra::loader::config::LumosConfig,
+        overrides: TimeContextOverrides<'_>,
     ) -> Self {
-        let offset = config
+        let offset = overrides
             .timezone_offset_minutes
             .unwrap_or_else(|| Local::now().offset().local_minus_utc() / 60);
         let mut ctx = Self::from_utc_with_offset(now, minutes_since_last_interaction, offset);
 
-        if config.custom_time_enabled {
-            if let Some(h) = config.custom_hour {
+        if overrides.custom_time_enabled {
+            if let Some(h) = overrides.custom_hour {
                 ctx.local_hour = h.min(23);
                 ctx.phase = TimePhase::from_hour(h as u32);
             }
-            if let Some(dow) = config.custom_day_of_week {
+            if let Some(dow) = overrides.custom_day_of_week {
                 ctx.day_of_week = dow.min(6);
             }
-            if let Some(ref season_str) = config.custom_season {
-                ctx.season = match season_str.as_str() {
+            if let Some(season) = overrides.custom_season {
+                ctx.season = match season {
                     "spring" => Season::Spring,
                     "summer" => Season::Summer,
                     "autumn" => Season::Autumn,
@@ -450,6 +458,50 @@ mod tests {
         assert_eq!(shanghai.phase, TimePhase::Morning);
         assert_eq!(pacific.local_hour, 16);
         assert_eq!(pacific.phase, TimePhase::Evening);
+    }
+
+    #[test]
+    fn configured_overrides_preserve_offset_and_clamp_custom_time() {
+        let utc = Utc.with_ymd_and_hms(2026, 6, 1, 23, 30, 0).unwrap();
+        let context = TimeContext::from_overrides(
+            utc,
+            Some(1440),
+            TimeContextOverrides {
+                timezone_offset_minutes: Some(8 * 60),
+                custom_time_enabled: true,
+                custom_hour: Some(27),
+                custom_day_of_week: Some(9),
+                custom_season: Some("winter"),
+            },
+        );
+
+        assert_eq!(context.utc_offset_minutes, 8 * 60);
+        assert_eq!(context.local_hour, 23);
+        assert_eq!(context.phase, TimePhase::Night);
+        assert_eq!(context.day_of_week, 6);
+        assert_eq!(context.season, Season::Winter);
+        assert_eq!(context.days_since_last_interaction, Some(1));
+    }
+
+    #[test]
+    fn disabled_custom_time_keeps_offset_derived_values() {
+        let utc = Utc.with_ymd_and_hms(2026, 6, 1, 23, 30, 0).unwrap();
+        let context = TimeContext::from_overrides(
+            utc,
+            None,
+            TimeContextOverrides {
+                timezone_offset_minutes: Some(8 * 60),
+                custom_time_enabled: false,
+                custom_hour: Some(22),
+                custom_day_of_week: Some(6),
+                custom_season: Some("winter"),
+            },
+        );
+
+        assert_eq!(context.local_hour, 7);
+        assert_eq!(context.phase, TimePhase::Morning);
+        assert_eq!(context.day_of_week, 1);
+        assert_eq!(context.season, Season::Summer);
     }
 
     #[test]

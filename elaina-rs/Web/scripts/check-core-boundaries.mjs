@@ -103,7 +103,6 @@ const RULES = [
 // Exact production debt: rule + path + line + complete trimmed source + count.
 // Moving, changing, removing, or duplicating an occurrence requires review.
 const KNOWN_DEBT = [
-  ["domain-life-concrete-layer", "domain/life/time_awareness.rs", 57, "config: &crate::infra::loader::config::LumosConfig,"],
   ["engine-direct-infra", "engine/activity/engine.rs", 23, "use crate::infra::database::{"],
   ["engine-direct-infra", "engine/activity/engine.rs", 96, "let instance = crate::infra::database::ActivityInstanceRecord {"],
   ["engine-direct-infra", "engine/activity/engine.rs", 525, "let audit = crate::infra::database::AuditRecord {"],

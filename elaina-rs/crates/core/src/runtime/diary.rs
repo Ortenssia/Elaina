@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::path::Path;
 
 use crate::domain::life::narrative::LumosTaskKind;
-use crate::domain::life::time_awareness::TimeContext;
+use crate::domain::life::time_awareness::{TimeContext, TimeContextOverrides};
 use crate::runtime::AppRuntime;
 use crate::service::agent::world_artifacts::write_world_html_artifact_record;
 use crate::Result;
@@ -242,7 +242,17 @@ impl AppRuntime {
         }
 
         // 2. Build time context for template placeholders
-        let time_ctx = TimeContext::from_config(Utc::now(), None, &self.config.lumos);
+        let time_ctx = TimeContext::from_overrides(
+            Utc::now(),
+            None,
+            TimeContextOverrides {
+                timezone_offset_minutes: self.config.lumos.timezone_offset_minutes,
+                custom_time_enabled: self.config.lumos.custom_time_enabled,
+                custom_hour: self.config.lumos.custom_hour,
+                custom_day_of_week: self.config.lumos.custom_day_of_week,
+                custom_season: self.config.lumos.custom_season.as_deref(),
+            },
+        );
         // 3. Format prompt — HTML with per-sentence annotation
         let system_prompt = r##"你正在扮演伊蕾娜（Elaina），《魔女之旅》中的主角。你是一位才华横溢、美丽聪慧的年轻魔女。
 请以伊蕾娜的第一人称口吻撰写今天的日记正文。

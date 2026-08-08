@@ -1,7 +1,7 @@
 use chrono::Utc;
 use serde_json::Value;
 
-use crate::domain::life::time_awareness::TimeContext;
+use crate::domain::life::time_awareness::{TimeContext, TimeContextOverrides};
 use crate::domain::memory::models::MemoryContext;
 use crate::domain::prompt_security::escape_reserved_context_markers;
 use crate::infra::loader::config::RuntimeConfig;
@@ -29,6 +29,16 @@ pub struct DialoguePrompt {
     pub mood: String,
 }
 
+fn time_context_overrides(config: &RuntimeConfig) -> TimeContextOverrides<'_> {
+    TimeContextOverrides {
+        timezone_offset_minutes: config.lumos.timezone_offset_minutes,
+        custom_time_enabled: config.lumos.custom_time_enabled,
+        custom_hour: config.lumos.custom_hour,
+        custom_day_of_week: config.lumos.custom_day_of_week,
+        custom_season: config.lumos.custom_season.as_deref(),
+    }
+}
+
 /// Build the full dialogue prompt from memory context, persona, and user input.
 pub fn build_dialogue_prompt(
     config: &RuntimeConfig,
@@ -38,7 +48,8 @@ pub fn build_dialogue_prompt(
     vision_context: &str,
     audio_context: &str,
 ) -> DialoguePrompt {
-    let time_context = TimeContext::from_config(Utc::now(), None, &config.lumos);
+    let time_context =
+        TimeContext::from_overrides(Utc::now(), None, time_context_overrides(config));
     build_dialogue_prompt_with_time_context(
         config,
         base_system_prompt,
@@ -84,7 +95,8 @@ pub fn build_dialogue_prompt_with_rp(
     audio_context: &str,
     rp_context: &RpPreparedContext,
 ) -> DialoguePrompt {
-    let time_context = TimeContext::from_config(Utc::now(), None, &config.lumos);
+    let time_context =
+        TimeContext::from_overrides(Utc::now(), None, time_context_overrides(config));
     build_dialogue_prompt_with_time_context_and_rp(
         config,
         base_system_prompt,
