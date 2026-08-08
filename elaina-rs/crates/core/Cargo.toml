@@ -6,10 +6,6 @@ edition = "2021"
 [features]
 default = []
 native-renderer = []
-# V7 Agent Runtime migration: this opt-in feature preserves the legacy
-# chat_runner::run_bounded_planning path while AgentRuntime is introduced.
-# Migration is gradual; both paths coexist until the flag is removed.
-legacy_chat_runner = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

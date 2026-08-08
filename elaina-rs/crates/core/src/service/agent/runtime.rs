@@ -1,7 +1,6 @@
 //! Unified agent execution runtime (V7).
 //!
-//! Replaces the inline tool loop in `chat_runner.rs::run_bounded_planning`
-//! with a reusable `AgentRuntime` that can be shared across dialogue and
+//! Provides the reusable `AgentRuntime` shared across dialogue and
 //! coding-agent paths.
 //!
 //! ## Design

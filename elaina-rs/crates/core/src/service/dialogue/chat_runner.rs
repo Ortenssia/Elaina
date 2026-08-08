@@ -8,7 +8,6 @@ use crate::Result;
 
 use futures::future::BoxFuture;
 
-const MAX_ITERATIONS: usize = 3;
 const TOOL_PLANNING_INSTRUCTION: &str = r#"## Internal tool-planning pass
 Decide only whether one or more provided tools are required for this turn.
 If a tool is required, emit the tool call. If no tool is required, output exactly ##FINAL##.
@@ -46,9 +45,8 @@ fn tool_planning_system_prompt(system_prompt: &str) -> String {
 
 /// Decide whether the per-turn tool-call budget is exhausted.
 ///
-/// `None` preserves the legacy `MAX_ITERATIONS`-only bound. This is the
-/// single place the proactive-research budget is enforced; the planning
-/// loop consults it before each tool dispatch.
+/// `None` leaves the unified AgentRuntime iteration ceiling as the only bound.
+/// This is the single place the proactive-research budget is evaluated.
 ///
 /// Exposed as a pure helper so the enforcement logic is unit-testable
 /// without an HTTP client.
@@ -112,102 +110,9 @@ pub fn tool_result_succeeded(name: &str, tool_result: &str) -> bool {
     .any(|marker| lower.starts_with(marker))
 }
 
-/// Run a bounded non-streaming planning loop that executes governed tool calls.
-///
-/// Final assistant content from the planning request is intentionally discarded.
-/// The caller must generate the single user-visible answer through the streaming
-/// path after this function returns.
-///
-/// If `model_route` is Some, it overrides the default `reason_primary` route.
-/// Valid routes: "reason_primary", "reason_backup". Unknown routes fall back
-/// to `reason_primary` with a warning.
-pub async fn prepare_agent_messages_with_tools(
-    config: &RuntimeConfig,
-    clients: &HashMap<String, OpenAiCompatClient>,
-    system_prompt: &str,
-    messages: &mut Vec<Value>,
-    tools: Option<&[Value]>,
-    dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
-) -> Result<ToolPlanningResult> {
-    prepare_agent_messages_with_tools_and_route(
-        config,
-        clients,
-        system_prompt,
-        messages,
-        tools,
-        dispatch_tool,
-        None,
-    )
-    .await
-}
-
-/// Same as `prepare_agent_messages_with_tools`, with an AgentProfile route override.
-pub async fn prepare_agent_messages_with_tools_and_route(
-    config: &RuntimeConfig,
-    clients: &HashMap<String, OpenAiCompatClient>,
-    system_prompt: &str,
-    messages: &mut Vec<Value>,
-    tools: Option<&[Value]>,
-    dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
-    model_route: Option<&str>,
-) -> Result<ToolPlanningResult> {
-    run_bounded_planning(
-        config,
-        clients,
-        system_prompt,
-        messages,
-        tools,
-        dispatch_tool,
-        model_route,
-        None,
-        None,
-        &[],
-    )
-    .await
-}
-
-/// Same as `prepare_agent_messages_with_tools_and_route`, but enforces an
-/// explicit per-turn `max_tool_calls` budget in code.
-///
-/// The budget is the *only* mechanism that can stop a chatty model from
-/// executing more tool calls than the turn policy allows. When the budget
-/// is reached the loop returns immediately even if iterations remain, so
-/// proactive-research turns stay bounded (`search_only` → 1, `search_and_read`
-/// → at most 2). `max_tool_calls = None` preserves the legacy
-/// `MAX_ITERATIONS`-bounded behavior.
-pub async fn prepare_agent_messages_with_tools_bounded(
-    config: &RuntimeConfig,
-    clients: &HashMap<String, OpenAiCompatClient>,
-    system_prompt: &str,
-    messages: &mut Vec<Value>,
-    tools: Option<&[Value]>,
-    dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
-    model_route: Option<&str>,
-    max_tool_calls: Option<u32>,
-    required_first_tool: Option<&str>,
-    single_use_tools: &[String],
-) -> Result<ToolPlanningResult> {
-    run_bounded_planning(
-        config,
-        clients,
-        system_prompt,
-        messages,
-        tools,
-        dispatch_tool,
-        model_route,
-        max_tool_calls,
-        required_first_tool,
-        single_use_tools,
-    )
-    .await
-}
-
-/// V7 path: run the unified `AgentRuntime` loop instead of the legacy
-/// `run_bounded_planning`. Argument shape mirrors
-/// `prepare_agent_messages_with_tools_bounded` so the dialogue call site can
-/// switch between them behind the `legacy_chat_runner` feature. The hard
-/// iteration ceiling comes from `config.agent_runtime.max_iterations`; the
-/// per-turn budget (`max_tool_calls`) remains the tighter bound.
+/// Run the unified `AgentRuntime` planning loop. The hard iteration ceiling
+/// comes from `config.agent_runtime.max_iterations`; the per-turn budget
+/// (`max_tool_calls`) remains the tighter bound.
 pub async fn run_agent_loop(
     config: &RuntimeConfig,
     clients: &HashMap<String, OpenAiCompatClient>,
@@ -246,147 +151,6 @@ pub async fn run_agent_loop(
             model_route,
         )
         .await
-}
-
-async fn run_bounded_planning(
-    config: &RuntimeConfig,
-    clients: &HashMap<String, OpenAiCompatClient>,
-    system_prompt: &str,
-    messages: &mut Vec<Value>,
-    tools: Option<&[Value]>,
-    dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
-    model_route: Option<&str>,
-    max_tool_calls: Option<u32>,
-    required_first_tool: Option<&str>,
-    single_use_tools: &[String],
-) -> Result<ToolPlanningResult> {
-    if should_skip_tool_planning(tools, required_first_tool) {
-        tracing::debug!(
-            planning_skipped = true,
-            "Skipping legacy tool planner because no tools are available"
-        );
-        return Ok(ToolPlanningResult::new());
-    }
-
-    // Resolve model route from profile, fall back to reason_primary
-    let route = match model_route.unwrap_or("reason_primary") {
-        "reason_primary" => &config.reason_primary,
-        "reason_backup" => &config.reason_backup,
-        "vision_primary" => {
-            tracing::warn!("vision_primary route not supported for text dialogue; falling back to reason_primary");
-            &config.reason_primary
-        }
-        unknown => {
-            tracing::warn!("Unknown model_route '{unknown}'; falling back to reason_primary");
-            &config.reason_primary
-        }
-    };
-
-    let client = clients.get(&route.provider).ok_or_else(|| {
-        crate::AppError::NotFound(format!("Provider {} not found", route.provider))
-    })?;
-
-    let mut result = ToolPlanningResult::new();
-    let planning_system_prompt = tool_planning_system_prompt(system_prompt);
-    for _iteration in 0..MAX_ITERATIONS {
-        // Enforce the per-turn budget in code. The legacy path passes
-        // `None` and is bounded only by MAX_ITERATIONS.
-        if budget_exhausted(result.executed_tool_calls, max_tool_calls) {
-            break;
-        }
-
-        let first_tool_choice = if result.executed_tool_calls == 0 {
-            forced_tool_choice(required_first_tool)
-        } else {
-            None
-        };
-        let response = match client
-            .chat_agent_with_tool_choice_and_thinking(
-                &route.model,
-                &planning_system_prompt,
-                messages,
-                tools,
-                first_tool_choice.as_ref(),
-                None,
-                route.effective_thinking_mode(),
-            )
-            .await
-        {
-            Ok(response) => response,
-            Err(error) if first_tool_choice.is_some() => {
-                tracing::warn!(
-                    "Provider rejected required-first-tool planning request; degrading locally: {error}"
-                );
-                return Ok(result);
-            }
-            Err(error) => return Err(error),
-        };
-
-        let message = response["choices"][0]["message"].clone();
-        if message.is_null() {
-            return Ok(result);
-        }
-
-        let tool_calls = message["tool_calls"].clone();
-        if tool_calls.is_null() || tool_calls.as_array().map_or(true, |a| a.is_empty()) {
-            return Ok(result);
-        }
-
-        messages.push(message);
-        for tc in tool_calls.as_array().unwrap_or(&vec![]) {
-            // Stop as soon as the per-turn budget is reached, even mid-batch.
-            if budget_exhausted(result.executed_tool_calls, max_tool_calls) {
-                break;
-            }
-            let func = &tc["function"];
-            let name = func["name"].as_str().unwrap_or("");
-            let args = func["arguments"].as_str().unwrap_or("{}");
-            if result.executed_tool_calls == 0 {
-                if let Some(required) = required_first_tool {
-                    if !tool_name_matches(name, required) {
-                        result.executed_tool_calls += 1;
-                        messages.push(serde_json::json!({
-                            "role": "tool",
-                            "tool_call_id": tc["id"],
-                            "content": format!(
-                                "Tool policy rejected '{name}': the first tool must be '{}'.",
-                                normalized_tool_name(required)
-                            ),
-                        }));
-                        return Ok(result);
-                    }
-                }
-            }
-            if single_use_tool_already_executed(name, single_use_tools, &result.executed_tool_names)
-            {
-                result.executed_tool_calls += 1;
-                messages.push(serde_json::json!({
-                    "role": "tool",
-                    "tool_call_id": tc["id"],
-                    "content": format!(
-                        "Tool policy rejected repeated single-use tool '{}'.",
-                        normalized_tool_name(name)
-                    ),
-                }));
-                continue;
-            }
-            let tool_result = dispatch_tool(name, args).await;
-            result.executed_tool_calls += 1;
-            if !name.is_empty() {
-                result.executed_tool_names.push(name.to_string());
-                if tool_result_succeeded(name, &tool_result) {
-                    result.successful_tool_names.push(name.to_string());
-                }
-            }
-            messages.push(serde_json::json!({
-                "role": "tool",
-                "tool_call_id": tc["id"],
-                "content": tool_result,
-            }));
-        }
-    }
-
-    Ok(result)
 }
 
 #[cfg(test)]
@@ -480,32 +244,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_tool_legacy_loop_skips_provider_lookup_and_preserves_messages() {
-        let config = RuntimeConfig::default();
-        let clients = HashMap::new();
-        let mut messages = user_messages();
-        let original = messages.clone();
-
-        let result = prepare_agent_messages_with_tools_bounded(
-            &config,
-            &clients,
-            "system",
-            &mut messages,
-            None,
-            &unused_dispatch,
-            None,
-            None,
-            None,
-            &[],
-        )
-        .await
-        .expect("an empty tool set must bypass legacy provider lookup");
-
-        assert_eq!(result, ToolPlanningResult::new());
-        assert_eq!(messages, original);
-    }
-
-    #[tokio::test]
     async fn planner_bypass_rejects_required_or_nonempty_tool_turns() {
         let config = RuntimeConfig::default();
         let clients = HashMap::new();
@@ -528,7 +266,7 @@ mod tests {
 
         let tools = vec![serde_json::json!({ "type": "function" })];
         let mut tool_messages = user_messages();
-        assert!(prepare_agent_messages_with_tools_bounded(
+        assert!(run_agent_loop(
             &config,
             &clients,
             "system",
@@ -590,8 +328,8 @@ mod tests {
     }
 
     #[test]
-    fn budget_none_never_exhausts_legacy_behavior() {
-        // Legacy path passes None → only MAX_ITERATIONS bounds the loop.
+    fn budget_none_leaves_iteration_ceiling_in_control() {
+        // None delegates the hard stop to AgentRuntime's iteration ceiling.
         assert!(!budget_exhausted(0, None));
         assert!(!budget_exhausted(3, None));
         assert!(!budget_exhausted(100, None));

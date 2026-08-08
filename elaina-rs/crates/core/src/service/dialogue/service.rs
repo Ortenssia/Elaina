@@ -709,8 +709,8 @@ impl DialogueService {
             );
             let narrowed_tools: Vec<serde_json::Value> =
                 narrowed_refs.into_iter().cloned().collect();
-            // The per-turn tool-call budget enforced in code (None = legacy
-            // MAX_ITERATIONS bound, used for direct dialogue).
+            // The per-turn tool-call budget enforced in code. Direct dialogue
+            // uses None and remains bounded by AgentRuntime's iteration ceiling.
             let turn_budget = turn_context
                 .tool_policy
                 .as_ref()
@@ -730,9 +730,7 @@ impl DialogueService {
             };
             let tool_schemas = governed_tool_schemas_for_turn(&narrowed_tools, user_prompt);
 
-            // Shared tool-dispatch closure, bound once so the call site can
-            // select the V7 AgentRuntime loop (default) or the legacy bounded
-            // planner (`legacy_chat_runner` feature) without duplicating it.
+            // Shared tool-dispatch closure for the unified AgentRuntime loop.
             let dispatch = move |name: &str, args: &str| -> BoxFuture<'static, String> {
                 let reg = registry_ref.clone();
                 let rt = runtime_ref.clone();
@@ -747,7 +745,6 @@ impl DialogueService {
                 }) as BoxFuture<'static, String>
             };
 
-            #[cfg(not(feature = "legacy_chat_runner"))]
             let planning_result = crate::service::dialogue::chat_runner::run_agent_loop(
                 &config,
                 &self.clients,
@@ -761,22 +758,6 @@ impl DialogueService {
                 &single_use_tools,
             )
             .await?;
-
-            #[cfg(feature = "legacy_chat_runner")]
-            let planning_result =
-                crate::service::dialogue::chat_runner::prepare_agent_messages_with_tools_bounded(
-                    &config,
-                    &self.clients,
-                    &prompt.system_prompt,
-                    &mut messages,
-                    tool_schemas,
-                    &dispatch,
-                    active_model_route.as_deref(),
-                    turn_budget,
-                    required_first_tool,
-                    &single_use_tools,
-                )
-                .await?;
             let tool_executed = !planning_result.executed_tool_names.is_empty();
             // Resolve the required-first-tool outcome for proactive-research
             // turns so the caller can report a truthful degraded result

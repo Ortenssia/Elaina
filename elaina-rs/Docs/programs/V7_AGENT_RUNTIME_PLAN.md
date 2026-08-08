@@ -7,6 +7,11 @@ Baseline: `object-architecture-v5.8.0`
 
 Planning update: 2026-06-26.
 
+Retirement update: 2026-08-08. The V7 `AgentRuntime` has been the production
+default and the temporary `legacy_chat_runner` rollback feature is now removed.
+Historical migration sections below retain their original record; the supported
+dialogue tool path is unconditionally `chat_runner::run_agent_loop`.
+
 Active product route: [V6 Stardust](./V6_ROADMAP.md). V7 Agent Runtime is a parallel
 platform track that does not replace or block Stardust. The two routes share the
 object protocol, capability governance, and AppRuntime surface but target
