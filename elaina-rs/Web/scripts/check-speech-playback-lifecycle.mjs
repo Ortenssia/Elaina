@@ -6,6 +6,8 @@ import {
 } from "../src/Service/speechPlaybackIdentity.ts";
 import {
   createIncrementalSpeechBatchState,
+  createOrderedSpeechSegmentState,
+  enqueueOrderedSpeechSegment,
   incrementalSpeechVisibleStatus,
   transitionIncrementalSpeechBatch,
   transitionSpeechPlaybackPhase,
@@ -53,6 +55,7 @@ import {
   selectPrimaryDisplayText,
 } from "../src/Service/dialogueDisplayLanguage.ts";
 import { patchProviderScopedModelRoute } from "../src/Service/settings/modelRoutePolicy.ts";
+import { applyObjectRuntimeEvent, createObjectRuntimeState } from "../src/Service/objectRuntimeState.ts";
 
 const run = (...events) =>
   events.reduce(transitionSpeechPlaybackPhase, "idle");
@@ -124,6 +127,35 @@ disabledWithQueuedSegments = advanceIncremental(disabledWithQueuedSegments, "seg
 assert.equal(incrementalSpeechVisibleStatus(disabledWithQueuedSegments), "speaking");
 disabledWithQueuedSegments = advanceIncremental(disabledWithQueuedSegments, "segment_settled");
 assert.equal(incrementalSpeechVisibleStatus(disabledWithQueuedSegments), "ready");
+
+const orderedSegments = createOrderedSpeechSegmentState();
+assert.deepEqual(enqueueOrderedSpeechSegment(orderedSegments, 2, "second"), []);
+assert.deepEqual(enqueueOrderedSpeechSegment(orderedSegments, 1, "first"), ["first", "second"]);
+assert.deepEqual(enqueueOrderedSpeechSegment(orderedSegments, 2, "duplicate"), []);
+assert.deepEqual(enqueueOrderedSpeechSegment(orderedSegments, 3, "third"), ["third"]);
+
+const rpBeatEffect = applyObjectRuntimeEvent(createObjectRuntimeState(), {
+  id: "evt-rp-1",
+  source: "engine.dialogue",
+  kind: "output_delta",
+  status: "delta",
+  correlation_id: "turn-rp-1",
+  payload: {
+    event: "rp_beat",
+    beat: {
+      narrationZh: "她抬起眼。",
+      speechZh: "你终于来了。",
+      speech: "やっと来ましたね。",
+      speechLanguage: "ja",
+      emotion: "Teasing",
+      motion: "smile_proud",
+    },
+  },
+});
+assert.equal(rpBeatEffect.zhText, "她抬起眼。\n你终于来了。");
+assert.equal(rpBeatEffect.jaText, "やっと来ましたね。");
+assert.equal(rpBeatEffect.mood, "Teasing");
+assert.equal(rpBeatEffect.action, "smile_proud");
 
 assert.deepEqual(resolveChatSubmissionPolicy(true), {
   inputEditable: true,

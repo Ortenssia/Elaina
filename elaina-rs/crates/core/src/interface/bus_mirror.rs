@@ -34,6 +34,17 @@ pub(crate) fn mirror_dialogue_event(
             }),
             None,
         ),
+        DialogueEvent::RpBeat { beat } => (
+            "engine.dialogue",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "dialogue",
+                "event": "rp_beat",
+                "beat": beat,
+            }),
+            None,
+        ),
         DialogueEvent::ZhToken { text } => (
             "engine.dialogue",
             EventKind::OutputDelta,
@@ -119,6 +130,7 @@ pub(crate) fn mirror_multimodal_event(
             wav_path,
             segment_text,
             duration_ms,
+            pause_after_ms,
         } => (
             "engine.multimodal",
             EventKind::OutputDelta,
@@ -134,6 +146,7 @@ pub(crate) fn mirror_multimodal_event(
                 "wav_path": wav_path,
                 "segment_text": segment_text,
                 "duration_ms": duration_ms,
+                "pause_after_ms": pause_after_ms,
             }),
             None,
         ),

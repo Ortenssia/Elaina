@@ -51,10 +51,6 @@ export default function GameSetupLobby({
     "fran",
     "mina",
   ]);
-  const [chatSelectedAgents, setChatSelectedAgents] = useState<string[]>([
-    "elaina",
-    "saya",
-  ]);
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
@@ -102,13 +98,13 @@ export default function GameSetupLobby({
               <div className="absolute inset-0 bg-gradient-to-t from-[var(--elaina-purple-glow)]/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
               <div className="text-5xl mb-4 group-hover:scale-110 transition-transform relative z-10 drop-shadow-[0_0_12px_rgba(168,85,247,0.8)] text-center">💬</div>
               <div className="relative z-10">
-                <h4 className="text-lg font-bold text-purple-200 mb-2 font-serif text-center">自由多人群聊</h4>
+                <h4 className="text-lg font-bold text-purple-200 mb-2 font-serif text-center">沉浸式 RP 剧场</h4>
                 <p className="text-xs text-[var(--elaina-text-muted)] leading-relaxed text-center">
-                  自选群聊人数与成员，拉入世界书中新召唤或预设的魔女，展开极高沉浸的多人实时会话。
+                  使用统一的 Rust 对话、世界书、导演与实时语音链路。角色卡必须先导入并审核，绝不直接注入提示词。
                 </p>
               </div>
               <div className="mt-6 text-xs font-semibold text-[var(--elaina-primary-light)] group-hover:translate-x-1 transition-transform relative z-10 text-center">
-                配置并开启群聊 →
+                进入权威 RP 会话 →
               </div>
             </div>
 
@@ -154,8 +150,8 @@ export default function GameSetupLobby({
         <div className="flex-1 overflow-y-auto p-8 max-w-[800px] w-full mx-auto space-y-6">
           <div className="flex items-center justify-between border-b border-white/10 pb-4">
             <div>
-              <h4 className="text-xl font-bold text-purple-200">💬 自由多人群聊配置</h4>
-              <p className="text-xs text-zinc-400 mt-1">选择拉入群聊房间的 AI 伴侣成员。</p>
+              <h4 className="text-xl font-bold text-purple-200">💬 沉浸式 RP 剧场</h4>
+              <p className="text-xs text-zinc-400 mt-1">同一套权威会话负责角色、场景、分支、世界书与语音。</p>
             </div>
             <button
               onClick={() => setLobbySubView("modes")}
@@ -165,68 +161,25 @@ export default function GameSetupLobby({
             </button>
           </div>
 
-          <div className="space-y-3">
-            <div className="flex justify-between items-center">
-              <label className="text-sm font-bold text-zinc-300">
-                选择群聊成员 (伊蕾娜为默认群主，可添加任意数量角色，已选 {chatSelectedAgents.length} 位)：
-              </label>
-              <button
-                onClick={() => {
-                  const available = Object.keys(characterPool).filter(
-                    (id) => id !== "gm" && id !== "user" && id !== "elaina"
-                  );
-                  const count = Math.floor(Math.random() * available.length) + 1;
-                  const shuffled = shuffleArray(available);
-                  setChatSelectedAgents(["elaina", ...shuffled.slice(0, count)]);
-                  playClickSound();
-                }}
-                className="px-3 py-1 bg-purple-600/30 border border-purple-500/30 rounded-lg text-xs hover:bg-purple-600/50 text-purple-200"
-              >
-                🎲 随机 Roll 群友
-              </button>
-            </div>
-
-            <div className="grid grid-cols-4 gap-3">
-              {Object.values(characterPool).map((char) => {
-                if (char.id === "gm") return null;
-                const isElaina = char.id === "elaina";
-                const isSelected = chatSelectedAgents.includes(char.id);
-                return (
-                  <div
-                    key={char.id}
-                    onClick={() => {
-                      if (isElaina) return;
-                      if (isSelected) {
-                        setChatSelectedAgents(chatSelectedAgents.filter((id) => id !== char.id));
-                      } else {
-                        setChatSelectedAgents([...chatSelectedAgents, char.id]);
-                      }
-                    }}
-                    className={`p-3 rounded-xl border flex flex-col items-center gap-2 cursor-pointer transition-all ${
-                      isSelected
-                        ? "bg-purple-950/20 border-purple-500/50 shadow-[0_4px_16px_rgba(168,85,247,0.15)] animate-pulse"
-                        : "bg-white/5 border-white/10 hover:bg-white/10 text-zinc-400"
-                    } ${isElaina ? "opacity-90 border-purple-500/70 cursor-default" : ""}`}
-                  >
-                    <div className="text-2xl">{char.emoji}</div>
-                    <div className="text-xs font-bold truncate max-w-full text-zinc-200">
-                      {char.name.split(" ")[0]} {isElaina && "👑"}
-                    </div>
-                    <div className="text-[9px] text-zinc-500 text-center truncate max-w-full">
-                      {char.personality.split(",")[0]}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+          <div className="grid gap-3 md:grid-cols-3">
+            {[
+              ["角色真源", "默认使用受管角色；外部 Character Card V2 只能在设置中导入、隔离并人工审核。"],
+              ["场景连续性", "地点、时间、在场角色、关系与未解决线索由 RP session 结构化保存。"],
+              ["可回退分支", "每轮保留候选回复并支持分支，不把弃用候选写进真实角色记忆。"],
+            ].map(([title, body]) => (
+              <div key={title} className="rounded-xl border border-purple-400/20 bg-purple-950/20 p-4">
+                <div className="text-sm font-bold text-purple-100">{title}</div>
+                <p className="mt-2 text-xs leading-relaxed text-zinc-400">{body}</p>
+              </div>
+            ))}
           </div>
 
           <div className="pt-4 border-t border-white/10 flex justify-end">
             <button
-              onClick={() => onStartGame("free_chat", chatSelectedAgents)}
+              onClick={() => onStartGame("free_chat", ["elaina"])}
               className="px-6 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl text-sm font-bold shadow-[0_4px_12px_rgba(168,85,247,0.3)] transition-all"
             >
-              🚀 开启自由群聊
+              🚀 开启 RP 剧场
             </button>
           </div>
         </div>

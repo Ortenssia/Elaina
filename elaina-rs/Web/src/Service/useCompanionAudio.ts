@@ -22,6 +22,7 @@ export interface CompanionAudioPlaybackCallbacks {
   onTimeUpdate?: (currentTime: number, duration: number) => void;
   onFailed?: (error: unknown) => void;
   onStopped?: (reason: AudioStopReason) => void;
+  pauseAfterMs?: number;
 }
 
 export const useCompanionAudio = () => {
@@ -40,6 +41,7 @@ export const useCompanionAudio = () => {
   const queueRef = useRef<
     { wavPath: string; callbacks: CompanionAudioPlaybackCallbacks }[]
   >([]);
+  const queueAdvanceTimerRef = useRef<number | null>(null);
   const [audioActive, setAudioActive] = useState(false);
   const [speechPhase, dispatchSpeechEvent] = useReducer(
     transitionSpeechPlaybackPhase,
@@ -82,7 +84,15 @@ export const useCompanionAudio = () => {
           transitionSpeechPlayback("playback_stopped");
           next.callbacks.onStopped?.(result.reason);
         }
-        processQueue();
+        const pauseAfterMs = Math.max(0, Math.min(1500, next.callbacks.pauseAfterMs ?? 0));
+        if (result.status === "completed" && pauseAfterMs > 0) {
+          queueAdvanceTimerRef.current = window.setTimeout(() => {
+            queueAdvanceTimerRef.current = null;
+            processQueue();
+          }, pauseAfterMs);
+        } else {
+          processQueue();
+        }
       },
       () => {
         transitionSpeechPlayback("audio_started");
@@ -99,6 +109,10 @@ export const useCompanionAudio = () => {
   }, [mouthSignal, transitionSpeechPlayback]);
 
   const stopAudio = useCallback((reason: AudioStopReason = "replacement") => {
+    if (queueAdvanceTimerRef.current !== null) {
+      window.clearTimeout(queueAdvanceTimerRef.current);
+      queueAdvanceTimerRef.current = null;
+    }
     const queued = queueRef.current;
     queueRef.current = [];
     for (const entry of queued) {

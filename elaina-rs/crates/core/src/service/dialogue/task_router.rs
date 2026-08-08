@@ -23,7 +23,7 @@ pub struct TaskRouter {
 impl TaskRouter {
     /// Pure text chat flow: text → reasoner → TTS synthesis.
     pub async fn text_chat(&self, user_text: &str) -> Result<RouterResult> {
-        let reply = self.reasoner.reply_bilingual(user_text, "", "").await?;
+        let reply = self.reasoner.reply(user_text, "", "").await?;
         let wav = self
             .tts
             .synthesize(&reply.ja_text, &reply.mood, None, None)
@@ -45,10 +45,7 @@ impl TaskRouter {
         image_paths: &[String],
     ) -> Result<RouterResult> {
         let summary = self.vision.describe(vision_request, image_paths).await?;
-        let reply = self
-            .reasoner
-            .reply_bilingual(user_text, "", &summary)
-            .await?;
+        let reply = self.reasoner.reply(user_text, "", &summary).await?;
         let wav = self
             .tts
             .synthesize(&reply.ja_text, &reply.mood, None, None)
@@ -65,10 +62,7 @@ impl TaskRouter {
     /// ASR + reasoning flow: transcribe → reason.
     pub async fn asr_then_reason(&self, audio_file: &str) -> Result<RouterResult> {
         let asr_text = self.asr.transcribe_file(audio_file).await?;
-        let reply = self
-            .reasoner
-            .reply_bilingual(&asr_text, &asr_text, "")
-            .await?;
+        let reply = self.reasoner.reply(&asr_text, &asr_text, "").await?;
         let wav = self
             .tts
             .synthesize(&reply.ja_text, &reply.mood, None, None)

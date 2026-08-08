@@ -95,3 +95,31 @@ export const incrementalSpeechVisibleStatus = (
   if (state.playbackStarted) return "speaking";
   return "synthesizing";
 };
+
+export interface OrderedSpeechSegmentState<T> {
+  nextSequence: number;
+  buffered: Map<number, T>;
+}
+
+export const createOrderedSpeechSegmentState = <T>(): OrderedSpeechSegmentState<T> => ({
+  nextSequence: 1,
+  buffered: new Map(),
+});
+
+export const enqueueOrderedSpeechSegment = <T>(
+  state: OrderedSpeechSegmentState<T>,
+  sequence: number,
+  segment: T,
+): T[] => {
+  if (!Number.isSafeInteger(sequence) || sequence < state.nextSequence || state.buffered.has(sequence)) {
+    return [];
+  }
+  state.buffered.set(sequence, segment);
+  const ready: T[] = [];
+  while (state.buffered.has(state.nextSequence)) {
+    ready.push(state.buffered.get(state.nextSequence)!);
+    state.buffered.delete(state.nextSequence);
+    state.nextSequence += 1;
+  }
+  return ready;
+};

@@ -6,20 +6,23 @@ use futures::future::BoxFuture;
 use futures::StreamExt;
 
 use crate::engine::expression_resolver::ExpressionResolver;
+use crate::infra::database::json_rp::JsonRpSessionStore;
 use crate::infra::database::models::LoreEntry;
 use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
 use crate::infra::loader::paths::get_config_dir;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::bus::EventBus;
 use crate::interface::character::CharacterObject;
-use crate::interface::event_types::{AppEvent, DialogueEvent as BusDialogueEvent};
+use crate::interface::event_types::{AppEvent, DialogueEvent as BusDialogueEvent, RpBeatEvent};
 use crate::interface::registry::ObjectRegistry;
-use crate::interface::{AppObject, ObjectMetadata, ObjectType, SemanticEvent};
+use crate::interface::{AppObject, ObjectMetadata, ObjectType, SemanticEvent, SpeechStreamSink};
 use crate::runtime::agent_profile::{AgentProfile, AgentProfileStore, JsonAgentProfileStore};
 use crate::runtime::AppRuntime;
-use crate::service::dialogue::bilingual_parser::{BilingualReply, BilingualStreamParser};
 use crate::service::dialogue::coding_intent::{detect_coding_intent, CodingSessionPlan};
-use crate::service::dialogue::prompt_builder::build_dialogue_prompt;
+use crate::service::dialogue::prompt_builder::build_dialogue_prompt_with_rp;
+use crate::service::dialogue::rp::{
+    prepare_rp_context, RpBeatStreamParser, RpStreamItem, RpStreamOutput,
+};
 use crate::service::dialogue::stream_runner::stream_agent_chat_with_route;
 use crate::service::memory::MemoryService;
 use crate::Result;
@@ -47,6 +50,8 @@ pub struct DialogueService {
     /// Uses Weak to avoid a reference cycle: AppRuntime.registry stores
     /// capabilities, not DialogueService, but we avoid being defensive.
     runtime: Option<Weak<AppRuntime>>,
+    rp_store: Arc<JsonRpSessionStore>,
+    speech_stream_sink: std::sync::RwLock<Option<Weak<dyn SpeechStreamSink>>>,
 }
 
 impl DialogueService {
@@ -70,7 +75,31 @@ impl DialogueService {
             registry: None,
             agent_profile_store: None,
             runtime: None,
+            rp_store: Arc::new(JsonRpSessionStore::in_memory()),
+            speech_stream_sink: std::sync::RwLock::new(None),
         }
+    }
+
+    pub fn with_rp_store(mut self, store: Arc<JsonRpSessionStore>) -> Self {
+        self.rp_store = store;
+        self
+    }
+
+    pub fn attach_speech_stream_sink<T>(&self, sink: &Arc<T>)
+    where
+        T: SpeechStreamSink + 'static,
+    {
+        if let Ok(mut slot) = self.speech_stream_sink.write() {
+            let sink: Arc<dyn SpeechStreamSink> = sink.clone();
+            *slot = Some(Arc::downgrade(&sink));
+        }
+    }
+
+    fn speech_stream_sink(&self) -> Option<Arc<dyn SpeechStreamSink>> {
+        self.speech_stream_sink
+            .read()
+            .ok()
+            .and_then(|slot| slot.as_ref().and_then(Weak::upgrade))
     }
 
     /// Attach capability governance to this dialogue service.
@@ -146,25 +175,40 @@ impl DialogueService {
         self.system_prompt.clone()
     }
 
-    // ── Non-streaming bilingual reply ──────────────────────────
+    // ── Non-streaming validated beat reply ─────────────────────
 
-    pub async fn reply_bilingual(
+    pub async fn reply(
         &self,
         user_prompt: &str,
         vision_context: &str,
         audio_context: &str,
-    ) -> Result<BilingualReply> {
+    ) -> Result<crate::service::dialogue::reply_pipeline::ParsedReply> {
         let config = self.current_config();
         let system_prompt = self.effective_system_prompt();
-        let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
-        let prompt = build_dialogue_prompt(
+        let turn_id = crate::interface::new_protocol_id("turn");
+        let mut rp_context = prepare_rp_context(
+            &self.rp_store,
+            &config.companion.rp,
+            &config.companion.session_id,
+            &turn_id,
+            user_prompt,
+            None,
+        )?;
+        let mem_ctx = if rp_context.turn.mode == crate::domain::rp::RpMode::Roleplay {
+            crate::domain::memory::models::MemoryContext::default()
+        } else {
+            self.memory_service.get_memory_context(user_prompt).await?
+        };
+        let prompt = build_dialogue_prompt_with_rp(
             &config,
             &system_prompt,
             &mem_ctx,
             user_prompt,
             vision_context,
             audio_context,
+            &rp_context,
         );
+        rp_context.finalize_trace(&prompt.system_prompt);
 
         let client = self
             .clients
@@ -180,9 +224,35 @@ impl DialogueService {
             )
             .await?;
 
-        let mut reply = crate::service::dialogue::bilingual_parser::parse_bilingual(
-            &raw,
+        let mut parser = RpBeatStreamParser::new(
+            config.companion.rp.max_beats,
             &config.companion.tts_speech_language,
+        );
+        parser.push(&raw)?;
+        let (_, output) = parser.finish()?;
+        let in_character =
+            rp_context.turn.input_mode == crate::domain::rp::RpInputMode::InCharacter;
+        if rp_context.turn.mode == crate::domain::rp::RpMode::Roleplay {
+            self.rp_store.record_turn(
+                &rp_context.session.id,
+                &turn_id,
+                user_prompt,
+                output.beats.clone(),
+                if in_character {
+                    output.scene_deltas.clone()
+                } else {
+                    Vec::new()
+                },
+                rp_context.turn.alternative_of_turn_id.as_deref(),
+                Some(rp_context.trace.clone()),
+            )?;
+        }
+        let mut reply = rp_output_to_reply(
+            &output,
+            &config.companion.tts_speech_language,
+            &prompt.mood,
+            crate::interface::reply::TurnOrigin::Direct,
+            false,
         );
         if !prompt.mood.is_empty() && reply.mood == "Normal" {
             reply.mood = prompt.mood;
@@ -194,26 +264,30 @@ impl DialogueService {
         let _ = pipeline.process(&mut reply);
 
         // Async memory consolidation
-        self.memory_service.consolidate_async(
-            user_prompt.to_string(),
-            reply.ja_text.clone(),
-            reply.zh_text.clone(),
-        );
+        if rp_context.turn.mode == crate::domain::rp::RpMode::Companion {
+            self.memory_service.consolidate_async(
+                user_prompt.to_string(),
+                reply.ja_text.clone(),
+                reply.zh_text.clone(),
+            );
+        }
 
         Ok(reply)
     }
 
-    // ── Streaming bilingual reply ──────────────────────────────
+    // ── Streaming validated beat reply ─────────────────────────
 
-    pub async fn reply_bilingual_stream(
+    pub async fn reply_stream(
         &self,
         user_prompt: &str,
         vision_context: &str,
         audio_context: &str,
+        session_id: &str,
         origin: crate::interface::reply::TurnOrigin,
         event_bus: EventBus,
         turn_context: crate::service::dialogue::turn_policy::DialogueTurnContext,
     ) -> Result<()> {
+        let turn_started = std::time::Instant::now();
         let mut config = self.current_config();
 
         // ── Per-turn language override (D-2) ──
@@ -622,15 +696,42 @@ impl DialogueService {
         // is no separate keyword-gated streaming branch.
         {
             let system_prompt = self.effective_system_prompt();
-            let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
-            let prompt = build_dialogue_prompt(
+            let turn_id = event_bus
+                .correlation_id()
+                .unwrap_or_else(|| crate::interface::new_protocol_id("turn"));
+            let mut rp_context = prepare_rp_context(
+                &self.rp_store,
+                &config.companion.rp,
+                session_id,
+                &turn_id,
+                user_prompt,
+                turn_context.rp.as_ref(),
+            )?;
+            let memory_started = std::time::Instant::now();
+            let mem_ctx = if rp_context.turn.mode == crate::domain::rp::RpMode::Roleplay {
+                crate::domain::memory::models::MemoryContext::default()
+            } else {
+                self.memory_service.get_memory_context(user_prompt).await?
+            };
+            tracing::info!(
+                turn_id = ?event_bus.correlation_id(),
+                phase = "memory_context",
+                elapsed_ms = memory_started.elapsed().as_millis(),
+                total_elapsed_ms = turn_started.elapsed().as_millis(),
+                lore_entries = mem_ctx.lore_entries.len(),
+                rp_memory_isolated = rp_context.turn.mode == crate::domain::rp::RpMode::Roleplay,
+                "Dialogue phase completed"
+            );
+            let prompt = build_dialogue_prompt_with_rp(
                 &config,
                 &system_prompt,
                 &mem_ctx,
                 user_prompt,
                 vision_context,
                 audio_context,
+                &rp_context,
             );
+            rp_context.finalize_trace(&prompt.system_prompt);
 
             // Build the LLM-facing tool list only from governed capabilities.
             // Fail closed: if governance is absent or descriptor conversion fails,
@@ -745,9 +846,18 @@ impl DialogueService {
                 }) as BoxFuture<'static, String>
             };
 
-            let mut parser = BilingualStreamParser::new();
-            let mut ja_accum = String::new();
-            let mut zh_accum = String::new();
+            let mut parser = RpBeatStreamParser::new(
+                config.companion.rp.max_beats,
+                &config.companion.tts_speech_language,
+            );
+            let mut rp_emitter = RpTurnStreamEmitter::new(
+                event_bus.clone(),
+                self.speech_stream_sink(),
+                turn_id.clone(),
+                config.companion.tts_speech_language.clone(),
+                config.companion.rp.speech_lookahead,
+                turn_started,
+            );
             let use_streaming_tool_loop =
                 crate::service::dialogue::chat_runner::should_use_streaming_tool_loop(
                     &config,
@@ -762,33 +872,31 @@ impl DialogueService {
                     "Starting provider-opted-in streaming tool loop"
                 );
                 let mut on_content = |text: &str| {
-                    emit_bilingual_stream_chunk(
-                        &mut parser,
-                        &mut ja_accum,
-                        &mut zh_accum,
-                        &event_bus,
-                        text,
-                    );
+                    let items = parser.push(text)?;
+                    rp_emitter.publish(&items)?;
                     Ok(())
                 };
-                match crate::service::dialogue::chat_runner::run_agent_streaming_loop(
-                    &config,
-                    &self.clients,
-                    &prompt.system_prompt,
-                    &mut messages,
-                    tool_schemas,
-                    &dispatch,
-                    active_model_route.as_deref(),
-                    turn_budget,
-                    required_first_tool,
-                    &single_use_tools,
-                    &mut on_content,
-                    &|| self.is_cancelled(),
-                )
-                .await
-                {
+                let streaming_result =
+                    crate::service::dialogue::chat_runner::run_agent_streaming_loop(
+                        &config,
+                        &self.clients,
+                        &prompt.system_prompt,
+                        &mut messages,
+                        tool_schemas,
+                        &dispatch,
+                        active_model_route.as_deref(),
+                        turn_budget,
+                        required_first_tool,
+                        &single_use_tools,
+                        &mut on_content,
+                        &|| self.is_cancelled(),
+                    )
+                    .await;
+                drop(on_content);
+                match streaming_result {
                     Ok(result) => result,
                     Err(_error) if self.is_cancelled() => {
+                        rp_emitter.cancel();
                         event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
                             text: "cancelled".into(),
                         }));
@@ -796,6 +904,7 @@ impl DialogueService {
                         return Ok(());
                     }
                     Err(error) => {
+                        rp_emitter.cancel();
                         event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
                             text: error.to_string(),
                         }));
@@ -845,6 +954,7 @@ impl DialogueService {
                 .await?;
                 while let Some(chunk) = stream.next().await {
                     if self.is_cancelled() {
+                        rp_emitter.cancel();
                         event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
                             text: "cancelled".into(),
                         }));
@@ -852,14 +962,12 @@ impl DialogueService {
                         return Ok(());
                     }
                     match chunk {
-                        Ok(text) => emit_bilingual_stream_chunk(
-                            &mut parser,
-                            &mut ja_accum,
-                            &mut zh_accum,
-                            &event_bus,
-                            &text,
-                        ),
+                        Ok(text) => {
+                            let items = parser.push(&text)?;
+                            rp_emitter.publish(&items)?;
+                        }
                         Err(error) => {
+                            rp_emitter.cancel();
                             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
                                 text: error.to_string(),
                             }));
@@ -885,83 +993,53 @@ impl DialogueService {
                 turn_origin = ?turn_context.origin,
                 "Governed dialogue response stream completed"
             );
-
-            for (event_type, event_text) in parser.finalize() {
-                match event_type.as_str() {
-                    "action" => {
-                        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
-                            action: event_text,
-                        }));
-                    }
-                    "zh_token" => {
-                        zh_accum.push_str(&event_text);
-                        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
-                            text: event_text,
-                        }));
-                    }
-                    _ => {}
-                }
-            }
-
-            let parsed = crate::service::dialogue::bilingual_parser::parse_bilingual(
-                &parser.buffer(),
-                &config.companion.tts_speech_language,
+            tracing::info!(
+                turn_id = %turn_id,
+                phase = "model_stream_complete",
+                total_elapsed_ms = turn_started.elapsed().as_millis(),
+                executed_tool_calls = planning_result.executed_tool_calls,
+                "Dialogue phase completed"
             );
-            let had_streaming_ja = !ja_accum.trim().is_empty();
-            let had_streaming_zh = !zh_accum.trim().is_empty();
-            let final_ja = select_final_stream_voice_text(&ja_accum, &parsed.ja_text);
-            // The complete bilingual parse is the sole authority for Chinese
-            // display and persistence. Streaming text is intentionally never
-            // used as a fallback because it may have come from a mislabeled
-            // language region that the complete parser rejected.
-            let final_zh = parsed.zh_text.clone();
-            if !had_streaming_ja && !final_ja.is_empty() {
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
-                    text: final_ja.clone(),
-                }));
+
+            let (final_items, output) = parser.finish()?;
+            rp_emitter.publish(&final_items)?;
+            let in_character =
+                rp_context.turn.input_mode == crate::domain::rp::RpInputMode::InCharacter;
+            if rp_context.turn.mode == crate::domain::rp::RpMode::Roleplay {
+                self.rp_store.record_turn(
+                    &rp_context.session.id,
+                    &turn_id,
+                    user_prompt,
+                    output.beats.clone(),
+                    if in_character {
+                        output.scene_deltas.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    rp_context.turn.alternative_of_turn_id.as_deref(),
+                    Some(rp_context.trace.clone()),
+                )?;
             }
-            if !had_streaming_zh && !final_zh.is_empty() {
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
-                    text: final_zh.clone(),
-                }));
-            }
+            rp_emitter.commit()?;
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
 
-            let mut final_reply = crate::service::dialogue::reply_pipeline::ParsedReply {
-                display_zh: final_zh.clone(),
-                display_ja: final_ja.clone(),
-                display_en: parsed.display_en.clone(),
-                voice_text: derive_voice_text_candidate(
-                    &parsed.voice_text,
-                    &final_ja,
-                    &final_zh,
-                    &parsed.display_en,
-                    &config.companion.tts_speech_language,
-                ),
-                voice_language: config.companion.tts_speech_language.clone(),
-                mood: if parsed.mood == "Normal" && !prompt.mood.is_empty() {
-                    prompt.mood
-                } else {
-                    parsed.mood
-                },
-                action_labels: parsed.action_labels,
-                raw: parser.buffer().clone(),
-                metadata: std::collections::HashMap::new(),
-                ja_text: final_ja.clone(),
-                zh_text: final_zh.clone(),
-                action_text: parsed.action_text,
-                origin: resolve_turn_origin(origin.clone(), tool_executed),
+            let mut final_reply = rp_output_to_reply(
+                &output,
+                &config.companion.tts_speech_language,
+                &prompt.mood,
+                resolve_turn_origin(origin.clone(), tool_executed),
                 tool_executed,
-            };
+            );
             let pipeline =
                 crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
             let _ = pipeline.process(&mut final_reply);
-            let defer_voice = validate_and_rewrite_voice_text(
-                &config,
-                &self.clients,
-                &event_bus,
-                &mut final_reply,
-            );
+            let defer_voice = rp_emitter.voice_started()
+                || validate_and_rewrite_voice_text(
+                    &config,
+                    &self.clients,
+                    &event_bus,
+                    &mut final_reply,
+                );
             emit_semantic_events(
                 &event_bus,
                 &mut final_reply,
@@ -971,8 +1049,13 @@ impl DialogueService {
                 defer_voice,
             );
 
-            self.memory_service
-                .consolidate_async(user_prompt.to_string(), final_ja, final_zh);
+            if rp_context.turn.mode == crate::domain::rp::RpMode::Companion {
+                self.memory_service.consolidate_async(
+                    user_prompt.to_string(),
+                    final_reply.ja_text.clone(),
+                    final_reply.zh_text.clone(),
+                );
+            }
             return Ok(());
         }
 
@@ -1128,61 +1211,212 @@ impl AppObject for DialogueService {
     }
 }
 
-fn emit_bilingual_stream_chunk(
-    parser: &mut BilingualStreamParser,
-    ja_accum: &mut String,
-    zh_accum: &mut String,
-    event_bus: &EventBus,
-    text: &str,
-) {
-    for (event_type, event_text) in parser.add_chunk(text) {
-        match event_type.as_str() {
-            "mood" => {
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::MoodChanged {
-                    mood: event_text,
+struct RpTurnStreamEmitter {
+    event_bus: EventBus,
+    speech_sink: Option<Arc<dyn SpeechStreamSink>>,
+    speech_id: String,
+    turn_id: String,
+    causation_id: String,
+    voice_language: String,
+    lookahead: usize,
+    voice_started: bool,
+    committed: bool,
+    turn_started: std::time::Instant,
+    first_beat_published: bool,
+    next_speech_sequence: u64,
+}
+
+impl RpTurnStreamEmitter {
+    fn new(
+        event_bus: EventBus,
+        speech_sink: Option<Arc<dyn SpeechStreamSink>>,
+        turn_id: String,
+        voice_language: String,
+        lookahead: usize,
+        turn_started: std::time::Instant,
+    ) -> Self {
+        Self {
+            causation_id: event_bus.causation_id().unwrap_or_else(|| turn_id.clone()),
+            event_bus,
+            speech_sink,
+            speech_id: crate::interface::new_protocol_id("speech"),
+            turn_id,
+            voice_language,
+            lookahead,
+            voice_started: false,
+            committed: false,
+            turn_started,
+            first_beat_published: false,
+            next_speech_sequence: 1,
+        }
+    }
+
+    fn publish(&mut self, items: &[RpStreamItem]) -> Result<()> {
+        for item in items {
+            let RpStreamItem::Beat(beat) = item else {
+                continue;
+            };
+            if !self.first_beat_published {
+                self.first_beat_published = true;
+                tracing::info!(
+                    turn_id = %self.turn_id,
+                    phase = "first_valid_beat",
+                    total_elapsed_ms = self.turn_started.elapsed().as_millis(),
+                    "Dialogue first visible beat published"
+                );
+            }
+            self.event_bus
+                .emit(AppEvent::Dialogue(BusDialogueEvent::RpBeat {
+                    beat: RpBeatEvent {
+                        schema_id: beat.schema_id.clone(),
+                        sequence: beat.sequence,
+                        narration_zh: beat.narration_zh.clone(),
+                        speech_zh: beat.speech_zh.clone(),
+                        speech: beat.speech.clone(),
+                        speech_language: beat.speech_language.clone(),
+                        emotion: beat.emotion.clone(),
+                        motion: beat.motion.clone(),
+                        pause_after_ms: beat.pause_after_ms,
+                        final_beat: beat.final_beat,
+                    },
+                }));
+            self.event_bus
+                .emit(AppEvent::Dialogue(BusDialogueEvent::MoodChanged {
+                    mood: beat.emotion.clone(),
                     intimacy: 0.0,
                 }));
+            if beat.motion != "none" {
+                self.event_bus
+                    .emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
+                        action: beat.motion.clone(),
+                    }));
             }
-            "action" => {
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
-                    action: event_text,
-                }));
+            let speech = beat.speech.trim();
+            let Some(speech_sink) = &self.speech_sink else {
+                continue;
+            };
+            if speech.is_empty() {
+                continue;
             }
-            "zh_token" => {
-                zh_accum.push_str(&event_text);
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
-                    text: event_text,
-                }));
+            if !self.voice_started {
+                speech_sink.begin_stream(
+                    self.causation_id.clone(),
+                    self.speech_id.clone(),
+                    self.turn_id.clone(),
+                    String::new(),
+                    self.voice_language.clone(),
+                    self.lookahead,
+                )?;
+                self.voice_started = true;
             }
-            "ja_sentence" => {
-                ja_accum.push_str(&event_text);
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
-                    text: event_text,
-                }));
+            speech_sink.append_beat(
+                &self.speech_id,
+                self.next_speech_sequence,
+                speech,
+                &beat.emotion,
+                beat.pause_after_ms,
+            )?;
+            self.next_speech_sequence = self.next_speech_sequence.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    fn commit(&mut self) -> Result<()> {
+        if self.voice_started {
+            if let Some(speech_sink) = &self.speech_sink {
+                speech_sink.commit_stream(&self.speech_id)?;
             }
-            _ => {}
+            self.committed = true;
+        }
+        Ok(())
+    }
+
+    fn cancel(&mut self) {
+        if self.voice_started {
+            if let Some(speech_sink) = &self.speech_sink {
+                speech_sink.cancel_stream(&self.speech_id, Some(self.turn_id.clone()));
+            }
+            self.committed = true;
+        }
+    }
+
+    fn voice_started(&self) -> bool {
+        self.voice_started
+    }
+}
+
+impl Drop for RpTurnStreamEmitter {
+    fn drop(&mut self) {
+        if self.voice_started && !self.committed {
+            self.cancel();
         }
     }
 }
 
-fn select_final_stream_voice_text(streaming_ja: &str, parsed_ja: &str) -> String {
-    let streaming = streaming_ja.trim();
-    let parsed = parsed_ja.trim();
-    if parsed.is_empty() || !crate::service::speech::tts::is_speakable_text(parsed) {
-        return streaming.to_string();
-    }
-    if streaming.is_empty() || !crate::service::speech::tts::is_speakable_text(streaming) {
-        return parsed.to_string();
-    }
-    if compact_text_len(parsed) >= compact_text_len(streaming) {
-        parsed.to_string()
+fn rp_output_to_reply(
+    output: &RpStreamOutput,
+    voice_language: &str,
+    fallback_mood: &str,
+    origin: crate::interface::reply::TurnOrigin,
+    tool_executed: bool,
+) -> crate::service::dialogue::reply_pipeline::ParsedReply {
+    let display_zh = output.display_zh();
+    let voice_text = output.speech_text();
+    let display_ja = if voice_language == "ja" {
+        voice_text.clone()
     } else {
-        streaming.to_string()
+        String::new()
+    };
+    let display_en = if voice_language == "en" {
+        voice_text.clone()
+    } else {
+        String::new()
+    };
+    let mood = output
+        .beats
+        .last()
+        .map(|beat| beat.emotion.clone())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| {
+            if fallback_mood.trim().is_empty() {
+                "Normal".into()
+            } else {
+                fallback_mood.to_string()
+            }
+        });
+    let mut action_labels = Vec::new();
+    for motion in output
+        .beats
+        .iter()
+        .map(|beat| beat.motion.trim())
+        .filter(|motion| !motion.is_empty() && *motion != "none")
+    {
+        if !action_labels.iter().any(|existing| existing == motion) {
+            action_labels.push(motion.to_string());
+        }
     }
-}
-
-fn compact_text_len(text: &str) -> usize {
-    text.chars().filter(|ch| !ch.is_whitespace()).count()
+    crate::service::dialogue::reply_pipeline::ParsedReply {
+        display_zh: display_zh.clone(),
+        display_ja: display_ja.clone(),
+        display_en,
+        voice_text,
+        voice_language: voice_language.to_string(),
+        mood,
+        action_text: action_labels
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "none".into()),
+        action_labels,
+        raw: output.raw.clone(),
+        metadata: std::collections::HashMap::from([(
+            "rp_beat_count".into(),
+            serde_json::json!(output.beats.len()),
+        )]),
+        ja_text: display_ja,
+        zh_text: display_zh,
+        origin,
+        tool_executed,
+    }
 }
 
 fn governed_tool_schemas_for_turn<'a>(
@@ -2184,23 +2418,29 @@ mod tests {
     }
 
     #[test]
-    fn final_stream_voice_text_prefers_complete_final_parse() {
-        let parsed = crate::service::dialogue::bilingual_parser::parse_bilingual(
-            "【MOOD】\nNormal\n【ZH】\n这是第一句。这是第二句。\n【JA】\n最初の文です。続きの文もあります",
+    fn rp_output_is_the_single_final_display_and_voice_authority() {
+        let output = RpStreamOutput {
+            beats: vec![crate::domain::rp::RpBeat {
+                sequence: 1,
+                speech_zh: "这是第一句。".into(),
+                speech: "最初の文です。".into(),
+                speech_language: "ja".into(),
+                final_beat: true,
+                ..crate::domain::rp::RpBeat::default()
+            }],
+            raw: "raw beat".into(),
+            ..RpStreamOutput::default()
+        };
+        let reply = rp_output_to_reply(
+            &output,
             "ja",
+            "Normal",
+            crate::interface::reply::TurnOrigin::Direct,
+            false,
         );
-
-        let selected = select_final_stream_voice_text("最初の文です。", &parsed.ja_text);
-
-        assert_eq!(selected, "最初の文です。続きの文もあります");
-    }
-
-    #[test]
-    fn final_stream_voice_text_keeps_longer_streaming_text() {
-        let selected =
-            select_final_stream_voice_text("最初の文です。続きもあります。", "最初の文です。");
-
-        assert_eq!(selected, "最初の文です。続きもあります。");
+        assert_eq!(reply.display_zh, "这是第一句。");
+        assert_eq!(reply.voice_text, "最初の文です。");
+        assert_eq!(reply.raw, "raw beat");
     }
 
     #[tokio::test]

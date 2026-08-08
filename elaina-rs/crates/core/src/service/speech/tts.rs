@@ -217,9 +217,7 @@ impl TtsService {
                 // If the configured language mismatches the text, try the
                 // detected language before giving up.
                 let detected = super::tts_preflight::detect_text_language(text);
-                if detected != voice_lang
-                    && supported_langs.contains(&detected)
-                {
+                if detected != voice_lang && supported_langs.contains(&detected) {
                     tracing::info!(
                         configured_lang = %voice_lang,
                         detected_lang = detected,
@@ -749,6 +747,55 @@ impl TtsService {
             }
         }
         Ok(())
+    }
+
+    pub async fn prewarm_selected_provider(&self) -> std::result::Result<(), String> {
+        let config = self.config.read().unwrap().clone();
+        let provider = normalize_tts_provider(&config.tts_primary.provider)
+            .map_err(|error| error.to_string())?;
+        self.start_tts_service(provider).await?;
+        let port = if provider == "style-bert-vits2-jpextra" {
+            5000
+        } else {
+            9880
+        };
+        for _ in 0..60 {
+            if is_port_online(port) {
+                if provider == "style-bert-vits2-jpextra" {
+                    super::tts_providers::prewarm_style_bert(&config.tts_primary.model)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                let language = match config.companion.tts_speech_language.as_str() {
+                    "zh" => "zh",
+                    "en" => "en",
+                    _ => "ja",
+                };
+                let sample = match language {
+                    "zh" => "准备好了。",
+                    "en" => "Ready.",
+                    _ => "準備できました。",
+                };
+                self.synthesize(
+                    sample,
+                    "Normal",
+                    Some(serde_json::json!({ "language": language })),
+                    None,
+                )
+                .await
+                .map_err(|error| format!("TTS warm-up synthesis failed: {error}"))?;
+                tracing::info!(
+                    provider,
+                    language,
+                    "TTS provider warm-up synthesis completed"
+                );
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        Err(format!(
+            "TTS provider '{provider}' did not become ready within 30 seconds"
+        ))
     }
 
     pub async fn stop_tts_service(&self, service: &str) -> std::result::Result<(), String> {

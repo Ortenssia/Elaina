@@ -15,8 +15,6 @@ import ThornRuinsActivityRenderer from "./ThornRuinsActivityRenderer";
 import WerewolfActivityRenderer from "./WerewolfActivityRenderer";
 import activityProtocol from "../Service/activityProtocol";
 
-const FREE_CHAT_CONVERSATION_ID = "stardust.free_chat.main";
-
 export interface DialogueMessage {
   id: string;
   sender: string; // "user" | "elaina" | "gm" | "saya" | "amnesia" | "sheila" | "system"
@@ -293,12 +291,6 @@ export default function DialoguePlatform({ actions, model }: Props) {
         model: "",
         system_prompt: customSystemPrompt,
         messages: normalized,
-        ...(gameMode === "free_chat"
-          ? {
-              conversation_id: FREE_CHAT_CONVERSATION_ID,
-              participant_id: agentId,
-            }
-          : {}),
       });
       return reply;
     } catch (e) {

@@ -1,4 +1,4 @@
-import type { ObjectEventEnvelope } from "./eventBus";
+import type { ObjectEventEnvelope } from "./eventBus.ts";
 import {
   objectEventStatus,
   isObjectOperationStarted,
@@ -8,8 +8,8 @@ import {
   objectOperationId,
   objectOperationRole,
   type ObjectOperationRole,
-} from "./objectEvents";
-import { getCapabilityLabel } from "./capabilityLabels";
+} from "./objectEvents.ts";
+import { getCapabilityLabel } from "./capabilityLabels.ts";
 
 export interface ObjectRuntimeState {
   activeDialogueOperationIds: Set<string>;
@@ -51,6 +51,7 @@ export interface ObjectRuntimeEffect {
   ttsSegmentId?: number;
   ttsSegmentSequence?: number;
   ttsSegmentDurationMs?: number;
+  ttsSegmentPauseAfterMs?: number;
   ttsIncrementalStarted?: boolean;
   ttsIncrementalCommitted?: boolean;
   ttsIncrementalDisplayText?: string;
@@ -151,6 +152,27 @@ export const applyObjectRuntimeEvent = (
         const text = typeof payload.text === "string" ? payload.text : "";
         return { operationId, role, phase: "delta", enText: text, statusText: "responding" };
       }
+      if (eventName === "rp_beat") {
+        const beat = payload.beat && typeof payload.beat === "object"
+          ? payload.beat as Record<string, unknown>
+          : {};
+        const narration = typeof beat.narrationZh === "string" ? beat.narrationZh.trim() : "";
+        const speechZh = typeof beat.speechZh === "string" ? beat.speechZh.trim() : "";
+        const speech = typeof beat.speech === "string" ? beat.speech : "";
+        const language = typeof beat.speechLanguage === "string" ? beat.speechLanguage : "";
+        const display = [narration, speechZh].filter(Boolean).join("\n");
+        return {
+          operationId,
+          role,
+          phase: "delta",
+          zhText: display || undefined,
+          jaText: language === "ja" ? speech : undefined,
+          enText: language === "en" ? speech : undefined,
+          mood: typeof beat.emotion === "string" ? beat.emotion : undefined,
+          action: typeof beat.motion === "string" ? beat.motion : undefined,
+          statusText: "responding",
+        };
+      }
       if (eventName === "action_changed") {
         const action = typeof payload.action === "string" ? payload.action : "none";
         return { operationId, role, phase: "delta", action };
@@ -187,9 +209,10 @@ export const applyObjectRuntimeEvent = (
       const segmentId = typeof payload.segment_id === "number" ? payload.segment_id : 0;
       const sequence = typeof payload.sequence === "number" ? payload.sequence : 0;
       const durationMs = typeof payload.duration_ms === "number" ? payload.duration_ms : 0;
+      const pauseAfterMs = typeof payload.pause_after_ms === "number" ? payload.pause_after_ms : 0;
       const turnId = typeof payload.turn_id === "string" ? payload.turn_id : undefined;
       const voiceLanguage = typeof payload.voice_language === "string" ? payload.voice_language : undefined;
-      return { operationId, role, phase: "delta", ttsSegmentWavPath: wavPath, ttsSegmentId: segmentId, ttsSegmentSequence: sequence, ttsSegmentDurationMs: durationMs, turnId, voiceLanguage };
+      return { operationId, role, phase: "delta", ttsSegmentWavPath: wavPath, ttsSegmentId: segmentId, ttsSegmentSequence: sequence, ttsSegmentDurationMs: durationMs, ttsSegmentPauseAfterMs: pauseAfterMs, turnId, voiceLanguage };
     }
 
     if (role === "speech" && eventName === "tts_incremental_committed") {

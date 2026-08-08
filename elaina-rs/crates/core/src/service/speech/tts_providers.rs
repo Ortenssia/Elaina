@@ -10,6 +10,25 @@ static CURRENT_GPT_SOVITS_WEIGHTS: OnceLock<
 static GPT_SOVITS_TRANSITION_LOCKS: OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 > = OnceLock::new();
+static STYLE_BERT_CLIENT: OnceLock<std::result::Result<reqwest::Client, String>> = OnceLock::new();
+static STYLE_BERT_STYLE_CACHE: OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, String>>,
+> = OnceLock::new();
+
+fn style_bert_client() -> Result<reqwest::Client> {
+    match STYLE_BERT_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(60))
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .build()
+            .map_err(|error| error.to_string())
+    }) {
+        Ok(client) => Ok(client.clone()),
+        Err(error) => Err(crate::AppError::Api(format!(
+            "Failed to initialize Style-Bert HTTP client: {error}"
+        ))),
+    }
+}
 
 pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
     let normalized = provider.trim().to_lowercase().replace('_', "-");
@@ -32,6 +51,13 @@ pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
 
 pub fn is_style_bert_provider(provider: &str) -> bool {
     provider == "style-bert-vits2-jpextra"
+}
+
+pub async fn prewarm_style_bert(model_identity: &str) -> Result<()> {
+    let client = style_bert_client()?;
+    let resolved = resolve_style_bert_style(&client, model_identity, "Neutral").await;
+    tracing::info!(model = model_identity, style = %resolved, "Style-Bert capability cache prewarmed");
+    Ok(())
 }
 
 pub async fn synthesize_style_bert(
@@ -79,9 +105,7 @@ pub async fn synthesize_style_bert(
         return Ok(Vec::new());
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()?;
+    let client = style_bert_client()?;
     let requested_style = style;
     let mut style = resolve_style_bert_style(&client, model_identity, &requested_style).await;
     if style != requested_style {
@@ -201,6 +225,16 @@ async fn resolve_style_bert_style(
     model_identity: &str,
     requested_style: &str,
 ) -> String {
+    let cache_key = format!(
+        "{}\0{}",
+        model_identity,
+        requested_style.to_ascii_lowercase()
+    );
+    let cache = STYLE_BERT_STYLE_CACHE
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some(style) = cache.lock().unwrap().get(&cache_key).cloned() {
+        return style;
+    }
     let response = match client.get("http://127.0.0.1:5000/models/info").send().await {
         Ok(response) if response.status().is_success() => response,
         Ok(response) => {
@@ -223,8 +257,11 @@ async fn resolve_style_bert_style(
 
     match response.json::<serde_json::Value>().await {
         Ok(models_info) => {
-            resolve_style_bert_style_from_models(&models_info, model_identity, requested_style)
-                .unwrap_or_else(|| requested_style.to_string())
+            let resolved =
+                resolve_style_bert_style_from_models(&models_info, model_identity, requested_style)
+                    .unwrap_or_else(|| requested_style.to_string());
+            cache.lock().unwrap().insert(cache_key, resolved.clone());
+            resolved
         }
         Err(error) => {
             tracing::debug!(

@@ -134,6 +134,10 @@ pub struct DialogueTurnContext {
     /// profile-driven tool behavior unchanged" (direct dialogue).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_policy: Option<DialogueTurnToolPolicy>,
+    /// Optional role-play context. This is state/input metadata only; it never
+    /// widens the governed capability set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rp: Option<crate::domain::rp::RpTurnContext>,
 }
 
 impl DialogueTurnContext {
@@ -143,6 +147,7 @@ impl DialogueTurnContext {
             origin: DialogueTurnOrigin::Direct,
             proactive_kind: None,
             tool_policy: None,
+            rp: None,
         }
     }
 
@@ -152,6 +157,7 @@ impl DialogueTurnContext {
             origin: DialogueTurnOrigin::TimedRoast,
             proactive_kind: None,
             tool_policy: Some(DialogueTurnToolPolicy::no_tools()),
+            rp: None,
         }
     }
 
@@ -182,10 +188,14 @@ impl DialogueTurnContext {
         let tool_policy = ctx_value
             .get("tool_policy")
             .and_then(|v| serde_json::from_value::<DialogueTurnToolPolicy>(v.clone()).ok());
+        let rp = ctx_value
+            .get("rp")
+            .and_then(|value| serde_json::from_value(value.clone()).ok());
         Self {
             origin,
             proactive_kind,
             tool_policy,
+            rp,
         }
     }
 }
@@ -566,6 +576,7 @@ mod tests {
             origin: DialogueTurnOrigin::LifeIntent,
             proactive_kind: Some("greet".into()),
             tool_policy: Some(DialogueTurnToolPolicy::no_tools()),
+            rp: None,
         };
         let narrowed = intersect_tools_with_policy(&tools, ctx.tool_policy.as_ref());
         assert!(
@@ -589,6 +600,7 @@ mod tests {
                 })
                 .unwrap(),
             ),
+            rp: None,
         };
         let narrowed = intersect_tools_with_policy(&tools, ctx.tool_policy.as_ref());
         let names: Vec<&str> = narrowed

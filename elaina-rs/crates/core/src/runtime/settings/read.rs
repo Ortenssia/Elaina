@@ -52,6 +52,9 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_release_read(scope, command) {
             return result;
         }
+        if let Some(result) = self.dispatch_rp_read(scope, command) {
+            return result;
+        }
         if let Some(result) = self.dispatch_coding_agent_read(scope, command) {
             return result;
         }

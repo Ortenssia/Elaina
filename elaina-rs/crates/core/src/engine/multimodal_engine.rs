@@ -1,5 +1,5 @@
 use futures::StreamExt;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -23,6 +23,24 @@ pub enum MultimodalCommand {
         mood: String,
         turn_id: Option<String>,
         voice_language: Option<String>,
+    },
+    BeginSpeechStream {
+        causation_id: String,
+        correlation_id: CorrelationId,
+        turn_id: String,
+        display_text: String,
+        voice_language: String,
+        lookahead: usize,
+    },
+    AppendSpeechBeat {
+        speech_id: String,
+        sequence: u64,
+        text: String,
+        mood: String,
+        pause_after_ms: u32,
+    },
+    CommitSpeechStream {
+        speech_id: String,
     },
     CancelSpeech {
         speech_id: String,
@@ -58,6 +76,19 @@ enum SpeechCompletion {
         wav_path: String,
         segment_text: String,
         duration_ms: u32,
+    },
+    StreamSegmentReady {
+        speech_id: String,
+        turn_id: String,
+        sequence: u64,
+        wav_path: String,
+        segment_text: String,
+        duration_ms: u32,
+        pause_after_ms: u32,
+    },
+    StreamSegmentFailed {
+        speech_id: String,
+        error: String,
     },
     IncrementalFinished {
         speech_id: String,
@@ -101,6 +132,43 @@ struct ActiveSpeech {
     causation_id: String,
 }
 
+struct ActiveSpeechStream {
+    turn_id: String,
+    voice_language: String,
+    correlation_id: String,
+    causation_id: String,
+    pending: usize,
+    committed: bool,
+    lookahead: usize,
+    cancel_flag: Arc<std::sync::atomic::AtomicBool>,
+    handles: HashMap<u64, JoinHandle<()>>,
+    waiting: VecDeque<PendingSpeechBeat>,
+}
+
+struct PendingSpeechBeat {
+    sequence: u64,
+    text: String,
+    mood: String,
+    pause_after_ms: u32,
+}
+
+impl ActiveSpeechStream {
+    fn cancel(mut self, speech_id: String) -> SpeechCompletion {
+        self.cancel_flag
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        for (_, handle) in self.handles.drain() {
+            handle.abort();
+        }
+        SpeechCompletion::Cancelled {
+            speech_id,
+            turn_id: Some(self.turn_id),
+            voice_language: Some(self.voice_language),
+            correlation_id: self.correlation_id,
+            causation_id: self.causation_id,
+        }
+    }
+}
+
 impl ActiveSpeech {
     fn cancel(self, speech_id: String) -> SpeechCompletion {
         let _ = self.cancel_tx.send(true);
@@ -134,6 +202,7 @@ impl MultimodalEngine {
         tokio::spawn(async move {
             tracing::info!("MultimodalEngine actor started");
             let mut active_speech: HashMap<String, ActiveSpeech> = HashMap::new();
+            let mut active_streams: HashMap<String, ActiveSpeechStream> = HashMap::new();
 
             loop {
                 tokio::select! {
@@ -143,6 +212,8 @@ impl MultimodalEngine {
                     Some(completion) = completion_rx.recv() => {
                         let speech_id = match &completion {
                             SpeechCompletion::SegmentReady { speech_id, .. }
+                            | SpeechCompletion::StreamSegmentReady { speech_id, .. }
+                            | SpeechCompletion::StreamSegmentFailed { speech_id, .. }
                             | SpeechCompletion::IncrementalFinished { speech_id, .. }
                             | SpeechCompletion::Finished { speech_id, .. } => speech_id.clone(),
                             SpeechCompletion::Failed { speech_id, .. } => speech_id.clone(),
@@ -170,8 +241,70 @@ impl MultimodalEngine {
                                         wav_path: wav_path.clone(),
                                         segment_text: segment_text.clone(),
                                         duration_ms: *duration_ms,
+                                        pause_after_ms: 0,
                                     },
                                 );
+                            }
+                            continue;
+                        }
+                        if let SpeechCompletion::StreamSegmentReady {
+                            speech_id,
+                            turn_id,
+                            sequence,
+                            wav_path,
+                            segment_text,
+                            duration_ms,
+                            pause_after_ms,
+                        } = &completion
+                        {
+                            let mut finish = false;
+                            if let Some(active) = active_streams.get_mut(speech_id) {
+                                active.handles.remove(sequence);
+                                active.pending = active.pending.saturating_sub(1);
+                                emit_scoped_speech_event(
+                                    &event_bus,
+                                    speech_id,
+                                    &active.causation_id,
+                                    MultimodalEvent::TtsSegmentSynthesized {
+                                        speech_id: speech_id.clone(),
+                                        turn_id: Some(turn_id.clone()),
+                                        segment_id: sequence.saturating_sub(1) as u32,
+                                        sequence: *sequence,
+                                        wav_path: wav_path.clone(),
+                                        segment_text: segment_text.clone(),
+                                        duration_ms: *duration_ms,
+                                        pause_after_ms: *pause_after_ms,
+                                    },
+                                );
+                                if let Some(next) = active.waiting.pop_front() {
+                                    let next_sequence = next.sequence;
+                                    let handle = spawn_stream_segment(
+                                        tts.clone(),
+                                        completion_tx.clone(),
+                                        speech_id.clone(),
+                                        active.turn_id.clone(),
+                                        active.voice_language.clone(),
+                                        active.cancel_flag.clone(),
+                                        next,
+                                    );
+                                    active.handles.insert(next_sequence, handle);
+                                }
+                                finish = active.committed && active.pending == 0;
+                            }
+                            if finish {
+                                if let Some(active) = active_streams.remove(speech_id) {
+                                    emit_stream_finished(&event_bus, speech_id, active);
+                                }
+                            }
+                            continue;
+                        }
+                        if let SpeechCompletion::StreamSegmentFailed { speech_id, error } = &completion {
+                            if let Some(mut active) = active_streams.remove(speech_id) {
+                                active.cancel_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                                for (_, handle) in active.handles.drain() {
+                                    handle.abort();
+                                }
+                                emit_stream_failed(&event_bus, speech_id, &active, error.clone());
                             }
                             continue;
                         }
@@ -300,7 +433,9 @@ impl MultimodalEngine {
                             completion @ SpeechCompletion::Cancelled { .. } => {
                                 emit_speech_completion(&event_bus, completion);
                             }
-                            SpeechCompletion::SegmentReady { .. } => unreachable!(),
+                            SpeechCompletion::SegmentReady { .. }
+                            | SpeechCompletion::StreamSegmentReady { .. }
+                            | SpeechCompletion::StreamSegmentFailed { .. } => unreachable!(),
                         }
                     }
 
@@ -420,7 +555,11 @@ impl MultimodalEngine {
                                                             speech_id: speech_id.clone(),
                                                             turn_id: turn_id.clone(),
                                                             segment_id,
-                                                            sequence: segment_id as u64,
+                                                            // All incremental speech streams use
+                                                            // one-based playback ordering. The
+                                                            // legacy segment_id remains zero-based
+                                                            // for diagnostics only.
+                                                            sequence: segment_id as u64 + 1,
                                                             wav_path: path,
                                                             segment_text,
                                                             duration_ms,
@@ -513,6 +652,130 @@ impl MultimodalEngine {
                                     },
                                 );
                             }
+                            MultimodalCommand::BeginSpeechStream {
+                                causation_id,
+                                correlation_id,
+                                turn_id,
+                                display_text,
+                                voice_language,
+                                lookahead,
+                            } => {
+                                if let Some(active) = active_speech.remove(&correlation_id) {
+                                    emit_speech_completion(
+                                        &event_bus,
+                                        active.cancel(correlation_id.clone()),
+                                    );
+                                }
+                                if let Some(active) = active_streams.remove(&correlation_id) {
+                                    emit_speech_completion(
+                                        &event_bus,
+                                        active.cancel(correlation_id.clone()),
+                                    );
+                                }
+                                emit_multimodal_lifecycle(
+                                    &event_bus,
+                                    EventKind::CapabilityStarted,
+                                    OperationStatus::Started,
+                                    &correlation_id,
+                                    &causation_id,
+                                    serde_json::json!({
+                                        "capability_id": "capability.speech_synthesis",
+                                        "incremental": true,
+                                        "realtime_beats": true,
+                                        "turn_id": turn_id.clone(),
+                                        "voice_language": voice_language.clone(),
+                                    }),
+                                    None,
+                                );
+                                emit_scoped_speech_event(
+                                    &event_bus,
+                                    &correlation_id,
+                                    &causation_id,
+                                    MultimodalEvent::TtsIncrementalStarted {
+                                        speech_id: correlation_id.clone(),
+                                        turn_id: Some(turn_id.clone()),
+                                        display_text,
+                                    },
+                                );
+                                active_streams.insert(
+                                    correlation_id.clone(),
+                                    ActiveSpeechStream {
+                                        turn_id,
+                                        voice_language,
+                                        correlation_id,
+                                        causation_id,
+                                        pending: 0,
+                                        committed: false,
+                                        lookahead: lookahead.clamp(1, 3),
+                                        cancel_flag: Arc::new(
+                                            std::sync::atomic::AtomicBool::new(false),
+                                        ),
+                                        handles: HashMap::new(),
+                                        waiting: VecDeque::new(),
+                                    },
+                                );
+                            }
+                            MultimodalCommand::AppendSpeechBeat {
+                                speech_id,
+                                sequence,
+                                text,
+                                mood,
+                                pause_after_ms,
+                            } => {
+                                let Some(active) = active_streams.get_mut(&speech_id) else {
+                                    tracing::warn!(
+                                        speech_id = %speech_id,
+                                        sequence,
+                                        "dropping speech beat for unknown realtime stream"
+                                    );
+                                    continue;
+                                };
+                                if active.committed
+                                    || active.handles.contains_key(&sequence)
+                                    || active.waiting.iter().any(|item| item.sequence == sequence)
+                                {
+                                    tracing::warn!(
+                                        speech_id = %speech_id,
+                                        sequence,
+                                        "rejecting duplicate or post-commit speech beat"
+                                    );
+                                    continue;
+                                }
+                                let pending = PendingSpeechBeat {
+                                    sequence,
+                                    text,
+                                    mood,
+                                    pause_after_ms: pause_after_ms.min(1500),
+                                };
+                                active.pending = active.pending.saturating_add(1);
+                                if active.handles.len() < active.lookahead {
+                                    let handle = spawn_stream_segment(
+                                        tts.clone(),
+                                        completion_tx.clone(),
+                                        speech_id,
+                                        active.turn_id.clone(),
+                                        active.voice_language.clone(),
+                                        active.cancel_flag.clone(),
+                                        pending,
+                                    );
+                                    active.handles.insert(sequence, handle);
+                                } else {
+                                    active.waiting.push_back(pending);
+                                }
+                            }
+                            MultimodalCommand::CommitSpeechStream { speech_id } => {
+                                let finish = if let Some(active) = active_streams.get_mut(&speech_id) {
+                                    active.committed = true;
+                                    active.pending == 0
+                                } else {
+                                    false
+                                };
+                                if finish {
+                                    if let Some(active) = active_streams.remove(&speech_id) {
+                                        emit_stream_finished(&event_bus, &speech_id, active);
+                                    }
+                                }
+                            }
                             MultimodalCommand::CancelSpeech { speech_id, turn_id } => {
                                 if let Some(active) = active_speech.remove(&speech_id) {
                                     let completion = active.cancel(speech_id.clone());
@@ -521,6 +784,14 @@ impl MultimodalEngine {
                                         speech_id = %speech_id,
                                         ?turn_id,
                                         "speech operation cancelled"
+                                    );
+                                } else if let Some(active) = active_streams.remove(&speech_id) {
+                                    let completion = active.cancel(speech_id.clone());
+                                    emit_speech_completion(&event_bus, completion);
+                                    tracing::info!(
+                                        speech_id = %speech_id,
+                                        ?turn_id,
+                                        "realtime speech stream cancelled"
                                     );
                                 } else {
                                     tracing::debug!(
@@ -537,6 +808,10 @@ impl MultimodalEngine {
                                         speech_id = %speech_id,
                                         "speech operation cancelled (cancel all)"
                                     );
+                                }
+                                for (speech_id, active) in active_streams.drain() {
+                                    let completion = active.cancel(speech_id.clone());
+                                    emit_speech_completion(&event_bus, completion);
                                 }
                             }
                             MultimodalCommand::TranscribeAudio {
@@ -722,6 +997,54 @@ impl MultimodalEngine {
         });
     }
 
+    pub fn begin_speech_stream(
+        &self,
+        causation_id: String,
+        speech_id: String,
+        turn_id: String,
+        display_text: String,
+        voice_language: String,
+        lookahead: usize,
+    ) -> crate::Result<()> {
+        self.command_tx
+            .send(MultimodalCommand::BeginSpeechStream {
+                causation_id,
+                correlation_id: speech_id,
+                turn_id,
+                display_text,
+                voice_language,
+                lookahead,
+            })
+            .map_err(|_| crate::AppError::Other("MultimodalEngine actor is not running".into()))
+    }
+
+    pub fn append_speech_beat(
+        &self,
+        speech_id: &str,
+        sequence: u64,
+        text: &str,
+        mood: &str,
+        pause_after_ms: u32,
+    ) -> crate::Result<()> {
+        self.command_tx
+            .send(MultimodalCommand::AppendSpeechBeat {
+                speech_id: speech_id.to_string(),
+                sequence,
+                text: text.to_string(),
+                mood: mood.to_string(),
+                pause_after_ms,
+            })
+            .map_err(|_| crate::AppError::Other("MultimodalEngine actor is not running".into()))
+    }
+
+    pub fn commit_speech_stream(&self, speech_id: &str) -> crate::Result<()> {
+        self.command_tx
+            .send(MultimodalCommand::CommitSpeechStream {
+                speech_id: speech_id.to_string(),
+            })
+            .map_err(|_| crate::AppError::Other("MultimodalEngine actor is not running".into()))
+    }
+
     pub fn cancel_speech(&self, speech_id: &str, turn_id: Option<String>) {
         let _ = self.command_tx.send(MultimodalCommand::CancelSpeech {
             speech_id: speech_id.to_string(),
@@ -775,6 +1098,47 @@ impl MultimodalEngine {
             image_paths,
             follow_up,
         });
+    }
+}
+
+impl crate::interface::SpeechStreamSink for MultimodalEngine {
+    fn begin_stream(
+        &self,
+        causation_id: String,
+        speech_id: String,
+        turn_id: String,
+        display_text: String,
+        voice_language: String,
+        lookahead: usize,
+    ) -> crate::Result<()> {
+        MultimodalEngine::begin_speech_stream(
+            self,
+            causation_id,
+            speech_id,
+            turn_id,
+            display_text,
+            voice_language,
+            lookahead,
+        )
+    }
+
+    fn append_beat(
+        &self,
+        speech_id: &str,
+        sequence: u64,
+        text: &str,
+        mood: &str,
+        pause_after_ms: u32,
+    ) -> crate::Result<()> {
+        MultimodalEngine::append_speech_beat(self, speech_id, sequence, text, mood, pause_after_ms)
+    }
+
+    fn commit_stream(&self, speech_id: &str) -> crate::Result<()> {
+        MultimodalEngine::commit_speech_stream(self, speech_id)
+    }
+
+    fn cancel_stream(&self, speech_id: &str, turn_id: Option<String>) {
+        MultimodalEngine::cancel_speech(self, speech_id, turn_id);
     }
 }
 
@@ -964,7 +1328,9 @@ fn claim_speech_completion(
         | SpeechCompletion::Finished { speech_id, .. }
         | SpeechCompletion::Failed { speech_id, .. }
         | SpeechCompletion::Cancelled { speech_id, .. } => speech_id,
-        SpeechCompletion::SegmentReady { .. } => return false,
+        SpeechCompletion::SegmentReady { .. }
+        | SpeechCompletion::StreamSegmentReady { .. }
+        | SpeechCompletion::StreamSegmentFailed { .. } => return false,
     };
     active_speech.remove(speech_id).is_some()
 }
@@ -1008,12 +1374,123 @@ fn emit_speech_completion(event_bus: &EventBus, completion: SpeechCompletion) {
             );
         }
         SpeechCompletion::SegmentReady { .. }
+        | SpeechCompletion::StreamSegmentReady { .. }
+        | SpeechCompletion::StreamSegmentFailed { .. }
         | SpeechCompletion::IncrementalFinished { .. }
         | SpeechCompletion::Finished { .. }
         | SpeechCompletion::Failed { .. } => {
             unreachable!("only actor-owned cancellation is emitted directly")
         }
     }
+}
+
+fn spawn_stream_segment(
+    tts: Arc<TtsService>,
+    completion_tx: mpsc::UnboundedSender<SpeechCompletion>,
+    speech_id: String,
+    turn_id: String,
+    voice_language: String,
+    cancel_flag: Arc<std::sync::atomic::AtomicBool>,
+    pending: PendingSpeechBeat,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let params = Some(serde_json::json!({ "language": voice_language }));
+        let result = tts
+            .synthesize(&pending.text, &pending.mood, params, Some(cancel_flag))
+            .await;
+        match result {
+            Ok(path) if !path.is_empty() => {
+                let duration_ms =
+                    crate::service::speech::tts_wav::wav_duration_ms(std::path::Path::new(&path))
+                        .unwrap_or(1);
+                let _ = completion_tx.send(SpeechCompletion::StreamSegmentReady {
+                    speech_id,
+                    turn_id,
+                    sequence: pending.sequence,
+                    wav_path: path,
+                    segment_text: pending.text,
+                    duration_ms,
+                    pause_after_ms: pending.pause_after_ms,
+                });
+            }
+            Ok(_) => {
+                let _ = completion_tx.send(SpeechCompletion::StreamSegmentFailed {
+                    speech_id,
+                    error: "TTS provider returned an empty path".into(),
+                });
+            }
+            Err(error) => {
+                let _ = completion_tx.send(SpeechCompletion::StreamSegmentFailed {
+                    speech_id,
+                    error: error.to_string(),
+                });
+            }
+        }
+    })
+}
+
+fn emit_stream_finished(event_bus: &EventBus, speech_id: &str, active: ActiveSpeechStream) {
+    emit_scoped_speech_event(
+        event_bus,
+        speech_id,
+        &active.causation_id,
+        MultimodalEvent::TtsIncrementalCommitted {
+            speech_id: speech_id.to_string(),
+            turn_id: Some(active.turn_id.clone()),
+        },
+    );
+    emit_multimodal_lifecycle(
+        event_bus,
+        EventKind::CapabilityFinished,
+        OperationStatus::Finished,
+        &active.correlation_id,
+        &active.causation_id,
+        serde_json::json!({
+            "capability_id": "capability.speech_synthesis",
+            "incremental": true,
+            "realtime_beats": true,
+            "turn_id": active.turn_id.clone(),
+            "voice_language": active.voice_language.clone(),
+        }),
+        None,
+    );
+}
+
+fn emit_stream_failed(
+    event_bus: &EventBus,
+    speech_id: &str,
+    active: &ActiveSpeechStream,
+    error: String,
+) {
+    emit_scoped_speech_event(
+        event_bus,
+        speech_id,
+        &active.causation_id,
+        MultimodalEvent::TtsError {
+            text: error.clone(),
+            turn_id: Some(active.turn_id.clone()),
+            voice_language: Some(active.voice_language.clone()),
+        },
+    );
+    emit_multimodal_lifecycle(
+        event_bus,
+        EventKind::CapabilityFailed,
+        OperationStatus::Failed,
+        &active.correlation_id,
+        &active.causation_id,
+        serde_json::json!({
+            "capability_id": "capability.speech_synthesis",
+            "incremental": true,
+            "realtime_beats": true,
+            "turn_id": active.turn_id.clone(),
+            "voice_language": active.voice_language.clone(),
+        }),
+        Some(ProtocolError::new(
+            crate::interface::ProtocolErrorKind::ProviderUnavailable,
+            "tts.realtime_beat_failed",
+            error,
+        )),
+    );
 }
 
 fn stable_speech_segments(text: &str) -> Vec<String> {
@@ -1135,10 +1612,11 @@ mod tests {
                 speech_id: speech_id.to_string(),
                 turn_id: Some("turn_42".to_string()),
                 segment_id: 0,
-                sequence: 0,
+                sequence: 1,
                 wav_path: "segment.wav".to_string(),
                 segment_text: "こんにちは。".to_string(),
                 duration_ms: 400,
+                pause_after_ms: 180,
             },
             MultimodalEvent::TtsIncrementalCommitted {
                 speech_id: speech_id.to_string(),

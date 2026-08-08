@@ -293,6 +293,56 @@ impl Default for PresentationBubbleLayout {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RpConfig {
+    pub default_mode: String,
+    pub director: crate::domain::rp::RpDirectorSettings,
+    pub max_beats: usize,
+    pub world_book_max_entries: usize,
+    pub world_book_max_chars: usize,
+    pub style_example_max: usize,
+    pub speech_lookahead: usize,
+    pub voice_narration: bool,
+    pub prewarm_tts: bool,
+    pub dialogue_queue_capacity: usize,
+    pub card_import_enabled: bool,
+}
+
+impl Default for RpConfig {
+    fn default() -> Self {
+        Self {
+            default_mode: "companion".into(),
+            director: crate::domain::rp::RpDirectorSettings::default(),
+            max_beats: 4,
+            world_book_max_entries: 6,
+            world_book_max_chars: 1800,
+            style_example_max: 2,
+            speech_lookahead: 2,
+            voice_narration: false,
+            prewarm_tts: true,
+            dialogue_queue_capacity: 4,
+            card_import_enabled: true,
+        }
+    }
+}
+
+impl RpConfig {
+    pub fn normalize(&mut self) {
+        self.default_mode = match self.default_mode.trim() {
+            "roleplay" => "roleplay".into(),
+            _ => "companion".into(),
+        };
+        self.director.normalize();
+        self.max_beats = self.max_beats.clamp(1, 8);
+        self.world_book_max_entries = self.world_book_max_entries.clamp(0, 16);
+        self.world_book_max_chars = self.world_book_max_chars.clamp(0, 6000);
+        self.style_example_max = self.style_example_max.clamp(0, 4);
+        self.speech_lookahead = self.speech_lookahead.clamp(1, 3);
+        self.dialogue_queue_capacity = self.dialogue_queue_capacity.clamp(1, 16);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompanionConfig {
     #[serde(default = "default_mic_mode")]
     pub mic_mode: String,
@@ -361,6 +411,9 @@ pub struct CompanionConfig {
     /// either renderer backend.
     #[serde(default)]
     pub presentation_layout: CompanionPresentationLayout,
+    /// Real-time role-play and sentence-first speech policy.
+    #[serde(default)]
+    pub rp: RpConfig,
 }
 
 impl Default for CompanionConfig {
@@ -391,6 +444,7 @@ impl Default for CompanionConfig {
             renderer_backend: default_renderer_backend(),
             mascot_render_scale: default_mascot_render_scale(),
             presentation_layout: CompanionPresentationLayout::default(),
+            rp: RpConfig::default(),
         }
     }
 }
@@ -772,6 +826,7 @@ impl RuntimeConfig {
             provider.base_url = env_expand(&provider.base_url);
             provider.api_key = env_expand(&provider.api_key);
         }
+        self.companion.rp.normalize();
     }
 }
 
@@ -906,6 +961,23 @@ companion:
   voice_thoughts: false
   window_size: 850x650
   linux_window_mode: desktop_overlay
+  rp:
+    defaultMode: companion
+    director:
+      pace: natural
+      initiative: natural
+      narration: light
+      perspective: second_person
+      allowUserActions: false
+    maxBeats: 4
+    worldBookMaxEntries: 6
+    worldBookMaxChars: 1800
+    styleExampleMax: 2
+    speechLookahead: 2
+    voiceNarration: false
+    prewarmTts: true
+    dialogueQueueCapacity: 4
+    cardImportEnabled: true
 
 traveler:
   name: 旅行者
@@ -1083,6 +1155,22 @@ mod tests {
         let roundtrip: ModelRoute =
             serde_yaml::from_str(&serde_yaml::to_string(&disabled).unwrap()).unwrap();
         assert_eq!(roundtrip.effective_thinking_mode(), Some("disabled"));
+    }
+
+    #[test]
+    fn rp_config_uses_camel_case_and_clamps_realtime_limits() {
+        let mut parsed: RpConfig = serde_yaml::from_str(
+            "defaultMode: roleplay\nmaxBeats: 99\nspeechLookahead: 0\ndialogueQueueCapacity: 99\n",
+        )
+        .unwrap();
+        parsed.normalize();
+        assert_eq!(parsed.default_mode, "roleplay");
+        assert_eq!(parsed.max_beats, 8);
+        assert_eq!(parsed.speech_lookahead, 1);
+        assert_eq!(parsed.dialogue_queue_capacity, 16);
+        let wire = serde_json::to_value(parsed).unwrap();
+        assert_eq!(wire["defaultMode"], "roleplay");
+        assert_eq!(wire["speechLookahead"], 1);
     }
 
     #[test]

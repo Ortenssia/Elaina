@@ -80,15 +80,19 @@ impl SQLiteMemoryRepository {
     where
         F: FnOnce(&str, &[(i64, String)]) -> Vec<(i64, f64)>,
     {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         let (all_turns, kw_ids) = {
             let conn = self.conn.lock().unwrap();
-
+            let candidate_limit = dialogue_rank_candidate_limit(limit);
             let mut stmt = conn.prepare(
                 "SELECT id, sender, zh_text, ja_text, timestamp, mood_state
-                 FROM dialogue_history WHERE session_id = ?1",
+                 FROM dialogue_history WHERE session_id = ?1
+                 ORDER BY id DESC LIMIT ?2",
             )?;
-            let all_turns: Vec<(i64, DialogueTurn)> = stmt
-                .query_map(params![session_id], |row| {
+            let mut all_turns: Vec<(i64, DialogueTurn)> = stmt
+                .query_map(params![session_id, candidate_limit as i64], |row| {
                     let id: i64 = row.get(0)?;
                     let ts: String = row.get(4).unwrap_or_default();
                     let turn = DialogueTurn {
@@ -107,37 +111,72 @@ impl SQLiteMemoryRepository {
                 return Ok(vec![]);
             }
 
-            let mut kw_ids = Vec::new();
+            let mut keyword_turns = Vec::new();
             if let Ok(mut s) = conn.prepare(
-                "SELECT t.id FROM dialogue_history t
+                "SELECT t.id, t.sender, t.zh_text, t.ja_text, t.timestamp, t.mood_state
+                 FROM dialogue_history t
                  JOIN dialogue_history_fts f ON t.id = f.rowid
                  WHERE t.session_id = ?1 AND dialogue_history_fts MATCH ?2
                  ORDER BY rank LIMIT ?3",
             ) {
                 if let Ok(rows) = s.query_map(params![session_id, clean, limit as i64 * 2], |r| {
-                    r.get::<_, i64>(0)
+                    let id: i64 = r.get(0)?;
+                    let ts: String = r.get(4).unwrap_or_default();
+                    Ok((
+                        id,
+                        DialogueTurn {
+                            sender: r.get(1).unwrap_or_default(),
+                            zh_text: r.get(2).unwrap_or_default(),
+                            ja_text: r.get(3).unwrap_or_default(),
+                            timestamp: parse_dt(&ts),
+                            mood_state: r.get(5).unwrap_or_default(),
+                        },
+                    ))
                 }) {
-                    kw_ids = rows.filter_map(|r| r.ok()).collect();
+                    keyword_turns = rows.filter_map(|r| r.ok()).collect();
                 }
             }
 
-            if kw_ids.is_empty() {
+            if keyword_turns.is_empty() {
                 let like = format!("%{}%", clean);
                 let mut s = conn
                     .prepare(
-                        "SELECT id FROM dialogue_history WHERE session_id = ?1
+                        "SELECT id, sender, zh_text, ja_text, timestamp, mood_state
+                         FROM dialogue_history WHERE session_id = ?1
                          AND (zh_text LIKE ?2 OR ja_text LIKE ?3)
                          ORDER BY id DESC LIMIT ?4",
                     )
                     .ok();
                 if let Some(ref mut stmt) = s {
-                    kw_ids = stmt
+                    keyword_turns = stmt
                         .query_map(params![session_id, like, like, limit as i64 * 2], |r| {
-                            r.get::<_, i64>(0)
+                            let id: i64 = r.get(0)?;
+                            let ts: String = r.get(4).unwrap_or_default();
+                            Ok((
+                                id,
+                                DialogueTurn {
+                                    sender: r.get(1).unwrap_or_default(),
+                                    zh_text: r.get(2).unwrap_or_default(),
+                                    ja_text: r.get(3).unwrap_or_default(),
+                                    timestamp: parse_dt(&ts),
+                                    mood_state: r.get(5).unwrap_or_default(),
+                                },
+                            ))
                         })
                         .ok()
                         .map(|rows| rows.filter_map(|r| r.ok()).collect())
                         .unwrap_or_default();
+                }
+            }
+
+            let kw_ids = keyword_turns.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+            let mut materialized_ids = all_turns
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<std::collections::HashSet<_>>();
+            for turn in keyword_turns {
+                if materialized_ids.insert(turn.0) {
+                    all_turns.push(turn);
                 }
             }
 
@@ -148,6 +187,10 @@ impl SQLiteMemoryRepository {
             clean, limit, all_turns, kw_ids, ranker,
         ))
     }
+}
+
+fn dialogue_rank_candidate_limit(limit: usize) -> usize {
+    limit.saturating_mul(64).clamp(128, 512)
 }
 
 fn rank_materialized_dialogue_turns<F>(
@@ -419,5 +462,34 @@ mod tests {
             search_result.is_ok(),
             "search should complete after release"
         );
+    }
+
+    #[test]
+    fn dialogue_rank_candidate_window_is_bounded() {
+        assert_eq!(dialogue_rank_candidate_limit(1), 128);
+        assert_eq!(dialogue_rank_candidate_limit(4), 256);
+        assert_eq!(dialogue_rank_candidate_limit(100), 512);
+    }
+
+    #[test]
+    fn exact_fts_match_outside_recent_candidate_window_is_preserved() {
+        let repo = SQLiteMemoryRepository::new_in_memory().expect("in-memory repository");
+        repo.impl_add_dialogue_turn("user", "obsidianarchive", "", "Normal", "bounded-search")
+            .unwrap();
+        for index in 0..140 {
+            repo.impl_add_dialogue_turn(
+                "user",
+                &format!("ordinary recent turn {index}"),
+                "",
+                "Normal",
+                "bounded-search",
+            )
+            .unwrap();
+        }
+        let matches = repo
+            .impl_search_dialogue_history("obsidianarchive", 1, "bounded-search")
+            .unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].zh_text, "obsidianarchive");
     }
 }

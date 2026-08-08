@@ -28,6 +28,7 @@ use crate::domain::life::{
 use crate::domain::memory::rules::classify_intimacy_level;
 use crate::domain::task::{ActionPlanStore, TaskStore};
 use crate::engine::life::LumosEngine;
+use crate::infra::database::json_rp::JsonRpSessionStore;
 use crate::infra::database::{ActivityStore, MemoryRepo};
 use crate::infra::loader::character::CharacterCatalog;
 use crate::infra::loader::config::RuntimeConfig;
@@ -59,6 +60,7 @@ pub struct AppRuntime {
     pub vfs_mount: Arc<crate::infra::vfs::VfsMount>,
     pub security_guard: SecurityGuard,
     pub agent_profile_store: Arc<JsonAgentProfileStore>,
+    pub rp_session_store: Arc<JsonRpSessionStore>,
     pub tasks: TaskStore,
     pub action_plans: ActionPlanStore,
     pub scheduler: SchedulerStore,
@@ -145,6 +147,19 @@ impl AppRuntime {
         if let Err(error) = agent_profile_store.load() {
             tracing::warn!("Failed to load agent profiles, starting fresh: {error}");
         }
+        let rp_store_path = project_root
+            .join("Data")
+            .join("Runtime")
+            .join("rp_sessions.json");
+        let rp_session_store = Arc::new(JsonRpSessionStore::open(&rp_store_path).unwrap_or_else(
+            |error| {
+                tracing::error!(
+                    path = %rp_store_path.display(),
+                    "Failed to open RP session store; using in-memory degraded state: {error}"
+                );
+                JsonRpSessionStore::in_memory()
+            },
+        ));
         let activity_path = project_root
             .join("Data")
             .join("Runtime")
@@ -175,6 +190,7 @@ impl AppRuntime {
             vfs_mount,
             security_guard: SecurityGuard::new(),
             agent_profile_store,
+            rp_session_store,
             tasks: TaskStore::from_records(task_records),
             action_plans: ActionPlanStore::from_plans(action_plans),
             scheduler,

@@ -8,14 +8,18 @@ import {
 } from "./speechPlaybackIdentity";
 import {
   createIncrementalSpeechBatchState,
+  createOrderedSpeechSegmentState,
+  enqueueOrderedSpeechSegment,
   incrementalSpeechVisibleStatus,
   transitionIncrementalSpeechBatch,
   type IncrementalSpeechBatchState,
+  type OrderedSpeechSegmentState,
 } from "./speechPlaybackLifecycle";
 import { replyDisplaySnapshotForTurn } from "./dialogueDisplayLanguage";
 import { acceptsVoiceTextOutcome, voiceTextOutcomeNotice } from "./voiceTextOutcome";
 import type { TtsServiceStatus } from "./tts";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
+import type { AudioStopReason } from "./audio";
 import {
   isProactiveRoastFollowUp,
   TIMED_ROAST_TURN_CONTEXT,
@@ -42,6 +46,7 @@ interface CompanionDialogueStreamController {
 
 interface CompanionAudioController {
   playWav: (wavPath: string, callbacks?: CompanionAudioPlaybackCallbacks) => void;
+  stopAudio: (reason?: AudioStopReason) => void;
   transitionSpeechPlayback: (event: "reveal_started") => void;
 }
 
@@ -61,6 +66,11 @@ interface IncrementalPlaybackTracker {
   turnId?: string;
   completed: boolean;
   batch: IncrementalSpeechBatchState;
+  ordered: OrderedSpeechSegmentState<{
+    wavPath: string;
+    turnId?: string;
+    pauseAfterMs: number;
+  }>;
 }
 
 interface CompanionEventBridgeOptions {
@@ -358,7 +368,9 @@ export const useCompanionEventBridge = ({
     }
     if (effect.streamFinished) {
       streamOpenRef.current = false;
-      if (latestVoiceTextRef.current) {
+      if (incrementalRef.current && !incrementalRef.current.completed) {
+        dialogueStream.markFinalized();
+      } else if (latestVoiceTextRef.current) {
         finishPendingDialogueTurn(latestVoiceTextRef.current);
       } else {
         clearPendingVoiceFinish();
@@ -379,6 +391,7 @@ export const useCompanionEventBridge = ({
       bubbles.showUserBubble(effect.asrText, 7000);
     }
     if (effect.role === "speech" && (effect.phase === "failed" || effect.phase === "cancelled")) {
+      audio.stopAudio("speech_cancelled");
       dialogueStream.revealFullText();
       if (effect.phase === "failed") {
         showSystemNotice(effect.message || "语音合成失败，已显示文字。", 5000);
@@ -458,6 +471,7 @@ export const useCompanionEventBridge = ({
         turnId: effect.turnId,
         completed: false,
         batch: createIncrementalSpeechBatchState(),
+        ordered: createOrderedSpeechSegmentState(),
       };
       return;
     }
@@ -466,36 +480,40 @@ export const useCompanionEventBridge = ({
       const inc = incrementalRef.current;
       if (!inc || inc.speechId !== effect.operationId) return;
       if (!effect.ttsSegmentWavPath || !voiceEnabledRef.current) return;
-
-      inc.batch = transitionIncrementalSpeechBatch(inc.batch, "segment_queued");
-
-      const playbackTurnId = effect.turnId;
-
-      const finishSegment = () => {
-        inc.batch = transitionIncrementalSpeechBatch(inc.batch, "segment_settled");
-        completeIncrementalPlayback(inc, playbackTurnId);
-      };
-
-      const callbacks: CompanionAudioPlaybackCallbacks = {
-        speechId: effect.operationId,
-        turnId: playbackTurnId,
-        onCompleted: finishSegment,
-        onStarted: () => {
-          if (inc.batch.playbackStarted) return;
-          inc.batch = transitionIncrementalSpeechBatch(inc.batch, "playback_started");
-          setStatusText("speaking");
-          audio.transitionSpeechPlayback("reveal_started");
-          if (playbackTurnId) dialogueStream.startReveal(playbackTurnId);
-        },
-        onTimeUpdate: (currentTime, duration) => {
-          if (playbackTurnId) {
-            dialogueStream.updateRevealPacing(playbackTurnId, currentTime, duration);
-          }
-        },
-        onFailed: finishSegment,
-        onStopped: finishSegment,
-      };
-      audio.playWav(effect.ttsSegmentWavPath, callbacks);
+      const sequence = effect.ttsSegmentSequence ?? 0;
+      const readySegments = enqueueOrderedSpeechSegment(inc.ordered, sequence, {
+        wavPath: effect.ttsSegmentWavPath,
+        turnId: effect.turnId,
+        pauseAfterMs: effect.ttsSegmentPauseAfterMs ?? 0,
+      });
+      for (const queued of readySegments) {
+        inc.batch = transitionIncrementalSpeechBatch(inc.batch, "segment_queued");
+        const finishSegment = () => {
+          inc.batch = transitionIncrementalSpeechBatch(inc.batch, "segment_settled");
+          completeIncrementalPlayback(inc, queued.turnId);
+        };
+        const callbacks: CompanionAudioPlaybackCallbacks = {
+          speechId: effect.operationId,
+          turnId: queued.turnId,
+          pauseAfterMs: queued.pauseAfterMs,
+          onCompleted: finishSegment,
+          onStarted: () => {
+            if (inc.batch.playbackStarted) return;
+            inc.batch = transitionIncrementalSpeechBatch(inc.batch, "playback_started");
+            setStatusText("speaking");
+            audio.transitionSpeechPlayback("reveal_started");
+            if (queued.turnId) dialogueStream.startReveal(queued.turnId);
+          },
+          onTimeUpdate: (currentTime, duration) => {
+            if (queued.turnId) {
+              dialogueStream.updateRevealPacing(queued.turnId, currentTime, duration);
+            }
+          },
+          onFailed: finishSegment,
+          onStopped: finishSegment,
+        };
+        audio.playWav(queued.wavPath, callbacks);
+      }
       return;
     }
 

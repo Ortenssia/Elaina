@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
-import type { RuntimeConfig, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
+import type { RpDirectorSettings, RpInputMode, RpMode, RuntimeConfig, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
 
 export interface RuntimeStatus {
   intimacy: number;
@@ -139,6 +139,13 @@ export interface DialogueTurnContext {
   origin: "direct" | "timed_roast" | "idle_greeting" | "life_intent" | "vision";
   proactive_kind?: string;
   tool_policy?: DialogueTurnToolPolicy;
+  rp?: {
+    sessionId: string;
+    mode: RpMode;
+    inputMode: RpInputMode;
+    director?: RpDirectorSettings;
+    alternativeOfTurnId?: string;
+  };
 }
 
 export interface DialogueTextOptions {
@@ -146,6 +153,32 @@ export interface DialogueTextOptions {
   sessionId?: string;
   turnContext?: DialogueTurnContext;
   visionContext?: string;
+}
+
+export interface RpBeat {
+  schemaId: string;
+  sequence: number;
+  narrationZh: string;
+  speechZh: string;
+  speech: string;
+  speechLanguage: string;
+  emotion: string;
+  motion: string;
+  pauseAfterMs: number;
+  finalBeat: boolean;
+}
+
+export interface RpSessionState {
+  id: string;
+  mode: RpMode;
+  director: RpDirectorSettings;
+  scene: Record<string, unknown>;
+  activeCharacterId: string;
+  activeBranchId: string;
+  branches: Array<Record<string, unknown>>;
+  alternatives: Array<{ id: string; turnId: string; beats: RpBeat[]; selected: boolean }>;
+  importedCards: Array<{ id: string; name: string; reviewed: boolean; quarantinedFields: string[] }>;
+  lastPromptTrace?: Record<string, unknown> | null;
 }
 
 export type DialogueInterruptionKind =
@@ -1202,6 +1235,18 @@ export const dispatchProtocolPayload = async <TPayload>(
   return result.payload as TPayload;
 };
 
+const dispatchDialogueText = (text: string, options: DialogueTextOptions) => {
+  const payload: Record<string, unknown> = { text };
+  const audioContext = options.audioContext?.trim();
+  const sessionId = options.sessionId?.trim();
+  const visionContext = options.visionContext?.trim();
+  if (audioContext) payload.audio_context = audioContext;
+  if (sessionId) payload.session_id = sessionId;
+  if (options.turnContext) payload.turn_context = options.turnContext;
+  if (visionContext) payload.vision_context = visionContext;
+  return dispatchProtocolCommand("engine.dialogue", "dialogue_send_text", payload, "turn");
+};
+
 export const commandBus = {
   quitApp: () =>
     dispatchProtocolCommand("window.main", "window_quit", {}).then(() => undefined),
@@ -1553,19 +1598,15 @@ export const commandBus = {
   getGlobalCursorPosition: () =>
     dispatchProtocolPayload<[number, number]>("window.main", "pointer_position_read", {}),
 
-  sendDialogueText: (text: string, options: DialogueTextOptions = {}) => {
-    const payload: Record<string, unknown> = { text };
-    const audioContext = options.audioContext?.trim();
-    const sessionId = options.sessionId?.trim();
-    const visionContext = options.visionContext?.trim();
-    if (audioContext) payload.audio_context = audioContext;
-    if (sessionId) payload.session_id = sessionId;
-    if (options.turnContext) payload.turn_context = options.turnContext;
-    if (visionContext) payload.vision_context = visionContext;
-    return dispatchProtocolCommand("engine.dialogue", "dialogue_send_text", payload, "turn").then(
-      () => undefined,
-    );
-  },
+  sendDialogueText: (text: string, options: DialogueTextOptions = {}) =>
+    dispatchDialogueText(text, options).then(() => undefined),
+
+  sendDialogueTextTracked: (text: string, options: DialogueTextOptions = {}) =>
+    dispatchDialogueText(text, options).then((result) => {
+        const correlationId = result.correlation_id?.trim();
+        if (!correlationId) throw new Error("Dialogue command did not return a correlation id");
+        return correlationId;
+      }),
 
   sendDialogueAudio: (audio: number[]) =>
     dispatchProtocolCommand("engine.dialogue", "dialogue_send_audio", { audio }, "turn").then(
@@ -1589,6 +1630,48 @@ export const commandBus = {
     dispatchProtocolPayload<unknown[]>("runtime.elaina", "settings_read", {
       scope: "dialogue_history",
       limit,
+    }),
+
+  getRpSession: (sessionId = "default") =>
+    dispatchProtocolPayload<RpSessionState>("runtime.elaina", "settings_read", {
+      scope: "rp_session",
+      session_id: sessionId,
+    }),
+
+  updateRpDirector: (sessionId: string, director: RpDirectorSettings) =>
+    dispatchProtocolPayload<RpSessionState>("runtime.elaina", "settings_write", {
+      action: "rp_update_director",
+      session_id: sessionId,
+      director,
+    }),
+
+  importRpCharacterCard: (sessionId: string, card: unknown) =>
+    dispatchProtocolPayload<RpSessionState>("runtime.elaina", "settings_write", {
+      action: "rp_import_character_card",
+      session_id: sessionId,
+      card,
+    }),
+
+  reviewRpCharacterCard: (sessionId: string, cardId: string, approved: boolean) =>
+    dispatchProtocolPayload<RpSessionState>("runtime.elaina", "settings_write", {
+      action: "rp_review_character_card",
+      session_id: sessionId,
+      card_id: cardId,
+      approved,
+    }),
+
+  selectRpAlternative: (sessionId: string, alternativeId: string) =>
+    dispatchProtocolPayload<RpSessionState>("runtime.elaina", "settings_write", {
+      action: "rp_select_alternative",
+      session_id: sessionId,
+      alternative_id: alternativeId,
+    }),
+
+  createRpBranch: (sessionId: string, forkTurnId?: string) =>
+    dispatchProtocolPayload<RpSessionState>("runtime.elaina", "settings_write", {
+      action: "rp_create_branch",
+      session_id: sessionId,
+      ...(forkTurnId ? { fork_turn_id: forkTurnId } : {}),
     }),
 
   readCodingAgentSessions: (options: CodingAgentReadSessionsOptions = {}) =>

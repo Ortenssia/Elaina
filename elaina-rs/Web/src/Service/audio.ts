@@ -10,6 +10,7 @@ export type AudioStopReason =
   | "voice_disabled"
   | "window_change"
   | "input_media"
+  | "speech_cancelled"
   | "unmount";
 
 export type AudioPlaybackResult =

@@ -80,6 +80,31 @@ export interface ProactiveTopicResearchConfig {
   max_tool_calls: number;
 }
 
+export type RpMode = "companion" | "roleplay";
+export type RpInputMode = "in_character" | "out_of_character" | "director";
+
+export interface RpDirectorSettings {
+  pace: "slow" | "natural" | "fast";
+  initiative: "restrained" | "natural" | "active";
+  narration: "dialogue_only" | "light" | "novel";
+  perspective: "first_person" | "second_person" | "third_person";
+  allowUserActions: boolean;
+}
+
+export interface RpConfig {
+  defaultMode: RpMode;
+  director: RpDirectorSettings;
+  maxBeats: number;
+  worldBookMaxEntries: number;
+  worldBookMaxChars: number;
+  styleExampleMax: number;
+  speechLookahead: number;
+  voiceNarration: boolean;
+  prewarmTts: boolean;
+  dialogueQueueCapacity: number;
+  cardImportEnabled: boolean;
+}
+
 export interface CompanionConfig {
   mic_mode: string;
   tts_speech_language: string;
@@ -115,6 +140,7 @@ export interface CompanionConfig {
     style: string;
     length: string;
   };
+  rp?: RpConfig;
 }
 
 export interface MemoryConfig {
@@ -270,7 +296,7 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
     ...config.companion,
     tts_speech_language: config.companion.tts_speech_language || "ja",
     tts_provider_language_preferences: config.companion.tts_provider_language_preferences || {},
-    response_display_mode: config.companion.response_display_mode || "voice_sync",
+    response_display_mode: config.companion.response_display_mode || "instant",
     emotion_decoration_style: normalizeEmotionDecorationStyle(
       config.companion.emotion_decoration_style,
       config.companion.display_emotion_decoration ?? true,

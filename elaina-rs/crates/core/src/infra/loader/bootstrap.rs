@@ -160,6 +160,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
             memory_service.clone(),
             clients.clone(),
         )
+        .with_rp_store(runtime.rp_session_store.clone())
         .with_capability_governance(
             registry.clone(),
             runtime.agent_profile_store.clone(),
@@ -186,6 +187,14 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         supervisor.clone(),
         event_bus.clone(),
     ));
+    if config.companion.rp.prewarm_tts {
+        let warm_tts = tts_service.clone();
+        tokio::spawn(async move {
+            if let Err(error) = warm_tts.prewarm_selected_provider().await {
+                tracing::warn!("TTS prewarm degraded: {error}");
+            }
+        });
+    }
     let asr_service = Arc::new(AsrService::new(config.clone()));
     let interactive_voice = Arc::new(InteractiveVoiceCapability::new(
         config.tts_primary.provider.clone(),
@@ -431,6 +440,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         dialogue_service.clone(),
         asr_service.clone(),
         event_bus.clone(),
+        config.companion.rp.dialogue_queue_capacity,
     ));
     registry.register_object(dialogue_engine.clone() as Arc<dyn AppObject>)?;
 
@@ -440,6 +450,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         vision_service.clone(),
         event_bus.clone(),
     ));
+    dialogue_service.attach_speech_stream_sink(&multimodal_engine);
     registry.register_object(multimodal_engine.clone() as Arc<dyn AppObject>)?;
 
     // Plugins register only after every core object, capability, provider, and

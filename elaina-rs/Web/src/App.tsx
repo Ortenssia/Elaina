@@ -309,7 +309,7 @@ export function MainWindow() {
     ttsProvider: runtimeConfig?.tts_primary.provider,
     ttsSpeechLanguage: runtimeConfig?.companion.tts_speech_language ?? "ja",
     voiceEnabled,
-    responseDisplayMode: runtimeConfig?.companion.response_display_mode ?? "voice_sync",
+    responseDisplayMode: runtimeConfig?.companion.response_display_mode ?? "instant",
     displayPrimaryLanguage: runtimeConfig?.companion.display_primary_language ?? "zh",
     displaySubtitleEnabled: runtimeConfig?.companion.display_subtitle_enabled ?? true,
     displaySubtitleLanguage: runtimeConfig?.companion.display_subtitle_language ?? "ja",
@@ -328,8 +328,8 @@ export function MainWindow() {
     if (!result.didFinish) return;
 
     const voiceLanguage = runtimeConfig?.companion.tts_speech_language ?? "ja";
-    // Always prefer the backend voice_text (from 【VOICE】 region or
-    // language-specific derivation) over the display-text fallback.
+    // Always prefer the backend's validated RP speech field over the
+    // display-text fallback.
     let speech: string;
     if (voiceOverride !== undefined) {
       speech = voiceOverride.text.trim();
@@ -365,6 +365,8 @@ export function MainWindow() {
     setStatusText,
     showSystemNotice,
     statusText,
+    rpMode: runtimeConfig?.companion.rp?.defaultMode ?? "companion",
+    rpSessionId: runtimeConfig?.companion.session_id ?? "default",
   });
   const { sendPrompt, submitUserPrompt } = companionChat;
 

@@ -13,9 +13,25 @@ pub enum AppEvent {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RpBeatEvent {
+    pub schema_id: String,
+    pub sequence: u64,
+    pub narration_zh: String,
+    pub speech_zh: String,
+    pub speech: String,
+    pub speech_language: String,
+    pub emotion: String,
+    pub motion: String,
+    pub pause_after_ms: u32,
+    pub final_beat: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub enum DialogueEvent {
     MoodChanged { mood: String, intimacy: f64 },
     ActionChanged { action: String },
+    RpBeat { beat: RpBeatEvent },
     ZhToken { text: String },
     JaSentence { text: String },
     StreamFinished,
@@ -39,6 +55,8 @@ pub enum MultimodalEvent {
         wav_path: String,
         segment_text: String,
         duration_ms: u32,
+        #[serde(default)]
+        pause_after_ms: u32,
     },
     TtsIncrementalCommitted {
         speech_id: String,

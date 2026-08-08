@@ -1,6 +1,5 @@
 import { type CharacterCard } from "../dialogues/agents";
 import { type GameMode, type TRPGState } from "../dialogues/games";
-import { determineFreeChatRepliers } from "../dialogues/freeChatRules";
 import { synthesizeSystemPrompt } from "../dialogues/roleplayEngine";
 import { type DialogueMessage } from "./gameService";
 
@@ -18,35 +17,12 @@ export interface AgentTurnRuntime {
   onElainaReply: (rawText: string) => void;
 }
 
-export interface FreeChatTurnOptions extends AgentTurnRuntime {
-  userText: string;
-  activeAgents: string[];
-  initialMessages: DialogueMessage[];
-}
-
 export interface TrpgTurnOptions extends AgentTurnRuntime {
   activeAgents: string[];
   initialMessages: DialogueMessage[];
   trpgState: TRPGState;
   gmPromptSuffix?: string;
   applyGmStateChange: (rawText: string) => string;
-}
-
-export async function runFreeChatTurn(options: FreeChatTurnOptions): Promise<DialogueMessage[]> {
-  const repliers = determineFreeChatRepliers(
-    options.userText,
-    options.activeAgents,
-    options.characterPool
-  );
-
-  return runAgentReplySequence({
-    ...options,
-    agentIds: repliers,
-    gameMode: "free_chat",
-    gameState: null,
-    messages: options.initialMessages,
-    delayMs: 800,
-  });
 }
 
 export async function runTrpgTurn(options: TrpgTurnOptions): Promise<DialogueMessage[]> {
@@ -78,7 +54,7 @@ export async function runTrpgTurn(options: TrpgTurnOptions): Promise<DialogueMes
 
 interface AgentReplySequenceOptions extends AgentTurnRuntime {
   agentIds: string[];
-  gameMode: GameMode;
+  gameMode: Exclude<GameMode, "free_chat">;
   gameState: TRPGState | null;
   messages: DialogueMessage[];
   delayMs: number;

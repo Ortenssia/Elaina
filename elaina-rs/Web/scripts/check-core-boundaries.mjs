@@ -104,10 +104,10 @@ const RULES = [
 // Moving, changing, removing, or duplicating an occurrence requires review.
 const KNOWN_DEBT = [
   ["interface-concrete-layer", "interface/object.rs", 87, ") -> Option<&dyn crate::infra::providers::tts_provider_trait::TtsProvider> {"],
-  ["interface-concrete-layer", "interface/event_types.rs", 95, "follow_up_kind: crate::service::vision::follow_up::VisionFollowUpKind,"],
-  ["interface-concrete-layer", "interface/event_types.rs", 138, "layout: crate::infra::loader::config::CompanionPresentationLayout,"],
-  ["interface-concrete-layer", "interface/bus_mirror.rs", 446, '"schema_id": crate::infra::loader::config::PRESENTATION_LAYOUT_SCHEMA_ID,'],
-  ["interface-concrete-layer", "interface/bus_mirror.rs", 447, '"schema_version": crate::infra::loader::config::PRESENTATION_LAYOUT_SCHEMA_VERSION,'],
+  ["interface-concrete-layer", "interface/event_types.rs", 113, "follow_up_kind: crate::service::vision::follow_up::VisionFollowUpKind,"],
+  ["interface-concrete-layer", "interface/event_types.rs", 156, "layout: crate::infra::loader::config::CompanionPresentationLayout,"],
+  ["interface-concrete-layer", "interface/bus_mirror.rs", 459, '"schema_id": crate::infra::loader::config::PRESENTATION_LAYOUT_SCHEMA_ID,'],
+  ["interface-concrete-layer", "interface/bus_mirror.rs", 460, '"schema_version": crate::infra::loader::config::PRESENTATION_LAYOUT_SCHEMA_VERSION,'],
   ["domain-life-concrete-layer", "domain/life/time_awareness.rs", 57, "config: &crate::infra::loader::config::LumosConfig,"],
   ["engine-direct-infra", "engine/activity/engine.rs", 23, "use crate::infra::database::{"],
   ["engine-direct-infra", "engine/activity/engine.rs", 96, "let instance = crate::infra::database::ActivityInstanceRecord {"],
@@ -129,8 +129,8 @@ const KNOWN_DEBT = [
   ["service-concrete-layer", "service/speech/tts.rs", 75, "wardrobe_state: Arc<std::sync::RwLock<crate::runtime::WardrobeState>>,"],
   ["service-concrete-layer", "service/speech/tts.rs", 88, "wardrobe_state: Arc<std::sync::RwLock<crate::runtime::WardrobeState>>,"],
   ["service-concrete-layer", "service/dialogue/service.rs", 8, "use crate::engine::expression_resolver::ExpressionResolver;"],
-  ["service-concrete-layer", "service/dialogue/service.rs", 18, "use crate::runtime::agent_profile::{AgentProfile, AgentProfileStore, JsonAgentProfileStore};"],
-  ["service-concrete-layer", "service/dialogue/service.rs", 19, "use crate::runtime::AppRuntime;"],
+  ["service-concrete-layer", "service/dialogue/service.rs", 19, "use crate::runtime::agent_profile::{AgentProfile, AgentProfileStore, JsonAgentProfileStore};"],
+  ["service-concrete-layer", "service/dialogue/service.rs", 20, "use crate::runtime::AppRuntime;"],
 ].map(([ruleId, path, line, source]) => ({
   ruleId,
   path,
@@ -158,7 +158,7 @@ const TEST_ONLY_MATCHES = [
   ["service-concrete-layer", "service/activity/trpg.rs", 712, "fn engine_with_roll(id: &str, raw_roll: u64) -> crate::engine::activity::ActivityEngine {"],
   ["service-concrete-layer", "service/activity/trpg.rs", 730, "engine: &mut crate::engine::activity::ActivityEngine,"],
   ["service-concrete-layer", "service/activity/trpg.rs", 739, "fn state(engine: &crate::engine::activity::ActivityEngine) -> ThornRuinsState {"],
-  ["service-concrete-layer", "service/speech/tts.rs", 1081, "use crate::runtime::WardrobeState;"],
+  ["service-concrete-layer", "service/speech/tts.rs", 1128, "use crate::runtime::WardrobeState;"],
 ].map(([ruleId, path, line, source]) => ({
   ruleId,
   path,

@@ -4,6 +4,7 @@ import CameraPreview from "./CameraPreview";
 import CapabilityBubbleContainer from "./CapabilityBubbleContainer";
 import type { CapabilityBubbleData } from "./CapabilityBubble";
 import ChatPanel from "./ChatPanel";
+import type { RpInputMode } from "../Service/tts";
 import ControlBar from "./ControlBar";
 import HeaderBadges from "./HeaderBadges";
 import NativePresentationLayoutEditor from "./NativePresentationLayoutEditor";
@@ -72,7 +73,7 @@ export interface CompanionStageActions {
   onHideBubble: () => void;
   onOpenHistory: () => void;
   onPromptChange: (value: string) => void;
-  onSendPrompt: () => void;
+  onSendPrompt: (inputMode?: RpInputMode) => void;
   onStartWindowDrag: (event: React.MouseEvent<HTMLElement>) => void;
   onToggleCamera: () => void;
   onToggleKeyboard: () => void;

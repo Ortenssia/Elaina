@@ -7,6 +7,7 @@ import {
 } from "./commandBus";
 import type { AudioStopReason } from "./audio";
 import { applyVisibleInterruptionOutcome } from "./interruptionOutcome";
+import type { RpInputMode, RpMode } from "./tts";
 
 interface CompanionChatAudio {
   getInterruptionRequest: (kind: DialogueInterruptionKind) => DialogueInterruptionRequest;
@@ -36,6 +37,8 @@ interface UseCompanionChatControllerParams {
   setStatusText: (statusText: string) => void;
   showSystemNotice: (text: string, durationMs?: number) => void;
   statusText: string;
+  rpMode: RpMode;
+  rpSessionId: string;
 }
 
 export const useCompanionChatController = ({
@@ -51,6 +54,8 @@ export const useCompanionChatController = ({
   setStatusText,
   showSystemNotice,
   statusText,
+  rpMode,
+  rpSessionId,
 }: UseCompanionChatControllerParams) => {
   const submitUserPrompt = useCallback(async (promptText: string, options: DialogueTextOptions = {}) => {
     if (!promptText.trim()) return;
@@ -90,13 +95,23 @@ export const useCompanionChatController = ({
     statusText,
   ]);
 
-  const sendPrompt = useCallback(async () => {
+  const sendPrompt = useCallback(async (inputMode: RpInputMode = "in_character") => {
     if (!inputText.trim() || submissionLocked) return;
 
     const userPrompt = inputText.trim();
     setInputText("");
-    await submitUserPrompt(userPrompt);
-  }, [inputText, submissionLocked, setInputText, submitUserPrompt]);
+    await submitUserPrompt(userPrompt, {
+      sessionId: rpSessionId,
+      turnContext: {
+        origin: "direct",
+        rp: {
+          sessionId: rpSessionId,
+          mode: rpMode,
+          inputMode,
+        },
+      },
+    });
+  }, [inputText, submissionLocked, setInputText, submitUserPrompt, rpMode, rpSessionId]);
 
   return {
     sendPrompt,

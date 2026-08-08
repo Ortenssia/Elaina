@@ -20,6 +20,7 @@ pub mod repository;
 pub mod security;
 pub mod semantic_events;
 pub mod social_account;
+pub mod speech_stream;
 
 pub use capability::*;
 pub use character::*;
@@ -38,5 +39,6 @@ pub use reply::*;
 pub use repository::*;
 pub use security::*;
 pub use semantic_events::*;
+pub use speech_stream::*;
 pub mod platform;
 pub use platform::*;

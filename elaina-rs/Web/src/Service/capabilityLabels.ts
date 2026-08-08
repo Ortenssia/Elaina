@@ -1,8 +1,9 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // capabilityLabels.ts — Capability ID → display name + emoji + color mapping
 // ═══════════════════════════════════════════════════════════════════════════
-// Used by CapabilityBubble UI to show what the agent is doing while
-// "thinking" (翻阅魔导书). Categories determine the bubble's color accent.
+// Used by CapabilityBubble UI to show a capability only while it is actually
+// executing. Generic dialogue thinking has its own status badge and must not
+// masquerade as a world-book lookup.
 // ═══════════════════════════════════════════════════════════════════════════
 
 export type CapabilityCategory = "web" | "world" | "system" | "coding" | "knowledge" | "renderer";

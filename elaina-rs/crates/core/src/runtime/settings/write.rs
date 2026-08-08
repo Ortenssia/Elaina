@@ -55,6 +55,9 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_release_write(action, command).await {
             return result;
         }
+        if let Some(result) = self.dispatch_rp_write(action, command).await {
+            return result;
+        }
         if let Some(result) = self.dispatch_social_account_write(action, command).await {
             return result;
         }

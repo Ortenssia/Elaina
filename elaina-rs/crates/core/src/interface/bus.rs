@@ -70,6 +70,10 @@ impl EventBus {
         self.context.as_ref().and_then(|c| c.correlation_id.clone())
     }
 
+    pub fn causation_id(&self) -> Option<String> {
+        self.context.as_ref().and_then(|c| c.causation_id.clone())
+    }
+
     fn mirror_legacy_event(&self, event: &AppEvent) -> Option<ObjectEvent> {
         let (default_source, kind, status, payload, error) = match event {
             AppEvent::Dialogue(dialogue) => mirror_dialogue_event(dialogue),

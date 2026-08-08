@@ -21,6 +21,7 @@ mod platform_compatibility;
 pub(crate) mod proactive;
 mod read;
 mod release;
+mod rp;
 mod scheduler;
 
 mod social_account_read;
