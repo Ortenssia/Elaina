@@ -3,9 +3,7 @@
 // These replace the frontend localStorage-based agent profile management
 // with a backend-owned JSON store under Config/agent_profiles.json.
 
-use elaina_core::runtime::agent_profile::{
-    merge_legacy_agent_profiles, AgentProfile, AgentProfileStore,
-};
+use elaina_core::interface::{merge_legacy_agent_profiles, AgentProfile, AgentProfileStore};
 use tauri::State;
 
 use crate::ManagedAppState;

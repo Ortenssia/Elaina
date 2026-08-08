@@ -1,4 +1,6 @@
 pub mod activity_store;
+pub mod agent_profile;
+pub mod agent_runtime;
 pub mod bus;
 pub(crate) mod bus_mirror;
 pub mod capability;
@@ -26,6 +28,8 @@ pub mod speech_stream;
 pub mod vision;
 
 pub use activity_store::*;
+pub use agent_profile::*;
+pub use agent_runtime::*;
 pub use capability::*;
 pub use character::*;
 pub use character_types::*;

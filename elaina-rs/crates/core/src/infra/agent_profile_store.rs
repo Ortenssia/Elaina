@@ -1,147 +1,12 @@
-// Agent Profile — backend source of truth for agent capability governance.
+// JSON-backed Agent profile persistence adapter.
 //
-// This module moves agent profile policy out of frontend localStorage and
-// into a runtime-owned JSON store. The frontend reads/writes through Tauri
-// commands; localStorage becomes a one-time migration fallback.
-
-use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
+use crate::interface::{AgentProfile, AgentProfileStore};
 use crate::{AppError, Result};
 
-const AGENT_PRINCIPAL_PREFIX: &str = "agent.";
 const DEFAULT_AGENT_PROFILE_ID: &str = "agent.elaina.default";
-
-/// An agent profile defines what a named agent principal may do.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentProfile {
-    pub id: String,
-    pub label: String,
-    /// Serialized mirror of `id` for frontend compatibility. This is not an
-    /// independent authorization input: runtime validation requires equality.
-    pub principal: String,
-    /// Which model route this profile uses (e.g. "reason_primary").
-    pub model_route: String,
-    /// Allow-list of capability IDs. Sensitive capabilities still require
-    /// SecurityGrant or static ACL approval; this list gates *visibility*
-    /// to the LLM, not authorization.
-    pub allowed_capabilities: Vec<String>,
-    pub default_enabled: bool,
-    pub created_at: String, // ISO 8601
-    pub updated_at: String, // ISO 8601
-}
-
-/// Validate that an agent profile ID stays inside the agent principal
-/// namespace and is safe to use as an audited command source.
-pub fn validate_agent_profile_id(id: &str) -> Result<()> {
-    let suffix = id.strip_prefix(AGENT_PRINCIPAL_PREFIX).unwrap_or_default();
-    let valid_suffix = !suffix.is_empty()
-        && suffix.chars().any(|ch| ch.is_ascii_alphanumeric())
-        && suffix
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'));
-    if !valid_suffix {
-        return Err(AppError::PermissionDenied(format!(
-            "Agent profile id '{id}' is outside the 'agent.' principal namespace"
-        )));
-    }
-    Ok(())
-}
-
-impl AgentProfile {
-    /// Return the only command source an agent profile may use.
-    pub fn validated_command_source(&self) -> Result<&str> {
-        validate_agent_profile_id(&self.id)?;
-        if self.principal != self.id {
-            return Err(AppError::PermissionDenied(format!(
-                "Agent profile '{}' cannot claim principal '{}'; principal must equal profile id",
-                self.id, self.principal
-            )));
-        }
-        Ok(&self.id)
-    }
-}
-
-/// Merge a legacy profile batch only after every identity has been validated.
-/// This prevents a later malicious record from leaving an earlier partial
-/// write behind.
-pub fn merge_legacy_agent_profiles(
-    store: &dyn AgentProfileStore,
-    profiles: Vec<AgentProfile>,
-) -> Result<()> {
-    let mut incoming_ids = HashSet::new();
-    for profile in &profiles {
-        profile.validated_command_source()?;
-        if !incoming_ids.insert(profile.id.clone()) {
-            return Err(AppError::Conflict {
-                code: "agent_profile.duplicate_id".into(),
-                message: format!(
-                    "Legacy agent profile batch contains duplicate id '{}'",
-                    profile.id
-                ),
-                details: serde_json::json!({ "id": profile.id }),
-            });
-        }
-    }
-
-    let mut existing_ids = store
-        .list()?
-        .into_iter()
-        .map(|profile| profile.id)
-        .collect::<HashSet<_>>();
-    // The built-in identity is runtime-owned even if the store has not yet
-    // reconciled it. Legacy input may never create or replace it.
-    existing_ids.insert(DEFAULT_AGENT_PROFILE_ID.into());
-    for profile in profiles {
-        if existing_ids.contains(&profile.id) {
-            continue;
-        }
-        existing_ids.insert(profile.id.clone());
-        store.upsert(profile)?;
-    }
-    Ok(())
-}
-
-/// Persistence contract for agent profiles.
-pub trait AgentProfileStore: Send + Sync {
-    fn list(&self) -> Result<Vec<AgentProfile>>;
-    fn get(&self, id: &str) -> Result<Option<AgentProfile>>;
-    fn upsert(&self, profile: AgentProfile) -> Result<()>;
-    fn delete(&self, id: &str) -> Result<()>;
-
-    /// Return the currently active profile (the one with `default_enabled: true`).
-    /// Falls back to the first profile if none is explicitly active.
-    fn active(&self) -> Result<Option<AgentProfile>> {
-        let all = self.list()?;
-        Ok(all.into_iter().find(|p| p.default_enabled))
-    }
-
-    /// Set exactly one profile as active by its ID.
-    /// All other profiles will have `default_enabled` set to `false`.
-    fn set_active(&self, id: &str) -> Result<()> {
-        let mut all = self.list()?;
-        let mut found = false;
-        for profile in &mut all {
-            if profile.id == id {
-                profile.default_enabled = true;
-                found = true;
-            } else {
-                profile.default_enabled = false;
-            }
-        }
-        if !found {
-            return Err(crate::AppError::NotFound(format!(
-                "Agent profile '{id}' not found"
-            )));
-        }
-        for profile in all {
-            self.upsert(profile)?;
-        }
-        Ok(())
-    }
-}
 
 /// JSON-file-backed profile store under Config/agent_profiles.json.
 pub struct JsonAgentProfileStore {
@@ -341,6 +206,7 @@ impl AgentProfileStore for JsonAgentProfileStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interface::merge_legacy_agent_profiles;
 
     fn test_store() -> JsonAgentProfileStore {
         let tmp = std::env::temp_dir().join(format!(

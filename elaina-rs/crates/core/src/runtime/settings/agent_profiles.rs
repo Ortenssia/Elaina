@@ -10,7 +10,7 @@
 //!   settings_write { action: "migrate_agent_profiles" }
 
 use crate::interface::command::AppCommand;
-use crate::runtime::agent_profile::{merge_legacy_agent_profiles, AgentProfile, AgentProfileStore};
+use crate::interface::{merge_legacy_agent_profiles, AgentProfile, AgentProfileStore};
 use crate::{AppError, Result};
 
 use super::super::helpers::*;

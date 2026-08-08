@@ -2,7 +2,6 @@
 // Handler methods live in submodules by responsibility.
 // See Docs/OBJECT_ARCHITECTURE_STATUS.md#file-length-guidelines for the split policy.
 
-pub mod agent_profile;
 pub(crate) mod diary;
 mod executor;
 pub mod helpers;
@@ -34,6 +33,7 @@ use crate::infra::loader::character::CharacterCatalog;
 use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::loader::paths::get_project_root;
 use crate::infra::scheduler::SchedulerStore;
+use crate::interface::agent_runtime::AgentRuntimePort;
 use crate::interface::bus::EventBus;
 use crate::interface::capability::CapabilityInput;
 use crate::interface::command::{AppCommand, CommandHandler, CommandKind, CommandResult};
@@ -46,9 +46,9 @@ use crate::service::coding_agent::adapter_registry::AdapterRegistry;
 use crate::service::proactive_os::ProactiveModeId;
 use crate::{AppError, Result};
 
+use crate::infra::agent_profile_store::JsonAgentProfileStore;
 use crate::interface::security::SecurityGuard;
 pub(crate) use crate::runtime::settings::config::WardrobeState;
-use agent_profile::JsonAgentProfileStore;
 use helpers::*;
 
 pub struct AppRuntime {
@@ -818,6 +818,40 @@ impl AppObject for AppRuntime {
 
     fn as_command_handler(&self) -> Option<&dyn CommandHandler> {
         Some(self)
+    }
+}
+
+impl AgentRuntimePort for AppRuntime {
+    fn dispatch_command<'a>(
+        &'a self,
+        command: AppCommand,
+    ) -> futures::future::BoxFuture<'a, Result<CommandResult>> {
+        Box::pin(async move { self.dispatch(command).await })
+    }
+
+    fn active_character_id(&self) -> String {
+        self.get_active_character_id()
+    }
+
+    fn effective_skin(&self) -> String {
+        self.wardrobe_state
+            .read()
+            .map(|state| state.effective_skin.clone())
+            .unwrap_or_default()
+    }
+
+    fn previous_committed_skin(&self) -> Option<String> {
+        self.wardrobe_state
+            .read()
+            .ok()
+            .and_then(|state| state.previous_committed_skin.clone())
+    }
+
+    fn commit_skin<'a>(
+        &'a self,
+        skin_path: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<serde_json::Value>> {
+        Box::pin(async move { self.commit_skin_direct(skin_path).await })
     }
 }
 

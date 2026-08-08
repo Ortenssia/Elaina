@@ -1238,11 +1238,11 @@ impl Capability for SystemVolumeCapability {
 pub struct AvatarSkinCapability {
     metadata: ObjectMetadata,
     descriptor: CapabilityDescriptor,
-    runtime: Weak<crate::runtime::AppRuntime>,
+    runtime: Weak<dyn crate::interface::AgentRuntimePort>,
 }
 
 impl AvatarSkinCapability {
-    pub fn new(runtime: Weak<crate::runtime::AppRuntime>) -> Self {
+    pub fn new(runtime: Weak<dyn crate::interface::AgentRuntimePort>) -> Self {
         Self {
             metadata: ObjectMetadata::new(
                 "capability.change_avatar_skin",
@@ -1312,7 +1312,7 @@ impl Capability for AvatarSkinCapability {
                 .upgrade()
                 .ok_or_else(|| crate::AppError::Other("Elaina runtime is unavailable".into()))?;
             let result =
-                super::tools::change_avatar_skin_for_capability(&skin_name, &runtime).await;
+                super::tools::change_avatar_skin_for_capability(&skin_name, runtime.as_ref()).await;
             // Parse structured result for the capability output
             let payload: Value =
                 serde_json::from_str(&result).unwrap_or(json!({ "result": result }));

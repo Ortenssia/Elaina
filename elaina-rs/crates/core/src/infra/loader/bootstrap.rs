@@ -146,6 +146,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         tracing::warn!("Failed to create default agent profile: {error}");
     }
     let registry = runtime.registry.clone();
+    let agent_runtime: Arc<dyn crate::interface::AgentRuntimePort> = runtime.clone();
 
     let memory_service = Arc::new(MemoryService::new(
         repo.clone(),
@@ -164,7 +165,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         .with_capability_governance(
             registry.clone(),
             runtime.agent_profile_store.clone(),
-            runtime.clone(),
+            agent_runtime.clone(),
         ),
     );
 
@@ -173,12 +174,24 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     ));
 
     let shared_config = Arc::new(std::sync::RwLock::new(config.clone()));
-    let runtime_for_tts = Arc::downgrade(&runtime);
+    let runtime_for_tts_skin = Arc::downgrade(&runtime);
+    let runtime_for_tts_character = Arc::downgrade(&runtime);
     let tts_service = Arc::new(TtsService::new(
         shared_config.clone(),
-        runtime.wardrobe_state.clone(),
         Arc::new(move || {
-            runtime_for_tts
+            runtime_for_tts_skin
+                .upgrade()
+                .map(|runtime| {
+                    runtime
+                        .wardrobe_state
+                        .read()
+                        .map(|state| state.effective_skin.clone())
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default()
+        }),
+        Arc::new(move || {
+            runtime_for_tts_character
                 .upgrade()
                 .map(|runtime| runtime.get_active_character_id())
                 .unwrap_or_default()
@@ -283,7 +296,9 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     let set_system_volume =
         Arc::new(crate::service::agent::capabilities::SystemVolumeCapability::new());
     let change_avatar_skin = Arc::new(
-        crate::service::agent::capabilities::AvatarSkinCapability::new(Arc::downgrade(&runtime)),
+        crate::service::agent::capabilities::AvatarSkinCapability::new(Arc::downgrade(
+            &agent_runtime,
+        )),
     );
     let read_system_time =
         Arc::new(crate::service::agent::capabilities::SystemTimeCapability::new());

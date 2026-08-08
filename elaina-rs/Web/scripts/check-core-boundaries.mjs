@@ -102,22 +102,7 @@ const RULES = [
 
 // Exact production debt: rule + path + line + complete trimmed source + count.
 // Moving, changing, removing, or duplicating an occurrence requires review.
-const KNOWN_DEBT = [
-  ["service-concrete-layer", "service/agent/tool_adapter.rs", 17, "use crate::runtime::agent_profile::AgentProfile;"],
-  ["service-concrete-layer", "service/agent/tool_adapter.rs", 18, "use crate::runtime::AppRuntime;"],
-  ["service-concrete-layer", "service/agent/tools.rs", 324, "let current = crate::runtime::settings::config::normalize_skin_path(current_skin)"],
-  ["service-concrete-layer", "service/agent/tools.rs", 489, "async fn change_avatar_skin(skin_name: &str, runtime: &crate::runtime::AppRuntime) -> String {"],
-  ["service-concrete-layer", "service/agent/tools.rs", 622, "runtime: &crate::runtime::AppRuntime,"],
-  ["service-concrete-layer", "service/agent/capabilities.rs", 1241, "runtime: Weak<crate::runtime::AppRuntime>,"],
-  ["service-concrete-layer", "service/agent/capabilities.rs", 1245, "pub fn new(runtime: Weak<crate::runtime::AppRuntime>) -> Self {"],
-  ["service-concrete-layer", "service/agent/agent_memory.rs", 18, "use crate::runtime::agent_profile::validate_agent_profile_id;"],
-  ["service-concrete-layer", "service/speech/tts.rs", 25, "wardrobe_state: &std::sync::RwLock<crate::runtime::WardrobeState>,"],
-  ["service-concrete-layer", "service/speech/tts.rs", 75, "wardrobe_state: Arc<std::sync::RwLock<crate::runtime::WardrobeState>>,"],
-  ["service-concrete-layer", "service/speech/tts.rs", 88, "wardrobe_state: Arc<std::sync::RwLock<crate::runtime::WardrobeState>>,"],
-  ["service-concrete-layer", "service/dialogue/service.rs", 8, "use crate::engine::expression_resolver::ExpressionResolver;"],
-  ["service-concrete-layer", "service/dialogue/service.rs", 19, "use crate::runtime::agent_profile::{AgentProfile, AgentProfileStore, JsonAgentProfileStore};"],
-  ["service-concrete-layer", "service/dialogue/service.rs", 20, "use crate::runtime::AppRuntime;"],
-].map(([ruleId, path, line, source]) => ({
+const KNOWN_DEBT = [].map(([ruleId, path, line, source]) => ({
   ruleId,
   path,
   line,
@@ -129,7 +114,6 @@ const KNOWN_DEBT = [
 // These include line identity: moving or changing one fails closed and requires
 // an explicit review instead of silently broadening the exception.
 const TEST_ONLY_MATCHES = [
-  ["engine-direct-infra", "engine/expression_resolver.rs", 66, "use crate::infra::loader::character::{"],
   ["engine-direct-infra", "engine/activity/effects.rs", 145, "use crate::infra::database::sqlite_activity::SqliteActivityRepository;"],
   ["engine-direct-infra", "engine/activity/test_cartridges.rs", 23, "use crate::infra::database::sqlite_activity::SqliteActivityRepository;"],
   ["engine-raw-external-io", "engine/life/mod.rs", 826, 'std::fs::create_dir_all(&path).expect("create test dir");'],
@@ -137,13 +121,13 @@ const TEST_ONLY_MATCHES = [
   ["engine-raw-external-io", "engine/life/mod.rs", 946, "std::fs::write(&state_path, future).unwrap();"],
   ["engine-raw-external-io", "engine/life/mod.rs", 955, "assert_eq!(std::fs::read(&state_path).unwrap(), future);"],
   ["service-concrete-layer", "service/social_account/tests.rs", 22, "use crate::runtime::AppRuntime;"],
+  ["service-concrete-layer", "service/agent/tool_adapter.rs", 311, "use crate::runtime::AppRuntime;"],
   ["service-concrete-layer", "service/activity/mod.rs", 15, "use crate::engine::activity::{ActivityService, ProcessActionResult, SeededRandomProvider};"],
   ["service-concrete-layer", "service/activity/builtin.rs", 187, "use crate::engine::activity::SeededRandomProvider;"],
   ["service-concrete-layer", "service/activity/trpg.rs", 707, "use crate::engine::activity::{ActivityService, ProcessActionResult, ReplayRandomProvider};"],
   ["service-concrete-layer", "service/activity/trpg.rs", 712, "fn engine_with_roll(id: &str, raw_roll: u64) -> crate::engine::activity::ActivityEngine {"],
   ["service-concrete-layer", "service/activity/trpg.rs", 730, "engine: &mut crate::engine::activity::ActivityEngine,"],
   ["service-concrete-layer", "service/activity/trpg.rs", 739, "fn state(engine: &crate::engine::activity::ActivityEngine) -> ThornRuinsState {"],
-  ["service-concrete-layer", "service/speech/tts.rs", 1124, "use crate::runtime::WardrobeState;"],
 ].map(([ruleId, path, line, source]) => ({
   ruleId,
   path,

@@ -4,7 +4,7 @@
 // OpenAI function-calling format the LLM understands.
 //
 // Tool execution has one production path:
-//   dispatch_capability_via_runtime()  — AppRuntime admission, grants, audit
+//   dispatch_capability()  — runtime-port admission, grants, and audit
 //
 // ObjectRegistry is used for discovery and schema conversion only; it is not an
 // execution authority for agent tool calls.
@@ -14,8 +14,7 @@ use serde_json::Value;
 use crate::interface::capability::CapabilityDescriptor;
 use crate::interface::command::{AppCommand, CommandKind, CommandResult};
 use crate::interface::registry::ObjectRegistry;
-use crate::runtime::agent_profile::AgentProfile;
-use crate::runtime::AppRuntime;
+use crate::interface::{AgentProfile, AgentRuntimePort};
 use crate::Result;
 
 /// Context for a tool execution dispatched through the runtime.
@@ -64,7 +63,7 @@ pub fn build_agent_tools(registry: &ObjectRegistry, profile: &AgentProfile) -> R
     Ok(tools)
 }
 
-/// Dispatch a tool call through `AppRuntime::dispatch()`.
+/// Dispatch a tool call through the audited runtime port.
 ///
 /// This is the canonical execution path. It applies:
 /// - Profile allow-list validation (re-checks at execution time)
@@ -74,8 +73,8 @@ pub fn build_agent_tools(registry: &ObjectRegistry, profile: &AgentProfile) -> R
 /// - Descriptor `agent_usable` enforcement
 ///
 /// The call returns the plain-text result string for the LLM tool-result message.
-pub async fn dispatch_capability_via_runtime(
-    runtime: &AppRuntime,
+pub async fn dispatch_capability(
+    runtime: &dyn AgentRuntimePort,
     registry: &ObjectRegistry,
     context: &AgentToolExecutionContext,
     tool_name: &str,
@@ -138,7 +137,7 @@ pub async fn dispatch_capability_via_runtime(
         command = command.with_correlation(corr_id.clone());
     }
 
-    let result = runtime.dispatch(command).await?;
+    let result = runtime.dispatch_command(command).await?;
     command_result_to_tool_text(&capability_id, result)
 }
 
@@ -309,6 +308,7 @@ mod tests {
         use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
         use crate::infra::loader::config::RuntimeConfig;
         use crate::interface::bus::EventBus;
+        use crate::runtime::AppRuntime;
         use std::sync::Arc;
 
         let root = std::env::temp_dir().join(format!(
@@ -338,15 +338,9 @@ mod tests {
             correlation_id: None,
         };
 
-        let error = dispatch_capability_via_runtime(
-            &runtime,
-            &registry,
-            &context,
-            "missing_probe",
-            json!({}),
-        )
-        .await
-        .unwrap_err();
+        let error = dispatch_capability(&runtime, &registry, &context, "missing_probe", json!({}))
+            .await
+            .unwrap_err();
 
         assert!(matches!(error, crate::AppError::PermissionDenied(_)));
         drop(runtime);

@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 use futures::future::BoxFuture;
 use futures::StreamExt;
 
-use crate::engine::expression_resolver::ExpressionResolver;
+use crate::domain::expression_resolver::ExpressionResolver;
 use crate::infra::database::json_rp::JsonRpSessionStore;
 use crate::infra::database::models::LoreEntry;
 use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
@@ -15,9 +15,10 @@ use crate::interface::bus::EventBus;
 use crate::interface::character::CharacterObject;
 use crate::interface::event_types::{AppEvent, DialogueEvent as BusDialogueEvent, RpBeatEvent};
 use crate::interface::registry::ObjectRegistry;
-use crate::interface::{AppObject, ObjectMetadata, ObjectType, SemanticEvent, SpeechStreamSink};
-use crate::runtime::agent_profile::{AgentProfile, AgentProfileStore, JsonAgentProfileStore};
-use crate::runtime::AppRuntime;
+use crate::interface::{
+    AgentProfile, AgentProfileStore, AgentRuntimePort, AppObject, ObjectMetadata, ObjectType,
+    SemanticEvent, SpeechStreamSink,
+};
 use crate::service::dialogue::coding_intent::{detect_coding_intent, CodingSessionPlan};
 use crate::service::dialogue::prompt_builder::build_dialogue_prompt_with_rp;
 use crate::service::dialogue::rp::{
@@ -45,11 +46,11 @@ pub struct DialogueService {
     /// through AppRuntime for admission and audit.
     registry: Option<Arc<ObjectRegistry>>,
     /// Optional agent profile store for capability governance.
-    agent_profile_store: Option<Arc<JsonAgentProfileStore>>,
-    /// Weak reference to AppRuntime for tool-call dispatch.
-    /// Uses Weak to avoid a reference cycle: AppRuntime.registry stores
+    agent_profile_store: Option<Arc<dyn AgentProfileStore>>,
+    /// Weak reference to the runtime port for tool-call dispatch.
+    /// Uses Weak to avoid a reference cycle: the runtime registry stores
     /// capabilities, not DialogueService, but we avoid being defensive.
-    runtime: Option<Weak<AppRuntime>>,
+    runtime: Option<Weak<dyn AgentRuntimePort>>,
     rp_store: Arc<JsonRpSessionStore>,
     speech_stream_sink: std::sync::RwLock<Option<Weak<dyn SpeechStreamSink>>>,
 }
@@ -109,8 +110,8 @@ impl DialogueService {
     pub fn with_capability_governance(
         mut self,
         registry: Arc<ObjectRegistry>,
-        agent_profile_store: Arc<JsonAgentProfileStore>,
-        runtime: Arc<AppRuntime>,
+        agent_profile_store: Arc<dyn AgentProfileStore>,
+        runtime: Arc<dyn AgentRuntimePort>,
     ) -> Self {
         self.registry = Some(registry);
         self.agent_profile_store = Some(agent_profile_store);
@@ -154,11 +155,7 @@ impl DialogueService {
     fn effective_system_prompt(&self) -> String {
         if let Some(weak_runtime) = self.runtime.as_ref() {
             if let Some(runtime) = weak_runtime.upgrade() {
-                let skin = runtime
-                    .wardrobe_state
-                    .read()
-                    .map(|state| state.effective_skin.clone())
-                    .unwrap_or_default();
+                let skin = runtime.effective_skin();
                 if !skin.is_empty() {
                     match crate::infra::loader::persona::load_persona_system_prompt(&skin) {
                         Ok(prompt) => return prompt,
@@ -1432,7 +1429,7 @@ fn governed_tool_schemas_for_turn<'a>(
 
 async fn dispatch_dialogue_tool_call(
     registry: Option<Arc<ObjectRegistry>>,
-    runtime: Option<Weak<AppRuntime>>,
+    runtime: Option<Weak<dyn AgentRuntimePort>>,
     profile: Option<AgentProfile>,
     tool_name: String,
     parsed_args: serde_json::Value,
@@ -1457,8 +1454,8 @@ async fn dispatch_dialogue_tool_call(
         profile,
         correlation_id: None,
     };
-    match crate::service::agent::tool_adapter::dispatch_capability_via_runtime(
-        &runtime,
+    match crate::service::agent::tool_adapter::dispatch_capability(
+        runtime.as_ref(),
         &registry,
         &context,
         &tool_name,
@@ -1791,13 +1788,15 @@ struct WardrobeCatalogEntry {
     aliases: Vec<String>,
 }
 
-fn wardrobe_catalog_for_runtime(runtime: Option<&Weak<AppRuntime>>) -> Vec<WardrobeCatalogEntry> {
+fn wardrobe_catalog_for_runtime(
+    runtime: Option<&Weak<dyn AgentRuntimePort>>,
+) -> Vec<WardrobeCatalogEntry> {
     let Some(runtime) = runtime.and_then(Weak::upgrade) else {
         return Vec::new();
     };
     let character_dir = crate::infra::loader::paths::get_project_root()
         .join("Characters")
-        .join(runtime.get_active_character_id());
+        .join(runtime.active_character_id());
     let descriptor =
         match crate::infra::loader::character::CharacterDescriptor::load_from_dir(&character_dir) {
             Ok(descriptor) => descriptor,
@@ -2562,9 +2561,43 @@ mod tests {
 
     #[tokio::test]
     async fn dialogue_tool_call_requires_available_runtime() {
+        struct ReleasedRuntimePort;
+
+        impl AgentRuntimePort for ReleasedRuntimePort {
+            fn dispatch_command<'a>(
+                &'a self,
+                _command: crate::interface::AppCommand,
+            ) -> futures::future::BoxFuture<'a, Result<crate::interface::CommandResult>>
+            {
+                Box::pin(async { unreachable!("released runtime port must not dispatch") })
+            }
+
+            fn active_character_id(&self) -> String {
+                String::new()
+            }
+
+            fn effective_skin(&self) -> String {
+                String::new()
+            }
+
+            fn previous_committed_skin(&self) -> Option<String> {
+                None
+            }
+
+            fn commit_skin<'a>(
+                &'a self,
+                _skin_path: &'a str,
+            ) -> futures::future::BoxFuture<'a, Result<serde_json::Value>> {
+                Box::pin(async { unreachable!("released runtime port must not commit") })
+            }
+        }
+
+        let runtime: Arc<dyn AgentRuntimePort> = Arc::new(ReleasedRuntimePort);
+        let released_runtime = Arc::downgrade(&runtime);
+        drop(runtime);
         let result = dispatch_dialogue_tool_call(
             Some(Arc::new(ObjectRegistry::new())),
-            Some(Weak::<AppRuntime>::new()),
+            Some(released_runtime),
             Some(sample_agent_profile()),
             "web_search".into(),
             json!({"query": "Elaina"}),

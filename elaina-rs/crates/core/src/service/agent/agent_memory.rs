@@ -11,11 +11,11 @@ use futures::future::BoxFuture;
 use serde_json::{json, Value};
 
 use crate::infra::database::agent_memory::{AgentMemoryEntry, AgentMemoryStore};
+use crate::interface::validate_agent_profile_id;
 use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
     ObjectMetadata, ObjectType,
 };
-use crate::runtime::agent_profile::validate_agent_profile_id;
 use crate::{AppError, Result};
 
 const MAX_KEY: usize = 255;

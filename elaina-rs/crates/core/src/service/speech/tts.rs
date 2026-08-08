@@ -21,17 +21,15 @@ use crate::Result;
 use crate::interface::ObjectRegistry;
 use std::sync::Arc;
 
-fn effective_skin_from_state(
-    wardrobe_state: &std::sync::RwLock<crate::runtime::WardrobeState>,
+fn effective_skin_from_reader(
+    effective_skin: &dyn Fn() -> String,
     configured_skin: &str,
 ) -> String {
-    let state = wardrobe_state
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if state.effective_skin.trim().is_empty() {
+    let skin = effective_skin();
+    if skin.trim().is_empty() {
         configured_skin.to_string()
     } else {
-        state.effective_skin.clone()
+        skin
     }
 }
 
@@ -72,7 +70,7 @@ pub struct TtsService {
     metadata: ObjectMetadata,
     capability: CapabilityDescriptor,
     config: Arc<std::sync::RwLock<RuntimeConfig>>,
-    wardrobe_state: Arc<std::sync::RwLock<crate::runtime::WardrobeState>>,
+    effective_skin: Arc<dyn Fn() -> String + Send + Sync>,
     active_character_id: Arc<dyn Fn() -> String + Send + Sync>,
     cache_dir: PathBuf,
     voice_desc: Option<VoiceDescriptor>,
@@ -85,7 +83,7 @@ pub struct TtsService {
 impl TtsService {
     pub(crate) fn new(
         config: Arc<std::sync::RwLock<RuntimeConfig>>,
-        wardrobe_state: Arc<std::sync::RwLock<crate::runtime::WardrobeState>>,
+        effective_skin: Arc<dyn Fn() -> String + Send + Sync>,
         active_character_id: Arc<dyn Fn() -> String + Send + Sync>,
         registry: Arc<ObjectRegistry>,
         supervisor: Arc<crate::infra::supervisor::ExternalProcessSupervisor>,
@@ -150,7 +148,7 @@ impl TtsService {
                 }),
             },
             config,
-            wardrobe_state,
+            effective_skin,
             active_character_id,
             cache_dir,
             voice_desc,
@@ -251,7 +249,7 @@ impl TtsService {
             effective_mood,
             outfit_identity,
         ) = {
-            let skin = effective_skin_from_state(&self.wardrobe_state, &config.companion.skin);
+            let skin = effective_skin_from_reader(&*self.effective_skin, &config.companion.skin);
             let active_character = (self.active_character_id)();
             let profile = if skin.is_empty() {
                 None
@@ -1115,13 +1113,12 @@ impl Capability for TtsService {
 #[cfg(test)]
 mod tests {
     use super::super::tts_providers::{is_speakable_text, normalize_tts_provider};
-    use super::effective_skin_from_state;
+    use super::effective_skin_from_reader;
     use super::fnv1a_64;
     use super::preflight_voice_text_for_synthesis;
     use super::publish_cache_atomically;
     use super::resolve_outfit_delivery;
     use crate::infra::loader::outfit_profile::{OutfitProfile, OutfitVoiceProfile};
-    use crate::runtime::WardrobeState;
     use std::cell::Cell;
 
     #[test]
@@ -1139,16 +1136,18 @@ mod tests {
     }
 
     #[test]
-    fn effective_skin_tracks_preview_and_cancel_state() {
-        let state =
-            std::sync::RwLock::new(WardrobeState::new("Clothing/书店/书店.psd".to_string()));
+    fn effective_skin_reader_tracks_preview_and_cancel_state() {
+        let skin =
+            std::sync::Arc::new(std::sync::RwLock::new("Clothing/书店/书店.psd".to_string()));
+        let state = skin.clone();
+        let read_skin = move || state.read().unwrap().clone();
         assert_eq!(
-            effective_skin_from_state(&state, "Clothing/旧/旧.psd"),
+            effective_skin_from_reader(&read_skin, "Clothing/旧/旧.psd"),
             "Clothing/书店/书店.psd"
         );
-        state.write().unwrap().effective_skin = "Clothing/海风/海风.psd".to_string();
+        *skin.write().unwrap() = "Clothing/海风/海风.psd".to_string();
         assert_eq!(
-            effective_skin_from_state(&state, "Clothing/旧/旧.psd"),
+            effective_skin_from_reader(&read_skin, "Clothing/旧/旧.psd"),
             "Clothing/海风/海风.psd"
         );
     }

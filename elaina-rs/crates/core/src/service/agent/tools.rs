@@ -1,6 +1,6 @@
 // Helper functions used by capability wrappers. LLM-facing schemas are derived
 // from registered CapabilityDescriptor values in `capabilities.rs`, and tool
-// execution must enter through `tool_adapter::dispatch_capability_via_runtime`.
+// execution must enter through `tool_adapter::dispatch_capability`.
 
 pub use super::web_search::{
     clear_browser_page_cache, clip_web_page_to_world, extract_web_links, read_web_page,
@@ -321,7 +321,7 @@ fn select_skin_candidate(
 ) -> std::result::Result<std::path::PathBuf, String> {
     let requested = requested_skin.trim().to_lowercase();
     if requested.is_empty() {
-        let current = crate::runtime::settings::config::normalize_skin_path(current_skin)
+        let current = crate::infra::loader::character::normalize_skin_path(current_skin)
             .unwrap_or_else(|_| current_skin.trim().replace('\\', "/"));
         return candidates
             .iter()
@@ -486,8 +486,11 @@ fn select_skin_candidate(
     ))
 }
 
-async fn change_avatar_skin(skin_name: &str, runtime: &crate::runtime::AppRuntime) -> String {
-    let active_character_id = runtime.get_active_character_id();
+async fn change_avatar_skin(
+    skin_name: &str,
+    runtime: &dyn crate::interface::AgentRuntimePort,
+) -> String {
+    let active_character_id = runtime.active_character_id();
     let root = crate::infra::loader::paths::get_project_root();
     let character_dir = root.join("Characters").join(&active_character_id);
     let clothing_dir = character_dir.join("Clothing");
@@ -529,17 +532,9 @@ async fn change_avatar_skin(skin_name: &str, runtime: &crate::runtime::AppRuntim
         .to_string();
     }
 
-    let current_skin = runtime
-        .wardrobe_state
-        .read()
-        .map(|state| state.effective_skin.clone())
-        .unwrap_or_default();
+    let current_skin = runtime.effective_skin();
     let selected_path = if skin_name == "back" {
-        let prev = runtime
-            .wardrobe_state
-            .read()
-            .map(|state| state.previous_committed_skin.clone())
-            .unwrap_or_default();
+        let prev = runtime.previous_committed_skin();
         match prev {
             Some(skin) => character_dir.join(skin),
             None => {
@@ -574,7 +569,7 @@ async fn change_avatar_skin(skin_name: &str, runtime: &crate::runtime::AppRuntim
         }
     };
 
-    let mut result = match runtime.commit_skin_direct(&rel_path).await {
+    let mut result = match runtime.commit_skin(&rel_path).await {
         Ok(result) => result,
         Err(error) => {
             return serde_json::json!({
@@ -619,7 +614,7 @@ pub(crate) fn set_system_volume_for_capability(volume_percent: i32) -> String {
 
 pub(crate) async fn change_avatar_skin_for_capability(
     skin_name: &str,
-    runtime: &crate::runtime::AppRuntime,
+    runtime: &dyn crate::interface::AgentRuntimePort,
 ) -> String {
     change_avatar_skin(skin_name, runtime).await
 }
