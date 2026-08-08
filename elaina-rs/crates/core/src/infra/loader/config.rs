@@ -38,6 +38,14 @@ pub struct ModelRoute {
     /// default behavior.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_mode: Option<String>,
+    /// Explicit opt-in for the OpenAI-compatible streamed tool-call loop.
+    /// Absent/false routes retain the two-request planner/final path.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub streaming_tools: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl ModelRoute {
@@ -47,6 +55,10 @@ impl ModelRoute {
             Some("disabled") => Some("disabled"),
             _ => None,
         }
+    }
+
+    pub fn supports_streaming_tools(&self) -> bool {
+        self.streaming_tools
     }
 }
 
@@ -920,10 +932,13 @@ runtime:
       provider: MainmodelAPI
       model: deepseek-v4-flash
       thinking_mode: disabled
+      # Enable only after this provider's streamed tool deltas pass acceptance.
+      streaming_tools: false
     reason_backup:
       provider: MainmodelAPI
       model: deepseek-v4-pro
       thinking_mode: disabled
+      streaming_tools: false
     vision_primary:
       provider: MultimodelAPI
       model: qwen-vl-plus
@@ -1071,6 +1086,21 @@ mod tests {
     }
 
     #[test]
+    fn model_route_streaming_tools_requires_explicit_opt_in() {
+        let absent: ModelRoute = serde_yaml::from_str("provider: example\nmodel: chat\n").unwrap();
+        assert!(!absent.supports_streaming_tools());
+
+        let enabled: ModelRoute =
+            serde_yaml::from_str("provider: example\nmodel: chat\nstreaming_tools: true\n")
+                .unwrap();
+        assert!(enabled.supports_streaming_tools());
+
+        let roundtrip: ModelRoute =
+            serde_yaml::from_str(&serde_yaml::to_string(&enabled).unwrap()).unwrap();
+        assert!(roundtrip.supports_streaming_tools());
+    }
+
+    #[test]
     fn embedded_defaults_use_supported_fast_and_backup_reasoning_routes() {
         let defaults: serde_yaml::Value =
             serde_yaml::from_str(DEFAULT_SETTING_YAML).expect("embedded settings must parse");
@@ -1081,6 +1111,8 @@ mod tests {
         assert_eq!(backup["model"].as_str(), Some("deepseek-v4-pro"));
         assert_eq!(primary["thinking_mode"].as_str(), Some("disabled"));
         assert_eq!(backup["thinking_mode"].as_str(), Some("disabled"));
+        assert_eq!(primary["streaming_tools"].as_bool(), Some(false));
+        assert_eq!(backup["streaming_tools"].as_bool(), Some(false));
     }
 
     #[test]

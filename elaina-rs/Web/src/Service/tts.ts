@@ -62,6 +62,7 @@ export interface ModelRoute {
   provider: string;
   model: string;
   thinking_mode?: "enabled" | "disabled" | null;
+  streaming_tools?: boolean;
 }
 
 export interface ProviderConfig {

@@ -43,6 +43,30 @@ fn tool_planning_system_prompt(system_prompt: &str) -> String {
     format!("{system_prompt}\n\n{TOOL_PLANNING_INSTRUCTION}")
 }
 
+fn selected_reason_route<'a>(
+    config: &'a RuntimeConfig,
+    model_route: Option<&str>,
+) -> &'a crate::infra::loader::config::ModelRoute {
+    match model_route.unwrap_or("reason_primary") {
+        "reason_backup" => &config.reason_backup,
+        _ => &config.reason_primary,
+    }
+}
+
+/// The fused path is deliberately explicit and fail-closed. A route must
+/// opt in after a live compatibility probe, tools must actually be present,
+/// and required-first turns keep the established planner/degraded semantics.
+pub fn should_use_streaming_tool_loop(
+    config: &RuntimeConfig,
+    model_route: Option<&str>,
+    tools: Option<&[Value]>,
+    required_first_tool: Option<&str>,
+) -> bool {
+    required_first_tool.is_none()
+        && tools.is_some_and(|schemas| !schemas.is_empty())
+        && selected_reason_route(config, model_route).supports_streaming_tools()
+}
+
 /// Decide whether the per-turn tool-call budget is exhausted.
 ///
 /// `None` leaves the unified AgentRuntime iteration ceiling as the only bound.
@@ -153,6 +177,44 @@ pub async fn run_agent_loop(
         .await
 }
 
+/// Run the provider-opted-in streaming tool loop. Unlike `run_agent_loop`,
+/// the canonical dialogue prompt is used directly because a content-only
+/// first response is already the user-visible final answer.
+pub async fn run_agent_streaming_loop(
+    config: &RuntimeConfig,
+    clients: &HashMap<String, OpenAiCompatClient>,
+    system_prompt: &str,
+    messages: &mut Vec<Value>,
+    tools: Option<&[Value]>,
+    dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
+    model_route: Option<&str>,
+    max_tool_calls: Option<u32>,
+    required_first_tool: Option<&str>,
+    single_use_tools: &[String],
+    on_content: &mut (dyn FnMut(&str) -> Result<()> + Send),
+    is_cancelled: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<ToolPlanningResult> {
+    let mut runtime = crate::service::agent::runtime::AgentRuntime::new(
+        config.agent_runtime.max_iterations,
+        max_tool_calls,
+        required_first_tool,
+        single_use_tools,
+    );
+    runtime
+        .run_streaming(
+            config,
+            clients,
+            system_prompt,
+            messages,
+            tools,
+            dispatch_tool,
+            model_route,
+            on_content,
+            is_cancelled,
+        )
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +238,7 @@ mod tests {
             provider: provider.into(),
             model: model.into(),
             thinking_mode: None,
+            streaming_tools: false,
         }
     }
 
@@ -206,6 +269,38 @@ mod tests {
         assert!(!should_skip_tool_planning(
             Some(&one_tool),
             Some("capability.web_search")
+        ));
+    }
+
+    #[test]
+    fn streaming_tool_loop_requires_explicit_route_opt_in() {
+        let mut config = RuntimeConfig::default();
+        let tools = vec![serde_json::json!({ "type": "function" })];
+
+        assert!(!should_use_streaming_tool_loop(
+            &config,
+            None,
+            Some(&tools),
+            None
+        ));
+        config.reason_primary.streaming_tools = true;
+        assert!(should_use_streaming_tool_loop(
+            &config,
+            None,
+            Some(&tools),
+            None
+        ));
+        assert!(!should_use_streaming_tool_loop(
+            &config,
+            None,
+            Some(&tools),
+            Some("capability.web_search")
+        ));
+        assert!(!should_use_streaming_tool_loop(
+            &config,
+            None,
+            Some(&[]),
+            None
         ));
     }
 

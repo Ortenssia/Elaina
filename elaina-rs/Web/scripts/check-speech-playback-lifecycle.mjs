@@ -279,17 +279,48 @@ assert.equal(hasVisibleDialogueText("", "こんにちは。"), true);
 
 assert.deepEqual(
   patchProviderScopedModelRoute(
-    { provider: "MainmodelAPI", model: "deepseek-v4-flash", thinking_mode: "disabled" },
+    {
+      provider: "MainmodelAPI",
+      model: "deepseek-v4-flash",
+      thinking_mode: "disabled",
+      streaming_tools: true,
+    },
     { provider: "OpenAI" },
   ),
   { provider: "OpenAI", model: "deepseek-v4-flash" },
 );
 assert.deepEqual(
   patchProviderScopedModelRoute(
-    { provider: "MainmodelAPI", model: "deepseek-v4-flash", thinking_mode: "disabled" },
-    { provider: "DeepSeek", thinking_mode: "enabled" },
+    {
+      provider: "MainmodelAPI",
+      model: "deepseek-v4-flash",
+      thinking_mode: "disabled",
+      streaming_tools: true,
+    },
+    { provider: "DeepSeek", thinking_mode: "enabled", streaming_tools: true },
   ),
-  { provider: "DeepSeek", model: "deepseek-v4-flash", thinking_mode: "enabled" },
+  {
+    provider: "DeepSeek",
+    model: "deepseek-v4-flash",
+    thinking_mode: "enabled",
+    streaming_tools: true,
+  },
+);
+assert.deepEqual(
+  patchProviderScopedModelRoute(
+    {
+      provider: "MainmodelAPI",
+      model: "deepseek-v4-flash",
+      thinking_mode: "disabled",
+      streaming_tools: true,
+    },
+    { model: "deepseek-v4-pro" },
+  ),
+  {
+    provider: "MainmodelAPI",
+    model: "deepseek-v4-pro",
+    thinking_mode: "disabled",
+  },
 );
 
 const scannedTtsModels = {

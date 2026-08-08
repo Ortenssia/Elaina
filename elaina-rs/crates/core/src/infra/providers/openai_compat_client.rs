@@ -4,137 +4,8 @@ use futures::{stream, Stream, StreamExt};
 use reqwest::Client as HttpClient;
 use serde_json::{json, Value};
 
+use crate::infra::providers::openai_stream::{ChatStreamEvent, OpenAiSseDecoder};
 use crate::Result;
-
-const MAX_SSE_BUFFER_BYTES: usize = 1024 * 1024;
-
-#[derive(Default)]
-struct OpenAiSseDecoder {
-    pending: Vec<u8>,
-    data_lines: Vec<String>,
-    data_bytes: usize,
-    done: bool,
-}
-
-impl OpenAiSseDecoder {
-    fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>> {
-        if self.done {
-            return Ok(Vec::new());
-        }
-
-        self.pending.extend_from_slice(bytes);
-        let mut tokens = Vec::new();
-        let mut consumed = 0;
-        while let Some(relative_newline) = self.pending[consumed..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-        {
-            let newline = consumed + relative_newline;
-            let mut line_end = newline;
-            if line_end > consumed && self.pending[line_end - 1] == b'\r' {
-                line_end -= 1;
-            }
-            let line = self.pending[consumed..line_end].to_vec();
-            consumed = newline + 1;
-            self.process_line(line, &mut tokens)?;
-            if self.done {
-                consumed = self.pending.len();
-                break;
-            }
-        }
-        if consumed > 0 {
-            self.pending.drain(..consumed);
-        }
-        self.ensure_buffer_limit()?;
-        Ok(tokens)
-    }
-
-    fn finish(&mut self) -> Result<Vec<String>> {
-        if self.done {
-            return Ok(Vec::new());
-        }
-
-        let mut tokens = Vec::new();
-        if !self.pending.is_empty() {
-            let mut line = std::mem::take(&mut self.pending);
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            self.process_line(line, &mut tokens)?;
-        }
-        self.dispatch_event(&mut tokens)?;
-        self.done = true;
-        Ok(tokens)
-    }
-
-    fn is_done(&self) -> bool {
-        self.done
-    }
-
-    fn process_line(&mut self, line: Vec<u8>, tokens: &mut Vec<String>) -> Result<()> {
-        if line.len() > MAX_SSE_BUFFER_BYTES {
-            return Err(crate::AppError::Api(format!(
-                "SSE line exceeded the {MAX_SSE_BUFFER_BYTES}-byte buffer limit"
-            )));
-        }
-        let line = String::from_utf8(line).map_err(|error| {
-            crate::AppError::Api(format!("SSE stream contained invalid UTF-8: {error}"))
-        })?;
-        if line.is_empty() {
-            return self.dispatch_event(tokens);
-        }
-        if line.starts_with(':') {
-            return Ok(());
-        }
-
-        let (field, value) = line.split_once(':').unwrap_or((&line, ""));
-        if field == "data" {
-            let value = value.strip_prefix(' ').unwrap_or(value);
-            self.data_bytes = self
-                .data_bytes
-                .saturating_add(value.len())
-                .saturating_add(usize::from(!self.data_lines.is_empty()));
-            if self.data_bytes > MAX_SSE_BUFFER_BYTES {
-                return Err(crate::AppError::Api(format!(
-                    "SSE event exceeded the {MAX_SSE_BUFFER_BYTES}-byte buffer limit"
-                )));
-            }
-            self.data_lines.push(value.to_string());
-        }
-        Ok(())
-    }
-
-    fn dispatch_event(&mut self, tokens: &mut Vec<String>) -> Result<()> {
-        if self.data_lines.is_empty() {
-            return Ok(());
-        }
-
-        let data = self.data_lines.join("\n");
-        self.data_lines.clear();
-        self.data_bytes = 0;
-        if data.trim() == "[DONE]" {
-            self.done = true;
-            return Ok(());
-        }
-
-        let parsed = serde_json::from_str::<Value>(&data).map_err(|error| {
-            crate::AppError::Api(format!("Malformed JSON in SSE data event: {error}"))
-        })?;
-        if let Some(content) = parsed["choices"][0]["delta"]["content"].as_str() {
-            tokens.push(content.to_string());
-        }
-        Ok(())
-    }
-
-    fn ensure_buffer_limit(&self) -> Result<()> {
-        if self.pending.len() > MAX_SSE_BUFFER_BYTES {
-            return Err(crate::AppError::Api(format!(
-                "SSE line exceeded the {MAX_SSE_BUFFER_BYTES}-byte buffer limit"
-            )));
-        }
-        Ok(())
-    }
-}
 
 /// OpenAI-compatible HTTP client. All AI models accessed via the same API surface.
 #[derive(Clone)]
@@ -312,6 +183,35 @@ impl OpenAiCompatClient {
         messages: &[Value],
         thinking_mode: Option<&str>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<String>> + Send>>> {
+        let stream = self
+            .chat_agent_event_stream_with_tools_and_thinking(
+                model,
+                system_prompt,
+                messages,
+                None,
+                None,
+                thinking_mode,
+            )
+            .await?
+            .filter_map(|event| async move {
+                match event {
+                    Ok(ChatStreamEvent::ContentDelta { text, .. }) => Some(Ok(text)),
+                    Ok(_) => None,
+                    Err(error) => Some(Err(error)),
+                }
+            });
+        Ok(Box::pin(stream))
+    }
+
+    pub async fn chat_agent_event_stream_with_tools_and_thinking(
+        &self,
+        model: &str,
+        system_prompt: &str,
+        messages: &[Value],
+        tools: Option<&[Value]>,
+        tool_choice: Option<&Value>,
+        thinking_mode: Option<&str>,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatStreamEvent>> + Send>>> {
         let mut full_messages = vec![json!({"role": "system", "content": system_prompt})];
         full_messages.extend(messages.iter().cloned());
 
@@ -322,6 +222,12 @@ impl OpenAiCompatClient {
             "temperature": self.temperature,
             "stream": true,
         });
+        if let Some(tools) = tools {
+            body["tools"] = json!(tools);
+        }
+        if let Some(tool_choice) = tool_choice {
+            body["tool_choice"] = tool_choice.clone();
+        }
         apply_thinking_mode(&mut body, thinking_mode);
 
         let resp = self
@@ -338,7 +244,7 @@ impl OpenAiCompatClient {
             (
                 source,
                 OpenAiSseDecoder::default(),
-                VecDeque::<Result<String>>::new(),
+                VecDeque::<Result<ChatStreamEvent>>::new(),
                 false,
             ),
             |(mut source, mut decoder, mut ready, mut terminal)| async move {
@@ -619,10 +525,7 @@ fn encode_image(path: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        apply_thinking_mode, parse_embeddings_batch_response, OpenAiCompatClient, OpenAiSseDecoder,
-        MAX_SSE_BUFFER_BYTES,
-    };
+    use super::{apply_thinking_mode, parse_embeddings_batch_response, OpenAiCompatClient};
     use futures::StreamExt;
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -739,79 +642,6 @@ mod tests {
             .split_once("\r\n\r\n")
             .expect("captured request must contain a body");
         serde_json::from_str(body).expect("captured request body must be JSON")
-    }
-
-    #[test]
-    fn sse_decoder_preserves_content_at_every_byte_split() {
-        let payload = concat!(
-            "data: {\"choices\":[{\"delta\":{\"content\":\"你好，Elaina\"}}]}\n\n",
-            "data: [DONE]\n\n"
-        )
-        .as_bytes();
-
-        for split in 0..=payload.len() {
-            let mut decoder = OpenAiSseDecoder::default();
-            let mut tokens = decoder.push(&payload[..split]).expect("first fragment");
-            tokens.extend(decoder.push(&payload[split..]).expect("second fragment"));
-            tokens.extend(decoder.finish().expect("finish decoder"));
-            assert_eq!(tokens, ["你好，Elaina"], "split at byte {split}");
-        }
-
-        let mut decoder = OpenAiSseDecoder::default();
-        let mut tokens = Vec::new();
-        for byte in payload.chunks(1) {
-            tokens.extend(decoder.push(byte).expect("single-byte fragment"));
-        }
-        tokens.extend(decoder.finish().expect("finish single-byte stream"));
-        assert_eq!(tokens, ["你好，Elaina"]);
-    }
-
-    #[test]
-    fn sse_decoder_handles_crlf_multiline_data_and_done() {
-        let payload = concat!(
-            ": keepalive\r\n",
-            "event: message\r\n",
-            "data: {\"choices\":[{\"delta\":\r\n",
-            "data: {\"content\":\"ok\"}}]}\r\n\r\n",
-            "data: [DONE]\r\n\r\n",
-            "data: {\"choices\":[{\"delta\":{\"content\":\"ignored\"}}]}\r\n\r\n"
-        );
-        let mut decoder = OpenAiSseDecoder::default();
-        let tokens = decoder.push(payload.as_bytes()).expect("valid CRLF stream");
-        assert_eq!(tokens, ["ok"]);
-        assert!(decoder.is_done());
-    }
-
-    #[test]
-    fn sse_decoder_flushes_a_final_event_at_eof() {
-        let payload = b"data: {\"choices\":[{\"delta\":{\"content\":\"tail\"}}]}";
-        let mut decoder = OpenAiSseDecoder::default();
-        assert!(decoder
-            .push(payload)
-            .expect("unterminated event")
-            .is_empty());
-        assert_eq!(decoder.finish().expect("EOF flush"), ["tail"]);
-    }
-
-    #[test]
-    fn sse_decoder_rejects_malformed_json_invalid_utf8_and_oversized_lines() {
-        let mut malformed = OpenAiSseDecoder::default();
-        let error = malformed
-            .push(b"data: {not-json}\n\n")
-            .expect_err("malformed JSON must fail");
-        assert!(error.to_string().contains("Malformed JSON"));
-
-        let mut invalid_utf8 = OpenAiSseDecoder::default();
-        let error = invalid_utf8
-            .push(b"data: \xff\n\n")
-            .expect_err("invalid UTF-8 must fail");
-        assert!(error.to_string().contains("invalid UTF-8"));
-
-        let mut oversized = OpenAiSseDecoder::default();
-        let error = oversized
-            .push(&vec![b'x'; MAX_SSE_BUFFER_BYTES + 1])
-            .expect_err("unterminated oversized line must fail");
-        assert!(error.to_string().contains("buffer limit"));
     }
 
     #[tokio::test]

@@ -745,97 +745,55 @@ impl DialogueService {
                 }) as BoxFuture<'static, String>
             };
 
-            let planning_result = crate::service::dialogue::chat_runner::run_agent_loop(
-                &config,
-                &self.clients,
-                &prompt.system_prompt,
-                &mut messages,
-                tool_schemas,
-                &dispatch,
-                active_model_route.as_deref(),
-                turn_budget,
-                required_first_tool,
-                &single_use_tools,
-            )
-            .await?;
-            let tool_executed = !planning_result.executed_tool_names.is_empty();
-            // Resolve the required-first-tool outcome for proactive-research
-            // turns so the caller can report a truthful degraded result
-            // instead of claiming fresh information when the search did not
-            // run (e.g. backend unavailable, provider rejected forced choice).
-            let required_outcome =
-                crate::service::dialogue::turn_policy::resolve_required_tool_outcome(
-                    turn_context.tool_policy.as_ref(),
-                    &planning_result.successful_tool_names,
-                );
-            if required_outcome
-                == crate::service::dialogue::turn_policy::RequiredToolOutcome::RequiredDegraded
-            {
-                messages.push(serde_json::json!({
-                    "role": "system",
-                    "content": "Required proactive web research was unavailable or unsuccessful. Answer only from local context, say that current web information could not be verified, and do not claim freshness or successful browsing."
-                }));
-            }
-            tracing::debug!(
-                executed_tool_calls = planning_result.executed_tool_calls,
-                successful_tool_names = ?planning_result.successful_tool_names,
-                required_outcome = ?required_outcome,
-                turn_origin = ?turn_context.origin,
-                "Governed dialogue planning completed; starting final response stream"
-            );
-
-            let mut stream = stream_agent_chat_with_route(
-                &config,
-                &self.clients,
-                &prompt.system_prompt,
-                &messages,
-                active_model_route.as_deref(),
-            )
-            .await?;
             let mut parser = BilingualStreamParser::new();
             let mut ja_accum = String::new();
             let mut zh_accum = String::new();
+            let use_streaming_tool_loop =
+                crate::service::dialogue::chat_runner::should_use_streaming_tool_loop(
+                    &config,
+                    active_model_route.as_deref(),
+                    tool_schemas,
+                    required_first_tool,
+                );
 
-            while let Some(chunk) = stream.next().await {
-                if self.is_cancelled() {
-                    event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
-                        text: "cancelled".into(),
-                    }));
-                    event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
-                    return Ok(());
-                }
-                match chunk {
-                    Ok(text) => {
-                        for (event_type, event_text) in parser.add_chunk(&text) {
-                            match event_type.as_str() {
-                                "mood" => {
-                                    event_bus.emit(AppEvent::Dialogue(
-                                        BusDialogueEvent::MoodChanged {
-                                            mood: event_text,
-                                            intimacy: 0.0,
-                                        },
-                                    ));
-                                }
-                                "action" => {
-                                    event_bus.emit(AppEvent::Dialogue(
-                                        BusDialogueEvent::ActionChanged { action: event_text },
-                                    ));
-                                }
-                                "zh_token" => {
-                                    zh_accum.push_str(&event_text);
-                                    event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
-                                        text: event_text,
-                                    }));
-                                }
-                                "ja_sentence" => {
-                                    ja_accum.push_str(&event_text);
-                                    event_bus.emit(AppEvent::Dialogue(
-                                        BusDialogueEvent::JaSentence { text: event_text },
-                                    ));
-                                }
-                                _ => {}
-                            }
-                        }
+            let planning_result = if use_streaming_tool_loop {
+                tracing::debug!(
+                    turn_origin = ?turn_context.origin,
+                    "Starting provider-opted-in streaming tool loop"
+                );
+                let mut on_content = |text: &str| {
+                    emit_bilingual_stream_chunk(
+                        &mut parser,
+                        &mut ja_accum,
+                        &mut zh_accum,
+                        &event_bus,
+                        text,
+                    );
+                    Ok(())
+                };
+                match crate::service::dialogue::chat_runner::run_agent_streaming_loop(
+                    &config,
+                    &self.clients,
+                    &prompt.system_prompt,
+                    &mut messages,
+                    tool_schemas,
+                    &dispatch,
+                    active_model_route.as_deref(),
+                    turn_budget,
+                    required_first_tool,
+                    &single_use_tools,
+                    &mut on_content,
+                    &|| self.is_cancelled(),
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    Err(_error) if self.is_cancelled() => {
+                        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
+                            text: "cancelled".into(),
+                        }));
+                        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
+                        return Ok(());
                     }
                     Err(error) => {
                         event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
@@ -845,7 +803,88 @@ impl DialogueService {
                         return Err(error);
                     }
                 }
-            }
+            } else {
+                let planning_result = crate::service::dialogue::chat_runner::run_agent_loop(
+                    &config,
+                    &self.clients,
+                    &prompt.system_prompt,
+                    &mut messages,
+                    tool_schemas,
+                    &dispatch,
+                    active_model_route.as_deref(),
+                    turn_budget,
+                    required_first_tool,
+                    &single_use_tools,
+                )
+                .await?;
+
+                // Resolve the required-first-tool outcome before the final
+                // request so a degraded proactive turn cannot claim fresh
+                // information it failed to retrieve.
+                let required_outcome =
+                    crate::service::dialogue::turn_policy::resolve_required_tool_outcome(
+                        turn_context.tool_policy.as_ref(),
+                        &planning_result.successful_tool_names,
+                    );
+                if required_outcome
+                    == crate::service::dialogue::turn_policy::RequiredToolOutcome::RequiredDegraded
+                {
+                    messages.push(serde_json::json!({
+                        "role": "system",
+                        "content": "Required proactive web research was unavailable or unsuccessful. Answer only from local context, say that current web information could not be verified, and do not claim freshness or successful browsing."
+                    }));
+                }
+
+                let mut stream = stream_agent_chat_with_route(
+                    &config,
+                    &self.clients,
+                    &prompt.system_prompt,
+                    &messages,
+                    active_model_route.as_deref(),
+                )
+                .await?;
+                while let Some(chunk) = stream.next().await {
+                    if self.is_cancelled() {
+                        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
+                            text: "cancelled".into(),
+                        }));
+                        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
+                        return Ok(());
+                    }
+                    match chunk {
+                        Ok(text) => emit_bilingual_stream_chunk(
+                            &mut parser,
+                            &mut ja_accum,
+                            &mut zh_accum,
+                            &event_bus,
+                            &text,
+                        ),
+                        Err(error) => {
+                            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
+                                text: error.to_string(),
+                            }));
+                            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
+                            return Err(error);
+                        }
+                    }
+                }
+                planning_result
+            };
+
+            let tool_executed = !planning_result.executed_tool_names.is_empty();
+            let required_outcome =
+                crate::service::dialogue::turn_policy::resolve_required_tool_outcome(
+                    turn_context.tool_policy.as_ref(),
+                    &planning_result.successful_tool_names,
+                );
+            tracing::debug!(
+                streaming_tool_loop = use_streaming_tool_loop,
+                executed_tool_calls = planning_result.executed_tool_calls,
+                successful_tool_names = ?planning_result.successful_tool_names,
+                required_outcome = ?required_outcome,
+                turn_origin = ?turn_context.origin,
+                "Governed dialogue response stream completed"
+            );
 
             for (event_type, event_text) in parser.finalize() {
                 match event_type.as_str() {
@@ -1086,6 +1125,43 @@ fn extract_custom_agent_reply(response: &serde_json::Value) -> String {
 impl AppObject for DialogueService {
     fn metadata(&self) -> &ObjectMetadata {
         &self.metadata
+    }
+}
+
+fn emit_bilingual_stream_chunk(
+    parser: &mut BilingualStreamParser,
+    ja_accum: &mut String,
+    zh_accum: &mut String,
+    event_bus: &EventBus,
+    text: &str,
+) {
+    for (event_type, event_text) in parser.add_chunk(text) {
+        match event_type.as_str() {
+            "mood" => {
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::MoodChanged {
+                    mood: event_text,
+                    intimacy: 0.0,
+                }));
+            }
+            "action" => {
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
+                    action: event_text,
+                }));
+            }
+            "zh_token" => {
+                zh_accum.push_str(&event_text);
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
+                    text: event_text,
+                }));
+            }
+            "ja_sentence" => {
+                ja_accum.push_str(&event_text);
+                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
+                    text: event_text,
+                }));
+            }
+            _ => {}
+        }
     }
 }
 

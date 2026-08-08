@@ -7,8 +7,9 @@
 //!
 //! The runtime owns one **agent loop**: present tools to the LLM, execute
 //! tool calls, feed results back, repeat until done or budget exhausted.
-//! After the loop, the caller invokes the LLM one more time to produce the
-//! final streaming text response.
+//! The established non-streaming planner leaves final rendering to its
+//! caller. Explicitly compatible routes may instead use the streaming loop,
+//! where a content-only first response is already the final answer.
 //!
 //! ## Budget Layering
 //!
@@ -37,13 +38,15 @@
 //! // Then call the LLM for the final text response.
 //! ```
 
+mod streaming;
+
 use std::collections::HashMap;
 use std::time::Instant;
 
 use futures::future::BoxFuture;
 use serde_json::Value;
 
-use crate::infra::loader::config::RuntimeConfig;
+use crate::infra::loader::config::{ModelRoute, RuntimeConfig};
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::service::dialogue::chat_runner::{
     budget_exhausted, forced_tool_choice, normalized_tool_name, single_use_tool_already_executed,
@@ -65,6 +68,31 @@ fn append_skipped_tool_results(messages: &mut Vec<Value>, tool_calls: &[Value], 
             "tool_call_id": tool_call["id"],
             "content": reason,
         }));
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolBatchOutcome {
+    Continue,
+    Stop,
+}
+
+fn resolve_model_route<'a>(config: &'a RuntimeConfig, model_route: Option<&str>) -> &'a ModelRoute {
+    match model_route.unwrap_or("reason_primary") {
+        "reason_primary" => &config.reason_primary,
+        "reason_backup" => &config.reason_backup,
+        "vision_primary" => {
+            tracing::warn!(
+                "vision_primary route not supported for agent loop; falling back to reason_primary"
+            );
+            &config.reason_primary
+        }
+        unknown => {
+            tracing::warn!(
+                "Unknown model_route '{unknown}' in AgentRuntime; falling back to reason_primary"
+            );
+            &config.reason_primary
+        }
     }
 }
 
@@ -151,6 +179,85 @@ impl AgentRuntime {
         }
     }
 
+    async fn execute_tool_batch(
+        &mut self,
+        messages: &mut Vec<Value>,
+        tool_calls: &[Value],
+        dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
+    ) -> ToolBatchOutcome {
+        for (index, tool_call) in tool_calls.iter().enumerate() {
+            if self.is_budget_exhausted() || self.is_iteration_ceiling_reached() {
+                append_skipped_tool_results(
+                    messages,
+                    &tool_calls[index..],
+                    "Tool call skipped: agent tool-call budget exhausted.",
+                );
+                break;
+            }
+
+            let function = &tool_call["function"];
+            let name = function["name"].as_str().unwrap_or("");
+            let arguments = function["arguments"].as_str().unwrap_or("{}");
+
+            if self.executed_tool_calls == 0 {
+                if let Some(required) = &self.required_first_tool {
+                    if !tool_name_matches(name, required) {
+                        self.executed_tool_calls += 1;
+                        messages.push(serde_json::json!({
+                            "role": "tool",
+                            "tool_call_id": tool_call["id"],
+                            "content": format!(
+                                "Tool policy rejected '{name}': the first tool must be '{}'.",
+                                normalized_tool_name(required)
+                            ),
+                        }));
+                        tracing::warn!(
+                            "Agent loop: first tool '{name}' did not match required '{required}', \
+                             returning degraded result"
+                        );
+                        append_skipped_tool_results(
+                            messages,
+                            &tool_calls[index + 1..],
+                            "Tool call skipped: planning stopped after a required-first-tool policy rejection.",
+                        );
+                        return ToolBatchOutcome::Stop;
+                    }
+                }
+            }
+
+            if single_use_tool_already_executed(
+                name,
+                &self.single_use_tools,
+                &self.executed_tool_names,
+            ) {
+                self.executed_tool_calls += 1;
+                messages.push(serde_json::json!({
+                    "role": "tool",
+                    "tool_call_id": tool_call["id"],
+                    "content": format!(
+                        "Tool policy rejected repeated single-use tool '{}'.",
+                        normalized_tool_name(name)
+                    ),
+                }));
+                continue;
+            }
+
+            let tool_result = dispatch_tool(name, arguments).await;
+            if tool_result_succeeded(name, &tool_result) {
+                self.record_success(name);
+            } else {
+                self.record_failure(name);
+            }
+
+            messages.push(serde_json::json!({
+                "role": "tool",
+                "tool_call_id": tool_call["id"],
+                "content": tool_result,
+            }));
+        }
+        ToolBatchOutcome::Continue
+    }
+
     /// Run the agent loop.
     ///
     /// Presents `tools` to the LLM via `client`, executes returned tool calls
@@ -175,23 +282,7 @@ impl AgentRuntime {
     ) -> Result<ToolPlanningResult> {
         self.start_time = Some(Instant::now());
 
-        // Resolve model route
-        let route = match model_route.unwrap_or("reason_primary") {
-            "reason_primary" => &config.reason_primary,
-            "reason_backup" => &config.reason_backup,
-            "vision_primary" => {
-                tracing::warn!(
-                    "vision_primary route not supported for agent loop; falling back to reason_primary"
-                );
-                &config.reason_primary
-            }
-            unknown => {
-                tracing::warn!(
-                    "Unknown model_route '{unknown}' in AgentRuntime; falling back to reason_primary"
-                );
-                &config.reason_primary
-            }
-        };
+        let route = resolve_model_route(config, model_route);
 
         let client = clients.get(&route.provider).ok_or_else(|| {
             crate::AppError::NotFound(format!(
@@ -263,81 +354,12 @@ impl AgentRuntime {
 
             // Append the assistant message with tool calls
             messages.push(message);
-
-            // Process each tool call
-            for (index, tc) in tool_calls.iter().enumerate() {
-                if self.is_budget_exhausted() || self.is_iteration_ceiling_reached() {
-                    append_skipped_tool_results(
-                        messages,
-                        &tool_calls[index..],
-                        "Tool call skipped: agent tool-call budget exhausted.",
-                    );
-                    break;
-                }
-
-                let func = &tc["function"];
-                let name = func["name"].as_str().unwrap_or("");
-                let args = func["arguments"].as_str().unwrap_or("{}");
-
-                // Required-first-tool enforcement (first call only)
-                if self.executed_tool_calls == 0 {
-                    if let Some(required) = &self.required_first_tool {
-                        if !tool_name_matches(name, required) {
-                            self.executed_tool_calls += 1;
-                            messages.push(serde_json::json!({
-                                "role": "tool",
-                                "tool_call_id": tc["id"],
-                                "content": format!(
-                                    "Tool policy rejected '{name}': the first tool must be '{}'.",
-                                    normalized_tool_name(required)
-                                ),
-                            }));
-                            tracing::warn!(
-                                "Agent loop: first tool '{name}' did not match required '{required}', \
-                                 returning degraded result"
-                            );
-                            append_skipped_tool_results(
-                                messages,
-                                &tool_calls[index + 1..],
-                                "Tool call skipped: planning stopped after a required-first-tool policy rejection.",
-                            );
-                            return Ok(self.build_result());
-                        }
-                    }
-                }
-
-                // Single-use tool deduplication
-                if single_use_tool_already_executed(
-                    name,
-                    &self.single_use_tools,
-                    &self.executed_tool_names,
-                ) {
-                    self.executed_tool_calls += 1;
-                    messages.push(serde_json::json!({
-                        "role": "tool",
-                        "tool_call_id": tc["id"],
-                        "content": format!(
-                            "Tool policy rejected repeated single-use tool '{}'.",
-                            normalized_tool_name(name)
-                        ),
-                    }));
-                    continue;
-                }
-
-                // Dispatch the tool call
-                let tool_result = dispatch_tool(name, args).await;
-
-                if tool_result_succeeded(name, &tool_result) {
-                    self.record_success(name);
-                } else {
-                    self.record_failure(name);
-                }
-
-                messages.push(serde_json::json!({
-                    "role": "tool",
-                    "tool_call_id": tc["id"],
-                    "content": tool_result,
-                }));
+            if self
+                .execute_tool_batch(messages, tool_calls, dispatch_tool)
+                .await
+                == ToolBatchOutcome::Stop
+            {
+                return Ok(self.build_result());
             }
         }
 
