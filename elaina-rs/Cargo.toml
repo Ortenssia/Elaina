@@ -3,14 +3,6 @@ resolver = "2"
 members = [
     "crates/core",
     "crates/tauri",
-    "crates/render-protocol",
-    "crates/renderer",
-    "crates/renderer-app",
-    "crates/render-bundle",
-]
-default-members = [
-    "crates/core",
-    "crates/tauri",
 ]
 
 [profile.release]

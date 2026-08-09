@@ -2,7 +2,6 @@ import { useCallback, useMemo, useState } from "react";
 import { calculateCapabilityBubblePositions } from "../Service/capabilityBubbleLayout";
 import CapabilityBubble, { type CapabilityBubbleData } from "./CapabilityBubble";
 
-export type { CapabilityBubbleData as ActiveBubble };
 
 interface CapabilityBubbleContainerProps {
   activeCapabilities: Map<string, CapabilityBubbleData>;

@@ -2,7 +2,7 @@ import type { SettingsTab } from "../../Service/settingsTypes";
 
 // ── Tab visibility policy ───────────────────────────────────────────
 
-export type TabVisibility = "default" | "advanced";
+type TabVisibility = "default" | "advanced";
 
 // ── Tab metadata ────────────────────────────────────────────────────
 
@@ -176,29 +176,3 @@ export const ADVANCED_CHAPTER: ChapterDefinition = {
   hint: "系统、Lumos 与编程",
   tabs: ["system", "coding"],
 };
-
-// ── Helpers ─────────────────────────────────────────────────────────
-
-/**
- * Get the list of chapters to display based on developer mode.
- */
-export function getVisibleChapters(developerMode: boolean): ChapterDefinition[] {
-  if (developerMode) {
-    return [...DEFAULT_CHAPTERS, ADVANCED_CHAPTER];
-  }
-  return DEFAULT_CHAPTERS;
-}
-
-/**
- * Get the default landing tab.
- */
-export function getDefaultTab(): SettingsTab {
-  return "wardrobe";
-}
-
-/**
- * Look up tab definition by key.
- */
-export function getTabDefinition(tab: SettingsTab): TabDefinition {
-  return TAB_DEFINITIONS[tab];
-}

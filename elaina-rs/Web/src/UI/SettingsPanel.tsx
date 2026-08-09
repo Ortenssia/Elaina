@@ -37,7 +37,7 @@ import { useNavigationConfig } from "./Settings/useNavigationConfig";
 
 // ── Shared data types (exported for the binding layer) ───────────────
 
-export interface MemoryCounts {
+interface MemoryCounts {
   dialogue_history: number;
   user_facts: number;
   episodic_milestones: number;
@@ -47,7 +47,7 @@ export interface MemoryCounts {
   security_grants?: number;
 }
 
-export interface LoreEntry {
+interface LoreEntry {
   key: string;
   value: string;
   is_active: boolean;
@@ -61,7 +61,7 @@ export interface LoreEntry {
   case_sensitive: boolean;
 }
 
-export interface SkinOption {
+interface SkinOption {
   name: string;
   path: string;
 }

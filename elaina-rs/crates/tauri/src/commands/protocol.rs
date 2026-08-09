@@ -184,12 +184,7 @@ pub(crate) fn sync_app_context_config(state: &ManagedAppState) -> Result<(), Str
         &elaina_core::infra::loader::paths::get_config_dir(),
     )
     .map_err(|e| e.to_string())?;
-    #[cfg(feature = "native-renderer")]
-    let committed_layout = new_config.companion.presentation_layout.clone();
-
     let state = state.lock().map_err(|e| format!("Lock poisoned: {e}"))?;
-    #[cfg(feature = "native-renderer")]
-    let mut state = state;
     {
         if let Some(ctx) = state.app_context.as_ref() {
             let mut guard = ctx
@@ -200,29 +195,6 @@ pub(crate) fn sync_app_context_config(state: &ManagedAppState) -> Result<(), Str
         }
     }
 
-    #[cfg(feature = "native-renderer")]
-    if state.presentation_layout != committed_layout {
-        let fallback_window = state
-            .renderer_scene_state
-            .snapshot()
-            .map(|snapshot| snapshot.window)
-            .unwrap_or_else(|| {
-                crate::renderer_supervisor::initial_native_window_snapshot("overlay", None)
-            });
-        let protocol_layout = crate::renderer_supervisor::presentation_layout_snapshot(
-            &committed_layout,
-            &fallback_window,
-        );
-        state.presentation_layout = committed_layout;
-        state
-            .renderer_scene_state
-            .update_presentation_layout(protocol_layout.clone());
-        state
-            .renderer_command_bus
-            .send(elaina_render_protocol::Command::SetPresentationLayout(
-                protocol_layout,
-            ));
-    }
     Ok(())
 }
 

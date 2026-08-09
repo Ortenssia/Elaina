@@ -256,11 +256,6 @@ export function getRandomOpening(): Opening {
   return pick(cachedPool!);
 }
 
-/** 直接获取全部权威静态句（不需要模板的场合） */
-export function getAuthoritativeOpenings(): Opening[] {
-  return authoritativeOpenings;
-}
-
 /** 查一句匹配的权威句（按中文前10字），用于 prechosenLine 匹配 */
 export function findAuthoritativeMatch(prechosenLine: string): Opening | undefined {
   return authoritativeOpenings.find(

@@ -57,7 +57,7 @@ export interface RendererProps {
 
 // ── Component ────────────────────────────────────────────────────
 
-export function StardustActivityPanel({
+function StardustActivityPanel({
   instanceId,
   participantId,
   isObserver = false,

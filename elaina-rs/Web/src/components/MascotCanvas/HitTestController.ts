@@ -8,7 +8,7 @@ export interface RenderedLayer {
 }
 
 // Helper to read pixel alpha from source image using a persistent offscreen canvas
-export function getPixelAlpha(
+function getPixelAlpha(
   img: HTMLImageElement,
   lx: number,
   ly: number,
@@ -35,7 +35,7 @@ export function getPixelAlpha(
   return data[3];
 }
 
-export function isLayerHit(
+function isLayerHit(
   img: HTMLImageElement,
   lx: number,
   ly: number,
@@ -50,7 +50,7 @@ export function isLayerHit(
   }
 }
 
-export function pickLayerAtPoint(
+function pickLayerAtPoint(
   clickX: number,
   clickY: number,
   renderedLayers: RenderedLayer[],
@@ -72,7 +72,7 @@ export function pickLayerAtPoint(
   return null;
 }
 
-export function semanticPartFromLayer(layerName: string): string {
+function semanticPartFromLayer(layerName: string): string {
   const name = layerName.toLowerCase().trim();
   if (name.includes("bottomwear") || name.includes("skirt") || name.includes("裙")) {
     return "skirt";
@@ -107,7 +107,7 @@ export function semanticPartFromLayer(layerName: string): string {
   return name;
 }
 
-export function semanticPartFromPoint(clickX: number, clickY: number, renderedLayers: RenderedLayer[]): string | null {
+function semanticPartFromPoint(clickX: number, clickY: number, renderedLayers: RenderedLayer[]): string | null {
   if (renderedLayers.length === 0) return null;
 
   const bounds = renderedLayers.reduce(

@@ -1,6 +1,5 @@
 import { listen as tauriListen, type EventCallback, type UnlistenFn } from "@tauri-apps/api/event";
 import { commandBus } from "./commandBus";
-import type { CompanionPresentationLayout } from "./commandBus";
 import type { TtsActivationState } from "./tts";
 
 const waitForEventRegistrationTurn = () =>
@@ -70,7 +69,7 @@ export interface ObjectEventEnvelope {
   timestamp: string;
 }
 
-export interface SemanticEventPayload {
+interface SemanticEventPayload {
   event_type:
     | "message_raw_received"
     | "reply_parsed"
@@ -140,20 +139,6 @@ export const listenForSkinChanges = (handler: (path: string, isPreview: boolean)
     const path = String(data.path ?? "");
     const isPreview = data.is_preview === true;
     if (path) handler(path, isPreview);
-  });
-
-export const listenForPresentationLayoutChanges = (
-  handler: (layout: CompanionPresentationLayout) => void,
-) =>
-  safeListen("ui-event", (event) => {
-    const payload = parsePayload(event.payload);
-    if (!payload || typeof payload !== "object" || !("PresentationLayoutChanged" in payload)) {
-      return;
-    }
-    const data = payload.PresentationLayoutChanged as {
-      layout?: CompanionPresentationLayout;
-    };
-    if (data.layout) handler(data.layout);
   });
 
 export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers) => {

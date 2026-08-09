@@ -2,12 +2,12 @@ import { useState, useEffect, useMemo } from "react";
 import type { SettingsTab } from "../../Service/settingsTypes";
 import { DEFAULT_CHAPTERS, ADVANCED_CHAPTER, TAB_DEFINITIONS, type TabDefinition } from "./settingsNavigation";
 
-export interface CustomTabDefinition {
+interface CustomTabDefinition {
   key: SettingsTab;
   customLabel: string;
 }
 
-export interface CustomChapterDefinition {
+interface CustomChapterDefinition {
   id: string; // Unique identifier for the chapter
   customTitle: string;
   tabs: SettingsTab[];

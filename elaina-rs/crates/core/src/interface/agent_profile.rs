@@ -1,10 +1,7 @@
-use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-
 use crate::{AppError, Result};
+use serde::{Deserialize, Serialize};
 
 const AGENT_PRINCIPAL_PREFIX: &str = "agent.";
-const DEFAULT_AGENT_PROFILE_ID: &str = "agent.elaina.default";
 
 /// Stable profile contract used for capability exposure and audited identity.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,39 +78,4 @@ pub trait AgentProfileStore: Send + Sync {
         }
         Ok(())
     }
-}
-
-/// Import a legacy batch without permitting replacement of an existing or
-/// built-in principal. All identities are validated before the first write.
-pub fn merge_legacy_agent_profiles(
-    store: &dyn AgentProfileStore,
-    profiles: Vec<AgentProfile>,
-) -> Result<()> {
-    let mut incoming_ids = HashSet::new();
-    for profile in &profiles {
-        profile.validated_command_source()?;
-        if !incoming_ids.insert(profile.id.clone()) {
-            return Err(AppError::Conflict {
-                code: "agent_profile.duplicate_id".into(),
-                message: format!(
-                    "Legacy agent profile batch contains duplicate id '{}'",
-                    profile.id
-                ),
-                details: serde_json::json!({ "id": profile.id }),
-            });
-        }
-    }
-
-    let mut existing_ids = store
-        .list()?
-        .into_iter()
-        .map(|profile| profile.id)
-        .collect::<HashSet<_>>();
-    existing_ids.insert(DEFAULT_AGENT_PROFILE_ID.into());
-    for profile in profiles {
-        if existing_ids.insert(profile.id.clone()) {
-            store.upsert(profile)?;
-        }
-    }
-    Ok(())
 }

@@ -75,7 +75,7 @@ export interface ProviderConfig {
 
 export type ProactiveTopicResearchMode = "off" | "search_only" | "search_and_read";
 
-export interface ProactiveTopicResearchConfig {
+interface ProactiveTopicResearchConfig {
   mode: ProactiveTopicResearchMode;
   max_tool_calls: number;
 }
@@ -91,7 +91,7 @@ export interface RpDirectorSettings {
   allowUserActions: boolean;
 }
 
-export interface RpConfig {
+interface RpConfig {
   defaultMode: RpMode;
   director: RpDirectorSettings;
   maxBeats: number;
@@ -133,7 +133,6 @@ export interface CompanionConfig {
   display_emotion_decoration?: boolean;
   emotion_decoration_style?: EmotionDecorationStyle;
   tts_cross_engine_fallback?: boolean;
-  renderer_backend?: "web_canvas" | "native_wgpu";
   mascot_render_scale?: number;
   roast: {
     intervalMinutes: number;
@@ -143,7 +142,7 @@ export interface CompanionConfig {
   rp?: RpConfig;
 }
 
-export interface MemoryConfig {
+interface MemoryConfig {
   contextWindowTokens: number;
   reservedOutputTokens: number;
   systemPromptTokens: number;
@@ -279,11 +278,6 @@ export function ttsSpeechLanguageLabel(language?: string) {
   return "日语";
 }
 
-export function interactionLanguageLabel(language?: string) {
-  const option = INTERACTION_LANGUAGE_OPTIONS.find((item) => item.value === language);
-  return option?.label ?? "中文";
-}
-
 export function normalizeMascotRenderScale(value?: number) {
   if (typeof value !== "number" || !Number.isFinite(value)) return 2;
   return Math.min(3, Math.max(2, value));
@@ -387,7 +381,7 @@ export function sovitsWeightOptions(modelOptions: string[]): string[] {
   return Array.from(set);
 }
 
-export interface TtsProviderCapability {
+interface TtsProviderCapability {
   id: string;
   label: string;
   supported_languages: string[];
@@ -400,7 +394,7 @@ export interface TtsProviderCapability {
   supports_cancellation: boolean;
 }
 
-export interface TtsProviderRuntimeStatus {
+interface TtsProviderRuntimeStatus {
   id: string;
   online: boolean;
   process_status: string;

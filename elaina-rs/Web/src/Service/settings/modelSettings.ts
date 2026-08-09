@@ -29,13 +29,13 @@ export const MODEL_PRESETS: Record<string, string[]> = {
   ...TTS_MODEL_PRESETS,
 };
 
-export const MODEL_PRESET_ALIASES: Record<string, string> = {
+const MODEL_PRESET_ALIASES: Record<string, string> = {
   MainmodelAPI: "DeepSeek",
   MultimodelAPI: "Bailian",
   SpeechAPI: "Alibaba Cloud",
 };
 
-export const resolveModelPresets = (providerName: string): string[] => {
+const resolveModelPresets = (providerName: string): string[] => {
   const direct = MODEL_PRESETS[providerName];
   if (direct) return [...direct];
   const aliasTarget = MODEL_PRESET_ALIASES[providerName];

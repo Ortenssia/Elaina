@@ -14,8 +14,6 @@ use tokio::sync::broadcast;
 
 mod commands;
 pub mod mobile_server;
-#[cfg(feature = "native-renderer")]
-pub mod renderer_supervisor;
 pub mod window_manager;
 
 pub struct AppState {
@@ -24,12 +22,6 @@ pub struct AppState {
     pub window_manager: Option<Arc<window_manager::WindowManager>>,
     pub last_pointer_position: Option<(i32, i32)>,
     pub last_user_activity_at: std::time::Instant,
-    #[cfg(feature = "native-renderer")]
-    pub renderer_command_bus: renderer_supervisor::RendererCommandBus,
-    #[cfg(feature = "native-renderer")]
-    pub renderer_scene_state: renderer_supervisor::RendererSceneState,
-    #[cfg(feature = "native-renderer")]
-    pub presentation_layout: elaina_core::interface::CompanionPresentationLayout,
 }
 
 pub type ManagedAppState = Mutex<AppState>;
@@ -510,33 +502,9 @@ pub fn run() {
             window_manager: None,
             last_pointer_position: None,
             last_user_activity_at: std::time::Instant::now(),
-            #[cfg(feature = "native-renderer")]
-            renderer_command_bus: renderer_supervisor::RendererCommandBus::new(),
-            #[cfg(feature = "native-renderer")]
-            renderer_scene_state: renderer_supervisor::RendererSceneState::default(),
-            #[cfg(feature = "native-renderer")]
-            presentation_layout: Default::default(),
         }))
         .setup(move |app| {
             let app_handle = app.handle().clone();
-            #[cfg(feature = "native-renderer")]
-            let renderer_command_bus = app_handle
-                .state::<ManagedAppState>()
-                .lock()
-                .expect("app state lock")
-                .renderer_command_bus
-                .clone();
-            #[cfg(feature = "native-renderer")]
-            let renderer_command_bus_for_supervisor = renderer_command_bus.clone();
-            #[cfg(feature = "native-renderer")]
-            let renderer_command_bus_for_events = renderer_command_bus;
-            #[cfg(feature = "native-renderer")]
-            let renderer_scene_state = app_handle
-                .state::<ManagedAppState>()
-                .lock()
-                .expect("app state lock")
-                .renderer_scene_state
-                .clone();
 
             if let Err(error) = app
                 .asset_protocol_scope()
@@ -570,11 +538,6 @@ pub fn run() {
                             let state = app_handle.state::<ManagedAppState>();
                             if let Ok(mut s) = state.lock() {
                                 s.app_context = Some(ctx.clone());
-                                #[cfg(feature = "native-renderer")]
-                                {
-                                    s.presentation_layout =
-                                        ctx.runtime.config.companion.presentation_layout.clone();
-                                }
                             }
                             tracing::info!("Bootstrap complete");
 
@@ -586,78 +549,6 @@ pub fn run() {
                             start_scheduler_loop(scheduler_runtime, app_handle.clone());
 
                             let config = &ctx.runtime.config;
-
-                            #[cfg(feature = "native-renderer")]
-                            if config.companion.native_renderer_selected() {
-                                match elaina_core::renderer::resource::load_mascot_layout(
-                                    &config.companion.skin,
-                                ) {
-                                    Ok(layout) => {
-                                        let supervisor_config =
-                                            renderer_supervisor::SupervisorConfig {
-                                                backend:
-                                                    renderer_supervisor::RendererBackend::NativeWgpu,
-                                                ..Default::default()
-                                            };
-                                        let native_window_snapshot =
-                                            renderer_supervisor::initial_native_window_snapshot(
-                                                native_window_mode(),
-                                                app_handle
-                                                    .primary_monitor()
-                                                    .ok()
-                                                    .flatten()
-                                                    .map(|monitor| {
-                                                        let work_area = monitor.work_area();
-                                                        (
-                                                            work_area.position.x,
-                                                            work_area.position.y,
-                                                            work_area.size.width,
-                                                            work_area.size.height,
-                                                        )
-                                                    }),
-                                            );
-                                        let presentation_layout =
-                                            renderer_supervisor::presentation_layout_snapshot(
-                                                &config.companion.presentation_layout,
-                                                &native_window_snapshot,
-                                            );
-                                        let scene_snapshot =
-                                            elaina_render_protocol::snapshot::SceneSnapshot {
-                                                session_id: config
-                                                    .companion
-                                                    .session_id
-                                                    .clone(),
-                                                sequence: 1,
-                                                character:
-                                                    elaina_render_protocol::snapshot::CharacterSnapshot {
-                                                        bundle_root: layout.cache_dir,
-                                                        outfit_id: config.companion.skin.clone(),
-                                                        mood: "Normal".into(),
-                                                        visible: true,
-                                                    },
-                                                window: presentation_layout.window.clone(),
-                                                presentation_layout: Some(presentation_layout),
-                                                speech: None,
-                                            };
-                                        renderer_scene_state.replace(scene_snapshot);
-                                        tauri::async_runtime::spawn(
-                                            renderer_supervisor::supervise_native_window(
-                                                supervisor_config,
-                                                get_project_root(),
-                                                renderer_scene_state.clone(),
-                                                app_handle.clone(),
-                                                renderer_command_bus_for_supervisor.clone(),
-                                            ),
-                                        );
-                                    }
-                                    Err(error) => {
-                                        tracing::error!(
-                                            %error,
-                                            "native renderer selected but current skin cache could not be resolved"
-                                        );
-                                    }
-                                }
-                            }
 
                             // Handle Linux window modes on startup
                             if let Some(window) = app_handle.get_webview_window("main") {
@@ -696,10 +587,8 @@ pub fn run() {
                                 }
                             }
 
-                            // Keep the Web control shell interactive in every
-                            // renderer mode. In native mode the legacy mascot is
-                            // not mounted, so this loop only owns Web UI regions
-                            // while transparent empty space remains click-through.
+                            // Keep the Web control shell interactive while
+                            // transparent empty space remains click-through.
                             if let Some(window) = app_handle.get_webview_window("main") {
                                 let app_handle_for_loop = app_handle.clone();
                                 tauri::async_runtime::spawn(async move {
@@ -795,9 +684,6 @@ pub fn run() {
             // Event forwarding
             let mut event_rx = event_bus.subscribe();
             tauri::async_runtime::spawn(async move {
-                #[cfg(feature = "native-renderer")]
-                let mut native_bridge =
-                    renderer_supervisor::NativeRendererEventBridge::new();
                 loop {
                     let event = match event_rx.recv().await {
                         Ok(e) => e,
@@ -807,9 +693,6 @@ pub fn run() {
                         }
                         Err(broadcast::error::RecvError::Closed) => break,
                     };
-
-                    #[cfg(feature = "native-renderer")]
-                    native_bridge.forward(&event, &renderer_command_bus_for_events);
 
                     let (event_type, payload) = match &event {
                         AppEvent::Dialogue(d) => ("dialogue-event", serde_json::to_string(d).ok()),
@@ -854,11 +737,6 @@ pub fn run() {
             commands::status::get_registered_providers,
             commands::status::list_characters,
             commands::status::switch_character,
-            commands::agent::get_agent_profiles,
-            commands::agent::upsert_agent_profile,
-            commands::agent::set_active_agent_profile,
-            commands::agent::delete_agent_profile,
-            commands::agent::migrate_agent_profiles_from_localstorage,
             open_window_cmd,
             close_window_cmd,
             get_system_stats,
@@ -877,20 +755,6 @@ pub fn run() {
                 }
             }
         });
-}
-
-#[cfg(feature = "native-renderer")]
-fn native_window_mode() -> &'static str {
-    if cfg!(target_os = "linux")
-        && (std::env::var("WAYLAND_DISPLAY").is_ok()
-            || std::env::var("XDG_SESSION_TYPE")
-                .map(|value| value.eq_ignore_ascii_case("wayland"))
-                .unwrap_or(false))
-    {
-        "safe_normal"
-    } else {
-        "overlay"
-    }
 }
 
 #[cfg(target_os = "windows")]
@@ -933,14 +797,12 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => {
-                set_native_renderer_visibility(app, true);
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
                     let _ = window.set_focus();
                 }
             }
             "hide" => {
-                set_native_renderer_visibility(app, false);
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }
@@ -959,10 +821,8 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 if let Some(window) = app.get_webview_window("main") {
                     let visible = window.is_visible().unwrap_or(false);
                     if visible {
-                        set_native_renderer_visibility(app, false);
                         let _ = window.hide();
                     } else {
-                        set_native_renderer_visibility(app, true);
                         let _ = window.show();
                         let _ = window.set_focus();
                     }
@@ -973,17 +833,3 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 
     Ok(())
 }
-
-#[cfg(feature = "native-renderer")]
-fn set_native_renderer_visibility(app: &tauri::AppHandle, visible: bool) {
-    if let Ok(state) = app.state::<ManagedAppState>().lock() {
-        state
-            .renderer_command_bus
-            .send(elaina_render_protocol::Command::SetVisibility(
-                elaina_render_protocol::command::SetVisibility { visible },
-            ));
-    }
-}
-
-#[cfg(not(feature = "native-renderer"))]
-fn set_native_renderer_visibility(_app: &tauri::AppHandle, _visible: bool) {}

@@ -7,17 +7,12 @@ import ChatPanel from "./ChatPanel";
 import type { RpInputMode } from "../Service/tts";
 import ControlBar from "./ControlBar";
 import HeaderBadges from "./HeaderBadges";
-import NativePresentationLayoutEditor from "./NativePresentationLayoutEditor";
 import SpeechBubble from "./SpeechBubble";
 import type { CompanionSpeechStopAction } from "./SpeechBubble";
 import UserSpeechBubble from "./UserSpeechBubble";
 import type { TtsServiceStatus } from "../Service/tts";
 import type { MouthSignal } from "../Service/mouthSignal";
 import { useRegisterHitRegion } from "../Renderer/HitRegionRegistry";
-import type {
-  CompanionPresentationLayout,
-  PresentationLayoutPatch,
-} from "../Service/commandBus";
 
 export interface CompanionStageModel {
   hasActiveAudio: boolean;
@@ -42,9 +37,6 @@ export interface CompanionStageModel {
   micActive: boolean;
   motionGroup: string;
   mouthSignal: MouthSignal;
-  nativeRendererActive: boolean;
-  presentationLayout: CompanionPresentationLayout | null;
-  presentationLayoutSaving: boolean;
   showSettings: boolean;
   statusText: string;
   systemNotice: string;
@@ -83,7 +75,6 @@ export interface CompanionStageActions {
   onControlBarHoverChange: (hovered: boolean) => void;
   onQuit: () => void;
   onSelectTtsProvider: (provider: string) => void;
-  onCommitPresentationLayout: (patch: PresentationLayoutPatch) => Promise<void>;
 }
 
 interface CompanionStageProps {
@@ -423,9 +414,6 @@ export default function CompanionStage(props: CompanionStageProps) {
     micActive,
     motionGroup,
     mouthSignal,
-    nativeRendererActive,
-    presentationLayout,
-    presentationLayoutSaving,
     showSettings,
     statusText,
     systemNotice,
@@ -460,7 +448,6 @@ export default function CompanionStage(props: CompanionStageProps) {
     onControlBarHoverChange,
     onQuit,
     onSelectTtsProvider,
-    onCommitPresentationLayout,
   } = actions;
 
   const [layoutOffsets, setLayoutOffsets] = useState<LayoutOffsets>(() => {
@@ -524,12 +511,6 @@ export default function CompanionStage(props: CompanionStageProps) {
   const handleResetLayout = () => {
     setLayoutOffsets({});
     saveLayoutOffsets({});
-    if (nativeRendererActive && presentationLayout) {
-      void onCommitPresentationLayout({
-        character: { offset_x: 0, offset_y: 0, scale_permille: 1000 },
-        bubble: { offset_x: 0, offset_y: 0, max_width: 360 },
-      });
-    }
   };
 
   const getCameraRegions = useCallback(() => {
@@ -562,17 +543,6 @@ export default function CompanionStage(props: CompanionStageProps) {
         </div>
       )}
 
-      {isLayoutEditable
-        && nativeRendererActive
-        && presentationLayout
-        && !mascotOnlyCapture ? (
-          <NativePresentationLayoutEditor
-            layout={presentationLayout}
-            saving={presentationLayoutSaving}
-            onCommitPatch={onCommitPresentationLayout}
-          />
-        ) : null}
-
       {!mascotOnlyCapture && (
       <DraggableWrapper
         id="badges"
@@ -599,7 +569,7 @@ export default function CompanionStage(props: CompanionStageProps) {
       </DraggableWrapper>
       )}
 
-      {!mascotOnlyCapture && !nativeRendererActive && (
+      {!mascotOnlyCapture && (
         <DraggableWrapper
           id="bubble"
           baseRect={baseRects.bubble}
@@ -644,8 +614,7 @@ export default function CompanionStage(props: CompanionStageProps) {
         </div>
       ) : null}
 
-      {!nativeRendererActive && (
-        <DraggableWrapper
+      <DraggableWrapper
           id="mascot"
           baseRect={baseRects.mascot}
           isEditable={isLayoutEditable && !mascotOnlyCapture}
@@ -667,8 +636,7 @@ export default function CompanionStage(props: CompanionStageProps) {
               onPartClick={onMascotPartClick}
             />
           </div>
-        </DraggableWrapper>
-      )}
+      </DraggableWrapper>
 
       {!mascotOnlyCapture && (
         <CapabilityBubbleContainer

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
-import type { RpDirectorSettings, RpInputMode, RpMode, RuntimeConfig, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
+import type { RpDirectorSettings, RpInputMode, RpMode, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
 
 export interface RuntimeStatus {
   intimacy: number;
@@ -49,45 +49,6 @@ export interface SkinCatalog {
   success: boolean;
   skins: SkinInfo[];
   current_skin: string;
-}
-
-export interface PresentationWindowLayout {
-  anchor_x: number | null;
-  anchor_y: number | null;
-  width: number;
-  height: number;
-  mode?: string;
-}
-
-export interface PresentationCharacterLayout {
-  offset_x: number;
-  offset_y: number;
-  scale_permille: number;
-}
-
-export interface PresentationBubbleLayout {
-  offset_x: number;
-  offset_y: number;
-  max_width: number;
-}
-
-export interface CompanionPresentationLayout {
-  revision: number;
-  window: PresentationWindowLayout;
-  character: PresentationCharacterLayout;
-  bubble: PresentationBubbleLayout;
-}
-
-export interface PresentationLayoutEnvelope {
-  schema_id: "elaina.renderer.presentation_layout";
-  schema_version: 1;
-  layout: CompanionPresentationLayout;
-}
-
-export interface PresentationLayoutPatch {
-  window?: Partial<PresentationWindowLayout>;
-  character?: Partial<PresentationCharacterLayout>;
-  bubble?: Partial<PresentationBubbleLayout>;
 }
 
 export interface MemoryCounts {
@@ -1297,26 +1258,6 @@ export const commandBus = {
       id,
     }).then(() => undefined),
 
-  migrateAgentProfilesViaProtocol: (profiles: string) =>
-    dispatchProtocolCommand("runtime.elaina", "settings_write", {
-      action: "migrate_agent_profiles",
-      profiles,
-    }).then(() => undefined),
-
-  // ── Agent Profiles (direct Tauri — compatibility shims) ────────
-
-  getAgentProfiles: () =>
-    invoke<AgentProfile[]>("get_agent_profiles"),
-
-  upsertAgentProfile: (profile: AgentProfile) =>
-    invoke<void>("upsert_agent_profile", { profile }).then(() => undefined),
-
-  deleteAgentProfile: (id: string) =>
-    invoke<void>("delete_agent_profile", { id }).then(() => undefined),
-
-  migrateAgentProfilesFromLocalstorage: (profilesJson: string) =>
-    invoke<void>("migrate_agent_profiles_from_localstorage", { profilesJson }).then(() => undefined),
-
   getStatus: () =>
     dispatchProtocolPayload<RuntimeStatus>(
       "runtime.elaina",
@@ -1348,32 +1289,6 @@ export const commandBus = {
       "runtime.elaina",
       "settings_read",
       { scope: "skins" },
-    ),
-
-  getPresentationLayout: () =>
-    dispatchProtocolPayload<PresentationLayoutEnvelope>(
-      "runtime.elaina",
-      "settings_read",
-      { scope: "companion_presentation_layout" },
-    ),
-
-  commitPresentationLayout: (
-    baseRevision: number,
-    layout: CompanionPresentationLayout,
-    interactionId: string,
-  ) =>
-    dispatchProtocolPayload<PresentationLayoutEnvelope>(
-      "runtime.elaina",
-      "settings_write",
-      {
-        action: "commit_companion_presentation_layout",
-        schema_id: "elaina.renderer.presentation_layout",
-        schema_version: 1,
-        base_revision: baseRevision,
-        source: "ui.frontend",
-        interaction_id: interactionId,
-        layout,
-      },
     ),
 
   setSkin: (skinPath: string) =>
@@ -1554,7 +1469,7 @@ export const commandBus = {
     dispatchProtocolCommand("service.tts", "speech_service_start_all", {}).then(() => undefined),
 
   activateTtsProvider: (provider: string, model: string, voice_language: string) =>
-    dispatchProtocolPayload<import("./tts").TtsActivationResult>(
+    dispatchProtocolPayload<TtsActivationResult>(
       "service.tts",
       "speech_service_activate",
       { provider, model, voice_language },

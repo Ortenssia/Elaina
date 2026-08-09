@@ -6,7 +6,7 @@ import {
 import type { ClearScopes, NewLoreDraft } from "../settingsTypes";
 import type { SettingsRuntimeController } from "./settingsControllerTypes";
 
-export const createDefaultClearScopes = (): ClearScopes => ({
+const createDefaultClearScopes = (): ClearScopes => ({
   dialogue_history: true,
   user_facts: true,
   episodic_milestones: true,
@@ -14,7 +14,7 @@ export const createDefaultClearScopes = (): ClearScopes => ({
   reset_character_state: true,
 });
 
-export const createEmptyLoreDraft = (): NewLoreDraft => ({
+const createEmptyLoreDraft = (): NewLoreDraft => ({
   key: "",
   value: "",
   secondary_keys: "",

@@ -6,7 +6,7 @@ import type {
 import type { RuntimeSnapshotUpdate } from "../runtimeSnapshot";
 import type { RuntimeConfig, TtsServiceStatus } from "../tts";
 
-export interface SettingsRuntimeSnapshot {
+interface SettingsRuntimeSnapshot {
   runtimeConfig: RuntimeConfig | null;
   selectedSkinPath: string;
 }

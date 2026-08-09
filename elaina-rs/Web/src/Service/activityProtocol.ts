@@ -9,11 +9,11 @@ import { dispatchProtocolCommand, dispatchProtocolPayload } from "./commandBus";
 
 // ── Identity types ───────────────────────────────────────────────
 
-export type ActivityInstanceId = string;
-export type BranchId = string;
-export type ParticipantId = string;
-export type ActionWindowId = string;
-export type ActionId = string;
+type ActivityInstanceId = string;
+type BranchId = string;
+type ParticipantId = string;
+type ActionWindowId = string;
+type ActionId = string;
 
 // ── Lifecycle ────────────────────────────────────────────────────
 
@@ -28,7 +28,7 @@ export type ActivityLifecycleState =
 
 // ── Participants ─────────────────────────────────────────────────
 
-export interface ParticipantView {
+interface ParticipantView {
   id: ParticipantId;
   display_name: string;
   controller_kind: "human" | "llm" | "none" | "scripted";
@@ -36,7 +36,7 @@ export interface ParticipantView {
   team?: string | null;
 }
 
-export interface ObserverView {
+interface ObserverView {
   id: ParticipantId;
   display_name: string;
 }
@@ -49,9 +49,9 @@ export interface ActionSchemaView {
   payload_schema: unknown;
 }
 
-export type WindowMode = "sequential" | "simultaneous_sealed" | "reaction";
+type WindowMode = "sequential" | "simultaneous_sealed" | "reaction";
 
-export interface ActionWindowView {
+interface ActionWindowView {
   id: ActionWindowId;
   mode: WindowMode;
   participants: ParticipantId[];
@@ -68,16 +68,9 @@ export interface ActionIntentPayload {
   expected_state_hash?: string;
 }
 
-export interface ValidatedActionView {
-  id: ActionId;
-  schema_id: string;
-  actor: ParticipantId;
-  logical_time: number;
-}
-
 // ── Event projections ────────────────────────────────────────────
 
-export interface CartridgeEventView {
+interface CartridgeEventView {
   kind: string;
   payload: unknown;
 }
@@ -121,7 +114,7 @@ export interface ActivityTurnStatus {
   last_resolution?: string | null;
 }
 
-export interface ActivityControllerFault {
+interface ActivityControllerFault {
   participant_id: ParticipantId;
   stage?: "provider" | "parse" | "schema" | "rule" | "limit" | "unknown" | string;
   reason: string;
@@ -134,7 +127,7 @@ export interface ActivityControllerStatus {
   fault: ActivityControllerFault | null;
 }
 
-export interface ActivityControllerRunResult {
+interface ActivityControllerRunResult {
   status:
     | "waiting_human"
     | "finished"
@@ -154,14 +147,14 @@ export interface GodPreview {
   checkpoint_id?: string | null;
 }
 
-export type GodExecutionResult =
+type GodExecutionResult =
   | { kind: "executed"; branch_id: string; event_ids: string[] }
   | { kind: "rejected"; reasons: string[] }
   | { kind: "cancelled" };
 
 // ── Effect types ─────────────────────────────────────────────────
 
-export type EffectStatus =
+type EffectStatus =
   | "pending"
   | "running"
   | "completed"
@@ -187,7 +180,7 @@ function log(method: string, ...args: unknown[]) {
 
 // ── Protocol operations ───────────────────────────────────────────
 
-export const activityProtocol = {
+const activityProtocol = {
   // ── Lifecycle ──────────────────────────────────────────────────
 
   /** Create a new Activity instance. */
@@ -250,17 +243,6 @@ export const activityProtocol = {
       "runtime.elaina", "settings_write",
       { action: "activity_run_controllers", instance_id, resume },
     ) as Promise<ActivityControllerRunResult>;
-  },
-
-  /** Import a supported legacy Werewolf snapshot into V6.1 authority. */
-  importLegacyWerewolf: async (
-    snapshot: unknown,
-  ): Promise<ActivityInstanceView> => {
-    log("importLegacyWerewolf");
-    return dispatchProtocolPayload(
-      "runtime.elaina", "settings_write",
-      { action: "activity_import_legacy_werewolf", snapshot },
-    ) as Promise<ActivityInstanceView>;
   },
 
   /** Get legal action schemas for the current window. */

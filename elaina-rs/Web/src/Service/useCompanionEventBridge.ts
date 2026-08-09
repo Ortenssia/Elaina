@@ -96,7 +96,6 @@ interface CompanionEventBridgeOptions {
   onSkinChanged?: (path: string, isPreview: boolean) => void;
   onSkinCacheRefreshed?: (path: string) => void;
   onCharacterChanged?: (id: string) => void;
-  nativeRendererActive?: boolean;
   voiceEnabled: boolean;
 }
 
@@ -125,7 +124,6 @@ export const useCompanionEventBridge = ({
   onSkinChanged,
   onSkinCacheRefreshed,
   onCharacterChanged,
-  nativeRendererActive = false,
   voiceEnabled,
 }: CompanionEventBridgeOptions) => {
   const objectRuntimeStateRef = useRef(createObjectRuntimeState());
@@ -137,7 +135,6 @@ export const useCompanionEventBridge = ({
   const activeSpeechOperationIdRef = useRef<string | null>(null);
   const latestOriginRef = useRef<string>("unknown");
   const voiceOutcomeConsumedRef = useRef<boolean>(false);
-  const nativeRendererActiveRef = useRef(nativeRendererActive);
   const voiceEnabledRef = useRef(voiceEnabled);
   // Incremental TTS segment tracking — segments arrive asynchronously via
   // tts_segment_synthesized events and are played sequentially through the
@@ -147,10 +144,6 @@ export const useCompanionEventBridge = ({
   useEffect(() => {
     statusTextRef.current = statusText;
   }, [statusText]);
-
-  useEffect(() => {
-    nativeRendererActiveRef.current = nativeRendererActive;
-  }, [nativeRendererActive]);
 
   useEffect(() => {
     voiceEnabledRef.current = voiceEnabled;
@@ -419,9 +412,6 @@ export const useCompanionEventBridge = ({
       } else {
         setStatusText("speaking");
         bubbles.clearBubbleTimer();
-        if (nativeRendererActiveRef.current) {
-          return;
-        }
         const finishPlayback = () => {
           if (
             !acceptsSpeechPlaybackCompletion(
@@ -476,7 +466,7 @@ export const useCompanionEventBridge = ({
       return;
     }
 
-    if (effect.ttsSegmentWavPath !== undefined && !nativeRendererActiveRef.current) {
+    if (effect.ttsSegmentWavPath !== undefined) {
       const inc = incrementalRef.current;
       if (!inc || inc.speechId !== effect.operationId) return;
       if (!effect.ttsSegmentWavPath || !voiceEnabledRef.current) return;
@@ -517,7 +507,7 @@ export const useCompanionEventBridge = ({
       return;
     }
 
-    if (effect.ttsIncrementalCommitted && !nativeRendererActiveRef.current) {
+    if (effect.ttsIncrementalCommitted) {
       const inc = incrementalRef.current;
       if (!inc || inc.speechId !== effect.operationId) return;
       inc.batch = transitionIncrementalSpeechBatch(inc.batch, "committed");

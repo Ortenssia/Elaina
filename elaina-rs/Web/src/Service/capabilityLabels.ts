@@ -14,7 +14,7 @@ export interface CapabilityLabel {
   category: CapabilityCategory;
 }
 
-export const CAPABILITY_LABELS: Record<string, CapabilityLabel> = {
+const CAPABILITY_LABELS: Record<string, CapabilityLabel> = {
   // ── Knowledge (memory) ──────────────────────────────────────────────
   "capability.world_book_search": {
     label: "翻阅世界书",
@@ -160,19 +160,6 @@ export const CAPABILITY_LABELS: Record<string, CapabilityLabel> = {
 
 export function getCapabilityLabel(capabilityId: string): CapabilityLabel | null {
   return CAPABILITY_LABELS[capabilityId] ?? null;
-}
-
-const CATEGORY_COLORS: Record<CapabilityCategory, string> = {
-  web:       "#67e8f9",
-  world:     "var(--elaina-purple-glow, #a855f7)",
-  system:    "var(--elaina-gold, #f59e0b)",
-  coding:    "#34d399",
-  knowledge: "#818cf8",
-  renderer:  "#f9a8d4",
-};
-
-export function getCategoryColor(category: CapabilityCategory): string {
-  return CATEGORY_COLORS[category];
 }
 
 const CATEGORY_BORDER_CLASS: Record<CapabilityCategory, string> = {

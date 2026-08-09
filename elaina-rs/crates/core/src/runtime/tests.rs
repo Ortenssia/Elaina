@@ -2510,55 +2510,6 @@ async fn runtime_god_batch_requires_user_confirmation_and_replays_after_restart(
 }
 
 #[tokio::test]
-async fn runtime_legacy_import_accepts_frontend_shape_and_is_idempotent() {
-    let (runtime, _rx) = test_runtime();
-    let payload = serde_json::json!({
-        "action": "legacy_import_saved_game",
-        "snapshot": {
-            "gameMode": "trpg",
-            "roomMessages": [
-                {"sender": "user", "text": "inspect room"},
-                {"sender": "gm", "text": "you find a key"}
-            ],
-            "trpgState": {"hp": 12}
-        }
-    });
-    let first = runtime
-        .handle_command(
-            AppCommand::new(
-                "cmd_legacy_import_first",
-                "ui.frontend",
-                "runtime.elaina",
-                CommandKind::SettingsWrite,
-            )
-            .with_payload(payload.clone()),
-        )
-        .await
-        .unwrap();
-    let second = runtime
-        .handle_command(
-            AppCommand::new(
-                "cmd_legacy_import_second",
-                "ui.frontend",
-                "runtime.elaina",
-                CommandKind::SettingsWrite,
-            )
-            .with_payload(payload),
-        )
-        .await
-        .unwrap();
-    assert_eq!(first.payload["instance_id"], second.payload["instance_id"]);
-    assert_eq!(first.payload["messages_imported"], 2);
-    let instance_id = first.payload["instance_id"].as_str().unwrap();
-    let branch_id = format!("{instance_id}.main");
-    assert!(runtime
-        .activity_store
-        .verify_event_chain(&branch_id, 0)
-        .unwrap()
-        .is_empty());
-}
-
-#[tokio::test]
 async fn runtime_stardust_werewolf_is_secret_safe_and_restores_after_restart() {
     let root = std::env::temp_dir().join(format!(
         "elaina_stardust_werewolf_{}",
@@ -3017,79 +2968,6 @@ async fn runtime_stardust_werewolf_random_role_persists_after_restart() {
 
     drop(restored);
     let _ = std::fs::remove_dir_all(root);
-}
-
-#[tokio::test]
-async fn runtime_stardust_werewolf_migrates_supported_legacy_state_idempotently() {
-    let (runtime, _rx) = test_runtime();
-    let payload = serde_json::json!({
-        "action": "activity_import_legacy_werewolf",
-        "snapshot": {
-            "gameMode": "werewolf",
-            "roomMessages": [{"sender": "gm", "text": "legacy game"}],
-            "werewolfState": {
-                "phase": "day_voting",
-                "round": 3,
-                "roles": {
-                    "user": "预言家",
-                    "elaina": "狼人",
-                    "saya": "村民",
-                    "amnesia": "女巫"
-                },
-                "alive": {
-                    "user": true,
-                    "elaina": true,
-                    "saya": false,
-                    "amnesia": true
-                },
-                "witchSaveUsed": true
-            }
-        }
-    });
-    let first = runtime
-        .handle_command(
-            AppCommand::new(
-                "cmd_werewolf_migrate_first",
-                "ui.frontend",
-                "runtime.elaina",
-                CommandKind::SettingsWrite,
-            )
-            .with_payload(payload.clone()),
-        )
-        .await
-        .unwrap();
-    let second = runtime
-        .handle_command(
-            AppCommand::new(
-                "cmd_werewolf_migrate_second",
-                "ui.frontend",
-                "runtime.elaina",
-                CommandKind::SettingsWrite,
-            )
-            .with_payload(payload),
-        )
-        .await
-        .unwrap();
-    assert_eq!(first.payload["id"], second.payload["id"]);
-    assert_eq!(
-        first.payload["cartridge_projection"]["variant"],
-        "legacy_supported_import"
-    );
-    assert_eq!(first.payload["cartridge_projection"]["phase"], "day_vote");
-    let audits = runtime
-        .activity_store
-        .get_audit_entries(first.payload["id"].as_str().unwrap())
-        .unwrap();
-    assert!(audits
-        .iter()
-        .any(|entry| entry.kind == "legacy_werewolf_migration"));
-    assert_eq!(
-        audits
-            .iter()
-            .filter(|entry| entry.kind == "controller_change")
-            .count(),
-        3
-    );
 }
 
 // ── Proactive Visual Roast: scoped SecurityGrant toggle (Step 1) ──────

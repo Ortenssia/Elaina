@@ -148,4 +148,3 @@ export function useMascotMotion(mouthSignal: MouthSignal, _mood: string, motionG
     mouthVisualRef,
   };
 }
-export type MotionData = ReturnType<typeof useMascotMotion>;

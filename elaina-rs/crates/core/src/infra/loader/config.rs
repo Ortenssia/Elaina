@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::infra::loader::env::env_expand;
-use crate::interface::CompanionPresentationLayout;
 use crate::Result;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -288,20 +287,9 @@ pub struct CompanionConfig {
     /// Whether to attempt fallback to a backup TTS engine when the primary fails.
     #[serde(default = "default_true_bool")]
     pub tts_cross_engine_fallback: bool,
-    /// Selected realtime renderer backend: `"web_canvas"` (default, WebView +
-    /// React + Canvas2D) or `"native_wgpu"` (open native RendererCore, gated
-    /// behind the `native-renderer` cargo feature and the Slice 10 acceptance
-    /// gates). Unknown values resolve to `"web_canvas"`. See
-    /// NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md Slice 8/10.
-    #[serde(default = "default_renderer_backend")]
-    pub renderer_backend: String,
     /// Backing-store scale used by the Web Canvas mascot renderer.
     #[serde(default = "default_mascot_render_scale")]
     pub mascot_render_scale: f64,
-    /// Shared durable layout edited by the Web control shell and applied by
-    /// either renderer backend.
-    #[serde(default)]
-    pub presentation_layout: CompanionPresentationLayout,
     /// Real-time role-play and sentence-first speech policy.
     #[serde(default)]
     pub rp: RpConfig,
@@ -332,9 +320,7 @@ impl Default for CompanionConfig {
             display_emotion_decoration: true,
             emotion_decoration_style: Some("natural".into()),
             tts_cross_engine_fallback: true,
-            renderer_backend: default_renderer_backend(),
             mascot_render_scale: default_mascot_render_scale(),
-            presentation_layout: CompanionPresentationLayout::default(),
             rp: RpConfig::default(),
         }
     }
@@ -349,28 +335,6 @@ impl CompanionConfig {
             _ if self.display_emotion_decoration => "natural",
             _ => "restrained",
         }
-    }
-
-    /// Normalize the renderer backend selection. Unknown values resolve to
-    /// `"web_canvas"` so a malformed config never silently selects native.
-    /// `"native_wgpu"` is only honored when the `native-renderer` cargo
-    /// feature is compiled in; otherwise it degrades to `"web_canvas"`.
-    pub fn effective_renderer_backend(&self) -> &'static str {
-        match self.renderer_backend.as_str() {
-            "native_wgpu" => {
-                if cfg!(feature = "native-renderer") {
-                    "native_wgpu"
-                } else {
-                    "web_canvas"
-                }
-            }
-            _ => "web_canvas",
-        }
-    }
-
-    /// Whether the native renderer backend is selected after normalization.
-    pub fn native_renderer_selected(&self) -> bool {
-        self.effective_renderer_backend() == "native_wgpu"
     }
 
     pub fn effective_mascot_render_scale(&self) -> f64 {
@@ -414,14 +378,6 @@ fn default_display_subtitle_language() -> String {
 }
 fn default_true_bool() -> bool {
     true
-}
-/// Default renderer backend. The legacy WebView + React + Canvas2D path stays
-/// the production default until the native renderer acceptance gates close
-/// (see NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md Slice 10). Never change
-/// this default without an explicit product-owner sign-off recorded in the
-/// planning record.
-fn default_renderer_backend() -> String {
-    "web_canvas".into()
 }
 fn default_mascot_render_scale() -> f64 {
     2.0
@@ -1172,59 +1128,8 @@ mod tests {
     }
 
     #[test]
-    fn renderer_backend_defaults_to_web_canvas() {
-        let config = CompanionConfig::default();
-        assert_eq!(config.renderer_backend, "web_canvas");
-        assert_eq!(config.effective_renderer_backend(), "web_canvas");
-        assert!(!config.native_renderer_selected());
-    }
-
-    #[test]
-    fn renderer_backend_unknown_value_resolves_to_web_canvas() {
-        let yaml = "renderer_backend: mystery-mode\n";
-        let config: CompanionConfig = serde_yaml::from_str(yaml).unwrap();
-        assert_eq!(config.effective_renderer_backend(), "web_canvas");
-        assert!(!config.native_renderer_selected());
-    }
-
-    #[test]
-    fn renderer_backend_native_wgpu_degrades_without_feature() {
-        // Without the native-renderer cargo feature compiled in, native_wgpu
-        // degrades to web_canvas so a config never silently selects a backend
-        // the binary cannot honor.
-        let yaml = "renderer_backend: native_wgpu\n";
-        let config: CompanionConfig = serde_yaml::from_str(yaml).unwrap();
-        if cfg!(feature = "native-renderer") {
-            assert_eq!(config.effective_renderer_backend(), "native_wgpu");
-            assert!(config.native_renderer_selected());
-        } else {
-            assert_eq!(config.effective_renderer_backend(), "web_canvas");
-            assert!(!config.native_renderer_selected());
-        }
-    }
-
-    #[test]
-    fn renderer_backend_legacy_yaml_without_field_still_loads() {
-        // A legacy setting.yaml written before this field existed must keep
-        // loading with the default value.
-        let yaml = "skin: Characters/Elaina/Clothing/书店/书店.psd\n";
-        let config: CompanionConfig = serde_yaml::from_str(yaml).unwrap();
-        assert_eq!(config.renderer_backend, "web_canvas");
-    }
-
-    #[test]
-    fn renderer_backend_roundtrips_through_yaml() {
-        let mut config = CompanionConfig::default();
-        config.renderer_backend = "native_wgpu".into();
-        let yaml = serde_yaml::to_string(&config).unwrap();
-        let reloaded: CompanionConfig = serde_yaml::from_str(&yaml).unwrap();
-        assert_eq!(reloaded.renderer_backend, "native_wgpu");
-    }
-
-    #[test]
     fn mascot_render_scale_defaults_to_clear_quality() {
-        let config: CompanionConfig =
-            serde_yaml::from_str("renderer_backend: web_canvas\n").unwrap();
+        let config = CompanionConfig::default();
         assert_eq!(config.mascot_render_scale, 2.0);
         assert_eq!(config.effective_mascot_render_scale(), 2.0);
     }
@@ -1235,43 +1140,6 @@ mod tests {
         let high: CompanionConfig = serde_yaml::from_str("mascot_render_scale: 4.0\n").unwrap();
         assert_eq!(low.effective_mascot_render_scale(), 2.0);
         assert_eq!(high.effective_mascot_render_scale(), 3.0);
-    }
-
-    #[test]
-    fn presentation_layout_legacy_yaml_uses_stable_defaults() {
-        let config: CompanionConfig =
-            serde_yaml::from_str("renderer_backend: web_canvas\n").unwrap();
-        assert_eq!(
-            config.presentation_layout,
-            CompanionPresentationLayout::default()
-        );
-        assert_eq!(config.presentation_layout.window.anchor_x, None);
-        assert!(config.presentation_layout.validate().is_ok());
-    }
-
-    #[test]
-    fn presentation_layout_roundtrips_through_yaml() {
-        let mut config = CompanionConfig::default();
-        config.presentation_layout.revision = 4;
-        config.presentation_layout.window.anchor_x = Some(120);
-        config.presentation_layout.window.anchor_y = Some(240);
-        config.presentation_layout.character.scale_permille = 1250;
-        config.presentation_layout.bubble.max_width = 480;
-
-        let yaml = serde_yaml::to_string(&config).unwrap();
-        let reloaded: CompanionConfig = serde_yaml::from_str(&yaml).unwrap();
-        assert_eq!(reloaded.presentation_layout, config.presentation_layout);
-    }
-
-    #[test]
-    fn presentation_layout_validation_rejects_partial_anchor_and_bad_scale() {
-        let mut layout = CompanionPresentationLayout::default();
-        layout.window.anchor_x = Some(10);
-        assert!(layout.validate().is_err());
-
-        layout.window.anchor_y = Some(20);
-        layout.character.scale_permille = 0;
-        assert!(layout.validate().is_err());
     }
 
     #[test]

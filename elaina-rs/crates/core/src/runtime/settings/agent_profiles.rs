@@ -7,10 +7,9 @@
 //!   settings_write { action: "upsert_agent_profile" }
 //!   settings_write { action: "delete_agent_profile" }
 //!   settings_write { action: "set_active_agent_profile" }
-//!   settings_write { action: "migrate_agent_profiles" }
 
 use crate::interface::command::AppCommand;
-use crate::interface::{merge_legacy_agent_profiles, AgentProfile, AgentProfileStore};
+use crate::interface::{AgentProfile, AgentProfileStore};
 use crate::{AppError, Result};
 
 use super::super::helpers::*;
@@ -69,19 +68,6 @@ impl super::super::AppRuntime {
                 Some(
                     self.agent_profile_store
                         .set_active(id)
-                        .map(|_| serde_json::json!({"ok": true})),
-                )
-            }
-            "migrate_agent_profiles" => {
-                let profiles_json = payload_str(command, "profiles").ok()?;
-                let legacy: Vec<AgentProfile> = match serde_json::from_str(profiles_json) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        return Some(Err(AppError::Parse(format!("Invalid profiles JSON: {e}"))))
-                    }
-                };
-                Some(
-                    merge_legacy_agent_profiles(self.agent_profile_store.as_ref(), legacy)
                         .map(|_| serde_json::json!({"ok": true})),
                 )
             }

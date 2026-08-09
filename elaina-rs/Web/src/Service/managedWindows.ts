@@ -1,4 +1,4 @@
-export const MANAGED_WINDOW_IDS = ["settings", "platform"] as const;
+const MANAGED_WINDOW_IDS = ["settings", "platform"] as const;
 
 export type ManagedWindowId = (typeof MANAGED_WINDOW_IDS)[number];
 export type AppWindowTarget = ManagedWindowId | "main" | "unknown";

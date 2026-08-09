@@ -5,7 +5,6 @@ pub mod dialogue;
 pub mod god;
 pub mod media;
 pub mod memory;
-pub mod migration;
 pub mod proactive_os;
 pub mod social_account;
 pub mod speech;

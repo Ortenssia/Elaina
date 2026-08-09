@@ -19,7 +19,7 @@ export interface ObjectRuntimeState {
   renderObjects: Map<string, Record<string, unknown>>;
 }
 
-export type ObjectRuntimeEventPhase =
+type ObjectRuntimeEventPhase =
   | "started"
   | "delta"
   | "finished"

@@ -226,62 +226,6 @@ function groupCapabilitiesByCategory(
   return sorted;
 }
 
-/// Migration marker written to localStorage after a successful merge.
-/// When this key exists, migration is complete and should not run again.
-const MIGRATION_MARKER = "elaina_agent_profiles_migrated_v2";
-
-/// One-time migration: merge localStorage agent profiles into the backend,
-/// verify every legacy ID was preserved, then clear localStorage.
-///
-/// Merge rule (enforced server-side):
-/// - Same ID exists → keep backend (legacy data cannot replace an identity)
-/// - Missing ID → insert from legacy
-async function migrateAgentProfilesToBackend(): Promise<boolean> {
-  // Migration already completed
-  if (localStorage.getItem(MIGRATION_MARKER)) return false;
-
-  const legacy = loadJson<AgentProfile[]>("elaina_agent_profiles", []);
-  if (legacy.length === 0) {
-    // Nothing to migrate — mark done so we don't check again
-    localStorage.setItem(MIGRATION_MARKER, "1");
-    return false;
-  }
-
-  const legacyIds = new Set(legacy.map((p) => p.id));
-
-  try {
-    // Send all legacy profiles via protocol. The backend merge logic preserves
-    // every existing backend identity and inserts only missing custom IDs.
-    await commandBus.migrateAgentProfilesViaProtocol(JSON.stringify(legacy));
-
-    // Verify: every legacy ID must now exist in backend
-    const { profiles: backend } = await commandBus.getAgentProfilesViaProtocol();
-    const backendIds = new Set(backend.map((p) => p.id));
-    const missing = [...legacyIds].filter((id) => !backendIds.has(id));
-
-    if (missing.length > 0) {
-      console.warn(
-        "Agent profile migration incomplete — missing IDs:",
-        missing,
-        "— legacy data preserved in localStorage"
-      );
-      return false;
-    }
-
-    // All legacy IDs verified. Clear localStorage and set migration marker.
-    localStorage.removeItem("elaina_agent_profiles");
-    localStorage.setItem(MIGRATION_MARKER, "1");
-    console.info(
-      `Agent profiles migrated: ${legacy.length} legacy profile(s) merged into backend.`
-    );
-    return true;
-  } catch (error) {
-    // On failure, preserve localStorage so migration can retry next load
-    console.warn("Agent profile migration from localStorage failed:", error);
-    return false;
-  }
-}
-
 export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
   providers,
   capabilities,
@@ -289,9 +233,7 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
   onGrant,
   onRevoke,
 }) => {
-  const [agents, setAgents] = React.useState<AgentProfile[]>(() =>
-    loadJson("elaina_agent_profiles", []),
-  );
+  const [agents, setAgents] = React.useState<AgentProfile[]>([]);
   const [agentsLoaded, setAgentsLoaded] = React.useState(false);
   const [activeId, setActiveId] = React.useState<string | null>(null);
   const [selectedProfileId, setSelectedProfileId] = React.useState<string>("agent.elaina.default");
@@ -301,20 +243,16 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
   const [browserUrl, setBrowserUrl] = React.useState("https://search.brave.com/");
   const [browserCacheStatus, setBrowserCacheStatus] = React.useState("");
 
-  // Load agent profiles from backend via protocol on mount; migrate if needed.
+  // Backend storage is the sole source of truth for agent profiles.
   React.useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const migrated = await migrateAgentProfilesToBackend();
         const result = await commandBus.getAgentProfilesViaProtocol();
         if (!cancelled) {
           setAgents(result.profiles);
           setActiveId(result.active_id ?? null);
           setAgentsLoaded(true);
-          if (migrated) {
-            console.info("Agent profiles migrated from localStorage to backend.");
-          }
         }
       } catch (error) {
         console.warn("Failed to load agent profiles from backend:", error);

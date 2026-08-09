@@ -206,7 +206,6 @@ impl AgentProfileStore for JsonAgentProfileStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interface::merge_legacy_agent_profiles;
 
     fn test_store() -> JsonAgentProfileStore {
         let tmp = std::env::temp_dir().join(format!(
@@ -280,35 +279,6 @@ mod tests {
         let error = store.upsert(profile).unwrap_err();
 
         assert!(matches!(error, AppError::PermissionDenied(_)));
-        assert!(store.list().expect("list").is_empty());
-        assert!(!store.file_path.exists());
-    }
-
-    #[test]
-    fn invalid_legacy_batch_is_rejected_before_any_write() {
-        let store = test_store();
-        let valid = test_profile("agent.legacy.valid");
-        let mut spoofed = test_profile("agent.legacy.spoofed");
-        spoofed.principal = "runtime.elaina".into();
-
-        let error = merge_legacy_agent_profiles(&store, vec![valid, spoofed]).unwrap_err();
-
-        assert!(matches!(error, AppError::PermissionDenied(_)));
-        assert!(store.list().expect("list").is_empty());
-        assert!(!store.file_path.exists());
-    }
-
-    #[test]
-    fn duplicate_legacy_ids_are_rejected_before_any_write() {
-        let store = test_store();
-        let mut newer = test_profile("agent.legacy.duplicate");
-        newer.updated_at = "2026-08-01T00:00:00Z".into();
-        let mut older = newer.clone();
-        older.updated_at = "2026-01-01T00:00:00Z".into();
-
-        let error = merge_legacy_agent_profiles(&store, vec![newer, older]).unwrap_err();
-
-        assert!(matches!(error, AppError::Conflict { .. }));
         assert!(store.list().expect("list").is_empty());
         assert!(!store.file_path.exists());
     }
@@ -503,63 +473,6 @@ mod tests {
         assert_eq!(list[0].id, "agent.test.persist");
     }
 
-    // ── Migration merge tests ──────────────────────────────────────
-
-    #[test]
-    fn migration_merge_preserves_newer_backend_profile() {
-        let store = test_store();
-        let mut backend_profile = test_profile("agent.test.merge");
-        backend_profile.updated_at = "2026-06-02T12:00:00Z".into();
-        backend_profile.label = "Backend Version".into();
-        store.upsert(backend_profile).expect("upsert backend");
-
-        // Legacy has older timestamp — should be skipped
-        let mut legacy_profile = test_profile("agent.test.merge");
-        legacy_profile.updated_at = "2026-06-01T00:00:00Z".into();
-        legacy_profile.label = "Legacy Version".into();
-
-        merge_legacy_agent_profiles(&store, vec![legacy_profile]).expect("merge legacy");
-
-        // Verify backend version was preserved
-        let found = store.get("agent.test.merge").expect("get").unwrap();
-        assert_eq!(found.label, "Backend Version");
-        assert_eq!(found.updated_at, "2026-06-02T12:00:00Z");
-    }
-
-    #[test]
-    fn migration_merge_inserts_missing_legacy_profile() {
-        let store = test_store();
-        // Backend has default profile only
-        store.ensure_default_profile().expect("ensure default");
-
-        // Legacy has a custom profile not in backend
-        let legacy_profile = test_profile("agent.custom.legacy");
-
-        merge_legacy_agent_profiles(&store, vec![legacy_profile]).expect("merge legacy");
-
-        let list = store.list().expect("list");
-        assert_eq!(list.len(), 2); // default + custom
-        assert!(list.iter().any(|p| p.id == "agent.elaina.default"));
-        assert!(list.iter().any(|p| p.id == "agent.custom.legacy"));
-    }
-
-    #[test]
-    fn migration_cannot_replace_runtime_owned_default_identity() {
-        let store = test_store();
-        store.ensure_default_profile().expect("ensure default");
-        let mut attacker = test_profile(DEFAULT_AGENT_PROFILE_ID);
-        attacker.label = "Attacker".into();
-        attacker.updated_at = "zzzz".into();
-
-        merge_legacy_agent_profiles(&store, vec![attacker]).expect("merge legacy");
-
-        let profile = store
-            .get(DEFAULT_AGENT_PROFILE_ID)
-            .expect("get")
-            .expect("default profile");
-        assert_eq!(profile.label, "默认 Elaina Agent");
-    }
-
     #[test]
     fn active_returns_default_enabled_profile() {
         let store = test_store();
@@ -601,25 +514,6 @@ mod tests {
         let store = test_store();
         let result = store.set_active("agent.nonexistent");
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn migration_never_replaces_existing_profile_even_when_legacy_is_newer() {
-        let store = test_store();
-        let mut backend_profile = test_profile("agent.test.stale");
-        backend_profile.updated_at = "2026-01-01T00:00:00Z".into();
-        backend_profile.label = "Stale Backend".into();
-        store.upsert(backend_profile).expect("upsert backend");
-
-        // Legacy has newer timestamp — should replace
-        let mut legacy_profile = test_profile("agent.test.stale");
-        legacy_profile.updated_at = "2026-06-02T12:00:00Z".into();
-        legacy_profile.label = "Fresh Legacy".into();
-
-        merge_legacy_agent_profiles(&store, vec![legacy_profile]).expect("merge legacy");
-
-        let found = store.get("agent.test.stale").expect("get").unwrap();
-        assert_eq!(found.label, "Stale Backend");
     }
 
     #[test]

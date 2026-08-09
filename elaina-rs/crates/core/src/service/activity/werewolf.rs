@@ -226,117 +226,6 @@ impl WerewolfCartridge {
         Some(Self::standard_7(role))
     }
 
-    pub fn from_legacy_state(value: &serde_json::Value) -> Result<Self, String> {
-        let roles_value = value
-            .get("roles")
-            .and_then(serde_json::Value::as_object)
-            .ok_or_else(|| "legacy Werewolf state is missing roles".to_string())?;
-        let alive_value = value
-            .get("alive")
-            .and_then(serde_json::Value::as_object)
-            .ok_or_else(|| "legacy Werewolf state is missing alive map".to_string())?;
-        let user_role = roles_value
-            .get(USER_ID)
-            .and_then(serde_json::Value::as_str)
-            .and_then(parse_legacy_role)
-            .ok_or_else(|| "legacy Werewolf user role is unsupported".to_string())?;
-        let mut cartridge = Self::standard_7(user_role);
-        let state = &mut cartridge.initial_state;
-        state.setup.variant = "legacy_supported_import".into();
-        state.setup.players = roles_value.keys().cloned().collect();
-        state.roles = roles_value
-            .iter()
-            .map(|(id, role)| {
-                role.as_str()
-                    .and_then(parse_legacy_role)
-                    .map(|role| (id.clone(), role))
-                    .ok_or_else(|| format!("legacy Werewolf role for '{id}' is unsupported"))
-            })
-            .collect::<Result<_, _>>()?;
-        state.alive = state
-            .setup
-            .players
-            .iter()
-            .map(|id| {
-                (
-                    id.clone(),
-                    alive_value
-                        .get(id)
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(true),
-                )
-            })
-            .collect();
-        state.inspections = value
-            .get("inspections")
-            .and_then(serde_json::Value::as_object)
-            .map(|inspections| {
-                inspections
-                    .iter()
-                    .filter_map(|(id, result)| {
-                        let role = match result.as_str()? {
-                            "狼人" | "wolf" => WerewolfRole::Wolf,
-                            "好人" | "good" => WerewolfRole::Villager,
-                            other => parse_legacy_role(other)?,
-                        };
-                        Some((id.clone(), role))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        state.round = value
-            .get("round")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(1) as u32;
-        state.phase = match value
-            .get("phase")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("night_start")
-        {
-            "hunter_shoot" => WerewolfPhase::HunterShot,
-            "day_announce" | "day_discussion" | "day_voting" => WerewolfPhase::DayVote,
-            "game_over" => WerewolfPhase::Finished,
-            _ => WerewolfPhase::Night,
-        };
-        state.witch_save_available = !value
-            .get("witchSaveUsed")
-            .or_else(|| value.get("witch_save_used"))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        state.witch_poison_available = !value
-            .get("witchPoisonUsed")
-            .or_else(|| value.get("witch_poison_used"))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        state.last_guarded_target = value
-            .get("lastGuardedTarget")
-            .or_else(|| value.get("last_guarded_target"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string);
-        state.pending_actions.clear();
-        if state.phase == WerewolfPhase::HunterShot {
-            let hunter = state
-                .roles
-                .iter()
-                .find_map(|(id, role)| (*role == WerewolfRole::Hunter).then(|| id.clone()))
-                .ok_or_else(|| "legacy hunter-shot phase has no hunter".to_string())?;
-            if hunter != USER_ID || state.is_alive(USER_ID) {
-                return Err(
-                    "legacy hunter-shot phase is supported only when the dead user is the pending hunter"
-                        .into(),
-                );
-            }
-            state.pending_hunter = Some(hunter);
-        }
-        if state.phase == WerewolfPhase::Finished {
-            state.winner = winner(state)
-                .map(str::to_string)
-                .ok_or_else(|| "legacy finished state has no derivable winner".to_string())?
-                .into();
-        }
-        Ok(cartridge)
-    }
-
     fn state(&self, envelope: &StateEnvelope) -> Result<WerewolfState, String> {
         serde_json::from_value(envelope.payload.clone())
             .map_err(|error| format!("invalid Werewolf state: {error}"))
@@ -992,18 +881,6 @@ fn role_variant(role: WerewolfRole) -> &'static str {
     }
 }
 
-fn parse_legacy_role(value: &str) -> Option<WerewolfRole> {
-    match value {
-        "狼人" | "wolf" => Some(WerewolfRole::Wolf),
-        "预言家" | "seer" => Some(WerewolfRole::Seer),
-        "女巫" | "witch" => Some(WerewolfRole::Witch),
-        "猎人" | "hunter" => Some(WerewolfRole::Hunter),
-        "守卫" | "guard" => Some(WerewolfRole::Guard),
-        "村民" | "villager" => Some(WerewolfRole::Villager),
-        _ => None,
-    }
-}
-
 fn payload_target(payload: &serde_json::Value) -> Option<String> {
     payload
         .get("target")
@@ -1342,63 +1219,6 @@ mod tests {
         let projection = cartridge.project_state(&ParticipantId::new(USER_ID), &output.new_state);
         assert_eq!(projection["inspections"][target], "wolf");
         assert_eq!(projection["phase"], "day_vote");
-    }
-
-    #[test]
-    fn legacy_supported_state_converts_to_authoritative_state() {
-        let cartridge = WerewolfCartridge::from_legacy_state(&serde_json::json!({
-            "phase": "day_voting",
-            "round": 3,
-            "roles": {
-                "user": "预言家",
-                "elaina": "狼人",
-                "saya": "村民",
-                "amnesia": "女巫"
-            },
-            "alive": {
-                "user": true,
-                "elaina": true,
-                "saya": false,
-                "amnesia": true
-            },
-            "inspections": {"elaina": "狼人", "saya": "好人"},
-            "witchSaveUsed": true
-        }))
-        .unwrap();
-        assert_eq!(cartridge.initial_state.phase, WerewolfPhase::DayVote);
-        assert!(!cartridge.initial_state.witch_save_available);
-        assert_eq!(cartridge.initial_state.round, 3);
-        assert_eq!(
-            cartridge.initial_state.inspections["elaina"],
-            WerewolfRole::Wolf
-        );
-        assert_eq!(
-            cartridge.initial_state.inspections["saya"],
-            WerewolfRole::Villager
-        );
-    }
-
-    #[test]
-    fn legacy_user_hunter_reaction_restores_pending_action() {
-        let cartridge = WerewolfCartridge::from_legacy_state(&serde_json::json!({
-            "phase": "hunter_shoot",
-            "roles": {
-                "user": "猎人",
-                "elaina": "狼人",
-                "saya": "村民"
-            },
-            "alive": {
-                "user": false,
-                "elaina": true,
-                "saya": true
-            }
-        }))
-        .unwrap();
-
-        assert_eq!(
-            cartridge.initial_state.pending_hunter.as_deref(),
-            Some(USER_ID)
-        );
     }
 
     #[test]

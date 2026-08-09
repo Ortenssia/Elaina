@@ -6,9 +6,6 @@ use crate::infra::loader::paths::{get_config_dir, get_project_root, list_availab
 use crate::infra::vfs::{VfsMount, VfsNode, VfsPath};
 use crate::interface::command::AppCommand;
 use crate::interface::event_types::{AppEvent, UiEvent};
-use crate::interface::{
-    CompanionPresentationLayout, PRESENTATION_LAYOUT_SCHEMA_ID, PRESENTATION_LAYOUT_SCHEMA_VERSION,
-};
 use crate::renderer::resource::{
     ensure_psd_cache_for_character, regenerate_psd_cache_for_character,
 };
@@ -207,60 +204,7 @@ pub(crate) async fn commit_skin_persistence(vfs: &VfsMount, skin_path: &str) -> 
     update_skin_in_settings_vfs(vfs, skin_path).await
 }
 
-fn presentation_layout_payload(layout: &CompanionPresentationLayout) -> serde_json::Value {
-    serde_json::json!({
-        "schema_id": PRESENTATION_LAYOUT_SCHEMA_ID,
-        "schema_version": PRESENTATION_LAYOUT_SCHEMA_VERSION,
-        "layout": layout,
-    })
-}
-
-fn canonicalize_layout_commit(
-    current: &CompanionPresentationLayout,
-    base_revision: u64,
-    mut proposed: CompanionPresentationLayout,
-) -> Result<CompanionPresentationLayout> {
-    if current.revision != base_revision {
-        return Err(AppError::Conflict {
-            code: "renderer.presentation_layout_revision_conflict".into(),
-            message: format!(
-                "Presentation layout revision {base_revision} is stale; current revision is {}",
-                current.revision
-            ),
-            details: presentation_layout_payload(current),
-        });
-    }
-    proposed.validate().map_err(AppError::Config)?;
-    proposed.revision = current
-        .revision
-        .checked_add(1)
-        .ok_or_else(|| AppError::Config("presentation layout revision overflow".into()))?;
-    Ok(proposed)
-}
-
 impl super::super::AppRuntime {
-    pub async fn commit_presentation_layout(
-        &self,
-        base_revision: u64,
-        proposed: CompanionPresentationLayout,
-    ) -> Result<CompanionPresentationLayout> {
-        let _operation = self.presentation_layout_operation.lock().await;
-        let mut config =
-            load_runtime_config(&get_config_dir()).unwrap_or_else(|_| self.config.clone());
-        let committed = canonicalize_layout_commit(
-            &config.companion.presentation_layout,
-            base_revision,
-            proposed,
-        )?;
-        config.companion.presentation_layout = committed.clone();
-        save_runtime_config_vfs(&self.vfs_mount, &config).await?;
-        self.event_bus
-            .emit(AppEvent::Ui(UiEvent::PresentationLayoutChanged {
-                layout: committed.clone(),
-            }));
-        Ok(committed)
-    }
-
     pub(crate) async fn commit_skin_direct(&self, skin_path: &str) -> Result<serde_json::Value> {
         let _operation = self.wardrobe_operation.lock().await;
         let active_character = self.get_active_character_id();
@@ -317,13 +261,6 @@ impl super::super::AppRuntime {
                 serde_json::to_value(load_runtime_config(&get_config_dir()).ok()?)
                     .map_err(AppError::from),
             ),
-            "companion_presentation_layout" => {
-                let config =
-                    load_runtime_config(&get_config_dir()).unwrap_or_else(|_| self.config.clone());
-                Some(Ok(presentation_layout_payload(
-                    &config.companion.presentation_layout,
-                )))
-            }
             "skins" => {
                 let config =
                     load_runtime_config(&get_config_dir()).unwrap_or_else(|_| self.config.clone());
@@ -380,61 +317,6 @@ impl super::super::AppRuntime {
         command: &AppCommand,
     ) -> Option<Result<serde_json::Value>> {
         match action {
-            "commit_companion_presentation_layout" => {
-                if let Some(schema_id) = command.payload.get("schema_id").and_then(|v| v.as_str()) {
-                    if schema_id != PRESENTATION_LAYOUT_SCHEMA_ID {
-                        return Some(Err(AppError::Parse(format!(
-                            "unsupported presentation layout schema_id '{schema_id}'"
-                        ))));
-                    }
-                }
-                if let Some(schema_version) = command
-                    .payload
-                    .get("schema_version")
-                    .and_then(|v| v.as_u64())
-                {
-                    if schema_version != u64::from(PRESENTATION_LAYOUT_SCHEMA_VERSION) {
-                        return Some(Err(AppError::Parse(format!(
-                            "unsupported presentation layout schema_version '{schema_version}'"
-                        ))));
-                    }
-                }
-                let base_revision = match command
-                    .payload
-                    .get("base_revision")
-                    .and_then(|value| value.as_u64())
-                {
-                    Some(value) => value,
-                    None => {
-                        return Some(Err(AppError::Parse(
-                            "missing base_revision in commit_companion_presentation_layout".into(),
-                        )))
-                    }
-                };
-                let proposed: CompanionPresentationLayout = match command
-                    .payload
-                    .get("layout")
-                    .cloned()
-                    .ok_or_else(|| {
-                        AppError::Parse(
-                            "missing layout in commit_companion_presentation_layout".into(),
-                        )
-                    })
-                    .and_then(|value| serde_json::from_value(value).map_err(AppError::from))
-                {
-                    Ok(value) => value,
-                    Err(error) => return Some(Err(error)),
-                };
-
-                let committed = match self
-                    .commit_presentation_layout(base_revision, proposed)
-                    .await
-                {
-                    Ok(value) => value,
-                    Err(error) => return Some(Err(error)),
-                };
-                Some(Ok(presentation_layout_payload(&committed)))
-            }
             "save_runtime_config" => {
                 let config_value = match command.payload.get("config").cloned() {
                     Some(v) => v,
@@ -444,15 +326,10 @@ impl super::super::AppRuntime {
                         )))
                     }
                 };
-                let mut config: RuntimeConfig = match serde_json::from_value(config_value) {
+                let config: RuntimeConfig = match serde_json::from_value(config_value) {
                     Ok(c) => c,
                     Err(e) => return Some(Err(AppError::Parse(format!("invalid config: {}", e)))),
                 };
-                let _layout_operation = self.presentation_layout_operation.lock().await;
-                let current =
-                    load_runtime_config(&get_config_dir()).unwrap_or_else(|_| self.config.clone());
-                config.companion.presentation_layout =
-                    current.companion.presentation_layout.clone();
                 if let Err(e) = save_runtime_config_vfs(&self.vfs_mount, &config).await {
                     return Some(Err(e));
                 }
@@ -833,13 +710,8 @@ impl super::super::AppRuntime {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        canonicalize_layout_commit, expire_preview_if_needed, normalize_skin_path,
-        validate_preview_session,
-    };
-    use crate::interface::CompanionPresentationLayout;
+    use super::{expire_preview_if_needed, normalize_skin_path, validate_preview_session};
     use crate::runtime::settings::config::{PreviewSession, WardrobeState};
-    use crate::AppError;
 
     #[test]
     fn normalize_skin_path_uses_portable_separators() {
@@ -994,32 +866,5 @@ mod tests {
         );
         assert_eq!(state.effective_skin, state.committed_skin);
         assert!(state.preview_session.is_none());
-    }
-
-    #[test]
-    fn presentation_layout_commit_allocates_revision() {
-        let current = CompanionPresentationLayout::default();
-        let mut proposed = current.clone();
-        proposed.character.offset_x = 80;
-
-        let committed = canonicalize_layout_commit(&current, 0, proposed).unwrap();
-        assert_eq!(committed.revision, 1);
-        assert_eq!(committed.character.offset_x, 80);
-    }
-
-    #[test]
-    fn presentation_layout_commit_rejects_stale_revision_with_details() {
-        let mut current = CompanionPresentationLayout::default();
-        current.revision = 3;
-
-        let error =
-            canonicalize_layout_commit(&current, 2, current.clone()).expect_err("must conflict");
-        match error {
-            AppError::Conflict { code, details, .. } => {
-                assert_eq!(code, "renderer.presentation_layout_revision_conflict");
-                assert_eq!(details["layout"]["revision"], 3);
-            }
-            other => panic!("expected conflict, got {other:?}"),
-        }
     }
 }

@@ -580,9 +580,7 @@ impl TtsService {
     /// pre-buffer of 2 gives the user audible speech faster than waiting for
     /// the full text to finish.
     pub fn incremental_renderer_selected(&self) -> bool {
-        // Formerly gated on native_wgpu renderer selection; now enabled for
-        // all backends (web_canvas included) because the frontend segment
-        // player handles sequential WAV playback.
+        // The Web Canvas frontend plays synthesized WAV segments sequentially.
         true
     }
 

@@ -6,10 +6,6 @@ import type { RpInputMode } from "./tts";
 import type { MouthSignal } from "./mouthSignal";
 import type { CapabilityBubbleData } from "../UI/CapabilityBubble";
 import type {
-  CompanionPresentationLayout,
-  PresentationLayoutPatch,
-} from "./commandBus";
-import type {
   CompanionStageActions,
   CompanionStageModel,
   CompanionStageRefs,
@@ -39,9 +35,6 @@ interface UseCompanionStageBindingParams {
   micActive: boolean;
   motionGroup: string;
   mouthSignal: MouthSignal;
-  nativeRendererActive: boolean;
-  presentationLayout: CompanionPresentationLayout | null;
-  presentationLayoutSaving: boolean;
   isFullScreenOverlay: boolean;
   showSettings: boolean;
   statusText: string;
@@ -69,7 +62,6 @@ interface UseCompanionStageBindingParams {
   activeTtsProvider?: string;
   onSelectTtsProvider: (provider: string) => void;
   onStopAudio: (action: CompanionSpeechStopAction) => void;
-  onCommitPresentationLayout: (patch: PresentationLayoutPatch) => Promise<void>;
   hasActiveAudio: boolean;
   activeCapabilityBubbles: Map<string, CapabilityBubbleData>;
 }
@@ -97,9 +89,6 @@ export const useCompanionStageBinding = ({
   micActive,
   motionGroup,
   mouthSignal,
-  nativeRendererActive,
-  presentationLayout,
-  presentationLayoutSaving,
   isFullScreenOverlay,
   showSettings,
   statusText,
@@ -127,7 +116,6 @@ export const useCompanionStageBinding = ({
   activeTtsProvider,
   onSelectTtsProvider,
   onStopAudio,
-  onCommitPresentationLayout,
   hasActiveAudio,
   activeCapabilityBubbles,
 }: UseCompanionStageBindingParams) => {
@@ -161,9 +149,6 @@ export const useCompanionStageBinding = ({
     micActive,
     motionGroup,
     mouthSignal,
-    nativeRendererActive,
-    presentationLayout,
-    presentationLayoutSaving,
     showSettings,
     statusText,
     systemNotice,
@@ -204,7 +189,6 @@ export const useCompanionStageBinding = ({
     onToggleVoice,
     onSelectTtsProvider,
     onStopAudio,
-    onCommitPresentationLayout,
   };
 
 

@@ -4,11 +4,9 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use crate::domain::activity::{
-    cartridge::to_canonical_json, ActionIntent, ActionSchema, ActivityEvent, ParticipantId,
-    RandomProvider,
+    ActionIntent, ActionSchema, ActivityEvent, ParticipantId, RandomProvider,
 };
 use crate::engine::activity::{
     ActivityService, CsprngRandomProvider, EffectProcessor, ProcessActionResult, ProjectionEngine,
@@ -18,9 +16,7 @@ use crate::interface::{new_protocol_id, AuditRecord, CommandKind};
 use crate::service::activity::builtin::{
     resolve_builtin_cartridge, resolve_builtin_cartridge_for_creation,
 };
-use crate::service::activity::werewolf::WerewolfCartridge;
 use crate::service::god::{GodExecutionResult, GodService};
-use crate::service::migration::{LegacyGameSessionSnapshot, LegacyImportService};
 use crate::{AppError, Result};
 
 use super::super::helpers::payload_str;
@@ -56,7 +52,6 @@ impl super::super::AppRuntime {
             "activity_event_history" => Some(self.activity_event_history(command)),
             "activity_pending_effects" => Some(self.activity_pending_effects(command)),
             "activity_branches" => Some(self.activity_branches(command)),
-            "legacy_import_status" => Some(self.legacy_import_status(command)),
             _ => None,
         }
     }
@@ -76,10 +71,6 @@ impl super::super::AppRuntime {
             "activity_god_preview" => Some(self.activity_god_preview(command)),
             "activity_god_execute" => Some(self.activity_god_execute(command)),
             "activity_run_controllers" => Some(self.activity_run_controllers(command).await),
-            "legacy_import_saved_game" => Some(self.legacy_import_saved_game(command)),
-            "activity_import_legacy_werewolf" => {
-                Some(self.activity_import_legacy_werewolf(command))
-            }
             _ => None,
         }
     }
@@ -694,86 +685,6 @@ impl super::super::AppRuntime {
         })
     }
 
-    fn legacy_import_saved_game(&self, command: &AppCommand) -> Result<serde_json::Value> {
-        let snapshot: LegacyGameSessionSnapshot = serde_json::from_value(
-            command
-                .payload
-                .get("snapshot")
-                .cloned()
-                .ok_or_else(|| AppError::Parse("Missing legacy snapshot".into()))?,
-        )?;
-        let result = LegacyImportService::new(self.activity_store.clone())
-            .import_saved_game_session(snapshot)?;
-        Ok(serde_json::json!({
-            "instance_id": result.instance_id,
-            "messages_imported": result.messages_imported,
-            "has_legacy_game_state": result.has_legacy_game_state,
-            "status": result.status.to_string(),
-        }))
-    }
-
-    fn activity_import_legacy_werewolf(&self, command: &AppCommand) -> Result<serde_json::Value> {
-        let snapshot: LegacyGameSessionSnapshot = serde_json::from_value(
-            command
-                .payload
-                .get("snapshot")
-                .cloned()
-                .ok_or_else(|| AppError::Parse("Missing legacy Werewolf snapshot".into()))?,
-        )?;
-        if snapshot.game_mode != "werewolf" {
-            return Err(AppError::Parse(
-                "Only legacy Werewolf snapshots can enter the V6.1 migration path".into(),
-            ));
-        }
-        let legacy_state = snapshot
-            .werewolf_state
-            .as_ref()
-            .ok_or_else(|| AppError::Parse("Legacy Werewolf snapshot has no state".into()))?;
-        let cartridge =
-            WerewolfCartridge::from_legacy_state(legacy_state).map_err(AppError::Parse)?;
-        let snapshot_value = serde_json::to_value(&snapshot)?;
-        let snapshot_hash = format!("{:X}", Sha256::digest(to_canonical_json(&snapshot_value)));
-        let instance_id = format!("werewolf.migrated.{}", &snapshot_hash[..16]);
-        if self.activity_store.get_instance(&instance_id)?.is_some() {
-            return self.activity_view_for(&instance_id, ParticipantId::new("user"));
-        }
-
-        let service = ActivityService::new(
-            self.activity_store.clone(),
-            Arc::new(CsprngRandomProvider::new()),
-        );
-        let engine = service.create_activity(instance_id.as_str(), Box::new(cartridge))?;
-        for participant in engine
-            .participants()
-            .into_iter()
-            .filter(|id| id.as_str() != LOCAL_PARTICIPANT_ID)
-        {
-            engine.change_controller(participant.as_str(), "llm", Some("reason_primary"))?;
-        }
-        engine.create_checkpoint()?;
-        let branch_id = engine.main_branch_id().as_str().to_string();
-        self.activity_store.append_audit_entry(&AuditRecord {
-            id: format!("{instance_id}.legacy_werewolf_migration"),
-            instance_id: instance_id.clone(),
-            branch_id,
-            event_id: None,
-            kind: "legacy_werewolf_migration".into(),
-            description: "Migrated supported legacy Werewolf state into V6.1 authority".into(),
-            audit_json: serde_json::json!({
-                "source_snapshot_hash": snapshot_hash,
-                "source_preserved": true,
-                "messages_preserved_in_source": snapshot.room_messages.len(),
-            })
-            .to_string(),
-            created_at: Utc::now().to_rfc3339(),
-        })?;
-        self.activity_engines
-            .lock()
-            .map_err(|_| AppError::Other("Activity engine registry lock poisoned".into()))?
-            .insert(instance_id.clone(), engine);
-        self.activity_view_for(&instance_id, ParticipantId::new("user"))
-    }
-
     fn activity_view(&self, command: &AppCommand) -> Result<serde_json::Value> {
         let participant = participant_id(command);
         ensure_participant_access(command, &participant)?;
@@ -934,14 +845,6 @@ impl super::super::AppRuntime {
                     })
                 })
                 .collect::<Vec<_>>(),
-        )
-        .map_err(AppError::from)
-    }
-
-    fn legacy_import_status(&self, command: &AppCommand) -> Result<serde_json::Value> {
-        serde_json::to_value(
-            LegacyImportService::new(self.activity_store.clone())
-                .get_legacy_status(payload_str(command, "instance_id")?)?,
         )
         .map_err(AppError::from)
     }

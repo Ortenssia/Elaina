@@ -1,9 +1,9 @@
-export interface CapabilityLayoutBubble {
+interface CapabilityLayoutBubble {
   id: string;
   spawnedAt: number;
 }
 
-export interface CapabilityBubbleSize {
+interface CapabilityBubbleSize {
   width: number;
   height: number;
 }

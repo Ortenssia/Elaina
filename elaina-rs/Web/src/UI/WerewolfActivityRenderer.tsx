@@ -96,7 +96,7 @@ function isProjection(value: unknown): value is WerewolfProjection {
   return typeof value === "object" && value !== null && Array.isArray((value as WerewolfProjection).players);
 }
 
-export function WerewolfActivityRenderer({
+function WerewolfActivityRenderer({
   schemas,
   projection,
   submitAction,

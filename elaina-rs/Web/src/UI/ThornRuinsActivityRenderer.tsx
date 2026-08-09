@@ -126,7 +126,7 @@ function eventText(kind: string, payload: Record<string, unknown>) {
   }
 }
 
-export function ThornRuinsActivityRenderer({
+function ThornRuinsActivityRenderer({
   schemas,
   projection,
   submitAction,

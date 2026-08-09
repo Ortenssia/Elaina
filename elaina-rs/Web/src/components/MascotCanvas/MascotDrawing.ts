@@ -1,4 +1,4 @@
-export interface Layer {
+interface Layer {
   name: string;
   filename: string;
   width: number;
@@ -26,11 +26,11 @@ export interface MascotEffects {
   mood_overlays?: Record<string, MoodOverlayConfig>;
 }
 
-export interface MoodOverlayConfig {
+interface MoodOverlayConfig {
   blush?: BlushConfig;
 }
 
-export interface BlushConfig {
+interface BlushConfig {
   enabled?: boolean;
   anchor?: "face" | "mouth";
   centers?: [number, number][];

@@ -14,9 +14,6 @@ export const lifecycleTone = (status: string) => {
   return "text-amber-300";
 };
 
-export const countByStatus = <T extends { status: string }>(items: T[], status: string) =>
-  items.filter((item) => item.status === status).length;
-
 export const isActiveCodingStatus = (status: string) =>
   status === "planned" || status === "starting" || status === "running" || status === "waiting_approval";
 
@@ -109,22 +106,6 @@ export function PlanCardPreview({ card }: { card: PlanCardData }) {
   );
 }
 
-export const MetricCard = ({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone: "ok" | "warn" | "bad" | "live" }) => {
-  const toneClass = {
-    ok: "text-emerald-300",
-    warn: "text-amber-300",
-    bad: "text-rose-300",
-    live: "text-sky-300",
-  }[tone];
-  return (
-    <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-black/20 p-3 backdrop-blur-xl">
-      <div className="text-[9px] font-black uppercase tracking-[0.18em] text-[var(--elaina-text-muted)]">{label}</div>
-      <div className={`mt-1 text-xl font-black ${toneClass}`}>{value}</div>
-      {sub && <div className="mt-0.5 text-[10px] text-[var(--elaina-text-muted)]">{sub}</div>}
-    </div>
-  );
-};
-
 export const Panel = ({ title, children, actions }: { title: string; children: ReactNode; actions?: ReactNode }) => (
   <section className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/30 p-4 flex flex-col h-full">
     <div className="mb-3 flex items-center justify-between">
@@ -210,102 +191,8 @@ export const ProgressBar = ({ label, percentage, color = "bg-sky-400" }: { label
 
 // ── Shared style tokens ────────────────────────────────────────────
 
-/** Standard card class for form-based tabs (lighter than Panel). */
-export const settingsCard = "rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5";
-
 /** Standard input class for text/select fields. */
 export const settingsInput = "w-full px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50";
-
-/** Standard section header for form groups. */
-export const SettingsGroupHeader = ({ title, subtitle }: { title: string; subtitle?: string }) => (
-  <div className="border-b border-[var(--elaina-border-glass)] pb-2">
-    <div className="text-xs font-bold text-[var(--elaina-text-main)]">{title}</div>
-    {subtitle && <div className="mt-0.5 text-[10px] text-[var(--elaina-text-muted)]">{subtitle}</div>}
-  </div>
-);
-
-// ── Product-grade form components ─────────────────────────────────
-
-/** Section wrapper with title and optional description. */
-export const SettingsSection = ({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description?: string;
-  children: ReactNode;
-}) => (
-  <section className="flex flex-col gap-3">
-    <div>
-      <h4 className="text-xs font-black uppercase tracking-[0.18em] text-[var(--elaina-gold)]">
-        {title}
-      </h4>
-      {description && (
-        <p className="mt-0.5 text-[10px] text-[var(--elaina-text-muted)]">{description}</p>
-      )}
-    </div>
-    <div className="flex flex-col gap-2">{children}</div>
-  </section>
-);
-
-/** Label + control field row. */
-export const SettingsField = ({
-  label,
-  hint,
-  children,
-}: {
-  label: string;
-  hint?: string;
-  children: ReactNode;
-}) => (
-  <div className="flex flex-col gap-1">
-    <label className="text-[10px] font-bold text-[var(--elaina-text-muted)]">{label}</label>
-    {children}
-    {hint && <span className="text-[9px] text-[var(--elaina-text-muted)]/70">{hint}</span>}
-  </div>
-);
-
-/** Visually isolated danger zone for destructive actions. */
-export const SettingsDangerZone = ({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description?: string;
-  children: ReactNode;
-}) => (
-  <div className="rounded-xl border border-red-500/30 bg-red-950/15 p-3">
-    <div className="text-[10px] font-black uppercase tracking-[0.18em] text-red-400">{title}</div>
-    {description && (
-      <p className="mt-0.5 text-[10px] text-red-300/70">{description}</p>
-    )}
-    <div className="mt-2">{children}</div>
-  </div>
-);
-
-/** Inline status badge for local feedback (dirty/saving/saved/error). */
-export const SettingsInlineStatus = ({
-  status,
-  message,
-}: {
-  status: "idle" | "dirty" | "saving" | "saved" | "error";
-  message?: string;
-}) => {
-  if (status === "idle") return null;
-  const styles = {
-    dirty: "border-amber-400/30 bg-amber-950/20 text-amber-300",
-    saving: "border-sky-400/30 bg-sky-950/20 text-sky-300",
-    saved: "border-emerald-400/30 bg-emerald-950/20 text-emerald-300",
-    error: "border-rose-400/30 bg-rose-950/20 text-rose-300",
-  }[status];
-  return (
-    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[9px] font-bold ${styles}`}>
-      {message ?? status}
-    </span>
-  );
-};
 
 /** Empty state placeholder for data-driven tabs with no content. */
 export const SettingsEmptyState = ({ message }: { message: string }) => (
@@ -313,135 +200,4 @@ export const SettingsEmptyState = ({ message }: { message: string }) => (
     <span className="text-2xl opacity-30">◇</span>
     <p className="text-xs text-[var(--elaina-text-muted)]">{message}</p>
   </div>
-);
-
-/** Loading state placeholder for lazy-loaded tabs. */
-export const SettingsLoadingState = ({ message = "加载中…" }: { message?: string }) => (
-  <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
-    <span className="text-sm text-[var(--elaina-gold)] animate-pulse">⟳</span>
-    <p className="text-xs text-[var(--elaina-text-muted)]">{message}</p>
-  </div>
-);
-
-/** Danger-styled button for destructive actions. */
-export const SettingsDangerButton = ({
-  label,
-  disabled,
-  onClick,
-}: {
-  label: string;
-  disabled?: boolean;
-  onClick: () => void;
-}) => (
-  <button
-    onClick={onClick}
-    disabled={disabled}
-    className="rounded-lg border border-red-500/40 bg-red-950/30 px-3 py-1.5 text-[10px] font-bold text-red-300 transition-colors hover:bg-red-900/40 disabled:cursor-not-allowed disabled:opacity-40"
-  >
-    {label}
-  </button>
-);
-
-// ── Product-grade form controls ────────────────────────────────────
-
-/** Toggle switch for boolean settings, matching the dev-mode toggle style. */
-export const SettingsToggle = ({
-  label,
-  checked,
-  onChange,
-  disabled,
-}: {
-  label: string;
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  disabled?: boolean;
-}) => (
-  <label className={`flex items-center gap-2 cursor-pointer ${disabled ? "opacity-40" : ""}`}>
-    <div className="relative">
-      <input
-        type="checkbox"
-        className="sr-only"
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
-      />
-      <div className={`block w-8 h-4.5 rounded-full transition-colors ${checked ? "bg-[var(--elaina-gold)]" : "bg-black/40 border border-[var(--elaina-border-glass)]"}`} />
-      <div className={`absolute left-0.5 top-0.5 bg-white w-3.5 h-3.5 rounded-full transition-transform ${checked ? "translate-x-3.5" : ""}`} />
-    </div>
-    <span className="text-[10px] font-bold text-[var(--elaina-text-muted)]">{label}</span>
-  </label>
-);
-
-/** Styled select dropdown matching the settings input class. */
-export const SettingsSelect = ({
-  value,
-  onChange,
-  options,
-  disabled,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  options: { value: string; label: string }[];
-  disabled?: boolean;
-}) => (
-  <select
-    value={value}
-    onChange={(e) => onChange(e.target.value)}
-    disabled={disabled}
-    className={settingsInput}
-  >
-    {options.map((opt) => (
-      <option key={opt.value} value={opt.value}>{opt.label}</option>
-    ))}
-  </select>
-);
-
-/** Styled text input with optional placeholder. */
-export const SettingsTextInput = ({
-  value,
-  onChange,
-  placeholder,
-  disabled,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-  disabled?: boolean;
-}) => (
-  <input
-    type="text"
-    value={value}
-    onChange={(e) => onChange(e.target.value)}
-    placeholder={placeholder}
-    disabled={disabled}
-    className={settingsInput}
-  />
-);
-
-/** Styled number input with min/max and step. */
-export const SettingsNumberInput = ({
-  value,
-  onChange,
-  min,
-  max,
-  step,
-  disabled,
-}: {
-  value: number;
-  onChange: (value: number) => void;
-  min?: number;
-  max?: number;
-  step?: number;
-  disabled?: boolean;
-}) => (
-  <input
-    type="number"
-    value={value}
-    onChange={(e) => onChange(Number(e.target.value))}
-    min={min}
-    max={max}
-    step={step}
-    disabled={disabled}
-    className={settingsInput}
-  />
 );

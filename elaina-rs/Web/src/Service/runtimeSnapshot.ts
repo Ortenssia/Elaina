@@ -28,7 +28,7 @@ export type RuntimeSnapshotAction =
   | { type: "set_tts_services"; ttsServices: TtsServiceStatus[] }
   | { type: "set_tts_service_busy"; ttsServiceBusy: string | null };
 
-export const intimacyLevelDescription = (intimacy: number) => {
+const intimacyLevelDescription = (intimacy: number) => {
   if (intimacy <= 15.0) return "冷淡、带刺的戒备关系";
   if (intimacy <= 50.0) return "正常的毒舌吐槽、冷静旁观的旅行者";
   if (intimacy <= 85.0) return "亲切的朋友、偶尔毒舌的傲娇学姐";
