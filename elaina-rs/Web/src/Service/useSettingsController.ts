@@ -6,7 +6,7 @@ import {
   type ProviderDescriptor,
 } from "./commandBus";
 import type { SettingsTab } from "./settingsTypes";
-import { normalizeRuntimeConfig, type TtsProviderMatrixEntry } from "./tts";
+import { mergeMainSettingsDraft, normalizeRuntimeConfig, type TtsProviderMatrixEntry } from "./tts";
 import { useAppearanceSettings } from "./settings/appearanceSettings";
 import { useCodingAgentSettings } from "./settings/codingAgentSettings";
 import { useLumosSettings } from "./settings/lumosSettings";
@@ -220,8 +220,10 @@ export const useSettingsController = ({
           },
         };
       }
-      setRuntimeConfig(config);
+      const latest = await commandBus.getRuntimeConfig();
+      config = mergeMainSettingsDraft(config, latest);
       await commandBus.saveRuntimeConfig(config);
+      setRuntimeConfig(await commandBus.getRuntimeConfig());
       showSystemNotice("设置已经写入 setting.yaml，部分模型/服务改动重启后会完全生效。", 5000);
     } catch (err) {
       showSystemNotice(

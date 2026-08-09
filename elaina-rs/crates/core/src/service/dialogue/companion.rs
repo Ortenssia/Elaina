@@ -66,8 +66,10 @@ impl CompanionReplyPlan {
 
 pub fn plan_companion_reply(user_input: &str, expansion_bias: &str) -> CompanionReplyPlan {
     let input = user_input.trim();
+    let normalized_input = input.to_lowercase();
+    let matching_input = normalized_input.as_str();
     let explicitly_concise = contains_any(
-        input,
+        matching_input,
         &[
             "一句话",
             "简短",
@@ -84,7 +86,7 @@ pub fn plan_companion_reply(user_input: &str, expansion_bias: &str) -> Companion
         ],
     );
     let explicitly_expanded = contains_any(
-        input,
+        matching_input,
         &[
             "详细",
             "展开",
@@ -104,7 +106,7 @@ pub fn plan_companion_reply(user_input: &str, expansion_bias: &str) -> Companion
     );
 
     let intent = if contains_any(
-        input,
+        matching_input,
         &[
             "继续",
             "接着",
@@ -119,7 +121,7 @@ pub fn plan_companion_reply(user_input: &str, expansion_bias: &str) -> Companion
     ) {
         CompanionReplyIntent::Continuation
     } else if contains_any(
-        input,
+        matching_input,
         &[
             "讲个故事",
             "讲故事",
@@ -136,7 +138,7 @@ pub fn plan_companion_reply(user_input: &str, expansion_bias: &str) -> Companion
     ) {
         CompanionReplyIntent::Story
     } else if contains_any(
-        input,
+        matching_input,
         &[
             "难受",
             "伤心",
@@ -158,7 +160,7 @@ pub fn plan_companion_reply(user_input: &str, expansion_bias: &str) -> Companion
     ) {
         CompanionReplyIntent::ComfortOrAdvice
     } else if contains_any(
-        input,
+        matching_input,
         &[
             "为什么",
             "怎么做",
@@ -180,7 +182,7 @@ pub fn plan_companion_reply(user_input: &str, expansion_bias: &str) -> Companion
         CompanionReplyIntent::Explanation
     } else if input.chars().count() <= 8
         || contains_any(
-            input,
+            matching_input,
             &[
                 "你好",
                 "早安",
@@ -296,5 +298,15 @@ mod tests {
             plan_companion_reply("その先も続けて", "balanced").intent,
             CompanionReplyIntent::Continuation,
         );
+    }
+
+    #[test]
+    fn english_semantic_cues_are_ascii_case_insensitive() {
+        let expanded = plan_companion_reply("PLEASE EXPLAIN THIS IN DETAIL", "concise");
+        assert!(expanded.explicitly_expanded);
+        assert_eq!(expanded.intent, CompanionReplyIntent::Explanation);
+
+        let concise = plan_companion_reply("GIVE ME A SHORT ANSWER", "rich");
+        assert!(concise.explicitly_concise);
     }
 }

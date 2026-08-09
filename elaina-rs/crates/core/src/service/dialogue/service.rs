@@ -246,7 +246,7 @@ impl DialogueService {
 
         // Run post-processing pipeline
         let pipeline =
-            crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
+            crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
         let _ = pipeline.process(&mut reply);
 
         // Async memory consolidation
@@ -345,9 +345,8 @@ impl DialogueService {
                     origin: origin.clone(),
                     tool_executed: false,
                 };
-                let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(
-                    &self.config,
-                );
+                let pipeline =
+                    crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
                 let _ = pipeline.process(&mut reply);
                 let defer_voice =
                     validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
@@ -455,7 +454,7 @@ impl DialogueService {
                 tool_executed: false,
             };
             let pipeline =
-                crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
+                crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
             let _ = pipeline.process(&mut reply);
             let defer_voice =
                 validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
@@ -576,7 +575,7 @@ impl DialogueService {
                 tool_executed: false,
             };
             let pipeline =
-                crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
+                crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
             let _ = pipeline.process(&mut reply);
             let defer_voice =
                 validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
@@ -684,7 +683,7 @@ impl DialogueService {
                 tool_executed: false,
             };
             let pipeline =
-                crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
+                crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
             let _ = pipeline.process(&mut reply);
             let defer_voice =
                 validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
@@ -1132,7 +1131,7 @@ impl DialogueService {
                 ),
             };
             let pipeline =
-                crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
+                crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
             let _ = pipeline.process(&mut final_reply);
             let defer_voice = stream_emitter.voice_started()
                 || validate_and_rewrite_voice_text(

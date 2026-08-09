@@ -287,6 +287,42 @@ export function normalizeMascotRenderScale(value?: number) {
   return Math.min(3, Math.max(2, value));
 }
 
+const boundedInteger = (
+  value: number | undefined,
+  minimum: number,
+  maximum: number,
+  fallback: number,
+) => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(maximum, Math.max(minimum, Math.trunc(value)));
+};
+
+export function normalizeRoleplayConfig(config: RpConfig): RpConfig {
+  return {
+    ...config,
+    maxBeats: boundedInteger(config.maxBeats, 1, 8, 4),
+    worldBookMaxEntries: boundedInteger(config.worldBookMaxEntries, 0, 16, 6),
+    worldBookMaxChars: boundedInteger(config.worldBookMaxChars, 0, 6000, 1800),
+    styleExampleMax: boundedInteger(config.styleExampleMax, 0, 4, 2),
+    speechLookahead: boundedInteger(config.speechLookahead, 1, 3, 2),
+  };
+}
+
+/**
+ * The main Settings window does not own the Roleplay domain. Always merge its
+ * draft with the latest backend Roleplay snapshot so an older main-Webview
+ * draft cannot revert settings saved from the dedicated RP room.
+ */
+export function mergeMainSettingsDraft(
+  draft: RuntimeConfig,
+  latest: RuntimeConfig,
+): RuntimeConfig {
+  return {
+    ...normalizeRuntimeConfig(draft),
+    roleplay: normalizeRoleplayConfig(latest.roleplay),
+  };
+}
+
 export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
   const ttsProvider = normalizeTtsProvider(config.tts_primary.provider);
 
@@ -300,6 +336,19 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
       config.companion.display_emotion_decoration ?? true,
     ),
     mascot_render_scale: normalizeMascotRenderScale(config.companion.mascot_render_scale),
+    dialogue: {
+      expansionBias: ["concise", "balanced", "rich"].includes(
+        config.companion.dialogue?.expansionBias,
+      )
+        ? config.companion.dialogue.expansionBias
+        : "balanced",
+      speechLookahead: boundedInteger(
+        config.companion.dialogue?.speechLookahead,
+        1,
+        3,
+        2,
+      ),
+    } as CompanionDialogueConfig,
   };
   companion.display_emotion_decoration = companion.emotion_decoration_style !== "restrained";
 
@@ -315,6 +364,7 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
         model,
       },
       companion,
+      roleplay: normalizeRoleplayConfig(config.roleplay),
     };
   }
 
@@ -325,6 +375,7 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
       model: config.tts_primary.model,
     },
     companion,
+    roleplay: normalizeRoleplayConfig(config.roleplay),
   };
 }
 

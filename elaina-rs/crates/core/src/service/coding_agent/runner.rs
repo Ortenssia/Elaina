@@ -16,6 +16,10 @@ use crate::Result;
 use super::adapter_registry::AdapterRegistry;
 use super::store;
 
+fn new_coding_session_id() -> String {
+    crate::interface::protocol::new_protocol_id("cs")
+}
+
 /// Start a coding session through a registered adapter.
 ///
 /// If `enable_worktree` is true, creates an isolated git worktree under
@@ -65,14 +69,7 @@ pub async fn start_session_with_id(
     // Generate session_id once, before worktree + adapter.
     let session_id = requested_session_id
         .map(ToString::to_string)
-        .unwrap_or_else(|| {
-            let now = chrono::Utc::now();
-            format!(
-                "cs_{}_{:03}",
-                now.format("%Y%m%d_%H%M%S"),
-                now.timestamp_subsec_millis()
-            )
-        });
+        .unwrap_or_else(new_coding_session_id);
 
     let adapter_workspace;
     let mut worktree_path: Option<String> = None;
@@ -150,6 +147,21 @@ pub async fn start_session_with_id(
     // The adapter now writes worktree metadata itself from the request,
     // so we don't need to patch it here.
     Ok(snap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::new_coding_session_id;
+
+    #[test]
+    fn generated_session_ids_do_not_collide_within_one_millisecond() {
+        let first = new_coding_session_id();
+        let second = new_coding_session_id();
+
+        assert!(first.starts_with("cs_"));
+        assert!(second.starts_with("cs_"));
+        assert_ne!(first, second);
+    }
 }
 
 /// Send a message to a running session through its owning adapter.

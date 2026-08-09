@@ -17,6 +17,8 @@ const hub = read("src/UI/Settings/SettingsTabLumosHub.tsx");
 const companion = read("src/UI/Settings/SettingsTabCompanion.tsx");
 const roleplay = read("src/UI/RoleplayChapterSettings.tsx");
 const controller = read("src/Service/useSettingsController.ts");
+const runtimeTypes = read("src/Service/tts.ts");
+const commandBus = read("src/Service/commandBus.ts");
 
 if (/\|\s*"(?:companion|status)"/.test(settingsTypes)) {
   fail("retired companion/status tabs remain public SettingsTab values");
@@ -48,6 +50,25 @@ if (/runtimeConfig\.roleplay|RpConfig|director/.test(companion)) {
 }
 if (!roleplay.includes("config.roleplay") || !roleplay.includes("篇章设置")) {
   fail("RP settings are not owned by the dedicated chapter surface");
+}
+if (
+  !roleplay.includes("commandBus.saveRoleplayConfig(draft)")
+  || !commandBus.includes('action: "save_roleplay_config"')
+) {
+  fail("RP settings still use an unsafe whole-runtime write");
+}
+if (
+  !controller.includes("const latest = await commandBus.getRuntimeConfig()")
+  || !controller.includes("mergeMainSettingsDraft(config, latest)")
+  || !runtimeTypes.includes("roleplay: normalizeRoleplayConfig(latest.roleplay)")
+) {
+  fail("main Settings can overwrite a newer RP-owned config snapshot");
+}
+if (
+  !runtimeTypes.includes("maxBeats: boundedInteger(config.maxBeats, 1, 8, 4)")
+  || !runtimeTypes.includes("speechLookahead: boundedInteger(config.speechLookahead, 1, 3, 2)")
+) {
+  fail("Roleplay numeric settings are not normalized before the draft is saved");
 }
 
 console.log("settings/Lumos ownership checks passed");

@@ -801,6 +801,17 @@ fn reject_stale_companion_rp(document: &serde_yaml::Value) -> Result<()> {
     Ok(())
 }
 
+/// Serialize every in-process read-modify-write transaction for setting.yaml.
+///
+/// Callers must acquire this before loading the authoritative document and
+/// hold it until their scoped write has completed. Keeping the lock beside the
+/// persistence helpers prevents independent runtime services from reintroducing
+/// whole-document last-writer-wins races.
+pub fn runtime_config_write_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 /// Save RuntimeConfig to `Config/setting.yaml`
 pub fn save_runtime_config(config: &RuntimeConfig) -> crate::Result<()> {
     let doc = serde_json::json!({

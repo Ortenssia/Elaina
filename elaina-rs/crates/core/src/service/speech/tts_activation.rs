@@ -4,7 +4,10 @@ use std::time::Duration;
 use serde::Serialize;
 use tokio::time::sleep;
 
-use crate::infra::loader::config::RuntimeConfig;
+use crate::infra::loader::config::{
+    load_runtime_config, runtime_config_write_lock, save_runtime_config, RuntimeConfig,
+};
+use crate::infra::loader::paths::get_config_dir;
 use crate::interface::bus::EventBus;
 use crate::interface::event_types::{AppEvent, MultimodalEvent};
 use crate::interface::ObjectRegistry;
@@ -34,6 +37,23 @@ struct PreviousRoute {
     provider: String,
     model: String,
     voice_language: String,
+}
+
+fn apply_tts_activation_to_latest_config(
+    mut config: RuntimeConfig,
+    provider: &str,
+    model: &str,
+    voice_language: &str,
+) -> RuntimeConfig {
+    config.tts_primary.provider = provider.to_string();
+    config.tts_primary.model = model.to_string();
+    config.companion.tts_speech_language = voice_language.to_string();
+    config
+        .companion
+        .tts_provider_language_preferences
+        .insert(provider.to_string(), voice_language.to_string());
+    config.resolve();
+    config
 }
 
 pub async fn run_activation_transaction(
@@ -214,23 +234,18 @@ pub async fn run_activation_transaction(
         );
         probe_route(&ctx, &provider, &model, &voice_language).await?;
 
-        let old_config = ctx.config.read().unwrap().clone();
-        {
-            let mut config = ctx.config.write().unwrap();
-            config.tts_primary.provider = provider.clone();
-            config.tts_primary.model = model.clone();
-            config.companion.tts_speech_language = voice_language.clone();
+        let updated_config = {
+            let _config_write = runtime_config_write_lock().lock().await;
+            let config = apply_tts_activation_to_latest_config(
+                load_runtime_config(&get_config_dir())?,
+                &provider,
+                &model,
+                &voice_language,
+            );
+            save_runtime_config(&config)?;
             config
-                .companion
-                .tts_provider_language_preferences
-                .insert(provider.clone(), voice_language.clone());
-        }
-        if let Err(error) =
-            crate::infra::loader::config::save_runtime_config(&ctx.config.read().unwrap())
-        {
-            *ctx.config.write().unwrap() = old_config;
-            return Err(error);
-        }
+        };
+        *ctx.config.write().unwrap() = updated_config;
 
         Ok::<(), crate::AppError>(())
     }
@@ -477,4 +492,32 @@ fn emit_state(
         error_code: error_code.map(str::to_string),
         error_message: error_message.map(str::to_string),
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_tts_activation_to_latest_config;
+    use crate::infra::loader::config::RuntimeConfig;
+
+    #[test]
+    fn tts_activation_changes_only_latest_voice_fields() {
+        let mut latest = RuntimeConfig::default();
+        latest.companion.proactive_companion = false;
+        latest.roleplay.max_beats = 7;
+        latest.roleplay.voice_enabled = false;
+
+        let updated = apply_tts_activation_to_latest_config(
+            latest,
+            "style-bert-vits2-jpextra",
+            "Elaina",
+            "ja",
+        );
+
+        assert!(!updated.companion.proactive_companion);
+        assert_eq!(updated.roleplay.max_beats, 7);
+        assert!(!updated.roleplay.voice_enabled);
+        assert_eq!(updated.tts_primary.provider, "style-bert-vits2-jpextra");
+        assert_eq!(updated.tts_primary.model, "Elaina");
+        assert_eq!(updated.companion.tts_speech_language, "ja");
+    }
 }

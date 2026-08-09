@@ -1,6 +1,7 @@
 pub(crate) use crate::infra::loader::character::normalize_skin_path;
 use crate::infra::loader::config::{
-    load_runtime_config, save_runtime_config_vfs, update_skin_in_settings_vfs, RuntimeConfig,
+    load_runtime_config, runtime_config_write_lock, save_runtime_config_vfs,
+    update_skin_in_settings_vfs, RpConfig, RuntimeConfig,
 };
 use crate::infra::loader::paths::{get_config_dir, get_project_root, list_available_skins};
 use crate::infra::vfs::{VfsMount, VfsNode, VfsPath};
@@ -210,7 +211,10 @@ impl super::super::AppRuntime {
         let active_character = self.get_active_character_id();
         let (character_id, normalized) =
             prepare_skin_change(&self.vfs_mount, &active_character, skin_path).await?;
-        commit_skin_persistence(&self.vfs_mount, &normalized).await?;
+        {
+            let _config_write = runtime_config_write_lock().lock().await;
+            commit_skin_persistence(&self.vfs_mount, &normalized).await?;
+        }
 
         let (revision, invalidated_preview) = {
             let mut state = self
@@ -330,9 +334,18 @@ impl super::super::AppRuntime {
                     Ok(c) => c,
                     Err(e) => return Some(Err(AppError::Parse(format!("invalid config: {}", e)))),
                 };
-                if let Err(e) = save_runtime_config_vfs(&self.vfs_mount, &config).await {
-                    return Some(Err(e));
-                }
+                let config = {
+                    let _config_write = runtime_config_write_lock().lock().await;
+                    let current = match load_runtime_config(&get_config_dir()) {
+                        Ok(config) => config,
+                        Err(error) => return Some(Err(error)),
+                    };
+                    let config = merge_main_settings_for_write(config, &current);
+                    if let Err(error) = save_runtime_config_vfs(&self.vfs_mount, &config).await {
+                        return Some(Err(error));
+                    }
+                    config
+                };
                 let greeting_job_id = "idle_proactive_greeting";
                 if self
                     .scheduler
@@ -351,6 +364,40 @@ impl super::super::AppRuntime {
                     "success": true,
                     "proactive_companion": config.companion.proactive_companion,
                     "idle_greeting_enabled": config.companion.proactive_companion,
+                })))
+            }
+            "save_roleplay_config" => {
+                let roleplay_value = match command.payload.get("roleplay").cloned() {
+                    Some(value) => value,
+                    None => {
+                        return Some(Err(AppError::Parse(
+                            "missing roleplay in save_roleplay_config".into(),
+                        )))
+                    }
+                };
+                let roleplay: RpConfig = match serde_json::from_value(roleplay_value) {
+                    Ok(config) => config,
+                    Err(error) => {
+                        return Some(Err(AppError::Parse(format!(
+                            "invalid roleplay config: {error}"
+                        ))))
+                    }
+                };
+                let config = {
+                    let _config_write = runtime_config_write_lock().lock().await;
+                    let current = match load_runtime_config(&get_config_dir()) {
+                        Ok(config) => config,
+                        Err(error) => return Some(Err(error)),
+                    };
+                    let config = merge_roleplay_settings_for_write(current, roleplay);
+                    if let Err(error) = save_runtime_config_vfs(&self.vfs_mount, &config).await {
+                        return Some(Err(error));
+                    }
+                    config
+                };
+                Some(Ok(serde_json::json!({
+                    "success": true,
+                    "roleplay": config.roleplay,
                 })))
             }
             "set_skin" => {
@@ -549,8 +596,11 @@ impl super::super::AppRuntime {
                         Ok(value) => value,
                         Err(error) => return Some(Err(error)),
                     };
-                if let Err(e) = commit_skin_persistence(&self.vfs_mount, &normalized).await {
-                    return Some(Err(e));
+                {
+                    let _config_write = runtime_config_write_lock().lock().await;
+                    if let Err(e) = commit_skin_persistence(&self.vfs_mount, &normalized).await {
+                        return Some(Err(e));
+                    }
                 }
 
                 let revision = {
@@ -705,6 +755,89 @@ impl super::super::AppRuntime {
             }
             _ => None,
         }
+    }
+}
+
+fn normalize_runtime_config_for_write(mut config: RuntimeConfig) -> RuntimeConfig {
+    config.resolve();
+    config
+}
+
+fn merge_main_settings_for_write(
+    mut requested: RuntimeConfig,
+    current: &RuntimeConfig,
+) -> RuntimeConfig {
+    requested.roleplay = current.roleplay.clone();
+    normalize_runtime_config_for_write(requested)
+}
+
+fn merge_roleplay_settings_for_write(
+    mut current: RuntimeConfig,
+    roleplay: RpConfig,
+) -> RuntimeConfig {
+    current.roleplay = roleplay;
+    normalize_runtime_config_for_write(current)
+}
+
+#[cfg(test)]
+mod config_write_tests {
+    use super::{
+        merge_main_settings_for_write, merge_roleplay_settings_for_write,
+        normalize_runtime_config_for_write,
+    };
+    use crate::infra::loader::config::{RpConfig, RuntimeConfig};
+
+    #[test]
+    fn runtime_config_is_normalized_before_persistence() {
+        let mut config = RuntimeConfig::default();
+        config.companion.dialogue.expansion_bias = "verbose".into();
+        config.companion.dialogue.speech_lookahead = 99;
+        config.roleplay.max_beats = 99;
+        config.roleplay.speech_lookahead = 0;
+
+        let normalized = normalize_runtime_config_for_write(config);
+
+        assert_eq!(normalized.companion.dialogue.expansion_bias, "balanced");
+        assert_eq!(normalized.companion.dialogue.speech_lookahead, 3);
+        assert_eq!(normalized.roleplay.max_beats, 8);
+        assert_eq!(normalized.roleplay.speech_lookahead, 1);
+    }
+
+    #[test]
+    fn main_settings_preserve_authoritative_roleplay_domain() {
+        let mut current = RuntimeConfig::default();
+        current.roleplay.max_beats = 7;
+        current.roleplay.voice_enabled = false;
+
+        let mut stale_main_draft = RuntimeConfig::default();
+        stale_main_draft.companion.proactive_companion = false;
+        stale_main_draft.roleplay.max_beats = 2;
+        stale_main_draft.roleplay.voice_enabled = true;
+
+        let merged = merge_main_settings_for_write(stale_main_draft, &current);
+
+        assert!(!merged.companion.proactive_companion);
+        assert_eq!(merged.roleplay.max_beats, 7);
+        assert!(!merged.roleplay.voice_enabled);
+    }
+
+    #[test]
+    fn roleplay_settings_preserve_every_other_runtime_domain() {
+        let mut current = RuntimeConfig::default();
+        current.companion.proactive_companion = false;
+        current.traveler.name = "Traveler-owned".into();
+
+        let roleplay = RpConfig {
+            max_beats: 99,
+            voice_enabled: false,
+            ..RpConfig::default()
+        };
+        let merged = merge_roleplay_settings_for_write(current, roleplay);
+
+        assert!(!merged.companion.proactive_companion);
+        assert_eq!(merged.traveler.name, "Traveler-owned");
+        assert_eq!(merged.roleplay.max_beats, 8);
+        assert!(!merged.roleplay.voice_enabled);
     }
 }
 

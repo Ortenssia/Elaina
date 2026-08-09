@@ -26,7 +26,7 @@ pub struct CodingAgentStartRequest {
     pub workspace_root: String,
     /// Human-readable goal for this session.
     pub goal: String,
-    /// Pre-allocated session_id (cs_YYYYMMDD_HHmmss).
+    /// Pre-allocated process-unique session ID (`cs_<millis>_<sequence>`).
     /// When set, the adapter must use this instead of generating its own.
     #[serde(default)]
     pub session_id: Option<String>,

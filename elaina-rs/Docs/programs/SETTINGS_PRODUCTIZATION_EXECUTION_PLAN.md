@@ -2026,6 +2026,168 @@ Remaining risks / follow-up:
 
 Commit: proposed `feat(dialogue): separate companion semantics from roleplay`.
 
+## Follow-up: Companion / Roleplay Regression Audit (2026-08-09)
+
+Status: complete.
+
+### Scope
+
+Audit and repair deterministic regressions introduced or exposed by the new
+Companion / Roleplay ownership boundary. This update is limited to settings
+write ownership, normalized persisted values, per-turn post-processing config,
+and semantic length phrase matching. It does not redesign the response policy,
+add another model request, or change RP persistence schemas.
+
+### Confirmed Problems
+
+1. The main Settings controller saves its entire previously loaded
+   `RuntimeConfig`. Because the dedicated RP room owns `roleplay`, saving an
+   older main-window draft can overwrite a newer RP chapter setting from the
+   other Webview.
+2. The backend settings command deserializes and persists values without
+   running `RuntimeConfig::resolve`. Out-of-range beat/lookahead values can be
+   stored while the next dialogue silently uses a normalized value, leaving
+   UI and durable state inconsistent.
+3. Companion English semantic cues are matched case-sensitively. Equivalent
+   requests such as `PLEASE EXPLAIN IN DETAIL` can miss both the explanation
+   and explicit-expansion rules and receive the ordinary short target.
+4. Several dialogue fast/non-streaming post-processing branches build
+   `ReplyPipeline` from boot-time `self.config` even though the turn has already
+   loaded the current authoritative setting. Hot display/presentation changes
+   can therefore be applied inconsistently across response paths.
+5. Settings, RP chapter settings, wardrobe persistence, and TTS activation
+   write the same `setting.yaml` through separate read-modify-write paths. The
+   TTS activation path can persist a boot-time whole-config snapshot and erase
+   newer Companion or Roleplay values.
+6. The full Core suite exposed a coding-agent session ID collision: IDs contain
+   only wall-clock milliseconds, so parallel starts can target the same Git
+   worktree. The loser is returned as a failed snapshot and callers that expect
+   an enabled worktree observe `worktree_path = None`.
+
+### Affected Surfaces
+
+- `Web/src/Service/useSettingsController.ts`
+- `Web/src/Service/tts.ts`
+- `Web/src/Service/commandBus.ts`
+- `Web/src/UI/RoleplayChapterSettings.tsx`
+- `crates/core/src/infra/loader/config.rs`
+- `crates/core/src/runtime/settings/config.rs`
+- `crates/core/src/service/dialogue/companion.rs`
+- `crates/core/src/service/dialogue/service.rs`
+- `crates/core/src/service/speech/tts_activation.rs`
+- `crates/core/src/service/coding_agent/runner.rs`
+- `crates/core/src/interface/coding_adapter.rs`
+- Maintained settings/dialogue focused checks and this planning record.
+
+### Path / OS Compatibility
+
+No new path or platform behavior is introduced. The fix continues to use the
+existing VFS-backed authoritative `Config/setting.yaml` write route and the
+existing cross-Webview command bus. Debug deployment remains the
+repository-root `Startup/elaina-tauri-debug.exe` only.
+
+### Implementation Steps
+
+1. Add backend-scoped main-Settings and Roleplay write actions. Serialize every
+   in-process `setting.yaml` writer with one lock; main Settings preserves the
+   latest `roleplay` domain, the RP room changes only `roleplay`, wardrobe
+   changes only the skin, and TTS activation changes only the latest TTS route
+   and language fields.
+2. Normalize the backend config before persistence and return/store only the
+   normalized shape. Mirror bounded normalization in Web drafts so the UI does
+   not display impossible values after save.
+3. Normalize semantic matching input for ASCII case while preserving Chinese
+   and Japanese matching, with mixed/uppercase regression tests.
+4. Use the already loaded per-turn config for every reply pipeline branch that
+   has one, and add source/behavior checks preventing boot-config regression.
+5. Replace millisecond-only coding-session IDs with the existing
+   millisecond-plus-process-sequence protocol ID generator and lock uniqueness
+   with a focused regression test.
+
+### Verification
+
+- Focused Web ownership/settings checker and TypeScript build.
+- Focused Core config, Companion planner, and dialogue tests.
+- `cargo build -p elaina-tauri` in Debug only.
+- Background-silent exact-artifact bootstrap smoke, `git diff --check`, and
+  Startup Debug hash comparison.
+
+### Real-run / Startup Sync
+
+Launch only the newly built Debug artifact from `E:\Elaina`, observe bootstrap
+and actor health, stop only that process, and copy only the verified Debug
+executable into the repository Startup directory. Release remains untouched.
+
+### Rollback / Follow-up Risks
+
+- Preserving latest `roleplay` prevents main Settings from owning that domain;
+  future RP controls must remain in the RP room or gain a backend scoped patch
+  command rather than reusing whole-config last-writer-wins semantics.
+- Backend normalization changes invalid stored values to valid bounded values
+  on the next save. This is intentional and should be visible in the returned
+  or refreshed UI state.
+- Case normalization is limited to matching only and never changes user text
+  sent to the model.
+
+### Result Record
+
+Changed:
+
+- Main Settings now refreshes and merges the latest backend state before save,
+  while the backend independently preserves the authoritative Roleplay domain.
+- The RP chapter surface uses a dedicated `save_roleplay_config` action and
+  refreshes the normalized persisted result instead of writing the whole
+  runtime document.
+- Main, RP, wardrobe, and TTS activation writes share one process-wide config
+  transaction lock. TTS activation reloads the newest document and changes
+  only its TTS route/language fields.
+- Runtime and Web normalization clamp Companion/RP values before they can be
+  displayed or persisted.
+- English semantic length/intent matching is case-insensitive, and every
+  dialogue reply pipeline branch now receives the current per-turn config.
+- Coding-agent session allocation now uses the process-unique protocol ID
+  helper, eliminating parallel worktree collisions from millisecond-only IDs.
+
+Verified:
+
+- `cargo fmt --all`.
+- `cargo test -p elaina-core config_write_tests --lib`: 3 passed.
+- `cargo test -p elaina-core english_semantic_cues_are_ascii_case_insensitive --lib`: 1 passed.
+- `cargo test -p elaina-core tts_activation_changes_only_latest_voice_fields --lib`: 1 passed.
+- `cargo test -p elaina-core generated_session_ids_do_not_collide_within_one_millisecond --lib`: 1 passed.
+- Full `cargo test -p elaina-core --lib`: 961 passed, 8 ignored, 0 failed.
+- Settings, speech lifecycle, RP presentation, and media-routing focused Web
+  checks passed.
+- Full `npm run build` passed, including TypeScript and every maintained Web
+  gate.
+- `cargo build -p elaina-tauri` passed in Debug.
+- `git diff --check` passed (line-ending notices only).
+
+Real-run result: launched the exact Debug artifact invisibly from `E:\Elaina`.
+Bootstrap, DialogueEngine, and MultimodalEngine all became healthy. Style-Bert
+capability prewarm and warm-up synthesis completed successfully. The exact
+launched process (PID 7556) was then stopped.
+
+Startup sync result: copied only `target/debug/elaina-tauri.exe` to
+`Startup/elaina-tauri-debug.exe`. Source and destination SHA-256 are both
+`677901780EF9453DE7D2D6A7E967752102975331B400E97EF6F68D7870589E24`.
+Release was neither built nor modified.
+
+Problems encountered: the first full Web build exposed that
+`Number.isFinite` is not a TypeScript type predicate for `number | undefined`.
+The helper now checks `typeof value === "number"` before numeric operations;
+the repeated full build passed. The first full Core run then exposed a
+parallel coding-session ID collision (`worktree_path = None`); adding the
+shared process sequence made both the focused regression and the entire Core
+suite pass.
+
+Remaining risks / follow-up: the shared lock serializes all currently known
+in-process setting writers, but the existing VFS whole-file write is not a
+crash-journaled transaction. A future durability slice may replace it with a
+same-directory atomic replace without changing the scoped ownership API.
+
+Commit: proposed `fix(runtime): close config and session races`.
+
 ## Review Checklist
 
 For every PR or local change set:

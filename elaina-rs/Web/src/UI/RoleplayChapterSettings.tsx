@@ -51,11 +51,11 @@ export default function RoleplayChapterSettings({
     setSaving(true);
     setMessage("");
     try {
+      await commandBus.saveRoleplayConfig(draft);
       const latest = await commandBus.getRuntimeConfig();
-      const next = { ...latest, roleplay: draft };
-      await commandBus.saveRuntimeConfig(next);
-      setRuntimeConfig(next);
-      onConfigChange(draft);
+      setRuntimeConfig(latest);
+      setDraft(latest.roleplay);
+      onConfigChange(latest.roleplay);
       setMessage("篇章设置已保存；下一轮演绎生效。");
     } catch (error) {
       setMessage(`篇章设置保存失败：${String(error)}`);

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
-import type { RpDirectorSettings, RpMode, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
+import type { RpConfig, RpDirectorSettings, RpMode, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
 
 export interface RuntimeStatus {
   intimacy: number;
@@ -1416,6 +1416,12 @@ export const commandBus = {
     dispatchProtocolCommand("runtime.elaina", "settings_write", {
       action: "save_runtime_config",
       config,
+    }).then(() => undefined),
+
+  saveRoleplayConfig: (roleplay: RpConfig) =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", {
+      action: "save_roleplay_config",
+      roleplay,
     }).then(() => undefined),
 
   fetchModelsFromProvider: (baseUrl: string, apiKey: string) =>
