@@ -18,6 +18,10 @@ pub struct WindowDescriptor {
     pub url: String,
     pub width: f64,
     pub height: f64,
+    #[serde(default)]
+    pub min_width: Option<f64>,
+    #[serde(default)]
+    pub min_height: Option<f64>,
     #[serde(default = "default_true")]
     pub resizable: bool,
     #[serde(default)]
@@ -99,6 +103,10 @@ impl WindowManager {
             .center()
             .shadow(true);
 
+        if let (Some(min_width), Some(min_height)) = (descriptor.min_width, descriptor.min_height) {
+            builder = builder.min_inner_size(min_width, min_height);
+        }
+
         if descriptor.shares_main_webview_environment() {
             builder = builder.additional_browser_args(APP_WEBVIEW_BROWSER_ARGS);
         }
@@ -152,6 +160,8 @@ mod tests {
             url: format!("index.html?window={id}"),
             width: 760.0,
             height: 650.0,
+            min_width: None,
+            min_height: None,
             resizable: true,
             transparent: true,
             decorations: false,

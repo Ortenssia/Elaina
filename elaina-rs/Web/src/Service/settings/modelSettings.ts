@@ -19,7 +19,14 @@ import { patchProviderScopedModelRoute } from "./modelRoutePolicy";
 
 export const MODEL_PRESETS: Record<string, string[]> = {
   DeepSeek: ["deepseek-v4-flash", "deepseek-v4-pro"],
-  Bailian: ["qwen3.5-omni-plus-2026-03-15", "qwen-vl-plus", "qwen-vl-max"],
+  Bailian: [
+    "qwen3.7-max-2026-06-08",
+    "qwen3.7-plus-2026-05-26",
+    "qwen3.5-omni-plus-2026-03-15",
+    "qwen-vl-plus",
+    "qwen-vl-max",
+    "qwen3-asr-flash",
+  ],
   "Alibaba Cloud": ["qwen3.5-omni-plus-2026-03-15", "qwen3-asr-flash", "qwen3-tts-vd-2026-01-26"],
   OpenAI: ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo"],
   Anthropic: ["claude-sonnet-4-20250514", "claude-3-5-sonnet-20241022", "claude-3-haiku-20240307"],
@@ -32,7 +39,28 @@ export const MODEL_PRESETS: Record<string, string[]> = {
 const MODEL_PRESET_ALIASES: Record<string, string> = {
   MainmodelAPI: "DeepSeek",
   MultimodelAPI: "Bailian",
-  SpeechAPI: "Alibaba Cloud",
+};
+
+const isVisionCapableModel = (model: string) => {
+  const normalized = model.trim().toLowerCase();
+  return (
+    normalized === "qwen3.7-max-2026-06-08" ||
+    normalized.startsWith("qwen3.7-plus") ||
+    normalized.startsWith("qwen-vl-") ||
+    normalized.includes("omni") ||
+    normalized.startsWith("gpt-4o") ||
+    normalized.startsWith("gpt-4-turbo") ||
+    normalized.startsWith("glm-4v")
+  );
+};
+
+const isAsrCapableModel = (model: string) => {
+  const normalized = model.trim().toLowerCase();
+  return (
+    normalized.startsWith("qwen3-asr-") ||
+    normalized.includes("omni") ||
+    normalized.startsWith("whisper-")
+  );
 };
 
 const resolveModelPresets = (providerName: string): string[] => {
@@ -186,7 +214,9 @@ export function useModelSettings({
         .map((provider) => provider.name);
     }
 
-    filtered = [...filtered, ...Object.keys(runtimeConfig.providers)];
+    if (key === "reason_primary" || key === "reason_backup") {
+      filtered = [...filtered, ...Object.keys(runtimeConfig.providers)];
+    }
 
     const current = runtimeConfig[key]?.provider;
     if (current) filtered.push(current);
@@ -203,7 +233,10 @@ export function useModelSettings({
   const routeModelOptions = (key: RouteKey) => {
     if (!runtimeConfig) return [];
     const route = runtimeConfig[key];
-    return modelOptionsForProvider(route.provider, route.model);
+    const options = modelOptionsForProvider(route.provider, route.model);
+    if (key === "vision_primary") return options.filter(isVisionCapableModel);
+    if (key === "asr_primary") return options.filter(isAsrCapableModel);
+    return options;
   };
 
   const handleFetchModels = async (name: string, baseUrl: string, apiKey: string) => {

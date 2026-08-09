@@ -124,9 +124,6 @@ MAINMODELAPI_API_KEY="sk-your-key-here"
 
 MULTIMODELAPI_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
 MULTIMODELAPI_API_KEY="sk-your-key-here"
-
-SPEECHAPI_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
-SPEECHAPI_API_KEY="sk-your-key-here"
 ```
 
 On first launch the app auto-generates `Config/setting.yaml` with `${ENV_VAR}` references — no manual config file editing needed.
@@ -225,10 +222,8 @@ All runtime settings live in `Config/setting.yaml` (auto-generated on first run)
 |---|---|
 | `MAINMODELAPI_BASE_URL` | 主推理模型端点 |
 | `MAINMODELAPI_API_KEY` | 主推理模型 API key |
-| `MULTIMODELAPI_BASE_URL` | 视觉/多模态模型端点 |
-| `MULTIMODELAPI_API_KEY` | 视觉/多模态模型 API key |
-| `SPEECHAPI_BASE_URL` | ASR/TTS 云 API 端点 |
-| `SPEECHAPI_API_KEY` | ASR/TTS 云 API key |
+| `MULTIMODELAPI_BASE_URL` | 视觉/多模态/ASR 模型端点 |
+| `MULTIMODELAPI_API_KEY` | 视觉/多模态/ASR 模型 API key |
 
 ### Optional / 可选配置
 

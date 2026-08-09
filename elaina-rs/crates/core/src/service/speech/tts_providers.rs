@@ -38,7 +38,6 @@ pub fn normalize_tts_provider(provider: &str) -> Result<&'static str> {
         | "style-bert-vits2-extra"
         | "style-bert-vits2"
         | "style-bert-vits" => "style-bert-vits2-jpextra",
-        "speechapi" => "style-bert-vits2-jpextra",
         _ => {
             return Err(crate::AppError::Config(format!(
                 "Unsupported TTS provider '{}'. Allowed: GPT-SoVITS-V2ProPlus, Style-Bert-VITS2-JPEXTRA",

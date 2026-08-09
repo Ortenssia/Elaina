@@ -19,9 +19,6 @@ MAINMODELAPI_API_KEY=你的主模型Key
 MULTIMODELAPI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 MULTIMODELAPI_API_KEY=你的多模态Key
 
-SPEECHAPI_BASE_URL=https://api.deepseek.com
-SPEECHAPI_API_KEY=你的语音Key
-
 LMSTUDIO_BASE_URL=http://127.0.0.1:1234/v1
 LMSTUDIO_API_KEY=lm-studio
 ```

@@ -790,8 +790,6 @@ pub const DEFAULT_SETTING_YAML: &str = r##"# ===================================
 #   MAINMODELAPI_API_KEY="sk-your-key-here"
 #   MULTIMODELAPI_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
 #   MULTIMODELAPI_API_KEY="sk-your-key-here"
-#   SPEECHAPI_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
-#   SPEECHAPI_API_KEY="sk-your-key-here"
 # =============================================================================
 
 companion:
@@ -868,10 +866,10 @@ runtime:
       streaming_tools: false
     vision_primary:
       provider: MultimodelAPI
-      model: qwen-vl-plus
+      model: qwen3.7-max-2026-06-08
     asr_primary:
-      provider: SpeechAPI
-      model: qwen3.5-omni-plus-2026-03-15
+      provider: MultimodelAPI
+      model: qwen3-asr-flash
     tts_primary:
       provider: Style-Bert-VITS2-JPEXTRA
       model: Elaina/Elaina_e100_s41000
@@ -896,12 +894,6 @@ runtime:
       temperature: 0.2
       timeout_seconds: 45
 
-    SpeechAPI:
-      base_url: ${SPEECHAPI_BASE_URL}
-      api_key: ${SPEECHAPI_API_KEY}
-      max_tokens: 960
-      temperature: 0.2
-      timeout_seconds: 45
 "##;
 
 /// Update companion skin in settings yaml directly

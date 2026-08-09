@@ -345,9 +345,8 @@ def main():
             sys.exit(1)
             
     elif args.provider == "aliyun":
-        # Check both MULTIMODELAPI and SPEECHAPI
-        base_url = os.environ.get("MULTIMODELAPI_BASE_URL", os.environ.get("SPEECHAPI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"))
-        api_key = os.environ.get("MULTIMODELAPI_API_KEY", os.environ.get("SPEECHAPI_API_KEY", ""))
+        base_url = os.environ.get("MULTIMODELAPI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        api_key = os.environ.get("MULTIMODELAPI_API_KEY", "")
         
         # Enforce models for Aliyun (Qwen)
         valid_models = [

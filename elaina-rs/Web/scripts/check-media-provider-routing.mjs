@@ -1,0 +1,82 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const workspaceRoot = fileURLToPath(new URL("../../..", import.meta.url));
+const rustRoot = join(workspaceRoot, "elaina-rs");
+const read = (...parts) => readFileSync(join(workspaceRoot, ...parts), "utf8");
+
+const activeFiles = [
+  ["elaina-rs", "crates", "core", "src", "infra", "loader", "config.rs"],
+  ["elaina-rs", "crates", "core", "src", "service", "speech", "asr.rs"],
+  ["elaina-rs", "crates", "core", "src", "service", "speech", "tts.rs"],
+  ["elaina-rs", "crates", "core", "src", "service", "speech", "tts_providers.rs"],
+  ["elaina-rs", "Web", "src", "Service", "settings", "modelSettings.ts"],
+  ["elaina-rs", "Web", "src", "Service", "tts.ts"],
+  ["Tool", "character", "Loader", "config_loader.py"],
+  [".env.example"],
+  ["README.md"],
+  ["MANUAL.zh-CN.md"],
+];
+
+for (const parts of activeFiles) {
+  const contents = read(...parts);
+  if (/speechapi/i.test(contents)) {
+    throw new Error(`obsolete SpeechAPI reference remains in ${parts.join("/")}`);
+  }
+}
+
+const modelSettings = read(
+  "elaina-rs",
+  "Web",
+  "src",
+  "Service",
+  "settings",
+  "modelSettings.ts",
+);
+if (!modelSettings.includes("qwen3.7-max-2026-06-08")) {
+  throw new Error("Settings must expose the Qwen3.7 Max visual-capable snapshot");
+}
+if (!modelSettings.includes("isVisionCapableModel") || !modelSettings.includes("isAsrCapableModel")) {
+  throw new Error("vision and ASR model routes must use capability-specific filters");
+}
+
+const embeddedConfig = read(
+  "elaina-rs",
+  "crates",
+  "core",
+  "src",
+  "infra",
+  "loader",
+  "config.rs",
+);
+if (
+  !/vision_primary:[\s\S]*?provider:\s*MultimodelAPI[\s\S]*?model:\s*qwen3\.7-max-2026-06-08/.test(
+    embeddedConfig,
+  ) ||
+  !/asr_primary:[\s\S]*?provider:\s*MultimodelAPI[\s\S]*?model:\s*qwen3-asr-flash/.test(
+    embeddedConfig,
+  )
+) {
+  throw new Error("embedded routes must use the unified MultimodelAPI vision/ASR configuration");
+}
+
+const activeConfigPath = join(workspaceRoot, "Config", "setting.yaml");
+if (existsSync(activeConfigPath)) {
+  const activeConfig = readFileSync(activeConfigPath, "utf8");
+  if (/speechapi/i.test(activeConfig)) {
+    throw new Error("active Config/setting.yaml still contains SpeechAPI");
+  }
+  if (!activeConfig.includes("qwen3.7-max-2026-06-08")) {
+    throw new Error("active vision route is not using the visual-capable Qwen3.7 Max snapshot");
+  }
+  if (!activeConfig.includes("qwen3-asr-flash")) {
+    throw new Error("active ASR route is not using qwen3-asr-flash");
+  }
+}
+
+if (!existsSync(join(rustRoot, "Web", "src", "Service", "managedWindows.ts"))) {
+  throw new Error("managed window registry is missing");
+}
+
+console.log("media provider routing checks passed");

@@ -42,8 +42,8 @@ def load_env_file():
 load_env_file()
 
 # Determine Aliyun endpoints
-DEFAULT_BASE_URL = os.environ.get("MULTIMODELAPI_BASE_URL", os.environ.get("SPEECHAPI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"))
-DEFAULT_API_KEY = os.environ.get("MULTIMODELAPI_API_KEY", os.environ.get("SPEECHAPI_API_KEY", ""))
+DEFAULT_BASE_URL = os.environ.get("MULTIMODELAPI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+DEFAULT_API_KEY = os.environ.get("MULTIMODELAPI_API_KEY", "")
 DEFAULT_MODEL = "qwen3.5-omni-plus-2026-03-15"
 
 

@@ -337,11 +337,11 @@ def main():
         text_url = os.environ.get("MAINMODELAPI_BASE_URL", "https://api.deepseek.com")
         text_key = os.environ.get("MAINMODELAPI_API_KEY", "")
     else:
-        text_url = os.environ.get("MULTIMODELAPI_BASE_URL", os.environ.get("SPEECHAPI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"))
-        text_key = os.environ.get("MULTIMODELAPI_API_KEY", os.environ.get("SPEECHAPI_API_KEY", ""))
+        text_url = os.environ.get("MULTIMODELAPI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        text_key = os.environ.get("MULTIMODELAPI_API_KEY", "")
         
-    vision_url = os.environ.get("MULTIMODELAPI_BASE_URL", os.environ.get("SPEECHAPI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"))
-    vision_key = os.environ.get("MULTIMODELAPI_API_KEY", os.environ.get("SPEECHAPI_API_KEY", ""))
+    vision_url = os.environ.get("MULTIMODELAPI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+    vision_key = os.environ.get("MULTIMODELAPI_API_KEY", "")
     
     # Correct suffixes for completions
     def format_chat_url(base):

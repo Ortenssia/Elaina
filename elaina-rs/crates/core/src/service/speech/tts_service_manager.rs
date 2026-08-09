@@ -70,6 +70,12 @@ pub const TTS_SERVICES: &[TtsServiceSpec] = &[
             ("HF_HUB_DISABLE_TELEMETRY", "1"),
             ("HF_HUB_OFFLINE", "1"),
             ("TRANSFORMERS_OFFLINE", "1"),
+            // The bundled worker starts a detached Python subprocess and is
+            // intermittently unable to establish its localhost control socket
+            // during supervised cold starts. Style-Bert explicitly supports
+            // the in-process path; it keeps the same user dictionary and G2P
+            // implementation without the second process lifecycle.
+            ("DISABLE_PYOPENJTALK_WORKER", "true"),
         ],
         python_path_vars: &[],
     },
@@ -96,6 +102,23 @@ pub fn is_port_online(port: u16) -> bool {
     use std::time::Duration;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     TcpStream::connect_timeout(&addr, Duration::from_millis(450)).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TTS_SERVICES;
+
+    #[test]
+    fn style_bert_uses_single_process_pyopenjtalk_startup() {
+        let style_bert = TTS_SERVICES
+            .iter()
+            .find(|spec| spec.id == "style-bert-vits2-jpextra")
+            .expect("Style-Bert service spec");
+
+        assert!(style_bert
+            .env_vars
+            .contains(&("DISABLE_PYOPENJTALK_WORKER", "true")));
+    }
 }
 
 fn get_python_executable(
@@ -170,6 +193,12 @@ pub fn get_manifest(
 
     let mut env = std::collections::HashMap::new();
     env.insert("PYTHONPATH".to_string(), current_pythonpath);
+    // The supervised process writes directly into a UTF-8 log file. Force
+    // Python/Loguru away from the Windows console code page so Japanese text
+    // and traceback details are neither corrupted nor lost during startup.
+    env.insert("PYTHONUTF8".to_string(), "1".to_string());
+    env.insert("PYTHONIOENCODING".to_string(), "utf-8".to_string());
+    env.insert("PYTHONUNBUFFERED".to_string(), "1".to_string());
     for (k, v) in spec.env_vars {
         env.insert(k.to_string(), v.to_string());
     }

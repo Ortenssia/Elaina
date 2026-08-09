@@ -96,7 +96,7 @@ impl AsrService {
         }
 
         Err(crate::AppError::Api(
-            "OpenAI-compatible multipart ASR is not enabled in this Rust build; configure DashScope SpeechAPI for voice dialogue.".into(),
+            "OpenAI-compatible multipart ASR is not enabled in this Rust build; configure a DashScope MultimodelAPI route for voice dialogue.".into(),
         ))
     }
 }

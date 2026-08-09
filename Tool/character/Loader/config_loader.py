@@ -186,7 +186,6 @@ def save_runtime_config(config_dir: Path, config: RuntimeConfig) -> None:
     default_comments = {
         "MainmodelAPI": "      # OpenAI-compatible endpoint for reasoning model",
         "MultimodelAPI": "      # OpenAI-compatible endpoint for vision model",
-        "SpeechAPI": "      # OpenAI-compatible endpoint for ASR/TTS"
     }
 
     # 1. Rebuild the providers block

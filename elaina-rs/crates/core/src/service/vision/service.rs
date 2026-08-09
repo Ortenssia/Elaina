@@ -11,6 +11,24 @@ use crate::interface::{
 };
 use crate::Result;
 
+const TEXT_ONLY_QWEN37_MAX_SNAPSHOT: &str = "qwen3.7-max-2026-05-20";
+const SUPPORTED_QWEN37_MAX_VISION_SNAPSHOT: &str = "qwen3.7-max-2026-06-08";
+
+fn validate_visual_model(model: &str) -> Result<()> {
+    let model = model.trim();
+    if model.eq_ignore_ascii_case(TEXT_ONLY_QWEN37_MAX_SNAPSHOT) {
+        return Err(crate::AppError::Config(format!(
+            "Vision model '{model}' is a text-only snapshot. Select '{SUPPORTED_QWEN37_MAX_VISION_SNAPSHOT}' or another model that supports image input."
+        )));
+    }
+    if model.is_empty() {
+        return Err(crate::AppError::Config(
+            "Vision model must not be empty".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub struct VisionService {
     metadata: ObjectMetadata,
     capability: CapabilityDescriptor,
@@ -61,6 +79,7 @@ impl VisionService {
     /// Describe an image or set of images in natural language.
     pub async fn describe(&self, instruction: &str, image_paths: &[String]) -> Result<String> {
         let provider = &self.config.vision_primary;
+        validate_visual_model(&provider.model)?;
         if let Some(client) = self.clients.get(&provider.provider) {
             client
                 .chat_vision(
@@ -74,6 +93,29 @@ impl VisionService {
             Err(crate::AppError::NotFound(
                 "Vision provider not configured".into(),
             ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_visual_model;
+
+    #[test]
+    fn rejects_qwen37_max_snapshot_before_visual_support() {
+        let error = validate_visual_model("qwen3.7-max-2026-05-20").unwrap_err();
+        assert!(error.to_string().contains("text-only snapshot"));
+        assert!(error.to_string().contains("qwen3.7-max-2026-06-08"));
+    }
+
+    #[test]
+    fn accepts_supported_visual_models() {
+        for model in [
+            "qwen3.7-max-2026-06-08",
+            "qwen3.7-plus-2026-05-26",
+            "qwen-vl-plus",
+        ] {
+            validate_visual_model(model).unwrap();
         }
     }
 }

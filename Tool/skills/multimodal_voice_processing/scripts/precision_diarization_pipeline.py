@@ -777,8 +777,8 @@ def main():
     deepseek_url = os.environ.get("MAINMODELAPI_BASE_URL", "https://api.deepseek.com")
     deepseek_key = os.environ.get("MAINMODELAPI_API_KEY", "")
     
-    qwen_url = os.environ.get("MULTIMODELAPI_BASE_URL", os.environ.get("SPEECHAPI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"))
-    qwen_key = os.environ.get("MULTIMODELAPI_API_KEY", os.environ.get("SPEECHAPI_API_KEY", ""))
+    qwen_url = os.environ.get("MULTIMODELAPI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+    qwen_key = os.environ.get("MULTIMODELAPI_API_KEY", "")
     
     def format_chat_url(base):
         if base.endswith("/v1") or base.endswith("/v1/"):

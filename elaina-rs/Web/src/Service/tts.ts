@@ -217,8 +217,7 @@ export function normalizeTtsProvider(provider: string) {
     normalized === "style-bert-vits2-jpextra" ||
     normalized === "style-bert-vits2-extra" ||
     normalized === "style-bert-vits2" ||
-    normalized === "style-bert-vits" ||
-    normalized === "speechapi"
+    normalized === "style-bert-vits"
   ) {
     return "Style-Bert-VITS2-JPEXTRA";
   }

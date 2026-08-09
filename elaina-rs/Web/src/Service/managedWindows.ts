@@ -12,6 +12,8 @@ export interface ManagedWindowDescriptor {
   url: `index.html?window=${ManagedWindowId}`;
   width: number;
   height: number;
+  min_width?: number;
+  min_height?: number;
   resizable?: boolean;
   transparent?: boolean;
   decorations?: boolean;
@@ -23,8 +25,10 @@ export const MANAGED_WINDOWS: Record<ManagedWindowId, ManagedWindowDescriptor> =
     id: "settings",
     title: "Settings",
     url: "index.html?window=settings",
-    width: 700,
-    height: 580,
+    width: 1120,
+    height: 780,
+    min_width: 960,
+    min_height: 680,
     transparent: true,
     decorations: false,
     resizable: true,

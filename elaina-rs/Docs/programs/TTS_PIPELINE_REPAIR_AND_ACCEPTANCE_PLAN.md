@@ -5768,3 +5768,139 @@ Remaining risks/follow-up:
 Commit:
 
 - `feat(tts): incremental segment synthesis, language auto-detect, and fallback notices; drop GPT-SoVITS V4`
+
+### Step 40: Media Provider Recovery, Vision Route Repair, SpeechAPI Removal, And Settings Viewport
+
+Status: Complete.
+
+Goal:
+
+- Restore visual analysis by routing image requests to a model snapshot that actually supports visual input and by preserving a sanitized provider error body on HTTP failures.
+- Make the selected local TTS provider recover promptly when its first supervised process exits during startup instead of waiting for a doomed 30-second prewarm loop.
+- Remove the obsolete `SpeechAPI` provider name, environment fallback, aliases, defaults, and deployment configuration without a legacy compatibility path.
+- Give the dedicated Settings surface a workspace-sized viewport while leaving the desktop companion window size unchanged.
+
+Scope:
+
+- Rust OpenAI-compatible provider error handling, vision route validation/tests, TTS prewarm/supervisor recovery, active config defaults, and SpeechAPI removal.
+- Web model presets/provider selection and the managed Settings window descriptor.
+- Current `Config/setting.yaml`, Startup configuration copies, and active Tool scripts that still read `SPEECHAPI_*` environment variables.
+- This step does not change character dialogue prompts, RP presentation, renderer behavior, or release packaging.
+
+Implementation:
+
+1. Use the supported Alibaba Cloud Model Studio visual model snapshot in the active/default vision route. Keep OpenAI-compatible `image_url` data URLs, but return HTTP status plus a bounded, credential-free provider error message instead of discarding the response body.
+2. Add a strict vision-route preflight so a known text-only snapshot cannot be selected for visual analysis, and constrain the Settings model catalog to current visual-capable presets.
+3. During TTS prewarm, observe the supervised process status. If an `OnFailure` process exits and still has restart budget, restart it with bounded backoff inside the existing readiness deadline; fail immediately with the recorded process error after the budget is exhausted. Do not kill or adopt unrelated Python processes.
+4. Remove Style-Bert's flaky detached `pyopenjtalk` worker process from the supervised product path by selecting its supported in-process mode. Keep the user dictionary and synthesis path intact, and verify a real Japanese request succeeds without opening the worker port.
+5. Delete `SpeechAPI` aliases and fallbacks from Rust, Web, Tool scripts, embedded defaults, active config, and Startup config. `MultimodelAPI` becomes the single Alibaba multimodal/speech route name.
+6. Expand the dedicated managed Settings window to `1120 x 780`, add matching minimum dimensions, retain resizing, and keep `companion.window_size` at `850 x 650`.
+7. Add focused deterministic checks for provider HTTP errors, visual model validation, TTS failed-start recovery, absence of SpeechAPI, and managed-window dimensions.
+
+Verification plan:
+
+- Run focused Web checkers and `npm --prefix Web run build` once after all source changes are complete.
+- Run focused Rust tests, then one final Debug `cargo build -p elaina-tauri`; do not build Release.
+- Run a live vision request against the configured provider when network credentials are available, verifying the request succeeds or exposes the provider's actionable sanitized message.
+- Run a managed Style-Bert startup/prewarm smoke and verify that a failed first child is restarted within the bounded deadline and that synthesis succeeds.
+- Verify the Settings managed window descriptor and minimum size without changing the main companion viewport.
+- Synchronize only `target/debug/elaina-tauri.exe` to `Startup/elaina-tauri-debug.exe` after the final Debug build and compare hashes.
+
+Risks and boundaries:
+
+- Provider model availability is time-sensitive; this step follows Alibaba Cloud Model Studio's current model lifecycle and visual-input documentation rather than inferring capability from a provider name.
+- Provider error bodies may contain request details; diagnostics must be length-bounded and must never include authorization headers or configured API keys.
+- Automatic recovery remains bounded by the supervisor restart budget to avoid an infinite crash loop.
+- Startup configuration files can contain credential placeholders or local values; edits must be surgical and must not expose secrets in logs or the final report.
+
+Startup sync:
+
+- Complete for Debug only. `target/debug/elaina-tauri.exe` was copied to
+  `Startup/elaina-tauri-debug.exe`; both files are 43,367,424 bytes and have
+  SHA-256
+  `152F923537DE3E403F338A7079B73A16E145BF950BB4E0290590F4599DABB2AB`.
+- Release was not built and the Release Startup artifact was not changed.
+
+Problems encountered:
+
+- A first live visual check would have uploaded the user-provided desktop
+  screenshot to the configured provider. The sandbox correctly rejected that
+  privacy-sensitive request. A locally generated 32x32 red PNG was used
+  instead, exercising the same data-URL request path without sending user or
+  workspace content.
+- Attempts to smoke the complete Tauri executable from the automation shell
+  stalled before Tauri `setup`/Bootstrap (including with a disposable WebView2
+  profile), so those attempts never reached the TTS supervisor and were not
+  counted as TTS evidence. Exact-process cleanup removed the test processes,
+  ports, temporary WebView profile, redirected logs, and Python bytecode.
+- Direct Style-Bert startup isolated the flaky boundary to its detached
+  `pyopenjtalk` worker. The supported in-process path started the HTTP service,
+  compiled/loaded the same user dictionary, loaded the same Japanese BERT and
+  Elaina model, and synthesized a real Japanese WAV without opening the worker
+  port. The product manifest now selects that path; bounded supervisor recovery
+  remains as defense in depth.
+
+Remaining risks/follow-up:
+
+- The next interactive Debug launch should confirm the full Tauri prewarm log
+  on the user's desktop because the automation host could not progress through
+  WebView creation. The service process itself and the restart decision logic
+  were verified independently.
+- Model availability remains provider-controlled. If Alibaba retires the June
+  visual snapshot, the strict preflight and preserved sanitized response body
+  will now expose an actionable error instead of the previous opaque 400.
+
+Commit:
+
+- `fix(media): recover tts startup and restore vision routing`
+
+### Result Record 40: Media Provider Recovery, Vision Route Repair, SpeechAPI Removal, And Settings Viewport
+
+Changed:
+
+- Vision now defaults to `qwen3.7-max-2026-06-08`, rejects the known text-only
+  May snapshot before dispatch, restricts visual/ASR model choices by
+  capability, and preserves bounded provider response details with API-key
+  redaction.
+- Style-Bert now uses single-process `pyopenjtalk`, UTF-8/unbuffered service
+  logging, and status-aware bounded prewarm recovery. A failed child is retried
+  immediately while restart budget remains instead of consuming the whole
+  readiness timeout.
+- `SpeechAPI` was removed without aliases or environment fallbacks from active
+  Rust/Web/Python code, embedded defaults, current config, both Startup config
+  copies, examples, and active documentation. Alibaba ASR uses
+  `MultimodelAPI` with `qwen3-asr-flash`.
+- The Settings managed window is now `1120x780`, resizable, with a `960x680`
+  minimum. The main companion viewport remains `850x650`.
+
+Verified:
+
+- `npm --prefix Web run check:media-routing`: passed.
+- `npm --prefix Web run check:window-shell`: passed.
+- `npm --prefix Web run build`: passed, including all repository Web checkers,
+  TypeScript, and Vite. The existing large-chunk advisory remains non-fatal.
+- Python syntax compilation passed for the five changed active Tool scripts;
+  generated `__pycache__` directories were removed afterward.
+- `cargo test -p elaina-core --lib`: 945 passed, 0 failed, 8 ignored before the
+  final single-process regression was added.
+- `cargo test -p elaina-core style_bert_uses_single_process_pyopenjtalk_startup
+  --lib -- --nocapture`: 1 passed, 0 failed.
+- `cargo build -p elaina-tauri`: passed in Debug. No Release command ran.
+- Targeted `rustfmt --check` and `git diff --check`: passed; only Git's existing
+  LF-to-CRLF working-copy notices were printed.
+- Runtime/config scan found no `SpeechAPI` reference outside the deliberate
+  negative checker. Current config and both Startup copies contain the June
+  visual model and `qwen3-asr-flash`, with no old visual snapshot or
+  `SpeechAPI` block.
+
+Real-run result:
+
+- A live request to the configured Alibaba endpoint with a locally generated
+  red PNG returned HTTP 200 in 3.12 seconds from
+  `qwen3.7-max-2026-06-08`; the model correctly answered that the image was
+  red.
+- The bundled Style-Bert virtual environment, product working directory, and
+  product offline/UTF-8 environment opened port 5000 in about two seconds with
+  no listener on worker port 7861. A real Japanese request loaded the Elaina
+  JPEXTRA model and returned a 178,220-byte WAV; cold start plus first synthesis
+  completed in 14 seconds.

@@ -197,15 +197,19 @@ if (!/isFullScreenOverlay:\s*showSettings\s*\|\|\s*showPlatform\s*\|\|\s*loading
   violations.push("Main overlay hit-region expression changed; review window state separation");
 }
 
-if (!/settings:\s*\{[\s\S]*?width:\s*700,[\s\S]*?height:\s*580/.test(files.managedWindows)) {
-  violations.push("settings window must remain compact (700x580)");
+if (
+  !/settings:\s*\{[\s\S]*?width:\s*1120,[\s\S]*?height:\s*780,[\s\S]*?min_width:\s*960,[\s\S]*?min_height:\s*680/.test(
+    files.managedWindows,
+  )
+) {
+  violations.push("settings window must use the wide 1120x780 viewport with a 960x680 minimum");
 }
 
 if (
   !/grid-cols-\[230px_minmax\(0,1fr\)\]/.test(files.settingsPanel) ||
   /max-lg:grid-cols-1/.test(files.settingsPanel)
 ) {
-  violations.push("default compact Settings window must keep chapter navigation and active page in two columns");
+  violations.push("Settings window must keep chapter navigation and active page in two columns");
 }
 
 if (!/noticeText=\{settingsNotice\}/.test(files.app) || /showSystemNotice:\s*\(\)\s*=>\s*\{\}/.test(files.app)) {

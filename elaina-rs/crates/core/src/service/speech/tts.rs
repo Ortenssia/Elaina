@@ -11,6 +11,7 @@ use super::tts_wav::looks_like_audio;
 
 use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::loader::outfit_profile::OutfitProfile;
+use crate::infra::supervisor::{ExternalServiceStatus, ProcessStatus};
 use crate::interface::{
     AppCommand, AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind,
     CapabilityOutput, CommandHandler, CommandKind, CommandResult, ObjectMetadata, ObjectType,
@@ -20,6 +21,30 @@ use crate::Result;
 
 use crate::interface::ObjectRegistry;
 use std::sync::Arc;
+
+#[derive(Debug, PartialEq, Eq)]
+enum PrewarmSupervisorAction {
+    Wait,
+    Restart,
+    Fail(String),
+}
+
+fn prewarm_supervisor_action(status: &ExternalServiceStatus) -> PrewarmSupervisorAction {
+    if status.status != ProcessStatus::Failed {
+        return PrewarmSupervisorAction::Wait;
+    }
+    if status.restart_limited {
+        let cause = status
+            .last_error
+            .as_deref()
+            .unwrap_or("process exited during startup");
+        return PrewarmSupervisorAction::Fail(format!(
+            "TTS provider '{}' exhausted its restart budget ({}/{}): {cause}",
+            status.id, status.restart_attempts, status.max_restart_attempts
+        ));
+    }
+    PrewarmSupervisorAction::Restart
+}
 
 fn effective_skin_from_reader(
     effective_skin: &dyn Fn() -> String,
@@ -783,6 +808,25 @@ impl TtsService {
                 );
                 return Ok(());
             }
+            let supervised = self
+                .supervisor
+                .status(provider)
+                .map_err(|error| format!("Failed to inspect TTS startup: {error}"))?;
+            match prewarm_supervisor_action(&supervised) {
+                PrewarmSupervisorAction::Wait => {}
+                PrewarmSupervisorAction::Restart => {
+                    tracing::warn!(
+                        provider,
+                        attempt = supervised.restart_attempts + 1,
+                        max_attempts = supervised.max_restart_attempts,
+                        last_error = supervised.last_error.as_deref().unwrap_or("unknown"),
+                        "TTS provider exited during prewarm; retrying within restart budget"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    self.restart_tts_service(provider).await?;
+                }
+                PrewarmSupervisorAction::Fail(error) => return Err(error),
+            }
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         Err(format!(
@@ -1116,8 +1160,59 @@ mod tests {
     use super::preflight_voice_text_for_synthesis;
     use super::publish_cache_atomically;
     use super::resolve_outfit_delivery;
+    use super::{prewarm_supervisor_action, PrewarmSupervisorAction};
     use crate::infra::loader::outfit_profile::{OutfitProfile, OutfitVoiceProfile};
+    use crate::infra::supervisor::{ExternalServiceStatus, ProcessStatus};
     use std::cell::Cell;
+
+    fn supervised_status(
+        status: ProcessStatus,
+        restart_attempts: u32,
+        max_restart_attempts: u32,
+    ) -> ExternalServiceStatus {
+        ExternalServiceStatus {
+            id: "style-bert-vits2-jpextra".into(),
+            kind: "tts".into(),
+            label: "Style-Bert".into(),
+            status,
+            pid: None,
+            restart_attempts,
+            max_restart_attempts,
+            restart_limited: restart_attempts >= max_restart_attempts,
+            expected_port: Some(5000),
+            health_check_url: None,
+            last_error: Some("Exited with status 1".into()),
+            log_path: None,
+        }
+    }
+
+    #[test]
+    fn prewarm_restarts_failed_provider_while_budget_remains() {
+        let status = supervised_status(ProcessStatus::Failed, 1, 3);
+        assert_eq!(
+            prewarm_supervisor_action(&status),
+            PrewarmSupervisorAction::Restart
+        );
+    }
+
+    #[test]
+    fn prewarm_fails_with_process_cause_after_restart_budget() {
+        let status = supervised_status(ProcessStatus::Failed, 3, 3);
+        let PrewarmSupervisorAction::Fail(message) = prewarm_supervisor_action(&status) else {
+            panic!("restart-limited provider must fail")
+        };
+        assert!(message.contains("exhausted its restart budget (3/3)"));
+        assert!(message.contains("Exited with status 1"));
+    }
+
+    #[test]
+    fn prewarm_waits_while_provider_is_starting() {
+        let status = supervised_status(ProcessStatus::Degraded, 1, 3);
+        assert_eq!(
+            prewarm_supervisor_action(&status),
+            PrewarmSupervisorAction::Wait
+        );
+    }
 
     #[test]
     fn fnv1a_64_is_deterministic() {
@@ -1218,12 +1313,6 @@ mod tests {
     #[test]
     fn normalize_tts_provider_style_bert() {
         let r = normalize_tts_provider("Style-Bert-VITS2-JPEXTRA").unwrap();
-        assert_eq!(r, "style-bert-vits2-jpextra");
-    }
-
-    #[test]
-    fn normalize_tts_provider_speechapi_legacy() {
-        let r = normalize_tts_provider("SpeechAPI").unwrap();
         assert_eq!(r, "style-bert-vits2-jpextra");
     }
 

@@ -42,6 +42,34 @@ impl OpenAiCompatClient {
         format!("{}/chat/completions", self.base_url)
     }
 
+    async fn response_or_provider_error(
+        &self,
+        response: reqwest::Response,
+        operation: &str,
+    ) -> Result<reqwest::Response> {
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+
+        let body = response.text().await.unwrap_or_default();
+        let redacted = if self.api_key.is_empty() {
+            body
+        } else {
+            body.replace(&self.api_key, "[redacted]")
+        };
+        let compact = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+        let detail = compact.chars().take(1024).collect::<String>();
+        let detail = if detail.is_empty() {
+            "provider returned no error detail".to_string()
+        } else {
+            detail
+        };
+        Err(crate::AppError::Api(format!(
+            "{operation} provider returned HTTP {status}: {detail}"
+        )))
+    }
+
     // ── Non-streaming chat ─────────────────────────────────────
 
     pub async fn chat(
@@ -77,8 +105,8 @@ impl OpenAiCompatClient {
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        let resp = self.response_or_provider_error(resp, "Chat").await?;
         let data: Value = resp.json().await?;
         Ok(extract_text(&data))
     }
@@ -158,8 +186,8 @@ impl OpenAiCompatClient {
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        let resp = self.response_or_provider_error(resp, "Agent chat").await?;
 
         Ok(resp.json().await?)
     }
@@ -327,8 +355,8 @@ impl OpenAiCompatClient {
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        let resp = self.response_or_provider_error(resp, "Vision").await?;
         let data: Value = resp.json().await?;
         Ok(extract_text(&data))
     }
@@ -642,6 +670,41 @@ mod tests {
             .split_once("\r\n\r\n")
             .expect("captured request must contain a body");
         serde_json::from_str(body).expect("captured request body must be JSON")
+    }
+
+    #[tokio::test]
+    async fn vision_request_uses_image_url_and_preserves_sanitized_provider_error() {
+        let provider_error =
+            r#"{"error":{"message":"model does not support image input"},"echo":"secret-key"}"#;
+        let (url, server) =
+            spawn_capture_server("400 Bad Request", "application/json", provider_error).await;
+        let client = OpenAiCompatClient::new(url, "secret-key".into(), 5, 128, 0.2);
+        let image_path =
+            std::env::temp_dir().join(format!("elaina_vision_request_{}.png", std::process::id()));
+        std::fs::write(&image_path, [0x89, b'P', b'N', b'G']).expect("write image fixture");
+
+        let error = client
+            .chat_vision(
+                "qwen3.7-max-2026-06-08",
+                "system",
+                "describe",
+                &[image_path.to_string_lossy().to_string()],
+            )
+            .await
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("400 Bad Request"));
+        assert!(message.contains("does not support image input"));
+        assert!(!message.contains("secret-key"));
+
+        let request = server.await.expect("vision server");
+        let body = captured_json_body(&request);
+        assert_eq!(body["model"], "qwen3.7-max-2026-06-08");
+        assert!(body["messages"][1]["content"][1]["image_url"]["url"]
+            .as_str()
+            .expect("image data URL")
+            .starts_with("data:image/png;base64,"));
+        let _ = std::fs::remove_file(image_path);
     }
 
     #[tokio::test]
