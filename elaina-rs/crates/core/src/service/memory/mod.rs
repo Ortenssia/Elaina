@@ -44,7 +44,7 @@ pub struct MemoryService {
     capability: CapabilityDescriptor,
     repo: Arc<dyn MemoryRepo>,
     clients: HashMap<String, OpenAiCompatClient>,
-    config: RuntimeConfig,
+    config: Arc<RwLock<RuntimeConfig>>,
     retriever: SemanticMemoryRetriever,
     /// Cached world-book snapshot with the time it was read, refreshed after
     /// [`LORE_CACHE_TTL`]. Avoids a full lore table scan on every turn.
@@ -56,6 +56,14 @@ impl MemoryService {
         repo: Arc<dyn MemoryRepo>,
         clients: HashMap<String, OpenAiCompatClient>,
         config: RuntimeConfig,
+    ) -> Self {
+        Self::new_shared(repo, clients, Arc::new(RwLock::new(config)))
+    }
+
+    pub fn new_shared(
+        repo: Arc<dyn MemoryRepo>,
+        clients: HashMap<String, OpenAiCompatClient>,
+        config: Arc<RwLock<RuntimeConfig>>,
     ) -> Self {
         Self {
             metadata: ObjectMetadata::new("service.memory", ObjectType::Service, "Memory Service"),
@@ -94,6 +102,13 @@ impl MemoryService {
             retriever: SemanticMemoryRetriever::new(),
             lore_cache: RwLock::new(None),
         }
+    }
+
+    fn current_config(&self) -> RuntimeConfig {
+        self.config
+            .read()
+            .map(|config| config.clone())
+            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
     }
 
     /// Return the world-book entries, reusing the cached snapshot when it is
@@ -138,14 +153,15 @@ impl MemoryService {
         user_query: &str,
         outfit_scope: &[String],
     ) -> Result<crate::domain::memory::models::MemoryContext> {
+        let config = self.current_config();
         let embedding_model = std::env::var("ELAINA_EMBEDDING_MODEL")
-            .unwrap_or_else(|_| self.config.memory.embedding_model.clone());
+            .unwrap_or_else(|_| config.memory.embedding_model.clone());
         let client =
-            resolve_embedding_client(&self.config.memory, &self.clients, embedding_model.as_str());
-        if self.config.memory.effective_embedding_provider().is_some() && client.is_none() {
+            resolve_embedding_client(&config.memory, &self.clients, embedding_model.as_str());
+        if config.memory.effective_embedding_provider().is_some() && client.is_none() {
             EMBEDDING_CONFIG_WARNING.call_once(|| {
                 tracing::warn!(
-                    embedding_provider = ?self.config.memory.effective_embedding_provider(),
+                    embedding_provider = ?config.memory.effective_embedding_provider(),
                     embedding_model = %embedding_model,
                     "Semantic lore retrieval is disabled because the explicit embedding route is incomplete or unavailable"
                 );
@@ -162,11 +178,11 @@ impl MemoryService {
             client,
             &embedding_model,
             user_query,
-            &self.config.companion.session_id,
-            &self.config.companion.skin,
+            &config.companion.session_id,
+            &config.companion.skin,
             outfit_scope,
-            WorkingMemoryBudget::from(&self.config.memory),
-            LoreBudget::from(&self.config.memory),
+            WorkingMemoryBudget::from(&config.memory),
+            LoreBudget::from(&config.memory),
             cached_lore,
         )
         .await
@@ -232,19 +248,17 @@ impl MemoryService {
     ) {
         let self_ref = self.clone();
         tokio::spawn(async move {
-            if let Some(client) = self_ref
-                .clients
-                .get(&self_ref.config.reason_primary.provider)
-            {
+            let config = self_ref.current_config();
+            if let Some(client) = self_ref.clients.get(&config.reason_primary.provider) {
                 let _ = consolidator::consolidate_memory_exchange(
                     self_ref.repo.as_ref(),
                     client,
-                    &self_ref.config.reason_primary.model,
-                    self_ref.config.reason_primary.effective_thinking_mode(),
+                    &config.reason_primary.model,
+                    config.reason_primary.effective_thinking_mode(),
                     &user_input,
                     &ja_text,
                     &zh_text,
-                    &self_ref.config.companion.session_id,
+                    &config.companion.session_id,
                 )
                 .await;
             }
@@ -252,13 +266,10 @@ impl MemoryService {
     }
 
     pub async fn generate_lore_from_seed(&self, seed_word: &str) -> Result<Value> {
-        if let Some(client) = self.clients.get(&self.config.reason_primary.provider) {
-            lore_builder::generate_lore_from_seed(
-                client,
-                &self.config.reason_primary.model,
-                seed_word,
-            )
-            .await
+        let config = self.current_config();
+        if let Some(client) = self.clients.get(&config.reason_primary.provider) {
+            lore_builder::generate_lore_from_seed(client, &config.reason_primary.model, seed_word)
+                .await
         } else {
             Err(crate::AppError::NotFound(
                 "No primary reasoning client configured".into(),
@@ -267,13 +278,10 @@ impl MemoryService {
     }
 
     pub async fn extract_lore_from_text(&self, raw_text: &str) -> Result<Value> {
-        if let Some(client) = self.clients.get(&self.config.reason_primary.provider) {
-            lore_builder::extract_lore_from_text(
-                client,
-                &self.config.reason_primary.model,
-                raw_text,
-            )
-            .await
+        let config = self.current_config();
+        if let Some(client) = self.clients.get(&config.reason_primary.provider) {
+            lore_builder::extract_lore_from_text(client, &config.reason_primary.model, raw_text)
+                .await
         } else {
             Err(crate::AppError::NotFound(
                 "No primary reasoning client configured".into(),
@@ -282,11 +290,12 @@ impl MemoryService {
     }
 
     pub async fn run_maintenance(&self, apply_safe_updates: bool) -> Result<Value> {
-        if let Some(client) = self.clients.get(&self.config.reason_primary.provider) {
+        let config = self.current_config();
+        if let Some(client) = self.clients.get(&config.reason_primary.provider) {
             maintenance::run_memory_maintenance(
                 self.repo.as_ref(),
                 client,
-                &self.config.reason_primary.model,
+                &config.reason_primary.model,
                 apply_safe_updates,
             )
             .await

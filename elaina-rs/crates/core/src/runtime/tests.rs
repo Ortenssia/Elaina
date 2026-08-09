@@ -322,6 +322,26 @@ fn test_runtime_at(
 }
 
 #[test]
+fn runtime_config_publication_hot_switches_all_shared_readers() {
+    let (runtime, _rx) = test_runtime();
+    let shared_reader = runtime.config.clone();
+    let mut next = runtime.current_runtime_config();
+    next.roleplay.card_import_enabled = false;
+    next.companion.tts_speech_language = "zh".into();
+
+    runtime.publish_runtime_config(next);
+
+    assert!(
+        !runtime
+            .current_runtime_config()
+            .roleplay
+            .card_import_enabled
+    );
+    let shared = shared_reader.read().unwrap();
+    assert_eq!(shared.companion.tts_speech_language, "zh");
+}
+
+#[test]
 fn corrupt_rp_catalog_disables_rp_without_replacing_persisted_bytes() {
     let root = std::env::temp_dir().join(format!(
         "elaina_runtime_corrupt_rp_{}",

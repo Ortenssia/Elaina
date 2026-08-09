@@ -4,7 +4,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::sync::{Arc, RwLock};
 
+use crate::infra::loader::config::RuntimeConfig;
 use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
     ObjectMetadata, ObjectType,
@@ -30,11 +32,25 @@ pub struct InteractiveVoiceResponse {
 pub struct InteractiveVoiceCapability {
     metadata: ObjectMetadata,
     descriptor: CapabilityDescriptor,
-    provider: String,
+    provider: Arc<dyn Fn() -> String + Send + Sync>,
 }
 
 impl InteractiveVoiceCapability {
     pub fn new(provider: impl Into<String>) -> Self {
+        let provider = provider.into();
+        Self::with_provider_reader(Arc::new(move || provider.clone()))
+    }
+
+    pub fn new_shared(config: Arc<RwLock<RuntimeConfig>>) -> Self {
+        Self::with_provider_reader(Arc::new(move || {
+            config
+                .read()
+                .map(|config| config.tts_primary.provider.clone())
+                .unwrap_or_else(|poisoned| poisoned.into_inner().tts_primary.provider.clone())
+        }))
+    }
+
+    fn with_provider_reader(provider: Arc<dyn Fn() -> String + Send + Sync>) -> Self {
         Self {
             metadata: ObjectMetadata::new(
                 "capability.interactive_voice",
@@ -77,12 +93,12 @@ impl InteractiveVoiceCapability {
                     "execution_model": "sync",
                 }),
             },
-            provider: provider.into(),
+            provider,
         }
     }
 
     pub fn resolve(&self, request: &InteractiveVoiceRequest) -> Result<InteractiveVoiceResponse> {
-        resolve_interactive_voice(&self.provider, request)
+        resolve_interactive_voice(&(self.provider)(), request)
     }
 }
 

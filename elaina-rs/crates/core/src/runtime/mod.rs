@@ -55,7 +55,7 @@ pub struct AppRuntime {
     pub metadata: ObjectMetadata,
     pub registry: Arc<ObjectRegistry>,
     pub event_bus: EventBus,
-    pub config: RuntimeConfig,
+    pub config: Arc<RwLock<RuntimeConfig>>,
     pub repo: Arc<dyn MemoryRepo>,
     pub active_character_id: RwLock<String>,
     pub vfs_mount: Arc<crate::infra::vfs::VfsMount>,
@@ -184,7 +184,7 @@ impl AppRuntime {
             metadata: ObjectMetadata::new("runtime.elaina", ObjectType::Runtime, "Elaina Runtime"),
             registry: Arc::new(ObjectRegistry::new()),
             event_bus,
-            config: config.clone(),
+            config: Arc::new(RwLock::new(config.clone())),
             repo,
             active_character_id: RwLock::new(default_id),
             vfs_mount,
@@ -217,6 +217,24 @@ impl AppRuntime {
             .read()
             .map(|id| id.clone())
             .unwrap_or_else(|_| "elaina".to_string())
+    }
+
+    /// Return one coherent runtime configuration snapshot for an operation.
+    /// A settings write publishes a new snapshot atomically; in-flight work
+    /// keeps the clone it already captured and the next operation sees the new
+    /// configuration.
+    pub fn current_runtime_config(&self) -> RuntimeConfig {
+        self.config
+            .read()
+            .map(|config| config.clone())
+            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+    }
+
+    pub(crate) fn publish_runtime_config(&self, config: RuntimeConfig) {
+        match self.config.write() {
+            Ok(mut current) => *current = config,
+            Err(poisoned) => *poisoned.into_inner() = config,
+        }
     }
 
     pub fn set_active_character_id(&self, id: &str) {

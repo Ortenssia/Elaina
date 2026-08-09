@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
+use std::sync::{Arc, RwLock};
 
 use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
@@ -34,11 +35,18 @@ pub struct VisionService {
     capability: CapabilityDescriptor,
     clients: HashMap<String, OpenAiCompatClient>,
     #[allow(dead_code)]
-    config: RuntimeConfig,
+    config: Arc<RwLock<RuntimeConfig>>,
 }
 
 impl VisionService {
     pub fn new(clients: HashMap<String, OpenAiCompatClient>, config: RuntimeConfig) -> Self {
+        Self::new_shared(clients, Arc::new(RwLock::new(config)))
+    }
+
+    pub fn new_shared(
+        clients: HashMap<String, OpenAiCompatClient>,
+        config: Arc<RwLock<RuntimeConfig>>,
+    ) -> Self {
         Self {
             metadata: ObjectMetadata::new("service.vision", ObjectType::Service, "Vision Service"),
             capability: CapabilityDescriptor {
@@ -76,9 +84,17 @@ impl VisionService {
         }
     }
 
+    fn current_config(&self) -> RuntimeConfig {
+        self.config
+            .read()
+            .map(|config| config.clone())
+            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+    }
+
     /// Describe an image or set of images in natural language.
     pub async fn describe(&self, instruction: &str, image_paths: &[String]) -> Result<String> {
-        let provider = &self.config.vision_primary;
+        let config = self.current_config();
+        let provider = &config.vision_primary;
         validate_visual_model(&provider.model)?;
         if let Some(client) = self.clients.get(&provider.provider) {
             client
@@ -99,7 +115,10 @@ impl VisionService {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_visual_model;
+    use super::{validate_visual_model, VisionService};
+    use crate::infra::loader::config::RuntimeConfig;
+    use std::collections::HashMap;
+    use std::sync::{Arc, RwLock};
 
     #[test]
     fn rejects_qwen37_max_snapshot_before_visual_support() {
@@ -117,6 +136,19 @@ mod tests {
         ] {
             validate_visual_model(model).unwrap();
         }
+    }
+
+    #[test]
+    fn shared_config_switches_the_next_vision_route_without_restart() {
+        let config = Arc::new(RwLock::new(RuntimeConfig::default()));
+        let service = VisionService::new_shared(HashMap::new(), config.clone());
+
+        config.write().unwrap().vision_primary.model = "vision-hot-model".into();
+
+        assert_eq!(
+            service.current_config().vision_primary.model,
+            "vision-hot-model"
+        );
     }
 }
 

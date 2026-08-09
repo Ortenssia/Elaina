@@ -143,6 +143,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         vfs_mount.clone(),
         &root,
     ));
+    let shared_config = runtime.config.clone();
     // Ensure the default agent profile exists on first boot.
     if let Err(error) = runtime.agent_profile_store.ensure_default_profile() {
         tracing::warn!("Failed to create default agent profile: {error}");
@@ -150,15 +151,15 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     let registry = runtime.registry.clone();
     let agent_runtime: Arc<dyn crate::interface::AgentRuntimePort> = runtime.clone();
 
-    let memory_service = Arc::new(MemoryService::new(
+    let memory_service = Arc::new(MemoryService::new_shared(
         repo.clone(),
         clients.clone(),
-        config.clone(),
+        shared_config.clone(),
     ));
 
     let dialogue_service = Arc::new(
-        DialogueService::new(
-            config.clone(),
+        DialogueService::new_shared(
+            shared_config.clone(),
             system_prompt.clone(),
             memory_service.clone(),
             clients.clone(),
@@ -175,7 +176,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         event_bus.clone(),
     ));
 
-    let shared_config = Arc::new(std::sync::RwLock::new(config.clone()));
     let runtime_for_tts_skin = Arc::downgrade(&runtime);
     let runtime_for_tts_character = Arc::downgrade(&runtime);
     let tts_service = Arc::new(TtsService::new(
@@ -210,16 +210,16 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
             }
         });
     }
-    let asr_service = Arc::new(AsrService::new(config.clone()));
-    let interactive_voice = Arc::new(InteractiveVoiceCapability::new(
-        config.tts_primary.provider.clone(),
+    let asr_service = Arc::new(AsrService::new_shared(shared_config.clone()));
+    let interactive_voice = Arc::new(InteractiveVoiceCapability::new_shared(
+        shared_config.clone(),
     ));
     let runtime_clone_for_renderer = runtime.clone();
     let renderer_resource = Arc::new(RendererResourceCapability::new(
         config.companion.skin.clone(),
         move || runtime_clone_for_renderer.get_active_character_id(),
     ));
-    let vision_service = Arc::new(VisionService::new(clients, config.clone()));
+    let vision_service = Arc::new(VisionService::new_shared(clients, shared_config.clone()));
     let desktop_capture = Arc::new(DesktopCaptureCapability::new());
     let camera_capture = Arc::new(CameraCaptureCapability::new());
     registry.register_object(runtime.clone() as Arc<dyn AppObject>)?;

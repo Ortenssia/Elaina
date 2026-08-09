@@ -42,12 +42,13 @@ impl super::AppRuntime {
             let step_kind = command_kind_from_step(&step.command_kind);
             let mut step_payload = step.payload.clone();
             if step_kind == crate::interface::CommandKind::SpeechSynthesize {
+                let config = self.current_runtime_config();
                 let payload = step_payload.as_object_mut().ok_or_else(|| {
                     AppError::Parse("Speech action step payload must be an object".into())
                 })?;
                 payload.insert(
                     "session_id".into(),
-                    serde_json::json!(self.config.companion.session_id.clone()),
+                    serde_json::json!(config.companion.session_id),
                 );
                 payload.insert("surface_mode".into(), serde_json::json!("companion"));
                 payload.insert("standalone".into(), serde_json::json!(true));

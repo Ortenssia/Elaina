@@ -214,6 +214,9 @@ impl super::super::AppRuntime {
         {
             let _config_write = runtime_config_write_lock().lock().await;
             commit_skin_persistence(&self.vfs_mount, &normalized).await?;
+            let mut live_config = self.current_runtime_config();
+            live_config.companion.skin = normalized.clone();
+            self.publish_runtime_config(live_config);
         }
 
         let (revision, invalidated_preview) = {
@@ -266,8 +269,8 @@ impl super::super::AppRuntime {
                     .map_err(AppError::from),
             ),
             "skins" => {
-                let config =
-                    load_runtime_config(&get_config_dir()).unwrap_or_else(|_| self.config.clone());
+                let config = load_runtime_config(&get_config_dir())
+                    .unwrap_or_else(|_| self.current_runtime_config());
                 let skins: Vec<_> = list_available_skins()
                     .into_iter()
                     .map(|(name, path)| serde_json::json!({ "name": name, "path": path }))
@@ -344,6 +347,7 @@ impl super::super::AppRuntime {
                     if let Err(error) = save_runtime_config_vfs(&self.vfs_mount, &config).await {
                         return Some(Err(error));
                     }
+                    self.publish_runtime_config(config.clone());
                     config
                 };
                 let greeting_job_id = "idle_proactive_greeting";
@@ -393,6 +397,7 @@ impl super::super::AppRuntime {
                     if let Err(error) = save_runtime_config_vfs(&self.vfs_mount, &config).await {
                         return Some(Err(error));
                     }
+                    self.publish_runtime_config(config.clone());
                     config
                 };
                 Some(Ok(serde_json::json!({
@@ -601,6 +606,9 @@ impl super::super::AppRuntime {
                     if let Err(e) = commit_skin_persistence(&self.vfs_mount, &normalized).await {
                         return Some(Err(e));
                     }
+                    let mut live_config = self.current_runtime_config();
+                    live_config.companion.skin = normalized.clone();
+                    self.publish_runtime_config(live_config);
                 }
 
                 let revision = {

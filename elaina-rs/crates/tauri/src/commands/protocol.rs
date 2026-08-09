@@ -48,8 +48,6 @@ pub async fn dispatch_app_command(
     }
 
     let restore_main_window = prepare_transport_side_effects(&app, &command).await;
-    let should_sync_runtime_config = matches!(&command.kind, CommandKind::SettingsWrite);
-
     // Before dispatching a dialogue send, inject any pending interruption cue
     // into the audio_context so the dialogue prompt can acknowledge it.
     let command = if matches!(
@@ -89,10 +87,6 @@ pub async fn dispatch_app_command(
         Ok(result) => Ok(result),
         Err(error) => Ok(CommandResult::failed(&command, ProtocolError::from(&error))),
     };
-
-    if matches!(&result, Ok(result) if result.ok) && should_sync_runtime_config {
-        sync_app_context_config(&state)?;
-    }
 
     if matches!(&result, Ok(result) if result.ok) {
         if matches!(
@@ -177,25 +171,6 @@ pub async fn dispatch_mobile_command(
     }
 
     result
-}
-
-pub(crate) fn sync_app_context_config(state: &ManagedAppState) -> Result<(), String> {
-    let new_config = elaina_core::infra::loader::config::load_runtime_config(
-        &elaina_core::infra::loader::paths::get_config_dir(),
-    )
-    .map_err(|e| e.to_string())?;
-    let state = state.lock().map_err(|e| format!("Lock poisoned: {e}"))?;
-    {
-        if let Some(ctx) = state.app_context.as_ref() {
-            let mut guard = ctx
-                .config
-                .write()
-                .map_err(|e| format!("Config lock poisoned: {e}"))?;
-            *guard = new_config;
-        }
-    }
-
-    Ok(())
 }
 
 fn enrich_transport_command(mut command: AppCommand, session_id: &str) -> AppCommand {

@@ -2188,6 +2188,168 @@ same-directory atomic replace without changing the scoped ownership API.
 
 Commit: proposed `fix(runtime): close config and session races`.
 
+## Follow-up: Runtime Hot-Switch Convergence (2026-08-09)
+
+Status: complete.
+
+### Scope
+
+Make supported wardrobe and runtime configuration changes effective in the
+running process immediately after a successful command. This slice converges
+the in-memory configuration read model used by Runtime, Dialogue, Memory,
+Vision, ASR, TTS, and RP policy. It does not promise hot replacement of native
+process manifests or already in-flight model requests.
+
+### Confirmed Problems
+
+1. Wardrobe preview and commit already update the Web renderer immediately,
+   and TTS reads the effective wardrobe state, but Runtime retains a separate
+   boot-time `RuntimeConfig` snapshot for action steps, diary, Lumos units, and
+   RP card-import policy.
+2. `AppContext` and TTS share a live config lock, while Dialogue, Memory,
+   Vision, and ASR were constructed with independent cloned configs. Vision and
+   ASR model-route changes therefore require a restart even when the selected
+   provider was already registered.
+3. The Tauri transport republishes configuration only after desktop
+   `SettingsWrite`. Mobile/internal settings dispatch and agent wardrobe
+   changes can bypass that shell synchronization.
+4. Some user-facing settings have immediate Web behavior but their backend
+   consumer remains stale, creating a split-brain UI where a saved value looks
+   active but policy still uses the old value.
+
+### Affected Surfaces
+
+- Core bootstrap and `AppRuntime` configuration ownership.
+- Dialogue, Memory, Vision, ASR, and TTS configuration consumers.
+- Runtime wardrobe/config/RP/Lumos/diary/action paths that read settings.
+- Tauri post-command synchronization and maintained hot-switch tests.
+- This planning record.
+
+### Path / OS Compatibility
+
+No new filesystem path or OS-specific behavior is introduced. The existing
+authoritative `Config/setting.yaml`, VFS mount, repository Startup directory,
+and Windows hidden Debug smoke route remain unchanged.
+
+### Implementation Steps
+
+1. Make `AppRuntime` own the shared `Arc<RwLock<RuntimeConfig>>` created at
+   bootstrap and expose a poison-safe current snapshot/publish operation.
+2. Add shared-config constructors for Dialogue, Memory, Vision, and ASR while
+   preserving simple owned-config constructors for focused tests.
+3. Publish normalized main/RP/wardrobe settings into the shared snapshot before
+   returning command success. Make internal/mobile dispatch observe the same
+   state without depending on the Tauri shell callback.
+4. Replace boot-snapshot reads in runtime policy paths with one current snapshot
+   per operation. Keep wardrobe preview state separate from durable committed
+   config and preserve the existing SkinChanged event route.
+5. Add focused tests for config publication and service route hot switching,
+   then run the full Core/Web gates once source changes are complete.
+
+### Verification
+
+- Focused config publication, Vision/ASR route, RP policy, and wardrobe tests.
+- Full `cargo test -p elaina-core --lib` and `npm run build`.
+- `cargo build -p elaina-tauri` in Debug only.
+- Hidden exact-artifact bootstrap/TTS prewarm smoke, Startup Debug hash match,
+  `git diff --check`, and clean worktree after commit.
+
+### Real-run / Startup Sync
+
+Launch only the final Debug executable hidden from `E:\Elaina`, observe
+bootstrap plus Dialogue/Multimodal actor health and TTS warm-up, stop only that
+PID, and copy only the verified Debug executable to repository `Startup`.
+Release remains untouched.
+
+### Rollback / Follow-up Risks
+
+- A setting saved during an in-flight operation applies to the next operation;
+  the current operation keeps its captured snapshot to avoid mixed routing.
+- Existing provider clients retain their boot-time connection pools. Route and
+  model changes among already registered providers are hot; changing provider
+  base URLs, credentials, or adding/removing providers remains a service
+  reconfiguration boundary and must be reported as restart-required until a
+  client-pool swap contract is added.
+- Native window mode/process-manifest changes remain restart-required unless a
+  dedicated runtime command already applies them safely.
+
+### Result Record
+
+Changed:
+
+- `AppRuntime` now owns the single shared, poison-safe runtime configuration
+  snapshot used by bootstrap, TTS, Dialogue, Memory, Vision, ASR, interactive
+  voice, diary, scheduler, Lumos weather units, RP policy, and action execution.
+- Main settings, RP settings, wardrobe commits, wardrobe preview commits, and
+  TTS activation publish the normalized configuration while holding the same
+  authoritative configuration write transaction used for persistence. This
+  removes the previous disk/in-memory publication inversion race.
+- Removed the Tauri-only post-command reload. Desktop, mobile, internal, and
+  agent-originated settings writes now converge through the runtime authority
+  instead of depending on which transport dispatched the command.
+- Wardrobe renderer events and preview behavior remain unchanged; the durable
+  committed skin now also becomes the next operation's shared backend snapshot
+  immediately.
+- Preserved owned-config constructors for focused tests while production
+  bootstrap wires the shared snapshot explicitly.
+
+Verified:
+
+- `cargo fmt --all`: passed.
+- `cargo test -p elaina-core --lib`: passed with 964 passed, 0 failed, and 8
+  ignored. The suite includes the new Runtime publication, Vision route, and
+  ASR route hot-switch regressions plus existing wardrobe/config/RP tests.
+- `npm run build` from `Web`: passed TypeScript, every maintained protocol,
+  speech, RP, Settings, media, boundary, and release gate, followed by the Vite
+  production build; 147 modules transformed.
+- `cargo build -p elaina-tauri`: passed in the Debug profile.
+- `git diff --check`: passed; only the repository's CRLF conversion warnings
+  were emitted.
+- No Release build, test, artifact replacement, or synchronization occurred.
+
+Real-run result:
+
+- Launched the exact final `target/debug/elaina-tauri.exe` hidden from
+  `E:\Elaina` twice and stopped only the captured process IDs (23408 and
+  20992). Both processes remained alive for the full bounded 50/55-second
+  observations with no crash.
+- The first run emitted the isolated WebView2 profile line. A second run used a
+  fresh explicit `WEBVIEW2_USER_DATA_FOLDER`, proving the stall was not a stale
+  profile lock. In this managed hidden session neither run emitted the later
+  setup/bootstrap/TTS lines, so live provider prewarm is deliberately not
+  claimed as observed. Compile/test coverage and exact-artifact liveness passed;
+  foreground TTS acceptance remains a manual runtime check.
+
+Startup sync result:
+
+- Synchronized only `target/debug/elaina-tauri.exe` to
+  `E:\Elaina\Startup\elaina-tauri-debug.exe`.
+- Source and Startup SHA-256 both equal
+  `F3F5D560C4107ABF7B0205AA0AC91B4DC0EE652CBB357214FCA8E2D8609D6F7B`
+  (43,432,960 bytes). The Release artifact was untouched.
+
+Problems encountered:
+
+- The initial hidden smoke stopped after the WebView2 profile log. Repeating
+  with a unique clean profile produced the same alive-but-no-setup-log result,
+  isolating this as a managed hidden WebView initialization limitation rather
+  than a configuration lock deadlock or profile collision.
+
+Remaining risks / follow-up:
+
+- Provider client maps and connection pools are still built at bootstrap.
+  Route/model changes among registered providers are hot; provider URL/key
+  edits and provider add/remove require restart until client-pool replacement
+  becomes a typed runtime transaction.
+- One in-flight operation intentionally keeps its captured snapshot; the next
+  operation observes the new settings. Native window/process-manifest changes
+  also remain explicit restart boundaries.
+- Foreground acceptance should verify one real wardrobe commit, one model-route
+  switch between already registered providers, and TTS prewarm/playback because
+  the managed hidden WebView run could not expose those UI/provider effects.
+
+Commit: proposed `fix(config): converge runtime hot switching`.
+
 ## Review Checklist
 
 For every PR or local change set:

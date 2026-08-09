@@ -260,7 +260,7 @@ impl super::AppRuntime {
                     tracing::warn!(
                         "Failed to reload proactive topic research config; using startup snapshot: {error}"
                     );
-                    self.config.clone()
+                    self.current_runtime_config()
                 });
             let plan = self.action_plans.create_for_task(
                 plan_id.clone(),

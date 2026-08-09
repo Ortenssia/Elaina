@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, RwLock, Weak};
 
 use futures::future::BoxFuture;
 use futures::StreamExt;
@@ -39,7 +39,7 @@ const VOICE_TEXT_REWRITE_TIMEOUT_SECS: u64 = 20;
 
 pub struct DialogueService {
     metadata: ObjectMetadata,
-    config: RuntimeConfig,
+    config: Arc<RwLock<RuntimeConfig>>,
     system_prompt: String,
     memory_service: Arc<MemoryService>,
     clients: HashMap<String, OpenAiCompatClient>,
@@ -65,6 +65,20 @@ pub struct DialogueService {
 impl DialogueService {
     pub fn new(
         config: RuntimeConfig,
+        system_prompt: String,
+        memory_service: Arc<MemoryService>,
+        clients: HashMap<String, OpenAiCompatClient>,
+    ) -> Self {
+        Self::new_shared(
+            Arc::new(RwLock::new(config)),
+            system_prompt,
+            memory_service,
+            clients,
+        )
+    }
+
+    pub fn new_shared(
+        config: Arc<RwLock<RuntimeConfig>>,
         system_prompt: String,
         memory_service: Arc<MemoryService>,
         clients: HashMap<String, OpenAiCompatClient>,
@@ -147,7 +161,10 @@ impl DialogueService {
             tracing::warn!(
                 "DialogueService failed to reload runtime config for dialogue turn: {error}"
             );
-            self.config.clone()
+            self.config
+                .read()
+                .map(|config| config.clone())
+                .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
         })
     }
 
@@ -1173,13 +1190,14 @@ impl DialogueService {
         conversation_id: Option<&str>,
         participant_id: Option<&str>,
     ) -> Result<String> {
+        let config = self.current_config();
         let provider = if provider.is_empty() {
-            &self.config.reason_primary.provider
+            &config.reason_primary.provider
         } else {
             provider
         };
         let model = if model.is_empty() {
-            &self.config.reason_primary.model
+            &config.reason_primary.model
         } else {
             model
         };

@@ -195,7 +195,8 @@ impl AppRuntime {
         );
 
         // 1. Gather context
-        let session_id = self.config.companion.session_id.clone();
+        let config = self.current_runtime_config();
+        let session_id = config.companion.session_id.clone();
         let dialogue_turns = match self.repo.get_recent_dialogue_turns(50, &session_id) {
             Ok(turns) => turns,
             Err(e) => {
@@ -246,11 +247,11 @@ impl AppRuntime {
             Utc::now(),
             None,
             TimeContextOverrides {
-                timezone_offset_minutes: self.config.lumos.timezone_offset_minutes,
-                custom_time_enabled: self.config.lumos.custom_time_enabled,
-                custom_hour: self.config.lumos.custom_hour,
-                custom_day_of_week: self.config.lumos.custom_day_of_week,
-                custom_season: self.config.lumos.custom_season.as_deref(),
+                timezone_offset_minutes: config.lumos.timezone_offset_minutes,
+                custom_time_enabled: config.lumos.custom_time_enabled,
+                custom_hour: config.lumos.custom_hour,
+                custom_day_of_week: config.lumos.custom_day_of_week,
+                custom_season: config.lumos.custom_season.as_deref(),
             },
         );
         // 3. Format prompt — HTML with per-sentence annotation
@@ -280,8 +281,8 @@ impl AppRuntime {
         );
 
         // 4. Retrieve LLM Client
-        let clients = crate::infra::providers::client_factory::build_clients(&self.config);
-        let route = &self.config.reason_primary;
+        let clients = crate::infra::providers::client_factory::build_clients(&config);
+        let route = &config.reason_primary;
         let client = clients.get(&route.provider).ok_or_else(|| {
             crate::AppError::Other(format!(
                 "Primary reasoning provider client '{}' not found",
@@ -470,7 +471,7 @@ impl AppRuntime {
         }
 
         std::fs::create_dir_all(assets_dir)?;
-        let lang = self.config.companion.tts_speech_language.clone();
+        let lang = self.current_runtime_config().companion.tts_speech_language;
 
         let mut wav_paths: Vec<std::path::PathBuf> = Vec::new();
         for (i, seg) in segments.iter().enumerate() {
@@ -515,9 +516,6 @@ impl AppRuntime {
         mood: &str,
         params: Option<serde_json::Value>,
     ) -> Result<String> {
-        let _clients = crate::infra::providers::client_factory::build_clients(&self.config);
-        let _provider = self.config.tts_primary.provider.clone();
-
         // Build a TtsService-like call via the existing capability dispatch
         let command = crate::interface::AppCommand::new(
             crate::interface::new_protocol_id("cmd_diary_tts"),

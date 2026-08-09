@@ -225,7 +225,7 @@ impl super::super::AppRuntime {
                     .get("longitude")
                     .and_then(serde_json::Value::as_f64)
                     .unwrap_or(121.4);
-                let imperial = self.config.lumos.weather_units_imperial;
+                let imperial = self.current_runtime_config().lumos.weather_units_imperial;
                 let service = crate::service::weather::WeatherService::new();
                 match service.query_current(lat, lon, imperial).await {
                     Ok(conditions) => {

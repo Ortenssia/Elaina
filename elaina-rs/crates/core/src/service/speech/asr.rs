@@ -1,5 +1,6 @@
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
+use std::sync::{Arc, RwLock};
 
 use crate::infra::loader::config::RuntimeConfig;
 use crate::interface::{
@@ -12,11 +13,15 @@ use base64::Engine;
 pub struct AsrService {
     metadata: ObjectMetadata,
     capability: CapabilityDescriptor,
-    config: RuntimeConfig,
+    config: Arc<RwLock<RuntimeConfig>>,
 }
 
 impl AsrService {
     pub fn new(config: RuntimeConfig) -> Self {
+        Self::new_shared(Arc::new(RwLock::new(config)))
+    }
+
+    pub fn new_shared(config: Arc<RwLock<RuntimeConfig>>) -> Self {
         Self {
             metadata: ObjectMetadata::new(
                 "service.asr",
@@ -57,6 +62,13 @@ impl AsrService {
         }
     }
 
+    fn current_config(&self) -> RuntimeConfig {
+        self.config
+            .read()
+            .map(|config| config.clone())
+            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+    }
+
     /// Transcribe raw PCM audio bytes to text.
     pub async fn transcribe_bytes(&self, pcm: &[u8], sample_rate: u32) -> Result<String> {
         tracing::info!("ASR transcribe_bytes called");
@@ -79,8 +91,9 @@ impl AsrService {
     }
 
     async fn transcribe_audio_bytes(&self, bytes: &[u8], ext: &str) -> Result<String> {
-        let route = &self.config.asr_primary;
-        let provider = self.config.providers.get(&route.provider).ok_or_else(|| {
+        let config = self.current_config();
+        let route = &config.asr_primary;
+        let provider = config.providers.get(&route.provider).ok_or_else(|| {
             crate::AppError::Config(format!("ASR provider {} is not configured", route.provider))
         })?;
 
@@ -268,6 +281,16 @@ fn extract_text(value: &serde_json::Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shared_config_switches_the_next_asr_route_without_restart() {
+        let config = Arc::new(RwLock::new(RuntimeConfig::default()));
+        let service = AsrService::new_shared(config.clone());
+
+        config.write().unwrap().asr_primary.model = "asr-hot-model".into();
+
+        assert_eq!(service.current_config().asr_primary.model, "asr-hot-model");
+    }
 
     #[test]
     fn test_extract_text_dashscope_multimodal() {

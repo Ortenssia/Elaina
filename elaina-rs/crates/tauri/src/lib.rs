@@ -548,7 +548,7 @@ pub fn run() {
 
                             start_scheduler_loop(scheduler_runtime, app_handle.clone());
 
-                            let config = &ctx.runtime.config;
+                            let config = ctx.runtime.current_runtime_config();
 
                             // Handle Linux window modes on startup
                             if let Some(window) = app_handle.get_webview_window("main") {

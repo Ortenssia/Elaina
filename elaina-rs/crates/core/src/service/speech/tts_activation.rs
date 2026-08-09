@@ -234,7 +234,7 @@ pub async fn run_activation_transaction(
         );
         probe_route(&ctx, &provider, &model, &voice_language).await?;
 
-        let updated_config = {
+        {
             let _config_write = runtime_config_write_lock().lock().await;
             let config = apply_tts_activation_to_latest_config(
                 load_runtime_config(&get_config_dir())?,
@@ -243,9 +243,8 @@ pub async fn run_activation_transaction(
                 &voice_language,
             );
             save_runtime_config(&config)?;
-            config
-        };
-        *ctx.config.write().unwrap() = updated_config;
+            *ctx.config.write().unwrap() = config;
+        }
 
         Ok::<(), crate::AppError>(())
     }
