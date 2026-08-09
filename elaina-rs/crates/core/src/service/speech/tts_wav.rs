@@ -115,3 +115,116 @@ pub fn combine_wav_chunks(chunks: &[Vec<u8>], silence_ms: u32) -> Result<Vec<u8>
     }
     Ok(output)
 }
+
+/// Combine compatible WAV payloads and insert the requested silence after each
+/// corresponding chunk. The pause schedule must have exactly one entry per
+/// chunk; callers use a final zero entry when a higher-level playback contract
+/// owns the pause after the complete utterance.
+pub fn combine_wav_chunks_with_pauses(
+    chunks: &[Vec<u8>],
+    pauses_after_ms: &[u32],
+) -> Result<Vec<u8>> {
+    if chunks.len() != pauses_after_ms.len() {
+        return Err(crate::AppError::Api(
+            "TTS WAV chunk and pause counts differ".into(),
+        ));
+    }
+    if chunks.is_empty() {
+        return Ok(Vec::new());
+    }
+    if chunks.len() == 1 && pauses_after_ms[0] == 0 {
+        return Ok(chunks[0].clone());
+    }
+
+    let first = parse_wav_layout(&chunks[0])?;
+    let mut layouts = Vec::with_capacity(chunks.len());
+    let mut total_data_len = 0usize;
+
+    for (chunk, pause_after_ms) in chunks.iter().zip(pauses_after_ms) {
+        let layout = parse_wav_layout(chunk)?;
+        if layout.frame_bytes != first.frame_bytes || layout.sample_rate != first.sample_rate {
+            return Err(crate::AppError::Api(
+                "TTS WAV chunks use incompatible formats".into(),
+            ));
+        }
+        let silence_len = (first.sample_rate as usize)
+            .checked_mul(*pause_after_ms as usize)
+            .and_then(|value| value.checked_div(1000))
+            .and_then(|frames| frames.checked_mul(first.frame_bytes))
+            .ok_or_else(|| crate::AppError::Api("TTS WAV silence length overflow".into()))?;
+        total_data_len = total_data_len
+            .checked_add(layout.data_len)
+            .and_then(|value| value.checked_add(silence_len))
+            .ok_or_else(|| crate::AppError::Api("TTS WAV output length overflow".into()))?;
+        layouts.push((layout, silence_len));
+    }
+
+    let output_len = first
+        .data_start
+        .checked_add(total_data_len)
+        .ok_or_else(|| crate::AppError::Api("TTS WAV output length overflow".into()))?;
+    let riff_size = output_len
+        .checked_sub(8)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| crate::AppError::Api("TTS WAV output exceeds RIFF limits".into()))?;
+    let data_size = u32::try_from(total_data_len)
+        .map_err(|_| crate::AppError::Api("TTS WAV data exceeds RIFF limits".into()))?;
+
+    let mut output = Vec::with_capacity(output_len);
+    output.extend_from_slice(&chunks[0][..first.data_start]);
+    output[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    output[first.data_len_offset..first.data_len_offset + 4]
+        .copy_from_slice(&data_size.to_le_bytes());
+
+    for (chunk, (layout, silence_len)) in chunks.iter().zip(layouts) {
+        output.extend_from_slice(&chunk[layout.data_start..layout.data_start + layout.data_len]);
+        output.resize(output.len() + silence_len, 0);
+    }
+    Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{combine_wav_chunks_with_pauses, parse_wav_layout};
+
+    fn mono_pcm_wav(sample_rate: u32, samples: &[i16]) -> Vec<u8> {
+        let data_len = (samples.len() * 2) as u32;
+        let mut wav = Vec::with_capacity(44 + data_len as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        for sample in samples {
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        wav
+    }
+
+    #[test]
+    fn combine_wav_chunks_with_pauses_inserts_each_scheduled_gap() {
+        let first = mono_pcm_wav(1_000, &[11, 12]);
+        let second = mono_pcm_wav(1_000, &[21, 22]);
+        let combined = combine_wav_chunks_with_pauses(&[first, second], &[100, 0]).unwrap();
+        let layout = parse_wav_layout(&combined).unwrap();
+        let data = &combined[layout.data_start..layout.data_start + layout.data_len];
+
+        assert_eq!(layout.data_len, 4 + 200 + 4);
+        assert_eq!(&data[..4], &[11, 0, 12, 0]);
+        assert!(data[4..204].iter().all(|byte| *byte == 0));
+        assert_eq!(&data[204..], &[21, 0, 22, 0]);
+    }
+
+    #[test]
+    fn combine_wav_chunks_with_pauses_rejects_schedule_mismatch() {
+        let wav = mono_pcm_wav(1_000, &[1]);
+        assert!(combine_wav_chunks_with_pauses(&[wav], &[]).is_err());
+    }
+}

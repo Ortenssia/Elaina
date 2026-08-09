@@ -1,4 +1,4 @@
-use super::tts_wav::{combine_wav_chunks, looks_like_audio};
+use super::tts_wav::{combine_wav_chunks, combine_wav_chunks_with_pauses, looks_like_audio};
 use crate::interface::{StyleBertVoiceTuning, VoiceDescriptor};
 use crate::Result;
 use std::path::{Path, PathBuf};
@@ -92,11 +92,8 @@ pub async fn synthesize_style_bert(
     let (length, rhythm_variation, voice_variation, pause_variation) =
         style_bert_request_values(&speed, outfit_tuning);
 
-    let chunks = split_text_for_tts(text, 90)
-        .into_iter()
-        .filter(|chunk| is_speakable_text(chunk))
-        .collect::<Vec<_>>();
-    if chunks.is_empty() {
+    let prosody_segments = plan_style_bert_prosody(text, 90, outfit_tuning);
+    if prosody_segments.is_empty() {
         tracing::warn!(
             "Skip Style-Bert synthesis because text has no speakable content: {:?}",
             text
@@ -115,8 +112,9 @@ pub async fn synthesize_style_bert(
         );
     }
 
-    let mut audio_chunks = Vec::with_capacity(chunks.len());
-    for chunk in chunks {
+    let mut audio_chunks = Vec::with_capacity(prosody_segments.len());
+    for segment in &prosody_segments {
+        let chunk = &segment.text;
         if let Some(flag) = cancellation_flag {
             if flag.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(crate::AppError::Api(
@@ -216,7 +214,11 @@ pub async fn synthesize_style_bert(
         audio_chunks.push(bytes);
     }
 
-    combine_wav_chunks(&audio_chunks, 180)
+    let pauses_after_ms = prosody_segments
+        .iter()
+        .map(|segment| segment.pause_after_ms)
+        .collect::<Vec<_>>();
+    combine_wav_chunks_with_pauses(&audio_chunks, &pauses_after_ms)
 }
 
 async fn resolve_style_bert_style(
@@ -1011,6 +1013,101 @@ mod tests {
         assert!(chunks[0].ends_with('！'));
     }
 
+    #[test]
+    fn style_bert_prosody_assigns_stronger_pauses_to_semantic_boundaries() {
+        let segments = plan_style_bert_prosody(
+            "旅の話をもう少し聞かせてくださいね、次はどこへ行きますか？……少し考えます。",
+            90,
+            None,
+        );
+
+        assert_eq!(segments.len(), 3);
+        assert_eq!(segments[0].text, "旅の話をもう少し聞かせてくださいね、");
+        assert_eq!(segments[0].pause_after_ms, 90);
+        assert_eq!(segments[1].text, "次はどこへ行きますか？……");
+        assert_eq!(segments[1].pause_after_ms, 320);
+        assert_eq!(segments[2].text, "少し考えます。");
+        assert_eq!(segments[2].pause_after_ms, 0);
+    }
+
+    #[test]
+    fn style_bert_prosody_keeps_short_clause_in_one_request() {
+        let segments = plan_style_bert_prosody("はい、そうですね。", 90, None);
+
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].text, "はい、そうですね。");
+        assert_eq!(segments[0].pause_after_ms, 0);
+    }
+
+    #[test]
+    fn style_bert_prosody_does_not_drop_short_sentences_from_valid_text() {
+        let segments = plan_style_bert_prosody("あ。い。", 90, None);
+
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].text, "あ。");
+        assert_eq!(segments[1].text, "い。");
+    }
+
+    #[test]
+    fn style_bert_prosody_preserves_closing_quote_with_previous_sentence() {
+        let segments = plan_style_bert_prosody(
+            "彼女は答えた。「もちろんです。」次へ行きましょう。",
+            90,
+            None,
+        );
+
+        assert_eq!(segments.len(), 3);
+        assert_eq!(segments[0].text, "彼女は答えた。");
+        assert_eq!(segments[1].text, "「もちろんです。」");
+        assert_eq!(segments[1].pause_after_ms, 220);
+        assert_eq!(segments[2].text, "次へ行きましょう。");
+    }
+
+    #[test]
+    fn style_bert_prosody_enforces_text_and_request_bounds() {
+        let long_text = "はい。".repeat(60);
+        let segments = plan_style_bert_prosody(&long_text, 90, None);
+
+        assert!(segments.len() <= STYLE_BERT_MAX_PROSODY_SEGMENTS);
+        assert_eq!(
+            segments
+                .iter()
+                .map(|segment| segment.text.as_str())
+                .collect::<String>(),
+            long_text
+        );
+        assert!(segments
+            .iter()
+            .all(|segment| segment.text.chars().count() <= 90));
+        assert_eq!(segments.last().unwrap().pause_after_ms, 0);
+    }
+
+    #[test]
+    fn style_bert_prosody_pause_control_scales_deterministic_gaps() {
+        let text = "这是一个足够长的前置分句内容，用来验证停顿变化控制。最后一句。";
+        let low = plan_style_bert_prosody(
+            text,
+            90,
+            Some(StyleBertVoiceTuning {
+                pause_variation: 0.4,
+                ..StyleBertVoiceTuning::default()
+            }),
+        );
+        let default = plan_style_bert_prosody(text, 90, None);
+        let high = plan_style_bert_prosody(
+            text,
+            90,
+            Some(StyleBertVoiceTuning {
+                pause_variation: 1.6,
+                ..StyleBertVoiceTuning::default()
+            }),
+        );
+
+        assert_eq!(low[0].pause_after_ms, 50);
+        assert_eq!(default[0].pause_after_ms, 90);
+        assert_eq!(high[0].pause_after_ms, 180);
+    }
+
     // ── Kana range consistency test (Step 13) ──
 
     #[test]
@@ -1261,6 +1358,179 @@ fn split_oversized_sentence(sentence: &str, max_chars: usize) -> Vec<String> {
         chunks.push(current.trim().to_string());
     }
     chunks
+}
+
+const STYLE_BERT_DEFAULT_PAUSE_VARIATION: f64 = 0.8;
+const STYLE_BERT_MIN_CLAUSE_CHARS: usize = 12;
+const STYLE_BERT_MIN_REMAINING_CHARS: usize = 4;
+const STYLE_BERT_MAX_PROSODY_SEGMENTS: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StyleBertProsodySegment {
+    text: String,
+    pause_after_ms: u32,
+}
+
+/// Plan deterministic cadence inside one spoken beat. The final segment has no
+/// internal trailing pause because beat-level `pauseAfterMs` is applied by the
+/// ordered playback layer after this complete WAV.
+fn plan_style_bert_prosody(
+    text: &str,
+    max_chars: usize,
+    tuning: Option<StyleBertVoiceTuning>,
+) -> Vec<StyleBertProsodySegment> {
+    if !is_speakable_text(text) {
+        return Vec::new();
+    }
+    let pause_scale = style_bert_pause_scale(tuning);
+    let mut segments: Vec<StyleBertProsodySegment> = Vec::new();
+
+    for bounded_chunk in split_text_for_tts(text, max_chars) {
+        let chars = bounded_chunk.chars().collect::<Vec<_>>();
+        let mut current = String::new();
+        let mut spoken_chars = 0usize;
+
+        for (index, ch) in chars.iter().copied().enumerate() {
+            if is_closing_prosody_punctuation(ch) && spoken_chars == 0 && current.trim().is_empty()
+            {
+                if let Some(previous) = segments.last_mut() {
+                    previous.text.push(ch);
+                    continue;
+                }
+            }
+            current.push(ch);
+            if ch.is_alphanumeric() {
+                spoken_chars += 1;
+            }
+
+            let Some((base_pause_ms, minimum_clause_chars)) = prosody_boundary(ch) else {
+                continue;
+            };
+
+            let next = chars.get(index + 1).copied();
+            if matches!(ch, '…' | '.') && next == Some(ch) {
+                continue;
+            }
+
+            if spoken_chars == 0 {
+                if let Some(previous) = segments.last_mut() {
+                    previous.text.push_str(&current);
+                    previous.pause_after_ms = previous
+                        .pause_after_ms
+                        .max(scale_style_bert_pause(base_pause_ms, pause_scale));
+                    current.clear();
+                }
+                continue;
+            }
+
+            let remaining_spoken_chars = chars[index + 1..]
+                .iter()
+                .filter(|candidate| candidate.is_alphanumeric())
+                .count();
+            if spoken_chars < minimum_clause_chars
+                || (minimum_clause_chars > 1
+                    && remaining_spoken_chars < STYLE_BERT_MIN_REMAINING_CHARS)
+            {
+                continue;
+            }
+
+            push_style_bert_prosody_segment(
+                &mut segments,
+                &mut current,
+                scale_style_bert_pause(base_pause_ms, pause_scale),
+            );
+            spoken_chars = 0;
+        }
+
+        if has_style_bert_spoken_text(&current) {
+            push_style_bert_prosody_segment(
+                &mut segments,
+                &mut current,
+                scale_style_bert_pause(120, pause_scale),
+            );
+        } else if !current.is_empty() {
+            if let Some(previous) = segments.last_mut() {
+                previous.text.push_str(&current);
+            }
+        }
+    }
+
+    segments.retain(|segment| has_style_bert_spoken_text(&segment.text));
+    compact_style_bert_prosody_segments(&mut segments, max_chars);
+    if let Some(last) = segments.last_mut() {
+        last.pause_after_ms = 0;
+    }
+    segments
+}
+
+fn has_style_bert_spoken_text(text: &str) -> bool {
+    text.chars().any(|ch| ch.is_alphanumeric())
+}
+
+fn compact_style_bert_prosody_segments(
+    segments: &mut Vec<StyleBertProsodySegment>,
+    max_chars: usize,
+) {
+    while segments.len() > STYLE_BERT_MAX_PROSODY_SEGMENTS {
+        let Some(weakest_boundary) = segments[..segments.len() - 1]
+            .iter()
+            .enumerate()
+            .filter(|(index, segment)| {
+                segment.text.chars().count() + segments[*index + 1].text.chars().count()
+                    <= max_chars
+            })
+            .min_by_key(|(_, segment)| segment.pause_after_ms)
+            .map(|(index, _)| index)
+        else {
+            break;
+        };
+        let next = segments.remove(weakest_boundary + 1);
+        segments[weakest_boundary].text.push_str(&next.text);
+        segments[weakest_boundary].pause_after_ms = next.pause_after_ms;
+    }
+}
+
+fn push_style_bert_prosody_segment(
+    segments: &mut Vec<StyleBertProsodySegment>,
+    current: &mut String,
+    pause_after_ms: u32,
+) {
+    let text = current.trim().to_string();
+    current.clear();
+    if !text.is_empty() {
+        segments.push(StyleBertProsodySegment {
+            text,
+            pause_after_ms,
+        });
+    }
+}
+
+fn prosody_boundary(ch: char) -> Option<(u32, usize)> {
+    match ch {
+        '。' | '.' => Some((220, 1)),
+        '！' | '!' | '？' | '?' => Some((280, 1)),
+        '…' => Some((320, 1)),
+        '；' | ';' => Some((160, 8)),
+        '：' | ':' => Some((130, 8)),
+        '、' | '，' | ',' => Some((90, STYLE_BERT_MIN_CLAUSE_CHARS)),
+        _ => None,
+    }
+}
+
+fn is_closing_prosody_punctuation(ch: char) -> bool {
+    matches!(
+        ch,
+        '」' | '』' | '）' | ')' | '】' | ']' | '〉' | '》' | '”' | '’'
+    )
+}
+
+fn style_bert_pause_scale(tuning: Option<StyleBertVoiceTuning>) -> f64 {
+    let pause_variation = tuning.unwrap_or_default().pause_variation.clamp(0.1, 2.0);
+    (pause_variation / STYLE_BERT_DEFAULT_PAUSE_VARIATION).clamp(0.5, 2.0)
+}
+
+fn scale_style_bert_pause(base_pause_ms: u32, pause_scale: f64) -> u32 {
+    ((base_pause_ms as f64 * pause_scale).round() as u32).clamp(50, 600)
 }
 
 pub fn resolve_ref_audio(mood: &str) -> PathBuf {
