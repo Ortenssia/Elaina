@@ -321,12 +321,14 @@ Status: Complete.
 ### Scope And Decision
 
 - Record the user's audible acceptance of the fixed cleaning-suite candidates.
-- The `dramacd_ep01_context_0015` output is acceptable for continued cleaning
-  with the current conservative `dramacd_hq` separation and utterance-boundary
+- The separated-vocal audio in `dramacd_ep01_context_0015` is acceptable for
+  continued cleaning with the current conservative `dramacd_hq` separation
   route.
 - The other paired candidate, `anime_ep01_context_0060`, is not acceptable and
-  must not be promoted to a full-corpus run with the current `anime_hq`
-  parameters.
+  must not be promoted to a full-corpus separation run with the current
+  `anime_hq` parameters.
+- The human feedback covered audio quality only. Utterance-boundary quality was
+  not evaluated and remains pending for both candidates.
 - This decision establishes usability, not superiority over raw audio. No
   numeric listening scores or failure cause are inferred from the brief human
   feedback.
@@ -336,7 +338,7 @@ Status: Complete.
 - Stored per-window human acceptance records beside the ignored evaluation
   artifacts under `Voice/Evaluation/cleaning/cleaning-ab7a1fe1002e/`.
 - Confirmed that the Drama-CD result contains the separated vocal/residual
-  evidence and utterance output covered by the acceptance decision.
+  evidence covered by the audio-quality acceptance decision.
 - Confirmed that the rejected anime result remains evaluation-only and is not
   promoted by changing defaults or starting a corpus run.
 - Startup sync is not applicable; no Rust/Tauri or Startup executable changed.
@@ -345,8 +347,77 @@ Status: Complete.
 
 - Continue the Drama-CD cleaning route with the current conservative profile.
 - Diagnose the anime rejection with a focused listening rubric covering vocal
-  damage, residual background/music, and utterance-boundary errors before
-  tuning separation or segmentation. Proxy attenuation alone is not sufficient
-  to promote that route.
+  damage and residual background/music before tuning separation. Evaluate
+  utterance boundaries separately; proxy attenuation alone is not sufficient
+  to promote either route.
 
 Commit: `docs(voice): record cleaning listening decision`.
+
+Correction commit: `docs(voice): narrow listening decision to audio quality`.
+
+## 2026-08-09 Anime Cross-Profile Listening Candidate
+
+Status: Complete; pending human audio-quality acceptance.
+
+### Scope
+
+- Reprocess the fixed anime evaluation window with the accepted Drama-CD
+  separation profile as explicitly requested by the user.
+- Preserve the rejected `anime_hq` candidate and write a separate comparison
+  candidate; do not replace evidence or start a full-corpus run.
+- Run the existing utterance segmentation stage on the new vocal stem for
+  pipeline continuity, while keeping audio-quality and boundary acceptance as
+  separate human decisions.
+
+### Affected Surfaces And Compatibility
+
+- Generated evaluation artifacts only, plus this planning record.
+- Reuse the portable profile and cache interfaces in `Tool/voice`; no source,
+  configuration, model, path contract, or platform behavior changes.
+
+### Verification And Real Run
+
+- Run the anime source through `dramacd_hq` (`htdemucs_ft`, one shift, 0.50
+  overlap, seven-second segments) without overwriting `anime_hq` output.
+- Validate the separation manifest, vocal and residual stems, then run the
+  existing segmentation command and validate its manifest/candidate files.
+- Present the new vocal candidate for human audio-quality listening. Boundary
+  quality remains unreviewed unless the user evaluates it separately.
+
+### Rollback, Startup, And Follow-Up
+
+- Rollback is deletion of the new ignored comparison candidate only; the
+  rejected candidate remains intact.
+- Startup sync is not applicable; no Rust/Tauri or Startup executable changes.
+- A pass or failure applies to this fixed window and profile combination only.
+
+### Result
+
+- Completed suite `cleaning-6bdfff6511d6` with the anime 60-second source
+  window routed through `dramacd_hq` (`htdemucs_ft`, one shift, 0.50 overlap,
+  seven-second segments).
+- Separation completed in 27.294 seconds. Both vocal and residual stems passed
+  manifest/path validation.
+- Proxy metrics remained almost unchanged relative to the rejected two-shift
+  anime candidate: non-speech attenuation 29.0370 dB, active-speech level delta
+  -0.4138 dB, residual/raw level delta -7.1260 dB, and reconstruction error
+  -26.7094 dB. These metrics do not establish audible quality.
+- The existing segmentation stage completed with seven accepted candidates and
+  two quarantined candidates. This is pipeline evidence only; the user has not
+  evaluated boundary quality.
+- Stored an explicit pending human-acceptance record beside the new ignored
+  evaluation artifacts. No previous candidate was overwritten.
+
+### Problems And Remaining Risk
+
+- No execution error occurred. The ASR auto route selected local OpenAI Whisper
+  `medium` on CUDA after backend selection.
+- One shift versus two shifts is a narrow Demucs inference change, not a new
+  separator model. Audible differences may therefore be small even though the
+  candidate is independently generated.
+- Human listening is still the gate for separated-vocal audio quality. Do not
+  promote this anime route from proxy metrics or segmentation completion.
+
+Startup sync result: Not applicable.
+
+Commit: `docs(voice): record anime Drama-CD-profile comparison`.
