@@ -426,7 +426,7 @@ Commit: `docs(voice): record anime Drama-CD-profile comparison`.
 
 ## 2026-08-09 Anime Pre-Separation Dereverberation Experiment
 
-Status: Complete; pending human audio-quality acceptance.
+Status: Complete; rejected by human audio-quality acceptance.
 
 ### Scope
 
@@ -529,9 +529,125 @@ Status: Complete.
 - The new candidate still requires human listening for echo reduction, speech
   naturalness, breath/fricative preservation, and musical artifacts. Do not
   promote the dereverberation stage until it passes that gate.
+- The user rejected the globally dereverberated candidate because overall audio
+  quality decreased. The previously reported echo appears limited to a special
+  portion of the source rather than the entire episode.
 - The local MDX implementation warns about inefficient tensor construction;
   optimize only if this route passes quality acceptance.
 
 Startup sync result: Not applicable.
 
 Commit: `feat(voice): publish flat listening stems`.
+
+## 2026-08-09 Full Anime Episode Cleaning Run
+
+Status: Complete; pending full-episode human sampling.
+
+### Scope
+
+- Fully extract, separate, and segment Anime episode 1 (24 minutes) to observe
+  quality across normal and unusually reverberant scenes.
+- Return to the standard no-dereverberation Anime route. Do not apply global
+  dereverberation or other enhancement that can degrade normal dialogue.
+- Use the source-specific `anime_hq` Demucs profile, followed by the existing
+  pause/alignment-aware utterance segmentation chain.
+- Preserve unusual echo as a per-utterance review attribute. Do not
+  automatically repair or discard those utterances during this run.
+
+### Affected Surfaces And Compatibility
+
+- Generated ignored artifacts under
+  `Voice/Evaluation/cleaning/anime_ep01_full/` and this planning record only.
+- The listening surface remains flat: `source.wav`, `vocals.wav`, and
+  `background.wav` at the run root, plus `utterances/` and manifests.
+- Reuse project-relative models and the project-local Python environment; no
+  production path, dependency, profile, or platform changes.
+
+### Verification And Real Run
+
+- Extract the complete 1,440.078-second source audio as 44.1 kHz float stereo.
+- Run `anime_hq` Demucs from a temporary internal cache and publish only flat,
+  hash-verified vocal/background stems to the run root.
+- Validate duration, channels, finite samples, clipping, hashes, and stem
+  reconstruction before segmentation.
+- Run Silero VAD plus the verified local OpenAI Whisper alignment route across
+  the complete vocal stem. Validate every accepted/quarantined file against the
+  segmentation manifest and summarize duration/boundary distributions.
+
+### Rollback, Startup, And Follow-Up
+
+- Rollback is removal of this new ignored full-episode run only. Existing
+  evaluation evidence and raw media remain unchanged.
+- Startup sync is not applicable; no Rust/Tauri or Startup executable changes.
+- Full-episode completion does not imply quality acceptance. Human sampling
+  should cover ordinary dialogue, music/effects, whispers, and the previously
+  echo-heavy context before promoting the route.
+
+### Full-Run Validation Follow-Up
+
+Status: Complete.
+
+- Add source start/end timestamps and an explicit per-utterance
+  `echo_or_reverb_1_to_5` field to the listening sheet so scene-specific echo
+  can be reviewed without global enhancement.
+- Standardize acoustic and ASR quarantine rows on one `quarantine_reason`
+  schema. The full run exposed legacy acoustic rows using `reason`, which makes
+  aggregate review appear to have missing causes even though the data exists.
+- Add focused tests for both contracts, normalize the generated episode
+  manifest without rerunning separation/ASR, and revalidate all accepted audio
+  paths, hashes, durations, and quarantine reasons.
+
+### Result
+
+- Extracted the complete 1,440.078-second episode as 44.1 kHz float stereo to
+  `Voice/Evaluation/cleaning/anime_ep01_full/source.wav`.
+- Ran the standard no-dereverberation `anime_hq` profile. Demucs completed in
+  486.377 seconds and published `vocals.wav` and `background.wav` directly at
+  the run root. Both output stems are finite, stereo, full-duration, and have
+  zero clipped samples.
+- The source decode contains a very small ratio of over-unity float samples;
+  Demucs outputs peak below unity. Stem/source reconstruction error is
+  approximately -14.43 dB and remains proxy evidence, not a listening score.
+- Full-episode segmentation used local OpenAI Whisper `medium` on CUDA. The
+  core segmentation run completed in 514.865 seconds and produced 242 manifest
+  rows: 186 accepted utterance files and 56 quarantines.
+- Accepted audio totals 638.084 seconds. Durations range from 0.86 to 11.26
+  seconds, median 2.93 seconds and p90 6.36 seconds; no accepted utterance
+  exceeds the 12-second hard boundary.
+- All 186 accepted files exist directly under `utterances/`, have unique paths,
+  match their manifest SHA-256 values and durations, contain finite non-empty
+  audio/text, and have no clipped files.
+- Quarantine provenance is complete after normalization: 55 `too_short` rows
+  and one `over_hard_limit_without_safe_pause` row. No quarantine reason is
+  missing.
+- Generated a 186-row flat `utterance_listening_sheet.csv` with source
+  start/end timestamps and `echo_or_reverb_1_to_5`. Ten utterances overlapping
+  the prior 60–120 second echo context are marked in `notes`; the score remains
+  blank for human review.
+
+### Changed And Verified
+
+- Added explicit source timestamps and a per-segment echo/reverb rating to the
+  utterance listening contract.
+- Standardized acoustic and aligned-ASR quarantine rows on
+  `quarantine_reason`, full timing fields, and explicit ASR status.
+- Updated the voice-tool README for the new review fields.
+- `python -m unittest discover -s Tool/voice/tests -p "test_*.py" -v` passed
+  all 16 tests. Python syntax compilation passed for the changed runner and
+  focused test file.
+
+### Problems And Remaining Risk
+
+- The first whole-episode Demucs attempt was stopped by a 120-second command
+  timeout rather than a model failure. Its exact temporary cache was removed,
+  and the clean retry completed under a 30-minute bound.
+- The full episode is mechanically complete but not quality-approved. Sample
+  ordinary scenes and the ten previously echo-focused rows before promoting
+  this route.
+- No automatic echo detector or selective dereverberation was applied. The
+  listening sheet intentionally captures the human label required before such
+  a stage is designed.
+
+Startup sync result: Not applicable.
+
+Commit: `feat(voice): add per-segment echo review`.

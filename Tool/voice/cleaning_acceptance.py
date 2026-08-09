@@ -257,6 +257,26 @@ def _boundary_audio_metrics(audio: np.ndarray, sample_rate: int) -> dict:
     }
 
 
+def _acoustic_quarantine_row(acoustic: object) -> dict:
+    """Return the same quarantine schema used by aligned ASR units."""
+    start = round(float(acoustic.start), 6)
+    end = round(float(acoustic.end), 6)
+    return {
+        "status": "quarantine",
+        "start": start,
+        "end": end,
+        "duration": round(end - start, 6),
+        "text": "",
+        "asr_backend": "not_run_acoustic_quarantine",
+        "acoustic_boundary_reason": acoustic.boundary_reason,
+        "acoustic_boundary_confidence": acoustic.boundary_confidence,
+        "aligned_boundary_reason": None,
+        "aligned_boundary_confidence": None,
+        "quarantine_reason": acoustic.quarantine_reason,
+        "semantic_review_reason": None,
+    }
+
+
 def segment_window(
     vocal_path: Path,
     window_dir: Path,
@@ -303,15 +323,7 @@ def segment_window(
     for detected_segment in detected:
         acoustic = detected_segment.boundary
         if not acoustic.accepted:
-            manifest_rows.append(
-                {
-                    "status": "quarantine",
-                    "start": acoustic.start,
-                    "end": acoustic.end,
-                    "reason": acoustic.quarantine_reason,
-                    "acoustic_boundary_reason": acoustic.boundary_reason,
-                }
-            )
+            manifest_rows.append(_acoustic_quarantine_row(acoustic))
             continue
         chunk = detected_segment.chunk
         peak = float(np.max(np.abs(chunk))) if len(chunk) else 0.0
@@ -359,10 +371,13 @@ def segment_window(
                     "utterance_id": f"{window_dir.name}/utt_{utterance_index:03d}",
                     "path": str(out_path.resolve()),
                     "text": unit["text"],
+                    "source_start_seconds": unit["start"],
+                    "source_end_seconds": unit["end"],
                     "complete_sentence_1_to_5": "",
                     "natural_head_tail_1_to_5": "",
                     "single_speaker_1_to_5": "",
                     "background_cleanliness_1_to_5": "",
+                    "echo_or_reverb_1_to_5": "",
                     "notes": "",
                 }
             )
@@ -422,10 +437,13 @@ def write_utterance_listening_sheet(rows: list[dict], destination: Path) -> None
         "utterance_id",
         "path",
         "text",
+        "source_start_seconds",
+        "source_end_seconds",
         "complete_sentence_1_to_5",
         "natural_head_tail_1_to_5",
         "single_speaker_1_to_5",
         "background_cleanliness_1_to_5",
+        "echo_or_reverb_1_to_5",
         "notes",
     ]
     with destination.open("w", encoding="utf-8-sig", newline="") as handle:

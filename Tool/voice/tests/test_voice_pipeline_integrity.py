@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import csv
 import json
 import sys
 import tempfile
@@ -296,6 +297,20 @@ class CleaningAcceptanceTests(unittest.TestCase):
         self.assertEqual(2, len(windows))
         self.assertEqual({"anime", "dramaCD"}, {item["source_kind"] for item in windows})
 
+    def test_acoustic_quarantine_uses_common_reason_schema(self) -> None:
+        acoustic = mock.Mock(
+            start=1.25,
+            end=1.75,
+            boundary_reason="end_of_audio",
+            boundary_confidence=1.0,
+            quarantine_reason="too_short",
+        )
+        row = cleaning_acceptance._acoustic_quarantine_row(acoustic)
+        self.assertEqual("quarantine", row["status"])
+        self.assertEqual("too_short", row["quarantine_reason"])
+        self.assertNotIn("reason", row)
+        self.assertEqual(0.5, row["duration"])
+
     def test_paired_proxy_reports_exact_reconstruction(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -342,6 +357,16 @@ class CleaningAcceptanceTests(unittest.TestCase):
             self.assertEqual(
                 residual.read_bytes(), published_background.read_bytes()
             )
+
+    def test_utterance_sheet_has_per_segment_echo_review_column(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            destination = Path(temp_dir) / "utterance_listening_sheet.csv"
+            cleaning_acceptance.write_utterance_listening_sheet([], destination)
+            with destination.open(encoding="utf-8-sig", newline="") as handle:
+                fields = next(csv.reader(handle))
+            self.assertIn("echo_or_reverb_1_to_5", fields)
+            self.assertIn("source_start_seconds", fields)
+            self.assertIn("source_end_seconds", fields)
 
 
 if __name__ == "__main__":

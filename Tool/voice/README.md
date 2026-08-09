@@ -41,7 +41,8 @@ and produces a flat listening surface for each window:
 - proxy metrics for background attenuation, speech-level preservation, stem
   reconstruction, clipping, and residual energy;
 - pause-assembled and ASR-aligned utterance candidates;
-- paired separation and utterance listening sheets;
+- paired separation and utterance listening sheets; utterance rows include
+  source timestamps and a dedicated per-segment echo/reverb score;
 - a text-only reasoning queue for potentially incomplete connective/topic
   endings.
 
