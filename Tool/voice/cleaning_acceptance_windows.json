@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "description": "Fixed raw-source windows for vocal-separation and utterance-boundary acceptance.",
+  "windows": [
+    {
+      "id": "anime_ep01_context_0060",
+      "source_kind": "anime",
+      "source_path": "Voice/Data/Raw/魔女の旅々 动漫/魔女の旅 01.mp4",
+      "start_seconds": 60.0,
+      "duration_seconds": 60.0,
+      "separation_profile": "anime_hq",
+      "review_focus": [
+        "music_and_effect_attenuation",
+        "speech_preservation",
+        "short_pause_sentence_boundaries"
+      ]
+    },
+    {
+      "id": "dramacd_ep01_context_0015",
+      "source_kind": "dramaCD",
+      "source_path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 1.8-01.よき師匠(Av115837633566760,P1).mp3",
+      "start_seconds": 15.0,
+      "duration_seconds": 60.0,
+      "separation_profile": "dramacd_hq",
+      "review_focus": [
+        "clean_source_damage_check",
+        "breath_and_fricative_preservation",
+        "long_sentence_boundaries"
+      ]
+    }
+  ]
+}

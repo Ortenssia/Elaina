@@ -15,6 +15,7 @@ import argparse
 import os
 import sys
 import json
+import re
 import warnings
 import subprocess
 import shutil
@@ -119,6 +120,22 @@ except ImportError:
 import soundfile as sf
 from tqdm import tqdm
 
+from reference_integrity import DEFAULT_MANIFEST, load_verified_reference_paths
+from voice_separation import (
+    PROFILES as SEPARATION_PROFILES,
+    SeparationError,
+    profile_for_source,
+    separate_audio,
+)
+from utterance_segmentation import (
+    SegmentationConfig,
+    SpeechIsland,
+    assemble_speech_islands,
+    semantic_review_reason,
+    split_aligned_spans,
+)
+from asr_alignment import load_asr_backend
+
 warnings.filterwarnings("ignore")
 
 # ── Data directory layout ──────────────────────────────────────
@@ -154,101 +171,80 @@ HF_MODEL_DIR.mkdir(parents=True, exist_ok=True)
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+VAD_DEVICE = "cpu"
 print(f"Using device: {DEVICE.upper()}")
 
 
 # ============================================================
 # 1. AI Vocal Demixing (Demucs)
 # ============================================================
-def demix_vocals(audio_path: Path, output_dir: Path) -> Path | None:
-    """Separate vocals from BGM using Demucs. Returns path to clean vocals."""
-    ep_name = audio_path.stem
-    # Look for htdemucs_ft first as the upgraded model output, fallback to htdemucs if exists
-    vocals_candidates = [
-        output_dir / "htdemucs_ft" / ep_name / "vocals.wav",
-        output_dir / "htdemucs" / ep_name / "vocals.wav",
-        output_dir / ep_name / "vocals.wav",
-    ]
-    # If the first candidate (htdemucs_ft) exists, we reuse it.
-    # We prioritize htdemucs_ft.
-    if vocals_candidates[0].exists():
-        print(f"  [Demix] Found cached htdemucs_ft vocals: {vocals_candidates[0]}")
-        return vocals_candidates[0]
-
-    vocals_out = vocals_candidates[0]
-    
-    print(f"  [Demix] Running Demucs (htdemucs_ft) vocal separation on {audio_path.name}...")
-    try:
-        # Check if demucs is installed
-        import demucs
-    except ImportError:
-        print("  [WARN] Demucs is not installed in this environment. Skipping demixing.")
-        return None
-
-    # Call demucs command via subprocess for clean process separation
-    cmd = [
-        sys.executable, "-m", "demucs.separate",
-        "-n", "htdemucs_ft",
-        "--two-stems=vocals",
-        "--int24",
-        "-o", str(output_dir),
-        str(audio_path)
-    ]
-    demucs_env = os.environ.copy()
-    demucs_env["XDG_CACHE_HOME"] = str(DEMUCS_MODEL_DIR)
-    demucs_env["TORCH_HOME"] = str(DEMUCS_MODEL_DIR / "Torch")
-    demucs_env["HF_HOME"] = str(HF_MODEL_DIR)
-    try:
-        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=demucs_env)
-        if vocals_out.exists():
-            print(f"  [Demix] Successfully isolated vocals using htdemucs_ft to: {vocals_out}")
-            return vocals_out
-    except Exception as e:
-        print(f"  [WARN] Demucs separation failed: {e}. Skipping demixing.")
-    
-    return None
+def demix_vocals(
+    audio_path: Path,
+    output_dir: Path,
+    profile_name: str | None = None,
+    force: bool = False,
+) -> Path:
+    """Separate vocals without silently falling back to mixed source audio."""
+    source_name = output_dir.name
+    profile = (
+        SEPARATION_PROFILES[profile_name]
+        if profile_name is not None
+        else profile_for_source(source_name)
+    )
+    vocals, residual, manifest = separate_audio(
+        audio_path,
+        output_dir,
+        profile,
+        model_cache_dir=DEMUCS_MODEL_DIR,
+        hf_cache_dir=HF_MODEL_DIR,
+        force=force,
+    )
+    print(f"  [Demix] Vocals: {vocals}")
+    print(f"  [Demix] Residual: {residual}")
+    print(f"  [Demix] Manifest: {manifest}")
+    return vocals
 
 
 # ============================================================
 # 2. Voice Activity Detection (Silero VAD)
 # ============================================================
 def load_vad():
-    """Load Silero VAD model."""
-    torch.hub.set_dir(str(SILERO_VAD_MODEL_DIR / "Hub"))
+    """Load Silero VAD from the project cache without a network lookup."""
+    hub_dir = SILERO_VAD_MODEL_DIR / "Hub"
+    local_repo = hub_dir / "snakers4_silero-vad_master"
+    if not (local_repo / "hubconf.py").is_file():
+        raise RuntimeError(
+            f"Local Silero VAD repository is missing: {local_repo}. "
+            "Populate the project model cache before running voice cleaning."
+        )
+    torch.hub.set_dir(str(hub_dir))
     model, utils = torch.hub.load(
-        repo_or_dir='snakers4/silero-vad',
+        repo_or_dir=str(local_repo),
         model='silero_vad',
+        source='local',
         force_reload=False,
         trust_repo=True,
     )
     get_speech_timestamps = utils[0]
-    return model.to(DEVICE), get_speech_timestamps
+    # Silero VAD is a small recurrent model evaluated frame by frame. Keeping
+    # it on CPU avoids thousands of tiny CUDA synchronizations and leaves GPU
+    # memory/bandwidth for Demucs and ASR.
+    return model.to(VAD_DEVICE), get_speech_timestamps
 
 
-def split_chunk_at_quietest(chunk: np.ndarray, sr: int = 16000, max_len_sec: float = 5.0):
-    """Split long anime dialogue at low-energy points so prosody stays coherent."""
-    max_samples = int(max_len_sec * sr)
-    if len(chunk) <= max_samples:
-        return [(0, chunk)]
+class DetectedSpeechSegment:
+    """Backward-compatible three-value segment with boundary evidence."""
 
-    min_margin = int(max(0.7, min(1.5, max_len_sec * 0.25)) * sr)
-    if len(chunk) < 2 * min_margin:
-        mid = len(chunk) // 2
-        return [(0, chunk[:mid]), (mid, chunk[mid:])]
+    def __init__(self, start: float, end: float, chunk: np.ndarray, boundary):
+        self.start = start
+        self.end = end
+        self.chunk = chunk
+        self.boundary = boundary
 
-    window = int(0.08 * sr)
-    step = int(0.04 * sr)
-    best_energy = float("inf")
-    best_idx = len(chunk) // 2
-    for i in range(min_margin, len(chunk) - min_margin, step):
-        energy = float(np.sum(np.abs(chunk[i:i + window])))
-        if energy < best_energy:
-            best_energy = energy
-            best_idx = i + window // 2
-
-    left = split_chunk_at_quietest(chunk[:best_idx], sr, max_len_sec)
-    right = split_chunk_at_quietest(chunk[best_idx:], sr, max_len_sec)
-    return left + [(off + best_idx, part) for off, part in right]
+    def __iter__(self):
+        yield self.start
+        yield self.end
+        yield self.chunk
 
 
 def detect_speech_segments(
@@ -261,7 +257,11 @@ def detect_speech_segments(
     min_silence_duration_ms: int = 120,
     speech_pad_ms: int = 60,
     min_segment_sec: float = 0.65,
-    max_segment_sec: float = 5.0,
+    max_segment_sec: float = 8.0,
+    hard_max_segment_sec: float = 12.0,
+    sentence_pause_ms: int = 650,
+    head_pad_ms: int | None = None,
+    tail_pad_ms: int | None = None,
 ):
     """Detect speech segments using Silero VAD."""
     wav, sr = sf.read(str(audio_path))
@@ -276,7 +276,7 @@ def detect_speech_segments(
         wav_tensor = torchaudio.functional.resample(wav_tensor, orig_freq=sr, new_freq=sample_rate)
         wav = wav_tensor.numpy()
         
-    wav_tensor = torch.from_numpy(wav).float().to(DEVICE)
+    wav_tensor = torch.from_numpy(wav).float().to(VAD_DEVICE)
     
     with torch.no_grad():
         speech_ts = get_ts_fn(
@@ -285,20 +285,33 @@ def detect_speech_segments(
             threshold=vad_threshold,
             min_speech_duration_ms=min_speech_duration_ms,
             min_silence_duration_ms=min_silence_duration_ms,
-            speech_pad_ms=speech_pad_ms,
+            # Measure real inter-island gaps first. Padding is applied once at
+            # the final utterance boundary, so it cannot erase pause evidence.
+            speech_pad_ms=0,
         )
-        
+    config = SegmentationConfig(
+        min_utterance_seconds=min_segment_sec,
+        soft_max_seconds=max_segment_sec,
+        hard_max_seconds=hard_max_segment_sec,
+        sentence_pause_seconds=sentence_pause_ms / 1000.0,
+        head_pad_seconds=(head_pad_ms if head_pad_ms is not None else speech_pad_ms) / 1000.0,
+        tail_pad_seconds=(tail_pad_ms if tail_pad_ms is not None else speech_pad_ms) / 1000.0,
+    )
+    islands = [
+        SpeechIsland(ts["start"] / sample_rate, ts["end"] / sample_rate)
+        for ts in speech_ts
+    ]
+    boundaries = assemble_speech_islands(
+        islands, config, audio_duration=len(wav) / sample_rate
+    )
     segments = []
-    for ts in speech_ts:
-        start_idx = ts['start']
-        end_idx = ts['end']
+    for boundary in boundaries:
+        start_idx = int(round(boundary.start * sample_rate))
+        end_idx = int(round(boundary.end * sample_rate))
         chunk = wav[start_idx:end_idx]
-        for local_off, sub_chunk in split_chunk_at_quietest(chunk, sample_rate, max_len_sec=max_segment_sec):
-            duration = len(sub_chunk) / sample_rate
-            if min_segment_sec <= duration <= max(max_segment_sec + 0.5, max_segment_sec):
-                start = (start_idx + local_off) / sample_rate
-                end = start + duration
-                segments.append((start, end, sub_chunk))
+        segments.append(
+            DetectedSpeechSegment(boundary.start, boundary.end, chunk, boundary)
+        )
     return segments, wav
 
 
@@ -331,10 +344,10 @@ def extract_embedding(audio_chunk, embedder, sample_rate=16000):
     return embedding
 
 
-def compute_reference_embeddings(embedder):
-    """Compute embeddings for reference clips."""
+def compute_reference_embeddings(embedder, reference_paths: list[Path]):
+    """Compute embeddings for references approved by an enrollment manifest."""
     ref_embs = {}
-    for ref_path in sorted(REF.glob("*.wav")):
+    for ref_path in sorted(reference_paths):
         name = ref_path.stem
         wav, sr = sf.read(str(ref_path))
         if len(wav.shape) > 1:
@@ -358,107 +371,101 @@ def cosine_similarity(a, b):
 # ============================================================
 # 4. WhisperX ASR Transcription & Forced Alignment
 # ============================================================
-def load_whisper(model_size="medium"):
-    """Load WhisperX transcription and alignment models."""
-    import whisperx
-    print(f"  [ASR] Loading WhisperX '{model_size}' model on {DEVICE.upper()} from {WHISPERX_DIR}...")
-    model = whisperx.load_model(
+def load_whisper(model_size="medium", backend_name="auto"):
+    """Load a local Japanese ASR backend with aligned timing spans."""
+    print(
+        f"  [ASR] Loading backend={backend_name}, model={model_size} "
+        f"on {DEVICE.upper()} from {WHISPERX_DIR}..."
+    )
+    backend = load_asr_backend(
         model_size,
+        backend_name,
         device=DEVICE,
-        compute_type="float32" if DEVICE=="cpu" else "float16",
-        download_root=str(WHISPERX_DIR)
+        model_root=WHISPERX_DIR,
+        alignment_root=ALIGN_DIR,
+        openai_model_root=WHISPER_MODEL_DIR,
     )
-    print(f"  [ASR] Loading WhisperX Japanese alignment model from {ALIGN_DIR}...")
-    model_a, metadata = whisperx.load_align_model(
-        language_code="ja",
-        device=DEVICE,
-        model_dir=str(ALIGN_DIR)
-    )
-    return model, model_a, metadata
+    print(f"  [ASR] Active backend: {backend.name}")
+    return backend
 
 
-def transcribe_and_align_segment(audio_chunk, model, model_a, metadata, absolute_seg_start, sample_rate=16000):
-    """Transcribe and align audio chunk, returning (transcript, refined_start, refined_end)."""
-    import whisperx
+def _finish_japanese_sentence(text: str) -> str:
+    text = (
+        text.strip()
+        .replace("?", "？")
+        .replace("!", "！")
+        .replace(",", "、")
+    )
+    text = re.sub(r"([？！])。+$", r"\1", text)
+    if text and text[-1] not in ("。", "？", "！", "、", "…"):
+        text += "。"
+    return text
+
+
+def transcribe_and_align_segment(
+    audio_chunk,
+    asr_backend,
+    absolute_seg_start,
+    sample_rate=16000,
+    segmentation_config: SegmentationConfig | None = None,
+):
+    """Transcribe a generous context and return word-safe transcript units."""
+    config = segmentation_config or SegmentationConfig()
+    chunk_duration = len(audio_chunk) / sample_rate
     with torch.no_grad():
         try:
-            result = model.transcribe(
-                audio_chunk,
-                language="ja",
-                batch_size=1
-            )
+            result = asr_backend.transcribe(audio_chunk)
         except Exception as e:
-            print(f"  [ASR Warning] WhisperX transcription failed: {e}. Skipping chunk.")
-            return "", absolute_seg_start, absolute_seg_start + len(audio_chunk) / sample_rate
+            print(f"  [ASR Warning] Transcription failed: {e}. Skipping chunk.")
+            return []
             
-        if not result or not result.get("segments"):
-            return "", absolute_seg_start, absolute_seg_start + len(audio_chunk) / sample_rate
+        if not result.text or not result.spans:
+            return []
 
-        text = "".join([seg.get("text", "") for seg in result["segments"]]).strip()
+        text = result.text
 
         try:
-            aligned_result = whisperx.align(
-                result["segments"],
-                model_a,
-                metadata,
-                audio_chunk,
-                DEVICE,
-                return_char_alignments=False
-            )
-            
-            # Reconstruct text from aligned segments with punctuation based on silence gaps
-            punctuated_parts = []
-            for s_idx, seg in enumerate(aligned_result["segments"]):
-                seg_text = seg.get("text", "").strip()
-                if not seg_text:
+            units = split_aligned_spans(result.spans, config)
+            results = []
+            for unit in units:
+                start_rel = max(0.0, unit.start - config.head_pad_seconds)
+                end_rel = min(chunk_duration, unit.end + config.tail_pad_seconds)
+                if end_rel <= start_rel:
                     continue
-                punctuated_parts.append(seg_text)
-                
-                # Check silence gap to next segment
-                if s_idx < len(aligned_result["segments"]) - 1:
-                    next_seg = aligned_result["segments"][s_idx+1]
-                    if "end" in seg and "start" in next_seg:
-                        gap_sec = next_seg["start"] - seg["end"]
-                        if 0.3 <= gap_sec < 0.8:
-                            punctuated_parts.append("、")
-                        elif gap_sec >= 0.8:
-                            punctuated_parts.append("。")
-            
-            if punctuated_parts:
-                text = "".join(punctuated_parts).strip()
-            
-            # Ensure proper Japanese sentence ending
-            if text and text[-1] not in ("。", "？", "！", "、"):
-                text += "。"
-            
-            # Extract all words with timestamps
-            words = []
-            for seg in aligned_result["segments"]:
-                if "words" in seg:
-                    words.extend(seg["words"])
-            
-            valid_words = [w for w in words if "start" in w and "end" in w]
-            if valid_words:
-                chunk_duration = len(audio_chunk) / sample_rate
-                # Apply human rhythm padding: 150ms leading, 250ms trailing
-                refined_start_rel = max(0.0, valid_words[0]["start"] - 0.15)
-                refined_end_rel = min(chunk_duration, valid_words[-1]["end"] + 0.25)
-                
-                # absolute bounds
-                refined_start = absolute_seg_start + refined_start_rel
-                refined_end = absolute_seg_start + refined_end_rel
-                
-                # Ensure refined bounds make sense (they must be within the chunk)
-                if 0 <= refined_start_rel < refined_end_rel <= chunk_duration:
-                    return text, refined_start, refined_end
+                results.append(
+                    {
+                        "text": _finish_japanese_sentence(unit.text),
+                        "start": absolute_seg_start + start_rel,
+                        "end": absolute_seg_start + end_rel,
+                        "boundary_reason": unit.boundary_reason,
+                        "boundary_confidence": unit.boundary_confidence,
+                        "accepted": unit.accepted,
+                        "quarantine_reason": unit.quarantine_reason,
+                        "asr_backend": result.backend,
+                    }
+                )
+            if results:
+                return results
         except Exception as e:
             print(f"  [ASR] Alignment failed: {e}. Using VAD segment bounds.")
-        
-        # Ensure fallback text also has punctuation ending
-        if text and text[-1] not in ("。", "？", "！", "、"):
-            text += "。"
-            
-        return text, absolute_seg_start, absolute_seg_start + len(audio_chunk) / sample_rate
+
+        text = _finish_japanese_sentence(text)
+        return [
+            {
+                "text": text,
+                "start": absolute_seg_start,
+                "end": absolute_seg_start + chunk_duration,
+                "boundary_reason": "alignment_fallback",
+                "boundary_confidence": 0.0,
+                "asr_backend": result.backend,
+                "accepted": bool(text) and chunk_duration <= config.hard_max_seconds,
+                "quarantine_reason": (
+                    None
+                    if text and chunk_duration <= config.hard_max_seconds
+                    else "alignment_failed_or_overlong"
+                ),
+            }
+        ]
 
 
 
@@ -475,13 +482,16 @@ def process_episode(
     raw_dir: Path,
     source_name: str,
     demix_enabled=True,
+    separation_profile: str | None = None,
     threshold_override=None,
     vad_threshold: float = 0.50,
     min_silence_duration_ms: int = 120,
     speech_pad_ms: int = 60,
-    max_segment_sec: float = 5.0,
-    pyannote_enabled: bool = False,
-    hf_token: str | None = None,
+    max_segment_sec: float = 8.0,
+    hard_max_segment_sec: float = 12.0,
+    sentence_pause_ms: int = 650,
+    head_pad_ms: int | None = None,
+    tail_pad_ms: int | None = None,
     no_sv=False,
 ):
     demix_dir = DEMIX_BASE / source_name
@@ -503,28 +513,40 @@ def process_episode(
     # Phase 1: AI Demixing if enabled
     source_audio_path = raw_path
     if demix_enabled:
-        demixed_vocals = demix_vocals(raw_path, demix_dir)
-        if demixed_vocals:
-            source_audio_path = demixed_vocals
+        source_audio_path = demix_vocals(
+            raw_path, demix_dir, profile_name=separation_profile
+        )
             
     # Phase 2: Speech Activity Detection using natural speech parameters
     print(f"  [{ep_tag}] VAD Speech Detection using natural speech parameters...")
-    # Optimized parameters to restore natural cadence (avoid aggressive middle cuts)
-    tight_vad_threshold = 0.55
-    tight_min_silence_ms = 300  # Wider gap to keep continuous speech in one piece
-    tight_speech_pad_ms = 100   # Prevent chopping word boundaries
-    tight_max_segment_sec = 8.0 # Allow complete sentences to stay continuous
-    
     speech_segs, full_wav = detect_speech_segments(
         source_audio_path,
         vad_model,
         get_ts_fn,
-        vad_threshold=tight_vad_threshold,
-        min_silence_duration_ms=tight_min_silence_ms,
-        speech_pad_ms=tight_speech_pad_ms,
-        max_segment_sec=tight_max_segment_sec,
+        vad_threshold=vad_threshold,
+        min_silence_duration_ms=min_silence_duration_ms,
+        speech_pad_ms=speech_pad_ms,
+        max_segment_sec=max_segment_sec,
+        hard_max_segment_sec=hard_max_segment_sec,
+        sentence_pause_ms=sentence_pause_ms,
+        head_pad_ms=head_pad_ms,
+        tail_pad_ms=tail_pad_ms,
     )
-    print(f"  [{ep_tag}] VAD found {len(speech_segs)} initial speech segments")
+    boundary_quarantine = [
+        {
+            "start": segment.start,
+            "end": segment.end,
+            "reason": segment.boundary.quarantine_reason,
+            "boundary_reason": segment.boundary.boundary_reason,
+        }
+        for segment in speech_segs
+        if not segment.boundary.accepted
+    ]
+    speech_segs = [segment for segment in speech_segs if segment.boundary.accepted]
+    print(
+        f"  [{ep_tag}] VAD assembled {len(speech_segs)} utterance candidates; "
+        f"quarantined {len(boundary_quarantine)} unsafe boundaries"
+    )
     if not speech_segs:
         return []
         
@@ -532,7 +554,8 @@ def process_episode(
     if no_sv:
         print(f"  [{ep_tag}] Speaker Verification Disabled (--no-sv active). Keeping all VAD segments.")
         elaina_matches = []
-        for start, end, chunk in speech_segs:
+        for segment in speech_segs:
+            start, end, chunk = segment
             elaina_matches.append({
                 'start': start,
                 'end': end,
@@ -541,7 +564,8 @@ def process_episode(
                 'sim_max': 1.0,
                 'ref_match': "none",
                 'chunk': chunk,
-                'embedding': None
+                'embedding': None,
+                'acoustic_boundary': segment.boundary,
             })
     else:
         print(f"  [{ep_tag}] Nearest-Neighbor Speaker Verification (SpeechBrain ECAPA-TDNN)...")
@@ -552,7 +576,8 @@ def process_episode(
         centroid_emb = np.mean(ref_array, axis=0)
         
         matches = []
-        for start, end, chunk in tqdm(speech_segs, desc="Extracting embeddings", leave=False):
+        for segment in tqdm(speech_segs, desc="Extracting embeddings", leave=False):
+            start, end, chunk = segment
             emb = extract_embedding(chunk, embedder)
             if emb is not None:
                 # Nearest-Neighbor: max similarity with any individual reference
@@ -571,7 +596,8 @@ def process_episode(
                     'sim_max': float(sim_max),
                     'ref_match': best_ref,
                     'chunk': chunk,
-                    'embedding': emb
+                    'embedding': emb,
+                    'acoustic_boundary': segment.boundary,
                 })
                 
         # Nearest-Neighbor gate: only sim_max needs to exceed threshold
@@ -585,23 +611,19 @@ def process_episode(
     if not elaina_matches:
         return []
         
-    # Phase 4: Segment Reconstruction (Merging Disabled)
-    print(f"  [{ep_tag}] Keeping all verified segments separate (Merging Disabled)...")
+    # Phase 4: ASR/alignment refines the pause-assembled utterance candidates.
+    print(f"  [{ep_tag}] Refining pause-assembled utterances with WhisperX alignment...")
     elaina_matches.sort(key=lambda x: x['start'])
     
-    # Filter out standalone extremely short fragments (< 1.0s) as they lack context
-    final_elaina_matches = [
-        m for m in elaina_matches 
-        if m['duration'] >= 1.0
-    ]
-    print(f"  [{ep_tag}] Reconstructed into {len(final_elaina_matches)} natural segments (filtered out short particles < 1.0s)")
+    final_elaina_matches = elaina_matches
+    print(f"  [{ep_tag}] {len(final_elaina_matches)} verified utterance contexts ready for alignment")
     if not final_elaina_matches:
         return []
         
     # Load original high-resolution audio for lossless slicing
     high_res_wav, high_res_sr = sf.read(str(source_audio_path))
     if len(high_res_wav.shape) > 1:
-        high_res_wav = high_res_wav[:, 0]
+        high_res_wav = np.mean(high_res_wav, axis=1)
     print(f"  [{ep_tag}] Loaded high-resolution source for lossless slicing: {high_res_sr}Hz")
     
     ep_out = seg_dir / ep_tag
@@ -611,6 +633,14 @@ def process_episode(
     
     final_metadata = []
     extracted_paths = []
+    quarantine_metadata = list(boundary_quarantine)
+    segmentation_config = SegmentationConfig(
+        soft_max_seconds=max_segment_sec,
+        hard_max_seconds=hard_max_segment_sec,
+        sentence_pause_seconds=sentence_pause_ms / 1000.0,
+        head_pad_seconds=(head_pad_ms if head_pad_ms is not None else speech_pad_ms) / 1000.0,
+        tail_pad_seconds=(tail_pad_ms if tail_pad_ms is not None else speech_pad_ms) / 1000.0,
+    )
     
     seg_idx = 0
     for i, m in enumerate(tqdm(final_elaina_matches, desc="Transcribing & Verifying", leave=True)):
@@ -626,80 +656,99 @@ def process_episode(
         else:
             normalized_chunk = combined_chunk_16k
             
-        # WhisperX Transcription and Alignment
-        transcript, refined_start, refined_end = transcribe_and_align_segment(
+        # WhisperX transcribes the generous acoustic context, then returns one
+        # or more units split only at aligned gaps.
+        transcript_units = transcribe_and_align_segment(
             normalized_chunk,
-            whisper_model[0],
-            whisper_model[1],
-            whisper_model[2],
-            absolute_seg_start=m['start']
+            whisper_model,
+            absolute_seg_start=m['start'],
+            segmentation_config=segmentation_config,
         )
-        
-        if not transcript:
-            continue
-            
-        # Lossless slice from high-resolution vocals using refined bounds
-        start_sample_hr = int(refined_start * high_res_sr)
-        end_sample_hr = int(refined_end * high_res_sr)
-        high_res_chunk = high_res_wav[start_sample_hr:end_sample_hr]
-        
-        # Peak normalization on high-resolution chunk
-        high_res_peak = np.abs(high_res_chunk).max()
-        if high_res_peak > 0:
-            normalized_high_res_chunk = high_res_chunk / high_res_peak * 0.95
-        else:
-            normalized_high_res_chunk = high_res_chunk
-            
-        # Resample high-resolution chunk to 16kHz for Stage 2 speaker re-verification
-        import torchaudio
-        chunk_tensor = torch.from_numpy(normalized_high_res_chunk).float()
-        chunk_16k = torchaudio.functional.resample(chunk_tensor, orig_freq=high_res_sr, new_freq=16000).numpy()
-        
-        # Stage 2 Speaker Verification on refined, cleaned segment (skipped if --no-sv)
-        if no_sv:
-            refined_sim = m['similarity']  # passthrough = 1.0 from Phase 3
-        else:
-            strict_threshold = threshold_override if threshold_override is not None else 0.68
-            refined_emb = extract_embedding(chunk_16k, embedder)
-            if refined_emb is not None:
-                # Stage 2 also uses nearest-neighbor: max similarity over all refs
+        for unit in transcript_units:
+            if not unit["accepted"]:
+                quarantine_metadata.append(
+                    {
+                        "start": unit["start"],
+                        "end": unit["end"],
+                        "text": unit["text"],
+                        "reason": unit["quarantine_reason"],
+                        "boundary_reason": unit["boundary_reason"],
+                    }
+                )
+                continue
+
+            transcript = unit["text"]
+            refined_start = float(unit["start"])
+            refined_end = float(unit["end"])
+            start_sample_hr = max(0, int(refined_start * high_res_sr))
+            end_sample_hr = min(len(high_res_wav), int(refined_end * high_res_sr))
+            high_res_chunk = high_res_wav[start_sample_hr:end_sample_hr].astype(np.float32)
+            if len(high_res_chunk) == 0:
+                continue
+
+            # Preserve separated-vocal dynamics. Only protect against numeric
+            # overflow instead of peak-normalizing every utterance.
+            high_res_peak = float(np.max(np.abs(high_res_chunk)))
+            if high_res_peak > 0.999:
+                high_res_chunk = high_res_chunk * (0.999 / high_res_peak)
+
+            import torchaudio
+            chunk_tensor = torch.from_numpy(high_res_chunk).float()
+            chunk_16k = torchaudio.functional.resample(
+                chunk_tensor, orig_freq=high_res_sr, new_freq=16000
+            ).numpy()
+
+            if no_sv:
+                refined_sim = m['similarity']
+            else:
+                strict_threshold = threshold_override if threshold_override is not None else 0.68
+                refined_emb = extract_embedding(chunk_16k, embedder)
+                if refined_emb is None:
+                    continue
                 sims_refined = [cosine_similarity(refined_emb, ref) for ref in ref_array]
                 refined_sim = float(max(sims_refined))
                 if refined_sim < strict_threshold:
-                    # Discard segment as it didn't pass re-verification on refined vocal boundaries
                     continue
+
+            if high_res_sr != DATASET_SR:
+                output_audio = torchaudio.functional.resample(
+                    chunk_tensor, orig_freq=high_res_sr, new_freq=DATASET_SR
+                ).numpy()
+                write_sr = DATASET_SR
             else:
-                continue
-            
-        # Save canonical training slice: 44.1kHz mono PCM16.
-        if high_res_sr != DATASET_SR:
-            normalized_high_res_chunk = torchaudio.functional.resample(
-                chunk_tensor, orig_freq=high_res_sr, new_freq=DATASET_SR
-            ).numpy()
-            write_sr = DATASET_SR
-        else:
-            write_sr = high_res_sr
-            
-        out_path = ep_out / f"{ep_tag}_seg{seg_idx:04d}_sim{refined_sim:.2f}.wav"
-        sf.write(str(out_path), normalized_high_res_chunk, write_sr, subtype="PCM_16")
-        
-        meta_item = {
-            'start': float(refined_start),
-            'end': float(refined_end),
-            'duration': float(refined_end - refined_start),
-            'similarity': float(refined_sim),
-            'ref_match': m['ref_match'],
-            'episode': m['episode'] if 'episode' in m else ep_tag,
-            'path': str(out_path.relative_to(PROJ)),
-            'text': transcript
-        }
-        final_metadata.append(meta_item)
-        extracted_paths.append(str(out_path))
-        seg_idx += 1
+                output_audio = high_res_chunk
+                write_sr = high_res_sr
+
+            out_path = ep_out / f"{ep_tag}_seg{seg_idx:04d}_sim{refined_sim:.2f}.wav"
+            sf.write(str(out_path), output_audio, write_sr, subtype="PCM_16")
+
+            acoustic = m["acoustic_boundary"]
+            meta_item = {
+                'start': refined_start,
+                'end': refined_end,
+                'duration': refined_end - refined_start,
+                'similarity': float(refined_sim),
+                'ref_match': m['ref_match'],
+                'episode': m['episode'] if 'episode' in m else ep_tag,
+                'path': str(out_path.relative_to(PROJ)),
+                'text': transcript,
+                'semantic_review_reason': semantic_review_reason(transcript),
+                'boundary': {
+                    'acoustic_reason': acoustic.boundary_reason,
+                    'acoustic_confidence': acoustic.boundary_confidence,
+                    'aligned_reason': unit['boundary_reason'],
+                    'aligned_confidence': unit['boundary_confidence'],
+                },
+            }
+            final_metadata.append(meta_item)
+            extracted_paths.append(str(out_path))
+            seg_idx += 1
         
     # Write metadata
     with open(ep_out / "metadata.json", 'w', encoding='utf-8') as f:
         json.dump(final_metadata, f, ensure_ascii=False, indent=2)
+    with open(ep_out / "quarantine_metadata.json", 'w', encoding='utf-8') as f:
+        json.dump(quarantine_metadata, f, ensure_ascii=False, indent=2)
         
     # Compress and save embeddings for references (skipped if --no-sv since no embeddings were computed)
     if not no_sv:
@@ -728,15 +777,53 @@ def main():
     )
     parser.add_argument('--no-sv', action='store_true', help='Disable speaker verification (keep all VAD segments)')
     parser.add_argument('--no-demix', action='store_true', help='Disable Demucs vocal demixing')
+    parser.add_argument(
+        '--separation-profile', choices=sorted(SEPARATION_PROFILES), default=None,
+        help='Named separation profile (default is source-aware)',
+    )
     parser.add_argument('--whisper-model', type=str, default='medium', help='Whisper model (tiny, base, small, medium, large)')
+    parser.add_argument(
+        '--asr-backend',
+        choices=['auto', 'whisperx', 'openai-whisper', 'faster-whisper'],
+        default='auto',
+        help='Local aligned ASR backend; auto falls back to faster-whisper',
+    )
     parser.add_argument('--threshold', type=float, default=None, help='Speaker similarity threshold override (e.g. 0.43)')
     parser.add_argument('--vad-threshold', type=float, default=0.50, help='Silero VAD speech confidence threshold')
     parser.add_argument('--vad-min-silence-ms', type=int, default=120, help='Silence needed to split adjacent dialogue turns')
-    parser.add_argument('--vad-pad-ms', type=int, default=60, help='Padding added around each VAD speech segment')
-    parser.add_argument('--max-segment-sec', type=float, default=5.0, help='Split long VAD chunks near quiet points above this duration')
-    parser.add_argument('--pyannote', action='store_true', help='Enable Pyannote speaker diarization')
-    parser.add_argument('--hf-token', type=str, default=None, help='HuggingFace token for Pyannote model download')
+    parser.add_argument(
+        '--vad-pad-ms', type=int, default=60,
+        help='Backward-compatible final utterance head/tail padding',
+    )
+    parser.add_argument(
+        '--max-segment-sec', type=float, default=8.0,
+        help='Soft target; only split above it when a safe pause exists',
+    )
+    parser.add_argument(
+        '--hard-max-segment-sec', type=float, default=12.0,
+        help='Quarantine overlong speech when no safe split pause exists',
+    )
+    parser.add_argument(
+        '--sentence-pause-ms', type=int, default=650,
+        help='Acoustic pause treated as a strong sentence boundary',
+    )
+    parser.add_argument('--head-pad-ms', type=int, default=None)
+    parser.add_argument('--tail-pad-ms', type=int, default=None)
+    parser.add_argument(
+        '--pyannote', action='store_true',
+        help='Reserved; currently fails explicitly because diarization is not implemented',
+    )
+    parser.add_argument(
+        '--reference-manifest', type=Path, default=DEFAULT_MANIFEST,
+        help='Strict speaker enrollment manifest (legacy directory scanning is disabled)',
+    )
     args = parser.parse_args()
+
+    if args.pyannote:
+        parser.error(
+            "--pyannote is not implemented in this pipeline. Run an external "
+            "diarization/overlap stage or omit the flag."
+        )
 
     # Resolve source-specific extracted directory
     raw_dir = EXTRACTED_DIR / args.source
@@ -763,46 +850,62 @@ def main():
     print("ELAINA NEXT-GEN AI VOICE EXTRACTION & ASR PIPELINE")
     print("=" * 60)
     
+    reference_paths: list[Path] = []
+    if not args.no_sv:
+        try:
+            reference_paths = load_verified_reference_paths(args.reference_manifest)
+        except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+            parser.error(str(exc))
+
     # 1. Load Whisper
-    whisper_model = load_whisper(args.whisper_model)
+    whisper_model = load_whisper(args.whisper_model, args.asr_backend)
     
     # 2. Load VAD
     print("\nLoading Silero VAD speech activity detector...")
     vad_model, get_ts_fn = load_vad()
     
     # 3. Load ECAPA Speaker Embedding Matcher
-    print("Loading SpeechBrain ECAPA-TDNN speaker embedder...")
-    embedder = load_embedder()
+    embedder = None
+    if not args.no_sv:
+        print("Loading SpeechBrain ECAPA-TDNN speaker embedder...")
+        embedder = load_embedder()
     
     # 4. Extract Reference Embeddings
-    print("Pre-computing Elaina reference embeddings...")
-    ref_embs = compute_reference_embeddings(embedder)
-    if not ref_embs:
-        print("ERROR: No reference files (ref*.wav) found in voice_data/ref/ !")
+    ref_embs = {}
+    if not args.no_sv:
+        print("Pre-computing Elaina reference embeddings...")
+        ref_embs = compute_reference_embeddings(embedder, reference_paths)
+    if not args.no_sv and not ref_embs:
+        print("ERROR: No approved reference embeddings could be computed.")
         sys.exit(1)
         
     # Process episodes
     total_extracted = 0
     demix_enabled = not args.no_demix
     
-    hf_token = args.hf_token or os.environ.get("HF_TOKEN")
-    
     for ep in episodes:
-        extracted = process_episode(
-            ep, embedder, ref_embs, vad_model, get_ts_fn,
-            whisper_model,
-            raw_dir=raw_dir,
-            source_name=args.source,
-            demix_enabled=demix_enabled,
-            threshold_override=args.threshold,
-            vad_threshold=args.vad_threshold,
-            min_silence_duration_ms=args.vad_min_silence_ms,
-            speech_pad_ms=args.vad_pad_ms,
-            max_segment_sec=args.max_segment_sec,
-            pyannote_enabled=args.pyannote,
-            hf_token=hf_token,
-            no_sv=args.no_sv,
-        )
+        try:
+            extracted = process_episode(
+                ep, embedder, ref_embs, vad_model, get_ts_fn,
+                whisper_model,
+                raw_dir=raw_dir,
+                source_name=args.source,
+                demix_enabled=demix_enabled,
+                separation_profile=args.separation_profile,
+                threshold_override=args.threshold,
+                vad_threshold=args.vad_threshold,
+                min_silence_duration_ms=args.vad_min_silence_ms,
+                speech_pad_ms=args.vad_pad_ms,
+                max_segment_sec=args.max_segment_sec,
+                hard_max_segment_sec=args.hard_max_segment_sec,
+                sentence_pause_ms=args.sentence_pause_ms,
+                head_pad_ms=args.head_pad_ms,
+                tail_pad_ms=args.tail_pad_ms,
+                no_sv=args.no_sv,
+            )
+        except SeparationError as exc:
+            print(f"ERROR: {exc}")
+            return 1
         total_extracted += len(extracted)
         
     seg_dir = SEG_BASE / args.source
@@ -819,7 +922,8 @@ def main():
         total_dur += dur
         print(f"  {ep_dir.name}: {len(wavs)} segments, {dur/60:.2f} minutes transcribed")
     print(f"  Grand Total: {total_dur/60:.2f} minutes of clean transcribed Elaina voice database.")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

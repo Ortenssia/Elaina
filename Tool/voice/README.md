@@ -1,105 +1,137 @@
-# Voice Tools
+# Voice Cleaning Tools
 
-Canonical training audio format: `44.1kHz`, mono, `PCM_16`.
+The quality-critical route is source separation followed by pause- and
+alignment-aware utterance segmentation. Existing packaged datasets are not
+rewritten by these tools.
 
-Analysis models still use their own rates internally:
+Canonical training audio remains `44.1 kHz`, mono, `PCM_16` or better. Working
+separation stems are float WAVs so repeated cleaning stages do not add integer
+quantization.
 
-- Silero VAD: `16kHz`
-- ECAPA speaker embeddings: `16kHz`
-- Whisper ASR: `16kHz`
-- GPT-SoVITS v2ProPlus in this workspace: training config currently uses `32kHz`
+All paths are derived from the repository root:
 
-Model/cache locations are pinned to this workspace by the active voice scripts:
+```text
+Voice/Data/
+├── Raw/                         # user-owned, read-only source media
+├── Process/
+│   ├── extracted/               # decoded episode WAVs
+│   ├── demucs/                  # profiled separation runs and manifests
+│   ├── ecapa/                   # accepted utterances and metadata
+│   ├── postprocess/             # optional final conditioning
+│   └── ref/                     # reviewed speaker-enrollment audio
+├── DataSets/                    # immutable packaged datasets
+└── CleaningRuns/                # optional cleaning experiments
 
-- Whisper checkpoints: `F:\Elaina\Voice\Engines\Whisper`
-- ECAPA speaker model: `F:\Elaina\Voice\Engines\Ecapa`
-- Demucs model/cache downloads: `F:\Elaina\Voice\Engines\Demucs`
-- Silero VAD torch hub cache: `F:\Elaina\Voice\Engines\SileroVad`
-- HuggingFace cache used by voice tools: `F:\Elaina\Voice\Engines\HuggingFace`
-
----
-
-## Data Directory Layout
-
-```
-F:\Elaina\Voice\Data\
-├── Raw\                          ← 用户维护，脚本严格只读
-│   ├── 魔女の旅々 动漫\           (.mp4)
-│   └── 魔女の旅々 特装版ドラマCD\  (.mp3)
-├── Process\
-│   ├── extracted\
-│   │   ├── anime\    ep01.wav … ep12.wav
-│   │   ├── dramaCD\  ep01.wav … epNN.wav
-│   │   └── legacy\   (旧 raw\ 迁移来的文件，待手动分类)
-│   ├── demucs\       vocals.wav
-│   ├── ecapa\        片段 + metadata.json + embeddings\
-│   ├── postprocess\  去噪+归一化后的片段
-│   ├── speaker_candidates\
-│   ├── ref\          说话人匹配参考音频
-│   └── temp\
-└── DataSets\
-    └── Elaina_YYYYMMDD_HHMMSS_<sources>\
-        ├── wavs\  filelist.txt  manifest.json  dataset_info.json
-
-F:\Elaina\Models\Elaina\Voice\   ← 仅 TTS 推理业务逻辑
-    alarm\        dialogue\    interactive\
-    music\        ref\         models\
+Voice/Evaluation/cleaning/       # fixed acceptance windows, reports, listening sheets
 ```
 
-> **`Process\extracted\legacy\`** 存放从旧 `Models\Elaina\Voice\raw\` 迁移的 ep01~ep38.wav。
-> 请手动确认 ep01~ep12 为动漫，其余为剧情 CD，然后分别移入 `anime\` 和 `dramaCD\` 子目录。
+## 1. Fixed Cleaning Acceptance
 
----
+Run this before processing a full source collection:
 
-## Recommended Pipeline
+```powershell
+.\.conda\envs\GPTSoVITS\python.exe Tool\voice\cleaning_acceptance.py
+```
 
-1. **`extract_audio.py`**
-   从 `Raw\魔女の旅々 动漫\` MP4 提取音频 → `Process\extracted\anime\epXX.wav`
+The fixed suite extracts short anime and Drama-CD windows directly from `Raw/`
+and produces:
 
-2. **`prepare_drama_cd.py`**
-   从 `Raw\魔女の旅々 特装版ドラマCD\` MP3 转换 → `Process\extracted\dramaCD\epXX.wav`
+- source, `vocals`, and residual stems;
+- a separation manifest keyed by input hash and the complete profile;
+- proxy metrics for background attenuation, speech-level preservation, stem
+  reconstruction, clipping, and residual energy;
+- pause-assembled and ASR-aligned utterance candidates;
+- paired separation and utterance listening sheets;
+- a text-only reasoning queue for potentially incomplete connective/topic
+  endings.
 
-3. **`demix_all.py --source anime|dramaCD`**
-   批量 Demucs 人声分离 → `Process\demucs\`
+Proxy metrics do not replace listening. A separation route is promoted only
+after `source/vocals/residual` paired listening confirms that breath, fricatives,
+whispers, and emotional delivery survive.
 
-4. **`demix_and_transcribe.py --source anime|dramaCD --all`**
-   完整管道：Demucs → VAD → ECAPA → Whisper → `Process\ecapa\`
+## 2. Separation Profiles
 
-5. **`voice_postprocess.py`**
-   质量分级、去噪、归一化 → `Process\postprocess\`
+`voice_separation.py` owns the profiles:
 
-6. **`package_dataset.py [--sources anime dramaCD]`**
-   打包带时间戳训练集 → `DataSets\Elaina_YYYYMMDD_HHMMSS_<sources>\`
+- `anime_hq`: `htdemucs_ft`, 2 shifts, 0.50 overlap, 7-second segments.
+- `dramacd_hq`: `htdemucs_ft`, 1 shift, 0.50 overlap, 7-second segments.
+- `diagnostic_fast`: single shift and 0.25 overlap for quick experiments only.
 
-7. **`prepare_style_bert_vits2.py`**
-   自动读取最新 DataSet → 复制到 Style-Bert-VITS2 工作区
+Every cache key includes the input SHA-256 and every profile parameter. Both
+`vocals.wav` and `no_vocals.wav` are retained. If Demucs fails or either stem is
+missing, the pipeline stops; it never silently feeds mixed source audio into the
+next stage.
 
----
+Batch separation:
 
-## Support Tools
+```powershell
+.\.conda\envs\GPTSoVITS\python.exe Tool\voice\demix_all.py --source anime
+.\.conda\envs\GPTSoVITS\python.exe Tool\voice\demix_all.py --source dramaCD
+```
 
-- `build_ref_audio.py` — 从高置信度片段构建 TTS 推理参考音频（输出到 `Models\Elaina\Voice\` 推理目录）
-- `workshop_voice_clean.py --src-type anime|dramaCD` — Workshop 准备源文件并运行 Demucs
-- `workshop_voice_cluster.py --episode N` — Workshop 说话人聚类候选
-- `normalize_dataset_44100.py` — 对现有 DataSet 重采样到 44.1kHz
-- `remove_bad_line.py` — 从最新 DataSet filelist 删除指定片段条目
-- `restore_clean.py`, `restore_original.py`, `restore_and_preprocess.py` — Style-Bert-VITS2 工作区重置
+For clean Drama-CD sources, the acceptance report can recommend
+`raw_preferred_pending_listening` when very little removable residual is found.
+That is a review recommendation, not an automatic bypass. Use `--no-demix` only
+after paired listening approves the raw route.
 
-## Deprecated
+## 3. Utterance Segmentation
 
-- `merge_filelists.py` — **已废弃**，使用 `package_dataset.py` 替代
+The old recursive “split at the quietest point when a clip exceeds N seconds”
+route is removed. The active route is:
 
-## Archived Legacy Scripts
+1. Silero detects short speech islands from the project-local cache on CPU.
+2. Islands separated by short pauses are assembled into one utterance.
+3. A pause of 650 ms is a strong sentence boundary.
+4. Eight seconds is a soft target: it causes a split only when a safe pause
+   exists.
+5. Twelve seconds is a hard review boundary. Continuous speech without a safe
+   pause is quarantined rather than cut through a word.
+6. OpenAI Whisper or WhisperX transcribes a generous context. Aligned spans may
+   refine a split only between timed speech spans.
+7. Text reasoning can mark a fragment or request a split only when an aligned
+   acoustic gap exists. It cannot invent waveform timestamps.
+8. Final segments retain 120 ms head and 200 ms tail context by default and
+   record acoustic/aligned boundary reasons and confidence.
 
-These scripts predate the current 44.1kHz dataset convention or overlap with
-the main pipeline. They were moved to
-`F:\Elaina\Tool\archive\voice_legacy_20260525`:
+Full extraction example:
 
-- `extract_elaina_voice.py`
-- `cluster_and_process.py`
-- `filter_by_ref.py`
-- `run_correct_extraction.py`
-- `simple_embedder.py`
+```powershell
+.\.conda\envs\GPTSoVITS\python.exe Tool\voice\demix_and_transcribe.py `
+  --source anime --all `
+  --separation-profile anime_hq `
+  --vad-threshold 0.50 `
+  --vad-min-silence-ms 120 `
+  --sentence-pause-ms 650 `
+  --max-segment-sec 8 `
+  --hard-max-segment-sec 12 `
+  --head-pad-ms 120 `
+  --tail-pad-ms 200
+```
 
-Do not use them as first-choice entry points. Restore from the archive only if
-you need to compare old behavior.
+`--pyannote` currently fails explicitly because diarization/overlap handling is
+not implemented in this route. Visual or mouth-motion multimodal cleaning is
+not part of the active pipeline.
+
+## 4. Speaker Enrollment And Packaging
+
+Speaker verification requires an explicit `Process/ref/enrollment_manifest.json`
+with approved, externally sourced, dataset-excluded references and verified
+SHA-256 values. Legacy reference-directory scanning is disabled because exact
+candidate/reference leakage was found in the old corpus.
+
+`package_dataset.py` joins metadata by `(source, episode, stem)`, preserves
+postprocess quality tiers, hashes copied audio, and generates a deterministic
+dataset ID. Use `--dry-run` before packaging. Packaging is downstream of
+cleaning and is not a substitute for separation/boundary acceptance.
+
+## Recommended Order
+
+1. Decode source media with `extract_audio.py` / `prepare_drama_cd.py`.
+2. Run the fixed cleaning acceptance suite and complete both listening sheets.
+3. Approve a source-specific separation route.
+4. Run profiled separation and pause/alignment-aware segmentation.
+5. Review quarantine and text-reasoning queues.
+6. Apply only conditional postprocessing; unconditional spectral denoising is
+   disabled by default.
+7. Package a new immutable dataset.
+8. Only then retrain and compare Style-Bert-VITS2 and GPT-SoVITS.
