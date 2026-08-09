@@ -741,6 +741,9 @@ impl DialogueService {
                 phase = "memory_context",
                 elapsed_ms = memory_started.elapsed().as_millis(),
                 total_elapsed_ms = turn_started.elapsed().as_millis(),
+                short_term_turns = mem_ctx.short_term_history.len(),
+                retrieved_turns = mem_ctx.relevant_history.len(),
+                user_facts = mem_ctx.user_facts.len(),
                 lore_entries = mem_ctx.lore_entries.len(),
                 rp_memory_isolated = is_roleplay_surface,
                 "Dialogue phase completed"

@@ -170,11 +170,8 @@ impl CompanionBeatStreamParser {
                 "Companion response emitted data after its final beat".into(),
             ));
         }
-        let value: Value = serde_json::from_str(line)
+        let mut value: Value = serde_json::from_str(line)
             .map_err(|error| AppError::Parse(format!("Invalid Companion NDJSON: {error}")))?;
-        let object = value
-            .as_object()
-            .ok_or_else(|| AppError::Parse("Companion NDJSON item must be an object".into()))?;
         let required = [
             "type",
             "schemaId",
@@ -187,12 +184,27 @@ impl CompanionBeatStreamParser {
             "pauseAfterMs",
             "finalBeat",
         ];
-        reject_unknown_fields(object.keys().map(String::as_str), &required)?;
-        require_fields(object, &required)?;
-        if object.get("type").and_then(Value::as_str) != Some("companion_beat") {
-            return Err(AppError::Parse(
-                "Companion NDJSON type must be companion_beat".into(),
-            ));
+        {
+            let object = value
+                .as_object_mut()
+                .ok_or_else(|| AppError::Parse("Companion NDJSON item must be an object".into()))?;
+            if object.get("type").and_then(Value::as_str) != Some("companion_beat") {
+                return Err(AppError::Parse(
+                    "Companion NDJSON type must be companion_beat".into(),
+                ));
+            }
+            // `motion` is presentation metadata, not spoken content or an
+            // authority-bearing field. A provider occasionally omits it even
+            // when every semantic field is valid; normalize that one omission
+            // to the canonical no-op instead of discarding the whole turn.
+            if !object.contains_key("motion") {
+                tracing::warn!(
+                    "Companion beat omitted motion; applying canonical no-op motion=none"
+                );
+                object.insert("motion".into(), Value::String("none".into()));
+            }
+            reject_unknown_fields(object.keys().map(String::as_str), &required)?;
+            require_fields(object, &required)?;
         }
         let mut beat: CompanionBeat = serde_json::from_value(value)?;
         if let Some(language) = normalize_voice_language(&beat.speech_language) {
@@ -297,5 +309,31 @@ mod tests {
             "finalBeat": true,
         });
         assert!(rejects_rp.push(&rp.to_string()).is_err());
+    }
+
+    #[test]
+    fn companion_parser_recovers_only_missing_motion_with_safe_noop() {
+        let mut missing_motion: Value = serde_json::from_str(&line(1, true)).unwrap();
+        missing_motion.as_object_mut().unwrap().remove("motion");
+        let mut parser = CompanionBeatStreamParser::new(1, "ja");
+
+        let beats = parser.push(&missing_motion.to_string()).unwrap();
+
+        assert_eq!(beats.len(), 1);
+        assert_eq!(beats[0].motion, "none");
+        assert_eq!(parser.finish().unwrap().spoken_zh(), "我当然记得你。");
+    }
+
+    #[test]
+    fn companion_parser_keeps_semantic_fields_fail_closed() {
+        for required_field in ["spokenZh", "speech", "speechLanguage", "finalBeat"] {
+            let mut invalid: Value = serde_json::from_str(&line(1, true)).unwrap();
+            invalid.as_object_mut().unwrap().remove(required_field);
+            let mut parser = CompanionBeatStreamParser::new(1, "ja");
+            assert!(
+                parser.push(&invalid.to_string()).is_err(),
+                "missing {required_field} must remain fatal"
+            );
+        }
     }
 }

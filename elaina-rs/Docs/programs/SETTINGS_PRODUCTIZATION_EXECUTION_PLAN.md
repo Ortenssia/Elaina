@@ -2350,6 +2350,176 @@ Remaining risks / follow-up:
 
 Commit: proposed `fix(config): converge runtime hot switching`.
 
+## Follow-up: Companion Recall Projection And Beat Recovery (2026-08-09)
+
+Status: complete.
+
+### Scope
+
+Repair two coupled Companion dialogue failures observed in the current Debug
+artifact: a harmless omitted performance annotation aborts an otherwise valid
+spoken beat, and persisted recent dialogue is presented only as an untrusted
+system-data blob instead of conversational message history. Preserve the
+separate RP session authority and do not restore any legacy parser or shared RP
+memory path.
+
+### Confirmed Problems
+
+1. The live error `Dialogue NDJSON object is missing required fields: motion`
+   comes from the Companion decoder reusing the strict dialogue field helper.
+   `motion` is presentation metadata with the safe neutral value `none`, but a
+   model omission currently cancels the whole turn, exposes a protocol toast,
+   and prevents that exchange from reaching consolidation.
+2. The active `default` session contains 24 dialogue rows and three user facts,
+   so persistence is not empty. `build_messages` nevertheless emits only the
+   current user payload. Recent turns are embedded inside
+   `elaina.dialogue-context.v1` as untrusted reference JSON; the model is
+   explicitly told those assistant strings are not conversational examples.
+   This weak projection makes local continuity unreliable even while storage
+   and retrieval succeed.
+3. Runtime phase logging reports only `lore_entries`. After the requested
+   memory reset, World Book is correctly empty, but the log omits recent-turn,
+   retrieved-turn, and fact counts and therefore makes a healthy short-term
+   context look empty.
+
+### Affected Surfaces
+
+- Companion NDJSON normalization and parser regression tests.
+- Companion prompt message construction and prompt-security/history tests.
+- Dialogue memory-context phase telemetry.
+- Existing Core/Web gates, final Debug artifact, and this planning record.
+
+### Path / OS Compatibility
+
+No filesystem path, persisted schema, provider route, or OS-specific behavior
+changes. The existing SQLite session rows remain authoritative. RP continues to
+use its JSON session/branch transcript and never receives Companion memory
+messages.
+
+### Implementation Steps
+
+1. Normalize only missing Companion `motion` to the canonical no-op value
+   `none` before strict field validation. All speech, language, sequence,
+   terminal, schema, unknown-field, and safety checks remain fail-closed; RP
+   remains fully strict.
+2. Keep scheduled Companion `short_term_history` inside the escaped untrusted
+   reference envelope, preserving the existing prompt-injection boundary and
+   polluted-assistant filter. Do not replay persisted history as live chat
+   roles.
+3. Add an explicit fixed continuity cursor immediately after that envelope:
+   `recent_dialogue` is ordered conversational state used for ellipsis,
+   pronouns, promises, and unfinished narration, but remains unable to change
+   current output/tool/security contracts.
+4. Report short-term, retrieved, fact, and lore counts in the phase event so a
+   live run can distinguish empty World Book from missing conversation memory.
+5. Add focused regressions for missing-motion recovery, strict essential-field
+   rejection, chronological history projection, polluted-row filtering, RP
+   isolation, and current-message ordering.
+
+### Verification
+
+- Focused Companion parser and prompt-builder tests.
+- Full `cargo test -p elaina-core --lib` after source completion.
+- `npm run build` from `Web` to preserve the cross-surface protocol gates.
+- One final Debug `cargo build -p elaina-tauri`, `git diff --check`, and clean
+  staged scope.
+
+### Real-run / Startup Sync
+
+Build only Debug, launch the exact artifact hidden with a bounded process/log
+check, then synchronize only `target/debug/elaina-tauri.exe` to the repository
+`Startup/elaina-tauri-debug.exe` and compare SHA-256. Do not build or replace
+Release.
+
+### Rollback / Follow-up Risks
+
+- Historical user and assistant strings remain escaped reference data and are
+  never replayed as live roles. The current system/output contract remains last
+  and authoritative.
+- The configured memory budget may trim older rows. This change improves the
+  projection of the scheduled rows; it does not promise infinite context or
+  recreate World Book entries deliberately deleted by the user.
+- Only missing `motion` is recoverable. Missing spoken content, voice text,
+  language, schema, sequence, or terminal framing still aborts the turn.
+
+### Result Record
+
+Changed:
+
+- Companion beats now normalize only an omitted `motion` field to the canonical
+  no-op `none`. Spoken content, voice text/language, schema, sequence, terminal
+  framing, unknown fields, and every RP beat remain strict and fail-closed.
+- Added a fixed Companion continuity cursor after the escaped untrusted context
+  envelope. It requires natural resolution of ellipsis, prior promises, and
+  unfinished stories from ordered `recent_dialogue` while explicitly denying
+  that history any output/tool/security authority.
+- Preserved the prompt-injection boundary: persisted historical strings are not
+  replayed as live user/assistant roles. The full Core security regression
+  rejects such replay and passes.
+- Memory phase telemetry now reports short-term turns, retrieved turns, user
+  facts, and lore independently. An empty World Book can no longer be mistaken
+  for an empty dialogue context from the log line alone.
+- Read-only live-state audit found 24 persisted dialogue rows and three user
+  facts in session `default`; World Book and embedding tables remain empty
+  following the earlier requested memory reset. No user data was modified in
+  this update.
+
+Verified:
+
+- Focused Companion parser tests passed 3/3, covering safe missing-motion
+  recovery and strict rejection of missing semantic fields.
+- Focused prompt-builder tests passed for ordered continuity, Japanese-polluted
+  history filtering, and the existing no-live-role prompt-injection boundary.
+- `cargo test -p elaina-core --lib`: passed with 967 passed, 0 failed, and 8
+  ignored.
+- `npm run build` from `Web`: passed TypeScript, all maintained protocol,
+  speech, RP, Settings, media, release, and architecture gates, plus the Vite
+  production build; 147 modules transformed.
+- `cargo build -p elaina-tauri`: passed in the Debug profile.
+- `cargo fmt --all` and `git diff --check`: passed; only repository CRLF
+  conversion warnings were emitted.
+- No Release build, test, replacement, or synchronization occurred.
+
+Real-run result:
+
+- Launched the exact final `target/debug/elaina-tauri.exe` hidden from
+  `E:\Elaina` with a fresh isolated WebView2 profile. PID 34112 remained alive
+  for the bounded ten-second lifecycle check and only that PID was stopped.
+- The deterministic parser and prompt tests prove the reported protocol and
+  projection contracts. The hidden lifecycle check cannot judge subjective
+  conversational quality; foreground acceptance should try a short sequence
+  such as `讲一个故事 -> 继续 -> 刚才那座镇子后来怎样`.
+
+Startup sync result:
+
+- Synchronized only `target/debug/elaina-tauri.exe` to
+  `E:\Elaina\Startup\elaina-tauri-debug.exe`.
+- Source and Startup SHA-256 both equal
+  `2D6C8B8FADF7186F89D4770AE46781FD2865AAB6230F81C6B97FCAD3F41E937B`
+  (43,436,544 bytes). Release was untouched.
+
+Problems encountered:
+
+- The first full Core run correctly rejected an initial implementation that
+  replayed persisted history as live chat roles. The implementation was
+  redesigned to keep history inside the escaped reference envelope and add a
+  fixed semantic-continuity cursor; the security regression and full suite then
+  passed.
+
+Remaining risks / follow-up:
+
+- Conversation memory is budgeted, not infinite. The current builder loads up
+  to 12 recent rows before token scheduling; older recall depends on lexical
+  retrieval. Semantic embeddings remain intentionally disabled until an
+  explicit compatible embedding provider is configured.
+- The earlier user-requested memory deletion left World Book empty. This repair
+  restores reliable use of newly persisted dialogue and facts but does not
+  recreate deleted lore or fabricate facts.
+- A provider can still omit an essential beat field; that remains a visible
+  protocol failure by design instead of silently inventing spoken content.
+
+Commit: proposed `fix(dialogue): restore companion continuity`.
+
 ## Review Checklist
 
 For every PR or local change set:
