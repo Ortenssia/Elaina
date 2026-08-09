@@ -650,7 +650,7 @@ impl AppRuntime {
             let recorded = self.record_life_interruption(request.clone());
 
             // A timeout is scoped to one dialogue turn. Dropping that turn's
-            // reply future cancels its own RpTurnStreamEmitter (and therefore
+            // reply future cancels its own DialogueTurnStreamEmitter (and therefore
             // its own speech id). Sending the legacy `speech_id: all` command
             // here would incorrectly silence unrelated windows and sessions.
             if request.kind != InterruptionKind::TurnTimeout {

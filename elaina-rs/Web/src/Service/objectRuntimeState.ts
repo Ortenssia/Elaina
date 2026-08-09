@@ -1,8 +1,5 @@
-import {
-  parseRpBeatEvent,
-  type ObjectEventEnvelope,
-  type ParsedRpBeatEvent,
-} from "./rpBeatEvents.ts";
+import { parseCompanionBeatEvent, type ParsedCompanionBeatEvent } from "./companionBeatEvents.ts";
+import type { ObjectEventEnvelope } from "./rpBeatEvents.ts";
 import {
   objectEventStatus,
   isObjectOperationStarted,
@@ -49,7 +46,7 @@ export interface ObjectRuntimeEffect {
   zhText?: string;
   jaText?: string;
   enText?: string;
-  rpBeat?: ParsedRpBeatEvent;
+  companionBeat?: ParsedCompanionBeatEvent;
   action?: string;
   mood?: string;
   intimacy?: number | null;
@@ -206,25 +203,20 @@ export const applyObjectRuntimeEvent = (
         const text = typeof payload.text === "string" ? payload.text : "";
         return { operationId, role, phase: "delta", enText: text, statusText: "responding" };
       }
-      if (eventName === "rp_beat") {
-        const parsed = parseRpBeatEvent(event);
-        // Dedicated role-play beats belong exclusively to the Stardust
-        // Memories transcript. The desktop companion bubble only projects
-        // beats emitted for the companion surface.
-        if (!parsed || parsed.route.mode !== "companion") {
+      if (eventName === "companion_beat") {
+        const parsed = parseCompanionBeatEvent(event);
+        if (!parsed) {
           return { operationId, role, phase: "ignored" };
         }
         const { beat } = parsed;
-        const speechZh = beat.speechZh.trim();
-        const hasSpeech = speechZh.length > 0;
         return {
           operationId,
           role,
           phase: "delta",
-          rpBeat: parsed,
-          zhText: hasSpeech ? speechZh : undefined,
-          jaText: hasSpeech && beat.speechLanguage === "ja" ? beat.speech : undefined,
-          enText: hasSpeech && beat.speechLanguage === "en" ? beat.speech : undefined,
+          companionBeat: parsed,
+          zhText: beat.spokenZh,
+          jaText: beat.speechLanguage === "ja" ? beat.speech : undefined,
+          enText: beat.speechLanguage === "en" ? beat.speech : undefined,
           mood: beat.emotion,
           action: beat.motion,
           statusText: "responding",

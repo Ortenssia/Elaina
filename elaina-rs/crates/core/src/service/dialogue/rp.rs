@@ -64,19 +64,13 @@ pub struct RpBeatStreamParser {
     next_sequence: u64,
     max_beats: usize,
     voice_language: String,
-    mode: RpMode,
     narration_policy: String,
     terminal_seen: bool,
     needs_separator: bool,
 }
 
 impl RpBeatStreamParser {
-    pub fn new(
-        max_beats: usize,
-        voice_language: &str,
-        mode: RpMode,
-        narration_policy: &str,
-    ) -> Self {
+    pub fn new(max_beats: usize, voice_language: &str, narration_policy: &str) -> Self {
         let narration_policy = match narration_policy.trim() {
             "light" => "light",
             "novel" => "novel",
@@ -91,7 +85,6 @@ impl RpBeatStreamParser {
             voice_language: normalize_voice_language(voice_language)
                 .unwrap_or("ja")
                 .to_string(),
-            mode,
             narration_policy: narration_policy.to_string(),
             terminal_seen: false,
             needs_separator: false,
@@ -231,11 +224,6 @@ impl RpBeatStreamParser {
                 Ok(Some(RpStreamItem::Beat(beat)))
             }
             "scene_delta" => {
-                if self.mode != RpMode::Roleplay {
-                    return Err(AppError::Parse(
-                        "RP scene_delta is forbidden on the Companion surface".into(),
-                    ));
-                }
                 reject_unknown_fields(
                     object.keys().map(String::as_str),
                     &[
@@ -264,7 +252,7 @@ impl RpBeatStreamParser {
     fn validate_beat(&self, beat: &RpBeat) -> Result<()> {
         if beat.schema_id != RP_BEAT_SCHEMA_ID {
             return Err(AppError::Parse(format!(
-                "Unsupported RP beat schema '{}'",
+                "Unsupported dialogue beat schema '{}'",
                 beat.schema_id
             )));
         }
@@ -283,22 +271,14 @@ impl RpBeatStreamParser {
         let transcript = beat.transcript_zh();
         if transcript.is_empty() {
             return Err(AppError::Parse(
-                "RP beat must contain Chinese display text in narrationZh or speechZh".into(),
+                "Dialogue beat must contain Chinese spoken/display text".into(),
             ));
         }
-        let narration_allowed =
-            self.mode == RpMode::Roleplay && self.narration_policy != "dialogue_only";
+        let narration_allowed = self.narration_policy != "dialogue_only";
         if !narration_allowed && !beat.narration_zh.trim().is_empty() {
             return Err(AppError::Parse(
                 "RP beat narrationZh is forbidden on the active surface/narration policy".into(),
             ));
-        }
-        if self.mode == RpMode::Companion {
-            if beat.speech_zh.trim().is_empty() {
-                return Err(AppError::Parse(
-                    "Companion beat must contain spoken Chinese text in speechZh".into(),
-                ));
-            }
         }
         if beat.speech_zh.trim().is_empty() != beat.speech.trim().is_empty() {
             return Err(AppError::Parse(
@@ -447,7 +427,7 @@ fn validate_scene_delta(delta: &RpSceneDelta) -> Result<()> {
     Ok(())
 }
 
-fn complete_json_object_len(value: &str) -> Result<Option<usize>> {
+pub(super) fn complete_json_object_len(value: &str) -> Result<Option<usize>> {
     let mut depth = 0usize;
     let mut in_string = false;
     let mut escaped = false;
@@ -482,7 +462,7 @@ fn complete_json_object_len(value: &str) -> Result<Option<usize>> {
     Ok(None)
 }
 
-fn reject_unknown_fields<'a>(
+pub(super) fn reject_unknown_fields<'a>(
     fields: impl Iterator<Item = &'a str>,
     allowed: &[&str],
 ) -> Result<()> {
@@ -493,13 +473,16 @@ fn reject_unknown_fields<'a>(
         Ok(())
     } else {
         Err(AppError::Parse(format!(
-            "RP NDJSON object contains unknown fields: {}",
+            "Dialogue NDJSON object contains unknown fields: {}",
             unknown.join(", ")
         )))
     }
 }
 
-fn require_fields(object: &serde_json::Map<String, Value>, required: &[&str]) -> Result<()> {
+pub(super) fn require_fields(
+    object: &serde_json::Map<String, Value>,
+    required: &[&str],
+) -> Result<()> {
     let missing = required
         .iter()
         .copied()
@@ -509,13 +492,13 @@ fn require_fields(object: &serde_json::Map<String, Value>, required: &[&str]) ->
         Ok(())
     } else {
         Err(AppError::Parse(format!(
-            "RP NDJSON object is missing required fields: {}",
+            "Dialogue NDJSON object is missing required fields: {}",
             missing.join(", ")
         )))
     }
 }
 
-fn valid_motion(value: &str) -> bool {
+pub(super) fn valid_motion(value: &str) -> bool {
     let value = value.trim();
     !value.is_empty()
         && value.len() <= 64
@@ -524,7 +507,7 @@ fn valid_motion(value: &str) -> bool {
             .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
 }
 
-fn contains_han(value: &str) -> bool {
+pub(super) fn contains_han(value: &str) -> bool {
     value.chars().any(|ch| {
         matches!(
             ch as u32,
@@ -533,7 +516,7 @@ fn contains_han(value: &str) -> bool {
     })
 }
 
-fn normalize_voice_language(value: &str) -> Option<&'static str> {
+pub(super) fn normalize_voice_language(value: &str) -> Option<&'static str> {
     match value.trim().to_ascii_lowercase().as_str() {
         "zh" => Some("zh"),
         "ja" => Some("ja"),
@@ -578,8 +561,7 @@ impl ConversationDirector {
         let base_desired: usize = match intent {
             "quiet" => 1,
             "task" | "comfort" => 2,
-            _ if session.mode == RpMode::Roleplay => 3,
-            _ => 2,
+            _ => 3,
         };
         let paced = match session.director.pace.as_str() {
             "slow" => base_desired.saturating_sub(1).max(1),
@@ -619,14 +601,6 @@ impl RpPreparedContext {
     }
 
     pub fn trusted_director_instruction(&self) -> String {
-        let surface = match self.turn.mode {
-            RpMode::Companion => {
-                "桌面 Companion 表面：只进行自然陪伴对话，不生成旁白或 RP 场景状态。"
-            }
-            RpMode::Roleplay => {
-                "星屑之忆 RP 表面：自然承接当前场景，只记录本轮确实发生的场景变化。"
-            }
-        };
         format!(
             "## 本轮叙事策略约束（受信）\n- 目标输出 {} 个短 beat；先给出第一个完整回应，再继续后续 beat。\n- 本轮意图类别：{}；节奏：{}；主动性：{}；叙述密度：{}；视角：{}。\n- {}\n- 避免重复 RP 参考上下文 directorTurnPlan 中列出的近期句首和动作。",
             self.director_plan.response_beats,
@@ -635,17 +609,15 @@ impl RpPreparedContext {
             self.session.director.initiative,
             self.session.director.narration,
             self.session.director.perspective,
-            surface,
+            "星屑之忆 RP 表面：自然承接当前场景，只记录本轮确实发生的场景变化。",
         )
     }
 
     pub fn uses_imported_character(&self) -> bool {
-        self.session.mode == RpMode::Roleplay
-            && self
-                .session
-                .imported_cards
-                .iter()
-                .any(|card| card.reviewed && card.id == self.session.active_character_id)
+        self.session
+            .imported_cards
+            .iter()
+            .any(|card| card.reviewed && card.id == self.session.active_character_id)
     }
 
     /// Imported cards, world-book entries, and style examples remain
@@ -657,7 +629,7 @@ impl RpPreparedContext {
     /// contains an imported card: disabling the card does not remove earlier,
     /// card-influenced dialogue from the selected branch history.
     pub fn allows_model_scene_delta(&self) -> bool {
-        self.turn.mode == RpMode::Roleplay && self.session.imported_cards.is_empty()
+        self.session.imported_cards.is_empty()
     }
 }
 
@@ -669,28 +641,24 @@ pub fn prepare_rp_context(
     user_input: &str,
     requested: Option<&RpTurnContext>,
 ) -> Result<RpPreparedContext> {
-    let mut turn = requested.cloned().unwrap_or_else(|| RpTurnContext {
-        session_id: command_session_id.to_string(),
-        mode: RpMode::Companion,
-        ..RpTurnContext::default()
-    });
-    if turn.session_id.trim().is_empty() {
-        turn.session_id = command_session_id.to_string();
+    let turn = requested.cloned().ok_or_else(|| {
+        AppError::Parse("Dedicated role-play turns require an explicit RP context".into())
+    })?;
+    if turn.mode != RpMode::Roleplay {
+        return Err(AppError::Parse(
+            "The RP context parser accepts only the dedicated role-play surface".into(),
+        ));
     }
-    let session_id = turn.session_id.trim().to_string();
-    turn.session_id = session_id.clone();
-    let mut session = if turn.mode == RpMode::Roleplay {
-        store.prepare_turn(&session_id, turn.mode, config.director.clone())?
-    } else {
-        let mut director = config.director.clone();
-        director.normalize();
-        RpSession {
-            id: session_id.clone(),
-            mode: RpMode::Companion,
-            director,
-            ..RpSession::default()
-        }
-    };
+    if turn.session_id.is_empty()
+        || turn.session_id != turn.session_id.trim()
+        || turn.session_id != command_session_id
+    {
+        return Err(AppError::Parse(
+            "RP context sessionId must exactly match the command session_id".into(),
+        ));
+    }
+    let session_id = turn.session_id.clone();
+    let mut session = store.prepare_turn(&session_id, turn.mode, config.director.clone())?;
     if let Some(target_turn_id) = turn.alternative_of_turn_id.as_deref() {
         session.scene = session
             .alternatives
@@ -708,7 +676,6 @@ pub fn prepare_rp_context(
     let reviewed_card = session
         .imported_cards
         .iter()
-        .filter(|_| session.mode == RpMode::Roleplay)
         .find(|card| card.reviewed && card.id == session.active_character_id);
     let activated_world_book = reviewed_card
         .map(|card| select_world_book(user_input, &card.world_book, config))
@@ -986,7 +953,7 @@ mod tests {
     }
 
     fn roleplay_parser() -> RpBeatStreamParser {
-        RpBeatStreamParser::new(4, "ja", RpMode::Roleplay, "light")
+        RpBeatStreamParser::new(4, "ja", "light")
     }
 
     #[test]
@@ -1065,38 +1032,21 @@ mod tests {
     }
 
     #[test]
-    fn realtime_rp_parser_enforces_surface_narration_policy() {
+    fn realtime_rp_parser_enforces_roleplay_narration_policy() {
         let line = beat_line(1, true);
 
-        let mut companion = RpBeatStreamParser::new(4, "ja", RpMode::Companion, "light");
-        assert!(companion.push(&line).is_err());
-
-        let mut dialogue_only = RpBeatStreamParser::new(4, "ja", RpMode::Roleplay, "dialogue_only");
+        let mut dialogue_only = RpBeatStreamParser::new(4, "ja", "dialogue_only");
         assert!(dialogue_only.push(&line).is_err());
 
-        let mut light = RpBeatStreamParser::new(4, "ja", RpMode::Roleplay, "light");
+        let mut light = RpBeatStreamParser::new(4, "ja", "light");
         assert!(matches!(
             light.push(&line).unwrap().as_slice(),
             [RpStreamItem::Beat(_)]
         ));
 
-        let mut novel = RpBeatStreamParser::new(4, "ja", RpMode::Roleplay, "novel");
+        let mut novel = RpBeatStreamParser::new(4, "ja", "novel");
         assert!(matches!(
             novel.push(&line).unwrap().as_slice(),
-            [RpStreamItem::Beat(_)]
-        ));
-    }
-
-    #[test]
-    fn realtime_companion_parser_accepts_spoken_text_without_narration() {
-        let mut value: Value = serde_json::from_str(&beat_line(1, true)).unwrap();
-        value["narrationZh"] = Value::String(String::new());
-        let mut parser = RpBeatStreamParser::new(4, "ja", RpMode::Companion, "dialogue_only");
-        assert!(matches!(
-            parser
-                .push(&serde_json::to_string(&value).unwrap())
-                .unwrap()
-                .as_slice(),
             [RpStreamItem::Beat(_)]
         ));
     }
@@ -1107,7 +1057,7 @@ mod tests {
         narration_only["speechZh"] = Value::String(String::new());
         narration_only["speech"] = Value::String(String::new());
 
-        let mut light = RpBeatStreamParser::new(4, "ja", RpMode::Roleplay, "light");
+        let mut light = RpBeatStreamParser::new(4, "ja", "light");
         assert!(matches!(
             light
                 .push(&serde_json::to_string(&narration_only).unwrap())
@@ -1117,7 +1067,7 @@ mod tests {
         ));
 
         narration_only["speech"] = Value::String("帽子を押さえた。".into());
-        let mut leaking = RpBeatStreamParser::new(4, "ja", RpMode::Roleplay, "light");
+        let mut leaking = RpBeatStreamParser::new(4, "ja", "light");
         assert!(leaking
             .push(&serde_json::to_string(&narration_only).unwrap())
             .is_err());
@@ -1139,11 +1089,23 @@ mod tests {
         assert!(parser
             .push(r#"{"type":"scene_delta","tension":101}"#)
             .is_err());
+    }
 
-        let mut companion = RpBeatStreamParser::new(4, "ja", RpMode::Companion, "dialogue_only");
-        assert!(companion
-            .push(r#"{"type":"scene_delta","location":"魔法屋"}"#)
-            .is_err());
+    #[test]
+    fn realtime_rp_parser_rejects_companion_protocol_objects() {
+        let companion = serde_json::json!({
+            "type": "companion_beat",
+            "schemaId": "elaina.companion-beat.v1",
+            "sequence": 1,
+            "spokenZh": "我记得你。",
+            "speech": "覚えています。",
+            "speechLanguage": "ja",
+            "emotion": "Normal",
+            "motion": "none",
+            "pauseAfterMs": 0,
+            "finalBeat": true,
+        });
+        assert!(roleplay_parser().push(&companion.to_string()).is_err());
     }
 
     #[test]
@@ -1172,17 +1134,22 @@ mod tests {
         });
         let session = store.import_character_card("default", &raw).unwrap();
         let card_id = session.imported_cards[0].id.clone();
+        let roleplay_turn = RpTurnContext {
+            session_id: "default".into(),
+            mode: RpMode::Roleplay,
+            ..RpTurnContext::default()
+        };
         let before = prepare_rp_context(
             &store,
             &RpConfig::default(),
             "default",
             "turn-1",
             "hello",
-            None,
+            Some(&roleplay_turn),
         )
         .unwrap();
-        assert_eq!(before.turn.mode, RpMode::Companion);
-        assert_eq!(before.session.mode, RpMode::Companion);
+        assert_eq!(before.turn.mode, RpMode::Roleplay);
+        assert_eq!(before.session.mode, RpMode::Roleplay);
         assert!(before.activated_world_book.is_empty());
         assert!(!before
             .rendered_reference
@@ -1190,11 +1157,6 @@ mod tests {
         store
             .review_character_card("default", &card_id, true)
             .unwrap();
-        let roleplay_turn = RpTurnContext {
-            session_id: "default".into(),
-            mode: RpMode::Roleplay,
-            ..RpTurnContext::default()
-        };
         let after = prepare_rp_context(
             &store,
             &RpConfig::default(),
@@ -1264,7 +1226,10 @@ mod tests {
 
     #[test]
     fn realtime_rp_director_adapts_length_without_another_model_call() {
-        let session = RpSession::default();
+        let session = RpSession {
+            mode: RpMode::Roleplay,
+            ..RpSession::default()
+        };
         assert_eq!(
             ConversationDirector::plan("嗯", &session, 4).response_beats,
             1
@@ -1302,7 +1267,7 @@ mod tests {
         config.director.pace = "slow".into();
         config.director.allow_user_actions = false;
         let requested = RpTurnContext {
-            session_id: format!(" {SETTINGS_GOVERNED_ROLEPLAY_SESSION_ID} "),
+            session_id: SETTINGS_GOVERNED_ROLEPLAY_SESSION_ID.into(),
             mode: RpMode::Roleplay,
             ..RpTurnContext::default()
         };
@@ -1325,6 +1290,46 @@ mod tests {
             .get_or_create(SETTINGS_GOVERNED_ROLEPLAY_SESSION_ID)
             .unwrap();
         assert_eq!(persisted.director, config.director);
+    }
+
+    #[test]
+    fn rp_context_rejects_missing_companion_or_mismatched_routes() {
+        let store = JsonRpSessionStore::in_memory();
+        let config = RpConfig::default();
+        assert!(
+            prepare_rp_context(&store, &config, "roleplay.default", "turn-1", "继续", None)
+                .is_err()
+        );
+
+        let companion = RpTurnContext {
+            session_id: "roleplay.default".into(),
+            mode: RpMode::Companion,
+            ..RpTurnContext::default()
+        };
+        assert!(prepare_rp_context(
+            &store,
+            &config,
+            "roleplay.default",
+            "turn-2",
+            "继续",
+            Some(&companion),
+        )
+        .is_err());
+
+        let mismatched = RpTurnContext {
+            session_id: "roleplay.other".into(),
+            mode: RpMode::Roleplay,
+            ..RpTurnContext::default()
+        };
+        assert!(prepare_rp_context(
+            &store,
+            &config,
+            "roleplay.default",
+            "turn-3",
+            "继续",
+            Some(&mismatched),
+        )
+        .is_err());
     }
 
     #[test]

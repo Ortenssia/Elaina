@@ -1,0 +1,301 @@
+//! Strict streamed wire decoder for the desktop Companion surface.
+//!
+//! RP has a different schema and parser. Sharing is limited to small JSON and
+//! language-validation helpers; a field from one surface cannot be accepted by
+//! the other surface and then discarded later.
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::service::dialogue::companion::COMPANION_BEAT_SCHEMA_ID;
+use crate::service::dialogue::language_guard::looks_like_japanese;
+use crate::service::dialogue::rp::{
+    complete_json_object_len, contains_han, normalize_voice_language, reject_unknown_fields,
+    require_fields, valid_motion,
+};
+use crate::service::speech::tts_preflight::{validate_voice_text, VoiceTextValidationResult};
+use crate::{AppError, Result};
+
+const MAX_BEAT_BYTES: usize = 16 * 1024;
+const MAX_TEXT_CHARS: usize = 600;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionBeat {
+    pub schema_id: String,
+    pub sequence: u64,
+    pub spoken_zh: String,
+    pub speech: String,
+    pub speech_language: String,
+    pub emotion: String,
+    pub motion: String,
+    pub pause_after_ms: u32,
+    pub final_beat: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompanionStreamOutput {
+    pub beats: Vec<CompanionBeat>,
+    pub raw: String,
+}
+
+impl CompanionStreamOutput {
+    pub fn spoken_zh(&self) -> String {
+        self.beats
+            .iter()
+            .map(|beat| beat.spoken_zh.trim())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn speech_text(&self) -> String {
+        self.beats
+            .iter()
+            .map(|beat| beat.speech.trim())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+pub struct CompanionBeatStreamParser {
+    pending: String,
+    raw: String,
+    output: CompanionStreamOutput,
+    next_sequence: u64,
+    max_beats: usize,
+    voice_language: String,
+    terminal_seen: bool,
+    needs_separator: bool,
+}
+
+impl CompanionBeatStreamParser {
+    pub fn new(max_beats: usize, voice_language: &str) -> Self {
+        Self {
+            pending: String::new(),
+            raw: String::new(),
+            output: CompanionStreamOutput::default(),
+            next_sequence: 1,
+            max_beats: max_beats.clamp(1, 6),
+            voice_language: normalize_voice_language(voice_language)
+                .unwrap_or("ja")
+                .to_string(),
+            terminal_seen: false,
+            needs_separator: false,
+        }
+    }
+
+    pub fn push(&mut self, chunk: &str) -> Result<Vec<CompanionBeat>> {
+        self.raw.push_str(chunk);
+        self.pending.push_str(chunk);
+        let mut beats = Vec::new();
+        loop {
+            if self.needs_separator {
+                let whitespace_bytes = self
+                    .pending
+                    .char_indices()
+                    .take_while(|(_, ch)| ch.is_whitespace())
+                    .map(|(index, ch)| index + ch.len_utf8())
+                    .last()
+                    .unwrap_or(0);
+                if whitespace_bytes > 0 {
+                    self.pending.drain(..whitespace_bytes);
+                    self.needs_separator = false;
+                } else if self.pending.is_empty() {
+                    break;
+                } else {
+                    return Err(AppError::Parse(
+                        "Companion NDJSON objects must be separated by whitespace".into(),
+                    ));
+                }
+            }
+            let leading_whitespace = self
+                .pending
+                .char_indices()
+                .take_while(|(_, ch)| ch.is_whitespace())
+                .map(|(index, ch)| index + ch.len_utf8())
+                .last()
+                .unwrap_or(0);
+            if leading_whitespace > 0 {
+                self.pending.drain(..leading_whitespace);
+            }
+            if self.pending.is_empty() {
+                break;
+            }
+            if !self.pending.starts_with('{') {
+                return Err(AppError::Parse(
+                    "Companion response must contain only raw JSON objects".into(),
+                ));
+            }
+            let Some(object_end) = complete_json_object_len(&self.pending)? else {
+                if self.pending.len() > MAX_BEAT_BYTES {
+                    return Err(AppError::Parse(
+                        "Companion response object exceeded the 16 KiB protocol limit".into(),
+                    ));
+                }
+                break;
+            };
+            let object = self.pending[..object_end].to_string();
+            self.pending.drain(..object_end);
+            beats.push(self.parse_object(&object)?);
+            self.needs_separator = true;
+        }
+        Ok(beats)
+    }
+
+    pub fn finish(mut self) -> Result<CompanionStreamOutput> {
+        if !self.pending.trim().is_empty() {
+            return Err(AppError::Parse(
+                "Companion response ended with an incomplete JSON object".into(),
+            ));
+        }
+        if self.output.beats.is_empty() {
+            return Err(AppError::Parse(
+                "Companion response contained no valid spoken beats".into(),
+            ));
+        }
+        if !self.terminal_seen {
+            return Err(AppError::Parse(
+                "Companion response ended without finalBeat=true".into(),
+            ));
+        }
+        self.output.raw = self.raw;
+        Ok(self.output)
+    }
+
+    fn parse_object(&mut self, line: &str) -> Result<CompanionBeat> {
+        if self.terminal_seen {
+            return Err(AppError::Parse(
+                "Companion response emitted data after its final beat".into(),
+            ));
+        }
+        let value: Value = serde_json::from_str(line)
+            .map_err(|error| AppError::Parse(format!("Invalid Companion NDJSON: {error}")))?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| AppError::Parse("Companion NDJSON item must be an object".into()))?;
+        let required = [
+            "type",
+            "schemaId",
+            "sequence",
+            "spokenZh",
+            "speech",
+            "speechLanguage",
+            "emotion",
+            "motion",
+            "pauseAfterMs",
+            "finalBeat",
+        ];
+        reject_unknown_fields(object.keys().map(String::as_str), &required)?;
+        require_fields(object, &required)?;
+        if object.get("type").and_then(Value::as_str) != Some("companion_beat") {
+            return Err(AppError::Parse(
+                "Companion NDJSON type must be companion_beat".into(),
+            ));
+        }
+        let mut beat: CompanionBeat = serde_json::from_value(value)?;
+        if let Some(language) = normalize_voice_language(&beat.speech_language) {
+            beat.speech_language = language.into();
+        }
+        self.validate(&beat)?;
+        self.next_sequence = self.next_sequence.saturating_add(1);
+        self.terminal_seen = beat.final_beat;
+        self.output.beats.push(beat.clone());
+        Ok(beat)
+    }
+
+    fn validate(&self, beat: &CompanionBeat) -> Result<()> {
+        if beat.schema_id != COMPANION_BEAT_SCHEMA_ID {
+            return Err(AppError::Parse(format!(
+                "Unsupported Companion beat schema '{}'",
+                beat.schema_id
+            )));
+        }
+        if beat.sequence != self.next_sequence || beat.sequence as usize > self.max_beats {
+            return Err(AppError::Parse(format!(
+                "Companion beat sequence must be {} within max {}, got {}",
+                self.next_sequence, self.max_beats, beat.sequence
+            )));
+        }
+        if beat.spoken_zh.trim().is_empty()
+            || beat.spoken_zh.chars().count() > MAX_TEXT_CHARS
+            || !contains_han(&beat.spoken_zh)
+            || looks_like_japanese(&beat.spoken_zh)
+        {
+            return Err(AppError::Parse(
+                "Companion spokenZh must be non-empty natural Chinese dialogue".into(),
+            ));
+        }
+        if beat.speech.trim().is_empty() || beat.speech.chars().count() > MAX_TEXT_CHARS {
+            return Err(AppError::Parse(
+                "Companion speech must be non-empty bounded TTS text".into(),
+            ));
+        }
+        if beat.speech_language != self.voice_language
+            || !matches!(
+                validate_voice_text(&beat.speech, &self.voice_language),
+                VoiceTextValidationResult::Ready(_)
+            )
+        {
+            return Err(AppError::Parse(
+                "Companion speech does not match the configured voice language".into(),
+            ));
+        }
+        if !matches!(
+            beat.emotion.as_str(),
+            "Normal" | "Happy" | "Teasing" | "Sulking" | "Angry" | "Proud"
+        ) || !valid_motion(&beat.motion)
+            || beat.pause_after_ms > 1500
+        {
+            return Err(AppError::Parse(
+                "Companion beat contains an unsupported performance field".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(sequence: u64, final_beat: bool) -> String {
+        serde_json::json!({
+            "type": "companion_beat",
+            "schemaId": COMPANION_BEAT_SCHEMA_ID,
+            "sequence": sequence,
+            "spokenZh": "我当然记得你。",
+            "speech": "もちろん、あなたのことは覚えていますよ。",
+            "speechLanguage": "ja",
+            "emotion": "Happy",
+            "motion": "smile_proud",
+            "pauseAfterMs": 180,
+            "finalBeat": final_beat,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn companion_parser_accepts_its_schema_and_rejects_rp_fields() {
+        let mut parser = CompanionBeatStreamParser::new(2, "ja");
+        assert_eq!(parser.push(&line(1, true)).unwrap().len(), 1);
+        assert_eq!(parser.finish().unwrap().spoken_zh(), "我当然记得你。");
+
+        let mut rejects_rp = CompanionBeatStreamParser::new(2, "ja");
+        let rp = serde_json::json!({
+            "type": "beat",
+            "schemaId": "elaina.rp-beat.v1",
+            "sequence": 1,
+            "narrationZh": "她抬起眼。",
+            "speechZh": "我记得。",
+            "speech": "覚えています。",
+            "speechLanguage": "ja",
+            "emotion": "Normal",
+            "motion": "none",
+            "pauseAfterMs": 0,
+            "finalBeat": true,
+        });
+        assert!(rejects_rp.push(&rp.to_string()).is_err());
+    }
+}

@@ -90,16 +90,22 @@ export interface RpDirectorSettings {
   allowUserActions: boolean;
 }
 
-interface RpConfig {
+export interface RpConfig {
   director: RpDirectorSettings;
+  voiceEnabled: boolean;
   maxBeats: number;
   worldBookMaxEntries: number;
   worldBookMaxChars: number;
   styleExampleMax: number;
   speechLookahead: number;
-  prewarmTts: boolean;
-  dialogueQueueCapacity: number;
   cardImportEnabled: boolean;
+}
+
+export type CompanionExpansionBias = "concise" | "balanced" | "rich";
+
+export interface CompanionDialogueConfig {
+  expansionBias: CompanionExpansionBias;
+  speechLookahead: number;
 }
 
 export interface CompanionConfig {
@@ -131,12 +137,13 @@ export interface CompanionConfig {
   emotion_decoration_style?: EmotionDecorationStyle;
   tts_cross_engine_fallback?: boolean;
   mascot_render_scale?: number;
+  dialogue: CompanionDialogueConfig;
+  prewarm_tts: boolean;
   roast: {
     intervalMinutes: number;
     style: string;
     length: string;
   };
-  rp?: RpConfig;
 }
 
 interface MemoryConfig {
@@ -167,6 +174,7 @@ export interface RuntimeConfig {
   tts_backup?: ModelRoute | null;
   providers: Record<string, ProviderConfig>;
   companion: CompanionConfig;
+  roleplay: RpConfig;
   traveler: TravelerConfig;
   memory?: MemoryConfig;
 }

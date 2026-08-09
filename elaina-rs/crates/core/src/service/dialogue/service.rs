@@ -13,14 +13,21 @@ use crate::infra::loader::paths::get_config_dir;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::bus::EventBus;
 use crate::interface::character::CharacterObject;
-use crate::interface::event_types::{AppEvent, DialogueEvent as BusDialogueEvent, RpBeatEvent};
+use crate::interface::event_types::{
+    AppEvent, CompanionBeatEvent, DialogueEvent as BusDialogueEvent, RpBeatEvent,
+};
 use crate::interface::registry::ObjectRegistry;
 use crate::interface::{
     AgentProfile, AgentProfileStore, AgentRuntimePort, AppObject, ObjectMetadata, ObjectType,
     SemanticEvent, SpeechStreamSink,
 };
 use crate::service::dialogue::coding_intent::{detect_coding_intent, CodingSessionPlan};
-use crate::service::dialogue::prompt_builder::build_dialogue_prompt_with_rp;
+use crate::service::dialogue::companion_stream::{
+    CompanionBeat, CompanionBeatStreamParser, CompanionStreamOutput,
+};
+use crate::service::dialogue::prompt_builder::{
+    build_dialogue_prompt, build_dialogue_prompt_with_rp,
+};
 use crate::service::dialogue::rp::{
     prepare_rp_context, RpBeatStreamParser, RpStreamItem, RpStreamOutput,
 };
@@ -182,30 +189,15 @@ impl DialogueService {
     ) -> Result<crate::service::dialogue::reply_pipeline::ParsedReply> {
         let config = self.current_config();
         let system_prompt = self.effective_system_prompt();
-        let turn_id = crate::interface::new_protocol_id("turn");
-        let mut rp_context = prepare_rp_context(
-            &self.rp_store,
-            &config.companion.rp,
-            &config.companion.session_id,
-            &turn_id,
-            user_prompt,
-            None,
-        )?;
-        let mem_ctx = if rp_context.turn.mode == crate::domain::rp::RpMode::Roleplay {
-            crate::domain::memory::models::MemoryContext::default()
-        } else {
-            self.memory_service.get_memory_context(user_prompt).await?
-        };
-        let prompt = build_dialogue_prompt_with_rp(
+        let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
+        let prompt = build_dialogue_prompt(
             &config,
             &system_prompt,
             &mem_ctx,
             user_prompt,
             vision_context,
             audio_context,
-            &rp_context,
         );
-        rp_context.finalize_trace(&prompt.system_prompt);
 
         let client = self
             .clients
@@ -221,31 +213,27 @@ impl DialogueService {
             )
             .await?;
 
-        let mut parser = RpBeatStreamParser::new(
-            config.companion.rp.max_beats,
+        let reply_plan = prompt.companion_reply_plan.as_ref().ok_or_else(|| {
+            crate::AppError::Parse("Companion prompt is missing its semantic reply plan".into())
+        })?;
+        let mut parser = CompanionBeatStreamParser::new(
+            reply_plan.max_beats(),
             &config.companion.tts_speech_language,
-            rp_context.turn.mode,
-            &rp_context.session.director.narration,
         );
         parser.push(&raw)?;
-        let (_, mut output) = parser.finish()?;
-        enforce_model_scene_delta_authority(
-            rp_context.allows_model_scene_delta(),
-            &mut output,
-            &turn_id,
+        let output = parser.finish()?;
+        let actual_zh_chars = output.spoken_zh().chars().count();
+        tracing::info!(
+            companion_intent = reply_plan.intent.label(),
+            target_beats = reply_plan.target_beats,
+            target_min_zh_chars = reply_plan.min_zh_chars,
+            target_max_zh_chars = reply_plan.max_zh_chars,
+            actual_zh_chars,
+            under_target = actual_zh_chars < reply_plan.min_zh_chars,
+            over_target = actual_zh_chars > reply_plan.max_zh_chars,
+            "Companion semantic reply plan completed"
         );
-        if rp_context.turn.mode == crate::domain::rp::RpMode::Roleplay {
-            self.rp_store.record_turn(
-                &rp_context.session.id,
-                &turn_id,
-                user_prompt,
-                output.beats.clone(),
-                output.scene_deltas.clone(),
-                rp_context.turn.alternative_of_turn_id.as_deref(),
-                Some(rp_context.trace.clone()),
-            )?;
-        }
-        let mut reply = rp_output_to_reply(
+        let mut reply = companion_output_to_reply(
             &output,
             &config.companion.tts_speech_language,
             &prompt.mood,
@@ -262,13 +250,11 @@ impl DialogueService {
         let _ = pipeline.process(&mut reply);
 
         // Async memory consolidation
-        if rp_context.turn.mode == crate::domain::rp::RpMode::Companion {
-            self.memory_service.consolidate_async(
-                user_prompt.to_string(),
-                reply.ja_text.clone(),
-                reply.zh_text.clone(),
-            );
-        }
+        self.memory_service.consolidate_async(
+            user_prompt.to_string(),
+            reply.ja_text.clone(),
+            reply.zh_text.clone(),
+        );
 
         Ok(reply)
     }
@@ -707,27 +693,29 @@ impl DialogueService {
         }
 
         // ── Governed tool-capable dialogue path ────────────────────
-        // Every user turn receives the active AgentProfile's tools.
-        // No keyword list gates access — the AgentProfile is the sole
-        // admission boundary. Tool execution is non-streaming (bounded
-        // planning pass), then the final response streams to the UI
-        // character by character. This is the single code path; there
-        // is no separate keyword-gated streaming branch.
+        // Companion turns receive the active AgentProfile's governed tools;
+        // the dedicated RP surface is hard no-tools. No keyword list widens
+        // access. A bounded planning pass may run before the final validated
+        // beat stream when the selected route does not support streamed tools.
         {
             let system_prompt = self.effective_system_prompt();
             let turn_id = event_bus
                 .correlation_id()
                 .unwrap_or_else(|| crate::interface::new_protocol_id("turn"));
-            let mut rp_context = prepare_rp_context(
-                &self.rp_store,
-                &config.companion.rp,
-                session_id,
-                &turn_id,
-                user_prompt,
-                turn_context.rp.as_ref(),
-            )?;
+            let mut rp_context = if is_roleplay_surface {
+                Some(prepare_rp_context(
+                    &self.rp_store,
+                    &config.roleplay,
+                    session_id,
+                    &turn_id,
+                    user_prompt,
+                    turn_context.rp.as_ref(),
+                )?)
+            } else {
+                None
+            };
             let memory_started = std::time::Instant::now();
-            let mem_ctx = if rp_context.turn.mode == crate::domain::rp::RpMode::Roleplay {
+            let mem_ctx = if is_roleplay_surface {
                 crate::domain::memory::models::MemoryContext::default()
             } else {
                 self.memory_service.get_memory_context(user_prompt).await?
@@ -738,19 +726,32 @@ impl DialogueService {
                 elapsed_ms = memory_started.elapsed().as_millis(),
                 total_elapsed_ms = turn_started.elapsed().as_millis(),
                 lore_entries = mem_ctx.lore_entries.len(),
-                rp_memory_isolated = rp_context.turn.mode == crate::domain::rp::RpMode::Roleplay,
+                rp_memory_isolated = is_roleplay_surface,
                 "Dialogue phase completed"
             );
-            let prompt = build_dialogue_prompt_with_rp(
-                &config,
-                &system_prompt,
-                &mem_ctx,
-                user_prompt,
-                vision_context,
-                audio_context,
-                &rp_context,
-            );
-            rp_context.finalize_trace(&prompt.system_prompt);
+            let prompt = if let Some(context) = rp_context.as_ref() {
+                build_dialogue_prompt_with_rp(
+                    &config,
+                    &system_prompt,
+                    &mem_ctx,
+                    user_prompt,
+                    vision_context,
+                    audio_context,
+                    context,
+                )
+            } else {
+                build_dialogue_prompt(
+                    &config,
+                    &system_prompt,
+                    &mem_ctx,
+                    user_prompt,
+                    vision_context,
+                    audio_context,
+                )
+            };
+            if let Some(context) = rp_context.as_mut() {
+                context.finalize_trace(&prompt.system_prompt);
+            }
 
             // Build the LLM-facing tool list only from governed capabilities.
             // Fail closed: if governance is absent or descriptor conversion fails,
@@ -758,7 +759,7 @@ impl DialogueService {
             let mut tools: Vec<serde_json::Value> = Vec::new();
             let mut tool_profile: Option<AgentProfile> = None;
 
-            if rp_context.turn.mode == crate::domain::rp::RpMode::Roleplay {
+            if is_roleplay_surface {
                 tracing::debug!(
                     turn_id = %turn_id,
                     "Dedicated role-play turn uses the backend-enforced no-tools surface"
@@ -828,7 +829,11 @@ impl DialogueService {
             // turn never inherits profile tools, even if a caller injects a
             // permissive per-turn policy into the command payload.
             let effective_tool_policy = effective_tool_policy_for_mode(
-                rp_context.turn.mode,
+                if is_roleplay_surface {
+                    crate::domain::rp::RpMode::Roleplay
+                } else {
+                    crate::domain::rp::RpMode::Companion
+                },
                 turn_context.tool_policy.as_ref(),
             );
 
@@ -875,20 +880,47 @@ impl DialogueService {
                 }) as BoxFuture<'static, String>
             };
 
-            let mut parser = RpBeatStreamParser::new(
-                config.companion.rp.max_beats,
-                &config.companion.tts_speech_language,
-                rp_context.turn.mode,
-                &rp_context.session.director.narration,
-            );
-            let mut rp_emitter = RpTurnStreamEmitter::new(
+            let mut parser = if let Some(context) = rp_context.as_ref() {
+                DialogueBeatParser::Roleplay(RpBeatStreamParser::new(
+                    config.roleplay.max_beats,
+                    &config.companion.tts_speech_language,
+                    &context.session.director.narration,
+                ))
+            } else {
+                let companion_reply_plan =
+                    prompt.companion_reply_plan.as_ref().ok_or_else(|| {
+                        crate::AppError::Parse(
+                            "Companion prompt is missing its semantic reply plan".into(),
+                        )
+                    })?;
+                DialogueBeatParser::Companion(CompanionBeatStreamParser::new(
+                    companion_reply_plan.max_beats(),
+                    &config.companion.tts_speech_language,
+                ))
+            };
+            let mut stream_emitter = DialogueTurnStreamEmitter::new(
                 event_bus.clone(),
-                self.speech_stream_sink(),
-                rp_context.session.id.clone(),
+                if is_roleplay_surface && !config.roleplay.voice_enabled {
+                    None
+                } else {
+                    self.speech_stream_sink()
+                },
+                rp_context
+                    .as_ref()
+                    .map(|context| context.session.id.clone())
+                    .unwrap_or_else(|| session_id.to_string()),
                 turn_id.clone(),
-                rp_context.turn.mode,
+                if is_roleplay_surface {
+                    crate::domain::rp::RpMode::Roleplay
+                } else {
+                    crate::domain::rp::RpMode::Companion
+                },
                 config.companion.tts_speech_language.clone(),
-                config.companion.rp.speech_lookahead,
+                if is_roleplay_surface {
+                    config.roleplay.speech_lookahead
+                } else {
+                    config.companion.dialogue.speech_lookahead
+                },
                 turn_started,
             );
             let use_streaming_tool_loop =
@@ -906,7 +938,7 @@ impl DialogueService {
                 );
                 let mut on_content = |text: &str| {
                     let items = parser.push(text)?;
-                    rp_emitter.publish(&items)?;
+                    stream_emitter.publish(&items)?;
                     Ok(())
                 };
                 let streaming_result =
@@ -929,7 +961,7 @@ impl DialogueService {
                 match streaming_result {
                     Ok(result) => result,
                     Err(_error) if self.is_cancelled() => {
-                        rp_emitter.cancel();
+                        stream_emitter.cancel();
                         event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
                             text: "cancelled".into(),
                         }));
@@ -937,7 +969,7 @@ impl DialogueService {
                         return Ok(());
                     }
                     Err(error) => {
-                        rp_emitter.cancel();
+                        stream_emitter.cancel();
                         event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
                             text: error.to_string(),
                         }));
@@ -987,7 +1019,7 @@ impl DialogueService {
                 .await?;
                 while let Some(chunk) = stream.next().await {
                     if self.is_cancelled() {
-                        rp_emitter.cancel();
+                        stream_emitter.cancel();
                         event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
                             text: "cancelled".into(),
                         }));
@@ -997,10 +1029,10 @@ impl DialogueService {
                     match chunk {
                         Ok(text) => {
                             let items = parser.push(&text)?;
-                            rp_emitter.publish(&items)?;
+                            stream_emitter.publish(&items)?;
                         }
                         Err(error) => {
-                            rp_emitter.cancel();
+                            stream_emitter.cancel();
                             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
                                 text: error.to_string(),
                             }));
@@ -1035,40 +1067,74 @@ impl DialogueService {
             );
 
             let (final_items, mut output) = parser.finish()?;
-            rp_emitter.publish(&final_items)?;
-            enforce_model_scene_delta_authority(
-                rp_context.allows_model_scene_delta(),
-                &mut output,
-                &turn_id,
-            );
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::RpOutputFinalized {
-                has_speech: rp_emitter.voice_started(),
-            }));
-            if rp_context.turn.mode == crate::domain::rp::RpMode::Roleplay {
-                self.rp_store.record_turn(
-                    &rp_context.session.id,
-                    &turn_id,
-                    user_prompt,
-                    output.beats.clone(),
-                    output.scene_deltas.clone(),
-                    rp_context.turn.alternative_of_turn_id.as_deref(),
-                    Some(rp_context.trace.clone()),
-                )?;
+            stream_emitter.publish(&final_items)?;
+            if let (DialogueBeatOutput::Companion(companion), Some(plan)) =
+                (&output, prompt.companion_reply_plan.as_ref())
+            {
+                let actual_zh_chars = companion.spoken_zh().chars().count();
+                tracing::info!(
+                    turn_id = %turn_id,
+                    companion_intent = plan.intent.label(),
+                    target_beats = plan.target_beats,
+                    target_min_zh_chars = plan.min_zh_chars,
+                    target_max_zh_chars = plan.max_zh_chars,
+                    actual_zh_chars,
+                    under_target = actual_zh_chars < plan.min_zh_chars,
+                    over_target = actual_zh_chars > plan.max_zh_chars,
+                    "Companion semantic reply plan completed"
+                );
             }
-            rp_emitter.commit()?;
+            match (&mut output, rp_context.as_ref()) {
+                (DialogueBeatOutput::Roleplay(output), Some(context)) => {
+                    enforce_model_scene_delta_authority(
+                        context.allows_model_scene_delta(),
+                        output,
+                        &turn_id,
+                    );
+                    event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::RpOutputFinalized {
+                        has_speech: stream_emitter.voice_started(),
+                    }));
+                    self.rp_store.record_turn(
+                        &context.session.id,
+                        &turn_id,
+                        user_prompt,
+                        output.beats.clone(),
+                        output.scene_deltas.clone(),
+                        context.turn.alternative_of_turn_id.as_deref(),
+                        Some(context.trace.clone()),
+                    )?;
+                }
+                (DialogueBeatOutput::Companion(_), None) => {}
+                _ => {
+                    return Err(crate::AppError::Parse(
+                        "Dialogue surface parser/context ownership mismatch".into(),
+                    ));
+                }
+            }
+            stream_emitter.commit()?;
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
 
-            let mut final_reply = rp_output_to_reply(
-                &output,
-                &config.companion.tts_speech_language,
-                &prompt.mood,
-                resolve_turn_origin(origin.clone(), tool_executed),
-                tool_executed,
-            );
+            let reply_origin = resolve_turn_origin(origin.clone(), tool_executed);
+            let mut final_reply = match &output {
+                DialogueBeatOutput::Companion(output) => companion_output_to_reply(
+                    output,
+                    &config.companion.tts_speech_language,
+                    &prompt.mood,
+                    reply_origin.clone(),
+                    tool_executed,
+                ),
+                DialogueBeatOutput::Roleplay(output) => rp_output_to_reply(
+                    output,
+                    &config.companion.tts_speech_language,
+                    &prompt.mood,
+                    reply_origin,
+                    tool_executed,
+                ),
+            };
             let pipeline =
                 crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&self.config);
             let _ = pipeline.process(&mut final_reply);
-            let defer_voice = rp_emitter.voice_started()
+            let defer_voice = stream_emitter.voice_started()
                 || validate_and_rewrite_voice_text(
                     &config,
                     &self.clients,
@@ -1084,7 +1150,7 @@ impl DialogueService {
                 defer_voice,
             );
 
-            if rp_context.turn.mode == crate::domain::rp::RpMode::Companion {
+            if !is_roleplay_surface {
                 self.memory_service.consolidate_async(
                     user_prompt.to_string(),
                     final_reply.ja_text.clone(),
@@ -1246,7 +1312,48 @@ impl AppObject for DialogueService {
     }
 }
 
-struct RpTurnStreamEmitter {
+enum DialogueBeatParser {
+    Companion(CompanionBeatStreamParser),
+    Roleplay(RpBeatStreamParser),
+}
+
+enum DialogueBeatBatch {
+    Companion(Vec<CompanionBeat>),
+    Roleplay(Vec<RpStreamItem>),
+}
+
+enum DialogueBeatOutput {
+    Companion(CompanionStreamOutput),
+    Roleplay(RpStreamOutput),
+}
+
+impl DialogueBeatParser {
+    fn push(&mut self, chunk: &str) -> Result<DialogueBeatBatch> {
+        match self {
+            Self::Companion(parser) => parser.push(chunk).map(DialogueBeatBatch::Companion),
+            Self::Roleplay(parser) => parser.push(chunk).map(DialogueBeatBatch::Roleplay),
+        }
+    }
+
+    fn finish(self) -> Result<(DialogueBeatBatch, DialogueBeatOutput)> {
+        match self {
+            Self::Companion(parser) => parser.finish().map(|output| {
+                (
+                    DialogueBeatBatch::Companion(Vec::new()),
+                    DialogueBeatOutput::Companion(output),
+                )
+            }),
+            Self::Roleplay(parser) => parser.finish().map(|(items, output)| {
+                (
+                    DialogueBeatBatch::Roleplay(items),
+                    DialogueBeatOutput::Roleplay(output),
+                )
+            }),
+        }
+    }
+}
+
+struct DialogueTurnStreamEmitter {
     event_bus: EventBus,
     speech_sink: Option<Arc<dyn SpeechStreamSink>>,
     speech_id: String,
@@ -1263,7 +1370,7 @@ struct RpTurnStreamEmitter {
     next_speech_sequence: u64,
 }
 
-impl RpTurnStreamEmitter {
+impl DialogueTurnStreamEmitter {
     fn new(
         event_bus: EventBus,
         speech_sink: Option<Arc<dyn SpeechStreamSink>>,
@@ -1292,29 +1399,54 @@ impl RpTurnStreamEmitter {
         }
     }
 
-    fn publish(&mut self, items: &[RpStreamItem]) -> Result<()> {
+    fn publish(&mut self, batch: &DialogueBeatBatch) -> Result<()> {
+        match batch {
+            DialogueBeatBatch::Companion(beats) => self.publish_companion(beats),
+            DialogueBeatBatch::Roleplay(items) => self.publish_roleplay(items),
+        }
+    }
+
+    fn publish_companion(&mut self, beats: &[CompanionBeat]) -> Result<()> {
+        for beat in beats {
+            self.mark_first_beat();
+            self.event_bus
+                .emit(AppEvent::Dialogue(BusDialogueEvent::CompanionBeat {
+                    beat: CompanionBeatEvent {
+                        session_id: self.session_id.clone(),
+                        turn_id: self.turn_id.clone(),
+                        schema_id: beat.schema_id.clone(),
+                        sequence: beat.sequence,
+                        spoken_zh: beat.spoken_zh.clone(),
+                        speech: beat.speech.clone(),
+                        speech_language: beat.speech_language.clone(),
+                        emotion: beat.emotion.clone(),
+                        motion: beat.motion.clone(),
+                        pause_after_ms: beat.pause_after_ms,
+                        final_beat: beat.final_beat,
+                    },
+                }));
+            self.publish_performance(
+                &beat.emotion,
+                &beat.motion,
+                &beat.speech,
+                beat.pause_after_ms,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn publish_roleplay(&mut self, items: &[RpStreamItem]) -> Result<()> {
         for item in items {
             let RpStreamItem::Beat(beat) = item else {
                 continue;
             };
-            if !self.first_beat_published {
-                self.first_beat_published = true;
-                tracing::info!(
-                    turn_id = %self.turn_id,
-                    phase = "first_valid_beat",
-                    total_elapsed_ms = self.turn_started.elapsed().as_millis(),
-                    "Dialogue first visible beat published"
-                );
-            }
+            self.mark_first_beat();
             self.event_bus
                 .emit(AppEvent::Dialogue(BusDialogueEvent::RpBeat {
                     beat: RpBeatEvent {
                         session_id: self.session_id.clone(),
                         turn_id: self.turn_id.clone(),
-                        mode: match self.mode {
-                            crate::domain::rp::RpMode::Companion => "companion".into(),
-                            crate::domain::rp::RpMode::Roleplay => "roleplay".into(),
-                        },
+                        mode: "roleplay".into(),
                         schema_id: beat.schema_id.clone(),
                         sequence: beat.sequence,
                         narration_zh: beat.narration_zh.clone(),
@@ -1327,49 +1459,77 @@ impl RpTurnStreamEmitter {
                         final_beat: beat.final_beat,
                     },
                 }));
-            self.event_bus
-                .emit(AppEvent::Dialogue(BusDialogueEvent::MoodChanged {
-                    mood: beat.emotion.clone(),
-                    intimacy: 0.0,
-                }));
-            if beat.motion != "none" {
-                self.event_bus
-                    .emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
-                        action: beat.motion.clone(),
-                    }));
-            }
-            let speech = beat.speech.trim();
-            let Some(speech_sink) = &self.speech_sink else {
-                continue;
-            };
-            if speech.is_empty() {
-                continue;
-            }
-            if !self.voice_started {
-                speech_sink.begin_stream(
-                    self.causation_id.clone(),
-                    self.speech_id.clone(),
-                    self.turn_id.clone(),
-                    self.session_id.clone(),
-                    match self.mode {
-                        crate::domain::rp::RpMode::Companion => "companion".into(),
-                        crate::domain::rp::RpMode::Roleplay => "roleplay".into(),
-                    },
-                    String::new(),
-                    self.voice_language.clone(),
-                    self.lookahead,
-                )?;
-                self.voice_started = true;
-            }
-            speech_sink.append_beat(
-                &self.speech_id,
-                self.next_speech_sequence,
-                speech,
+            self.publish_performance(
                 &beat.emotion,
+                &beat.motion,
+                &beat.speech,
                 beat.pause_after_ms,
             )?;
-            self.next_speech_sequence = self.next_speech_sequence.saturating_add(1);
         }
+        Ok(())
+    }
+
+    fn mark_first_beat(&mut self) {
+        if !self.first_beat_published {
+            self.first_beat_published = true;
+            tracing::info!(
+                turn_id = %self.turn_id,
+                phase = "first_valid_beat",
+                total_elapsed_ms = self.turn_started.elapsed().as_millis(),
+                "Dialogue first visible beat published"
+            );
+        }
+    }
+
+    fn publish_performance(
+        &mut self,
+        emotion: &str,
+        motion: &str,
+        speech: &str,
+        pause_after_ms: u32,
+    ) -> Result<()> {
+        self.event_bus
+            .emit(AppEvent::Dialogue(BusDialogueEvent::MoodChanged {
+                mood: emotion.to_string(),
+                intimacy: 0.0,
+            }));
+        if motion != "none" {
+            self.event_bus
+                .emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
+                    action: motion.to_string(),
+                }));
+        }
+        let speech = speech.trim();
+        let Some(speech_sink) = &self.speech_sink else {
+            return Ok(());
+        };
+        if speech.is_empty() {
+            return Ok(());
+        }
+        if !self.voice_started {
+            speech_sink.begin_stream(
+                self.causation_id.clone(),
+                self.speech_id.clone(),
+                self.turn_id.clone(),
+                self.session_id.clone(),
+                match self.mode {
+                    crate::domain::rp::RpMode::Companion => "companion".into(),
+                    crate::domain::rp::RpMode::Roleplay => "roleplay".into(),
+                },
+                String::new(),
+                self.voice_language.clone(),
+                self.lookahead,
+            )?;
+            self.voice_started = true;
+        }
+        speech_sink.append_beat(
+            &self.speech_id,
+            self.next_speech_sequence,
+            speech,
+            emotion,
+            pause_after_ms,
+        )?;
+        self.next_speech_sequence = self.next_speech_sequence.saturating_add(1);
         Ok(())
     }
 
@@ -1397,7 +1557,7 @@ impl RpTurnStreamEmitter {
     }
 }
 
-impl Drop for RpTurnStreamEmitter {
+impl Drop for DialogueTurnStreamEmitter {
     fn drop(&mut self) {
         if self.voice_started && !self.committed {
             self.cancel();
@@ -1412,8 +1572,58 @@ fn rp_output_to_reply(
     origin: crate::interface::reply::TurnOrigin,
     tool_executed: bool,
 ) -> crate::service::dialogue::reply_pipeline::ParsedReply {
-    let display_zh = output.spoken_zh();
-    let voice_text = output.speech_text();
+    finalized_spoken_reply(
+        output.spoken_zh(),
+        output.speech_text(),
+        output
+            .beats
+            .iter()
+            .map(|beat| (beat.emotion.as_str(), beat.motion.as_str()))
+            .collect(),
+        &output.raw,
+        "rp_beat_count",
+        voice_language,
+        fallback_mood,
+        origin,
+        tool_executed,
+    )
+}
+
+fn companion_output_to_reply(
+    output: &CompanionStreamOutput,
+    voice_language: &str,
+    fallback_mood: &str,
+    origin: crate::interface::reply::TurnOrigin,
+    tool_executed: bool,
+) -> crate::service::dialogue::reply_pipeline::ParsedReply {
+    finalized_spoken_reply(
+        output.spoken_zh(),
+        output.speech_text(),
+        output
+            .beats
+            .iter()
+            .map(|beat| (beat.emotion.as_str(), beat.motion.as_str()))
+            .collect(),
+        &output.raw,
+        "companion_beat_count",
+        voice_language,
+        fallback_mood,
+        origin,
+        tool_executed,
+    )
+}
+
+fn finalized_spoken_reply(
+    display_zh: String,
+    voice_text: String,
+    performance: Vec<(&str, &str)>,
+    raw: &str,
+    count_key: &str,
+    voice_language: &str,
+    fallback_mood: &str,
+    origin: crate::interface::reply::TurnOrigin,
+    tool_executed: bool,
+) -> crate::service::dialogue::reply_pipeline::ParsedReply {
     let display_ja = if voice_language == "ja" {
         voice_text.clone()
     } else {
@@ -1424,10 +1634,9 @@ fn rp_output_to_reply(
     } else {
         String::new()
     };
-    let mood = output
-        .beats
+    let mood = performance
         .last()
-        .map(|beat| beat.emotion.clone())
+        .map(|(emotion, _)| (*emotion).to_string())
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| {
             if fallback_mood.trim().is_empty() {
@@ -1437,10 +1646,9 @@ fn rp_output_to_reply(
             }
         });
     let mut action_labels = Vec::new();
-    for motion in output
-        .beats
+    for motion in performance
         .iter()
-        .map(|beat| beat.motion.trim())
+        .map(|(_, motion)| motion.trim())
         .filter(|motion| !motion.is_empty() && *motion != "none")
     {
         if !action_labels.iter().any(|existing| existing == motion) {
@@ -1459,10 +1667,10 @@ fn rp_output_to_reply(
             .cloned()
             .unwrap_or_else(|| "none".into()),
         action_labels,
-        raw: output.raw.clone(),
+        raw: raw.to_string(),
         metadata: std::collections::HashMap::from([(
-            "rp_beat_count".into(),
-            serde_json::json!(output.beats.len()),
+            count_key.into(),
+            serde_json::json!(performance.len()),
         )]),
         ja_text: display_ja,
         zh_text: display_zh,
@@ -2621,7 +2829,7 @@ mod tests {
     #[test]
     fn rp_beat_event_carries_explicit_surface_routing_identity() {
         let (event_bus, mut rx) = EventBus::new(8);
-        let mut emitter = RpTurnStreamEmitter::new(
+        let mut emitter = DialogueTurnStreamEmitter::new(
             event_bus,
             None,
             "roleplay.default".into(),
@@ -2632,13 +2840,15 @@ mod tests {
             std::time::Instant::now(),
         );
         emitter
-            .publish(&[RpStreamItem::Beat(crate::domain::rp::RpBeat {
-                sequence: 1,
-                speech_zh: "欢迎回来。".into(),
-                speech: "お帰りなさい。".into(),
-                final_beat: true,
-                ..crate::domain::rp::RpBeat::default()
-            })])
+            .publish(&DialogueBeatBatch::Roleplay(vec![RpStreamItem::Beat(
+                crate::domain::rp::RpBeat {
+                    sequence: 1,
+                    speech_zh: "欢迎回来。".into(),
+                    speech: "お帰りなさい。".into(),
+                    final_beat: true,
+                    ..crate::domain::rp::RpBeat::default()
+                },
+            )]))
             .unwrap();
 
         let event = rx.try_recv().unwrap();
@@ -2648,6 +2858,45 @@ mod tests {
         assert_eq!(beat.session_id, "roleplay.default");
         assert_eq!(beat.turn_id, "turn-routed");
         assert_eq!(beat.mode, "roleplay");
+    }
+
+    #[test]
+    fn companion_beat_event_has_no_rp_narration_or_director_fields() {
+        let (event_bus, mut rx) = EventBus::new(8);
+        let mut emitter = DialogueTurnStreamEmitter::new(
+            event_bus,
+            None,
+            "default".into(),
+            "turn-companion".into(),
+            crate::domain::rp::RpMode::Companion,
+            "ja".into(),
+            2,
+            std::time::Instant::now(),
+        );
+        emitter
+            .publish(&DialogueBeatBatch::Companion(vec![CompanionBeat {
+                schema_id: crate::service::dialogue::companion::COMPANION_BEAT_SCHEMA_ID.into(),
+                sequence: 1,
+                spoken_zh: "欢迎回来。".into(),
+                speech: "お帰りなさい。".into(),
+                speech_language: "ja".into(),
+                emotion: "Happy".into(),
+                motion: "smile_proud".into(),
+                pause_after_ms: 120,
+                final_beat: true,
+            }]))
+            .unwrap();
+
+        let AppEvent::Dialogue(BusDialogueEvent::CompanionBeat { beat }) = rx.try_recv().unwrap()
+        else {
+            panic!("expected Companion-only beat event");
+        };
+        assert_eq!(beat.session_id, "default");
+        assert_eq!(beat.turn_id, "turn-companion");
+        let wire = serde_json::to_value(beat).unwrap();
+        assert!(wire.get("spokenZh").is_some());
+        assert!(wire.get("narrationZh").is_none());
+        assert!(wire.get("mode").is_none());
     }
 
     #[tokio::test]

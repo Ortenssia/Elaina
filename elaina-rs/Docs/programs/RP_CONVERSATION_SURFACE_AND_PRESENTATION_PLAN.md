@@ -103,7 +103,7 @@ No legacy input-mode compatibility UI or runtime behavior is retained.
 11. Make RP session writes bounded and atomic, fail visibly instead of silently switching to empty in-memory state, and normalize persisted director choices before prompt assembly.
 12. Carry an explicit typed speech route through both streaming RP speech and standalone/dialogue companion synthesis so each Webview has one audio owner without weakening event filtering.
 13. Treat route identity as one contract: outer object-event session/surface, inner RP beat session/mode, correlation, and speech scope must agree before presentation.
-14. Remove per-turn and per-session director overrides; the current `companion.rp.director` setting is the sole authority for every dedicated RP turn.
+14. Remove per-turn and per-session director overrides; the top-level `roleplay.director` setting is the sole authority for every dedicated RP turn.
 15. Enforce one token-fenced audio owner across Webviews at both event routing and the final playback sink; losing the RP lease cancels only its exact speech stream, drains its queue, and cannot be reclaimed by a stale heartbeat.
 16. Require the configured companion session id on every direct, proactive, vision-follow-up, and mascot hit-zone dialogue send so global object events cannot be claimed across companion sessions.
 17. Serialize every companion submission through one live lock and invalidate delayed proactive/vision continuations when a newer interactive turn begins, preventing two same-session streams from sharing one bubble.

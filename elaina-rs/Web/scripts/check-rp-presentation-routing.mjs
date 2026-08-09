@@ -13,6 +13,7 @@ const files = {
   controller: src("Service", "useCompanionChatController.ts"),
   interactions: src("Service", "useCompanionInteractions.ts"),
   commandBus: src("Service", "commandBus.ts"),
+  companionBeatEvents: src("Service", "companionBeatEvents.ts"),
   eventBus: src("Service", "eventBus.ts"),
   eventBridge: src("Service", "useCompanionEventBridge.ts"),
   motionLabels: src("Service", "motionLabels.ts"),
@@ -21,6 +22,7 @@ const files = {
   objectRuntime: src("Service", "objectRuntimeState.ts"),
   platform: src("UI", "DialoguePlatform.tsx"),
   roleplay: src("UI", "RoleplayConversation.tsx"),
+  roleplaySettings: src("UI", "RoleplayChapterSettings.tsx"),
   roleplayAudio: src("Service", "roleplayAudioEvents.ts"),
   rpBeatEvents: src("Service", "rpBeatEvents.ts"),
   roleplaySession: src("Service", "roleplaySession.ts"),
@@ -73,6 +75,41 @@ if (
 }
 if (/defaultMode|voiceNarration/.test(files.tts + files.settings)) {
   violations.push("removed default-mode or narration-voice configuration remains in Web types/settings");
+}
+if (
+  !/expansionBias/.test(files.settings)
+  || !/语义判断/.test(files.settings)
+  || /runtimeConfig\.roleplay|RpConfig|篇章设置/.test(files.settings)
+) {
+  violations.push("Lumos daily dialogue must own semantic Companion depth without RP policy state");
+}
+if (
+  !/config\.roleplay/.test(files.roleplaySettings)
+  || !/篇章设置/.test(files.roleplaySettings)
+  || !/voiceEnabled/.test(files.roleplaySettings)
+  || !/只影响演绎篇章/.test(files.roleplaySettings)
+  || !/RoleplayChapterSettings/.test(files.roleplay)
+) {
+  violations.push("dedicated RP chapter settings must own RP pacing and voice state independently");
+}
+const roleplayAudioHandlerStart = files.eventBridge.indexOf("const handleRoleplayAudioEvent");
+const roleplayAudioHandlerEnd = files.eventBridge.indexOf("const trackObjectEvent", roleplayAudioHandlerStart);
+const roleplayAudioHandler = roleplayAudioHandlerStart >= 0
+  ? files.eventBridge.slice(roleplayAudioHandlerStart, roleplayAudioHandlerEnd >= 0 ? roleplayAudioHandlerEnd : undefined)
+  : "";
+if (
+  /voicePreference|readVoiceEnabledPreference|subscribeVoiceEnabledPreference/.test(files.roleplay)
+  || !/config\.roleplay\.voiceEnabled/.test(files.roleplay)
+  || /voiceEnabledRef/.test(roleplayAudioHandler)
+) {
+  violations.push("RP speech enablement must be independent from the desktop Companion voice preference");
+}
+if (
+  !/payload\.event !== "companion_beat"/.test(files.companionBeatEvents)
+  || !/elaina\.companion-beat\.v1/.test(files.companionBeatEvents)
+  || !/mode !== "roleplay"/.test(files.rpBeatEvents)
+) {
+  violations.push("Companion and RP object-event decoders must reject each other's wire schemas");
 }
 
 if (!/DEFAULT_ROLEPLAY_SESSION_ID\s*=\s*"roleplay\.default"/.test(files.roleplaySession)) {
@@ -170,7 +207,7 @@ if (
   || !/scope: AudioPlaybackSurfaceScope = "companion"/.test(files.audioSink)
   || !/audioLeaseRef\.current\?\.isOwner\(\) !== true/.test(files.roleplay)
   || !/lease\.subscribe\(\(owned\)/.test(files.roleplay)
-  || !/audioLease\.authorizeTurn\(sessionId, turnId\)/.test(files.roleplay)
+  || !/audioLease\?\.authorizeTurn\(sessionId, turnId\)/.test(files.roleplay)
   || !/startDialogueTextTracked\([\s\S]*?\(turnId\) =>/.test(files.roleplay)
   || !/readAudioSurfaceOwner\(\) !== "companion"/.test(files.voice)
   || !/readRoleplayAudioGrant\(\)/.test(files.eventBridge)
@@ -338,17 +375,22 @@ if (
 }
 
 if (
-  !/const speechZh = beat\.speechZh\.trim\(\)/.test(files.objectRuntime)
-  || !/zhText:\s*hasSpeech \? speechZh : undefined/.test(files.objectRuntime)
-  || /zhText:[^\n]*(?:narrationZh|transcript)/.test(files.objectRuntime)
+  !/parseCompanionBeatEvent\(event\)/.test(files.objectRuntime)
+  || !/zhText:\s*beat\.spokenZh/.test(files.objectRuntime)
+  || /parseRpBeatEvent\(event\)/.test(files.objectRuntime)
+  || /zhText:[^\n]*(?:narrationZh|transcript|speechZh)/.test(files.objectRuntime)
 ) {
-  violations.push("main companion bubble must consume speechZh only, never RP narration");
+  violations.push("main companion bubble must consume the Companion spoken channel only, never RP narration or speech");
 }
 if (
-  !/if \(!parsed \|\| parsed\.route\.mode !== "companion"\)/.test(files.objectRuntime)
+  !/payload\.event !== "companion_beat"/.test(files.companionBeatEvents)
+  || !/payload\.surface_mode !== "companion"/.test(files.companionBeatEvents)
+  || !/outerSessionId !== sessionId/.test(files.companionBeatEvents)
+  || !/correlationId !== turnId/.test(files.companionBeatEvents)
+  || !/if \(!parsed\)/.test(files.objectRuntime)
   || !/return \{ operationId, role, phase: "ignored" \}/.test(files.objectRuntime)
 ) {
-  violations.push("main bubble must fail closed for malformed, unscoped, or roleplay-surface beats");
+  violations.push("main bubble must fail closed for malformed, unscoped, cross-session, or RP-surface beats");
 }
 
 for (const channel of ["narration", "speech", "performance"]) {

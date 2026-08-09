@@ -25,6 +25,8 @@ use crate::service::speech::tts::TtsService;
 use crate::service::vision::service::VisionService;
 use crate::Result;
 
+const DIALOGUE_QUEUE_CAPACITY: usize = 4;
+
 /// The fully assembled application context, held by the Tauri shell.
 #[derive(Clone)]
 pub struct AppContext {
@@ -200,7 +202,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         supervisor.clone(),
         event_bus.clone(),
     ));
-    if config.companion.rp.prewarm_tts {
+    if config.companion.prewarm_tts {
         let warm_tts = tts_service.clone();
         tokio::spawn(async move {
             if let Err(error) = warm_tts.prewarm_selected_provider().await {
@@ -455,7 +457,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         dialogue_service.clone(),
         asr_service.clone(),
         event_bus.clone(),
-        config.companion.rp.dialogue_queue_capacity,
+        DIALOGUE_QUEUE_CAPACITY,
     ));
     registry.register_object(dialogue_engine.clone() as Arc<dyn AppObject>)?;
 

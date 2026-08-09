@@ -341,8 +341,8 @@ impl Default for RpSession {
     fn default() -> Self {
         let now = chrono::Utc::now().to_rfc3339();
         Self {
-            id: "default".into(),
-            mode: RpMode::Companion,
+            id: "roleplay.default".into(),
+            mode: RpMode::Roleplay,
             director: RpDirectorSettings::default(),
             scene: RpSceneState::default(),
             active_character_id: "elaina".into(),

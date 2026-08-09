@@ -1575,6 +1575,457 @@ Remaining risks / follow-up:
 
 Commit: `fix(settings): restore vision and consolidate lumos controls`.
 
+## Follow-up: Companion Semantic Reply Policy And Roleplay Domain Separation (2026-08-09)
+
+Status: complete.
+
+### Purpose
+
+Separate desktop Companion conversation from roleplay at the domain,
+configuration, prompt, parser, persistence, and product-control layers.
+
+The intended product behavior is:
+
+- Lumos owns daily Companion conversation, relationship-aware expression,
+  proactive interaction, perception, and speech behavior.
+- `星屑之忆 -> 演绎篇章 -> 篇章设置` owns RP direction, narration density,
+  perspective, scene continuity, branches, and beat budgets.
+- Companion reply length is always interpreted semantically. The user chooses
+  only an expansion bias; explicit wording and the current conversational
+  intent determine the actual turn depth.
+- RP controls never change Companion output, and Companion expansion controls
+  never change an RP session.
+
+### Architecture Context
+
+Documents read:
+
+- `Docs/ENGINEERING_GUIDE.md`: settings and protocol changes require a prior
+  plan, portable behavior, scoped verification, a real Debug run, Startup
+  synchronization, and a result record. Release is out of scope unless
+  separately requested.
+- This settings productization plan: settings sections must represent cohesive
+  product domains; durable state cannot be owned by UI components; Lumos is an
+  established product term; advanced controls must not obscure ordinary user
+  tasks.
+
+### Current Diagnosis / Baseline
+
+Confirmed:
+
+- `CompanionConfig` currently owns `RpConfig`, so Companion and RP share the
+  same `director`, `maxBeats`, speech lookahead, and queue settings.
+- `prepare_rp_context` creates an RP-shaped context even for
+  `RpMode::Companion`.
+- `ConversationDirector::plan` hard-codes ordinary Companion targets: quiet
+  input gets one beat and ordinary banter generally gets two. Pace and
+  narration settings can alter the count even though those controls are
+  presented as RP direction.
+- `DialoguePromptContract` tells both surfaces to emit short RP beats. The
+  stream parser enforces only a maximum and accepts an early `finalBeat=true`,
+  so `maxBeats: 4` is not a four-beat target or minimum.
+- The only visible `回复长度` control edits `companion.roast.length`; it affects
+  timed proactive roast prompts, not direct user conversation.
+- Provider `max_tokens` is only a hard output ceiling. Raising it cannot make a
+  short reply expand.
+
+Inference to verify during implementation:
+
+- A dedicated Companion response plan with an explicit semantic target should
+  make story/explanation/continuation prompts reliably expand without making
+  acknowledgements and simple questions verbose.
+
+### Domain Model
+
+#### Companion
+
+Add a Companion-owned configuration object:
+
+```text
+companion.dialogue:
+  expansionBias: concise | balanced | rich
+```
+
+`balanced` is the default. Semantic interpretation is always active and is not
+exposed as a switch that can accidentally restore fixed-length behavior.
+
+The backend produces a typed plan before prompt assembly:
+
+```text
+CompanionResponsePlan
+  intent: acknowledge | fact | conversation | comfort | explanation |
+          story | brainstorm | continuation
+  depth: brief | standard | expanded | narrative
+  targetBeats: integer
+  minimumChineseChars: integer
+  preferredChineseChars: integer
+  maximumChineseChars: integer
+  completeness: answer | explain | tell_complete_arc | continue_previous
+  explicitUserLength: optional brief | detailed | exhaustive
+```
+
+Priority is deterministic:
+
+1. Explicit user wording (`一句话`, `简短`, `详细`, `展开`, `讲完整`,
+   `继续`, and equivalent Japanese/English expressions).
+2. Explicit continuation semantics in the current request.
+3. Turn intent and information shape.
+4. User expansion bias.
+5. Safety and provider ceilings.
+
+Relationship, mood, and time-of-day may change tone, warmth, and initiative;
+they must not silently shorten a direct user request. No additional LLM
+classifier request is allowed because it would regress latency.
+
+Initial semantic targets:
+
+| Intent | Balanced target | Expected behavior |
+|---|---:|---|
+| acknowledgement / simple fact | 1-2 beats, 20-100 Chinese chars | Answer directly |
+| ordinary conversation | 2-3 beats, 80-220 chars | Respond and naturally extend once |
+| comfort / advice | 2-4 beats, 120-320 chars | Address emotion before advice |
+| explanation / comparison / steps | 3-5 beats, 180-480 chars | Cover the requested reasoning |
+| story / travel memory | 4-6 beats, 280-800 chars | Give setup, development, and closure |
+| continuation / `再详细一点` | Inherit then expand one level | Continue without restarting |
+
+The ranges are prompt targets rather than UI character counters. A hard safety
+ceiling remains backend-owned.
+
+#### Roleplay
+
+Move RP configuration out of `CompanionConfig`:
+
+```text
+roleplay:
+  director:
+    pace
+    initiative
+    narration
+    perspective
+    allowUserActions
+  voiceEnabled
+  maxBeats
+  worldBookMaxEntries
+  worldBookMaxChars
+  styleExampleMax
+  speechLookahead
+  cardImportEnabled
+```
+
+During implementation, ownership was tightened further: TTS prewarm moved to
+`companion.prewarm_tts`, while the old user-facing `dialogueQueueCapacity` knob
+was removed and the bounded actor keeps its backend-owned capacity. Neither is
+an RP narrative setting.
+
+`RpDirectorSettings`, scene state, imported cards, alternatives, and RP beat
+budgets are used only when `surface_mode=roleplay`. They are configured inside
+the roleplay room, not in Lumos.
+
+RP also owns its own `voiceEnabled` state. The desktop Companion toolbar and
+the roleplay room no longer read or overwrite one shared voice preference;
+the central audio sink still enforces single playback ownership.
+
+No legacy alias from `companion.rp` is planned. The active config, embedded
+default, Startup config copies, Web types, and Rust schema move atomically. A
+stale `companion.rp` key must fail with an actionable schema/configuration
+message instead of silently controlling Companion behavior.
+
+The loader also stops probing the retired `runtime.yaml` and
+`runtime.config.yaml` names. `Config/setting.yaml` is the only runtime settings
+authority, so an outdated side file cannot silently resurrect the old schema.
+
+### Output And Prompt Separation
+
+The two surfaces may share low-level TTS transport and emotion/motion enums,
+but not a director, response policy, or wire parser.
+
+- Companion uses a dedicated versioned spoken-turn contract such as
+  `elaina.companion-beat.v1` containing spoken Chinese, configured speech text,
+  emotion, motion, sequence, and terminal state. It has no narration, scene
+  delta, branch, director, or imported-reference fields.
+- RP keeps an RP-specific contract and parser for narration, spoken dialogue,
+  action/environment presentation, scene delta, alternatives, and branches.
+- `prompt_builder` selects exactly one contract from the typed surface. A
+  Companion system prompt must contain no RP director, RP scene, RP beat budget,
+  narration density, or roleplay terminology.
+- Companion underfill is measured against `CompanionResponsePlan` and recorded
+  as structured diagnostics with the selected intent, target range, and actual
+  character count. The backend does not hide a second repair request after a
+  model has already emitted `finalBeat=true`: that would delay completion,
+  complicate spoken ordering, and make a supposedly finished reply continue
+  unexpectedly. Prompt targets and strict parsing remain the single-turn
+  authority; explicit `继续` naturally requests the continuation as a new turn.
+
+### Product Information Architecture
+
+#### Lumos
+
+Add an internal `日常交谈` view containing:
+
+- `对话展开倾向`: `偏精炼`, `自然平衡`, `偏丰富`.
+- A concise explanation that simple questions remain short while stories,
+  explanations, comfort, and explicit requests expand automatically.
+- Read-only examples showing how each semantic class behaves; do not expose
+  beat counts or character budgets as ordinary product controls.
+
+Keep proactive-interaction style/length separate and label it explicitly as
+`主动互动回复`, so it cannot be mistaken for direct conversation length.
+
+Remove RP pace, narration, perspective, `maxBeats`, world-book budgets, and RP
+session diagnostics from the Lumos interaction view.
+
+#### 星屑之忆 / 演绎篇章
+
+Add `篇章设置` beside the RP conversation/session UI. It owns:
+
+- Director initiative and pace.
+- Narration mode and perspective.
+- User-action policy.
+- RP-only voice enablement.
+- Beat and context budgets, with advanced values collapsed by default.
+- Effective session state and branch-specific information.
+
+Changing these controls updates the selected RP session/defaults only. It does
+not modify Companion configuration.
+
+### Affected Surfaces
+
+- `crates/core/src/infra/loader/config.rs` — split persisted Companion dialogue
+  and top-level Roleplay configuration; strict normalization.
+- `crates/core/src/domain/rp.rs` — retain RP-only domain types and remove
+  Companion defaults/branches.
+- New Companion dialogue-policy module under
+  `crates/core/src/service/dialogue/` — semantic planning and diagnostics.
+- `crates/core/src/service/dialogue/rp.rs` — RP-only preparation/director/parser.
+- `crates/core/src/service/dialogue/prompt_builder.rs` and
+  `prompt_contract.rs` — select independent Companion/RP contracts.
+- `crates/core/src/service/dialogue/service.rs` — surface dispatch, semantic
+  depth diagnostics, persistence, and event projection.
+- `Web/src/Service/tts.ts` and settings bindings — new schema and strict
+  round-trip behavior.
+- `Web/src/UI/Settings/SettingsTabLumosHub.tsx` and companion interaction
+  components — Lumos `日常交谈` controls; remove RP controls.
+- `Web/src/UI/RoleplayConversation.tsx` and the Stardust platform surface — RP
+  `篇章设置` ownership.
+- `Config/setting.yaml`, embedded defaults, and both Startup config copies —
+  atomic schema update with no compatibility alias.
+- Focused backend and Web contract checkers — prevent the domains from being
+  recombined.
+
+### Implementation Direction And Commit Cadence
+
+1. Introduce independent typed contracts without changing runtime behavior.
+   - Add `CompanionDialogueConfig`, `CompanionResponsePlan`, and a pure semantic
+     classification matrix with table-driven tests.
+   - Add a top-level `roleplay` config type while leaving current wiring in
+     place until the next checkpoint.
+   - Verification: focused Rust serialization/normalization and semantic-plan
+     unit tests; no full Tauri link.
+   - Commit checkpoint: update this record with evidence and commit before
+     wiring either surface.
+
+2. Split backend prompt, parser, and service ownership.
+   - Wire Companion to its semantic director and Companion output contract.
+   - Make `prepare_rp_context`, `ConversationDirector`, RP persistence, and RP
+     parser unreachable from Companion turns.
+   - Record bounded semantic-plan diagnostics without adding a hidden repair
+     model request after terminal output.
+   - Verification: mock-provider request-count tests, prompt snapshots, parser
+     tests, story/explanation/brief/continuation matrix, and cross-surface
+     negative tests.
+   - Commit checkpoint: update this record and commit the complete backend
+     boundary before changing product controls.
+
+3. Move product controls to their owning surfaces and migrate configuration.
+   - Lumos gains `日常交谈`; RP controls move to `演绎篇章 -> 篇章设置`.
+   - Atomically migrate current/default/Startup configuration and Web/Rust
+     schema. Reject stale `companion.rp`.
+   - Add a maintained checker that forbids RP controls in Lumos and Companion
+     length controls in the RP room.
+   - Verification: focused Web checker, TypeScript build, config round-trip,
+     missing/unknown/stale-key tests, and Settings save/reload tests.
+   - Commit checkpoint: update this record and commit after the UI and schema
+     are independently usable.
+
+4. Remove obsolete shared code and run the integrated acceptance matrix.
+   - Delete shared Companion branches from RP director/parser, misleading
+     `回复长度` wording, duplicate settings types, and stale tests.
+   - Verify normal dialogue, proactive roast, RP narration/dialogue, and TTS
+     independently.
+   - Run the full Web build, full Core test suite, and one final Debug Tauri
+     build only after all source changes are complete. Do not build Release.
+   - Run a background-silent Debug protocol smoke and record real response
+     plans/actual lengths for the acceptance prompts below.
+   - Synchronize only the verified Debug executable to repository `Startup`
+     and compare hashes.
+   - Commit checkpoint: update the final result record and commit before any
+     unrelated follow-up.
+
+### Acceptance Matrix
+
+Companion semantic behavior:
+
+| Input | Balanced expectation |
+|---|---|
+| `嗯` | One short natural acknowledgement |
+| `今天星期几？` | Direct answer without padding |
+| `为什么天空是蓝色的？请解释原理` | Structured explanation, not two short sentences |
+| `讲一个你旅行中遇到的完整故事` | Complete multi-beat story with an ending |
+| `继续，把刚才那段讲详细一点` | Continues the same subject without repeating the opening |
+| `一句话回答：你喜欢旅行吗？` | Explicit brief instruction wins |
+| `详细比较这两个方案，不要省略风险` | Explicit expanded instruction wins |
+
+Cross-surface isolation:
+
+- Changing RP pace/narration/max beats does not change the Companion prompt,
+  semantic plan, event schema, or output target.
+- Changing Companion expansion bias does not change RP prompt hashes, session
+  director state, branches, narration, or beat budget.
+- Companion events never contain narration/scene/branch fields.
+- RP events never read Companion expansion bias.
+- Proactive roast length changes only proactive output.
+- Provider `max_tokens` remains a ceiling and is not presented as reply style.
+
+Runtime quality:
+
+- No extra classifier LLM request on any turn.
+- Ordinary Companion content starts streaming after one final-generation
+  request. Underfill is recorded as structured diagnostics and never triggers
+  a hidden continuation request after `finalBeat`.
+- Incremental TTS receives only spoken Companion segments or RP utterances;
+  narration is never spoken by the desktop Companion path.
+- User-visible text, persisted history, and TTS preserve the same surface and
+  turn identity.
+
+### Verification Plan
+
+Focused backend checks:
+
+```text
+cargo test -p elaina-core companion_response_plan --lib
+cargo test -p elaina-core companion_prompt_contract --lib
+cargo test -p elaina-core roleplay_prompt_contract --lib
+cargo test -p elaina-core dialogue_surface_isolation --lib
+```
+
+Focused Web checks:
+
+```text
+node Web/scripts/check-settings-boundary.mjs
+node Web/scripts/check-companion-rp-separation.mjs
+npm --prefix Web run build
+```
+
+Final integrated gate:
+
+```text
+cargo test -p elaina-core --lib
+cargo build -p elaina-tauri
+git diff --check
+```
+
+Real-run evidence must record, without logging private prompt contents:
+
+- Input intent class, configured bias, target beat/character range, actual
+  beat/character count, request count, time to first visible beat, and whether
+  the result was under or over the semantic target.
+- Separate evidence for simple, explanatory, story, continuation, proactive,
+  and RP turns.
+- Exact Debug artifact and Startup SHA-256. Release must remain untouched.
+
+### Rollback / Risks
+
+- This is an intentional settings-schema break. Current/default/Startup config
+  must move atomically; partial rollout is forbidden.
+- A purely lexical semantic classifier can miss novel phrasing. Keep the rule
+  table small, multilingual, deterministic, observable, and biased toward the
+  user's explicit words; do not add a hidden second model request.
+- Strong length targets can create filler. Completeness and information shape
+  take precedence over character quotas; ranges are targets, not reasons to
+  repeat content.
+- Prompt targets remain advisory rather than hard padding quotas. Provider
+  underfill is observable but is not repaired after a terminal beat, avoiding
+  duplicate streamed text, tools, or TTS.
+- Splitting the output contract touches streaming, display, persistence, and
+  speech timing. Cross-surface identity tests are mandatory before Startup sync.
+
+### Result Record
+
+Changed:
+
+- Split the persisted schema into `companion.dialogue` and top-level
+  `roleplay`; stale `companion.rp` and retired runtime-file aliases fail closed.
+- Added a deterministic Companion semantic response planner, a spoken-only
+  `elaina.companion-beat.v1` parser/event path, and RP-only prompt/parser/store
+  ownership. The two surfaces no longer share director, narration, reply
+  length, voice enablement, or event decoding.
+- Added Lumos `日常交谈` controls for the semantic expansion tendency and an
+  independent `星屑之忆 -> 演绎篇章 -> 篇章设置` surface for RP pace, narration,
+  context budgets, imported references, and RP voice.
+- Migrated the authoritative, embedded, and two Startup setting copies. The
+  active setting uses balanced Companion expansion with two-beat speech
+  lookahead and independently enables RP voice.
+
+Verified:
+
+- `node Web/scripts/check-speech-playback-lifecycle.mjs`: passed.
+- `node Web/scripts/check-rp-presentation-routing.mjs`: passed.
+- `node Web/scripts/check-settings-lumos-boundary.mjs`: passed.
+- `npm run build` from `Web`: passed; TypeScript, maintained gates, and Vite
+  production output completed and refreshed `Web/dist` at 2026-08-09 10:27.
+- `cargo test -p elaina-core --lib`: 954 passed, 8 ignored, one stale prompt
+  snapshot failed. After updating that test to the Companion contract,
+  `cargo test -p elaina-core service::dialogue::prompt_builder::tests::memory_is_structured_as_untrusted_data_and_never_replayed_as_live_roles --lib`
+  passed. No runtime test failure remained.
+- `cargo build -p elaina-tauri`: passed in Debug.
+- `cargo fmt --all` and `git diff --check`: passed (Git reported only expected
+  LF-to-CRLF working-copy notices).
+
+Real-run result:
+
+- Ran the exact `target/debug/elaina-tauri.exe` in the background from
+  `E:\Elaina` on Windows. Bootstrap completed; DialogueEngine and
+  MultimodalEngine started; the authoritative migrated setting loaded.
+- Style-Bert capability prewarm succeeded, then the Japanese warm-up utterance
+  synthesized successfully. This run did not reproduce the former 30-second
+  readiness timeout.
+- No paid/provider dialogue acceptance prompts were sent during this smoke.
+  Semantic intent/range behavior is covered by deterministic Core tests and
+  production diagnostics; live provider output length remains model-dependent.
+
+Startup sync result:
+
+- Copied only `target/debug/elaina-tauri.exe` to repository
+  `Startup/elaina-tauri-debug.exe`.
+- Source and destination SHA-256 both equal
+  `FCF56048ECAA08A0BBA3BE052CA61422BFC8541A8CFE251A0593D6E6E128FCA6`;
+  destination size is 43,407,360 bytes.
+- Release was neither built nor replaced.
+
+Problems encountered:
+
+- The full Core run exposed one stale assertion that still searched for the RP
+  output heading in an ordinary Companion prompt. The product code had already
+  selected the correct contract; the assertion was updated and its exact test
+  passed.
+- The combined Web/Core command returned the Core test failure as its aggregate
+  exit code, so the successful Web result was confirmed from its refreshed
+  production artifact and the independently passing maintained Web gates.
+
+Remaining risks / follow-up:
+
+- Semantic length is deliberately an intent-aware target, not a guaranteed
+  character quota. Provider underfill is logged instead of adding a slower,
+  potentially repetitive repair request.
+- RP and Companion still share low-level audio transport and emotion/motion
+  primitives, but ownership is fenced by surface/session/turn and the product
+  controls remain independent.
+- This is an intentional schema break. Hand-edited installations that still
+  contain `companion.rp` must move it to top-level `roleplay`; the error message
+  is explicit and no compatibility shim is retained.
+
+Commit: proposed `feat(dialogue): separate companion semantics from roleplay`.
+
 ## Review Checklist
 
 For every PR or local change set:

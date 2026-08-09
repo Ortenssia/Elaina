@@ -124,7 +124,7 @@ export const parseRpBeatEvent = (event: ObjectEventEnvelope): ParsedRpBeatEvent 
     || !outerSessionId
     || outerSessionId !== sessionId
     || outerSurfaceMode !== mode
-    || (mode !== "companion" && mode !== "roleplay")
+    || mode !== "roleplay"
     || typeof narrationZh !== "string"
     || Array.from(narrationZh).length > 600
     || typeof speechZh !== "string"
@@ -152,7 +152,6 @@ export const parseRpBeatEvent = (event: ObjectEventEnvelope): ParsedRpBeatEvent 
   if (
     speechZhEmpty !== speechEmpty
     || (narrationEmpty && speechZhEmpty)
-    || (mode === "companion" && (!narrationEmpty || speechZhEmpty))
   ) {
     return null;
   }

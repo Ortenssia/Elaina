@@ -14,6 +14,8 @@ const navigationState = read("src/UI/Settings/useNavigationConfig.ts");
 const panel = read("src/UI/SettingsPanel.tsx");
 const general = read("src/UI/Settings/SettingsTabGeneral.tsx");
 const hub = read("src/UI/Settings/SettingsTabLumosHub.tsx");
+const companion = read("src/UI/Settings/SettingsTabCompanion.tsx");
+const roleplay = read("src/UI/RoleplayChapterSettings.tsx");
 const controller = read("src/Service/useSettingsController.ts");
 
 if (/\|\s*"(?:companion|status)"/.test(settingsTypes)) {
@@ -37,6 +39,15 @@ if (controller.includes("useSocialSettings") || panel.includes("SettingsSocialSe
 }
 if (existsSync(join(root, "src/Service/settings/socialSettings.ts"))) {
   fail("obsolete socialSettings.ts still exists");
+}
+if (!hub.includes('label: "日常交谈"') || !companion.includes("expansionBias")) {
+  fail("Lumos is missing the semantic daily-dialogue control");
+}
+if (/runtimeConfig\.roleplay|RpConfig|director/.test(companion)) {
+  fail("Lumos daily dialogue still owns dedicated RP state");
+}
+if (!roleplay.includes("config.roleplay") || !roleplay.includes("篇章设置")) {
+  fail("RP settings are not owned by the dedicated chapter surface");
 }
 
 console.log("settings/Lumos ownership checks passed");

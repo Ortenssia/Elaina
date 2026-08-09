@@ -320,13 +320,7 @@ export const useCompanionEventBridge = ({
     voiceEnabledRef.current = voiceEnabled;
     if (voiceEnabled) return;
     retireCompanionSpeech("voice_disabled");
-    if (roleplayPlaybackRef.current) {
-      const roleplay = roleplayPlaybackRef.current;
-      roleplayPlaybackRef.current = null;
-      void commandBus.cancelSpeech(roleplay.speechId, roleplay.turnId);
-    }
-    audio.stopAudio("voice_disabled", "roleplay");
-  }, [audio, retireCompanionSpeech, voiceEnabled]);
+  }, [retireCompanionSpeech, voiceEnabled]);
 
   useEffect(() => {
     if (sessionIdRef.current === sessionId) return;
@@ -459,7 +453,7 @@ export const useCompanionEventBridge = ({
         }
         return true;
       }
-      if (readAudioSurfaceOwner() !== "roleplay" || !voiceEnabledRef.current) {
+      if (readAudioSurfaceOwner() !== "roleplay") {
         void commandBus.cancelSpeech(speechId, turnId);
         return true;
       }

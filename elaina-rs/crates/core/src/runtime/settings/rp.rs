@@ -50,9 +50,9 @@ impl super::super::AppRuntime {
             })),
             "rp_import_character_card" => {
                 Some(payload_str(command, "session_id").and_then(|session_id| {
-                    if !self.config.companion.rp.card_import_enabled {
+                    if !self.config.roleplay.card_import_enabled {
                         return Err(AppError::PermissionDenied(
-                            "Character Card import is disabled by companion.rp.cardImportEnabled"
+                            "Character Card import is disabled by roleplay.cardImportEnabled"
                                 .into(),
                         ));
                     }

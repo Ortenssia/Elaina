@@ -16,14 +16,11 @@ import {
 } from "../Service/objectEvents";
 import { localizedMotionLabel } from "../Service/motionLabels";
 import {
-  readVoiceEnabledPreference,
-  subscribeVoiceEnabledPreference,
-} from "../Service/voicePreference";
-import {
   canonicalRoleplayAlternatives,
   DEFAULT_ROLEPLAY_SESSION_ID,
 } from "../Service/roleplaySession";
 import { claimRoleplayAudioSurface } from "../Service/audioSurfaceLease";
+import RoleplayChapterSettings from "./RoleplayChapterSettings";
 
 const TURN_TERMINAL_TIMEOUT_MS = 90_000;
 
@@ -144,7 +141,9 @@ export default function RoleplayConversation({
   const [cancelling, setCancelling] = useState(false);
   const [listenerReady, setListenerReady] = useState(false);
   const [error, setError] = useState("");
-  const [voiceEnabled, setVoiceEnabled] = useState(readVoiceEnabledPreference);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [roleplayConfigReady, setRoleplayConfigReady] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const activeTurnRef = useRef<string | null>(null);
   const audioTurnRef = useRef<string | null>(null);
   const activeSpeechRef = useRef<{ speechId: string; turnId: string } | null>(null);
@@ -159,6 +158,27 @@ export default function RoleplayConversation({
   const busy = sending || cancelling;
 
   useEffect(() => {
+    let active = true;
+    void commandBus.getRuntimeConfig()
+      .then((config) => {
+        if (!active) return;
+        setVoiceEnabled(config.roleplay.voiceEnabled);
+        setRoleplayConfigReady(true);
+      })
+      .catch((reason) => {
+        if (!active) return;
+        setError(`篇章配置读取失败：${String(reason)}`);
+        setRoleplayConfigReady(false);
+      });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!voiceEnabled) {
+      audioLeaseRef.current?.release();
+      audioLeaseRef.current = null;
+      return;
+    }
     const lease = claimRoleplayAudioSurface();
     audioLeaseRef.current = lease;
     const stopOnLeaseLoss = lease.subscribe((owned) => {
@@ -177,7 +197,7 @@ export default function RoleplayConversation({
       lease.release();
       if (audioLeaseRef.current === lease) audioLeaseRef.current = null;
     };
-  }, []);
+  }, [voiceEnabled]);
 
   useEffect(() => {
     voiceEnabledRef.current = voiceEnabled;
@@ -188,8 +208,6 @@ export default function RoleplayConversation({
       void commandBus.cancelSpeech(activeSpeech.speechId, activeSpeech.turnId);
     }
   }, [voiceEnabled]);
-
-  useEffect(() => subscribeVoiceEnabledPreference(setVoiceEnabled), []);
 
   useEffect(() => {
     onBusyChange?.(busy);
@@ -471,9 +489,9 @@ export default function RoleplayConversation({
 
   const submit = useCallback(() => {
     const text = input.trim();
-    if (!text || sending || !listenerReadyRef.current) return;
+    if (!text || sending || !listenerReadyRef.current || !roleplayConfigReady) return;
     const audioLease = audioLeaseRef.current;
-    if (!audioLease?.isOwner()) {
+    if (voiceEnabledRef.current && !audioLease?.isOwner()) {
       setError("演绎语音所有权尚未就绪，请稍后重试。");
       return;
     }
@@ -504,7 +522,7 @@ export default function RoleplayConversation({
           },
         },
       }, (turnId) => {
-        if (!audioLease.authorizeTurn(sessionId, turnId)) {
+        if (voiceEnabledRef.current && !audioLease?.authorizeTurn(sessionId, turnId)) {
           throw new Error("RP audio surface authorization was lost before dispatch");
         }
       });
@@ -540,7 +558,7 @@ export default function RoleplayConversation({
     void handle.completion.catch((reason) => {
       void settleTurn(handle.correlationId, `演绎请求失败：${String(reason)}`);
     });
-  }, [input, onBusyChange, sending, sessionId, settleTurn]);
+  }, [input, onBusyChange, roleplayConfigReady, sending, sessionId, settleTurn]);
 
   const scene = session?.scene ?? {};
   const location = sceneString(scene, "location");
@@ -558,20 +576,33 @@ export default function RoleplayConversation({
               旁白、台词与动作保持独立 · {voiceEnabled ? "语音开启" : "语音已关闭"}
             </div>
           </div>
-          <button
-            type="button"
-            disabled={loading || sending}
-            onClick={() => {
-              setLoading(true);
-              void refreshSession()
-                .catch((reason) => setError(`刷新失败：${String(reason)}`))
-                .finally(() => setLoading(false));
-            }}
-            className="rounded-lg border border-white/10 px-3 py-1.5 text-[11px] text-zinc-300 transition-colors hover:bg-white/5 disabled:opacity-40"
-          >
-            刷新篇章
-          </button>
+          <div className="flex shrink-0 gap-2">
+            <button type="button" disabled={sending} onClick={() => setSettingsOpen((open) => !open)} className="rounded-lg border border-violet-300/15 px-3 py-1.5 text-[11px] text-violet-200 transition-colors hover:bg-white/5 disabled:opacity-40">篇章设置</button>
+            <button
+              type="button"
+              disabled={loading || sending}
+              onClick={() => {
+                setLoading(true);
+                void refreshSession()
+                  .catch((reason) => setError(`刷新失败：${String(reason)}`))
+                  .finally(() => setLoading(false));
+              }}
+              className="rounded-lg border border-white/10 px-3 py-1.5 text-[11px] text-zinc-300 transition-colors hover:bg-white/5 disabled:opacity-40"
+            >
+              刷新篇章
+            </button>
+          </div>
         </div>
+
+        {settingsOpen ? (
+          <RoleplayChapterSettings
+            sessionId={sessionId}
+            session={session}
+            onSessionChange={setSession}
+            onConfigChange={(config) => setVoiceEnabled(config.voiceEnabled)}
+            onClose={() => setSettingsOpen(false)}
+          />
+        ) : null}
 
         <details
           data-rp-mobile-scene
@@ -644,7 +675,7 @@ export default function RoleplayConversation({
             <textarea
               rows={2}
               value={input}
-              disabled={sending || !listenerReady}
+              disabled={sending || !listenerReady || !roleplayConfigReady}
               onChange={(event) => setInput(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey) {
@@ -652,12 +683,12 @@ export default function RoleplayConversation({
                   submit();
                 }
               }}
-              placeholder={listenerReady ? "写下你在这段旅程中的言行…" : "正在连接演绎篇章…"}
+              placeholder={listenerReady && roleplayConfigReady ? "写下你在这段旅程中的言行…" : "正在连接演绎篇章…"}
               className="min-h-[58px] min-w-0 w-full flex-1 resize-none rounded-2xl border border-violet-300/15 bg-black/35 px-4 py-3 font-serif text-sm leading-6 text-zinc-100 outline-none transition focus:border-violet-300/35 focus:ring-2 focus:ring-violet-500/15 disabled:opacity-50"
             />
             <button
               type="button"
-              disabled={sending || !listenerReady || !input.trim()}
+              disabled={sending || !listenerReady || !roleplayConfigReady || !input.trim()}
               onClick={submit}
               className="h-[58px] w-full rounded-2xl bg-gradient-to-br from-violet-600 to-fuchsia-700 px-6 text-sm font-bold text-white shadow-[0_8px_24px_rgba(124,58,237,0.28)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto"
             >

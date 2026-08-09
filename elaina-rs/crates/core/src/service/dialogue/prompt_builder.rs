@@ -8,6 +8,7 @@ use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::loader::dialogue_prompts::{
     load_dialogue_prompt_catalog, DynamicStatePromptArgs,
 };
+use crate::service::dialogue::companion::{plan_companion_reply, CompanionReplyPlan};
 use crate::service::dialogue::prompt_contract::DialoguePromptContract;
 use crate::service::dialogue::rp::RpPreparedContext;
 
@@ -27,6 +28,7 @@ pub struct DialoguePrompt {
     pub messages: Vec<Value>,
     pub user_payload: String,
     pub mood: String,
+    pub companion_reply_plan: Option<CompanionReplyPlan>,
 }
 
 fn time_context_overrides(config: &RuntimeConfig) -> TimeContextOverrides<'_> {
@@ -84,8 +86,8 @@ pub fn build_dialogue_prompt_with_time_context(
 }
 
 /// Build the production dialogue prompt with a separately governed RP
-/// reference package. Existing callers that do not carry RP state keep using
-/// `build_dialogue_prompt` and receive the same fixed output protocol.
+/// reference package. Callers without RP state use the independent Companion
+/// spoken-beat contract.
 pub fn build_dialogue_prompt_with_rp(
     config: &RuntimeConfig,
     base_system_prompt: &str,
@@ -201,21 +203,22 @@ fn build_dialogue_prompt_with_time_context_and_rp(
     system_prompt.push_str(
         prompt_catalog.emotion_style(config.companion.effective_emotion_decoration_style()),
     );
-    let director = rp_context
-        .map(|context| &context.session.director)
-        .unwrap_or(&config.companion.rp.director);
-    let rp_mode = rp_context
-        .map(|context| context.turn.mode)
-        .unwrap_or(crate::domain::rp::RpMode::Companion);
-    let allow_scene_delta = rp_context.is_some_and(RpPreparedContext::allows_model_scene_delta);
-    DialoguePromptContract::for_turn(
-        &config.companion.rp,
-        director,
-        voice_lang,
-        rp_mode,
-        allow_scene_delta,
-    )
-    .append_to(&mut system_prompt);
+    let companion_reply_plan = if let Some(context) = rp_context {
+        DialoguePromptContract::for_roleplay(
+            &config.roleplay,
+            &context.session.director,
+            voice_lang,
+            context.allows_model_scene_delta(),
+        )
+        .append_to(&mut system_prompt);
+        None
+    } else {
+        let reply_plan =
+            plan_companion_reply(user_prompt, &config.companion.dialogue.expansion_bias);
+        DialoguePromptContract::for_companion(&reply_plan, voice_lang)
+            .append_to(&mut system_prompt);
+        Some(reply_plan)
+    };
 
     let messages = build_messages(&user_payload);
 
@@ -224,6 +227,7 @@ fn build_dialogue_prompt_with_time_context_and_rp(
         messages,
         user_payload,
         mood,
+        companion_reply_plan,
     }
 }
 
@@ -409,7 +413,7 @@ mod tests {
         assert_eq!(time_context.phase, TimePhase::Morning);
         assert_eq!(time_context.absence, AbsenceLevel::MultiDayAbsence);
         assert_eq!(prompt.user_payload, "你好");
-        assert!(prompt.system_prompt.contains("elaina.rp-beat.v1"));
+        assert!(prompt.system_prompt.contains("elaina.companion-beat.v1"));
         assert!(prompt.system_prompt.contains("newline-delimited JSON"));
         assert!(!prompt.system_prompt.contains("【JA】"));
     }
@@ -538,7 +542,7 @@ mod tests {
             .expect("untrusted boundary");
         let response_contract = prompt
             .system_prompt
-            .find("## 实时 RP Beat 输出协议 (CRITICAL)")
+            .find("## 桌宠交谈 Spoken Beat 输出协议 (CRITICAL)")
             .expect("response contract");
         assert!(boundary < response_contract);
     }
@@ -657,7 +661,7 @@ mod tests {
         };
         let context = crate::service::dialogue::rp::prepare_rp_context(
             &store,
-            &config.companion.rp,
+            &config.roleplay,
             "default",
             "turn-rp-prompt",
             "继续旅行。",
@@ -702,7 +706,7 @@ mod tests {
         };
         let context = crate::service::dialogue::rp::prepare_rp_context(
             &store,
-            &config.companion.rp,
+            &config.roleplay,
             "rp-isolated",
             "turn-isolated",
             "继续场景。",
@@ -781,7 +785,7 @@ mod tests {
             .expect("emotion-style catalog section");
         let response_contract = prompt
             .system_prompt
-            .find("## 实时 RP Beat 输出协议 (CRITICAL)")
+            .find("## 桌宠交谈 Spoken Beat 输出协议 (CRITICAL)")
             .expect("typed response contract");
         let tool_contract = prompt
             .system_prompt
@@ -796,7 +800,7 @@ mod tests {
         assert!(response_contract < tool_contract);
 
         let contract_text = &prompt.system_prompt[response_contract..tool_contract];
-        assert!(contract_text.contains("elaina.rp-beat.v1"));
+        assert!(contract_text.contains("elaina.companion-beat.v1"));
         assert!(contract_text.contains("finalBeat=true"));
         assert!(!contract_text.contains("【ZH】"));
         assert!(prompt.system_prompt.contains("当前心情: Normal"));

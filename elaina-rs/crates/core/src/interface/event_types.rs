@@ -31,10 +31,27 @@ pub struct RpBeatEvent {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionBeatEvent {
+    pub session_id: String,
+    pub turn_id: String,
+    pub schema_id: String,
+    pub sequence: u64,
+    pub spoken_zh: String,
+    pub speech: String,
+    pub speech_language: String,
+    pub emotion: String,
+    pub motion: String,
+    pub pause_after_ms: u32,
+    pub final_beat: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub enum DialogueEvent {
     MoodChanged { mood: String, intimacy: f64 },
     ActionChanged { action: String },
     RpBeat { beat: RpBeatEvent },
+    CompanionBeat { beat: CompanionBeatEvent },
     RpOutputFinalized { has_speech: bool },
     ZhToken { text: String },
     JaSentence { text: String },

@@ -45,6 +45,17 @@ pub(crate) fn mirror_dialogue_event(
             }),
             None,
         ),
+        DialogueEvent::CompanionBeat { beat } => (
+            "engine.dialogue",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "dialogue",
+                "event": "companion_beat",
+                "beat": beat,
+            }),
+            None,
+        ),
         DialogueEvent::RpOutputFinalized { has_speech } => (
             "engine.dialogue",
             EventKind::OutputDelta,

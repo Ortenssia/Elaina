@@ -20,7 +20,7 @@ import StatusTab from "../StatusTab";
 import { SettingsTabCompanion } from "./SettingsTabCompanion";
 import { SettingsTabLumos } from "./SettingsTabLumos";
 
-type LumosView = "mind" | "interaction" | "identity" | "voice";
+type LumosView = "mind" | "dialogue" | "identity" | "voice";
 
 interface SettingsTabLumosHubProps {
   developerMode: boolean;
@@ -52,7 +52,7 @@ const inputClass =
 
 const views: { id: LumosView; label: string; hint: string }[] = [
   { id: "mind", label: "心智与生命", hint: "环境、意图与内心" },
-  { id: "interaction", label: "互动与演绎", hint: "主动行为与 RP" },
+  { id: "dialogue", label: "日常交谈", hint: "语义长度与主动互动" },
   { id: "identity", label: "角色关系", hint: "旅行者档案与表达" },
   { id: "voice", label: "声音状态", hint: "关系状态与语音诊断" },
 ];
@@ -99,7 +99,7 @@ export function SettingsTabLumosHub(props: SettingsTabLumosHubProps) {
         />
       ) : null}
 
-      {view === "interaction" ? (
+      {view === "dialogue" ? (
         <SettingsTabCompanion
           runtimeConfig={runtimeConfig}
           onUpdateCompanion={props.onUpdateCompanion}

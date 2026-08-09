@@ -186,13 +186,12 @@ impl ProactiveTopicResearchConfig {
 #[serde(default, rename_all = "camelCase")]
 pub struct RpConfig {
     pub director: crate::domain::rp::RpDirectorSettings,
+    pub voice_enabled: bool,
     pub max_beats: usize,
     pub world_book_max_entries: usize,
     pub world_book_max_chars: usize,
     pub style_example_max: usize,
     pub speech_lookahead: usize,
-    pub prewarm_tts: bool,
-    pub dialogue_queue_capacity: usize,
     pub card_import_enabled: bool,
 }
 
@@ -200,13 +199,12 @@ impl Default for RpConfig {
     fn default() -> Self {
         Self {
             director: crate::domain::rp::RpDirectorSettings::default(),
+            voice_enabled: true,
             max_beats: 4,
             world_book_max_entries: 6,
             world_book_max_chars: 1800,
             style_example_max: 2,
             speech_lookahead: 2,
-            prewarm_tts: true,
-            dialogue_queue_capacity: 4,
             card_import_enabled: true,
         }
     }
@@ -220,7 +218,37 @@ impl RpConfig {
         self.world_book_max_chars = self.world_book_max_chars.clamp(0, 6000);
         self.style_example_max = self.style_example_max.clamp(0, 4);
         self.speech_lookahead = self.speech_lookahead.clamp(1, 3);
-        self.dialogue_queue_capacity = self.dialogue_queue_capacity.clamp(1, 16);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CompanionDialogueConfig {
+    /// A semantic tendency, not a fixed length. Explicit user wording and the
+    /// detected conversational intent always take precedence.
+    pub expansion_bias: String,
+    /// Number of already validated spoken beats allowed to synthesize ahead.
+    pub speech_lookahead: usize,
+}
+
+impl Default for CompanionDialogueConfig {
+    fn default() -> Self {
+        Self {
+            expansion_bias: "balanced".into(),
+            speech_lookahead: 2,
+        }
+    }
+}
+
+impl CompanionDialogueConfig {
+    pub fn normalize(&mut self) {
+        self.expansion_bias = match self.expansion_bias.trim() {
+            "concise" => "concise",
+            "rich" => "rich",
+            _ => "balanced",
+        }
+        .into();
+        self.speech_lookahead = self.speech_lookahead.clamp(1, 3);
     }
 }
 
@@ -285,9 +313,12 @@ pub struct CompanionConfig {
     /// Backing-store scale used by the Web Canvas mascot renderer.
     #[serde(default = "default_mascot_render_scale")]
     pub mascot_render_scale: f64,
-    /// Real-time role-play and sentence-first speech policy.
+    /// Daily desktop conversation semantics and sentence-first speech policy.
     #[serde(default)]
-    pub rp: RpConfig,
+    pub dialogue: CompanionDialogueConfig,
+    /// Preload the configured character voice during normal application boot.
+    #[serde(default = "default_true_bool")]
+    pub prewarm_tts: bool,
 }
 
 impl Default for CompanionConfig {
@@ -316,7 +347,8 @@ impl Default for CompanionConfig {
             emotion_decoration_style: Some("natural".into()),
             tts_cross_engine_fallback: true,
             mascot_render_scale: default_mascot_render_scale(),
-            rp: RpConfig::default(),
+            dialogue: CompanionDialogueConfig::default(),
+            prewarm_tts: true,
         }
     }
 }
@@ -428,6 +460,10 @@ pub struct RuntimeConfig {
     pub providers: HashMap<String, ProviderConfig>,
     #[serde(default)]
     pub companion: CompanionConfig,
+    /// Dedicated role-play policy. It is intentionally not nested beneath
+    /// Companion because the two surfaces have independent state and prompts.
+    #[serde(default)]
+    pub roleplay: RpConfig,
     #[serde(default)]
     pub traveler: TravelerConfig,
     #[serde(default)]
@@ -580,6 +616,8 @@ struct ConfigFile {
     #[serde(default)]
     companion: CompanionConfig,
     #[serde(default)]
+    roleplay: RpConfig,
+    #[serde(default)]
     reason_primary: Option<ModelRoute>,
     #[serde(default)]
     reason_backup: Option<ModelRoute>,
@@ -683,7 +721,8 @@ impl RuntimeConfig {
             provider.base_url = env_expand(&provider.base_url);
             provider.api_key = env_expand(&provider.api_key);
         }
-        self.companion.rp.normalize();
+        self.companion.dialogue.normalize();
+        self.roleplay.normalize();
     }
 }
 
@@ -715,6 +754,7 @@ impl ConfigFile {
             tts_backup: models.tts_backup.or(self.tts_backup),
             providers,
             companion: self.companion,
+            roleplay: self.roleplay,
             traveler: self.traveler,
             memory,
             lumos: LumosConfig::default(),
@@ -727,27 +767,38 @@ fn route_or_err(route: Option<ModelRoute>, name: &str) -> Result<ModelRoute> {
     route.ok_or_else(|| crate::AppError::Config(format!("Missing model route: {name}")))
 }
 
-/// Load RuntimeConfig from `Config/setting.yaml`, falling back to legacy files.
+/// Load RuntimeConfig from the single authoritative `Config/setting.yaml`.
 pub fn load_runtime_config(config_dir: &Path) -> Result<RuntimeConfig> {
-    let candidates = [
-        config_dir.join("setting.yaml"),
-        config_dir.join("runtime.yaml"),
-        config_dir.join("runtime.config.yaml"),
-    ];
-
-    for candidate in &candidates {
-        if candidate.exists() {
-            let content = std::fs::read_to_string(candidate)?;
-            let raw: ConfigFile = serde_yaml::from_str(&content)?;
-            let mut config = raw.into_runtime_config()?;
-            config.resolve();
-            return Ok(config);
-        }
+    let setting_path = config_dir.join("setting.yaml");
+    if !setting_path.exists() {
+        return Err(crate::AppError::Config(
+            "Config/setting.yaml does not exist".into(),
+        ));
     }
+    let content = std::fs::read_to_string(setting_path)?;
+    let document: serde_yaml::Value = serde_yaml::from_str(&content)?;
+    reject_stale_companion_rp(&document)?;
+    let raw: ConfigFile = serde_yaml::from_value(document)?;
+    let mut config = raw.into_runtime_config()?;
+    config.resolve();
+    Ok(config)
+}
 
-    Err(crate::AppError::Config(
-        "No config file found in Config/ directory".into(),
-    ))
+fn reject_stale_companion_rp(document: &serde_yaml::Value) -> Result<()> {
+    let Some(companion) = document
+        .as_mapping()
+        .and_then(|root| root.get(&serde_yaml::Value::String("companion".into())))
+        .and_then(serde_yaml::Value::as_mapping)
+    else {
+        return Ok(());
+    };
+    if companion.contains_key(&serde_yaml::Value::String("rp".into())) {
+        return Err(crate::AppError::Config(
+            "setting.yaml no longer accepts companion.rp; move that section to top-level roleplay"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Save RuntimeConfig to `Config/setting.yaml`
@@ -766,6 +817,7 @@ pub fn save_runtime_config(config: &RuntimeConfig) -> crate::Result<()> {
             "memory": config.memory,
         },
         "companion": config.companion,
+        "roleplay": config.roleplay,
         "traveler": config.traveler,
     });
     let yaml = serde_yaml::to_string(&doc).map_err(|e| crate::AppError::Config(e.to_string()))?;
@@ -816,21 +868,25 @@ companion:
   voice_thoughts: false
   window_size: 850x650
   linux_window_mode: desktop_overlay
-  rp:
-    director:
-      pace: natural
-      initiative: natural
-      narration: light
-      perspective: second_person
-      allowUserActions: false
-    maxBeats: 4
-    worldBookMaxEntries: 6
-    worldBookMaxChars: 1800
-    styleExampleMax: 2
+  dialogue:
+    expansionBias: balanced
     speechLookahead: 2
-    prewarmTts: true
-    dialogueQueueCapacity: 4
-    cardImportEnabled: true
+  prewarm_tts: true
+
+roleplay:
+  director:
+    pace: natural
+    initiative: natural
+    narration: light
+    perspective: second_person
+    allowUserActions: false
+  voiceEnabled: true
+  maxBeats: 4
+  worldBookMaxEntries: 6
+  worldBookMaxChars: 1800
+  styleExampleMax: 2
+  speechLookahead: 2
+  cardImportEnabled: true
 
 traveler:
   name: 旅行者
@@ -934,6 +990,7 @@ pub async fn save_runtime_config_vfs(
             "memory": config.memory,
         },
         "companion": config.companion,
+        "roleplay": config.roleplay,
         "traveler": config.traveler,
     });
     let yaml = serde_yaml::to_string(&doc).map_err(|e| crate::AppError::Config(e.to_string()))?;
@@ -1007,16 +1064,38 @@ mod tests {
     #[test]
     fn rp_config_uses_camel_case_and_clamps_realtime_limits() {
         let mut parsed: RpConfig =
-            serde_yaml::from_str("maxBeats: 99\nspeechLookahead: 0\ndialogueQueueCapacity: 99\n")
-                .unwrap();
+            serde_yaml::from_str("maxBeats: 99\nspeechLookahead: 0\n").unwrap();
         parsed.normalize();
         assert_eq!(parsed.max_beats, 8);
         assert_eq!(parsed.speech_lookahead, 1);
-        assert_eq!(parsed.dialogue_queue_capacity, 16);
         let wire = serde_json::to_value(parsed).unwrap();
         assert!(wire.get("defaultMode").is_none());
         assert!(wire.get("voiceNarration").is_none());
         assert_eq!(wire["speechLookahead"], 1);
+    }
+
+    #[test]
+    fn companion_dialogue_bias_is_normalized_without_becoming_a_fixed_length() {
+        let mut dialogue: CompanionDialogueConfig =
+            serde_yaml::from_str("expansionBias: verbose\nspeechLookahead: 9\n").unwrap();
+        dialogue.normalize();
+        assert_eq!(dialogue.expansion_bias, "balanced");
+        assert_eq!(dialogue.speech_lookahead, 3);
+    }
+
+    #[test]
+    fn stale_companion_rp_is_rejected_instead_of_silently_aliased() {
+        let stale: serde_yaml::Value =
+            serde_yaml::from_str("companion:\n  rp:\n    maxBeats: 4\nroleplay:\n  maxBeats: 6\n")
+                .unwrap();
+        let error = reject_stale_companion_rp(&stale).unwrap_err();
+        assert!(error.to_string().contains("companion.rp"));
+
+        let current: serde_yaml::Value = serde_yaml::from_str(
+            "companion:\n  dialogue:\n    expansionBias: rich\nroleplay:\n  maxBeats: 6\n",
+        )
+        .unwrap();
+        reject_stale_companion_rp(&current).unwrap();
     }
 
     #[test]

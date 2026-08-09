@@ -56,6 +56,7 @@ import {
 } from "../src/Service/dialogueDisplayLanguage.ts";
 import { patchProviderScopedModelRoute } from "../src/Service/settings/modelRoutePolicy.ts";
 import { applyObjectRuntimeEvent, createObjectRuntimeState } from "../src/Service/objectRuntimeState.ts";
+import { parseCompanionBeatEvent } from "../src/Service/companionBeatEvents.ts";
 import { matchRoleplayBeatEvent, parseRpBeatEvent } from "../src/Service/rpBeatEvents.ts";
 import { takeRoleplayAudioSegment } from "../src/Service/roleplayAudioEvents.ts";
 import {
@@ -241,29 +242,53 @@ const routedRpBeatEvent = (beat = {}, envelope = {}) => {
   };
 };
 
-const companionRpBeatEvent = routedRpBeatEvent({
-  mode: "companion",
-  narrationZh: "",
+const companionBeatEvent = (beat = {}, envelope = {}) => ({
+  id: "evt-companion-1",
+  source: "engine.dialogue",
+  kind: "output_delta",
+  status: "delta",
+  correlation_id: "turn-companion-1",
+  payload: {
+    domain: "dialogue",
+    event: "companion_beat",
+    session_id: "default",
+    surface_mode: "companion",
+    beat: {
+      schemaId: "elaina.companion-beat.v1",
+      sequence: 1,
+      sessionId: "default",
+      turnId: "turn-companion-1",
+      spokenZh: "你终于来了。",
+      speech: "やっと来ましたね。",
+      speechLanguage: "ja",
+      emotion: "Teasing",
+      motion: "smile_proud",
+      pauseAfterMs: 180,
+      finalBeat: true,
+      ...beat,
+    },
+  },
+  ...envelope,
 });
-const companionRpBeatEffect = applyObjectRuntimeEvent(
+const companionBeatEffect = applyObjectRuntimeEvent(
   createObjectRuntimeState(),
-  companionRpBeatEvent,
-  "roleplay.default",
+  companionBeatEvent(),
+  "default",
 );
-assert.equal(companionRpBeatEffect.zhText, "你终于来了。");
-assert.equal(companionRpBeatEffect.jaText, "やっと来ましたね。");
-assert.equal(companionRpBeatEffect.mood, "Teasing");
-assert.equal(companionRpBeatEffect.action, "smile_proud");
-assert.equal(companionRpBeatEffect.rpBeat?.beat.narrationZh, "");
-assert.deepEqual(companionRpBeatEffect.rpBeat?.route, {
-  sessionId: "roleplay.default",
-  turnId: "turn-rp-1",
-  mode: "companion",
+assert.equal(companionBeatEffect.zhText, "你终于来了。");
+assert.equal(companionBeatEffect.jaText, "やっと来ましたね。");
+assert.equal(companionBeatEffect.mood, "Teasing");
+assert.equal(companionBeatEffect.action, "smile_proud");
+assert.deepEqual(companionBeatEffect.companionBeat?.route, {
+  sessionId: "default",
+  turnId: "turn-companion-1",
 });
+assert.equal(parseCompanionBeatEvent(routedRpBeatEvent()), null);
+assert.equal(parseRpBeatEvent(companionBeatEvent()), null);
 assert.equal(
   applyObjectRuntimeEvent(
     createObjectRuntimeState(),
-    companionRpBeatEvent,
+    companionBeatEvent(),
     "companion.other",
   ).phase,
   "ignored",
@@ -278,7 +303,7 @@ const roleplayRpBeatEffect = applyObjectRuntimeEvent(
 );
 assert.equal(roleplayRpBeatEffect.phase, "ignored");
 assert.equal(roleplayRpBeatEffect.zhText, undefined);
-assert.equal(roleplayRpBeatEffect.rpBeat, undefined);
+assert.equal(roleplayRpBeatEffect.companionBeat, undefined);
 
 const narrationOnlyRpBeatEvent = routedRpBeatEvent({
   narrationZh: "夜风吹过空旷的街道。",
