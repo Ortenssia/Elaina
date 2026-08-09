@@ -34,9 +34,9 @@ Run this before processing a full source collection:
 ```
 
 The fixed suite extracts short anime and Drama-CD windows directly from `Raw/`
-and produces:
+and produces a flat listening surface for each window:
 
-- source, `vocals`, and residual stems;
+- `source.wav`, `vocals.wav`, and `background.wav` directly at the window root;
 - a separation manifest keyed by input hash and the complete profile;
 - proxy metrics for background attenuation, speech-level preservation, stem
   reconstruction, clipping, and residual energy;
@@ -45,8 +45,10 @@ and produces:
 - a text-only reasoning queue for potentially incomplete connective/topic
   endings.
 
-Proxy metrics do not replace listening. A separation route is promoted only
-after `source/vocals/residual` paired listening confirms that breath, fricatives,
+Reproducible model/hash cache entries stay under the suite-level internal
+`.separation-cache/` directory and are not exposed as listening paths. Proxy
+metrics do not replace listening. A separation route is promoted only after
+`source/vocals/background` paired listening confirms that breath, fricatives,
 whispers, and emotional delivery survive.
 
 ## 2. Separation Profiles

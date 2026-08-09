@@ -357,7 +357,7 @@ Correction commit: `docs(voice): narrow listening decision to audio quality`.
 
 ## 2026-08-09 Anime Cross-Profile Listening Candidate
 
-Status: Complete; pending human audio-quality acceptance.
+Status: Complete; rejected by human audio-quality acceptance.
 
 ### Scope
 
@@ -417,7 +417,121 @@ Status: Complete; pending human audio-quality acceptance.
   candidate is independently generated.
 - Human listening is still the gate for separated-vocal audio quality. Do not
   promote this anime route from proxy metrics or segmentation completion.
+- The user rejected this candidate because the separated voice has a strong
+  echo/reverberant character. Utterance-boundary quality remains unreviewed.
 
 Startup sync result: Not applicable.
 
 Commit: `docs(voice): record anime Drama-CD-profile comparison`.
+
+## 2026-08-09 Anime Pre-Separation Dereverberation Experiment
+
+Status: Complete; pending human audio-quality acceptance.
+
+### Scope
+
+- Generate a third fixed Anime listening candidate using the locally available
+  GPT-SoVITS UVR5 `onnx_dereverb_By_FoxJoy` model before Demucs separation.
+- Use the raw stereo evaluation window as the dereverberation input so the
+  model retains the spatial cues that were nearly collapsed in both rejected
+  Demucs vocal stems.
+- Route the dereverberated main output through the conservative `dramacd_hq`
+  Demucs profile, then through the existing segmentation stage.
+- Preserve both rejected candidates and keep audio-quality acceptance separate
+  from boundary acceptance.
+
+### Affected Surfaces And Compatibility
+
+- Generated ignored evaluation artifacts and this planning record only. No
+  source, model weight, runtime dependency, or production default changes.
+- Use the checked-in project-relative UVR5 model path and the existing
+  project-local GPT-SoVITS Python environment. ONNX Runtime currently exposes
+  CPU execution only, so the dereverberation pass may be slow.
+
+### Verification And Real Run
+
+- Run MDX-Net dereverberation on the fixed 60-second stereo Anime source and
+  preserve both main and removed/reverberant outputs.
+- Validate channel count, duration, finite samples, clipping ratio, and output
+  existence before passing the main output to Demucs.
+- Run the existing acceptance suite with `dramacd_hq`, validate separation and
+  segmentation manifests, and present only the final vocal stem for the next
+  human audio-quality decision.
+
+### Rollback, Startup, And Follow-Up
+
+- Rollback is removal of the new ignored experiment directory. Existing
+  rejected evidence remains unchanged.
+- Startup sync is not applicable; no Rust/Tauri or Startup executable changes.
+- The dereverberation model may remove breaths, fricatives, or emotional room
+  tone, and its use before music separation may confuse background material
+  with reverberation. Human listening remains mandatory.
+
+### Flat Listening Output Update
+
+Status: Complete.
+
+- Change the acceptance runner so every window exposes `source.wav`,
+  `vocals.wav`, and `background.wav` directly at the window root, with
+  `utterances/` as the only user-facing audio subdirectory.
+- Keep reproducible hash/profile caches under a suite-level internal
+  `.separation-cache/` directory rather than exposing model/stem/hash nesting
+  as the listening path.
+- Publish cached stems atomically, verify hashes after copying, and make the
+  listening sheet, metrics, and segmentation stages consume the flat paths.
+- Add a focused unit test for flat stem publishing, then run the complete voice
+  integrity suite and a real one-window cached acceptance smoke.
+- No path is hard-coded in production code; all destinations derive from the
+  caller-provided suite/window roots. Startup sync remains not applicable.
+
+### Result
+
+- Ran the local UVR5 `onnx_dereverb_By_FoxJoy` model on the fixed 60-second
+  stereo Anime window before Demucs. CPU inference completed in 89.203 seconds
+  and produced finite, unclipped, 44.1 kHz stereo main/removed outputs.
+- The dereverberation main and removed outputs reconstruct their input at
+  approximately -66.31 dB error. The main output then passed through
+  `dramacd_hq` Demucs in 27.916 seconds.
+- The final flat listening directory is
+  `Voice/Evaluation/cleaning/anime_dereverb_test/`. It exposes `source.wav`,
+  `dereverbed.wav`, `dereverb_removed.wav`, `vocals.wav`, `background.wav`, and
+  `utterances/` directly without model/hash/stem nesting.
+- Final `vocals.wav` is 60 seconds, stereo, finite, and unclipped. It differs
+  materially more from the rejected candidate than the one-shift/two-shift
+  comparison, but remains highly correlated; objective differences do not
+  establish that the audible echo is sufficiently reduced.
+- Segmentation completed with nine acoustic candidates, seven accepted rows,
+  two quarantines, 29.112 accepted seconds, and two text-review rows. Boundary
+  quality remains unreviewed.
+
+### Flat Output Implementation And Verification
+
+- Added atomic, hash-verified publishing of `vocals.wav` and `background.wav`
+  at each acceptance-window root. Metrics, listening sheets, and segmentation
+  now consume those flat paths.
+- Updated the voice-tool README so the flat listening surface and internal
+  cache boundary are explicit.
+- Moved reproducible Demucs cache output to a suite-level internal
+  `.separation-cache/` directory instead of exposing it below the listening
+  window.
+- `python -m unittest discover -s Tool/voice/tests -p "test_*.py" -v` passed
+  all 14 tests, including the new flat-publishing test. Python syntax
+  compilation passed for the changed runner and test file.
+- A real five-second acceptance smoke produced `source.wav`, `vocals.wav`, and
+  `background.wav` directly at the window root, pointed the report/listening
+  paths to those files, and created no legacy `separation/` directory under the
+  window. Temporary smoke artifacts were removed after verification.
+
+### Problems And Remaining Risk
+
+- ONNX Runtime exposed CPU execution only; requested CUDA and DirectML
+  providers were unavailable. This affects throughput, not artifact validity.
+- The new candidate still requires human listening for echo reduction, speech
+  naturalness, breath/fricative preservation, and musical artifacts. Do not
+  promote the dereverberation stage until it passes that gate.
+- The local MDX implementation warns about inefficient tensor construction;
+  optimize only if this route passes quality acceptance.
+
+Startup sync result: Not applicable.
+
+Commit: `feat(voice): publish flat listening stems`.

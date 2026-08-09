@@ -434,6 +434,31 @@ def write_utterance_listening_sheet(rows: list[dict], destination: Path) -> None
         writer.writerows(rows)
 
 
+def publish_listening_stems(
+    vocals: Path,
+    residual: Path,
+    window_dir: Path,
+) -> tuple[Path, Path]:
+    """Publish verified, flat listening paths while retaining internal caches."""
+    window_dir.mkdir(parents=True, exist_ok=True)
+    published = (
+        (vocals, window_dir / "vocals.wav"),
+        (residual, window_dir / "background.wav"),
+    )
+    for source, destination in published:
+        expected_hash = sha256_file(source)
+        temporary = destination.with_name(f".{destination.name}.publishing")
+        try:
+            shutil.copy2(source, temporary)
+            if sha256_file(temporary) != expected_hash:
+                raise RuntimeError(f"published stem hash mismatch: {destination}")
+            temporary.replace(destination)
+        finally:
+            if temporary.exists():
+                temporary.unlink()
+    return published[0][1], published[1][1]
+
+
 def run_suite(
     windows_path: Path,
     output_root: Path,
@@ -487,10 +512,15 @@ def run_suite(
             started = time.perf_counter()
             vocals, residual, manifest = separate_audio(
                 source_path,
-                window_dir / "separation",
+                suite_dir / ".separation-cache" / window["id"],
                 profile,
                 model_cache_dir=DEMUCS_MODEL_DIR,
                 hf_cache_dir=HF_MODEL_DIR,
+            )
+            vocals, residual = publish_listening_stems(
+                vocals,
+                residual,
+                window_dir,
             )
             row["separation_runtime_seconds"] = round(time.perf_counter() - started, 3)
             row["separation_manifest"] = str(manifest.resolve())

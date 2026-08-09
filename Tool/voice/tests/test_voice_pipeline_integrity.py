@@ -316,6 +316,33 @@ class CleaningAcceptanceTests(unittest.TestCase):
             reconstruction_db = report["reconstruction_error_db"]
             self.assertTrue(reconstruction_db is None or reconstruction_db < -120.0)
 
+    def test_listening_stems_are_published_at_window_root(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            cache = root / "cache" / "model" / "hash" / "stem"
+            cache.mkdir(parents=True)
+            vocals = cache / "vocals.wav"
+            residual = cache / "no_vocals.wav"
+            vocals.write_bytes(b"vocal-stem")
+            residual.write_bytes(b"background-stem")
+
+            published_vocals, published_background = (
+                cleaning_acceptance.publish_listening_stems(
+                    vocals,
+                    residual,
+                    root / "window",
+                )
+            )
+
+            self.assertEqual(root / "window" / "vocals.wav", published_vocals)
+            self.assertEqual(
+                root / "window" / "background.wav", published_background
+            )
+            self.assertEqual(vocals.read_bytes(), published_vocals.read_bytes())
+            self.assertEqual(
+                residual.read_bytes(), published_background.read_bytes()
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
