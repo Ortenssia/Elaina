@@ -313,3 +313,40 @@ Not applicable. No Rust/Tauri or repository Startup executable changed.
   produced.
 
 Commit: `feat(voice): rebuild separation and utterance cleaning pipeline`.
+
+## 2026-08-09 Human Listening Acceptance Follow-Up
+
+Status: Complete.
+
+### Scope And Decision
+
+- Record the user's audible acceptance of the fixed cleaning-suite candidates.
+- The `dramacd_ep01_context_0015` output is acceptable for continued cleaning
+  with the current conservative `dramacd_hq` separation and utterance-boundary
+  route.
+- The other paired candidate, `anime_ep01_context_0060`, is not acceptable and
+  must not be promoted to a full-corpus run with the current `anime_hq`
+  parameters.
+- This decision establishes usability, not superiority over raw audio. No
+  numeric listening scores or failure cause are inferred from the brief human
+  feedback.
+
+### Evidence And Verification
+
+- Stored per-window human acceptance records beside the ignored evaluation
+  artifacts under `Voice/Evaluation/cleaning/cleaning-ab7a1fe1002e/`.
+- Confirmed that the Drama-CD result contains the separated vocal/residual
+  evidence and utterance output covered by the acceptance decision.
+- Confirmed that the rejected anime result remains evaluation-only and is not
+  promoted by changing defaults or starting a corpus run.
+- Startup sync is not applicable; no Rust/Tauri or Startup executable changed.
+
+### Follow-Up
+
+- Continue the Drama-CD cleaning route with the current conservative profile.
+- Diagnose the anime rejection with a focused listening rubric covering vocal
+  damage, residual background/music, and utterance-boundary errors before
+  tuning separation or segmentation. Proxy attenuation alone is not sufficient
+  to promote that route.
+
+Commit: `docs(voice): record cleaning listening decision`.
