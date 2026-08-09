@@ -538,10 +538,16 @@ impl AppRuntime {
         let is_system_source =
             command.source.starts_with("system.") || command.source == "runtime.elaina";
 
+        // Preserve a positive, explicit ACL decision. `decision.allowed` alone
+        // is not sufficient here because unprotected/custom command kinds are
+        // default-open; those must still require a ledger grant when their
+        // target capability says `requires_grant`.
+        let statically_allowed = decision.protected && decision.allowed;
+
         // ── requires_grant: deny-by-default ──────────────────────
         if requires_grant {
             decision.protected = true;
-            if !is_system_source {
+            if !is_system_source && !statically_allowed {
                 // Deny now; the SecurityGrant lookup in
                 // authorize_command_with_audit may override this.
                 decision.allowed = false;

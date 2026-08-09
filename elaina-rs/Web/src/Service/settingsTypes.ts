@@ -7,13 +7,28 @@ export type SettingsTab =
   | "models"
   | "providers"
   | "preferences"
-  | "companion"
-  | "status"
   | "wardrobe"
   | "memory"
   | "security"
   | "extensions"
   | "social";
+
+export const SETTINGS_TAB_KEYS: readonly SettingsTab[] = [
+  "coding",
+  "life",
+  "system",
+  "models",
+  "providers",
+  "preferences",
+  "wardrobe",
+  "memory",
+  "security",
+  "extensions",
+  "social",
+];
+
+export const isSettingsTab = (value: unknown): value is SettingsTab =>
+  typeof value === "string" && SETTINGS_TAB_KEYS.includes(value as SettingsTab);
 
 export type RouteKey =
   | "reason_primary"

@@ -14,7 +14,6 @@ import { useMemorySettings } from "./settings/memorySettings";
 import { useModelSettings, MODEL_PRESETS } from "./settings/modelSettings";
 import { useProviderSettings } from "./settings/providerSettings";
 import { useSecuritySettings } from "./settings/securitySettings";
-import { useSocialSettings } from "./settings/socialSettings";
 import { useSystemSettings } from "./settings/systemSettings";
 import type { UseSettingsControllerParams } from "./settings/settingsControllerTypes";
 import { useTtsServiceSettings } from "./settings/ttsServiceSettings";
@@ -98,11 +97,6 @@ export const useSettingsController = ({
     showSystemNotice,
   });
 
-  const social = useSocialSettings({
-    setRuntimeConfig,
-    showSystemNotice,
-  });
-
   const codingAgent = useCodingAgentSettings({
     platformCompatibility,
     showSystemNotice,
@@ -114,6 +108,7 @@ export const useSettingsController = ({
   });
 
   const lumos = useLumosSettings({
+    setRuntimeConfig,
     showSystemNotice,
   });
 
@@ -348,7 +343,6 @@ export const useSettingsController = ({
     memory,
     security,
     appearance,
-    social,
     codingAgent,
     system,
     lumos,

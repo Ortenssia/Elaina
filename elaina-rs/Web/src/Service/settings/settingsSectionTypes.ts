@@ -135,17 +135,6 @@ export interface SettingsAppearanceSection {
   discardProfileDraft: () => void;
 }
 
-// ── Social Section ──────────────────────────────────────────────────
-
-export interface SettingsSocialSection {
-  updateCompanion: (patch: Partial<CompanionConfig>) => void;
-  updateRoast: (patch: Partial<CompanionConfig["roast"]>) => void;
-  /** Active scoped visual-roast grant state (single source of truth). */
-  visualRoastGrant: ProactiveVisualRoastGrantState | null;
-  toggleVisualRoastGrant: (enabled: boolean) => void;
-  updateProactiveTopicResearch: (mode: ProactiveTopicResearchMode) => void;
-}
-
 // ── Coding Agent Section ────────────────────────────────────────────
 
 export interface SettingsCodingAgentSection {
@@ -204,4 +193,9 @@ export interface SettingsLumosSection {
   setEnvironmentState: import("react").Dispatch<import("react").SetStateAction<EnvironmentStateSnapshot | null>>;
   load: () => Promise<void>;
   handleSetEnvironmentPermission: (granted: boolean) => Promise<void>;
+  updateCompanion: (patch: Partial<CompanionConfig>) => void;
+  updateRoast: (patch: Partial<CompanionConfig["roast"]>) => void;
+  visualRoastGrant: ProactiveVisualRoastGrantState | null;
+  toggleVisualRoastGrant: (enabled: boolean) => void;
+  updateProactiveTopicResearch: (mode: ProactiveTopicResearchMode) => void;
 }

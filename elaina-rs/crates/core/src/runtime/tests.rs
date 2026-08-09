@@ -3166,7 +3166,7 @@ async fn proactive_visual_roast_capture_denied_without_grant() {
 }
 
 #[tokio::test]
-async fn ui_frontend_cannot_bypass_a_required_grant() {
+async fn ui_frontend_explicit_desktop_capture_acl_is_preserved() {
     let (runtime, _rx) = test_runtime();
     let probe = Arc::new(DesktopCaptureProbe::new());
     runtime.registry.register_capability(probe.clone()).unwrap();
@@ -3181,8 +3181,58 @@ async fn ui_frontend_cannot_bypass_a_required_grant() {
 
     let result = runtime.dispatch(command).await.unwrap();
     assert!(
+        result.ok,
+        "the built-in UI desktop-capture ACL must survive metadata policy"
+    );
+    assert!(probe.seen_payload().is_some());
+}
+
+#[tokio::test]
+async fn ui_frontend_explicit_camera_capture_acl_is_preserved() {
+    let (runtime, _rx) = test_runtime();
+    let mut probe = SecurityContextProbe::new();
+    probe.descriptor.extra = serde_json::json!({
+        "sensitivity": "dangerous",
+        "agent_usable": false,
+        "requires_grant": true,
+    });
+    let probe = Arc::new(probe);
+    runtime.registry.register_capability(probe.clone()).unwrap();
+
+    let command = AppCommand::new(
+        "cmd_ui_camera_without_ledger_grant",
+        "ui.frontend",
+        "capability.camera_capture",
+        CommandKind::CameraCapture,
+    );
+
+    let result = runtime.dispatch(command).await.unwrap();
+    assert!(
+        result.ok,
+        "the built-in UI camera-capture ACL must survive metadata policy"
+    );
+    assert!(probe.seen_security().is_some());
+}
+
+#[tokio::test]
+async fn ui_frontend_unlisted_command_kind_still_requires_grant() {
+    let (runtime, _rx) = test_runtime();
+    let mut probe = DesktopCaptureProbe::new();
+    probe.descriptor.kind = CapabilityKind::Custom("desktop_probe".into());
+    let probe = Arc::new(probe);
+    runtime.registry.register_capability(probe.clone()).unwrap();
+
+    let command = AppCommand::new(
+        "cmd_ui_unlisted_capture",
+        "ui.frontend",
+        "capability.desktop_capture",
+        CommandKind::Custom("desktop_probe".into()),
+    );
+
+    let result = runtime.dispatch(command).await.unwrap();
+    assert!(
         !result.ok,
-        "UI-originated dangerous commands require a grant"
+        "default-open custom command kinds must not count as a static ACL allow"
     );
     assert!(probe.seen_payload().is_none());
 }

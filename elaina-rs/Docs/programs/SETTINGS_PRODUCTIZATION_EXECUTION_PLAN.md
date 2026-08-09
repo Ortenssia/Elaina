@@ -1368,6 +1368,213 @@ Remaining risks/follow-up:
 
 Commit: `fix(settings): restore usable layout and footer actions`.
 
+## Follow-up: Lumos Ownership And Vision Authorization Repair (2026-08-09)
+
+Status: in progress.
+
+### Scope
+
+- Restore manual desktop vision after the capability metadata layer began
+  overriding the explicit `ui.frontend` desktop-capture ACL with an unrelated
+  grant requirement.
+- Replace the four overlapping Settings destinations (`随心互动`, `Lumos`,
+  `发声状态`, and `旅伴守则`) with two explicit product domains:
+  - `Lumos`: character state, relationship, expression, proactive behavior,
+    roleplay policy, perception, and speech-service state.
+  - `应用设置`: traveler/application preferences such as display language,
+    subtitles, microphone behavior, window behavior, rendering quality, alarm
+    audio, session selection, and navigation layout.
+- Remove the obsolete public `companion` and `status` tab identities instead
+  of retaining hidden compatibility routes.
+- Split character/persona controls out of the former general/preferences god
+  component and give the Lumos surface one composed ownership boundary.
+
+### Confirmed Diagnosis
+
+- The active security ledger records three denied manual desktop-capture
+  commands on 2026-08-09. All were `ui.frontend ->
+  capability.desktop_capture` and failed with `requires an explicit security
+  grant` before vision analysis began.
+- `SecurityGuard` explicitly authorizes `ui.frontend` for
+  `DesktopCapture`, but `AppRuntime::apply_capability_metadata_policy` treats
+  only `system.*` and `runtime.elaina` as statically trusted. It therefore
+  overwrites a positive ACL decision for built-in UI capture.
+- The metadata-policy comment promises that statically allowed sources bypass
+  `requires_grant`; the implementation does not preserve that distinction.
+- Settings navigation currently exposes four separate tabs for one character
+  domain. `SettingsTabCompanion` mixes RP policy and proactive behavior,
+  `StatusTab` mixes character state with TTS diagnostics, and the preferences
+  branch of `SettingsTabGeneral` mixes character/persona controls with product
+  presentation and window settings.
+
+### Affected Surfaces
+
+- `crates/core/src/runtime/mod.rs`
+- `crates/core/src/runtime/tests.rs`
+- `Web/src/Service/settingsTypes.ts`
+- `Web/src/Service/settings/settingsSectionTypes.ts`
+- `Web/src/Service/settings/lumosSettings.ts`
+- `Web/src/Service/settings/socialSettings.ts` (retire)
+- `Web/src/Service/useSettingsController.ts`
+- `Web/src/UI/Settings/settingsNavigation.ts`
+- `Web/src/UI/Settings/useNavigationConfig.ts`
+- `Web/src/UI/SettingsPanel.tsx`
+- `Web/src/UI/Settings/SettingsTabGeneral.tsx`
+- `Web/src/UI/Settings/SettingsTabCompanion.tsx`
+- `Web/src/UI/Settings/SettingsTabLumos.tsx`
+- `Web/src/UI/StatusTab.tsx`
+- New focused Lumos/application settings composition components and a
+  maintained Settings-boundary checker.
+
+### Path / OS Compatibility
+
+- No production filesystem path changes are planned.
+- The desktop-capture authorization repair is platform-neutral and preserves
+  the existing Windows/Linux capture implementations.
+- The Settings change is React/domain composition only; stored navigation is
+  normalized against the current tab set so removed tabs cannot reappear.
+
+### Implementation Steps
+
+1. Preserve positive explicit ACL decisions when applying `requires_grant`
+   metadata, while keeping default-open custom commands, plugins, agents, and
+   dangerous capabilities fail-closed.
+2. Add regression tests for built-in UI desktop/camera capture, unlisted UI
+   sources, agent sources, and explicit grants.
+3. Remove `companion` and `status` from the public Settings tab contract and
+   sanitize custom navigation against the remaining canonical tabs.
+4. Extend the Lumos section ownership with companion behavior, scoped visual
+   grant, RP policy, character relationship/expression controls, and TTS status.
+5. Reduce the `SettingsTabGeneral` preferences branch to software-only
+   controls; keep traveler persona and character expression rules inside
+   Lumos. A physical file split is optional and must not create another public
+   settings domain.
+6. Add a focused static checker that rejects reintroducing the retired tabs or
+   character controls into application settings.
+
+### Verification
+
+- Focused Rust authorization tests for the capability metadata policy.
+- Focused Settings/Lumos checker.
+- `npm --prefix Web run build` after all frontend edits.
+- `cargo test -p elaina-core --lib` and one final Debug
+  `cargo build -p elaina-tauri` after both slices are complete.
+- Background-silent Debug smoke using the exact built artifact.
+- Query the security audit ledger after a protocol-level desktop-capture smoke
+  where feasible; otherwise record that live capture requires foreground
+  acceptance.
+
+### Real-run Plan
+
+- Launch only the final Debug artifact in the background and verify bootstrap,
+  Settings load, and clean shutdown.
+- Manual visual acceptance remains required for actually clicking desktop
+  vision and inspecting the two-tab information architecture because the
+  background standard cannot infer pixels or user-perceived layout.
+
+### Startup Sync Plan
+
+- After the final Debug build and smoke pass, synchronize only
+  `target/debug/elaina-tauri.exe` to the repository-root
+  `Startup/elaina-tauri-debug.exe` and verify the hashes.
+- Do not build, replace, or synchronize any Release artifact.
+
+### Rollback / Follow-up Risks
+
+- Grant policy must distinguish an explicit ACL allow from an unprotected
+  default allow; treating every positive base decision as static trust would
+  reopen custom capability bypasses.
+- Existing customized navigation may contain removed tabs; normalization must
+  remove them without restoring a legacy route.
+- Lumos is already a dense diagnostic surface. The combined UI must use
+  internal sub-navigation/composition rather than concatenate four long pages.
+- The backend `CompanionConfig` storage schema remains unchanged in this slice;
+  frontend ownership and presentation become coherent without a risky YAML
+  migration. A later schema split should be driven by runtime ownership, not UI
+  labels.
+
+### Result Record
+
+Changed:
+
+- Fixed capability metadata authorization so an explicit positive ACL decision
+  remains authoritative for a `requires_grant` capability. Default-open custom
+  commands are deliberately not treated as statically trusted.
+- Added positive desktop/camera UI capture regressions plus a negative unlisted
+  custom-command regression. Existing plugin, agent, scoped-grant, and revoke
+  tests remain in the full core suite.
+- Removed `companion` and `status` from the public Settings tab contract. The
+  former `随心互动` and `发声状态` pages are now internal Lumos views rather
+  than peer settings domains.
+- Added `SettingsTabLumosHub` with internal `心智与生命`, `互动与演绎`,
+  `角色关系`, and `声音状态` views. Traveler profile, character expression,
+  proactive behavior, RP policy, relationship state, and speech diagnostics
+  now share Lumos ownership.
+- Renamed the software-owned preferences surface to `星仪调律`, following the
+  product vocabulary review. It now contains input/display languages, TTS
+  fallback, alarm/session/render settings, window behavior, and navigation.
+  Character persona, emotion style, inner-voice behavior, and the duplicate
+  manual skin path were removed from that surface.
+- Folded the misnamed `socialSettings` companion controller into
+  `lumosSettings` and deleted the obsolete module and section interface.
+- Added canonical Settings tab keys, custom-navigation sanitization, and a
+  build-enforced `check:settings-boundary` gate.
+
+Verified:
+
+- `npm --prefix Web run build`: passed. TypeScript, every existing Web gate,
+  the new Settings/Lumos boundary gate, and Vite production build completed;
+  145 modules transformed.
+- `cargo test -p elaina-core --lib`: passed with 939 passed, 0 failed, and 8
+  ignored.
+- `cargo test -p elaina-core ui_frontend_explicit_ --lib`: passed 2/2 after
+  adding the explicit camera regression.
+- `cargo build -p elaina-tauri`: passed in the Debug profile.
+- `git diff --check`: passed; only the repository's CRLF conversion warnings
+  were emitted.
+- No Release build, test, artifact replacement, or synchronization occurred.
+
+Real-run result:
+
+- Launched the exact `target/debug/elaina-tauri.exe` hidden from `E:\Elaina`,
+  observed it alive after eight seconds, then stopped only that process.
+- This proves Debug bootstrap/lifecycle health, not pixels, live-provider
+  quality, or the physical desktop-capture click. Manual acceptance should
+  confirm that `魔女视野` no longer reports a review denial and inspect the
+  Lumos/星仪 information architecture.
+
+Startup sync result:
+
+- Synchronized only `target/debug/elaina-tauri.exe` to
+  `E:\Elaina\Startup\elaina-tauri-debug.exe`.
+- Source and Startup SHA-256 both equal
+  `4AED8AB1975F891E1594D0C711E24E225FAA44670183CCBE79360C94EB86C716`.
+- The synchronized Startup Debug artifact also remained alive for a bounded
+  hidden smoke and was then cleanly stopped. The Release artifact was untouched.
+
+Problems encountered:
+
+- The first Web build found one stale `settingsController.social` read in the
+  main window's proactive-vision wiring. It was moved to the Lumos controller;
+  the subsequent full build passed.
+- The initial software-surface label `应用设置` did not match the product's
+  vocabulary. It was replaced with the reviewed `星仪调律` name before final
+  verification.
+
+Remaining risks / follow-up:
+
+- Background-silent verification cannot inspect the rendered hierarchy or
+  click the actual vision button; those two visual interactions remain manual
+  acceptance items.
+- The persisted backend `CompanionConfig` is still flat. The UI/controller
+  ownership is now coherent, but a future storage-schema split should be a
+  separately migrated contract rather than an alias layer.
+- `SettingsTabGeneral` still renders three software/model branches in one file;
+  its preferences branch is now domain-clean and guarded, so a later physical
+  split is maintenance work rather than a correctness dependency.
+
+Commit: `fix(settings): restore vision and consolidate lumos controls`.
+
 ## Review Checklist
 
 For every PR or local change set:

@@ -424,7 +424,7 @@ function MainWindow() {
     speakText: companionVoice.speakText,
     settingsOpen: showSettings,
     mediaBusy,
-    visualRoastGrant: settingsController.social.visualRoastGrant,
+    visualRoastGrant: settingsController.lumos.visualRoastGrant,
     showNotice: showSystemNotice,
     setCaptureSuppressed: setCompanionCaptureSuppressed,
     submitUserPrompt,

@@ -1,21 +1,18 @@
 import React from "react";
 import {
   INTERACTION_LANGUAGE_OPTIONS,
-  EMOTION_DECORATION_STYLE_OPTIONS,
   isGptSovitsProvider,
   parseGptSovitsModel,
   joinGptSovitsModel,
   gptWeightOptions,
   sovitsWeightOptions,
   normalizeTtsProvider,
-  normalizeEmotionDecorationStyle,
   normalizeMascotRenderScale,
   ttsProviderLookupKeys,
   type RuntimeConfig,
   type ModelRoute,
   type ProviderConfig,
   type CompanionConfig,
-  type TravelerConfig,
   type TtsActivationState,
   type TtsModelCatalogEntry,
   type TtsProviderMatrixEntry,
@@ -40,7 +37,6 @@ interface SettingsTabGeneralProps {
   onRenameProvider: (oldName: string, newName: string) => void;
   onFetchModels: (name: string, baseUrl: string, apiKey: string) => void;
   onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
-  onUpdateTraveler: (patch: Partial<TravelerConfig>) => void;
   getTtsCatalogEntry: (provider: string) => import("../../Service/tts").TtsModelCatalogEntry | undefined;
   onActivateTtsProvider: (provider: string, model: string, language: string) => void;
   ttsActivationState: TtsActivationState | null;
@@ -572,7 +568,6 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   onRenameProvider,
   onFetchModels,
   onUpdateCompanion,
-  onUpdateTraveler,
   getTtsCatalogEntry,
   onActivateTtsProvider,
   ttsActivationState,
@@ -938,36 +933,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
       {settingsTab === "preferences" && runtimeConfig && (
         <div className="flex flex-col gap-3 text-xs">
           <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5 flex flex-col gap-3">
-            <div className="text-xs font-bold text-[var(--elaina-text-main)] border-b border-[var(--elaina-border-glass)] pb-2">用户身份与档案</div>
-            <div className="flex flex-col gap-3">
-              <label className="min-w-0">
-                <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
-                  您的称呼 (Name)
-                </span>
-                <input
-                  type="text"
-                  value={runtimeConfig.traveler?.name || "旅行者"}
-                  onChange={(e) => onUpdateTraveler({ name: e.target.value })}
-                  className={modelInputClass}
-                  placeholder="例如：旅行者、某位魔法使"
-                />
-              </label>
-              <label className="min-w-0">
-                <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
-                  核心人设与档案 (Persona)
-                </span>
-                <textarea
-                  value={runtimeConfig.traveler?.persona || ""}
-                  onChange={(e) => onUpdateTraveler({ persona: e.target.value })}
-                  className={`${modelInputClass} resize-y min-h-[60px]`}
-                  placeholder="这段文本将始终注入到她的记忆深处。尽量简短精炼。"
-                />
-              </label>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5 flex flex-col gap-3">
-            <div className="text-xs font-bold text-[var(--elaina-text-main)] border-b border-[var(--elaina-border-glass)] pb-2">语音与交互</div>
+            <div className="text-xs font-bold text-[var(--elaina-text-main)] border-b border-[var(--elaina-border-glass)] pb-2">输入与回应</div>
             <div className="grid grid-cols-[minmax(80px,auto)_1fr] gap-2.5 items-center">
               <div className="text-[var(--elaina-text-muted)]">麦克风模式</div>
               <select value={runtimeConfig.companion.mic_mode} onChange={(e) => onUpdateCompanion({ mic_mode: e.target.value })} className={modelInputClass}>
@@ -1028,31 +994,6 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 <option value="zh">中文</option>
                 <option value="en">English</option>
               </select>
-              <div className="text-[var(--elaina-text-muted)]">情绪表达风格</div>
-              <div className="flex flex-col gap-1.5">
-                <select
-                  value={normalizeEmotionDecorationStyle(
-                    runtimeConfig.companion.emotion_decoration_style,
-                    runtimeConfig.companion.display_emotion_decoration ?? true,
-                  )}
-                  onChange={(e) => {
-                    const style = normalizeEmotionDecorationStyle(e.target.value);
-                    onUpdateCompanion({
-                      emotion_decoration_style: style,
-                      display_emotion_decoration: style !== "restrained",
-                    });
-                  }}
-                  className={modelInputClass}
-                  title="控制模型生成颜文字、Emoji 和情绪语气的积极程度"
-                >
-                  {EMOTION_DECORATION_STYLE_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </select>
-                <span className="text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
-                  克制会清理修饰；自然会偶尔使用；活泼会在每次回复中加入 1-2 个合适的颜文字或 Emoji。
-                </span>
-              </div>
               <div className="text-[var(--elaina-text-muted)]">引擎回退</div>
               <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)]">
                 <input
@@ -1066,10 +1007,8 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
           </div>
 
           <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5 flex flex-col gap-3">
-            <div className="text-xs font-bold text-[var(--elaina-text-main)] border-b border-[var(--elaina-border-glass)] pb-2">外观与身份</div>
+            <div className="text-xs font-bold text-[var(--elaina-text-main)] border-b border-[var(--elaina-border-glass)] pb-2">本地运行</div>
             <div className="grid grid-cols-[minmax(80px,auto)_1fr] gap-2.5 items-center">
-              <div className="text-[var(--elaina-text-muted)]">当前皮肤</div>
-              <input value={runtimeConfig.companion.skin} onChange={(e) => onUpdateCompanion({ skin: e.target.value })} className={modelInputClass} placeholder="例如 Clothing/私服/私服.psd" title="当前使用的 PSD 皮肤相对路径" />
               <div className="text-[var(--elaina-text-muted)]">闹钟铃声</div>
               <input value={runtimeConfig.companion.alarm_sound} onChange={(e) => onUpdateCompanion({ alarm_sound: e.target.value })} className={modelInputClass} placeholder="例如 小自恋的得意之声.wav" title="闹钟/提醒使用的音效文件名" />
               <div className="text-[var(--elaina-text-muted)]">会话 ID</div>
@@ -1089,13 +1028,8 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
           </div>
 
           <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5 flex flex-col gap-3">
-            <div className="text-xs font-bold text-[var(--elaina-text-main)] border-b border-[var(--elaina-border-glass)] pb-2">行为偏好</div>
+            <div className="text-xs font-bold text-[var(--elaina-text-main)] border-b border-[var(--elaina-border-glass)] pb-2">窗口行为</div>
             <div className="grid grid-cols-[minmax(80px,auto)_1fr] gap-2.5 items-center">
-              <div className="text-[var(--elaina-text-muted)]">语音化内心</div>
-              <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)]">
-                <input type="checkbox" checked={runtimeConfig.companion.voice_thoughts} onChange={(e) => onUpdateCompanion({ voice_thoughts: e.target.checked })} />
-                <span className="text-[var(--elaina-text-main)]">播放内心/括号内容</span>
-              </label>
               <div className="text-[var(--elaina-text-muted)]">窗口置顶</div>
               <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)]">
                 <input type="checkbox" checked={runtimeConfig.companion.always_on_top ?? true} onChange={(e) => onUpdateCompanion({ always_on_top: e.target.checked })} />

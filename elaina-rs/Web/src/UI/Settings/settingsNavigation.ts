@@ -45,22 +45,13 @@ export const TAB_DEFINITIONS: Record<SettingsTab, TabDefinition> = {
     subtitle: "管理 OpenAI-compatible 端点、本地服务和模型清单来源。",
     visibility: "default",
   },
-  status: {
-    key: "status",
-    label: "发声状态",
-    hint: "状态与语音服务",
-    sigil: "◈",
-    title: "发声状态",
-    subtitle: "查看亲密度、心情、语音服务和当前运行状态。",
-    visibility: "default",
-  },
   preferences: {
     key: "preferences",
-    label: "旅伴守则",
-    hint: "称呼、语言、交互习惯",
+    label: "星仪调律",
+    hint: "语言、窗口与交互设备",
     sigil: "☽",
-    title: "旅伴守则",
-    subtitle: "调整你的专属称呼、交互语言、窗口行为与日常语气。",
+    title: "星仪调律",
+    subtitle: "管理界面语言、输入输出、窗口行为与本地运行偏好。",
     visibility: "default",
   },
   wardrobe: {
@@ -70,15 +61,6 @@ export const TAB_DEFINITIONS: Record<SettingsTab, TabDefinition> = {
     sigil: "✿",
     title: "魔女衣橱",
     subtitle: "切换角色、服装与当前外观。",
-    visibility: "default",
-  },
-  companion: {
-    key: "companion",
-    label: "随心互动",
-    hint: "主动感知与陪伴行为",
-    sigil: "★",
-    title: "随心互动",
-    subtitle: "控制她主动感知和吐槽的意愿与频率。",
     visibility: "default",
   },
   memory: {
@@ -129,10 +111,10 @@ export const TAB_DEFINITIONS: Record<SettingsTab, TabDefinition> = {
   life: {
     key: "life",
     label: "Lumos",
-    hint: "时间感知与天气",
+    hint: "角色心智、互动与声音",
     sigil: "🧬",
-    title: "Lumos 生命感知",
-    subtitle: "管理 Elaina 的时间感知、天气觉察与心智模型状态。",
+    title: "Lumos 角色中枢",
+    subtitle: "统一管理 Elaina 的心智状态、主动行为、演绎风格、关系与声音。",
     visibility: "default",
   },
   coding: {
@@ -150,19 +132,14 @@ export const TAB_DEFINITIONS: Record<SettingsTab, TabDefinition> = {
 
 export const DEFAULT_CHAPTERS: ChapterDefinition[] = [
   {
-    title: "旅途与装扮",
-    hint: "外观、身份与交互",
-    tabs: ["wardrobe", "preferences"],
+    title: "角色与旅程",
+    hint: "角色、外观与记忆",
+    tabs: ["life", "wardrobe", "memory"],
   },
   {
-    title: "回忆与伴游",
-    hint: "回忆与自主行为",
-    tabs: ["companion", "life", "memory"],
-  },
-  {
-    title: "魔力与引擎",
-    hint: "思维核心与魔力源泉",
-    tabs: ["models", "providers", "status"],
+    title: "星仪与引擎",
+    hint: "交互偏好与模型服务",
+    tabs: ["preferences", "models", "providers"],
   },
   {
     title: "外界与守卫",

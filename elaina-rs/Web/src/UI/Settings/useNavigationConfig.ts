@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
-import type { SettingsTab } from "../../Service/settingsTypes";
+import { isSettingsTab, type SettingsTab } from "../../Service/settingsTypes";
 import { DEFAULT_CHAPTERS, ADVANCED_CHAPTER, TAB_DEFINITIONS, type TabDefinition } from "./settingsNavigation";
 
 interface CustomTabDefinition {
@@ -20,6 +20,36 @@ export interface CustomNavigationConfig {
 
 const STORAGE_KEY = "elaina_ui_navigation_config";
 
+function sanitizeCustomNavigationConfig(value: unknown): CustomNavigationConfig | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as { chapters?: unknown; tabs?: unknown };
+  if (!Array.isArray(raw.chapters)) return null;
+
+  const chapters = raw.chapters.flatMap((chapter, index) => {
+    if (!chapter || typeof chapter !== "object") return [];
+    const item = chapter as { id?: unknown; customTitle?: unknown; tabs?: unknown };
+    if (!Array.isArray(item.tabs)) return [];
+    const tabs = item.tabs.filter(isSettingsTab);
+    if (tabs.length === 0) return [];
+    return [{
+      id: typeof item.id === "string" && item.id.trim() ? item.id : `custom_chapter_${index}`,
+      customTitle: typeof item.customTitle === "string" ? item.customTitle : "未命名章节",
+      tabs,
+    }];
+  });
+  if (chapters.length === 0) return null;
+
+  const tabs: Record<string, CustomTabDefinition> = {};
+  if (raw.tabs && typeof raw.tabs === "object") {
+    for (const [key, definition] of Object.entries(raw.tabs as Record<string, unknown>)) {
+      if (!isSettingsTab(key) || !definition || typeof definition !== "object") continue;
+      const label = (definition as { customLabel?: unknown }).customLabel;
+      tabs[key] = { key, customLabel: typeof label === "string" ? label : TAB_DEFINITIONS[key].label };
+    }
+  }
+  return { chapters, tabs };
+}
+
 export function useNavigationConfig(developerMode: boolean) {
   const [customConfig, setCustomConfig] = useState<CustomNavigationConfig | null>(null);
 
@@ -28,7 +58,10 @@ export function useNavigationConfig(developerMode: boolean) {
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
       if (stored) {
-        setCustomConfig(JSON.parse(stored));
+        const sanitized = sanitizeCustomNavigationConfig(JSON.parse(stored));
+        setCustomConfig(sanitized);
+        if (sanitized) localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
+        else localStorage.removeItem(STORAGE_KEY);
       }
     } catch (e) {
       console.error("Failed to load navigation config", e);

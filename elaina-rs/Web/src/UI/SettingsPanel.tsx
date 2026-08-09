@@ -17,7 +17,6 @@ import type {
   SettingsMemorySection,
   SettingsSecuritySection,
   SettingsAppearanceSection,
-  SettingsSocialSection,
   SettingsCodingAgentSection,
   SettingsSystemSection,
   SettingsLumosSection,
@@ -25,11 +24,9 @@ import type {
 import { SettingsTabGeneral } from "./Settings/SettingsTabGeneral";
 import { SettingsTabMemory } from "./Settings/SettingsTabMemory";
 import { SettingsTabAppearance } from "./Settings/SettingsTabAppearance";
-import StatusTab from "./StatusTab";
-import { SettingsTabCompanion } from "./Settings/SettingsTabCompanion";
 import { SettingsTabSecurity } from "./Settings/SettingsTabSecurity";
 import { SettingsTabCodingAgent } from "./Settings/SettingsTabCodingAgent";
-import { SettingsTabLumos } from "./Settings/SettingsTabLumos";
+import { SettingsTabLumosHub } from "./Settings/SettingsTabLumosHub";
 import { SettingsTabSystemCore } from "./Settings/SettingsTabSystemCore";
 import { SettingsTabExtensions } from "./Settings/SettingsTabExtensions";
 import { SettingsTabSocialAccounts } from "./Settings/SettingsTabSocialAccounts";
@@ -75,7 +72,6 @@ export interface SettingsSections {
   memory: SettingsMemorySection;
   security: SettingsSecuritySection;
   appearance: SettingsAppearanceSection;
-  social: SettingsSocialSection;
   codingAgent: SettingsCodingAgentSection;
   system: SettingsSystemSection;
   lumos: SettingsLumosSection;
@@ -146,7 +142,7 @@ function renderTabContent(
 
   const {
     models, providers, tts, memory, security, appearance,
-    social, codingAgent, system, lumos,
+    codingAgent, system, lumos,
   } = sections;
 
   switch (tab) {
@@ -178,9 +174,10 @@ function renderTabContent(
       );
 
     case "life":
-      return (
-        <SettingsTabLumos
+      return runtimeConfig ? (
+        <SettingsTabLumosHub
           developerMode={developerMode}
+          runtimeConfig={runtimeConfig}
           environmentState={lumos.environmentState}
           lifeState={lumos.lifeState}
           lifeIntents={lumos.lifeIntents}
@@ -189,8 +186,20 @@ function renderTabContent(
           onSetEnvironmentPermission={lumos.handleSetEnvironmentPermission}
           onForceLifeTick={controllerActions.onForceLifeTick}
           onResetLifeState={controllerActions.onResetLifeState}
+          levelDesc={levelDesc}
+          currentMood={currentMood}
+          intimacy={intimacy}
+          ttsServices={ttsServices}
+          visualRoastGrant={lumos.visualRoastGrant}
+          onUpdateCompanion={lumos.updateCompanion}
+          onUpdateRoast={lumos.updateRoast}
+          onToggleVisualRoastGrant={lumos.toggleVisualRoastGrant}
+          onUpdateProactiveTopicResearch={lumos.updateProactiveTopicResearch}
+          onUpdateTraveler={appearance.updateTraveler}
+          onRefreshTtsServices={tts.refreshTtsServiceStatus}
+          onForceState={appearance.forceState}
         />
-      );
+      ) : null;
 
     case "system":
       return (
@@ -245,8 +254,7 @@ function renderTabContent(
           onRouteProviderOptions={models.routeProviderOptions}
           onRouteModelOptions={models.routeModelOptions}
           onUpdateProvider={providers.updateProvider}
-          onUpdateCompanion={social.updateCompanion}
-          onUpdateTraveler={appearance.updateTraveler}
+          onUpdateCompanion={lumos.updateCompanion}
           fetchingState={models.fetchingState}
           onAddProvider={providers.addProvider}
           onDeleteProvider={providers.deleteProvider}
@@ -255,31 +263,6 @@ function renderTabContent(
           getTtsCatalogEntry={models.getTtsCatalogEntry}
           onActivateTtsProvider={tts.activateTtsProvider}
           navigationProps={navigationProps}
-        />
-      );
-
-    case "companion":
-      return runtimeConfig ? (
-        <SettingsTabCompanion
-          runtimeConfig={runtimeConfig}
-          onUpdateCompanion={social.updateCompanion}
-          onUpdateRoast={social.updateRoast}
-          visualRoastGrant={social.visualRoastGrant}
-          onToggleVisualRoastGrant={social.toggleVisualRoastGrant}
-          onUpdateProactiveTopicResearch={social.updateProactiveTopicResearch}
-        />
-      ) : null;
-
-    case "status":
-      return (
-        <StatusTab
-          levelDesc={levelDesc}
-          currentMood={currentMood}
-          intimacy={intimacy}
-          ttsServices={ttsServices}
-          activeTtsProvider={runtimeConfig?.tts_primary.provider}
-          onRefreshTtsServices={tts.refreshTtsServiceStatus}
-          onForceState={appearance.forceState}
         />
       );
 
