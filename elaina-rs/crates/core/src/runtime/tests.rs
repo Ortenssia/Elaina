@@ -322,6 +322,30 @@ fn test_runtime_at(
 }
 
 #[test]
+fn corrupt_rp_catalog_disables_rp_without_replacing_persisted_bytes() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_runtime_corrupt_rp_{}",
+        crate::interface::new_protocol_id("root")
+    ));
+    let rp_path = root.join("Data").join("Runtime").join("rp_sessions.json");
+    std::fs::create_dir_all(rp_path.parent().unwrap()).unwrap();
+    let corrupt = br#"{"version":1,"sessions":{"broken":"#;
+    std::fs::write(&rp_path, corrupt).unwrap();
+
+    let (runtime, _rx) = test_runtime_at(&root);
+    let error = runtime
+        .rp_session_store
+        .get_or_create("roleplay.default")
+        .unwrap_err();
+
+    assert!(error.to_string().contains("unavailable"));
+    assert!(error
+        .to_string()
+        .contains("Failed to parse RP session catalog"));
+    assert_eq!(std::fs::read(&rp_path).unwrap().as_slice(), corrupt);
+}
+
+#[test]
 fn runtime_fixture_does_not_touch_production_style_life_state() {
     let parent = std::env::temp_dir().join(format!(
         "elaina_runtime_isolation_{}",
@@ -539,7 +563,7 @@ async fn dialogue_interrupt_records_relationship_once_and_creates_one_cue() {
 }
 
 #[tokio::test]
-async fn polite_stop_and_synthesis_replacement_have_zero_relationship_impact() {
+async fn non_social_interruptions_have_zero_relationship_impact() {
     let (runtime, _rx) = test_runtime();
     let test_world = std::env::temp_dir().join(format!(
         "elaina-runtime-non-relationship-interrupt-{}",
@@ -553,7 +577,12 @@ async fn polite_stop_and_synthesis_replacement_have_zero_relationship_impact() {
     let before = runtime.life_state_snapshot().unwrap();
     let before_visible_intimacy = runtime.runtime_status().unwrap()["intimacy"].clone();
 
-    for (index, kind) in ["polite_stop", "synthesis_replaced"]
+    runtime
+        .registry
+        .register_object(Arc::new(ImmediateCommandHandler::new("engine.dialogue")))
+        .unwrap();
+
+    for (index, kind) in ["polite_stop", "synthesis_replaced", "turn_timeout"]
         .into_iter()
         .enumerate()
     {
@@ -594,6 +623,47 @@ async fn polite_stop_and_synthesis_replacement_have_zero_relationship_impact() {
     assert!(runtime.take_interruption_cue().is_none());
 
     let _ = std::fs::remove_dir_all(test_world);
+}
+
+#[tokio::test]
+async fn turn_timeout_without_canonical_target_is_rejected_before_side_effects() {
+    let (runtime, _rx) = test_runtime();
+    let before = runtime.life_state_snapshot().unwrap();
+    for (index, payload) in [
+        serde_json::json!({ "kind": "turn_timeout" }),
+        serde_json::json!({ "kind": "turn_timeout", "turn_id": "" }),
+        serde_json::json!({ "kind": "turn_timeout", "turn_id": " turn_1 " }),
+        serde_json::json!({ "kind": "turn_timeout", "turn_id": "turn/1" }),
+        serde_json::json!({ "kind": "turn_timeout", "turn_id": "turn\n1" }),
+        serde_json::json!({ "kind": "turn_timeout", "turn_id": "a".repeat(129) }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let command = AppCommand::new(
+            format!("cmd_timeout_invalid_target_{index}"),
+            "ui.frontend",
+            "engine.dialogue",
+            CommandKind::DialogueInterrupt,
+        )
+        .with_payload(payload);
+        let decision = runtime.authorize_command_with_audit(&command);
+        let error = runtime
+            .dispatch_authorized(command, decision)
+            .await
+            .expect_err("a timeout without a canonical turn target must fail closed");
+        assert!(error.to_string().contains("turn_id"));
+    }
+    let after = runtime.life_state_snapshot().unwrap();
+    assert_eq!(
+        after["relationship"]["intimacy"],
+        before["relationship"]["intimacy"]
+    );
+    assert_eq!(
+        after["relationship"]["trust"],
+        before["relationship"]["trust"]
+    );
+    assert!(runtime.take_interruption_cue().is_none());
 }
 
 #[tokio::test]

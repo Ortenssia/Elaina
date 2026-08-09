@@ -1,7 +1,8 @@
-import { useEffect, useRef } from "react";
-import { commandBus, type DialogueTextOptions } from "./commandBus";
+import { useCallback, useEffect, useRef } from "react";
+import { commandBus, type DialogueTextDraftOptions } from "./commandBus";
 import { wireCompanionEventBus, type ObjectEventEnvelope } from "./eventBus";
 import { applyObjectRuntimeEvent, createObjectRuntimeState } from "./objectRuntimeState";
+import { objectOperationId } from "./objectEvents";
 import {
   acceptsSpeechPlayback,
   acceptsSpeechPlaybackCompletion,
@@ -21,10 +22,22 @@ import type { TtsServiceStatus } from "./tts";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 import type { AudioStopReason } from "./audio";
 import {
+  isProactiveDialogueGenerationCurrent,
   isProactiveRoastFollowUp,
+  takeProactiveVisionFollowUpGeneration,
   TIMED_ROAST_TURN_CONTEXT,
   visionFollowUpPrompt,
 } from "./proactiveVisionRouting";
+import {
+  readAudioSurfaceOwner,
+  readRoleplayAudioGrant,
+  subscribeAudioSurfaceOwner,
+  subscribeRoleplayAudioGrant,
+} from "./audioSurfaceLease";
+import {
+  takeRoleplayAudioSegment,
+  type RoleplayAudioSegment,
+} from "./roleplayAudioEvents";
 
 interface CompanionDialogueStreamController {
   appendJa: (text: string) => void;
@@ -32,6 +45,7 @@ interface CompanionDialogueStreamController {
   appendEn: (text: string) => void;
   beginStream: (mood?: string, operationId?: string) => void;
   clearIdleTimer: () => void;
+  clearTurnIdentity: () => void;
   finish: (speak?: boolean) => { hasVoice: boolean; mood: string; speech: string };
   markFinalized: () => void;
   replaceText: (zh: string, ja: string, en?: string) => void;
@@ -45,8 +59,14 @@ interface CompanionDialogueStreamController {
 }
 
 interface CompanionAudioController {
+  claimExpectedSpeech: (speechId: string) => number | null;
+  currentPlaybackIntent: (surface?: "companion" | "roleplay") => number;
+  isPlaybackIntentCurrent: (intentEpoch: number) => boolean;
   playWav: (wavPath: string, callbacks?: CompanionAudioPlaybackCallbacks) => void;
-  stopAudio: (reason?: AudioStopReason) => void;
+  stopAudio: (
+    reason?: AudioStopReason,
+    surface?: "companion" | "roleplay" | "all",
+  ) => number;
   transitionSpeechPlayback: (event: "reveal_started") => void;
 }
 
@@ -63,6 +83,7 @@ interface VoiceTextOverride {
 
 interface IncrementalPlaybackTracker {
   speechId: string;
+  intentEpoch: number;
   turnId?: string;
   completed: boolean;
   batch: IncrementalSpeechBatchState;
@@ -73,7 +94,28 @@ interface IncrementalPlaybackTracker {
   }>;
 }
 
+interface RoleplayPlaybackTracker {
+  grantToken: string;
+  sessionId: string;
+  turnId: string;
+  speechId: string;
+  ordered: OrderedSpeechSegmentState<RoleplayAudioSegment>;
+  playedEventIds: Set<string>;
+}
+
+interface ActiveAsrOperation {
+  operationId: string;
+  sessionId: string;
+}
+
+const isCanonicalRouteId = (value: unknown): value is string => (
+  typeof value === "string"
+  && value === value.trim()
+  && /^[A-Za-z0-9._:-]{1,128}$/.test(value)
+);
+
 interface CompanionEventBridgeOptions {
+  sessionId: string;
   audio: CompanionAudioController;
   bubbles: CompanionBubbleController;
   dialogueStream: CompanionDialogueStreamController;
@@ -89,19 +131,32 @@ interface CompanionEventBridgeOptions {
   showSystemNotice: (text: string, durationMs?: number) => void;
   statusText: string;
   setTtsServices?: (services: TtsServiceStatus[]) => void;
-  submitUserPrompt?: (text: string, options?: DialogueTextOptions) => Promise<void> | void;
+  reserveSubmissionLock: (token: string) => boolean;
+  releaseSubmissionLock: (token: string) => void;
+  submitUserPrompt?: (
+    text: string,
+    options?: DialogueTextDraftOptions,
+    presentation?: {
+      handoffLockToken?: string;
+      initialMood?: string;
+      showUserBubble?: boolean;
+    },
+  ) => Promise<boolean> | boolean | void;
   addCapabilityBubble?: (capabilityId: string, label: string, emoji: string, operationId: string) => void;
   dismissCapabilityBubble?: (capabilityId: string, operationId: string, phase: "finished" | "failed" | "cancelled") => void;
   clearAllCapabilityBubbles?: () => void;
   onSkinChanged?: (path: string, isPreview: boolean) => void;
   onSkinCacheRefreshed?: (path: string) => void;
   onCharacterChanged?: (id: string) => void;
+  roleplaySurfaceOpen: boolean;
+  roleplaySurfaceResolved: boolean;
   voiceEnabled: boolean;
 }
 
 const VOICE_OUTCOME_WATCHDOG_MS = 15000;
 
 export const useCompanionEventBridge = ({
+  sessionId,
   audio,
   bubbles,
   dialogueStream,
@@ -117,6 +172,8 @@ export const useCompanionEventBridge = ({
   showSystemNotice,
   statusText,
   setTtsServices,
+  reserveSubmissionLock,
+  releaseSubmissionLock,
   submitUserPrompt,
   addCapabilityBubble,
   dismissCapabilityBubble,
@@ -124,18 +181,48 @@ export const useCompanionEventBridge = ({
   onSkinChanged,
   onSkinCacheRefreshed,
   onCharacterChanged,
+  roleplaySurfaceOpen,
+  roleplaySurfaceResolved,
   voiceEnabled,
 }: CompanionEventBridgeOptions) => {
   const objectRuntimeStateRef = useRef(createObjectRuntimeState());
+  const sessionIdRef = useRef(sessionId);
+  const sessionTransitioningRef = useRef(false);
+  if (sessionIdRef.current !== sessionId) sessionTransitioningRef.current = true;
   const statusTextRef = useRef(statusText);
   const pendingVoiceFinishTimerRef = useRef<number | null>(null);
   const awaitingVoiceTextRef = useRef(false);
   const streamOpenRef = useRef(false);
   const latestVoiceTextRef = useRef<VoiceTextOverride | null>(null);
   const activeSpeechOperationIdRef = useRef<string | null>(null);
+  const activeSpeechIntentEpochRef = useRef<number | null>(null);
   const latestOriginRef = useRef<string>("unknown");
   const voiceOutcomeConsumedRef = useRef<boolean>(false);
   const voiceEnabledRef = useRef(voiceEnabled);
+  const finishDialogueTurnRef = useRef(finishDialogueTurn);
+  const scheduleDialogueIdleFinishRef = useRef(scheduleDialogueIdleFinish);
+  const reserveSubmissionLockRef = useRef(reserveSubmissionLock);
+  const releaseSubmissionLockRef = useRef(releaseSubmissionLock);
+  const submitUserPromptRef = useRef(submitUserPrompt);
+  const activeAsrRef = useRef<ActiveAsrOperation | null>(null);
+  finishDialogueTurnRef.current = finishDialogueTurn;
+  scheduleDialogueIdleFinishRef.current = scheduleDialogueIdleFinish;
+  reserveSubmissionLockRef.current = reserveSubmissionLock;
+  releaseSubmissionLockRef.current = releaseSubmissionLock;
+  submitUserPromptRef.current = submitUserPrompt;
+  const companionOwnsAudioRef = useRef(readAudioSurfaceOwner() === "companion");
+  const roleplayPlaybackRef = useRef<RoleplayPlaybackTracker | null>(null);
+  const roleplaySurfaceOpenRef = useRef(roleplaySurfaceOpen);
+  const roleplaySurfaceResolvedRef = useRef(roleplaySurfaceResolved);
+  const roleplaySurfaceOpenedAtRef = useRef(roleplaySurfaceOpen ? Date.now() : 0);
+  const previousRoleplaySurfaceResolved = roleplaySurfaceResolvedRef.current;
+  if (roleplaySurfaceOpenRef.current !== roleplaySurfaceOpen) {
+    roleplaySurfaceOpenRef.current = roleplaySurfaceOpen;
+    roleplaySurfaceOpenedAtRef.current = roleplaySurfaceOpen
+      ? (previousRoleplaySurfaceResolved ? Date.now() : 0)
+      : 0;
+  }
+  roleplaySurfaceResolvedRef.current = roleplaySurfaceResolved;
   // Incremental TTS segment tracking — segments arrive asynchronously via
   // tts_segment_synthesized events and are played sequentially through the
   // existing audio.playWav() queue.
@@ -145,9 +232,54 @@ export const useCompanionEventBridge = ({
     statusTextRef.current = statusText;
   }, [statusText]);
 
+  useEffect(() => subscribeAudioSurfaceOwner((owner) => {
+    const ownsAudio = owner === "companion";
+    if (companionOwnsAudioRef.current === ownsAudio) return;
+    companionOwnsAudioRef.current = ownsAudio;
+    if (ownsAudio) {
+      const roleplay = roleplayPlaybackRef.current;
+      roleplayPlaybackRef.current = null;
+      if (roleplay) void commandBus.cancelSpeech(roleplay.speechId, roleplay.turnId);
+      audio.stopAudio("window_change", "roleplay");
+      return;
+    }
+    const activeSpeechId = activeSpeechOperationIdRef.current;
+    if (activeSpeechId) {
+      void commandBus.cancelSpeech(
+        activeSpeechId,
+        dialogueStream.getCurrentTurnId() ?? undefined,
+      );
+    }
+    activeSpeechOperationIdRef.current = null;
+    activeSpeechIntentEpochRef.current = null;
+    incrementalRef.current = null;
+    audio.stopAudio("window_change");
+    dialogueStream.revealFullText();
+    setStatusText("ready");
+  }), [audio, dialogueStream, setStatusText]);
+
+  useEffect(() => subscribeRoleplayAudioGrant((grant) => {
+    const active = roleplayPlaybackRef.current;
+    if (!active) return;
+    if (
+      grant?.token === active.grantToken
+      && grant.sessionId === active.sessionId
+      && grant.turnId === active.turnId
+    ) {
+      return;
+    }
+    roleplayPlaybackRef.current = null;
+    void commandBus.cancelSpeech(active.speechId, active.turnId);
+    audio.stopAudio("window_change", "roleplay");
+  }), [audio]);
+
   useEffect(() => {
-    voiceEnabledRef.current = voiceEnabled;
-  }, [voiceEnabled]);
+    if (!roleplaySurfaceResolved || roleplaySurfaceOpen) return;
+    const active = roleplayPlaybackRef.current;
+    roleplayPlaybackRef.current = null;
+    if (active) void commandBus.cancelSpeech(active.speechId, active.turnId);
+    audio.stopAudio("window_change", "roleplay");
+  }, [audio, roleplaySurfaceOpen, roleplaySurfaceResolved]);
 
   const clearPendingVoiceFinish = () => {
     if (pendingVoiceFinishTimerRef.current) {
@@ -162,14 +294,79 @@ export const useCompanionEventBridge = ({
     streamOpenRef.current = false;
     latestVoiceTextRef.current = null;
     activeSpeechOperationIdRef.current = null;
+    activeSpeechIntentEpochRef.current = null;
     voiceOutcomeConsumedRef.current = false;
     latestOriginRef.current = "unknown";
     incrementalRef.current = null;
   };
 
+  const retireCompanionSpeech = useCallback((
+    reason: AudioStopReason = "speech_cancelled",
+  ) => {
+    clearPendingVoiceFinish();
+    const speechId = activeSpeechOperationIdRef.current;
+    const turnId = dialogueStream.getCurrentTurnId() ?? undefined;
+    if (speechId) void commandBus.cancelSpeech(speechId, turnId);
+    activeSpeechOperationIdRef.current = null;
+    activeSpeechIntentEpochRef.current = null;
+    incrementalRef.current = null;
+    awaitingVoiceTextRef.current = false;
+    audio.stopAudio(reason, "companion");
+    dialogueStream.revealFullText();
+    setStatusText("ready");
+  }, [audio, dialogueStream, setStatusText]);
+
+  useEffect(() => {
+    voiceEnabledRef.current = voiceEnabled;
+    if (voiceEnabled) return;
+    retireCompanionSpeech("voice_disabled");
+    if (roleplayPlaybackRef.current) {
+      const roleplay = roleplayPlaybackRef.current;
+      roleplayPlaybackRef.current = null;
+      void commandBus.cancelSpeech(roleplay.speechId, roleplay.turnId);
+    }
+    audio.stopAudio("voice_disabled", "roleplay");
+  }, [audio, retireCompanionSpeech, voiceEnabled]);
+
+  useEffect(() => {
+    if (sessionIdRef.current === sessionId) return;
+    const previousTurnId = dialogueStream.getCurrentTurnId();
+    const previousSpeechId = activeSpeechOperationIdRef.current;
+    const previousAsr = activeAsrRef.current;
+    activeAsrRef.current = null;
+    if (previousAsr) {
+      releaseSubmissionLockRef.current(previousAsr.operationId);
+    }
+    if (
+      previousTurnId
+      && objectRuntimeStateRef.current.activeDialogueOperationIds.has(previousTurnId)
+    ) {
+      void commandBus.interruptDialogue({
+        kind: "turn_timeout",
+        turn_id: previousTurnId,
+        requested_at: new Date().toISOString(),
+      });
+    }
+    if (previousSpeechId) {
+      void commandBus.cancelSpeech(previousSpeechId, previousTurnId ?? undefined);
+    }
+    resetVoiceTextGate();
+    dialogueStream.markFinalized();
+    dialogueStream.clearIdleTimer();
+    dialogueStream.revealFullText();
+    dialogueStream.clearTurnIdentity();
+    audio.stopAudio("window_change");
+    setMediaBusy(false);
+    setSubmissionLocked(false);
+    setStatusText("ready");
+    sessionIdRef.current = sessionId;
+    objectRuntimeStateRef.current = createObjectRuntimeState();
+    sessionTransitioningRef.current = false;
+  }, [audio, dialogueStream, sessionId, setMediaBusy, setStatusText, setSubmissionLocked]);
+
   const finishPendingDialogueTurn = (voiceOverride?: VoiceTextOverride) => {
     resetVoiceTextGate();
-    finishDialogueTurn(true, voiceOverride);
+    finishDialogueTurnRef.current(true, voiceOverride);
   };
 
   const completeIncrementalPlayback = (
@@ -178,6 +375,7 @@ export const useCompanionEventBridge = ({
   ) => {
     if (
       incremental.completed ||
+      !audio.isPlaybackIntentCurrent(incremental.intentEpoch) ||
       incrementalSpeechVisibleStatus(incremental.batch) !== "ready"
     ) {
       return;
@@ -196,6 +394,10 @@ export const useCompanionEventBridge = ({
     }
 
     incremental.completed = true;
+    if (activeSpeechOperationIdRef.current === incremental.speechId) {
+      activeSpeechOperationIdRef.current = null;
+      activeSpeechIntentEpochRef.current = null;
+    }
     if (playbackTurnId) dialogueStream.revealFullText();
     setStatusText("ready");
     if (!playbackTurnId) bubbles.scheduleBubbleHide();
@@ -207,19 +409,132 @@ export const useCompanionEventBridge = ({
     visionContext?: string,
   ) => {
     try {
+      const generation = takeProactiveVisionFollowUpGeneration();
+      if (generation === null) return;
       const proactiveOs = await commandBus.getProactiveOs();
-      if (proactiveOs.current_mode !== "companion") return;
+      if (
+        proactiveOs.current_mode !== "companion"
+        || !isProactiveDialogueGenerationCurrent(generation)
+      ) return;
       showSystemNotice(noticeText, 2500);
-      await commandBus.sendDialogueText(promptText, {
-        turnContext: TIMED_ROAST_TURN_CONTEXT,
-        visionContext,
-      });
+      if (!submitUserPromptRef.current) return;
+      await submitUserPromptRef.current(
+        promptText,
+        {
+          sessionId: sessionIdRef.current,
+          turnContext: TIMED_ROAST_TURN_CONTEXT,
+          visionContext,
+        },
+        { initialMood: "Teasing", showUserBubble: false },
+      );
     } catch (err) {
       console.warn("Proactive timed roast follow-up skipped:", err);
     }
   };
 
+  const handleRoleplayAudioEvent = (event: ObjectEventEnvelope) => {
+    const payload = event.payload ?? {};
+    if (event.source !== "engine.multimodal" || payload.surface_mode !== "roleplay") {
+      return false;
+    }
+
+    const sessionId = payload.session_id;
+    const turnId = payload.turn_id;
+    const speechId = event.correlation_id;
+    const isSpeechLifecycle = payload.capability_id === "capability.speech_synthesis";
+    if (event.status === "started" && isSpeechLifecycle) {
+      const grant = readRoleplayAudioGrant();
+      if (
+        !isCanonicalRouteId(sessionId)
+        || !isCanonicalRouteId(turnId)
+        || !isCanonicalRouteId(speechId)
+        || payload.standalone !== false
+        || (roleplaySurfaceResolvedRef.current && !roleplaySurfaceOpenRef.current)
+        || grant?.sessionId !== sessionId
+        || grant.turnId !== turnId
+        || grant.issuedAt < roleplaySurfaceOpenedAtRef.current
+      ) {
+        if (isCanonicalRouteId(speechId) && isCanonicalRouteId(turnId)) {
+          void commandBus.cancelSpeech(speechId, turnId);
+        }
+        return true;
+      }
+      if (readAudioSurfaceOwner() !== "roleplay" || !voiceEnabledRef.current) {
+        void commandBus.cancelSpeech(speechId, turnId);
+        return true;
+      }
+      const previous = roleplayPlaybackRef.current;
+      if (previous && previous.speechId !== speechId) {
+        void commandBus.cancelSpeech(previous.speechId, previous.turnId);
+      }
+      audio.stopAudio("replacement", "roleplay");
+      roleplayPlaybackRef.current = {
+        grantToken: grant.token,
+        sessionId,
+        turnId,
+        speechId,
+        ordered: createOrderedSpeechSegmentState(),
+        playedEventIds: new Set(),
+      };
+      return true;
+    }
+
+    const active = roleplayPlaybackRef.current;
+    if (!active) return true;
+    const grant = readRoleplayAudioGrant();
+    if (
+      readAudioSurfaceOwner() !== "roleplay"
+      || grant?.token !== active.grantToken
+      || grant.sessionId !== active.sessionId
+      || grant.turnId !== active.turnId
+    ) {
+      roleplayPlaybackRef.current = null;
+      void commandBus.cancelSpeech(active.speechId, active.turnId);
+      audio.stopAudio("window_change", "roleplay");
+      return true;
+    }
+
+    const segment = takeRoleplayAudioSegment(
+      event,
+      active,
+      active.playedEventIds,
+    );
+    if (segment) {
+      const ready = enqueueOrderedSpeechSegment(active.ordered, segment.sequence, segment);
+      for (const queued of ready) {
+        audio.playWav(queued.wavPath, {
+          surface: "roleplay",
+          sessionId: active.sessionId,
+          roleplayGrantToken: active.grantToken,
+          speechId: queued.speechId,
+          turnId: active.turnId,
+          pauseAfterMs: queued.pauseAfterMs,
+        });
+      }
+      return true;
+    }
+
+    const exactTerminal = isSpeechLifecycle
+      && event.correlation_id === active.speechId
+      && payload.session_id === active.sessionId
+      && payload.turn_id === active.turnId
+      && payload.standalone === false
+      && (event.status === "finished" || event.status === "failed" || event.status === "cancelled");
+    if (exactTerminal) {
+      roleplayPlaybackRef.current = null;
+      if (event.status === "failed" || event.status === "cancelled") {
+        audio.stopAudio("speech_cancelled", "roleplay");
+        if (event.status === "failed") {
+          showSystemNotice("RP 语音合成失败，文字内容已保留。", 6000);
+        }
+      }
+    }
+    return true;
+  };
+
   const trackObjectEvent = (event: ObjectEventEnvelope) => {
+    if (handleRoleplayAudioEvent(event)) return;
+    if (sessionTransitioningRef.current) return;
     const payload = event.payload ?? {};
 
     // Handle TTS cross-engine fallback notifications (StatusChanged with
@@ -246,32 +561,71 @@ export const useCompanionEventBridge = ({
     // Handle speech recognition capability lifecycle
     if (payload.capability_id === "capability.speech_recognition") {
       const status = event.status;
-      if (status === "finished") {
-        const text = typeof payload.text === "string" ? payload.text.trim() : "";
-        setMediaBusy(false);
-        if (text) {
-          if (submitUserPrompt) {
-            void submitUserPrompt(text);
-          }
-        } else {
-          setStatusText("ready");
-          setSubmissionLocked(false);
-          showSystemNotice("没有识别到清晰语音。", 2500);
+      const operationId = objectOperationId(event);
+      if (!isCanonicalRouteId(operationId)) return;
+      const currentSessionId = sessionIdRef.current;
+      if (status === "started") {
+        const active = activeAsrRef.current;
+        if (
+          active
+          && active.operationId === operationId
+          && active.sessionId === currentSessionId
+        ) {
+          return;
         }
+        if (active) return;
+        if (!reserveSubmissionLockRef.current(operationId)) {
+          // Recording can finish after a text turn has already claimed the
+          // submission lock. Ignore this ASR operation without ever releasing
+          // the text turn's lock, but retire the recorder's local busy state.
+          setMediaBusy(false);
+          setStatusText("thinking");
+          showSystemNotice("当前已有对话进行中，这次语音输入已忽略。", 3500);
+          return;
+        }
+        activeAsrRef.current = {
+          operationId,
+          sessionId: currentSessionId,
+        };
+        setStatusText("transcribing");
+        setMediaBusy(true);
         return;
       }
-      if (status === "failed" || status === "cancelled") {
+      if (status === "finished" || status === "failed" || status === "cancelled") {
+        const active = activeAsrRef.current;
+        if (
+          !active
+          || active.operationId !== operationId
+          || active.sessionId !== currentSessionId
+        ) {
+          return;
+        }
+        activeAsrRef.current = null;
         setMediaBusy(false);
+
+        if (status === "finished") {
+          const text = typeof payload.text === "string" ? payload.text.trim() : "";
+          if (text && submitUserPromptRef.current) {
+            void submitUserPromptRef.current(
+              text,
+              { sessionId: active.sessionId },
+              { handoffLockToken: active.operationId },
+            );
+            return;
+          }
+          releaseSubmissionLockRef.current(active.operationId);
+          setStatusText("ready");
+          showSystemNotice(
+            text ? "语音输入暂时无法提交。" : "没有识别到清晰语音。",
+            2500,
+          );
+          return;
+        }
+
+        releaseSubmissionLockRef.current(active.operationId);
         setStatusText("ready");
-        setSubmissionLocked(false);
         const errMsg = event.error?.message || "未知错误";
         showSystemNotice(`语音输入失败：${errMsg}`, 7000);
-        return;
-      }
-      if (status === "started") {
-        setStatusText("transcribing");
-        setSubmissionLocked(true);
-        setMediaBusy(true);
         return;
       }
     }
@@ -284,8 +638,21 @@ export const useCompanionEventBridge = ({
       );
     }
 
-    const effect = applyObjectRuntimeEvent(objectRuntimeStateRef.current, event);
+    const effect = applyObjectRuntimeEvent(
+      objectRuntimeStateRef.current,
+      event,
+      sessionIdRef.current,
+    );
     if (effect.phase === "ignored") return;
+    if (effect.role === "speech" && !companionOwnsAudioRef.current) {
+      if (effect.phase === "started") {
+        void commandBus.cancelSpeech(effect.operationId, effect.turnId);
+      }
+      return;
+    }
+    const currentSpeechFailure = effect.role === "speech"
+      && (effect.phase === "failed" || effect.phase === "cancelled")
+      && activeSpeechOperationIdRef.current === effect.operationId;
 
     // ── Capability bubble lifecycle ──────────────────────────────
     if (effect.capabilityEvent) {
@@ -302,15 +669,38 @@ export const useCompanionEventBridge = ({
 
     // Track active speech operation lifecycle
     if (effect.role === "speech" && effect.phase === "started") {
-      activeSpeechOperationIdRef.current = effect.operationId;
-    }
-    if (effect.role === "speech" && (effect.phase === "failed" || effect.phase === "cancelled")) {
-      if (activeSpeechOperationIdRef.current === effect.operationId) {
-        activeSpeechOperationIdRef.current = null;
+      const standalone = payload.standalone;
+      const currentTurnId = dialogueStream.getCurrentTurnId();
+      const expectedIntentEpoch = audio.claimExpectedSpeech(effect.operationId);
+      const intentEpoch = expectedIntentEpoch ?? (
+        standalone === false && effect.turnId && effect.turnId === currentTurnId
+          ? audio.currentPlaybackIntent("companion")
+          : null
+      );
+      if (intentEpoch === null) {
+        void commandBus.cancelSpeech(effect.operationId, effect.turnId);
+        return;
       }
+      if (effect.turnId && effect.turnId !== currentTurnId) {
+        void commandBus.cancelSpeech(effect.operationId, effect.turnId);
+        return;
+      }
+      activeSpeechOperationIdRef.current = effect.operationId;
+      activeSpeechIntentEpochRef.current = intentEpoch;
+      if (!voiceEnabledRef.current) {
+        void commandBus.cancelSpeech(effect.operationId, effect.turnId);
+      }
+    }
+    if (currentSpeechFailure) {
+      activeSpeechOperationIdRef.current = null;
+      activeSpeechIntentEpochRef.current = null;
     }
 
     if (effect.role === "dialogue" && (effect.phase === "failed" || effect.phase === "cancelled")) {
+      // Dialogue cancellation and multimodal cancellation are delivered by
+      // different actors. Retire the local queue before clearing its identity
+      // so a late speech terminal cannot leave already-buffered audio playing.
+      retireCompanionSpeech("speech_cancelled");
       resetVoiceTextGate();
       dialogueStream.markFinalized();
       dialogueStream.clearIdleTimer();
@@ -332,6 +722,7 @@ export const useCompanionEventBridge = ({
         });
         activeSpeechOperationIdRef.current = null;
       }
+      audio.stopAudio("replacement", "companion");
       resetVoiceTextGate();
       streamOpenRef.current = true;
       dialogueStream.beginStream(effect.dialogueBeginMood, effect.operationId);
@@ -339,17 +730,17 @@ export const useCompanionEventBridge = ({
     if (effect.zhText) {
       streamOpenRef.current = true;
       dialogueStream.appendZh(effect.zhText);
-      scheduleDialogueIdleFinish(8000);
+      scheduleDialogueIdleFinishRef.current(8000);
     }
     if (effect.jaText) {
       streamOpenRef.current = true;
       dialogueStream.appendJa(effect.jaText);
-      scheduleDialogueIdleFinish(8000);
+      scheduleDialogueIdleFinishRef.current(8000);
     }
     if (effect.enText) {
       streamOpenRef.current = true;
       dialogueStream.appendEn(effect.enText);
-      scheduleDialogueIdleFinish(8000);
+      scheduleDialogueIdleFinishRef.current(8000);
     }
     if (effect.action) {
       dialogueStream.setAction(effect.action);
@@ -383,7 +774,7 @@ export const useCompanionEventBridge = ({
     if (effect.asrText) {
       bubbles.showUserBubble(effect.asrText, 7000);
     }
-    if (effect.role === "speech" && (effect.phase === "failed" || effect.phase === "cancelled")) {
+    if (currentSpeechFailure) {
       audio.stopAudio("speech_cancelled");
       dialogueStream.revealFullText();
       if (effect.phase === "failed") {
@@ -407,12 +798,19 @@ export const useCompanionEventBridge = ({
       const playbackTurnId = effect.turnId;
 
       if (!effect.ttsWavPath || !voiceEnabledRef.current) {
+        if (activeSpeechOperationIdRef.current === effect.operationId) {
+          activeSpeechOperationIdRef.current = null;
+          activeSpeechIntentEpochRef.current = null;
+        }
         setStatusText("ready");
         if (playbackTurnId) dialogueStream.revealFullText();
       } else {
         setStatusText("speaking");
         bubbles.clearBubbleTimer();
+        const playbackIntentEpoch = activeSpeechIntentEpochRef.current;
+        if (playbackIntentEpoch === null) return;
         const finishPlayback = () => {
+          if (!audio.isPlaybackIntentCurrent(playbackIntentEpoch)) return;
           if (
             !acceptsSpeechPlaybackCompletion(
               effect.operationId,
@@ -423,6 +821,10 @@ export const useCompanionEventBridge = ({
           ) {
             return;
           }
+          if (activeSpeechOperationIdRef.current === effect.operationId) {
+            activeSpeechOperationIdRef.current = null;
+            activeSpeechIntentEpochRef.current = null;
+          }
           if (playbackTurnId) dialogueStream.revealFullText();
           setStatusText("ready");
           if (!playbackTurnId) bubbles.scheduleBubbleHide();
@@ -430,6 +832,7 @@ export const useCompanionEventBridge = ({
         // Voice-sync reveal starts only after audio playback actually
         // begins (via the onStart callback), not when the WAV arrives.
         const callbacks: CompanionAudioPlaybackCallbacks = {
+          intentEpoch: playbackIntentEpoch,
           speechId: effect.operationId,
           turnId: playbackTurnId,
           onCompleted: finishPlayback,
@@ -456,8 +859,22 @@ export const useCompanionEventBridge = ({
     // (detected when tts_incremental_committed fires and no later segments
     // remain) finishes the reveal.
     if (effect.ttsIncrementalStarted) {
+      if (activeSpeechOperationIdRef.current !== effect.operationId) return;
+      if (effect.turnId && effect.turnId !== dialogueStream.getCurrentTurnId()) return;
+      if (
+        effect.turnId
+        && effect.turnId === dialogueStream.getCurrentTurnId()
+      ) {
+        // A routed realtime stream is now the authoritative voice outcome.
+        // Do not let the generic voice-text watchdog tear down a healthy
+        // stream merely because no separate voice_text_* semantic event is
+        // emitted for deferred RP/beat synthesis.
+        clearPendingVoiceFinish();
+        awaitingVoiceTextRef.current = false;
+      }
       incrementalRef.current = {
         speechId: effect.operationId,
+        intentEpoch: activeSpeechIntentEpochRef.current!,
         turnId: effect.turnId,
         completed: false,
         batch: createIncrementalSpeechBatchState(),
@@ -467,6 +884,7 @@ export const useCompanionEventBridge = ({
     }
 
     if (effect.ttsSegmentWavPath !== undefined) {
+      if (activeSpeechOperationIdRef.current !== effect.operationId) return;
       const inc = incrementalRef.current;
       if (!inc || inc.speechId !== effect.operationId) return;
       if (!effect.ttsSegmentWavPath || !voiceEnabledRef.current) return;
@@ -483,6 +901,7 @@ export const useCompanionEventBridge = ({
           completeIncrementalPlayback(inc, queued.turnId);
         };
         const callbacks: CompanionAudioPlaybackCallbacks = {
+          intentEpoch: inc.intentEpoch,
           speechId: effect.operationId,
           turnId: queued.turnId,
           pauseAfterMs: queued.pauseAfterMs,
@@ -508,6 +927,7 @@ export const useCompanionEventBridge = ({
     }
 
     if (effect.ttsIncrementalCommitted) {
+      if (activeSpeechOperationIdRef.current !== effect.operationId) return;
       const inc = incrementalRef.current;
       if (!inc || inc.speechId !== effect.operationId) return;
       inc.batch = transitionIncrementalSpeechBatch(inc.batch, "committed");
@@ -522,12 +942,18 @@ export const useCompanionEventBridge = ({
         const proactiveRoast = isProactiveRoastFollowUp(effect.visionFollowUpKind);
         if (proactiveRoast) {
           void submitProactiveTimedRoast(promptText, "看完啦，正在整理围观吐槽。", visionContext);
-        } else if (submitUserPrompt) {
+        } else if (submitUserPromptRef.current) {
           showSystemNotice("我看到了，正在整理回应。", 2500);
-          void submitUserPrompt(promptText, { visionContext });
+          void submitUserPromptRef.current(promptText, {
+            sessionId: sessionIdRef.current,
+            visionContext,
+          });
         } else {
           showSystemNotice("我看到了，正在整理回应。", 2500);
-          void commandBus.sendDialogueText(promptText, { visionContext });
+          void commandBus.sendDialogueText(promptText, {
+            sessionId: sessionIdRef.current,
+            visionContext,
+          });
         }
       }
       if (effect.visionCapturePath) {
@@ -555,10 +981,12 @@ export const useCompanionEventBridge = ({
 
     if (typeof effect.submissionLocked === "boolean") setSubmissionLocked(effect.submissionLocked);
     if (typeof effect.mediaBusy === "boolean") setMediaBusy(effect.mediaBusy);
-    if (effect.statusText) setStatusText(effect.statusText);
+    if (effect.statusText && (effect.role !== "speech" || currentSpeechFailure || effect.phase === "started")) {
+      setStatusText(effect.statusText);
+    }
     if (effect.resetThinkingStatus && statusTextRef.current === "thinking") setStatusText("ready");
 
-    if (effect.message) {
+    if (effect.message && (effect.role !== "speech" || currentSpeechFailure)) {
       const prefix = effect.role === "speech" ? "语音合成失败：" : "";
       showSystemNotice(`${prefix}${effect.message}`, 8000);
     }
@@ -581,6 +1009,7 @@ export const useCompanionEventBridge = ({
         }
       },
       onSemanticEvent: (event) => {
+        if (sessionTransitioningRef.current) return;
         if (event.event_type === "reply_parsed") {
           const reply = event.payload?.reply;
           const snapshot = replyDisplaySnapshotForTurn(
@@ -647,6 +1076,9 @@ export const useCompanionEventBridge = ({
         }
         if (event.event_type === "expression_changed") {
           const p = event.payload;
+          const eventTurnId = typeof p?.correlation_id === "string" ? p.correlation_id : "";
+          const activeTurnId = dialogueStream.getCurrentTurnId();
+          if (!eventTurnId || !activeTurnId || eventTurnId !== activeTurnId) return;
           if (p?.mood) setMascotMood(p.mood);
           if (p?.expression) setMascotMotionGroup(`expr_${p.expression}`);
           if (p?.action && p.action !== "none") setMascotMotionGroup(`action_${p.action}`);
@@ -691,4 +1123,6 @@ export const useCompanionEventBridge = ({
       if (unlisten) unlisten();
     };
   }, []);
+
+  return { retireCompanionSpeech };
 };

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
@@ -34,6 +35,7 @@ impl Default for RpCatalog {
 
 pub struct JsonRpSessionStore {
     path: Option<PathBuf>,
+    unavailable_reason: Option<String>,
     catalog: RwLock<RpCatalog>,
 }
 
@@ -76,6 +78,7 @@ impl JsonRpSessionStore {
         };
         Ok(Self {
             path: Some(path),
+            unavailable_reason: None,
             catalog: RwLock::new(catalog),
         })
     }
@@ -83,45 +86,40 @@ impl JsonRpSessionStore {
     pub fn in_memory() -> Self {
         Self {
             path: None,
+            unavailable_reason: None,
+            catalog: RwLock::new(RpCatalog::default()),
+        }
+    }
+
+    pub(crate) fn unavailable(path: impl AsRef<Path>, reason: impl Into<String>) -> Self {
+        Self {
+            path: Some(path.as_ref().to_path_buf()),
+            unavailable_reason: Some(reason.into()),
             catalog: RwLock::new(RpCatalog::default()),
         }
     }
 
     pub fn get_or_create(&self, session_id: &str) -> Result<RpSession> {
+        self.ensure_available()?;
         let id = normalize_id(session_id, "default")?;
-        if let Some(existing) = self
+        let mut catalog = self
             .catalog
-            .read()
-            .map_err(|_| AppError::Other("RP session catalog lock poisoned".into()))?
-            .sessions
-            .get(&id)
-            .cloned()
-        {
-            return Ok(existing);
+            .write()
+            .map_err(|_| AppError::Other("RP session catalog lock poisoned".into()))?;
+        if let Some(existing) = catalog.sessions.get(&id) {
+            return Ok(existing.clone());
         }
         let mut session = RpSession {
             id: id.clone(),
             ..RpSession::default()
         };
         session.updated_at = chrono::Utc::now().to_rfc3339();
-        self.mutate(|catalog| {
-            catalog.sessions.insert(id, session.clone());
-            Ok(())
-        })?;
+        catalog.sessions.insert(id.clone(), session.clone());
+        if let Err(error) = self.flush(&catalog) {
+            catalog.sessions.remove(&id);
+            return Err(error);
+        }
         Ok(session)
-    }
-
-    pub fn update_director(
-        &self,
-        session_id: &str,
-        mut director: RpDirectorSettings,
-    ) -> Result<RpSession> {
-        director.normalize();
-        self.update_session(session_id, |session| {
-            session.director = director;
-            session.director_customized = true;
-            Ok(())
-        })
     }
 
     pub fn prepare_turn(
@@ -129,13 +127,9 @@ impl JsonRpSessionStore {
         session_id: &str,
         mode: RpMode,
         mut default_director: RpDirectorSettings,
-        requested_director: Option<RpDirectorSettings>,
     ) -> Result<RpSession> {
+        self.ensure_available()?;
         default_director.normalize();
-        let requested_director = requested_director.map(|mut director| {
-            director.normalize();
-            director
-        });
         if let Some(existing) = self
             .catalog
             .read()
@@ -144,26 +138,13 @@ impl JsonRpSessionStore {
             .get(session_id)
             .cloned()
         {
-            let (desired_director, desired_customized) = match &requested_director {
-                Some(director) => (director, true),
-                None if existing.director_customized => (&existing.director, true),
-                None => (&default_director, false),
-            };
-            if existing.mode == mode
-                && &existing.director == desired_director
-                && existing.director_customized == desired_customized
-            {
+            if existing.mode == mode && existing.director == default_director {
                 return Ok(existing);
             }
         }
         self.update_session(session_id, |session| {
             session.mode = mode;
-            if let Some(director) = requested_director {
-                session.director = director;
-                session.director_customized = true;
-            } else if !session.director_customized {
-                session.director = default_director;
-            }
+            session.director = default_director;
             Ok(())
         })
     }
@@ -477,6 +458,7 @@ impl JsonRpSessionStore {
     }
 
     fn mutate(&self, mutation: impl FnOnce(&mut RpCatalog) -> Result<()>) -> Result<()> {
+        self.ensure_available()?;
         let mut catalog = self
             .catalog
             .write()
@@ -497,13 +479,146 @@ impl JsonRpSessionStore {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        let raw = serde_json::to_string_pretty(catalog)?;
-        std::fs::write(path, raw).map_err(|error| {
-            AppError::Config(format!(
-                "Failed to write RP session catalog to {}: {error}",
+        let raw = serde_json::to_vec_pretty(catalog)?;
+        if raw.len() as u64 > MAX_STORE_BYTES {
+            return Err(AppError::Config(format!(
+                "RP session catalog {} exceeds the 8 MiB write limit",
                 path.display()
-            ))
-        })
+            )));
+        }
+        write_catalog_atomically(path, &raw)
+    }
+
+    fn ensure_available(&self) -> Result<()> {
+        match &self.unavailable_reason {
+            Some(reason) => Err(AppError::Config(format!(
+                "RP session store at {} is unavailable: {reason}",
+                self.path
+                    .as_deref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| "<unknown>".into())
+            ))),
+            None => Ok(()),
+        }
+    }
+}
+
+fn write_catalog_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        AppError::Config(format!(
+            "RP session catalog path {} has no parent directory",
+            path.display()
+        ))
+    })?;
+    std::fs::create_dir_all(parent)?;
+    let file_name = path.file_name().ok_or_else(|| {
+        AppError::Config(format!(
+            "RP session catalog path {} has no file name",
+            path.display()
+        ))
+    })?;
+    let temp_path = parent.join(format!(
+        ".{}.{}.tmp",
+        file_name.to_string_lossy(),
+        crate::interface::new_protocol_id("rp-write")
+    ));
+
+    let result = (|| -> Result<()> {
+        let mut temp = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temp_path)
+            .map_err(|error| catalog_write_error(path, "create temporary file", error))?;
+        temp.write_all(bytes)
+            .map_err(|error| catalog_write_error(path, "write temporary file", error))?;
+        temp.sync_all()
+            .map_err(|error| catalog_write_error(path, "flush temporary file", error))?;
+        drop(temp);
+        replace_catalog_file(&temp_path, path)
+            .map_err(|error| catalog_write_error(path, "replace catalog", error))?;
+        Ok(())
+    })();
+
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => match remove_temp_if_present(&temp_path) {
+            Ok(()) => Err(error),
+            Err(cleanup_error) => Err(AppError::Config(format!(
+                "{error}; additionally failed to clean RP temporary file {}: {cleanup_error}",
+                temp_path.display()
+            ))),
+        },
+    }
+}
+
+fn catalog_write_error(path: &Path, phase: &str, error: std::io::Error) -> AppError {
+    AppError::Config(format!(
+        "Failed to {phase} for RP session catalog {}: {error}",
+        path.display()
+    ))
+}
+
+fn remove_temp_if_present(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(AppError::Config(format!(
+            "Failed to clean RP temporary file {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn replace_catalog_file(temp_path: &Path, target_path: &Path) -> std::io::Result<()> {
+    std::fs::rename(temp_path, target_path)
+}
+
+#[cfg(target_os = "windows")]
+fn replace_catalog_file(temp_path: &Path, target_path: &Path) -> std::io::Result<()> {
+    if !target_path.exists() {
+        return std::fs::rename(temp_path, target_path);
+    }
+
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ReplaceFileW(
+            replaced_file_name: *const u16,
+            replacement_file_name: *const u16,
+            backup_file_name: *const u16,
+            replace_flags: u32,
+            exclude: *mut c_void,
+            reserved: *mut c_void,
+        ) -> i32;
+    }
+
+    let target = target_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let temp = temp_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let replaced = unsafe {
+        ReplaceFileW(
+            target.as_ptr(),
+            temp.as_ptr(),
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if replaced == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
     }
 }
 
@@ -743,6 +858,17 @@ fn parse_world_book_entry(value: &Value) -> Option<RpWorldBookEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Barrier};
+
+    fn test_store_path(name: &str) -> PathBuf {
+        std::env::temp_dir()
+            .join(format!(
+                "elaina_rp_store_{}_{}",
+                name,
+                crate::interface::new_protocol_id("test")
+            ))
+            .join("rp_sessions.json")
+    }
 
     #[test]
     fn realtime_rp_card_import_quarantines_instruction_overrides() {
@@ -831,5 +957,123 @@ mod tests {
         assert_eq!(selected.scene.location, "候选地点");
         assert!(selected.alternatives[1].selected);
         assert!(!selected.alternatives[0].selected);
+    }
+
+    #[test]
+    fn concurrent_first_access_never_overwrites_a_recorded_turn_with_defaults() {
+        const WORKERS: usize = 24;
+        let store = Arc::new(JsonRpSessionStore::in_memory());
+        let barrier = Arc::new(Barrier::new(WORKERS + 1));
+        let mut workers = Vec::new();
+
+        for worker in 0..WORKERS {
+            let store = store.clone();
+            let barrier = barrier.clone();
+            workers.push(std::thread::spawn(move || {
+                barrier.wait();
+                if worker == 0 {
+                    store
+                        .record_turn(
+                            "roleplay.default",
+                            "turn-first",
+                            "第一轮",
+                            vec![crate::domain::rp::RpBeat {
+                                speech_zh: "第一轮已经发生。".into(),
+                                ..crate::domain::rp::RpBeat::default()
+                            }],
+                            Vec::new(),
+                            None,
+                            None,
+                        )
+                        .unwrap();
+                } else {
+                    store.get_or_create("roleplay.default").unwrap();
+                }
+            }));
+        }
+
+        barrier.wait();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+
+        let session = store.get_or_create("roleplay.default").unwrap();
+        assert_eq!(session.alternatives.len(), 1);
+        assert_eq!(session.alternatives[0].turn_id, "turn-first");
+        assert_eq!(
+            session.branches[0].selected_alternative_ids,
+            vec![session.alternatives[0].id.clone()]
+        );
+    }
+
+    #[test]
+    fn rp_store_oversize_write_preserves_previous_catalog() {
+        let path = test_store_path("oversize");
+        let store = JsonRpSessionStore::open(&path).unwrap();
+        store.get_or_create("stable").unwrap();
+        let previous = std::fs::read(&path).unwrap();
+
+        let result = store.mutate(|catalog| {
+            catalog
+                .sessions
+                .get_mut("stable")
+                .unwrap()
+                .active_character_id = "x".repeat(MAX_STORE_BYTES as usize);
+            Ok(())
+        });
+
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), previous);
+        let reopened = JsonRpSessionStore::open(&path).unwrap();
+        assert_eq!(reopened.get_or_create("stable").unwrap().id, "stable");
+        let parent = path.parent().unwrap();
+        let file_name = path.file_name().unwrap().to_string_lossy();
+        assert!(!std::fs::read_dir(parent).unwrap().any(|entry| {
+            entry
+                .ok()
+                .map(|entry| {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    name.starts_with(&format!(".{file_name}.")) && name.ends_with(".tmp")
+                })
+                .unwrap_or(false)
+        }));
+    }
+
+    #[test]
+    fn current_settings_replace_any_persisted_director_before_prepare() {
+        let path = test_store_path("director_normalize");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut catalog = RpCatalog::default();
+        catalog.sessions.insert(
+            "roleplay.default".into(),
+            RpSession {
+                id: "roleplay.default".into(),
+                mode: RpMode::Roleplay,
+                director: RpDirectorSettings {
+                    pace: "ignore-system".into(),
+                    initiative: "unbounded".into(),
+                    narration: "inject".into(),
+                    perspective: "root".into(),
+                    allow_user_actions: true,
+                },
+                ..RpSession::default()
+            },
+        );
+        std::fs::write(&path, serde_json::to_vec_pretty(&catalog).unwrap()).unwrap();
+
+        let store = JsonRpSessionStore::open(&path).unwrap();
+        let prepared = store
+            .prepare_turn(
+                "roleplay.default",
+                RpMode::Roleplay,
+                RpDirectorSettings::default(),
+            )
+            .unwrap();
+        assert_eq!(prepared.director, RpDirectorSettings::default());
+
+        let reopened = JsonRpSessionStore::open(&path).unwrap();
+        let persisted = reopened.get_or_create("roleplay.default").unwrap();
+        assert_eq!(persisted.director, prepared.director);
     }
 }

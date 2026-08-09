@@ -16,6 +16,7 @@ interface MascotCanvasProps {
   mood?: string; // e.g. "Normal", "Happy", "Teasing", "Sulking", "Angry", "Proud", "Sad", "Depressed"
   motionGroup?: string; // "Idle", "Tap", "Flick"
   renderScale?: number;
+  onDialogueTrigger?: (text: string) => void;
   onPartClick?: (partName: string) => void;
   onHoverChange?: (hovered: boolean) => void;
 }
@@ -31,7 +32,7 @@ const BODY_KEYWORDS = [
   "脖", "颈", "衣", "裙", "腿", "脚", "鞋", "手", "身体"
 ];
 
-export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood = "Normal", motionGroup = "Idle", renderScale = 2, onPartClick, onHoverChange }: MascotCanvasProps) {
+export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood = "Normal", motionGroup = "Idle", renderScale = 2, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [layout, setLayout] = useState<MascotLayout | null>(null);
@@ -528,7 +529,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
       if (matched) {
         if (matched.reaction_type === "dialogue" && matched.dialogue_keys.length > 0) {
           const text = matched.dialogue_keys[0];
-          void commandBus.sendDialogueText(text);
+          onDialogueTrigger?.(text);
           return;
         }
       }

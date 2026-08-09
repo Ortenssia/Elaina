@@ -384,6 +384,10 @@ export const useCompanionDialogueStream = ({
     finalizedRef.current = true;
   }, []);
 
+  const clearTurnIdentity = useCallback(() => {
+    currentTurnIdRef.current = null;
+  }, []);
+
   const currentText = useCallback(() => {
     return zhRef.current || jaRef.current || enRef.current;
   }, []);
@@ -394,6 +398,7 @@ export const useCompanionDialogueStream = ({
     appendEn,
     beginStream,
     clearIdleTimer,
+    clearTurnIdentity,
     currentText,
     finish,
     markFinalized,

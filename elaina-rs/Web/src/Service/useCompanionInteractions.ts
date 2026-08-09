@@ -2,15 +2,23 @@ import { useEffect, useRef } from "react";
 import { getRandomDialogue, getRandomHoverGreeting, getRandomLongHoverGreeting } from "../dialogues";
 import { commandBus } from "./commandBus";
 import type { RuntimeConfig } from "./tts";
-import type { AudioStopReason } from "./audio";
 import { shouldArmLongHoverGreeting } from "./hoverGreetingPolicy";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 import { getRandomOpening, findAuthoritativeMatch, warmupOpeningPool } from "./openingGenerator";
-import { TIMED_ROAST_TURN_CONTEXT } from "./proactiveVisionRouting";
+import {
+  armProactiveVisionFollowUp,
+  captureProactiveDialogueGeneration,
+  isProactiveDialogueGenerationCurrent,
+  TIMED_ROAST_TURN_CONTEXT,
+} from "./proactiveVisionRouting";
+import { readAudioSurfaceOwner } from "./audioSurfaceLease";
+import type { DialogueTextDraftOptions } from "./commandBus";
+import type { DialogueSubmissionPresentation } from "./useCompanionChatController";
 
 interface CompanionInteractionAudio {
+  beginPlaybackIntent: () => number;
+  isPlaybackIntentCurrent: (intentEpoch: number) => boolean;
   playWav: (wavPath: string, callbacks?: CompanionAudioPlaybackCallbacks) => void;
-  stopAudio: (reason?: AudioStopReason) => void;
 }
 
 interface CompanionInteractionBubbles {
@@ -19,7 +27,6 @@ interface CompanionInteractionBubbles {
 }
 
 interface CompanionInteractionStream {
-  beginStream: (mood?: string) => void;
   replaceText: (zh: string, ja: string, en?: string) => void;
 }
 
@@ -40,7 +47,7 @@ interface UseCompanionInteractionsParams {
   setMascotMood: (mood: string) => void;
   setMotionGroup: (motionGroup: string) => void;
   setStatusText: (statusText: string) => void;
-  speakText: (text: string, moodName: string) => Promise<void>;
+  speakText: (text: string, moodName: string) => Promise<boolean>;
   /** True while the Settings panel is open (suppresses proactive roast). */
   settingsOpen: boolean;
   /** True while another media/submission operation is active. */
@@ -52,6 +59,11 @@ interface UseCompanionInteractionsParams {
   showNotice: (text: string, durationMs?: number) => void;
   /** Fully suppress the companion UI while an automatic desktop capture runs. */
   setCaptureSuppressed: (suppressed: boolean) => void;
+  submitUserPrompt: (
+    text: string,
+    options?: DialogueTextDraftOptions,
+    presentation?: DialogueSubmissionPresentation,
+  ) => Promise<boolean>;
 }
 
 export const useCompanionInteractions = ({
@@ -77,41 +89,50 @@ export const useCompanionInteractions = ({
   visualRoastGrant,
   showNotice,
   setCaptureSuppressed,
+  submitUserPrompt,
 }: UseCompanionInteractionsParams) => {
   const longHoverGreetingShownRef = useRef(false);
 
-  const playVoiceFile = (wavPath: string) => {
-    if (!voiceEnabled) return;
+  const playVoiceFile = (wavPath: string, intentEpoch: number) => {
+    if (
+      !voiceEnabled
+      || readAudioSurfaceOwner() !== "companion"
+      || !audio.isPlaybackIntentCurrent(intentEpoch)
+    ) return;
     setStatusText("speaking");
     bubbles.clearBubbleTimer();
+    const finishPlayback = () => {
+      if (!audio.isPlaybackIntentCurrent(intentEpoch)) return;
+      setStatusText("ready");
+      scheduleBubbleHide(1500);
+    };
     audio.playWav(wavPath, {
-      onCompleted: () => {
-        setStatusText("ready");
-        scheduleBubbleHide(1500);
-      },
-      onFailed: () => {
-        setStatusText("ready");
-        scheduleBubbleHide(1500);
-      },
-      onStopped: () => {
-        setStatusText("ready");
-        scheduleBubbleHide(1500);
-      },
+      intentEpoch,
+      onCompleted: finishPlayback,
+      onFailed: finishPlayback,
+      onStopped: finishPlayback,
     });
   };
 
-  const playInteractiveVoice = async (partName: string, dialogueKey?: string) => {
+  const playInteractiveVoice = async (
+    partName: string,
+    dialogueKey: string | undefined,
+    intentEpoch: number,
+  ) => {
     try {
       const voice = await commandBus.resolveInteractiveVoice(partName, dialogueKey, intimacy);
-      playVoiceFile(voice.wav_path);
+      playVoiceFile(voice.wav_path, intentEpoch);
     } catch (err) {
       console.warn("No pre-recorded interaction voice found:", err);
-      setStatusText("ready");
+      if (
+        readAudioSurfaceOwner() === "companion"
+        && audio.isPlaybackIntentCurrent(intentEpoch)
+      ) setStatusText("ready");
     }
   };
 
   const handlePartClick = async (partName: string) => {
-    audio.stopAudio("replacement");
+    const intentEpoch = audio.beginPlaybackIntent();
 
     if (partName === "head" || partName === "body") {
       const dialogue = getRandomDialogue(partName, intimacy);
@@ -123,7 +144,7 @@ export const useCompanionInteractions = ({
       dialogueStream.replaceText(dialogue.zh, dialogue.ja);
       scheduleBubbleHide(8000);
 
-      void playInteractiveVoice(partName, dialogue.key);
+      void playInteractiveVoice(partName, dialogue.key, intentEpoch);
 
       try {
         const increment = partName.toLowerCase().includes("face") || partName.includes("脸") ? 0.2 : 0.1;
@@ -136,13 +157,14 @@ export const useCompanionInteractions = ({
   };
 
   const triggerHoverGreeting = () => {
+    const intentEpoch = audio.beginPlaybackIntent();
     const greeting = getRandomHoverGreeting();
     setMascotMood(greeting.mood);
     setCurrentMood(greeting.mood);
     setMotionGroup(greeting.motion);
     dialogueStream.replaceText(greeting.zh, greeting.ja);
     scheduleBubbleHide(6000);
-    void playInteractiveVoice("idle");
+    void playInteractiveVoice("idle", undefined, intentEpoch);
   };
 
   const showWelcomeBubble = (prechosenLine?: string) => {
@@ -177,21 +199,19 @@ export const useCompanionInteractions = ({
     if (!runtimeConfig?.companion.proactive_companion || intervalMinutes <= 0 || showPlatform)
       return;
 
-    const textOnlyRoast = () => {
-      dialogueStream.beginStream("Teasing");
-      setStatusText("thinking");
-      void commandBus
-        .sendDialogueText(
-          `请进行一次定时围观吐槽，风格=${runtimeConfig.companion.roast.style}，长度=${runtimeConfig.companion.roast.length}。不要等待用户提问，直接评价当前状态或桌面陪伴氛围。`,
-          { turnContext: TIMED_ROAST_TURN_CONTEXT },
-        )
-        .catch((err) => {
-          setStatusText("ready");
-          console.error("Timed roast failed:", err);
-        });
+    const textOnlyRoast = (generation: number) => {
+      if (!isProactiveDialogueGenerationCurrent(generation)) return;
+      void submitUserPrompt(
+        `请进行一次定时围观吐槽，风格=${runtimeConfig.companion.roast.style}，长度=${runtimeConfig.companion.roast.length}。不要等待用户提问，直接评价当前状态或桌面陪伴氛围。`,
+        {
+          sessionId: runtimeConfig.companion.session_id,
+          turnContext: TIMED_ROAST_TURN_CONTEXT,
+        },
+        { initialMood: "Teasing", showUserBubble: false },
+      );
     };
 
-    const runVisualRoast = async () => {
+    const runVisualRoast = async (generation: number) => {
       // Visible notice before every automatic capture (privacy).
       showNotice("定时围观吐槽：我要看一眼桌面啦，看完马上删除截图。", 3500);
       let capturePath: string | null = null;
@@ -207,10 +227,17 @@ export const useCompanionInteractions = ({
           // Fall back truthfully to a non-visual roast — do not claim to
           // have seen the desktop.
           showNotice("桌面截取未成功，改为普通围观吐槽。", 3000);
-          textOnlyRoast();
+          textOnlyRoast(generation);
           return;
         }
 
+        if (
+          !isProactiveDialogueGenerationCurrent(generation)
+          || !armProactiveVisionFollowUp(generation)
+        ) {
+          await commandBus.cleanupCapture(capturePath);
+          return;
+        }
         // Bounded visual summary for the roast only. The raw path never
         // reaches the model-facing prompt — only this summary does.
         await commandBus.analyzeVision({
@@ -231,7 +258,7 @@ export const useCompanionInteractions = ({
             console.error("Proactive capture cleanup failed:", cleanupError);
           }
         }
-        textOnlyRoast();
+        textOnlyRoast(generation);
       }
     };
 
@@ -239,6 +266,7 @@ export const useCompanionInteractions = ({
       // Readiness + proactive-mode gates.
       if (submissionLocked || statusText !== "ready") return;
       if (showPlatform || mediaBusy || settingsOpen) return;
+      const generation = captureProactiveDialogueGeneration();
       try {
         const proactiveOs = await commandBus.getProactiveOs();
         if (proactiveOs.current_mode !== "companion") return;
@@ -246,12 +274,13 @@ export const useCompanionInteractions = ({
         console.warn("Timed roast skipped because proactive mode could not be read:", err);
         return;
       }
+      if (!isProactiveDialogueGenerationCurrent(generation)) return;
 
       const visualEnabled = visualRoastGrant?.granted === true;
       if (visualEnabled) {
-        await runVisualRoast();
+        await runVisualRoast(generation);
       } else {
-        textOnlyRoast();
+        textOnlyRoast(generation);
       }
     };
 
@@ -269,6 +298,7 @@ export const useCompanionInteractions = ({
     visualRoastGrant,
     showNotice,
     setCaptureSuppressed,
+    submitUserPrompt,
   ]);
 
   useEffect(() => {
@@ -296,7 +326,8 @@ export const useCompanionInteractions = ({
           setMotionGroup(greeting.motion);
           dialogueStream.replaceText(greeting.zh, greeting.ja);
           scheduleBubbleHide(8000);
-          void playInteractiveVoice("idle");
+          const intentEpoch = audio.beginPlaybackIntent();
+          void playInteractiveVoice("idle", undefined, intentEpoch);
         }
       }
     }, 3500);

@@ -1,6 +1,10 @@
 import { listen as tauriListen, type EventCallback, type UnlistenFn } from "@tauri-apps/api/event";
 import { commandBus } from "./commandBus";
+import type { ObjectEventEnvelope } from "./rpBeatEvents";
 import type { TtsActivationState } from "./tts";
+
+export { matchRoleplayBeatEvent, parseRpBeatEvent } from "./rpBeatEvents";
+export type { ObjectEventEnvelope, ParsedRpBeatEvent } from "./rpBeatEvents";
 
 const waitForEventRegistrationTurn = () =>
   new Promise<void>((resolve) => window.setTimeout(resolve, 0));
@@ -49,26 +53,6 @@ export const safeListen = async <T>(
 };
 
 
-export interface ObjectEventEnvelope {
-  protocol_version: string;
-  id: string;
-  source: string;
-  target?: string | null;
-  kind: string | Record<string, unknown>;
-  correlation_id?: string | null;
-  causation_id?: string | null;
-  status?: string | null;
-  payload?: Record<string, unknown>;
-  error?: {
-    kind: string | Record<string, unknown>;
-    code: string;
-    message: string;
-    retryable?: boolean;
-    details?: unknown;
-  } | null;
-  timestamp: string;
-}
-
 interface SemanticEventPayload {
   event_type:
     | "message_raw_received"
@@ -116,6 +100,18 @@ const parsePayload = (payload: unknown) => {
   return payload as Record<string, unknown>;
 };
 
+/**
+ * Subscribe to validated object envelopes regardless of whether Tauri delivers
+ * the payload as an object or a serialized JSON string.
+ */
+export const listenObjectEvents = (handler: (event: ObjectEventEnvelope) => void) =>
+  safeListen<unknown>("object-event", (event) => {
+    const payload = parsePayload(event.payload);
+    if (!payload || typeof payload !== "object") return;
+    if (typeof payload.id !== "string" || typeof payload.source !== "string") return;
+    handler(payload as unknown as ObjectEventEnvelope);
+  });
+
 export const listenTtsActivationState = (handler: (state: TtsActivationState) => void) =>
   safeListen("multimodal-event", (event) => {
     const payload = parsePayload(event.payload);
@@ -142,12 +138,7 @@ export const listenForSkinChanges = (handler: (path: string, isPreview: boolean)
   });
 
 export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers) => {
-  const unObject = await safeListen("object-event", (event) => {
-    const payload = parsePayload(event.payload);
-    if (!payload || typeof payload !== "object") return;
-    if (typeof payload.id !== "string" || typeof payload.source !== "string") return;
-    handlers.onObjectEvent?.(payload as unknown as ObjectEventEnvelope);
-  });
+  const unObject = await listenObjectEvents((event) => handlers.onObjectEvent?.(event));
 
   const unDialogue = await safeListen("dialogue-event", (event) => {
     const payload = parsePayload(event.payload);

@@ -17,5 +17,10 @@ export const acceptsSpeechPlaybackCompletion = (
   activeTurnId: string | null,
 ): boolean =>
   turnId !== undefined
-    ? Boolean(activeTurnId && turnId === activeTurnId)
+    ? Boolean(
+        activeSpeechId
+          && speechId === activeSpeechId
+          && activeTurnId
+          && turnId === activeTurnId,
+      )
     : Boolean(activeSpeechId && speechId === activeSpeechId);

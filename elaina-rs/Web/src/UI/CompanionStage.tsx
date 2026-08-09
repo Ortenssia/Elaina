@@ -4,7 +4,6 @@ import CameraPreview from "./CameraPreview";
 import CapabilityBubbleContainer from "./CapabilityBubbleContainer";
 import type { CapabilityBubbleData } from "./CapabilityBubble";
 import ChatPanel from "./ChatPanel";
-import type { RpInputMode } from "../Service/tts";
 import ControlBar from "./ControlBar";
 import HeaderBadges from "./HeaderBadges";
 import SpeechBubble from "./SpeechBubble";
@@ -60,12 +59,13 @@ export interface CompanionStageActions {
   onStopAudio: (action: CompanionSpeechStopAction) => void;
   onCaptureCameraFrame: () => void;
   onDesktopVision: (withMascot: boolean) => void;
+  onMascotDialogue: (text: string) => void;
   onMascotHoverChange: (hovered: boolean) => void;
   onMascotPartClick: (partName: string) => void;
   onHideBubble: () => void;
   onOpenHistory: () => void;
   onPromptChange: (value: string) => void;
-  onSendPrompt: (inputMode?: RpInputMode) => void;
+  onSendPrompt: () => void;
   onStartWindowDrag: (event: React.MouseEvent<HTMLElement>) => void;
   onToggleCamera: () => void;
   onToggleKeyboard: () => void;
@@ -434,6 +434,7 @@ export default function CompanionStage(props: CompanionStageProps) {
   const {
     onCaptureCameraFrame,
     onDesktopVision,
+    onMascotDialogue,
     onMascotHoverChange,
     onMascotPartClick,
     onOpenHistory,
@@ -632,6 +633,7 @@ export default function CompanionStage(props: CompanionStageProps) {
               mood={mascotMood}
               motionGroup={motionGroup}
               renderScale={mascotRenderScale}
+              onDialogueTrigger={onMascotDialogue}
               onHoverChange={onMascotHoverChange}
               onPartClick={onMascotPartClick}
             />

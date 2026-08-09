@@ -15,3 +15,32 @@ export const visionFollowUpPrompt = (followUpKind?: string): string =>
 
 export const isProactiveRoastFollowUp = (followUpKind?: string): boolean =>
   followUpKind === "proactive_roast";
+
+let dialogueGeneration = 0;
+let armedVisionFollowUpGeneration: number | null = null;
+
+export const invalidateDelayedProactiveDialogue = () => {
+  dialogueGeneration += 1;
+  armedVisionFollowUpGeneration = null;
+  return dialogueGeneration;
+};
+
+export const captureProactiveDialogueGeneration = () => dialogueGeneration;
+
+export const isProactiveDialogueGenerationCurrent = (generation: number) => (
+  generation === dialogueGeneration
+);
+
+export const armProactiveVisionFollowUp = (generation: number) => {
+  if (!isProactiveDialogueGenerationCurrent(generation)) return false;
+  armedVisionFollowUpGeneration = generation;
+  return true;
+};
+
+export const takeProactiveVisionFollowUpGeneration = () => {
+  const generation = armedVisionFollowUpGeneration;
+  armedVisionFollowUpGeneration = null;
+  return generation !== null && isProactiveDialogueGenerationCurrent(generation)
+    ? generation
+    : null;
+};

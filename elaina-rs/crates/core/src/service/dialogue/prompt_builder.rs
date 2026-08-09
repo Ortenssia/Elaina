@@ -204,8 +204,18 @@ fn build_dialogue_prompt_with_time_context_and_rp(
     let director = rp_context
         .map(|context| &context.session.director)
         .unwrap_or(&config.companion.rp.director);
-    DialoguePromptContract::for_rp(&config.companion.rp, director, voice_lang)
-        .append_to(&mut system_prompt);
+    let rp_mode = rp_context
+        .map(|context| context.turn.mode)
+        .unwrap_or(crate::domain::rp::RpMode::Companion);
+    let allow_scene_delta = rp_context.is_some_and(RpPreparedContext::allows_model_scene_delta);
+    DialoguePromptContract::for_turn(
+        &config.companion.rp,
+        director,
+        voice_lang,
+        rp_mode,
+        allow_scene_delta,
+    )
+    .append_to(&mut system_prompt);
 
     let messages = build_messages(&user_payload);
 
@@ -637,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn rp_reference_stays_untrusted_while_typed_director_precedes_fixed_contract() {
+    fn rp_reference_stays_untrusted_while_typed_narrative_policy_precedes_fixed_contract() {
         let config = RuntimeConfig::default();
         let store = crate::infra::database::json_rp::JsonRpSessionStore::in_memory();
         let requested = crate::domain::rp::RpTurnContext {
@@ -667,16 +677,16 @@ mod tests {
             .system_prompt
             .find("<<<END_ELAINA_RP_REFERENCE>>>")
             .unwrap();
-        let director = prompt
+        let narrative_policy = prompt
             .system_prompt
-            .find("## 本轮对话导演约束（受信）")
+            .find("## 本轮叙事策略约束（受信）")
             .unwrap();
         let contract = prompt
             .system_prompt
             .find("## 实时 RP Beat 输出协议 (CRITICAL)")
             .unwrap();
-        assert!(reference_end < director);
-        assert!(director < contract);
+        assert!(reference_end < narrative_policy);
+        assert!(narrative_policy < contract);
         assert!(prompt.system_prompt.contains("目标输出 "));
         assert!(prompt.system_prompt.contains(" 个短 beat"));
     }

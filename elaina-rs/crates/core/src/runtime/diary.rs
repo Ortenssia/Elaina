@@ -529,6 +529,9 @@ impl AppRuntime {
             let mut p = serde_json::json!({
                 "text": text,
                 "mood": mood,
+                "session_id": "diary",
+                "surface_mode": "companion",
+                "standalone": true,
             });
             if let Some(ref params) = params {
                 if let Some(speed) = params.get("speed") {

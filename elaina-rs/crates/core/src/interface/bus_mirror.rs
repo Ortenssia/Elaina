@@ -45,6 +45,17 @@ pub(crate) fn mirror_dialogue_event(
             }),
             None,
         ),
+        DialogueEvent::RpOutputFinalized { has_speech } => (
+            "engine.dialogue",
+            EventKind::OutputDelta,
+            OperationStatus::Delta,
+            serde_json::json!({
+                "domain": "dialogue",
+                "event": "rp_output_finalized",
+                "has_speech": has_speech,
+            }),
+            None,
+        ),
         DialogueEvent::ZhToken { text } => (
             "engine.dialogue",
             EventKind::OutputDelta,

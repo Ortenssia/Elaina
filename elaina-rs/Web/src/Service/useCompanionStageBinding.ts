@@ -2,7 +2,6 @@ import { useRef, type RefObject } from "react";
 import type React from "react";
 import { useToolbarRenderSync } from "../Renderer/useToolbarRenderSync";
 import type { TtsServiceStatus } from "./tts";
-import type { RpInputMode } from "./tts";
 import type { MouthSignal } from "./mouthSignal";
 import type { CapabilityBubbleData } from "../UI/CapabilityBubble";
 import type {
@@ -45,13 +44,14 @@ interface UseCompanionStageBindingParams {
   onCaptureCameraFrame: () => void;
   onControlBarHoverChange: (hovered: boolean) => void;
   onDesktopVision: (withMascot: boolean) => void;
+  onMascotDialogue: (text: string) => void;
   onMascotHoverChange: (hovered: boolean) => void;
   onMascotPartClick: (partName: string) => void;
   onHideBubble: () => void;
   onOpenHistory: () => void;
   onPromptChange: (value: string) => void;
   onQuit: () => void;
-  onSendPrompt: (inputMode?: RpInputMode) => void;
+  onSendPrompt: () => void;
   onStartWindowDrag: (event: React.MouseEvent<HTMLElement>) => void;
   onToggleCamera: () => void;
   onToggleKeyboard: () => void;
@@ -99,6 +99,7 @@ export const useCompanionStageBinding = ({
   onCaptureCameraFrame,
   onControlBarHoverChange,
   onDesktopVision,
+  onMascotDialogue,
   onMascotHoverChange,
   onMascotPartClick,
   onHideBubble,
@@ -174,6 +175,7 @@ export const useCompanionStageBinding = ({
     onCaptureCameraFrame,
     onControlBarHoverChange,
     onDesktopVision,
+    onMascotDialogue,
     onMascotHoverChange,
     onMascotPartClick,
     onHideBubble,

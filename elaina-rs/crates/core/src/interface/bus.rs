@@ -18,6 +18,8 @@ pub struct EventContext {
     pub target: Option<String>,
     pub correlation_id: Option<String>,
     pub causation_id: Option<String>,
+    pub session_id: Option<String>,
+    pub surface_mode: Option<String>,
 }
 
 impl EventBus {
@@ -46,6 +48,30 @@ impl EventBus {
                 target,
                 correlation_id,
                 causation_id,
+                session_id: None,
+                surface_mode: None,
+            })),
+        }
+    }
+
+    pub fn with_dialogue_context(
+        &self,
+        source: impl Into<String>,
+        target: Option<String>,
+        correlation_id: Option<String>,
+        causation_id: Option<String>,
+        session_id: impl Into<String>,
+        surface_mode: impl Into<String>,
+    ) -> Self {
+        Self {
+            tx: self.tx.clone(),
+            context: Some(Arc::new(EventContext {
+                source: source.into(),
+                target,
+                correlation_id,
+                causation_id,
+                session_id: Some(session_id.into()),
+                surface_mode: Some(surface_mode.into()),
             })),
         }
     }
@@ -75,7 +101,7 @@ impl EventBus {
     }
 
     fn mirror_legacy_event(&self, event: &AppEvent) -> Option<ObjectEvent> {
-        let (default_source, kind, status, payload, error) = match event {
+        let (default_source, kind, status, mut payload, error) = match event {
             AppEvent::Dialogue(dialogue) => mirror_dialogue_event(dialogue),
             AppEvent::Multimodal(multimodal) => mirror_multimodal_event(multimodal),
             AppEvent::Ui(ui) => mirror_ui_event(ui),
@@ -87,6 +113,14 @@ impl EventBus {
             .as_ref()
             .map(|context| context.source.as_str())
             .unwrap_or(default_source);
+        if let Some(context) = &self.context {
+            if let Some(session_id) = &context.session_id {
+                payload["session_id"] = serde_json::json!(session_id);
+            }
+            if let Some(surface_mode) = &context.surface_mode {
+                payload["surface_mode"] = serde_json::json!(surface_mode);
+            }
+        }
         let mut object_event = ObjectEvent::new(new_protocol_id("evt"), source, kind)
             .with_status(status)
             .with_payload(payload);
@@ -195,6 +229,42 @@ mod tests {
             }
             _ => panic!("legacy event was not mirrored"),
         }
+    }
+
+    #[tokio::test]
+    async fn dialogue_context_routes_every_mirrored_turn_event() {
+        let (bus, mut rx) = EventBus::new(8);
+        let scoped = bus.with_dialogue_context(
+            "engine.dialogue",
+            Some("ui.frontend".into()),
+            Some("turn_roleplay".into()),
+            Some("cmd_roleplay".into()),
+            "roleplay.default",
+            "roleplay",
+        );
+
+        scoped.emit(AppEvent::Dialogue(DialogueEvent::StreamFinished));
+        let _legacy = rx.recv().await.unwrap();
+        let AppEvent::Object(event) = rx.recv().await.unwrap() else {
+            panic!("expected mirrored object event");
+        };
+        assert_eq!(event.correlation_id.as_deref(), Some("turn_roleplay"));
+        assert_eq!(event.payload["session_id"], "roleplay.default");
+        assert_eq!(event.payload["surface_mode"], "roleplay");
+        assert_eq!(event.payload["event"], "stream_finished");
+
+        scoped.emit(AppEvent::Dialogue(DialogueEvent::RpOutputFinalized {
+            has_speech: true,
+        }));
+        let _legacy = rx.recv().await.unwrap();
+        let AppEvent::Object(event) = rx.recv().await.unwrap() else {
+            panic!("expected routed RP finalization event");
+        };
+        assert_eq!(event.correlation_id.as_deref(), Some("turn_roleplay"));
+        assert_eq!(event.payload["session_id"], "roleplay.default");
+        assert_eq!(event.payload["surface_mode"], "roleplay");
+        assert_eq!(event.payload["event"], "rp_output_finalized");
+        assert_eq!(event.payload["has_speech"], true);
     }
 
     #[tokio::test]

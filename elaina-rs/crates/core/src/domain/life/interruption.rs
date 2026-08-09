@@ -10,6 +10,11 @@ pub enum InterruptionKind {
     DirectSend,
     PoliteStop,
     SynthesisReplaced,
+    /// System-owned cancellation for a turn that exceeded its terminal
+    /// deadline. Unlike `DirectSend`, this is not a social interruption and
+    /// must never alter relationship state, but it still reaches the dialogue
+    /// engine's priority cancellation plane.
+    TurnTimeout,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,10 +132,11 @@ mod tests {
     }
 
     #[test]
-    fn polite_stop_and_replacement_have_no_relationship_impact() {
+    fn non_social_interruptions_have_no_relationship_impact() {
         for kind in [
             InterruptionKind::PoliteStop,
             InterruptionKind::SynthesisReplaced,
+            InterruptionKind::TurnTimeout,
         ] {
             let impact = evaluate_interruption(&context(
                 kind,

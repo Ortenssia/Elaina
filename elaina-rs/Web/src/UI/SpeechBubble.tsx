@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { syncRenderObject } from "../Renderer/RenderObjectSync";
 import { followLatestBubbleText } from "../Service/bubbleScroll";
+import { localizedMotionLabel } from "../Service/motionLabels";
 
 export interface CompanionSpeechStopAction {
   kind: "polite_stop";
@@ -19,7 +20,7 @@ interface SpeechBubbleProps {
 
 export default function SpeechBubble(props: SpeechBubbleProps) {
   const { bubbleVisible, bubbleText, subtitleText, actionText, onHide, onStopAudio, hasActiveAudio } = props;
-  const actionLabel = labelForAction(actionText ?? "none");
+  const actionLabel = localizedMotionLabel(actionText ?? "none");
   const bubbleRef = useRef<HTMLDivElement | null>(null);
   const textScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -128,18 +129,4 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
       <div className="absolute top-[40px] -right-[6px] w-3 h-3 bg-[var(--elaina-bg-glass)] border-t border-r border-[var(--elaina-border-glass)] transform rotate-45 backdrop-blur-2xl"></div>
     </div>
   );
-}
-
-function labelForAction(actionText: string) {
-  const firstAction = actionText.split(",").map((item) => item.trim()).find(Boolean) ?? "none";
-  const labels: Record<string, string> = {
-    raise_chin: "得意地扬起下巴",
-    smile_proud: "露出得意的笑容",
-    puff_cheek: "鼓起脸颊",
-    pout: "有点不满",
-    wink: "轻轻眨眼",
-    nod: "点了点头",
-    none: "",
-  };
-  return labels[firstAction] ?? firstAction.replace(/[_-]/g, " ");
 }

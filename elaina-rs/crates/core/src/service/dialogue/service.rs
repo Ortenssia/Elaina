@@ -224,22 +224,23 @@ impl DialogueService {
         let mut parser = RpBeatStreamParser::new(
             config.companion.rp.max_beats,
             &config.companion.tts_speech_language,
+            rp_context.turn.mode,
+            &rp_context.session.director.narration,
         );
         parser.push(&raw)?;
-        let (_, output) = parser.finish()?;
-        let in_character =
-            rp_context.turn.input_mode == crate::domain::rp::RpInputMode::InCharacter;
+        let (_, mut output) = parser.finish()?;
+        enforce_model_scene_delta_authority(
+            rp_context.allows_model_scene_delta(),
+            &mut output,
+            &turn_id,
+        );
         if rp_context.turn.mode == crate::domain::rp::RpMode::Roleplay {
             self.rp_store.record_turn(
                 &rp_context.session.id,
                 &turn_id,
                 user_prompt,
                 output.beats.clone(),
-                if in_character {
-                    output.scene_deltas.clone()
-                } else {
-                    Vec::new()
-                },
+                output.scene_deltas.clone(),
                 rp_context.turn.alternative_of_turn_id.as_deref(),
                 Some(rp_context.trace.clone()),
             )?;
@@ -286,12 +287,21 @@ impl DialogueService {
     ) -> Result<()> {
         let turn_started = std::time::Instant::now();
         let mut config = self.current_config();
+        let is_roleplay_surface = matches!(
+            turn_context.rp.as_ref().map(|rp| rp.mode),
+            Some(crate::domain::rp::RpMode::Roleplay)
+        );
 
         // ── Per-turn language override (D-2) ──
         // Detect commands like "说中文", "speak English", etc. and
         // temporarily override tts_speech_language for this turn only.
         // The next turn reloads config from disk, automatically reverting.
-        if let Some(override_lang) = detect_language_override(user_prompt) {
+        let language_override = if is_roleplay_surface {
+            None
+        } else {
+            detect_language_override(user_prompt)
+        };
+        if let Some(override_lang) = language_override {
             if config.companion.tts_speech_language != override_lang {
                 tracing::info!(
                     "Language override detected in user prompt: '{}' → tts_speech_language={} (was {})",
@@ -309,7 +319,7 @@ impl DialogueService {
         // Check for fast reply
         let fast_path =
             crate::infra::loader::paths::get_project_root().join("Config/fast_replies.yaml");
-        if fast_path.exists() {
+        if !is_roleplay_surface && fast_path.exists() {
             let fast_mgr = crate::service::dialogue::fast_reply::FastReplyManager::load(&fast_path);
             if let Some((zh, ja, _audio)) = fast_mgr.get_fast_reply(user_prompt) {
                 event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
@@ -361,8 +371,13 @@ impl DialogueService {
         }
 
         // Check for deterministic wardrobe intent.
-        let wardrobe_catalog = wardrobe_catalog_for_runtime(self.runtime.as_ref());
-        if let Some(intent) = parse_wardrobe_intent(user_prompt, &wardrobe_catalog) {
+        let wardrobe_intent = if is_roleplay_surface {
+            None
+        } else {
+            let wardrobe_catalog = wardrobe_catalog_for_runtime(self.runtime.as_ref());
+            parse_wardrobe_intent(user_prompt, &wardrobe_catalog)
+        };
+        if let Some(intent) = wardrobe_intent {
             let registry = self.registry.clone();
             let runtime = self.runtime.clone();
             let profile = self
@@ -464,7 +479,12 @@ impl DialogueService {
         }
 
         // Check for deterministic system volume intent
-        if let Some(intent) = parse_volume_intent(user_prompt) {
+        let volume_intent = if is_roleplay_surface {
+            None
+        } else {
+            parse_volume_intent(user_prompt)
+        };
+        if let Some(intent) = volume_intent {
             let current_vol = crate::service::agent::tools::get_system_volume().unwrap_or(30);
             let target_vol = match intent {
                 VolumeIntent::Set(val) => val,
@@ -592,8 +612,10 @@ impl DialogueService {
         // High-confidence coding requests create a visible pre-start plan first.
         // The local coding tool is spawned only after the user approves the
         // planned session through capability.coding_agent_approve_step.
-        let coding_detection = detect_coding_intent(user_prompt);
-        if coding_detection.is_coding_intent && coding_detection.confidence == "high" {
+        let coding_detection = (!is_roleplay_surface).then(|| detect_coding_intent(user_prompt));
+        if let Some(coding_detection) = coding_detection
+            .filter(|detection| detection.is_coding_intent && detection.confidence == "high")
+        {
             let workspace_root = crate::infra::loader::paths::get_project_root()
                 .to_string_lossy()
                 .to_string();
@@ -736,7 +758,12 @@ impl DialogueService {
             let mut tools: Vec<serde_json::Value> = Vec::new();
             let mut tool_profile: Option<AgentProfile> = None;
 
-            if let (Some(registry), Some(profile_store)) =
+            if rp_context.turn.mode == crate::domain::rp::RpMode::Roleplay {
+                tracing::debug!(
+                    turn_id = %turn_id,
+                    "Dedicated role-play turn uses the backend-enforced no-tools surface"
+                );
+            } else if let (Some(registry), Some(profile_store)) =
                 (&self.registry, &self.agent_profile_store)
             {
                 let profile = profile_store
@@ -797,29 +824,34 @@ impl DialogueService {
             // is missing, execution fails instead of bypassing runtime policy.
             let captured_profile = tool_profile.clone();
 
+            // Surface ownership is an authority boundary. A dedicated RP
+            // turn never inherits profile tools, even if a caller injects a
+            // permissive per-turn policy into the command payload.
+            let effective_tool_policy = effective_tool_policy_for_mode(
+                rp_context.turn.mode,
+                turn_context.tool_policy.as_ref(),
+            );
+
             // ── Per-turn capability narrowing ───────────────────────────
             // The turn policy can only *reduce* the governed tool set; it
             // never adds a capability profile/runtime governance would
             // reject. A direct turn (no policy) keeps every governed tool.
             let narrowed_refs = crate::service::dialogue::turn_policy::intersect_tools_with_policy(
                 &tools,
-                turn_context.tool_policy.as_ref(),
+                effective_tool_policy.as_ref(),
             );
             let narrowed_tools: Vec<serde_json::Value> =
                 narrowed_refs.into_iter().cloned().collect();
             // The per-turn tool-call budget enforced in code. Direct dialogue
             // uses None and remains bounded by AgentRuntime's iteration ceiling.
-            let turn_budget = turn_context
-                .tool_policy
+            let turn_budget = effective_tool_policy
                 .as_ref()
                 .map(|policy| policy.max_tool_calls);
-            let required_first_tool = turn_context
-                .tool_policy
+            let required_first_tool = effective_tool_policy
                 .as_ref()
                 .and_then(|policy| policy.require_first_tool.as_deref());
             let single_use_tools = if required_first_tool.is_some() {
-                turn_context
-                    .tool_policy
+                effective_tool_policy
                     .as_ref()
                     .map(|policy| policy.allowed_capabilities.clone())
                     .unwrap_or_default()
@@ -846,11 +878,15 @@ impl DialogueService {
             let mut parser = RpBeatStreamParser::new(
                 config.companion.rp.max_beats,
                 &config.companion.tts_speech_language,
+                rp_context.turn.mode,
+                &rp_context.session.director.narration,
             );
             let mut rp_emitter = RpTurnStreamEmitter::new(
                 event_bus.clone(),
                 self.speech_stream_sink(),
+                rp_context.session.id.clone(),
                 turn_id.clone(),
+                rp_context.turn.mode,
                 config.companion.tts_speech_language.clone(),
                 config.companion.rp.speech_lookahead,
                 turn_started,
@@ -929,7 +965,7 @@ impl DialogueService {
                 // information it failed to retrieve.
                 let required_outcome =
                     crate::service::dialogue::turn_policy::resolve_required_tool_outcome(
-                        turn_context.tool_policy.as_ref(),
+                        effective_tool_policy.as_ref(),
                         &planning_result.successful_tool_names,
                     );
                 if required_outcome
@@ -979,7 +1015,7 @@ impl DialogueService {
             let tool_executed = !planning_result.executed_tool_names.is_empty();
             let required_outcome =
                 crate::service::dialogue::turn_policy::resolve_required_tool_outcome(
-                    turn_context.tool_policy.as_ref(),
+                    effective_tool_policy.as_ref(),
                     &planning_result.successful_tool_names,
                 );
             tracing::debug!(
@@ -998,21 +1034,23 @@ impl DialogueService {
                 "Dialogue phase completed"
             );
 
-            let (final_items, output) = parser.finish()?;
+            let (final_items, mut output) = parser.finish()?;
             rp_emitter.publish(&final_items)?;
-            let in_character =
-                rp_context.turn.input_mode == crate::domain::rp::RpInputMode::InCharacter;
+            enforce_model_scene_delta_authority(
+                rp_context.allows_model_scene_delta(),
+                &mut output,
+                &turn_id,
+            );
+            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::RpOutputFinalized {
+                has_speech: rp_emitter.voice_started(),
+            }));
             if rp_context.turn.mode == crate::domain::rp::RpMode::Roleplay {
                 self.rp_store.record_turn(
                     &rp_context.session.id,
                     &turn_id,
                     user_prompt,
                     output.beats.clone(),
-                    if in_character {
-                        output.scene_deltas.clone()
-                    } else {
-                        Vec::new()
-                    },
+                    output.scene_deltas.clone(),
                     rp_context.turn.alternative_of_turn_id.as_deref(),
                     Some(rp_context.trace.clone()),
                 )?;
@@ -1212,7 +1250,9 @@ struct RpTurnStreamEmitter {
     event_bus: EventBus,
     speech_sink: Option<Arc<dyn SpeechStreamSink>>,
     speech_id: String,
+    session_id: String,
     turn_id: String,
+    mode: crate::domain::rp::RpMode,
     causation_id: String,
     voice_language: String,
     lookahead: usize,
@@ -1227,7 +1267,9 @@ impl RpTurnStreamEmitter {
     fn new(
         event_bus: EventBus,
         speech_sink: Option<Arc<dyn SpeechStreamSink>>,
+        session_id: String,
         turn_id: String,
+        mode: crate::domain::rp::RpMode,
         voice_language: String,
         lookahead: usize,
         turn_started: std::time::Instant,
@@ -1237,7 +1279,9 @@ impl RpTurnStreamEmitter {
             event_bus,
             speech_sink,
             speech_id: crate::interface::new_protocol_id("speech"),
+            session_id,
             turn_id,
+            mode,
             voice_language,
             lookahead,
             voice_started: false,
@@ -1265,6 +1309,12 @@ impl RpTurnStreamEmitter {
             self.event_bus
                 .emit(AppEvent::Dialogue(BusDialogueEvent::RpBeat {
                     beat: RpBeatEvent {
+                        session_id: self.session_id.clone(),
+                        turn_id: self.turn_id.clone(),
+                        mode: match self.mode {
+                            crate::domain::rp::RpMode::Companion => "companion".into(),
+                            crate::domain::rp::RpMode::Roleplay => "roleplay".into(),
+                        },
                         schema_id: beat.schema_id.clone(),
                         sequence: beat.sequence,
                         narration_zh: beat.narration_zh.clone(),
@@ -1300,6 +1350,11 @@ impl RpTurnStreamEmitter {
                     self.causation_id.clone(),
                     self.speech_id.clone(),
                     self.turn_id.clone(),
+                    self.session_id.clone(),
+                    match self.mode {
+                        crate::domain::rp::RpMode::Companion => "companion".into(),
+                        crate::domain::rp::RpMode::Roleplay => "roleplay".into(),
+                    },
                     String::new(),
                     self.voice_language.clone(),
                     self.lookahead,
@@ -1357,7 +1412,7 @@ fn rp_output_to_reply(
     origin: crate::interface::reply::TurnOrigin,
     tool_executed: bool,
 ) -> crate::service::dialogue::reply_pipeline::ParsedReply {
-    let display_zh = output.display_zh();
+    let display_zh = output.spoken_zh();
     let voice_text = output.speech_text();
     let display_ja = if voice_language == "ja" {
         voice_text.clone()
@@ -1416,6 +1471,22 @@ fn rp_output_to_reply(
     }
 }
 
+fn enforce_model_scene_delta_authority(
+    allows_model_scene_delta: bool,
+    output: &mut RpStreamOutput,
+    turn_id: &str,
+) {
+    if allows_model_scene_delta || output.scene_deltas.is_empty() {
+        return;
+    }
+    tracing::warn!(
+        turn_id = %turn_id,
+        dropped_scene_deltas = output.scene_deltas.len(),
+        "Ignored model-authored scene deltas because the RP session contains untrusted imported-reference provenance"
+    );
+    output.scene_deltas.clear();
+}
+
 fn governed_tool_schemas_for_turn<'a>(
     tools: &'a [serde_json::Value],
     _user_prompt: &str,
@@ -1424,6 +1495,18 @@ fn governed_tool_schemas_for_turn<'a>(
         None
     } else {
         Some(tools)
+    }
+}
+
+fn effective_tool_policy_for_mode(
+    mode: crate::domain::rp::RpMode,
+    requested: Option<&crate::service::dialogue::turn_policy::DialogueTurnToolPolicy>,
+) -> Option<crate::service::dialogue::turn_policy::DialogueTurnToolPolicy> {
+    match mode {
+        crate::domain::rp::RpMode::Roleplay => {
+            Some(crate::service::dialogue::turn_policy::DialogueTurnToolPolicy::no_tools())
+        }
+        crate::domain::rp::RpMode::Companion => requested.cloned(),
     }
 }
 
@@ -2207,6 +2290,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dedicated_roleplay_forces_no_tools_even_for_permissive_caller_policy() {
+        let requested = crate::service::dialogue::turn_policy::DialogueTurnToolPolicy {
+            allowed_capabilities: vec!["capability.read_file".into()],
+            max_tool_calls: 9,
+            require_first_tool: Some("capability.read_file".into()),
+        };
+        let forced =
+            effective_tool_policy_for_mode(crate::domain::rp::RpMode::Roleplay, Some(&requested))
+                .expect("role-play always has an explicit policy");
+        assert_eq!(
+            forced,
+            crate::service::dialogue::turn_policy::DialogueTurnToolPolicy::no_tools()
+        );
+
+        let tools = vec![serde_json::json!({
+            "function": {"name": "read_file"}
+        })];
+        let narrowed = crate::service::dialogue::turn_policy::intersect_tools_with_policy(
+            &tools,
+            Some(&forced),
+        );
+        assert!(narrowed.is_empty());
+        assert_eq!(forced.max_tool_calls, 0);
+        assert!(forced.require_first_tool.is_none());
+    }
+
+    #[test]
+    fn companion_preserves_the_requested_tool_policy() {
+        let requested = crate::service::dialogue::turn_policy::DialogueTurnToolPolicy {
+            allowed_capabilities: vec!["capability.read_file".into()],
+            max_tool_calls: 1,
+            require_first_tool: None,
+        };
+        assert_eq!(
+            effective_tool_policy_for_mode(crate::domain::rp::RpMode::Companion, Some(&requested),),
+            Some(requested)
+        );
+    }
+
     fn sample_wardrobe_catalog() -> Vec<WardrobeCatalogEntry> {
         vec![
             WardrobeCatalogEntry {
@@ -2421,6 +2544,7 @@ mod tests {
         let output = RpStreamOutput {
             beats: vec![crate::domain::rp::RpBeat {
                 sequence: 1,
+                narration_zh: "她在月光下扶正帽檐。".into(),
                 speech_zh: "这是第一句。".into(),
                 speech: "最初の文です。".into(),
                 speech_language: "ja".into(),
@@ -2438,8 +2562,92 @@ mod tests {
             false,
         );
         assert_eq!(reply.display_zh, "这是第一句。");
+        assert!(!reply.display_zh.contains("月光"));
         assert_eq!(reply.voice_text, "最初の文です。");
         assert_eq!(reply.raw, "raw beat");
+    }
+
+    #[test]
+    fn rp_narration_only_reply_never_becomes_companion_bubble_or_tts() {
+        let output = RpStreamOutput {
+            beats: vec![crate::domain::rp::RpBeat {
+                sequence: 1,
+                narration_zh: "她在月光下扶正帽檐。".into(),
+                speech_zh: String::new(),
+                speech: String::new(),
+                speech_language: "ja".into(),
+                final_beat: true,
+                ..crate::domain::rp::RpBeat::default()
+            }],
+            scene_deltas: Vec::new(),
+            raw: "narration-only beat".into(),
+        };
+        let reply = rp_output_to_reply(
+            &output,
+            "ja",
+            "Normal",
+            crate::interface::reply::TurnOrigin::Direct,
+            false,
+        );
+
+        assert_eq!(reply.display_zh, "");
+        assert_eq!(reply.voice_text, "");
+        assert_eq!(output.beats[0].narration_zh, "她在月光下扶正帽檐。");
+    }
+
+    #[test]
+    fn model_scene_delta_authority_is_shared_and_fail_closed() {
+        let scene_delta = crate::domain::rp::RpSceneDelta {
+            location: Some("不可信地点".into()),
+            ..crate::domain::rp::RpSceneDelta::default()
+        };
+        let mut denied = RpStreamOutput {
+            beats: Vec::new(),
+            scene_deltas: vec![scene_delta.clone()],
+            raw: String::new(),
+        };
+        enforce_model_scene_delta_authority(false, &mut denied, "turn-denied");
+        assert!(denied.scene_deltas.is_empty());
+
+        let mut allowed = RpStreamOutput {
+            beats: Vec::new(),
+            scene_deltas: vec![scene_delta],
+            raw: String::new(),
+        };
+        enforce_model_scene_delta_authority(true, &mut allowed, "turn-allowed");
+        assert_eq!(allowed.scene_deltas.len(), 1);
+    }
+
+    #[test]
+    fn rp_beat_event_carries_explicit_surface_routing_identity() {
+        let (event_bus, mut rx) = EventBus::new(8);
+        let mut emitter = RpTurnStreamEmitter::new(
+            event_bus,
+            None,
+            "roleplay.default".into(),
+            "turn-routed".into(),
+            crate::domain::rp::RpMode::Roleplay,
+            "ja".into(),
+            2,
+            std::time::Instant::now(),
+        );
+        emitter
+            .publish(&[RpStreamItem::Beat(crate::domain::rp::RpBeat {
+                sequence: 1,
+                speech_zh: "欢迎回来。".into(),
+                speech: "お帰りなさい。".into(),
+                final_beat: true,
+                ..crate::domain::rp::RpBeat::default()
+            })])
+            .unwrap();
+
+        let event = rx.try_recv().unwrap();
+        let AppEvent::Dialogue(BusDialogueEvent::RpBeat { beat }) = event else {
+            panic!("expected routed RP beat event");
+        };
+        assert_eq!(beat.session_id, "roleplay.default");
+        assert_eq!(beat.turn_id, "turn-routed");
+        assert_eq!(beat.mode, "roleplay");
     }
 
     #[tokio::test]

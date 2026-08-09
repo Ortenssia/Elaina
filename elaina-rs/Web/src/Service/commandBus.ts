@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
-import type { RpDirectorSettings, RpInputMode, RpMode, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
+import type { RpDirectorSettings, RpMode, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
 
 export interface RuntimeStatus {
   intimacy: number;
@@ -103,18 +103,20 @@ export interface DialogueTurnContext {
   rp?: {
     sessionId: string;
     mode: RpMode;
-    inputMode: RpInputMode;
-    director?: RpDirectorSettings;
     alternativeOfTurnId?: string;
   };
 }
 
 export interface DialogueTextOptions {
   audioContext?: string;
-  sessionId?: string;
+  sessionId: string;
   turnContext?: DialogueTurnContext;
   visionContext?: string;
 }
+
+export type DialogueTextDraftOptions = Omit<DialogueTextOptions, "sessionId"> & {
+  sessionId?: string;
+};
 
 export interface RpBeat {
   schemaId: string;
@@ -129,6 +131,49 @@ export interface RpBeat {
   finalBeat: boolean;
 }
 
+export interface RpAlternativeState {
+  id: string;
+  turnId: string;
+  userInput: string;
+  beats: RpBeat[];
+  selected: boolean;
+  createdAt: string;
+}
+
+export interface RpBranchState {
+  id: string;
+  parentBranchId?: string | null;
+  forkTurnId?: string | null;
+  selectedAlternativeIds: string[];
+  createdAt: string;
+}
+
+export interface RpImportedCharacterCardState {
+  id: string;
+  name: string;
+  description: string;
+  personality: string;
+  scenario: string;
+  firstMessage: string;
+  alternateGreetings: string[];
+  styleExamples: Array<{
+    id: string;
+    tags: string[];
+    user: string;
+    character: string;
+    reviewed: boolean;
+  }>;
+  worldBook: Array<{
+    key: string;
+    secondaryKeys: string[];
+    content: string;
+    priority: number;
+    enabled: boolean;
+  }>;
+  quarantinedFields: string[];
+  reviewed: boolean;
+}
+
 export interface RpSessionState {
   id: string;
   mode: RpMode;
@@ -136,16 +181,28 @@ export interface RpSessionState {
   scene: Record<string, unknown>;
   activeCharacterId: string;
   activeBranchId: string;
-  branches: Array<Record<string, unknown>>;
-  alternatives: Array<{ id: string; turnId: string; beats: RpBeat[]; selected: boolean }>;
-  importedCards: Array<{ id: string; name: string; reviewed: boolean; quarantinedFields: string[] }>;
+  branches: RpBranchState[];
+  alternatives: RpAlternativeState[];
+  importedCards: RpImportedCharacterCardState[];
   lastPromptTrace?: Record<string, unknown> | null;
+  updatedAt?: string;
+}
+
+export interface DialogueCommandHandle {
+  correlationId: string;
+  completion: Promise<void>;
+}
+
+export interface SpeechCommandHandle {
+  correlationId: string;
+  completion: Promise<void>;
 }
 
 export type DialogueInterruptionKind =
   | "direct_send"
   | "polite_stop"
-  | "synthesis_replaced";
+  | "synthesis_replaced"
+  | "turn_timeout";
 
 export interface DialogueInterruptionRequest {
   kind: DialogueInterruptionKind;
@@ -1156,12 +1213,21 @@ interface PathPayload {
   path?: string;
 }
 
-let commandCounter = 0;
+const randomUuid = () => {
+  const cryptoApi = globalThis.crypto;
+  if (typeof cryptoApi?.randomUUID === "function") return cryptoApi.randomUUID();
+  if (!cryptoApi || typeof cryptoApi.getRandomValues !== "function") {
+    throw new Error("Secure client protocol ID generation is unavailable");
+  }
 
-const newClientProtocolId = (prefix: string) => {
-  commandCounter += 1;
-  return `${prefix}_${Date.now()}_${commandCounter}`;
+  const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
+
+const newClientProtocolId = (prefix: string) => `${prefix}_${randomUuid()}`;
 
 export const dispatchProtocolCommand = async <TPayload = unknown>(
   target: string,
@@ -1179,6 +1245,10 @@ export const dispatchProtocolCommand = async <TPayload = unknown>(
     payload,
     timestamp: new Date().toISOString(),
   };
+  return invokeProtocolCommand<TPayload>(command);
+};
+
+const invokeProtocolCommand = async <TPayload = unknown>(command: AppCommandEnvelope) => {
   const result = await invoke<CommandResultEnvelope<TPayload>>("dispatch_app_command", { command });
   if (!result.ok) {
     throw new Error(result.error?.message ?? `Command ${result.command_id} failed`);
@@ -1196,17 +1266,87 @@ export const dispatchProtocolPayload = async <TPayload>(
   return result.payload as TPayload;
 };
 
-const dispatchDialogueText = (text: string, options: DialogueTextOptions) => {
+const dialogueTextPayload = (text: string, options: DialogueTextOptions) => {
   const payload: Record<string, unknown> = { text };
   const audioContext = options.audioContext?.trim();
   const sessionId = options.sessionId?.trim();
   const visionContext = options.visionContext?.trim();
+  if (
+    !sessionId
+    || sessionId !== options.sessionId
+    || !/^[A-Za-z0-9._:-]{1,128}$/.test(sessionId)
+  ) {
+    throw new Error("Dialogue dispatch requires a canonical explicit sessionId");
+  }
   if (audioContext) payload.audio_context = audioContext;
-  if (sessionId) payload.session_id = sessionId;
+  payload.session_id = sessionId;
   if (options.turnContext) payload.turn_context = options.turnContext;
   if (visionContext) payload.vision_context = visionContext;
-  return dispatchProtocolCommand("engine.dialogue", "dialogue_send_text", payload, "turn");
+  return payload;
 };
+
+const startDialogueTextDispatch = (
+  text: string,
+  options: DialogueTextOptions,
+  onPrepared?: (correlationId: string) => void,
+): DialogueCommandHandle => {
+  const correlationId = newClientProtocolId("turn");
+  const command: AppCommandEnvelope = {
+    protocol_version: "elaina.backend.v1.0",
+    id: newClientProtocolId("cmd"),
+    source: "ui.frontend",
+    target: "engine.dialogue",
+    kind: "dialogue_send_text",
+    correlation_id: correlationId,
+    payload: dialogueTextPayload(text, options),
+    timestamp: new Date().toISOString(),
+  };
+  onPrepared?.(correlationId);
+  return {
+    correlationId,
+    completion: invokeProtocolCommand(command).then(() => undefined),
+  };
+};
+
+type SpeechSynthesisRoute =
+  | { sessionId: string; scope: "standalone" }
+  | { sessionId: string; scope: "dialogue"; turnId: string };
+
+const startSpeechSynthesisDispatch = (
+  text: string,
+  mood: string,
+  route: SpeechSynthesisRoute,
+  voiceLanguage?: string,
+  onPrepared?: (correlationId: string) => void,
+): SpeechCommandHandle => {
+  const correlationId = newClientProtocolId("task");
+  const command: AppCommandEnvelope = {
+    protocol_version: "elaina.backend.v1.0",
+    id: newClientProtocolId("cmd"),
+    source: "ui.frontend",
+    target: "engine.multimodal",
+    kind: "speech_synthesize",
+    correlation_id: correlationId,
+    payload: {
+      text,
+      mood,
+      session_id: route.sessionId,
+      surface_mode: "companion",
+      standalone: route.scope === "standalone",
+      ...(route.scope === "dialogue" ? { turn_id: route.turnId } : {}),
+      ...(voiceLanguage ? { voice_language: voiceLanguage } : {}),
+    },
+    timestamp: new Date().toISOString(),
+  };
+  onPrepared?.(correlationId);
+  return {
+    correlationId,
+    completion: invokeProtocolCommand(command).then(() => undefined),
+  };
+};
+
+const dispatchDialogueText = (text: string, options: DialogueTextOptions) =>
+  startDialogueTextDispatch(text, options).completion;
 
 export const commandBus = {
   quitApp: () =>
@@ -1513,15 +1653,19 @@ export const commandBus = {
   getGlobalCursorPosition: () =>
     dispatchProtocolPayload<[number, number]>("window.main", "pointer_position_read", {}),
 
-  sendDialogueText: (text: string, options: DialogueTextOptions = {}) =>
-    dispatchDialogueText(text, options).then(() => undefined),
+  sendDialogueText: (text: string, options: DialogueTextOptions) =>
+    dispatchDialogueText(text, options),
 
-  sendDialogueTextTracked: (text: string, options: DialogueTextOptions = {}) =>
-    dispatchDialogueText(text, options).then((result) => {
-        const correlationId = result.correlation_id?.trim();
-        if (!correlationId) throw new Error("Dialogue command did not return a correlation id");
-        return correlationId;
-      }),
+  startDialogueTextTracked: (
+    text: string,
+    options: DialogueTextOptions,
+    onPrepared?: (correlationId: string) => void,
+  ) => startDialogueTextDispatch(text, options, onPrepared),
+
+  sendDialogueTextTracked: (text: string, options: DialogueTextOptions) => {
+    const handle = startDialogueTextDispatch(text, options);
+    return handle.completion.then(() => handle.correlationId);
+  },
 
   sendDialogueAudio: (audio: number[]) =>
     dispatchProtocolCommand("engine.dialogue", "dialogue_send_audio", { audio }, "turn").then(
@@ -1547,17 +1691,10 @@ export const commandBus = {
       limit,
     }),
 
-  getRpSession: (sessionId = "default") =>
+  getRpSession: (sessionId: string) =>
     dispatchProtocolPayload<RpSessionState>("runtime.elaina", "settings_read", {
       scope: "rp_session",
       session_id: sessionId,
-    }),
-
-  updateRpDirector: (sessionId: string, director: RpDirectorSettings) =>
-    dispatchProtocolPayload<RpSessionState>("runtime.elaina", "settings_write", {
-      action: "rp_update_director",
-      session_id: sessionId,
-      director,
     }),
 
   importRpCharacterCard: (sessionId: string, card: unknown) =>
@@ -1934,16 +2071,13 @@ export const commandBus = {
       ...request,
     }),
 
-  synthesizeSpeech: (text: string, mood: string, turnId?: string, voiceLanguage?: string) =>
-    dispatchProtocolCommand("engine.multimodal", "speech_synthesize", {
-      text,
-      mood,
-      ...(turnId ? { turn_id: turnId } : {}),
-      ...(voiceLanguage ? { voice_language: voiceLanguage } : {}),
-      ...(turnId ? { origin: "companion_dialogue" } : {}),
-    }, "task").then(
-      () => undefined,
-    ),
+  startSpeechSynthesisTracked: (
+    text: string,
+    mood: string,
+    route: SpeechSynthesisRoute,
+    voiceLanguage?: string,
+    onPrepared?: (correlationId: string) => void,
+  ) => startSpeechSynthesisDispatch(text, mood, route, voiceLanguage, onPrepared),
 
   cancelSpeech: (speechId: string, turnId?: string) =>
     dispatchProtocolCommand("engine.multimodal", "speech_cancel", {

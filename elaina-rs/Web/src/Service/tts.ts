@@ -81,7 +81,6 @@ interface ProactiveTopicResearchConfig {
 }
 
 export type RpMode = "companion" | "roleplay";
-export type RpInputMode = "in_character" | "out_of_character" | "director";
 
 export interface RpDirectorSettings {
   pace: "slow" | "natural" | "fast";
@@ -92,14 +91,12 @@ export interface RpDirectorSettings {
 }
 
 interface RpConfig {
-  defaultMode: RpMode;
   director: RpDirectorSettings;
   maxBeats: number;
   worldBookMaxEntries: number;
   worldBookMaxChars: number;
   styleExampleMax: number;
   speechLookahead: number;
-  voiceNarration: boolean;
   prewarmTts: boolean;
   dialogueQueueCapacity: number;
   cardImportEnabled: boolean;

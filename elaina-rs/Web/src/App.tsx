@@ -1,10 +1,10 @@
-import React, { useEffect, useCallback, useState } from "react";
+import React, { useEffect, useCallback, useRef, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import CompanionStage from "./UI/CompanionStage";
 import DialoguePlatform from "./UI/DialoguePlatform";
 import SettingsPanel from "./UI/SettingsPanel";
 import LoadingScreen from "./UI/LoadingScreen";
-import { installAudioGestureUnlock } from "./Service/audio";
+import { installAudioGestureUnlock, type AudioStopReason } from "./Service/audio";
 import { useSettingsController } from "./Service/useSettingsController";
 import { useRuntimeBootstrap } from "./Service/useRuntimeBootstrap";
 import { useRuntimeSnapshot } from "./Service/useRuntimeSnapshot";
@@ -65,8 +65,11 @@ function MainWindow() {
   } = runtime;
 
   const companionAudio = useCompanionAudio();
+  const retireCompanionSpeechRef = useRef<(reason?: AudioStopReason) => void>(
+    (reason) => { companionAudio.stopAudio(reason); },
+  );
   const presentation = useCompanionPresentation({
-    onVoiceDisabled: () => companionAudio.stopAudio("voice_disabled"),
+    onVoiceDisabled: () => retireCompanionSpeechRef.current("voice_disabled"),
     companionAlwaysOnTop: runtimeConfig?.companion.always_on_top ?? true,
   });
   const {
@@ -215,7 +218,7 @@ function MainWindow() {
     setStatusText,
     windowSizePref: runtimeConfig?.companion.window_size ?? "desktop_overlay",
   });
-  const { showPlatform } = windowShell;
+  const { platformWindowResolved, showPlatform } = windowShell;
 
   const mouthSignal = companionAudio.mouthSignal;
 
@@ -230,7 +233,7 @@ function MainWindow() {
   }, []);
 
   const inputMedia = useCompanionInputMedia({
-    onStopAudio: () => companionAudio.stopAudio("input_media"),
+    onStopAudio: () => retireCompanionSpeechRef.current("input_media"),
     setStatusText,
     showSystemNotice,
   });
@@ -260,6 +263,7 @@ function MainWindow() {
     setStatusText,
     showSystemNotice,
     voiceEnabled,
+    sessionId: runtimeConfig?.companion.session_id ?? "default",
   });
 
   const dialogueStream = useCompanionDialogueStream({
@@ -303,7 +307,11 @@ function MainWindow() {
     if (speak && speech && voiceEnabled) {
       speechBubbles.clearBubbleTimer();
       const currentTurnId = dialogueStream.getCurrentTurnId() ?? undefined;
-      void companionVoice.speakText(speech, voiceOverride?.mood ?? result.mood, currentTurnId, voiceLanguage);
+      void companionVoice
+        .speakText(speech, voiceOverride?.mood ?? result.mood, currentTurnId, voiceLanguage)
+        .then((dispatched) => {
+          if (!dispatched) dialogueStream.revealFullText();
+        });
     } else {
       dialogueStream.revealFullText();
     }
@@ -326,10 +334,14 @@ function MainWindow() {
     setStatusText,
     showSystemNotice,
     statusText,
-    rpMode: runtimeConfig?.companion.rp?.defaultMode ?? "companion",
-    rpSessionId: runtimeConfig?.companion.session_id ?? "default",
+    dialogueSessionId: runtimeConfig?.companion.session_id ?? "default",
   });
-  const { sendPrompt, submitUserPrompt } = companionChat;
+  const {
+    releaseSubmissionLock,
+    reserveSubmissionLock,
+    sendPrompt,
+    submitUserPrompt,
+  } = companionChat;
 
   const { launchMode, loadingSteps, loadingVisible, setLoadingVisible } = useRuntimeBootstrap({
     setCharacterState,
@@ -341,7 +353,8 @@ function MainWindow() {
     showSystemNotice,
   });
 
-  useCompanionEventBridge({
+  const companionEventBridge = useCompanionEventBridge({
+    sessionId: runtimeConfig?.companion.session_id ?? "default",
     audio: companionAudio,
     bubbles: speechBubbles,
     dialogueStream,
@@ -357,10 +370,14 @@ function MainWindow() {
     showSystemNotice,
     statusText,
     setTtsServices,
+    reserveSubmissionLock,
+    releaseSubmissionLock,
     submitUserPrompt,
     addCapabilityBubble,
     dismissCapabilityBubble,
     clearAllCapabilityBubbles,
+    roleplaySurfaceOpen: showPlatform,
+    roleplaySurfaceResolved: platformWindowResolved,
     voiceEnabled,
     onSkinChanged: (path, _isPreview) => {
       // Update runtime snapshot so MascotCanvas remounts with the current effective skin
@@ -385,6 +402,7 @@ function MainWindow() {
       }
     },
   });
+  retireCompanionSpeechRef.current = companionEventBridge.retireCompanionSpeech;
 
   const companionInteractions = useCompanionInteractions({
     audio: companionAudio,
@@ -409,6 +427,7 @@ function MainWindow() {
     visualRoastGrant: settingsController.social.visualRoastGrant,
     showNotice: showSystemNotice,
     setCaptureSuppressed: setCompanionCaptureSuppressed,
+    submitUserPrompt,
   });
   useEffect(() => {
     return () => {
@@ -420,7 +439,7 @@ function MainWindow() {
   const handleSpeechStop = (action: CompanionSpeechStopAction) => {
     const request = companionAudio.getInterruptionRequest(action.kind);
     request.requested_at = new Date(action.requestedAt).toISOString();
-    companionAudio.stopAudio(action.kind);
+    companionEventBridge.retireCompanionSpeech(action.kind);
     void commandBus.interruptDialogue(request);
   };
 
@@ -461,6 +480,9 @@ function MainWindow() {
     onCaptureCameraFrame: captureCameraFrame,
     onDesktopVision: handleDesktopVision,
     onHideBubble: speechBubbles.hideBubble,
+    onMascotDialogue: (text) => {
+      void submitUserPrompt(text, { turnContext: { origin: "direct" } });
+    },
     onMascotHoverChange: setWindowHovered,
     onMascotPartClick: companionInteractions.handlePartClick,
     onOpenHistory: windowShell.openPlatform,
@@ -734,16 +756,6 @@ function PlatformWindow() {
   const handleClose = () => {
     import("@tauri-apps/api/webviewWindow").then(({ getCurrentWebviewWindow }) => getCurrentWebviewWindow().close());
   };
-
-  React.useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        handleClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
 
   return (
     <div className="w-full h-full relative overflow-hidden bg-transparent pointer-events-auto">

@@ -166,13 +166,16 @@ impl DialogueTurnContext {
     ///
     /// When the payload carries no `turn_context` (a direct user turn),
     /// this returns a `direct()` context so existing profile-driven tool
-    /// behavior is unchanged. The tool policy is parsed defensively: a
-    /// missing/invalid policy leaves the turn with no narrowing beyond
-    /// the origin, and an unknown origin resolves to direct.
-    pub fn from_command_payload(payload: &serde_json::Value) -> Self {
+    /// behavior is unchanged. Once a caller supplies `turn_context`, typed
+    /// policy and RP fields fail closed instead of silently degrading to the
+    /// more privileged direct-companion surface.
+    pub fn from_command_payload(payload: &serde_json::Value) -> crate::Result<Self> {
         let Some(ctx_value) = payload.get("turn_context") else {
-            return Self::direct();
+            return Ok(Self::direct());
         };
+        let ctx_object = ctx_value
+            .as_object()
+            .ok_or_else(|| crate::AppError::Parse("turn_context must be an object".into()))?;
         let origin = ctx_value
             .get("origin")
             .and_then(serde_json::Value::as_str)
@@ -182,21 +185,65 @@ impl DialogueTurnContext {
             .get("proactive_kind")
             .and_then(serde_json::Value::as_str)
             .map(|s| s.to_string());
-        // Parse the tool policy defensively. A malformed policy is
-        // treated as None so the turn falls back to profile-driven
-        // exposure rather than widening or crashing.
-        let tool_policy = ctx_value
-            .get("tool_policy")
-            .and_then(|v| serde_json::from_value::<DialogueTurnToolPolicy>(v.clone()).ok());
-        let rp = ctx_value
-            .get("rp")
-            .and_then(|value| serde_json::from_value(value.clone()).ok());
-        Self {
+        let tool_policy = match ctx_object.get("tool_policy") {
+            Some(value) => Some(
+                serde_json::from_value::<DialogueTurnToolPolicy>(value.clone()).map_err(
+                    |error| {
+                        crate::AppError::Parse(format!(
+                            "turn_context.tool_policy is invalid: {error}"
+                        ))
+                    },
+                )?,
+            ),
+            None => None,
+        };
+        let rp = match ctx_object.get("rp") {
+            Some(value) => {
+                let object = value.as_object().ok_or_else(|| {
+                    crate::AppError::Parse("turn_context.rp must be an object".into())
+                })?;
+                let session_id = object
+                    .get("sessionId")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|value| crate::interface::is_canonical_route_id(value))
+                    .ok_or_else(|| {
+                        crate::AppError::Parse(
+                            "turn_context.rp.sessionId must be an explicit non-empty id".into(),
+                        )
+                    })?;
+                let mode = object
+                    .get("mode")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|mode| matches!(*mode, "companion" | "roleplay"))
+                    .ok_or_else(|| {
+                        crate::AppError::Parse(
+                            "turn_context.rp.mode must be explicitly companion or roleplay".into(),
+                        )
+                    })?;
+                let parsed =
+                    serde_json::from_value::<crate::domain::rp::RpTurnContext>(value.clone())
+                        .map_err(|error| {
+                            crate::AppError::Parse(format!("turn_context.rp is invalid: {error}"))
+                        })?;
+                debug_assert_eq!(parsed.session_id, session_id);
+                debug_assert_eq!(
+                    parsed.mode,
+                    if mode == "roleplay" {
+                        crate::domain::rp::RpMode::Roleplay
+                    } else {
+                        crate::domain::rp::RpMode::Companion
+                    }
+                );
+                Some(parsed)
+            }
+            None => None,
+        };
+        Ok(Self {
             origin,
             proactive_kind,
             tool_policy,
             rp,
-        }
+        })
     }
 }
 
@@ -501,7 +548,7 @@ mod tests {
         // A direct user turn (no turn_context) must resolve to a direct
         // context with no tool policy, preserving existing behavior.
         let payload = serde_json::json!({ "text": "hello" });
-        let ctx = DialogueTurnContext::from_command_payload(&payload);
+        let ctx = DialogueTurnContext::from_command_payload(&payload).unwrap();
         assert_eq!(ctx.origin, DialogueTurnOrigin::Direct);
         assert!(ctx.proactive_kind.is_none());
         assert!(ctx.tool_policy.is_none());
@@ -523,7 +570,7 @@ mod tests {
                 }
             }
         });
-        let ctx = DialogueTurnContext::from_command_payload(&payload);
+        let ctx = DialogueTurnContext::from_command_payload(&payload).unwrap();
         assert_eq!(ctx.origin, DialogueTurnOrigin::LifeIntent);
         assert_eq!(ctx.proactive_kind.as_deref(), Some("ask_question"));
         let policy = ctx.tool_policy.expect("policy present");
@@ -543,27 +590,63 @@ mod tests {
         let payload = serde_json::json!({
             "turn_context": { "origin": "totally_open" }
         });
-        let ctx = DialogueTurnContext::from_command_payload(&payload);
+        let ctx = DialogueTurnContext::from_command_payload(&payload).unwrap();
         assert_eq!(ctx.origin, DialogueTurnOrigin::Direct);
         assert!(ctx.tool_policy.is_none());
     }
 
     #[test]
-    fn from_command_payload_malformed_tool_policy_is_ignored() {
-        // A structurally invalid tool_policy must be dropped (treated as
-        // None) rather than panicking or widening exposure.
+    fn from_command_payload_malformed_tool_policy_is_rejected() {
         let payload = serde_json::json!({
             "turn_context": {
                 "origin": "life_intent",
                 "tool_policy": { "allowed_capabilities": "not_an_array" }
             }
         });
-        let ctx = DialogueTurnContext::from_command_payload(&payload);
-        assert_eq!(ctx.origin, DialogueTurnOrigin::LifeIntent);
-        assert!(
-            ctx.tool_policy.is_none(),
-            "malformed policy must be ignored, not panic"
-        );
+        assert!(DialogueTurnContext::from_command_payload(&payload).is_err());
+    }
+
+    #[test]
+    fn from_command_payload_rejects_ambiguous_rp_authority() {
+        for rp in [
+            serde_json::Value::Null,
+            serde_json::json!({ "sessionId": "roleplay.default" }),
+            serde_json::json!({ "sessionId": "roleplay.default", "mode": "rp" }),
+            serde_json::json!({ "sessionId": " roleplay.default ", "mode": "roleplay" }),
+            serde_json::json!({
+                "sessionId": "roleplay.default",
+                "mode": "roleplay",
+                "director": { "allowUserActions": true }
+            }),
+        ] {
+            let payload = serde_json::json!({
+                "turn_context": {
+                    "origin": "direct",
+                    "rp": rp,
+                }
+            });
+            assert!(
+                DialogueTurnContext::from_command_payload(&payload).is_err(),
+                "malformed RP authority must fail closed: {payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn from_command_payload_accepts_explicit_roleplay_surface() {
+        let payload = serde_json::json!({
+            "turn_context": {
+                "origin": "direct",
+                "rp": {
+                    "sessionId": "roleplay.default",
+                    "mode": "roleplay"
+                }
+            }
+        });
+        let context = DialogueTurnContext::from_command_payload(&payload).unwrap();
+        let rp = context.rp.expect("explicit RP context");
+        assert_eq!(rp.session_id, "roleplay.default");
+        assert_eq!(rp.mode, crate::domain::rp::RpMode::Roleplay);
     }
 
     #[test]

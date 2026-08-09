@@ -1,4 +1,3 @@
-use crate::domain::rp::RpDirectorSettings;
 use crate::interface::command::AppCommand;
 use crate::{AppError, Result};
 
@@ -27,26 +26,6 @@ impl super::super::AppRuntime {
         command: &AppCommand,
     ) -> Option<Result<serde_json::Value>> {
         let result = match action {
-            "rp_update_director" => {
-                let session_id = payload_str(command, "session_id");
-                let director = command
-                    .payload
-                    .get("director")
-                    .cloned()
-                    .ok_or_else(|| AppError::Parse("Missing RP director".into()))
-                    .and_then(|value| {
-                        serde_json::from_value::<RpDirectorSettings>(value).map_err(AppError::from)
-                    });
-                Some(session_id.and_then(|session_id| {
-                    director.and_then(|director| {
-                        serde_json::to_value(
-                            self.rp_session_store
-                                .update_director(session_id, director)?,
-                        )
-                        .map_err(AppError::from)
-                    })
-                }))
-            }
             "rp_select_alternative" => {
                 Some(payload_str(command, "session_id").and_then(|session_id| {
                     payload_str(command, "alternative_id").and_then(|alternative_id| {

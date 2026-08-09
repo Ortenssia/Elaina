@@ -22,12 +22,17 @@ pub enum MultimodalCommand {
         text: String,
         mood: String,
         turn_id: Option<String>,
+        session_id: String,
+        surface_mode: String,
+        standalone: bool,
         voice_language: Option<String>,
     },
     BeginSpeechStream {
         causation_id: String,
         correlation_id: CorrelationId,
         turn_id: String,
+        session_id: String,
+        surface_mode: String,
         display_text: String,
         voice_language: String,
         lookahead: usize,
@@ -46,7 +51,6 @@ pub enum MultimodalCommand {
         speech_id: String,
         turn_id: Option<String>,
     },
-    CancelAllSpeech,
     TranscribeAudio {
         causation_id: String,
         correlation_id: CorrelationId,
@@ -93,6 +97,9 @@ enum SpeechCompletion {
     IncrementalFinished {
         speech_id: String,
         turn_id: Option<String>,
+        session_id: String,
+        surface_mode: String,
+        standalone: bool,
         voice_language: Option<String>,
         correlation_id: String,
         causation_id: String,
@@ -101,6 +108,9 @@ enum SpeechCompletion {
         speech_id: String,
         wav_path: String,
         turn_id: Option<String>,
+        session_id: String,
+        surface_mode: String,
+        standalone: bool,
         voice_language: Option<String>,
         correlation_id: String,
         causation_id: String,
@@ -109,6 +119,9 @@ enum SpeechCompletion {
         speech_id: String,
         error: String,
         turn_id: Option<String>,
+        session_id: String,
+        surface_mode: String,
+        standalone: bool,
         voice_language: Option<String>,
         correlation_id: String,
         causation_id: String,
@@ -116,6 +129,9 @@ enum SpeechCompletion {
     Cancelled {
         speech_id: String,
         turn_id: Option<String>,
+        session_id: Option<String>,
+        surface_mode: Option<String>,
+        standalone: Option<bool>,
         voice_language: Option<String>,
         correlation_id: String,
         causation_id: String,
@@ -127,6 +143,9 @@ struct ActiveSpeech {
     cancel_tx: watch::Sender<bool>,
     join_handle: JoinHandle<()>,
     turn_id: Option<String>,
+    session_id: String,
+    surface_mode: String,
+    standalone: bool,
     voice_language: Option<String>,
     correlation_id: String,
     causation_id: String,
@@ -134,6 +153,8 @@ struct ActiveSpeech {
 
 struct ActiveSpeechStream {
     turn_id: String,
+    session_id: String,
+    surface_mode: String,
     voice_language: String,
     correlation_id: String,
     causation_id: String,
@@ -162,6 +183,9 @@ impl ActiveSpeechStream {
         SpeechCompletion::Cancelled {
             speech_id,
             turn_id: Some(self.turn_id),
+            session_id: Some(self.session_id),
+            surface_mode: Some(self.surface_mode),
+            standalone: Some(false),
             voice_language: Some(self.voice_language),
             correlation_id: self.correlation_id,
             causation_id: self.causation_id,
@@ -176,6 +200,9 @@ impl ActiveSpeech {
         SpeechCompletion::Cancelled {
             speech_id,
             turn_id: self.turn_id,
+            session_id: Some(self.session_id),
+            surface_mode: Some(self.surface_mode),
+            standalone: Some(self.standalone),
             voice_language: self.voice_language,
             correlation_id: self.correlation_id,
             causation_id: self.causation_id,
@@ -229,10 +256,12 @@ impl MultimodalEngine {
                             duration_ms,
                         } = &completion {
                             if let Some(active) = active_speech.get(speech_id) {
-                                emit_scoped_speech_event(
+                                emit_routed_speech_event(
                                     &event_bus,
                                     speech_id,
                                     &active.causation_id,
+                                    &active.session_id,
+                                    &active.surface_mode,
                                     MultimodalEvent::TtsSegmentSynthesized {
                                         speech_id: speech_id.clone(),
                                         turn_id: turn_id.clone(),
@@ -261,10 +290,12 @@ impl MultimodalEngine {
                             if let Some(active) = active_streams.get_mut(speech_id) {
                                 active.handles.remove(sequence);
                                 active.pending = active.pending.saturating_sub(1);
-                                emit_scoped_speech_event(
+                                emit_routed_speech_event(
                                     &event_bus,
                                     speech_id,
                                     &active.causation_id,
+                                    &active.session_id,
+                                    &active.surface_mode,
                                     MultimodalEvent::TtsSegmentSynthesized {
                                         speech_id: speech_id.clone(),
                                         turn_id: Some(turn_id.clone()),
@@ -319,14 +350,19 @@ impl MultimodalEngine {
                             SpeechCompletion::IncrementalFinished {
                                 speech_id,
                                 turn_id,
+                                session_id,
+                                surface_mode,
+                                standalone,
                                 voice_language,
                                 correlation_id,
                                 causation_id,
                             } => {
-                                emit_scoped_speech_event(
+                                emit_routed_speech_event(
                                     &event_bus,
                                     &speech_id,
                                     &causation_id,
+                                    &session_id,
+                                    &surface_mode,
                                     MultimodalEvent::TtsIncrementalCommitted {
                                         speech_id: speech_id.clone(),
                                         turn_id: turn_id.clone(),
@@ -342,6 +378,9 @@ impl MultimodalEngine {
                                 if let Some(ref lang) = voice_language {
                                     payload["voice_language"] = serde_json::json!(lang);
                                 }
+                                payload["session_id"] = serde_json::json!(&session_id);
+                                payload["surface_mode"] = serde_json::json!(&surface_mode);
+                                payload["standalone"] = serde_json::json!(standalone);
                                 emit_multimodal_lifecycle(
                                     &event_bus,
                                     EventKind::CapabilityFinished,
@@ -355,16 +394,21 @@ impl MultimodalEngine {
                             SpeechCompletion::Finished {
                                 wav_path,
                                 turn_id,
+                                session_id,
+                                surface_mode,
+                                standalone,
                                 voice_language,
                                 correlation_id,
                                 causation_id,
                                 ..
                             } => {
-                                let op_bus = event_bus.with_context(
+                                let op_bus = event_bus.with_dialogue_context(
                                     "engine.multimodal",
                                     Some("ui.frontend".into()),
                                     Some(correlation_id.clone()),
                                     Some(causation_id.clone()),
+                                    &session_id,
+                                    &surface_mode,
                                 );
                                 op_bus.emit(AppEvent::Multimodal(
                                     MultimodalEvent::TtsSynthesized {
@@ -382,6 +426,9 @@ impl MultimodalEngine {
                                 if let Some(ref lang) = voice_language {
                                     payload["voice_language"] = serde_json::json!(lang);
                                 }
+                                payload["session_id"] = serde_json::json!(&session_id);
+                                payload["surface_mode"] = serde_json::json!(&surface_mode);
+                                payload["standalone"] = serde_json::json!(standalone);
                                 emit_multimodal_lifecycle(
                                     &event_bus,
                                     EventKind::CapabilityFinished,
@@ -395,16 +442,21 @@ impl MultimodalEngine {
                             SpeechCompletion::Failed {
                                 error,
                                 turn_id,
+                                session_id,
+                                surface_mode,
+                                standalone,
                                 voice_language,
                                 correlation_id,
                                 causation_id,
                                 ..
                             } => {
-                                let op_bus = event_bus.with_context(
+                                let op_bus = event_bus.with_dialogue_context(
                                     "engine.multimodal",
                                     Some("ui.frontend".into()),
                                     Some(correlation_id.clone()),
                                     Some(causation_id.clone()),
+                                    &session_id,
+                                    &surface_mode,
                                 );
                                 op_bus.emit(AppEvent::Multimodal(MultimodalEvent::TtsError {
                                     text: error,
@@ -420,6 +472,9 @@ impl MultimodalEngine {
                                 if let Some(ref lang) = voice_language {
                                     payload["voice_language"] = serde_json::json!(lang);
                                 }
+                                payload["session_id"] = serde_json::json!(&session_id);
+                                payload["surface_mode"] = serde_json::json!(&surface_mode);
+                                payload["standalone"] = serde_json::json!(standalone);
                                 emit_multimodal_lifecycle(
                                     &event_bus,
                                     EventKind::CapabilityFailed,
@@ -447,6 +502,9 @@ impl MultimodalEngine {
                                 text,
                                 mood,
                                 turn_id,
+                                session_id,
+                                surface_mode,
+                                standalone,
                                 voice_language,
                             } => {
                                 // Emit started lifecycle event
@@ -460,6 +518,9 @@ impl MultimodalEngine {
                                 if let Some(ref lang) = voice_language {
                                     started_payload["voice_language"] = serde_json::json!(lang);
                                 }
+                                started_payload["session_id"] = serde_json::json!(&session_id);
+                                started_payload["surface_mode"] = serde_json::json!(&surface_mode);
+                                started_payload["standalone"] = serde_json::json!(standalone);
                                 emit_multimodal_lifecycle(
                                     &event_bus,
                                     EventKind::CapabilityStarted,
@@ -478,10 +539,12 @@ impl MultimodalEngine {
                                     .then(|| stable_speech_segments(&text))
                                     .unwrap_or_default();
                                 if incremental {
-                                    emit_scoped_speech_event(
+                                    emit_routed_speech_event(
                                         &event_bus,
                                         &correlation_id,
                                         &causation_id,
+                                        &session_id,
+                                        &surface_mode,
                                         MultimodalEvent::TtsIncrementalStarted {
                                             speech_id: correlation_id.clone(),
                                             turn_id: turn_id.clone(),
@@ -509,6 +572,8 @@ impl MultimodalEngine {
 
                                 let cancel_flag_pass = cancel_flag.clone();
                                 let active_turn_id = turn_id.clone();
+                                let active_session_id = session_id.clone();
+                                let active_surface_mode = surface_mode.clone();
                                 let active_voice_language = voice_language.clone();
                                 let active_correlation_id = correlation_id.clone();
                                 let active_causation_id = causation_id.clone();
@@ -575,6 +640,9 @@ impl MultimodalEngine {
                                                         speech_id,
                                                         error: error.to_string(),
                                                         turn_id,
+                                                        session_id,
+                                                        surface_mode,
+                                                        standalone,
                                                         voice_language,
                                                         correlation_id,
                                                         causation_id,
@@ -587,6 +655,9 @@ impl MultimodalEngine {
                                             SpeechCompletion::IncrementalFinished {
                                                 speech_id,
                                                 turn_id,
+                                                session_id,
+                                                surface_mode,
+                                                standalone,
                                                 voice_language,
                                                 correlation_id,
                                                 causation_id,
@@ -612,6 +683,9 @@ impl MultimodalEngine {
                                                 speech_id,
                                                 wav_path: path,
                                                 turn_id,
+                                                session_id,
+                                                surface_mode,
+                                                standalone,
                                                 voice_language,
                                                 correlation_id,
                                                 causation_id,
@@ -622,6 +696,9 @@ impl MultimodalEngine {
                                                 speech_id,
                                                 error: e.to_string(),
                                                 turn_id,
+                                                session_id,
+                                                surface_mode,
+                                                standalone,
                                                 voice_language,
                                                 correlation_id,
                                                 causation_id,
@@ -631,6 +708,9 @@ impl MultimodalEngine {
                                             let _ = comp_tx.send(SpeechCompletion::Cancelled {
                                                 speech_id,
                                                 turn_id,
+                                                session_id: Some(session_id),
+                                                surface_mode: Some(surface_mode),
+                                                standalone: Some(standalone),
                                                 voice_language,
                                                 correlation_id,
                                                 causation_id,
@@ -646,6 +726,9 @@ impl MultimodalEngine {
                                         cancel_tx,
                                         join_handle,
                                         turn_id: active_turn_id,
+                                        session_id: active_session_id,
+                                        surface_mode: active_surface_mode,
+                                        standalone,
                                         voice_language: active_voice_language,
                                         correlation_id: active_correlation_id,
                                         causation_id: active_causation_id,
@@ -656,6 +739,8 @@ impl MultimodalEngine {
                                 causation_id,
                                 correlation_id,
                                 turn_id,
+                                session_id,
+                                surface_mode,
                                 display_text,
                                 voice_language,
                                 lookahead,
@@ -683,14 +768,19 @@ impl MultimodalEngine {
                                         "incremental": true,
                                         "realtime_beats": true,
                                         "turn_id": turn_id.clone(),
+                                        "session_id": session_id.clone(),
+                                        "surface_mode": surface_mode.clone(),
+                                        "standalone": false,
                                         "voice_language": voice_language.clone(),
                                     }),
                                     None,
                                 );
-                                emit_scoped_speech_event(
+                                emit_routed_speech_event(
                                     &event_bus,
                                     &correlation_id,
                                     &causation_id,
+                                    &session_id,
+                                    &surface_mode,
                                     MultimodalEvent::TtsIncrementalStarted {
                                         speech_id: correlation_id.clone(),
                                         turn_id: Some(turn_id.clone()),
@@ -701,6 +791,8 @@ impl MultimodalEngine {
                                     correlation_id.clone(),
                                     ActiveSpeechStream {
                                         turn_id,
+                                        session_id,
+                                        surface_mode,
                                         voice_language,
                                         correlation_id,
                                         causation_id,
@@ -798,20 +890,6 @@ impl MultimodalEngine {
                                         speech_id = %speech_id,
                                         "cancel request for unknown or already completed speech"
                                     );
-                                }
-                            }
-                            MultimodalCommand::CancelAllSpeech => {
-                                for (speech_id, active) in active_speech.drain() {
-                                    let completion = active.cancel(speech_id.clone());
-                                    emit_speech_completion(&event_bus, completion);
-                                    tracing::info!(
-                                        speech_id = %speech_id,
-                                        "speech operation cancelled (cancel all)"
-                                    );
-                                }
-                                for (speech_id, active) in active_streams.drain() {
-                                    let completion = active.cancel(speech_id.clone());
-                                    emit_speech_completion(&event_bus, completion);
                                 }
                             }
                             MultimodalCommand::TranscribeAudio {
@@ -967,17 +1045,6 @@ impl MultimodalEngine {
         }
     }
 
-    pub fn synthesize(&self, text: &str, mood: &str) {
-        self.synthesize_tracked(
-            new_protocol_id("cmd"),
-            new_protocol_id("task"),
-            text,
-            mood,
-            None,
-            None,
-        );
-    }
-
     pub fn synthesize_tracked(
         &self,
         causation_id: String,
@@ -985,6 +1052,9 @@ impl MultimodalEngine {
         text: &str,
         mood: &str,
         turn_id: Option<String>,
+        session_id: String,
+        surface_mode: String,
+        standalone: bool,
         voice_language: Option<String>,
     ) {
         let _ = self.command_tx.send(MultimodalCommand::SynthesizeSpeech {
@@ -993,6 +1063,9 @@ impl MultimodalEngine {
             text: text.to_string(),
             mood: mood.to_string(),
             turn_id,
+            session_id,
+            surface_mode,
+            standalone,
             voice_language,
         });
     }
@@ -1002,6 +1075,8 @@ impl MultimodalEngine {
         causation_id: String,
         speech_id: String,
         turn_id: String,
+        session_id: String,
+        surface_mode: String,
         display_text: String,
         voice_language: String,
         lookahead: usize,
@@ -1011,6 +1086,8 @@ impl MultimodalEngine {
                 causation_id,
                 correlation_id: speech_id,
                 turn_id,
+                session_id,
+                surface_mode,
                 display_text,
                 voice_language,
                 lookahead,
@@ -1050,10 +1127,6 @@ impl MultimodalEngine {
             speech_id: speech_id.to_string(),
             turn_id,
         });
-    }
-
-    pub fn cancel_all_speech(&self) {
-        let _ = self.command_tx.send(MultimodalCommand::CancelAllSpeech);
     }
 
     pub fn transcribe(&self, pcm: Vec<u8>) {
@@ -1107,6 +1180,8 @@ impl crate::interface::SpeechStreamSink for MultimodalEngine {
         causation_id: String,
         speech_id: String,
         turn_id: String,
+        session_id: String,
+        surface_mode: String,
         display_text: String,
         voice_language: String,
         lookahead: usize,
@@ -1116,6 +1191,8 @@ impl crate::interface::SpeechStreamSink for MultimodalEngine {
             causation_id,
             speech_id,
             turn_id,
+            session_id,
+            surface_mode,
             display_text,
             voice_language,
             lookahead,
@@ -1176,32 +1253,21 @@ impl CommandHandler for MultimodalEngine {
                         .get("mood")
                         .and_then(|v| v.as_str())
                         .unwrap_or("Normal");
-                    let turn_id = command
-                        .payload
-                        .get("turn_id")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string());
+                    let route = parse_speech_synthesis_route(&command.payload)?;
                     let voice_language = command
                         .payload
                         .get("voice_language")
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string());
-                    let origin = command
-                        .payload
-                        .get("origin")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string());
-                    // For companion_dialogue origin, turn_id is required by the
-                    // identity contract. Standalone/manual TTS may omit it.
-                    if origin.as_deref() == Some("companion_dialogue") && turn_id.is_none() {
-                        tracing::warn!("speech_synthesize from companion_dialogue missing turn_id");
-                    }
                     self.synthesize_tracked(
                         command.id.clone(),
                         correlation_id,
                         text,
                         mood,
-                        turn_id,
+                        route.turn_id,
+                        route.session_id,
+                        route.surface_mode,
+                        route.standalone,
                         voice_language,
                     );
                 }
@@ -1213,16 +1279,17 @@ impl CommandHandler for MultimodalEngine {
                         .ok_or_else(|| {
                             crate::AppError::Parse("Missing 'speech_id' in payload".into())
                         })?;
-                    if speech_id == "all" {
-                        self.cancel_all_speech();
-                    } else {
-                        let turn_id = command
-                            .payload
-                            .get("turn_id")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string());
-                        self.cancel_speech(speech_id, turn_id);
+                    if !crate::interface::is_canonical_route_id(speech_id) {
+                        return Err(crate::AppError::Parse(
+                            "speech_id must be a canonical operation id".into(),
+                        ));
                     }
+                    let turn_id = command
+                        .payload
+                        .get("turn_id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    self.cancel_speech(speech_id, turn_id);
                 }
                 crate::interface::CommandKind::SpeechTranscribe => {
                     let audio_val = command.payload.get("audio").ok_or_else(|| {
@@ -1303,18 +1370,103 @@ fn emit_multimodal_lifecycle(
     event_bus.emit_object(event);
 }
 
-fn emit_scoped_speech_event(
+#[derive(Debug, PartialEq, Eq)]
+struct SpeechSynthesisRoute {
+    turn_id: Option<String>,
+    session_id: String,
+    surface_mode: String,
+    standalone: bool,
+}
+
+fn parse_speech_synthesis_route(
+    payload: &serde_json::Value,
+) -> crate::Result<SpeechSynthesisRoute> {
+    let session_id = required_canonical_route_id(payload, "session_id")?;
+    let surface_mode = payload
+        .get("surface_mode")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| {
+            crate::AppError::Parse(
+                "Missing string 'surface_mode' in speech_synthesize payload".into(),
+            )
+        })?;
+    if surface_mode != "companion" {
+        return Err(crate::AppError::Parse(
+            "speech_synthesize only accepts surface_mode='companion'; role-play speech must use the routed speech stream".into(),
+        ));
+    }
+    let standalone = payload
+        .get("standalone")
+        .and_then(|value| value.as_bool())
+        .ok_or_else(|| {
+            crate::AppError::Parse(
+                "Missing boolean 'standalone' in speech_synthesize payload".into(),
+            )
+        })?;
+    let turn_id = match payload.get("turn_id") {
+        None => None,
+        Some(serde_json::Value::String(value)) => Some(value.clone()),
+        Some(_) => {
+            return Err(crate::AppError::Parse(
+                "speech_synthesize turn_id must be a string when present".into(),
+            ));
+        }
+    };
+    match (standalone, turn_id.as_deref()) {
+        (true, None) => {}
+        (false, Some(value)) if crate::interface::is_canonical_route_id(value) => {}
+        (true, Some(_)) => {
+            return Err(crate::AppError::Parse(
+                "Standalone speech must not claim a dialogue turn_id".into(),
+            ));
+        }
+        (false, _) => {
+            return Err(crate::AppError::Parse(
+                "Dialogue speech requires a canonical turn_id".into(),
+            ));
+        }
+    }
+    Ok(SpeechSynthesisRoute {
+        turn_id,
+        session_id,
+        surface_mode: surface_mode.to_string(),
+        standalone,
+    })
+}
+
+fn required_canonical_route_id(payload: &serde_json::Value, field: &str) -> crate::Result<String> {
+    let value = payload
+        .get(field)
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| {
+            crate::AppError::Parse(format!(
+                "Missing string '{field}' in speech_synthesize payload"
+            ))
+        })?;
+    if !crate::interface::is_canonical_route_id(value) {
+        return Err(crate::AppError::Parse(format!(
+            "Invalid canonical speech route field '{field}'"
+        )));
+    }
+    Ok(value.to_string())
+}
+
+fn emit_routed_speech_event(
     event_bus: &EventBus,
     speech_id: &str,
     causation_id: &str,
+    session_id: &str,
+    surface_mode: &str,
     event: MultimodalEvent,
 ) {
     event_bus
-        .with_context(
+        .with_dialogue_context(
             "engine.multimodal",
             Some("ui.frontend".into()),
             Some(speech_id.to_string()),
             Some(causation_id.to_string()),
+            session_id,
+            surface_mode,
         )
         .emit(AppEvent::Multimodal(event));
 }
@@ -1339,17 +1491,30 @@ fn emit_speech_completion(event_bus: &EventBus, completion: SpeechCompletion) {
     match completion {
         SpeechCompletion::Cancelled {
             turn_id,
+            session_id,
+            surface_mode,
+            standalone,
             voice_language,
             correlation_id,
             causation_id,
             ..
         } => {
-            let op_bus = event_bus.with_context(
-                "engine.multimodal",
-                Some("ui.frontend".into()),
-                Some(correlation_id.clone()),
-                Some(causation_id.clone()),
-            );
+            let op_bus = match (session_id.as_deref(), surface_mode.as_deref()) {
+                (Some(session_id), Some(surface_mode)) => event_bus.with_dialogue_context(
+                    "engine.multimodal",
+                    Some("ui.frontend".into()),
+                    Some(correlation_id.clone()),
+                    Some(causation_id.clone()),
+                    session_id,
+                    surface_mode,
+                ),
+                _ => event_bus.with_context(
+                    "engine.multimodal",
+                    Some("ui.frontend".into()),
+                    Some(correlation_id.clone()),
+                    Some(causation_id.clone()),
+                ),
+            };
             op_bus.emit(AppEvent::Multimodal(MultimodalEvent::TtsCancelled {
                 turn_id: turn_id.clone(),
                 voice_language: voice_language.clone(),
@@ -1362,6 +1527,15 @@ fn emit_speech_completion(event_bus: &EventBus, completion: SpeechCompletion) {
             }
             if let Some(ref lang) = voice_language {
                 payload["voice_language"] = serde_json::json!(lang);
+            }
+            if let Some(ref value) = session_id {
+                payload["session_id"] = serde_json::json!(value);
+            }
+            if let Some(ref value) = surface_mode {
+                payload["surface_mode"] = serde_json::json!(value);
+            }
+            if let Some(value) = standalone {
+                payload["standalone"] = serde_json::json!(value);
             }
             emit_multimodal_lifecycle(
                 event_bus,
@@ -1430,10 +1604,12 @@ fn spawn_stream_segment(
 }
 
 fn emit_stream_finished(event_bus: &EventBus, speech_id: &str, active: ActiveSpeechStream) {
-    emit_scoped_speech_event(
+    emit_routed_speech_event(
         event_bus,
         speech_id,
         &active.causation_id,
+        &active.session_id,
+        &active.surface_mode,
         MultimodalEvent::TtsIncrementalCommitted {
             speech_id: speech_id.to_string(),
             turn_id: Some(active.turn_id.clone()),
@@ -1450,6 +1626,9 @@ fn emit_stream_finished(event_bus: &EventBus, speech_id: &str, active: ActiveSpe
             "incremental": true,
             "realtime_beats": true,
             "turn_id": active.turn_id.clone(),
+            "session_id": active.session_id.clone(),
+            "surface_mode": active.surface_mode.clone(),
+            "standalone": false,
             "voice_language": active.voice_language.clone(),
         }),
         None,
@@ -1462,10 +1641,12 @@ fn emit_stream_failed(
     active: &ActiveSpeechStream,
     error: String,
 ) {
-    emit_scoped_speech_event(
+    emit_routed_speech_event(
         event_bus,
         speech_id,
         &active.causation_id,
+        &active.session_id,
+        &active.surface_mode,
         MultimodalEvent::TtsError {
             text: error.clone(),
             turn_id: Some(active.turn_id.clone()),
@@ -1483,6 +1664,9 @@ fn emit_stream_failed(
             "incremental": true,
             "realtime_beats": true,
             "turn_id": active.turn_id.clone(),
+            "session_id": active.session_id.clone(),
+            "surface_mode": active.surface_mode.clone(),
+            "standalone": false,
             "voice_language": active.voice_language.clone(),
         }),
         Some(ProtocolError::new(
@@ -1511,11 +1695,71 @@ mod tests {
     use super::*;
     use crate::interface::CommandKind;
 
-    /// Verifies that the speech_synthesize command handler extracts turn_id and
-    /// voice_language from the payload, preserving the parent-turn linkage that
-    /// the frontend needs for two-key identity matching.
     #[test]
-    fn speech_command_extracts_turn_id_and_voice_language_from_payload() {
+    fn speech_route_decoder_accepts_dialogue_and_standalone_routes() {
+        assert_eq!(
+            parse_speech_synthesis_route(&serde_json::json!({
+                "session_id": "default",
+                "surface_mode": "companion",
+                "standalone": false,
+                "turn_id": "turn_dialogue_42",
+            }))
+            .unwrap(),
+            SpeechSynthesisRoute {
+                turn_id: Some("turn_dialogue_42".into()),
+                session_id: "default".into(),
+                surface_mode: "companion".into(),
+                standalone: false,
+            }
+        );
+        assert_eq!(
+            parse_speech_synthesis_route(&serde_json::json!({
+                "session_id": "default",
+                "surface_mode": "companion",
+                "standalone": true,
+            }))
+            .unwrap(),
+            SpeechSynthesisRoute {
+                turn_id: None,
+                session_id: "default".into(),
+                surface_mode: "companion".into(),
+                standalone: true,
+            }
+        );
+    }
+
+    #[test]
+    fn speech_route_decoder_rejects_unscoped_or_contradictory_routes() {
+        for payload in [
+            serde_json::json!({}),
+            serde_json::json!({
+                "session_id": "default",
+                "surface_mode": "roleplay",
+                "standalone": true,
+            }),
+            serde_json::json!({
+                "session_id": "default",
+                "surface_mode": "companion",
+                "standalone": true,
+                "turn_id": "turn_dialogue_42",
+            }),
+            serde_json::json!({
+                "session_id": "default",
+                "surface_mode": "companion",
+                "standalone": false,
+            }),
+            serde_json::json!({
+                "session_id": " default ",
+                "surface_mode": "companion",
+                "standalone": true,
+            }),
+        ] {
+            assert!(parse_speech_synthesis_route(&payload).is_err(), "{payload}");
+        }
+    }
+
+    #[test]
+    fn speech_command_keeps_speech_id_distinct_from_parent_turn() {
         let command = AppCommand::new(
             "cmd_speech_1",
             "ui.frontend",
@@ -1527,65 +1771,23 @@ mod tests {
             "text": "こんにちは",
             "mood": "Happy",
             "turn_id": "turn_dialogue_42",
+            "session_id": "default",
+            "surface_mode": "companion",
+            "standalone": false,
             "voice_language": "ja",
-            "origin": "companion_dialogue"
         }));
-
-        let turn_id = command
-            .payload
-            .get("turn_id")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let voice_language = command
-            .payload
-            .get("voice_language")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let origin = command
-            .payload
-            .get("origin")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-
-        assert_eq!(turn_id.as_deref(), Some("turn_dialogue_42"));
-        assert_eq!(voice_language.as_deref(), Some("ja"));
-        assert_eq!(origin.as_deref(), Some("companion_dialogue"));
+        assert_eq!(
+            parse_speech_synthesis_route(&command.payload)
+                .unwrap()
+                .turn_id
+                .as_deref(),
+            Some("turn_dialogue_42")
+        );
         assert_eq!(
             command.correlation_id.as_deref(),
             Some("task_speech_1"),
             "speech correlation_id must be the speech_id, not the turn_id"
         );
-    }
-
-    /// Verifies that a standalone speech command (without turn_id) is accepted,
-    /// since manual/standalone TTS may omit the parent turn reference.
-    #[test]
-    fn standalone_speech_command_accepts_missing_turn_id() {
-        let command = AppCommand::new(
-            "cmd_speech_2",
-            "ui.frontend",
-            "engine.multimodal",
-            CommandKind::SpeechSynthesize,
-        )
-        .with_correlation("task_speech_2")
-        .with_payload(serde_json::json!({
-            "text": "Hello world",
-            "mood": "Normal"
-        }));
-
-        let turn_id = command
-            .payload
-            .get("turn_id")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let origin = command
-            .payload
-            .get("origin")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-
-        assert!(turn_id.is_none(), "standalone TTS may omit turn_id");
-        assert!(origin.is_none(), "standalone TTS may omit origin");
     }
 
     #[test]
@@ -1601,6 +1803,8 @@ mod tests {
         let (event_bus, mut events) = EventBus::new(16);
         let speech_id = "speech_incremental_42";
         let causation_id = "cmd_speech_42";
+        let session_id = "default";
+        let surface_mode = "companion";
 
         for event in [
             MultimodalEvent::TtsIncrementalStarted {
@@ -1623,7 +1827,14 @@ mod tests {
                 turn_id: Some("turn_42".to_string()),
             },
         ] {
-            emit_scoped_speech_event(&event_bus, speech_id, causation_id, event);
+            emit_routed_speech_event(
+                &event_bus,
+                speech_id,
+                causation_id,
+                session_id,
+                surface_mode,
+                event,
+            );
         }
 
         let mut mirrored = Vec::new();
@@ -1641,6 +1852,8 @@ mod tests {
             assert_eq!(event.correlation_id.as_deref(), Some(speech_id));
             assert_eq!(event.causation_id.as_deref(), Some(causation_id));
             assert_eq!(event.payload["speech_id"].as_str(), Some(speech_id));
+            assert_eq!(event.payload["session_id"].as_str(), Some(session_id));
+            assert_eq!(event.payload["surface_mode"].as_str(), Some(surface_mode));
         }
     }
 
@@ -1740,6 +1953,9 @@ mod tests {
                 cancel_tx,
                 join_handle: worker,
                 turn_id: Some("turn_1".to_string()),
+                session_id: "default".to_string(),
+                surface_mode: "companion".to_string(),
+                standalone: false,
                 voice_language: Some("ja".to_string()),
                 correlation_id: "task_42".to_string(),
                 causation_id: "cmd_1".to_string(),
@@ -1761,6 +1977,9 @@ mod tests {
             speech_id: "task_42".to_string(),
             wav_path: "late.wav".to_string(),
             turn_id: Some("turn_1".to_string()),
+            session_id: "default".to_string(),
+            surface_mode: "companion".to_string(),
+            standalone: false,
             voice_language: Some("ja".to_string()),
             correlation_id: "task_42".to_string(),
             causation_id: "cmd_1".to_string(),

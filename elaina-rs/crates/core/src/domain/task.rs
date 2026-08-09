@@ -498,6 +498,9 @@ fn default_action_steps(
                 payload: serde_json::json!({
                     "text": task.title,
                     "mood": "Normal",
+                    "session_id": "default",
+                    "surface_mode": "companion",
+                    "standalone": true,
                     "task": task_context
                 }),
                 status: ActionStepStatus::Pending,

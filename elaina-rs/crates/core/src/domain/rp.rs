@@ -13,15 +13,6 @@ pub enum RpMode {
     Roleplay,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RpInputMode {
-    #[default]
-    InCharacter,
-    OutOfCharacter,
-    Director,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RpDirectorSettings {
@@ -76,12 +67,10 @@ fn one_of(value: &str, allowed: &[&str], fallback: &str) -> String {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct RpTurnContext {
     pub session_id: String,
     pub mode: RpMode,
-    pub input_mode: RpInputMode,
-    pub director: Option<RpDirectorSettings>,
     pub alternative_of_turn_id: Option<String>,
 }
 
@@ -118,7 +107,17 @@ impl Default for RpBeat {
 }
 
 impl RpBeat {
-    pub fn display_zh(&self) -> String {
+    /// Chinese text that the character actually says.
+    ///
+    /// This is the only RP field allowed to become the companion bubble's
+    /// final display authority. Narration remains structured transcript data.
+    pub fn spoken_zh(&self) -> String {
+        self.speech_zh.trim().to_string()
+    }
+
+    /// Chinese transcript context for the dedicated RP surface and the next
+    /// RP turn. This must never be reused as companion-bubble text.
+    pub fn transcript_zh(&self) -> String {
         match (
             self.narration_zh.trim().is_empty(),
             self.speech_zh.trim().is_empty(),
@@ -328,7 +327,6 @@ pub struct RpSession {
     pub id: String,
     pub mode: RpMode,
     pub director: RpDirectorSettings,
-    pub director_customized: bool,
     pub scene: RpSceneState,
     pub active_character_id: String,
     pub active_branch_id: String,
@@ -346,7 +344,6 @@ impl Default for RpSession {
             id: "default".into(),
             mode: RpMode::Companion,
             director: RpDirectorSettings::default(),
-            director_customized: false,
             scene: RpSceneState::default(),
             active_character_id: "elaina".into(),
             active_branch_id: "main".into(),

@@ -39,18 +39,32 @@ impl super::AppRuntime {
             let Some(step) = plan.steps.get(plan.cursor).cloned() else {
                 break;
             };
+            let step_kind = command_kind_from_step(&step.command_kind);
+            let mut step_payload = step.payload.clone();
+            if step_kind == crate::interface::CommandKind::SpeechSynthesize {
+                let payload = step_payload.as_object_mut().ok_or_else(|| {
+                    AppError::Parse("Speech action step payload must be an object".into())
+                })?;
+                payload.insert(
+                    "session_id".into(),
+                    serde_json::json!(self.config.companion.session_id.clone()),
+                );
+                payload.insert("surface_mode".into(), serde_json::json!("companion"));
+                payload.insert("standalone".into(), serde_json::json!(true));
+                payload.remove("turn_id");
+            }
             let step_command = AppCommand {
                 protocol_version: crate::interface::BACKEND_PROTOCOL_VERSION.into(),
                 id: new_protocol_id("cmd"),
                 source: "runtime.action_loop".into(),
                 target: step.target.clone(),
-                kind: command_kind_from_step(&step.command_kind),
+                kind: step_kind,
                 correlation_id: command
                     .correlation_id
                     .clone()
                     .or_else(|| Some(format!("task_{}", plan.task_id))),
                 causation_id: Some(command.id.clone()),
-                payload: step.payload.clone(),
+                payload: step_payload,
                 timestamp: Utc::now(),
             };
 

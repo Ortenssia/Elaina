@@ -185,14 +185,12 @@ impl ProactiveTopicResearchConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RpConfig {
-    pub default_mode: String,
     pub director: crate::domain::rp::RpDirectorSettings,
     pub max_beats: usize,
     pub world_book_max_entries: usize,
     pub world_book_max_chars: usize,
     pub style_example_max: usize,
     pub speech_lookahead: usize,
-    pub voice_narration: bool,
     pub prewarm_tts: bool,
     pub dialogue_queue_capacity: usize,
     pub card_import_enabled: bool,
@@ -201,14 +199,12 @@ pub struct RpConfig {
 impl Default for RpConfig {
     fn default() -> Self {
         Self {
-            default_mode: "companion".into(),
             director: crate::domain::rp::RpDirectorSettings::default(),
             max_beats: 4,
             world_book_max_entries: 6,
             world_book_max_chars: 1800,
             style_example_max: 2,
             speech_lookahead: 2,
-            voice_narration: false,
             prewarm_tts: true,
             dialogue_queue_capacity: 4,
             card_import_enabled: true,
@@ -218,10 +214,6 @@ impl Default for RpConfig {
 
 impl RpConfig {
     pub fn normalize(&mut self) {
-        self.default_mode = match self.default_mode.trim() {
-            "roleplay" => "roleplay".into(),
-            _ => "companion".into(),
-        };
         self.director.normalize();
         self.max_beats = self.max_beats.clamp(1, 8);
         self.world_book_max_entries = self.world_book_max_entries.clamp(0, 16);
@@ -256,7 +248,10 @@ pub struct CompanionConfig {
     pub proactive_topic_research: ProactiveTopicResearchConfig,
     #[serde(default)]
     pub skin: String,
-    #[serde(default = "default_session")]
+    #[serde(
+        default = "default_session",
+        deserialize_with = "deserialize_canonical_session_id"
+    )]
     pub session_id: String,
     #[serde(default)]
     pub alarm_sound: String,
@@ -360,6 +355,21 @@ fn default_interaction_language() -> String {
 }
 fn default_session() -> String {
     "default".into()
+}
+fn deserialize_canonical_session_id<'de, D>(
+    deserializer: D,
+) -> std::result::Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if crate::interface::is_canonical_route_id(&value) {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom(
+            "companion.session_id must be a canonical ASCII route id",
+        ))
+    }
 }
 fn default_always_on_top() -> bool {
     true
@@ -809,7 +819,6 @@ companion:
   window_size: 850x650
   linux_window_mode: desktop_overlay
   rp:
-    defaultMode: companion
     director:
       pace: natural
       initiative: natural
@@ -821,7 +830,6 @@ companion:
     worldBookMaxChars: 1800
     styleExampleMax: 2
     speechLookahead: 2
-    voiceNarration: false
     prewarmTts: true
     dialogueQueueCapacity: 4
     cardImportEnabled: true
@@ -1006,17 +1014,16 @@ mod tests {
 
     #[test]
     fn rp_config_uses_camel_case_and_clamps_realtime_limits() {
-        let mut parsed: RpConfig = serde_yaml::from_str(
-            "defaultMode: roleplay\nmaxBeats: 99\nspeechLookahead: 0\ndialogueQueueCapacity: 99\n",
-        )
-        .unwrap();
+        let mut parsed: RpConfig =
+            serde_yaml::from_str("maxBeats: 99\nspeechLookahead: 0\ndialogueQueueCapacity: 99\n")
+                .unwrap();
         parsed.normalize();
-        assert_eq!(parsed.default_mode, "roleplay");
         assert_eq!(parsed.max_beats, 8);
         assert_eq!(parsed.speech_lookahead, 1);
         assert_eq!(parsed.dialogue_queue_capacity, 16);
         let wire = serde_json::to_value(parsed).unwrap();
-        assert_eq!(wire["defaultMode"], "roleplay");
+        assert!(wire.get("defaultMode").is_none());
+        assert!(wire.get("voiceNarration").is_none());
         assert_eq!(wire["speechLookahead"], 1);
     }
 
@@ -1273,5 +1280,24 @@ mod tests {
             reloaded.proactive_topic_research.effective_max_tool_calls(),
             1
         );
+    }
+
+    #[test]
+    fn companion_session_id_is_a_canonical_route_identity() {
+        let valid: CompanionConfig = serde_yaml::from_str("session_id: companion.main\n").unwrap();
+        assert_eq!(valid.session_id, "companion.main");
+
+        for invalid in [
+            " session ".to_string(),
+            "中文会话".to_string(),
+            String::new(),
+            "a".repeat(129),
+        ] {
+            let yaml = format!("session_id: {invalid:?}\n");
+            assert!(
+                serde_yaml::from_str::<CompanionConfig>(&yaml).is_err(),
+                "{invalid:?}"
+            );
+        }
     }
 }

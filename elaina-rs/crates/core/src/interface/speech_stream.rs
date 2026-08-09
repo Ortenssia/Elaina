@@ -10,6 +10,8 @@ pub trait SpeechStreamSink: Send + Sync {
         causation_id: String,
         speech_id: String,
         turn_id: String,
+        session_id: String,
+        surface_mode: String,
         display_text: String,
         voice_language: String,
         lookahead: usize,

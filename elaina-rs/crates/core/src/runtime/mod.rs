@@ -155,9 +155,9 @@ impl AppRuntime {
             |error| {
                 tracing::error!(
                     path = %rp_store_path.display(),
-                    "Failed to open RP session store; using in-memory degraded state: {error}"
+                    "Failed to open RP session store; RP surface is unavailable: {error}"
                 );
-                JsonRpSessionStore::in_memory()
+                JsonRpSessionStore::unavailable(&rp_store_path, error.to_string())
             },
         ));
         let activity_path = project_root
@@ -629,28 +629,59 @@ impl AppRuntime {
             } else {
                 serde_json::from_value::<InterruptionRequest>(command.payload.clone())?
             };
+            if request.kind == InterruptionKind::TurnTimeout {
+                let Some(turn_id) = request.turn_id.as_deref() else {
+                    return Err(AppError::Parse(
+                        "turn_timeout requires a canonical target turn_id".into(),
+                    ));
+                };
+                if !crate::interface::is_canonical_route_id(turn_id) {
+                    return Err(AppError::Parse(
+                        "turn_timeout requires a canonical target turn_id".into(),
+                    ));
+                }
+            }
             let recorded = self.record_life_interruption(request.clone());
 
-            if let Ok(Some(obj)) = self.registry.get_object("engine.multimodal") {
-                if let Some(handler) = obj.as_command_handler() {
-                    let speech_id = request.speech_id.as_deref().unwrap_or("all");
-                    let cancel_cmd = AppCommand::new(
-                        crate::interface::new_protocol_id("cmd"),
-                        "runtime.elaina",
-                        "engine.multimodal",
-                        CommandKind::SpeechCancel,
-                    )
-                    .with_payload(serde_json::json!({
-                        "speech_id": speech_id,
-                        "turn_id": request.turn_id,
-                        "reason": request.kind,
-                    }));
+            // A timeout is scoped to one dialogue turn. Dropping that turn's
+            // reply future cancels its own RpTurnStreamEmitter (and therefore
+            // its own speech id). Sending the legacy `speech_id: all` command
+            // here would incorrectly silence unrelated windows and sessions.
+            if request.kind != InterruptionKind::TurnTimeout {
+                let speech_id = request
+                    .speech_id
+                    .as_deref()
+                    .filter(|value| crate::interface::is_canonical_route_id(value));
+                if request.speech_id.is_some() && speech_id.is_none() {
+                    return Err(AppError::Parse(
+                        "Dialogue interruption speech_id must be canonical".into(),
+                    ));
+                }
+                if let (Some(speech_id), Ok(Some(obj))) =
+                    (speech_id, self.registry.get_object("engine.multimodal"))
+                {
+                    if let Some(handler) = obj.as_command_handler() {
+                        let cancel_cmd = AppCommand::new(
+                            crate::interface::new_protocol_id("cmd"),
+                            "runtime.elaina",
+                            "engine.multimodal",
+                            CommandKind::SpeechCancel,
+                        )
+                        .with_payload(serde_json::json!({
+                            "speech_id": speech_id,
+                            "turn_id": request.turn_id,
+                            "reason": request.kind,
+                        }));
 
-                    let _ = handler.handle_command(cancel_cmd).await;
+                        let _ = handler.handle_command(cancel_cmd).await;
+                    }
                 }
             }
 
-            if request.kind != InterruptionKind::DirectSend {
+            if !matches!(
+                request.kind,
+                InterruptionKind::DirectSend | InterruptionKind::TurnTimeout
+            ) {
                 return Ok(CommandResult::finished(
                     &command,
                     serde_json::json!({

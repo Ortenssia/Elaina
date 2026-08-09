@@ -92,7 +92,7 @@ if (!/(?:safe)?[Ll]isten<ManagedWindowClosedPayload>\([\s\S]*managed-window-clos
   violations.push("managed window controller must listen for managed-window-closed");
 }
 
-if (!/if\s*\(disposed\)\s*\{\s*fn\(\)/.test(files.controller)) {
+if (!/if\s*\(disposed\)\s*\{\s*cleanup\(\)/.test(files.controller)) {
   violations.push("managed window controller must immediately unlisten if registration resolves after disposal");
 }
 

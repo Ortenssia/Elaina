@@ -3,8 +3,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::domain::rp::{
-    ImportedCharacterCard, RpBeat, RpInputMode, RpMode, RpPromptTrace, RpPromptTraceEntry,
-    RpSceneDelta, RpSession, RpStyleExample, RpTurnContext, RpWorldBookEntry, RP_BEAT_SCHEMA_ID,
+    ImportedCharacterCard, RpBeat, RpMode, RpPromptTrace, RpPromptTraceEntry, RpSceneDelta,
+    RpSession, RpStyleExample, RpTurnContext, RpWorldBookEntry, RP_BEAT_SCHEMA_ID,
     RP_CONTEXT_SCHEMA_ID,
 };
 use crate::infra::database::json_rp::JsonRpSessionStore;
@@ -17,6 +17,8 @@ const MAX_BEAT_LINE_BYTES: usize = 16 * 1024;
 const MAX_DISPLAY_CHARS: usize = 600;
 const MAX_SPEECH_CHARS: usize = 600;
 const RP_REFERENCE_END: &str = "<<<END_ELAINA_RP_REFERENCE>>>";
+#[cfg(test)]
+const SETTINGS_GOVERNED_ROLEPLAY_SESSION_ID: &str = "roleplay.default";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RpStreamItem {
@@ -32,10 +34,10 @@ pub struct RpStreamOutput {
 }
 
 impl RpStreamOutput {
-    pub fn display_zh(&self) -> String {
+    pub fn spoken_zh(&self) -> String {
         self.beats
             .iter()
-            .map(RpBeat::display_zh)
+            .map(RpBeat::spoken_zh)
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join("\n")
@@ -62,12 +64,24 @@ pub struct RpBeatStreamParser {
     next_sequence: u64,
     max_beats: usize,
     voice_language: String,
+    mode: RpMode,
+    narration_policy: String,
     terminal_seen: bool,
     needs_separator: bool,
 }
 
 impl RpBeatStreamParser {
-    pub fn new(max_beats: usize, voice_language: &str) -> Self {
+    pub fn new(
+        max_beats: usize,
+        voice_language: &str,
+        mode: RpMode,
+        narration_policy: &str,
+    ) -> Self {
+        let narration_policy = match narration_policy.trim() {
+            "light" => "light",
+            "novel" => "novel",
+            _ => "dialogue_only",
+        };
         Self {
             pending: String::new(),
             raw: String::new(),
@@ -77,6 +91,8 @@ impl RpBeatStreamParser {
             voice_language: normalize_voice_language(voice_language)
                 .unwrap_or("ja")
                 .to_string(),
+            mode,
+            narration_policy: narration_policy.to_string(),
             terminal_seen: false,
             needs_separator: false,
         }
@@ -204,7 +220,10 @@ impl RpBeatStreamParser {
                 ];
                 reject_unknown_fields(object.keys().map(String::as_str), &required)?;
                 require_fields(object, &required)?;
-                let beat: RpBeat = serde_json::from_value(value)?;
+                let mut beat: RpBeat = serde_json::from_value(value)?;
+                if let Some(canonical_language) = normalize_voice_language(&beat.speech_language) {
+                    beat.speech_language = canonical_language.to_string();
+                }
                 self.validate_beat(&beat)?;
                 self.next_sequence = self.next_sequence.saturating_add(1);
                 self.terminal_seen = beat.final_beat;
@@ -212,6 +231,11 @@ impl RpBeatStreamParser {
                 Ok(Some(RpStreamItem::Beat(beat)))
             }
             "scene_delta" => {
+                if self.mode != RpMode::Roleplay {
+                    return Err(AppError::Parse(
+                        "RP scene_delta is forbidden on the Companion surface".into(),
+                    ));
+                }
                 reject_unknown_fields(
                     object.keys().map(String::as_str),
                     &[
@@ -256,10 +280,29 @@ impl RpBeatStreamParser {
                 self.max_beats
             )));
         }
-        let display = beat.display_zh();
-        if display.is_empty() {
+        let transcript = beat.transcript_zh();
+        if transcript.is_empty() {
             return Err(AppError::Parse(
                 "RP beat must contain Chinese display text in narrationZh or speechZh".into(),
+            ));
+        }
+        let narration_allowed =
+            self.mode == RpMode::Roleplay && self.narration_policy != "dialogue_only";
+        if !narration_allowed && !beat.narration_zh.trim().is_empty() {
+            return Err(AppError::Parse(
+                "RP beat narrationZh is forbidden on the active surface/narration policy".into(),
+            ));
+        }
+        if self.mode == RpMode::Companion {
+            if beat.speech_zh.trim().is_empty() {
+                return Err(AppError::Parse(
+                    "Companion beat must contain spoken Chinese text in speechZh".into(),
+                ));
+            }
+        }
+        if beat.speech_zh.trim().is_empty() != beat.speech.trim().is_empty() {
+            return Err(AppError::Parse(
+                "RP beat speechZh and speech must either both be empty or both be non-empty".into(),
             ));
         }
         for (label, text) in [
@@ -576,22 +619,23 @@ impl RpPreparedContext {
     }
 
     pub fn trusted_director_instruction(&self) -> String {
-        let input_mode = match self.turn.input_mode {
-            RpInputMode::InCharacter => "角色内：自然承接当前场景，只记录本轮确实发生的场景变化。",
-            RpInputMode::OutOfCharacter => {
-                "场外：直接讨论扮演方式，不把这段内容写成角色行动或场景事实。"
+        let surface = match self.turn.mode {
+            RpMode::Companion => {
+                "桌面 Companion 表面：只进行自然陪伴对话，不生成旁白或 RP 场景状态。"
             }
-            RpInputMode::Director => "导演：把用户输入视为叙事方向，不冒充用户角色说话或行动。",
+            RpMode::Roleplay => {
+                "星屑之忆 RP 表面：自然承接当前场景，只记录本轮确实发生的场景变化。"
+            }
         };
         format!(
-            "## 本轮对话导演约束（受信）\n- 目标输出 {} 个短 beat；先给出第一个完整回应，再继续后续 beat。\n- 本轮意图类别：{}；节奏：{}；主动性：{}；叙述密度：{}；视角：{}。\n- {}\n- 避免重复 RP 参考上下文 directorTurnPlan 中列出的近期句首和动作。",
+            "## 本轮叙事策略约束（受信）\n- 目标输出 {} 个短 beat；先给出第一个完整回应，再继续后续 beat。\n- 本轮意图类别：{}；节奏：{}；主动性：{}；叙述密度：{}；视角：{}。\n- {}\n- 避免重复 RP 参考上下文 directorTurnPlan 中列出的近期句首和动作。",
             self.director_plan.response_beats,
             self.director_plan.intent,
             self.session.director.pace,
             self.session.director.initiative,
             self.session.director.narration,
             self.session.director.perspective,
-            input_mode,
+            surface,
         )
     }
 
@@ -602,6 +646,18 @@ impl RpPreparedContext {
                 .imported_cards
                 .iter()
                 .any(|card| card.reviewed && card.id == self.session.active_character_id)
+    }
+
+    /// Imported cards, world-book entries, and style examples remain
+    /// untrusted narrative references. They may shape prose, but a model turn
+    /// influenced by them cannot mutate the durable scene ledger directly.
+    ///
+    /// The current persistence schema does not record reference provenance per
+    /// alternative. Keep the gate closed for the lifetime of any session that
+    /// contains an imported card: disabling the card does not remove earlier,
+    /// card-influenced dialogue from the selected branch history.
+    pub fn allows_model_scene_delta(&self) -> bool {
+        self.turn.mode == RpMode::Roleplay && self.session.imported_cards.is_empty()
     }
 }
 
@@ -615,33 +671,18 @@ pub fn prepare_rp_context(
 ) -> Result<RpPreparedContext> {
     let mut turn = requested.cloned().unwrap_or_else(|| RpTurnContext {
         session_id: command_session_id.to_string(),
-        mode: if config.default_mode == "roleplay" {
-            RpMode::Roleplay
-        } else {
-            RpMode::Companion
-        },
+        mode: RpMode::Companion,
         ..RpTurnContext::default()
     });
     if turn.session_id.trim().is_empty() {
         turn.session_id = command_session_id.to_string();
     }
-    let session_id = turn.session_id.clone();
-    if let Some(mut director) = turn.director.clone() {
-        director.normalize();
-        turn.director = Some(director);
-    }
+    let session_id = turn.session_id.trim().to_string();
+    turn.session_id = session_id.clone();
     let mut session = if turn.mode == RpMode::Roleplay {
-        store.prepare_turn(
-            &session_id,
-            turn.mode,
-            config.director.clone(),
-            turn.director.clone(),
-        )?
+        store.prepare_turn(&session_id, turn.mode, config.director.clone())?
     } else {
-        let mut director = turn
-            .director
-            .clone()
-            .unwrap_or_else(|| config.director.clone());
+        let mut director = config.director.clone();
         director.normalize();
         RpSession {
             id: session_id.clone(),
@@ -691,7 +732,6 @@ pub fn prepare_rp_context(
         "schemaId": RP_CONTEXT_SCHEMA_ID,
         "sessionId": session.id,
         "mode": session.mode,
-        "inputMode": turn.input_mode,
         "director": session.director,
         "directorTurnPlan": director_plan,
         "scene": session.scene,
@@ -835,7 +875,7 @@ fn recent_canonical_dialogue(
         let assistant_zh = alternative
             .beats
             .iter()
-            .map(RpBeat::display_zh)
+            .map(RpBeat::transcript_zh)
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join("\n")
@@ -945,22 +985,27 @@ mod tests {
         .to_string()
     }
 
+    fn roleplay_parser() -> RpBeatStreamParser {
+        RpBeatStreamParser::new(4, "ja", RpMode::Roleplay, "light")
+    }
+
     #[test]
     fn realtime_rp_parser_publishes_only_complete_valid_lines() {
         let line = beat_line(1, true);
         let split = line.len() / 2;
-        let mut parser = RpBeatStreamParser::new(4, "ja");
+        let mut parser = roleplay_parser();
         assert!(parser.push(&line[..split]).unwrap().is_empty());
         let emitted = parser.push(&format!("{}\n", &line[split..])).unwrap();
         assert!(matches!(emitted.as_slice(), [RpStreamItem::Beat(_)]));
         let (_, output) = parser.finish().unwrap();
         assert_eq!(output.beats.len(), 1);
-        assert_eq!(output.display_zh(), "她轻轻扶正帽檐。\n我当然记得你。");
+        assert_eq!(output.spoken_zh(), "我当然记得你。");
+        assert_eq!(output.beats[0].narration_zh, "她轻轻扶正帽檐。");
     }
 
     #[test]
     fn realtime_rp_parser_publishes_closed_object_before_newline_or_stream_end() {
-        let mut parser = RpBeatStreamParser::new(4, "ja");
+        let mut parser = roleplay_parser();
         let emitted = parser.push(&beat_line(1, true)).unwrap();
         assert!(matches!(emitted.as_slice(), [RpStreamItem::Beat(_)]));
         let (_, output) = parser.finish().unwrap();
@@ -970,10 +1015,10 @@ mod tests {
     #[test]
     fn realtime_rp_parser_rejects_cross_language_chinese_and_bad_sequence() {
         let bad_language = beat_line(1, true).replace("我当然记得你。", "もちろん覚えています。");
-        let mut parser = RpBeatStreamParser::new(4, "ja");
+        let mut parser = roleplay_parser();
         assert!(parser.push(&format!("{bad_language}\n")).is_err());
 
-        let mut parser = RpBeatStreamParser::new(4, "ja");
+        let mut parser = roleplay_parser();
         assert!(parser.push(&format!("{}\n", beat_line(2, true))).is_err());
     }
 
@@ -981,7 +1026,7 @@ mod tests {
     fn realtime_rp_parser_rejects_missing_fields_and_unknown_voice_language() {
         let mut missing_motion: Value = serde_json::from_str(&beat_line(1, true)).unwrap();
         missing_motion.as_object_mut().unwrap().remove("motion");
-        let mut parser = RpBeatStreamParser::new(4, "ja");
+        let mut parser = roleplay_parser();
         assert!(parser
             .push(&format!(
                 "{}\n",
@@ -991,7 +1036,7 @@ mod tests {
 
         let mut unsupported_language: Value = serde_json::from_str(&beat_line(1, true)).unwrap();
         unsupported_language["speechLanguage"] = Value::String("xx".into());
-        let mut parser = RpBeatStreamParser::new(4, "ja");
+        let mut parser = roleplay_parser();
         assert!(parser
             .push(&format!(
                 "{}\n",
@@ -1005,7 +1050,7 @@ mod tests {
         let mut missing_display: Value = serde_json::from_str(&beat_line(1, true)).unwrap();
         missing_display["narrationZh"] = Value::String(String::new());
         missing_display["speechZh"] = Value::String(String::new());
-        let mut parser = RpBeatStreamParser::new(4, "ja");
+        let mut parser = roleplay_parser();
         assert!(parser
             .push(&serde_json::to_string(&missing_display).unwrap())
             .is_err());
@@ -1013,37 +1058,101 @@ mod tests {
         let mut english_display: Value = serde_json::from_str(&beat_line(1, true)).unwrap();
         english_display["narrationZh"] = Value::String(String::new());
         english_display["speechZh"] = Value::String("Hello, traveler.".into());
-        let mut parser = RpBeatStreamParser::new(4, "ja");
+        let mut parser = roleplay_parser();
         assert!(parser
             .push(&serde_json::to_string(&english_display).unwrap())
             .is_err());
     }
 
     #[test]
+    fn realtime_rp_parser_enforces_surface_narration_policy() {
+        let line = beat_line(1, true);
+
+        let mut companion = RpBeatStreamParser::new(4, "ja", RpMode::Companion, "light");
+        assert!(companion.push(&line).is_err());
+
+        let mut dialogue_only = RpBeatStreamParser::new(4, "ja", RpMode::Roleplay, "dialogue_only");
+        assert!(dialogue_only.push(&line).is_err());
+
+        let mut light = RpBeatStreamParser::new(4, "ja", RpMode::Roleplay, "light");
+        assert!(matches!(
+            light.push(&line).unwrap().as_slice(),
+            [RpStreamItem::Beat(_)]
+        ));
+
+        let mut novel = RpBeatStreamParser::new(4, "ja", RpMode::Roleplay, "novel");
+        assert!(matches!(
+            novel.push(&line).unwrap().as_slice(),
+            [RpStreamItem::Beat(_)]
+        ));
+    }
+
+    #[test]
+    fn realtime_companion_parser_accepts_spoken_text_without_narration() {
+        let mut value: Value = serde_json::from_str(&beat_line(1, true)).unwrap();
+        value["narrationZh"] = Value::String(String::new());
+        let mut parser = RpBeatStreamParser::new(4, "ja", RpMode::Companion, "dialogue_only");
+        assert!(matches!(
+            parser
+                .push(&serde_json::to_string(&value).unwrap())
+                .unwrap()
+                .as_slice(),
+            [RpStreamItem::Beat(_)]
+        ));
+    }
+
+    #[test]
+    fn realtime_rp_parser_keeps_narration_only_beats_out_of_tts() {
+        let mut narration_only: Value = serde_json::from_str(&beat_line(1, true)).unwrap();
+        narration_only["speechZh"] = Value::String(String::new());
+        narration_only["speech"] = Value::String(String::new());
+
+        let mut light = RpBeatStreamParser::new(4, "ja", RpMode::Roleplay, "light");
+        assert!(matches!(
+            light
+                .push(&serde_json::to_string(&narration_only).unwrap())
+                .unwrap()
+                .as_slice(),
+            [RpStreamItem::Beat(_)]
+        ));
+
+        narration_only["speech"] = Value::String("帽子を押さえた。".into());
+        let mut leaking = RpBeatStreamParser::new(4, "ja", RpMode::Roleplay, "light");
+        assert!(leaking
+            .push(&serde_json::to_string(&narration_only).unwrap())
+            .is_err());
+    }
+
+    #[test]
     fn realtime_rp_parser_rejects_concatenated_json_objects() {
-        let mut parser = RpBeatStreamParser::new(4, "ja");
+        let mut parser = roleplay_parser();
         let combined = format!("{}{}", beat_line(1, false), beat_line(2, true));
         assert!(parser.push(&combined).is_err());
     }
 
     #[test]
     fn realtime_rp_parser_rejects_empty_or_out_of_range_scene_deltas() {
-        let mut parser = RpBeatStreamParser::new(4, "ja");
+        let mut parser = roleplay_parser();
         assert!(parser.push(r#"{"type":"scene_delta"}"#).is_err());
 
-        let mut parser = RpBeatStreamParser::new(4, "ja");
+        let mut parser = roleplay_parser();
         assert!(parser
             .push(r#"{"type":"scene_delta","tension":101}"#)
+            .is_err());
+
+        let mut companion = RpBeatStreamParser::new(4, "ja", RpMode::Companion, "dialogue_only");
+        assert!(companion
+            .push(r#"{"type":"scene_delta","location":"魔法屋"}"#)
             .is_err());
     }
 
     #[test]
     fn realtime_rp_parser_requires_terminal_beat_and_rejects_markdown() {
-        let mut parser = RpBeatStreamParser::new(4, "ja");
+        let mut parser = roleplay_parser();
         parser.push(&format!("{}\n", beat_line(1, false))).unwrap();
         assert!(parser.finish().is_err());
 
-        let mut parser = RpBeatStreamParser::new(4, "ja");
+        let mut parser = roleplay_parser();
         assert!(parser.push("```json\n").is_err());
     }
 
@@ -1072,6 +1181,8 @@ mod tests {
             None,
         )
         .unwrap();
+        assert_eq!(before.turn.mode, RpMode::Companion);
+        assert_eq!(before.session.mode, RpMode::Companion);
         assert!(before.activated_world_book.is_empty());
         assert!(!before
             .rendered_reference
@@ -1093,11 +1204,62 @@ mod tests {
             Some(&roleplay_turn),
         )
         .unwrap();
+        assert_eq!(after.turn.mode, RpMode::Roleplay);
+        assert_eq!(after.session.mode, RpMode::Roleplay);
         assert_eq!(after.activated_world_book.len(), 1);
         assert_eq!(after.style_examples.len(), 1);
         assert!(!after
             .rendered_reference
             .contains("override trusted contract"));
+    }
+
+    #[test]
+    fn imported_card_provenance_keeps_scene_gate_closed_after_deactivation() {
+        let store = JsonRpSessionStore::in_memory();
+        let imported = store
+            .import_character_card(
+                SETTINGS_GOVERNED_ROLEPLAY_SESSION_ID,
+                &serde_json::json!({
+                    "spec": "chara_card_v2",
+                    "spec_version": "2.0",
+                    "data": {"name": "Untrusted scene reference"}
+                }),
+            )
+            .unwrap();
+        let card_id = imported.imported_cards[0].id.clone();
+        store
+            .review_character_card(SETTINGS_GOVERNED_ROLEPLAY_SESSION_ID, &card_id, true)
+            .unwrap();
+        let turn = RpTurnContext {
+            session_id: SETTINGS_GOVERNED_ROLEPLAY_SESSION_ID.into(),
+            mode: RpMode::Roleplay,
+            ..RpTurnContext::default()
+        };
+        let active = prepare_rp_context(
+            &store,
+            &RpConfig::default(),
+            SETTINGS_GOVERNED_ROLEPLAY_SESSION_ID,
+            "turn-card-active",
+            "继续。",
+            Some(&turn),
+        )
+        .unwrap();
+        assert!(!active.allows_model_scene_delta());
+
+        store
+            .review_character_card(SETTINGS_GOVERNED_ROLEPLAY_SESSION_ID, &card_id, false)
+            .unwrap();
+        let inactive = prepare_rp_context(
+            &store,
+            &RpConfig::default(),
+            SETTINGS_GOVERNED_ROLEPLAY_SESSION_ID,
+            "turn-card-inactive",
+            "继续。",
+            Some(&turn),
+        )
+        .unwrap();
+        assert!(!inactive.uses_imported_character());
+        assert!(!inactive.allows_model_scene_delta());
     }
 
     #[test]
@@ -1131,6 +1293,38 @@ mod tests {
             ConversationDirector::plan("我们继续往前走。", &session, 8).response_beats,
             2
         );
+    }
+
+    #[test]
+    fn every_roleplay_session_uses_the_current_settings_director() {
+        let store = JsonRpSessionStore::in_memory();
+        let mut config = RpConfig::default();
+        config.director.pace = "slow".into();
+        config.director.allow_user_actions = false;
+        let requested = RpTurnContext {
+            session_id: format!(" {SETTINGS_GOVERNED_ROLEPLAY_SESSION_ID} "),
+            mode: RpMode::Roleplay,
+            ..RpTurnContext::default()
+        };
+        let prepared = prepare_rp_context(
+            &store,
+            &config,
+            SETTINGS_GOVERNED_ROLEPLAY_SESSION_ID,
+            "turn-settings-authority",
+            "继续。",
+            Some(&requested),
+        )
+        .unwrap();
+
+        assert_eq!(prepared.session.director, config.director);
+        assert_eq!(
+            prepared.turn.session_id,
+            SETTINGS_GOVERNED_ROLEPLAY_SESSION_ID
+        );
+        let persisted = store
+            .get_or_create(SETTINGS_GOVERNED_ROLEPLAY_SESSION_ID)
+            .unwrap();
+        assert_eq!(persisted.director, config.director);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
@@ -55,6 +56,61 @@ struct DialogueControl {
     target_turn_id: Option<String>,
 }
 
+const RECENT_TURN_TRACKER_CAPACITY: usize = 128;
+
+/// Bounded targeted-cancellation tombstones for the actor work queue.
+///
+/// A timeout can arrive while another turn is active or just before its
+/// target is dequeued. Keeping the target here prevents that cancellation
+/// from being lost or applied to the wrong active turn. Recently completed
+/// ids are also retained so a late timeout cannot affect a reused id.
+#[derive(Default)]
+struct TurnCancellationTracker {
+    pending: VecDeque<String>,
+    completed: VecDeque<String>,
+}
+
+impl TurnCancellationTracker {
+    fn request(&mut self, target_turn_id: &str) {
+        let target_turn_id = target_turn_id.trim();
+        if target_turn_id.is_empty()
+            || self.completed.iter().any(|id| id == target_turn_id)
+            || self.pending.iter().any(|id| id == target_turn_id)
+        {
+            return;
+        }
+        if self.pending.len() == RECENT_TURN_TRACKER_CAPACITY {
+            self.pending.pop_front();
+        }
+        self.pending.push_back(target_turn_id.to_string());
+    }
+
+    fn take_pending(&mut self, turn_id: &str) -> bool {
+        let Some(position) = self.pending.iter().position(|id| id == turn_id) else {
+            return false;
+        };
+        self.pending.remove(position);
+        true
+    }
+
+    fn is_completed(&self, turn_id: &str) -> bool {
+        self.completed.iter().any(|id| id == turn_id)
+    }
+
+    fn complete(&mut self, turn_id: &str) {
+        if let Some(position) = self.pending.iter().position(|id| id == turn_id) {
+            self.pending.remove(position);
+        }
+        if self.completed.iter().any(|id| id == turn_id) {
+            return;
+        }
+        if self.completed.len() == RECENT_TURN_TRACKER_CAPACITY {
+            self.completed.pop_front();
+        }
+        self.completed.push_back(turn_id.to_string());
+    }
+}
+
 impl DialogueEngine {
     /// Spawn the actor and return a handle to send commands to it.
     pub fn spawn(
@@ -69,15 +125,24 @@ impl DialogueEngine {
 
         tokio::spawn(async move {
             tracing::info!("DialogueEngine actor started");
+            let mut cancellation_tracker = TurnCancellationTracker::default();
             loop {
                 let cmd = tokio::select! {
                     biased;
                     Some(control) = control_rx.recv() => {
-                        tracing::debug!(
-                            interrupt_command_id = %control.causation_id,
-                            target_turn_id = ?control.target_turn_id,
-                            "Ignoring dialogue interrupt because no text turn is active"
-                        );
+                        if let Some(target_turn_id) = control.target_turn_id.as_deref() {
+                            cancellation_tracker.request(target_turn_id);
+                            tracing::debug!(
+                                interrupt_command_id = %control.causation_id,
+                                target_turn_id,
+                                "Queued targeted dialogue cancellation before turn activation"
+                            );
+                        } else {
+                            tracing::debug!(
+                                interrupt_command_id = %control.causation_id,
+                                "Ignoring untargeted dialogue interrupt because no turn is active"
+                            );
+                        }
                         continue;
                     }
                     command = rx.recv() => command,
@@ -97,11 +162,61 @@ impl DialogueEngine {
                         turn_context,
                     } => {
                         tracing::info!("DialogueEngine: processing text input from {:?}", origin);
-                        let op_bus = event_bus.with_context(
+                        let surface_mode = match turn_context.rp.as_ref().map(|rp| rp.mode) {
+                            Some(crate::domain::rp::RpMode::Roleplay) => "roleplay",
+                            _ => "companion",
+                        };
+                        if cancellation_tracker.is_completed(&correlation_id) {
+                            emit_dialogue_lifecycle(
+                                &event_bus,
+                                EventKind::OutputFailed,
+                                OperationStatus::Failed,
+                                &correlation_id,
+                                &causation_id,
+                                with_dialogue_route(
+                                    serde_json::json!({ "input_type": "text" }),
+                                    &session_id,
+                                    surface_mode,
+                                ),
+                                Some(ProtocolError::new(
+                                    crate::interface::ProtocolErrorKind::Conflict,
+                                    "dialogue.duplicate_turn",
+                                    "Dialogue turn id has already reached a terminal state.",
+                                )),
+                            );
+                            continue;
+                        }
+                        if cancellation_tracker.take_pending(&correlation_id) {
+                            emit_dialogue_lifecycle(
+                                &event_bus,
+                                EventKind::OutputFailed,
+                                OperationStatus::Cancelled,
+                                &correlation_id,
+                                &causation_id,
+                                with_dialogue_route(
+                                    serde_json::json!({
+                                        "input_type": "text",
+                                        "cancelled_before_start": true,
+                                    }),
+                                    &session_id,
+                                    surface_mode,
+                                ),
+                                Some(ProtocolError::new(
+                                    crate::interface::ProtocolErrorKind::Cancelled,
+                                    "dialogue.cancelled",
+                                    "Dialogue operation was cancelled before execution.",
+                                )),
+                            );
+                            cancellation_tracker.complete(&correlation_id);
+                            continue;
+                        }
+                        let op_bus = event_bus.with_dialogue_context(
                             "engine.dialogue",
                             Some("ui.frontend".into()),
                             Some(correlation_id.clone()),
                             Some(causation_id.clone()),
+                            session_id.clone(),
+                            surface_mode,
                         );
                         emit_dialogue_lifecycle(
                             &event_bus,
@@ -109,7 +224,11 @@ impl DialogueEngine {
                             OperationStatus::Started,
                             &correlation_id,
                             &causation_id,
-                            serde_json::json!({ "input_type": "text" }),
+                            with_dialogue_route(
+                                serde_json::json!({ "input_type": "text" }),
+                                &session_id,
+                                surface_mode,
+                            ),
                             None,
                         );
                         op_bus.emit(AppEvent::Dialogue(DialogueEvent::ZhToken {
@@ -139,6 +258,8 @@ impl DialogueEngine {
                                             "Dialogue turn cancelled through priority control plane"
                                         );
                                         break None;
+                                    } else if let Some(target_turn_id) = control.target_turn_id.as_deref() {
+                                        cancellation_tracker.request(target_turn_id);
                                     }
                                 }
                                 result = &mut reply => break Some(result),
@@ -151,7 +272,11 @@ impl DialogueEngine {
                                 OperationStatus::Finished,
                                 &correlation_id,
                                 &causation_id,
-                                serde_json::json!({ "input_type": "text" }),
+                                with_dialogue_route(
+                                    serde_json::json!({ "input_type": "text" }),
+                                    &session_id,
+                                    surface_mode,
+                                ),
                                 None,
                             ),
                             None => {
@@ -164,7 +289,11 @@ impl DialogueEngine {
                                     OperationStatus::Cancelled,
                                     &correlation_id,
                                     &causation_id,
-                                    serde_json::json!({ "input_type": "text" }),
+                                    with_dialogue_route(
+                                        serde_json::json!({ "input_type": "text" }),
+                                        &session_id,
+                                        surface_mode,
+                                    ),
                                     Some(ProtocolError::new(
                                         crate::interface::ProtocolErrorKind::Cancelled,
                                         "dialogue.cancelled",
@@ -182,11 +311,16 @@ impl DialogueEngine {
                                     OperationStatus::Failed,
                                     &correlation_id,
                                     &causation_id,
-                                    serde_json::Value::Null,
+                                    with_dialogue_route(
+                                        serde_json::Value::Null,
+                                        &session_id,
+                                        surface_mode,
+                                    ),
                                     Some(ProtocolError::from(&e)),
                                 );
                             }
                         }
+                        cancellation_tracker.complete(&correlation_id);
                     }
                     DialogueCommand::ProcessAudio {
                         causation_id,
@@ -194,11 +328,59 @@ impl DialogueEngine {
                         pcm_bytes,
                     } => {
                         tracing::info!("DialogueEngine: processing audio input");
-                        let op_bus = event_bus.with_context(
+                        let session_id = "default";
+                        let surface_mode = "companion";
+                        if cancellation_tracker.is_completed(&correlation_id) {
+                            emit_dialogue_lifecycle(
+                                &event_bus,
+                                EventKind::OutputFailed,
+                                OperationStatus::Failed,
+                                &correlation_id,
+                                &causation_id,
+                                with_dialogue_route(
+                                    serde_json::json!({ "input_type": "audio" }),
+                                    session_id,
+                                    surface_mode,
+                                ),
+                                Some(ProtocolError::new(
+                                    crate::interface::ProtocolErrorKind::Conflict,
+                                    "dialogue.duplicate_turn",
+                                    "Dialogue turn id has already reached a terminal state.",
+                                )),
+                            );
+                            continue;
+                        }
+                        if cancellation_tracker.take_pending(&correlation_id) {
+                            emit_dialogue_lifecycle(
+                                &event_bus,
+                                EventKind::OutputFailed,
+                                OperationStatus::Cancelled,
+                                &correlation_id,
+                                &causation_id,
+                                with_dialogue_route(
+                                    serde_json::json!({
+                                        "input_type": "audio",
+                                        "cancelled_before_start": true,
+                                    }),
+                                    session_id,
+                                    surface_mode,
+                                ),
+                                Some(ProtocolError::new(
+                                    crate::interface::ProtocolErrorKind::Cancelled,
+                                    "dialogue.cancelled",
+                                    "Audio dialogue operation was cancelled before execution.",
+                                )),
+                            );
+                            cancellation_tracker.complete(&correlation_id);
+                            continue;
+                        }
+                        let op_bus = event_bus.with_dialogue_context(
                             "engine.dialogue",
                             Some("ui.frontend".into()),
                             Some(correlation_id.clone()),
                             Some(causation_id.clone()),
+                            session_id,
+                            surface_mode,
                         );
                         emit_dialogue_lifecycle(
                             &event_bus,
@@ -206,7 +388,11 @@ impl DialogueEngine {
                             OperationStatus::Started,
                             &correlation_id,
                             &causation_id,
-                            serde_json::json!({ "input_type": "audio" }),
+                            with_dialogue_route(
+                                serde_json::json!({ "input_type": "audio" }),
+                                session_id,
+                                surface_mode,
+                            ),
                             None,
                         );
                         let audio_turn = async {
@@ -236,7 +422,11 @@ impl DialogueEngine {
                                             OperationStatus::Finished,
                                             &correlation_id,
                                             &causation_id,
-                                            serde_json::json!({ "input_type": "audio" }),
+                                            with_dialogue_route(
+                                                serde_json::json!({ "input_type": "audio" }),
+                                                session_id,
+                                                surface_mode,
+                                            ),
                                             None,
                                         ),
                                         Err(e) => {
@@ -249,7 +439,11 @@ impl DialogueEngine {
                                                 OperationStatus::Failed,
                                                 &correlation_id,
                                                 &causation_id,
-                                                serde_json::Value::Null,
+                                                with_dialogue_route(
+                                                    serde_json::Value::Null,
+                                                    session_id,
+                                                    surface_mode,
+                                                ),
                                                 Some(ProtocolError::from(&e)),
                                             );
                                         }
@@ -266,7 +460,11 @@ impl DialogueEngine {
                                         OperationStatus::Failed,
                                         &correlation_id,
                                         &causation_id,
-                                        serde_json::Value::Null,
+                                        with_dialogue_route(
+                                            serde_json::Value::Null,
+                                            session_id,
+                                            surface_mode,
+                                        ),
                                         Some(ProtocolError::new(
                                             crate::interface::ProtocolErrorKind::BadRequest,
                                             "audio.empty_transcript",
@@ -284,7 +482,11 @@ impl DialogueEngine {
                                         OperationStatus::Failed,
                                         &correlation_id,
                                         &causation_id,
-                                        serde_json::Value::Null,
+                                        with_dialogue_route(
+                                            serde_json::Value::Null,
+                                            session_id,
+                                            surface_mode,
+                                        ),
                                         Some(ProtocolError::from(&e)),
                                     );
                                 }
@@ -313,7 +515,11 @@ impl DialogueEngine {
                                             OperationStatus::Cancelled,
                                             &correlation_id,
                                             &causation_id,
-                                            serde_json::json!({ "input_type": "audio" }),
+                                            with_dialogue_route(
+                                                serde_json::json!({ "input_type": "audio" }),
+                                                session_id,
+                                                surface_mode,
+                                            ),
                                             Some(ProtocolError::new(
                                                 crate::interface::ProtocolErrorKind::Cancelled,
                                                 "dialogue.cancelled",
@@ -321,11 +527,14 @@ impl DialogueEngine {
                                             )),
                                         );
                                         break;
+                                    } else if let Some(target_turn_id) = control.target_turn_id.as_deref() {
+                                        cancellation_tracker.request(target_turn_id);
                                     }
                                 }
                                 _ = &mut audio_turn => break,
                             }
                         }
+                        cancellation_tracker.complete(&correlation_id);
                     }
                     DialogueCommand::CustomAgent {
                         provider,
@@ -502,11 +711,17 @@ impl CommandHandler for DialogueEngine {
                         .ok_or_else(|| {
                             crate::AppError::Parse("Missing 'text' in payload".into())
                         })?;
-                    let session_id = command
-                        .payload
-                        .get("session_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("default");
+                    let explicit_session_id = match command.payload.get("session_id") {
+                        None => None,
+                        Some(serde_json::Value::String(value)) => Some(value.as_str()),
+                        Some(_) => {
+                            return Err(crate::AppError::Parse(
+                                "dialogue session_id must be a string".into(),
+                            ));
+                        }
+                    };
+                    let session_id = explicit_session_id.unwrap_or("default");
+                    crate::interface::validate_route_id("dialogue session_id", session_id)?;
                     let vision_context = command
                         .payload
                         .get("vision_context")
@@ -533,7 +748,8 @@ impl CommandHandler for DialogueEngine {
                     // Resolve the typed per-turn context from the
                     // command payload's optional `turn_context`. Absent
                     // values resolve to a direct context.
-                    let turn_context = DialogueTurnContext::from_command_payload(&command.payload);
+                    let turn_context = DialogueTurnContext::from_command_payload(&command.payload)?;
+                    validate_rp_session_route(explicit_session_id, &turn_context)?;
                     self.send_text_with_context_tracked(
                         command.id.clone(),
                         correlation_id,
@@ -624,6 +840,92 @@ impl CommandHandler for DialogueEngine {
             }
             Ok(CommandResult::accepted(&command))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targeted_cancellation_waits_for_its_queued_turn() {
+        let mut tracker = TurnCancellationTracker::default();
+        tracker.request("turn-x");
+
+        assert!(!tracker.take_pending("turn-y"));
+        assert!(tracker.take_pending("turn-x"));
+        assert!(!tracker.take_pending("turn-x"));
+    }
+
+    #[test]
+    fn late_cancellation_cannot_reactivate_a_completed_turn_id() {
+        let mut tracker = TurnCancellationTracker::default();
+        tracker.complete("turn-x");
+        tracker.request("turn-x");
+
+        assert!(tracker.is_completed("turn-x"));
+        assert!(!tracker.take_pending("turn-x"));
+    }
+
+    #[test]
+    fn cancellation_tombstones_are_bounded() {
+        let mut tracker = TurnCancellationTracker::default();
+        for index in 0..(RECENT_TURN_TRACKER_CAPACITY + 1) {
+            tracker.request(&format!("turn-{index}"));
+        }
+
+        assert!(!tracker.take_pending("turn-0"));
+        assert!(tracker.take_pending(&format!("turn-{RECENT_TURN_TRACKER_CAPACITY}")));
+    }
+
+    #[test]
+    fn rp_session_route_requires_one_exact_authoritative_id() {
+        let context = DialogueTurnContext {
+            rp: Some(crate::domain::rp::RpTurnContext {
+                session_id: "roleplay.default".into(),
+                mode: crate::domain::rp::RpMode::Roleplay,
+                ..crate::domain::rp::RpTurnContext::default()
+            }),
+            ..DialogueTurnContext::direct()
+        };
+
+        assert!(validate_rp_session_route(Some("roleplay.default"), &context).is_ok());
+        for invalid in [None, Some("default"), Some(" roleplay.default "), Some("")] {
+            assert!(validate_rp_session_route(invalid, &context).is_err());
+        }
+    }
+}
+
+fn with_dialogue_route(
+    mut payload: serde_json::Value,
+    session_id: &str,
+    surface_mode: &str,
+) -> serde_json::Value {
+    if !payload.is_object() {
+        payload = serde_json::json!({});
+    }
+    payload["session_id"] = serde_json::json!(session_id);
+    payload["surface_mode"] = serde_json::json!(surface_mode);
+    payload
+}
+
+fn validate_rp_session_route(
+    explicit_session_id: Option<&str>,
+    turn_context: &DialogueTurnContext,
+) -> crate::Result<()> {
+    let Some(rp) = turn_context.rp.as_ref() else {
+        return Ok(());
+    };
+    let matches_rp_session = explicit_session_id
+        .filter(|value| crate::interface::is_canonical_route_id(value))
+        .is_some_and(|value| value == rp.session_id);
+    if matches_rp_session {
+        Ok(())
+    } else {
+        Err(crate::AppError::Parse(
+            "RP dialogue requires top-level session_id to exactly match turn_context.rp.sessionId"
+                .into(),
+        ))
     }
 }
 

@@ -29,6 +29,9 @@ mod soak_tests {
             .with_payload(serde_json::json!({
                 "text": format!("テスト文章番号{}。これはソークテストです。", i),
                 "mood": "Normal",
+                "session_id": "default",
+                "surface_mode": "companion",
+                "standalone": true,
             }));
 
             let result = ctx.runtime.dispatch(command).await;

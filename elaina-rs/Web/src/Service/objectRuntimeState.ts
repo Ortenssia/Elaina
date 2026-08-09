@@ -1,4 +1,8 @@
-import type { ObjectEventEnvelope } from "./eventBus.ts";
+import {
+  parseRpBeatEvent,
+  type ObjectEventEnvelope,
+  type ParsedRpBeatEvent,
+} from "./rpBeatEvents.ts";
 import {
   objectEventStatus,
   isObjectOperationStarted,
@@ -15,6 +19,10 @@ export interface ObjectRuntimeState {
   activeDialogueOperationIds: Set<string>;
   activeMediaOperationIds: Set<string>;
   activeSpeechOperationIds: Set<string>;
+  activeSpeechRoutes: Map<
+    string,
+    { turnId?: string; sessionId: string; standalone: boolean }
+  >;
   activeCapabilityOps: Set<string>; // operation IDs for in-flight capabilities
   renderObjects: Map<string, Record<string, unknown>>;
 }
@@ -41,6 +49,7 @@ export interface ObjectRuntimeEffect {
   zhText?: string;
   jaText?: string;
   enText?: string;
+  rpBeat?: ParsedRpBeatEvent;
   action?: string;
   mood?: string;
   intimacy?: number | null;
@@ -74,6 +83,7 @@ export const createObjectRuntimeState = (): ObjectRuntimeState => ({
   activeDialogueOperationIds: new Set(),
   activeMediaOperationIds: new Set(),
   activeSpeechOperationIds: new Set(),
+  activeSpeechRoutes: new Map(),
   activeCapabilityOps: new Set(),
   renderObjects: new Map(),
 });
@@ -81,12 +91,56 @@ export const createObjectRuntimeState = (): ObjectRuntimeState => ({
 export const applyObjectRuntimeEvent = (
   state: ObjectRuntimeState,
   event: ObjectEventEnvelope,
+  expectedSessionId: string,
 ): ObjectRuntimeEffect => {
   const role = objectOperationRole(event);
   const operationId =
     role === "agent" ? objectCapabilityOperationId(event) : objectOperationId(event);
   const payload = event.payload ?? {};
   const eventName = typeof payload.event === "string" ? payload.event : "";
+  if (role === "dialogue") {
+    if (
+      payload.surface_mode !== "companion"
+      || payload.session_id !== expectedSessionId
+    ) {
+      return { operationId, role, phase: "ignored" };
+    }
+  }
+  if (role === "speech") {
+    const routedTurnId = typeof payload.turn_id === "string" ? payload.turn_id.trim() : "";
+    const routedSessionId = typeof payload.session_id === "string" ? payload.session_id.trim() : "";
+    if (
+      payload.surface_mode !== "companion"
+      || routedSessionId !== expectedSessionId
+    ) {
+      return { operationId, role, phase: "ignored" };
+    }
+    const activeRoute = state.activeSpeechRoutes.get(operationId);
+    if (activeRoute) {
+      if (
+        activeRoute.turnId !== (routedTurnId || undefined)
+        || activeRoute.sessionId !== routedSessionId
+        || (typeof payload.standalone === "boolean"
+          && activeRoute.standalone !== payload.standalone)
+      ) {
+        return { operationId, role, phase: "ignored" };
+      }
+    } else if (isObjectOperationStarted(event)) {
+      if (typeof payload.standalone !== "boolean") {
+        return { operationId, role, phase: "ignored" };
+      }
+      if (payload.standalone ? Boolean(routedTurnId) : !routedTurnId) {
+        return { operationId, role, phase: "ignored" };
+      }
+      state.activeSpeechRoutes.set(operationId, {
+        ...(routedTurnId ? { turnId: routedTurnId } : {}),
+        sessionId: routedSessionId,
+        standalone: payload.standalone,
+      });
+    } else {
+      return { operationId, role, phase: "ignored" };
+    }
+  }
 
   if (isObjectOperationStarted(event)) {
     if (role === "dialogue") {
@@ -153,23 +207,26 @@ export const applyObjectRuntimeEvent = (
         return { operationId, role, phase: "delta", enText: text, statusText: "responding" };
       }
       if (eventName === "rp_beat") {
-        const beat = payload.beat && typeof payload.beat === "object"
-          ? payload.beat as Record<string, unknown>
-          : {};
-        const narration = typeof beat.narrationZh === "string" ? beat.narrationZh.trim() : "";
-        const speechZh = typeof beat.speechZh === "string" ? beat.speechZh.trim() : "";
-        const speech = typeof beat.speech === "string" ? beat.speech : "";
-        const language = typeof beat.speechLanguage === "string" ? beat.speechLanguage : "";
-        const display = [narration, speechZh].filter(Boolean).join("\n");
+        const parsed = parseRpBeatEvent(event);
+        // Dedicated role-play beats belong exclusively to the Stardust
+        // Memories transcript. The desktop companion bubble only projects
+        // beats emitted for the companion surface.
+        if (!parsed || parsed.route.mode !== "companion") {
+          return { operationId, role, phase: "ignored" };
+        }
+        const { beat } = parsed;
+        const speechZh = beat.speechZh.trim();
+        const hasSpeech = speechZh.length > 0;
         return {
           operationId,
           role,
           phase: "delta",
-          zhText: display || undefined,
-          jaText: language === "ja" ? speech : undefined,
-          enText: language === "en" ? speech : undefined,
-          mood: typeof beat.emotion === "string" ? beat.emotion : undefined,
-          action: typeof beat.motion === "string" ? beat.motion : undefined,
+          rpBeat: parsed,
+          zhText: hasSpeech ? speechZh : undefined,
+          jaText: hasSpeech && beat.speechLanguage === "ja" ? beat.speech : undefined,
+          enText: hasSpeech && beat.speechLanguage === "en" ? beat.speech : undefined,
+          mood: beat.emotion,
+          action: beat.motion,
           statusText: "responding",
         };
       }
@@ -293,6 +350,7 @@ export const applyObjectRuntimeEvent = (
 
   if (role === "speech") {
     state.activeSpeechOperationIds.delete(operationId);
+    state.activeSpeechRoutes.delete(operationId);
     if (phase === "failed" || phase === "cancelled") {
       return {
         operationId,

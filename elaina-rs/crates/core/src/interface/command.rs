@@ -391,6 +391,28 @@ pub trait CommandHandler: Send + Sync {
     ) -> futures::future::BoxFuture<'a, crate::Result<CommandResult>>;
 }
 
+/// Shared wire identity grammar for dialogue/speech session and turn routes.
+/// Route IDs cross Webviews and persistence boundaries, so accepting padded,
+/// locale-dependent, or unbounded strings would make equality checks diverge.
+pub fn is_canonical_route_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value == value.trim()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':'))
+}
+
+pub fn validate_route_id(field: &str, value: &str) -> Result<()> {
+    if is_canonical_route_id(value) {
+        Ok(())
+    } else {
+        Err(AppError::Parse(format!(
+            "{field} must be a canonical ASCII route id"
+        )))
+    }
+}
+
 fn validate_mobile_device_id(device_id: &str) -> Result<()> {
     if device_id.is_empty() || device_id.len() > 64 {
         return Err(AppError::Parse(

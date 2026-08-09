@@ -1,6 +1,4 @@
 import { resolveChatSubmissionPolicy } from "../Service/chatSubmissionPolicy";
-import { useState } from "react";
-import type { RpInputMode } from "../Service/tts";
 
 interface ChatPanelProps {
   panelRef?: React.RefObject<HTMLDivElement | null>;
@@ -9,7 +7,7 @@ interface ChatPanelProps {
   submissionLocked: boolean;
   mediaBusy: boolean;
   onInputChange: (value: string) => void;
-  onSend: (inputMode?: RpInputMode) => void;
+  onSend: () => void;
   onDesktopVision: (withMascot: boolean) => void;
   onOpenHistory: () => void;
 }
@@ -17,7 +15,6 @@ interface ChatPanelProps {
 export default function ChatPanel(props: ChatPanelProps) {
   const { panelRef, keyboardOpen, inputText, submissionLocked, mediaBusy, onInputChange, onSend, onDesktopVision, onOpenHistory } = props;
   const submissionPolicy = resolveChatSubmissionPolicy(submissionLocked);
-  const [inputMode, setInputMode] = useState<RpInputMode>("in_character");
 
   return (
     <div
@@ -36,35 +33,15 @@ export default function ChatPanel(props: ChatPanelProps) {
           value={inputText}
           disabled={!submissionPolicy.inputEditable}
           onChange={(e) => onInputChange(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && submissionPolicy.submitEnabled && onSend(inputMode)}
+          onKeyDown={(e) => e.key === "Enter" && submissionPolicy.submitEnabled && onSend()}
         />
         <button
           className="px-4 py-2 text-[13px] font-bold text-white bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] hover:opacity-90 active:scale-95 disabled:opacity-50 disabled:scale-100 rounded-2xl shadow-[0_4px_12px_rgba(124,92,191,0.4)] hover:shadow-[0_4px_16px_var(--elaina-purple-glow)] transition-all font-serif tracking-widest hover:scale-105"
           disabled={!submissionPolicy.submitEnabled}
-          onClick={() => onSend(inputMode)}
+          onClick={onSend}
         >
           诉说
         </button>
-      </div>
-      <div className="flex gap-1.5 mt-2" aria-label="对话输入模式">
-        {([
-          ["in_character", "角色内"],
-          ["out_of_character", "场外"],
-          ["director", "导演"],
-        ] as const).map(([mode, label]) => (
-          <button
-            key={mode}
-            type="button"
-            onClick={() => setInputMode(mode)}
-            className={`px-2 py-1 rounded-lg border text-[10px] font-semibold transition-all ${
-              inputMode === mode
-                ? "border-[var(--elaina-gold)] text-[var(--elaina-gold)] bg-[var(--elaina-gold)]/10"
-                : "border-[var(--elaina-border-glass)] text-[var(--elaina-text-muted)] bg-black/20"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
       </div>
       <div className="grid grid-cols-3 gap-2 mt-3">
         <button

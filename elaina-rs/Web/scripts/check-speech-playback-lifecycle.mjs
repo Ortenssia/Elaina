@@ -56,9 +56,27 @@ import {
 } from "../src/Service/dialogueDisplayLanguage.ts";
 import { patchProviderScopedModelRoute } from "../src/Service/settings/modelRoutePolicy.ts";
 import { applyObjectRuntimeEvent, createObjectRuntimeState } from "../src/Service/objectRuntimeState.ts";
+import { matchRoleplayBeatEvent, parseRpBeatEvent } from "../src/Service/rpBeatEvents.ts";
+import { takeRoleplayAudioSegment } from "../src/Service/roleplayAudioEvents.ts";
+import {
+  canonicalRoleplayAlternatives,
+  DEFAULT_ROLEPLAY_SESSION_ID,
+} from "../src/Service/roleplaySession.ts";
+import { parseAudioSurfaceLeaseValue } from "../src/Service/audioSurfaceLease.ts";
 
 const run = (...events) =>
   events.reduce(transitionSpeechPlaybackPhase, "idle");
+
+assert.equal(parseAudioSurfaceLeaseValue(null), "companion");
+assert.equal(parseAudioSurfaceLeaseValue("companion:1000", 1000), "companion");
+assert.equal(parseAudioSurfaceLeaseValue("roleplay:invalid"), "companion");
+assert.equal(parseAudioSurfaceLeaseValue("roleplay:0123456789abcdef:1000:16000", 1000), "roleplay");
+assert.equal(parseAudioSurfaceLeaseValue("roleplay:0123456789abcdef:0:15000", 15000), "companion");
+assert.equal(
+  parseAudioSurfaceLeaseValue("roleplay:0123456789abcdef:999999:1014999", 1000),
+  "companion",
+  "an implausibly far-future lease must fail closed after wall-clock rollback",
+);
 
 assert.equal(
   run(
@@ -134,28 +152,294 @@ assert.deepEqual(enqueueOrderedSpeechSegment(orderedSegments, 1, "first"), ["fir
 assert.deepEqual(enqueueOrderedSpeechSegment(orderedSegments, 2, "duplicate"), []);
 assert.deepEqual(enqueueOrderedSpeechSegment(orderedSegments, 3, "third"), ["third"]);
 
-const rpBeatEffect = applyObjectRuntimeEvent(createObjectRuntimeState(), {
-  id: "evt-rp-1",
-  source: "engine.dialogue",
-  kind: "output_delta",
+const rpSpeechRoute = {
+  sessionId: "roleplay.default",
+  turnId: "turn-rp-audio",
+  speechId: "speech-rp-audio",
+};
+const rpSegmentEvent = (sequence, id = `evt-rp-audio-${sequence}`) => ({
+  id,
+  source: "engine.multimodal",
   status: "delta",
-  correlation_id: "turn-rp-1",
+  correlation_id: rpSpeechRoute.speechId,
   payload: {
-    event: "rp_beat",
-    beat: {
+    event: "tts_segment_synthesized",
+    session_id: rpSpeechRoute.sessionId,
+    surface_mode: "roleplay",
+    turn_id: rpSpeechRoute.turnId,
+    speech_id: rpSpeechRoute.speechId,
+    sequence,
+    pause_after_ms: 120,
+    wav_path: `segment-${sequence}.wav`,
+  },
+});
+const rpPlayedEventIds = new Set();
+const rpOrderedSegments = createOrderedSpeechSegmentState();
+const secondRpSegment = takeRoleplayAudioSegment(
+  rpSegmentEvent(2),
+  rpSpeechRoute,
+  rpPlayedEventIds,
+);
+assert.ok(secondRpSegment);
+assert.deepEqual(
+  enqueueOrderedSpeechSegment(rpOrderedSegments, secondRpSegment.sequence, secondRpSegment),
+  [],
+);
+const firstRpSegment = takeRoleplayAudioSegment(
+  rpSegmentEvent(1),
+  rpSpeechRoute,
+  rpPlayedEventIds,
+);
+assert.ok(firstRpSegment);
+assert.deepEqual(
+  enqueueOrderedSpeechSegment(rpOrderedSegments, firstRpSegment.sequence, firstRpSegment)
+    .map((segment) => segment.wavPath),
+  ["segment-1.wav", "segment-2.wav"],
+);
+assert.equal(takeRoleplayAudioSegment(rpSegmentEvent(1), rpSpeechRoute, rpPlayedEventIds), null);
+assert.equal(takeRoleplayAudioSegment(rpSegmentEvent(0), rpSpeechRoute, new Set()), null);
+assert.equal(
+  takeRoleplayAudioSegment(
+    { ...rpSegmentEvent(3), correlation_id: "speech-other" },
+    rpSpeechRoute,
+    new Set(),
+  ),
+  null,
+);
+
+const routedRpBeatEvent = (beat = {}, envelope = {}) => {
+  const routedBeat = {
+      schemaId: "elaina.rp-beat.v1",
+      sequence: 1,
+      sessionId: "roleplay.default",
+      turnId: "turn-rp-1",
+      mode: "roleplay",
       narrationZh: "她抬起眼。",
       speechZh: "你终于来了。",
       speech: "やっと来ましたね。",
       speechLanguage: "ja",
       emotion: "Teasing",
       motion: "smile_proud",
+      pauseAfterMs: 180,
+      finalBeat: false,
+      ...beat,
+  };
+  return {
+    id: "evt-rp-1",
+    source: "engine.dialogue",
+    kind: "output_delta",
+    status: "delta",
+    correlation_id: "turn-rp-1",
+    payload: {
+      domain: "dialogue",
+      event: "rp_beat",
+      session_id: routedBeat.sessionId,
+      surface_mode: routedBeat.mode,
+      beat: routedBeat,
     },
-  },
+    ...envelope,
+  };
+};
+
+const companionRpBeatEvent = routedRpBeatEvent({
+  mode: "companion",
+  narrationZh: "",
 });
-assert.equal(rpBeatEffect.zhText, "她抬起眼。\n你终于来了。");
-assert.equal(rpBeatEffect.jaText, "やっと来ましたね。");
-assert.equal(rpBeatEffect.mood, "Teasing");
-assert.equal(rpBeatEffect.action, "smile_proud");
+const companionRpBeatEffect = applyObjectRuntimeEvent(
+  createObjectRuntimeState(),
+  companionRpBeatEvent,
+  "roleplay.default",
+);
+assert.equal(companionRpBeatEffect.zhText, "你终于来了。");
+assert.equal(companionRpBeatEffect.jaText, "やっと来ましたね。");
+assert.equal(companionRpBeatEffect.mood, "Teasing");
+assert.equal(companionRpBeatEffect.action, "smile_proud");
+assert.equal(companionRpBeatEffect.rpBeat?.beat.narrationZh, "");
+assert.deepEqual(companionRpBeatEffect.rpBeat?.route, {
+  sessionId: "roleplay.default",
+  turnId: "turn-rp-1",
+  mode: "companion",
+});
+assert.equal(
+  applyObjectRuntimeEvent(
+    createObjectRuntimeState(),
+    companionRpBeatEvent,
+    "companion.other",
+  ).phase,
+  "ignored",
+  "another companion session must not claim this dialogue beat",
+);
+
+const roleplayRpBeatEvent = routedRpBeatEvent();
+const roleplayRpBeatEffect = applyObjectRuntimeEvent(
+  createObjectRuntimeState(),
+  roleplayRpBeatEvent,
+  "roleplay.default",
+);
+assert.equal(roleplayRpBeatEffect.phase, "ignored");
+assert.equal(roleplayRpBeatEffect.zhText, undefined);
+assert.equal(roleplayRpBeatEffect.rpBeat, undefined);
+
+const narrationOnlyRpBeatEvent = routedRpBeatEvent({
+  narrationZh: "夜风吹过空旷的街道。",
+  speechZh: "",
+  speech: "",
+  motion: "look_away",
+});
+const narrationOnlyRpBeat = parseRpBeatEvent(narrationOnlyRpBeatEvent);
+assert.equal(narrationOnlyRpBeat?.beat.narrationZh, "夜风吹过空旷的街道。");
+assert.equal(narrationOnlyRpBeat?.beat.speechZh, "");
+assert.equal(narrationOnlyRpBeat?.beat.speech, "");
+assert.equal(
+  applyObjectRuntimeEvent(
+    createObjectRuntimeState(),
+    narrationOnlyRpBeatEvent,
+    "roleplay.default",
+  ).phase,
+  "ignored",
+);
+
+const withoutBeatField = (field) => {
+  const event = routedRpBeatEvent();
+  delete event.payload.beat[field];
+  return event;
+};
+for (const requiredBeatField of [
+  "schemaId",
+  "sequence",
+  "sessionId",
+  "turnId",
+  "mode",
+  "narrationZh",
+  "speechZh",
+  "speech",
+  "speechLanguage",
+  "emotion",
+  "motion",
+  "pauseAfterMs",
+  "finalBeat",
+]) {
+  assert.equal(parseRpBeatEvent(withoutBeatField(requiredBeatField)), null);
+}
+
+for (const malformedEnvelope of [
+  routedRpBeatEvent({}, { source: "engine.other" }),
+  routedRpBeatEvent({}, { kind: "output_completed" }),
+  routedRpBeatEvent({}, { kind: { output_delta: {} } }),
+  routedRpBeatEvent({}, { status: "completed" }),
+  routedRpBeatEvent({}, { correlation_id: undefined }),
+  routedRpBeatEvent({}, { correlation_id: null }),
+  routedRpBeatEvent({}, { correlation_id: "" }),
+  routedRpBeatEvent({}, { correlation_id: "   " }),
+  routedRpBeatEvent({}, { correlation_id: "turn-other" }),
+  routedRpBeatEvent({}, { payload: { ...routedRpBeatEvent().payload, domain: "other" } }),
+  routedRpBeatEvent({}, { payload: { ...routedRpBeatEvent().payload, session_id: "roleplay.other" } }),
+  routedRpBeatEvent({}, { payload: { ...routedRpBeatEvent().payload, surface_mode: "companion" } }),
+]) {
+  assert.equal(parseRpBeatEvent(malformedEnvelope), null);
+}
+
+for (const malformedBeat of [
+  { schemaId: "elaina.rp-beat.v2" },
+  { sequence: 0 },
+  { sequence: -1 },
+  { sequence: 1.5 },
+  { sequence: Number.MAX_SAFE_INTEGER + 1 },
+  { sequence: Number.NaN },
+  { sequence: 9 },
+  { sessionId: 1 },
+  { sessionId: "" },
+  { sessionId: " roleplay.default " },
+  { turnId: 1 },
+  { turnId: "" },
+  { turnId: "turn-other" },
+  { turnId: " turn-rp-1 " },
+  { mode: "director" },
+  { narrationZh: null },
+  { narrationZh: "叙".repeat(601) },
+  { speechZh: null },
+  { speechZh: "说".repeat(601), speech: "話".repeat(601) },
+  { speech: null },
+  { speech: "話".repeat(601) },
+  { speechLanguage: null },
+  { speechLanguage: "" },
+  { speechLanguage: "jp" },
+  { emotion: null },
+  { emotion: "Excited" },
+  { motion: null },
+  { motion: "" },
+  { motion: "Tilt-Head" },
+  { motion: "a".repeat(65) },
+  { pauseAfterMs: "180" },
+  { pauseAfterMs: -1 },
+  { pauseAfterMs: 1.5 },
+  { pauseAfterMs: Number.POSITIVE_INFINITY },
+  { pauseAfterMs: 1501 },
+  { finalBeat: 0 },
+  { speechZh: "你终于来了。", speech: "" },
+  { speechZh: "", speech: "やっと来ましたね。" },
+  { narrationZh: "", speechZh: "", speech: "" },
+  { mode: "companion", narrationZh: "她抬起眼。" },
+  { mode: "companion", narrationZh: "", speechZh: "", speech: "" },
+  { unexpectedField: "must fail closed" },
+]) {
+  assert.equal(parseRpBeatEvent(routedRpBeatEvent(malformedBeat)), null);
+}
+
+for (const invalidRoute of [
+  { sessionId: undefined },
+  { sessionId: "   " },
+  { turnId: undefined },
+  { turnId: "" },
+  { mode: undefined },
+  { mode: "director" },
+]) {
+  const event = routedRpBeatEvent(invalidRoute);
+  assert.equal(parseRpBeatEvent(event), null);
+  const effect = applyObjectRuntimeEvent(
+    createObjectRuntimeState(),
+    event,
+    "roleplay.default",
+  );
+  assert.equal(effect.phase, "ignored");
+  assert.equal(effect.zhText, undefined);
+}
+
+assert.equal(
+  matchRoleplayBeatEvent(roleplayRpBeatEvent, {
+    sessionId: "roleplay.default",
+    turnId: "turn-rp-1",
+  })?.speechZh,
+  "你终于来了。",
+);
+for (const event of [
+  routedRpBeatEvent({}, { correlation_id: "turn-other" }),
+  routedRpBeatEvent({ sessionId: "roleplay.other" }),
+  routedRpBeatEvent({ turnId: "turn-other" }),
+  routedRpBeatEvent({ mode: "companion" }),
+]) {
+  assert.equal(
+    matchRoleplayBeatEvent(event, {
+      sessionId: "roleplay.default",
+      turnId: "turn-rp-1",
+    }),
+    null,
+  );
+}
+
+assert.equal(DEFAULT_ROLEPLAY_SESSION_ID, "roleplay.default");
+assert.deepEqual(
+  canonicalRoleplayAlternatives({
+    activeBranchId: "branch-main",
+    branches: [{ id: "branch-main", selectedAlternativeIds: ["alt-b", "alt-a"] }],
+    alternatives: [
+      { id: "alt-a", selected: true },
+      { id: "alt-unselected-legacy", selected: true },
+      { id: "alt-b", selected: false },
+    ],
+  }).map((alternative) => alternative.id),
+  ["alt-b", "alt-a"],
+);
 
 assert.deepEqual(resolveChatSubmissionPolicy(true), {
   inputEditable: true,
@@ -190,8 +474,12 @@ for (const staleIdentity of [
 }
 
 assert.equal(
-  acceptsSpeechPlaybackCompletion("speech-1", "turn-1", null, "turn-1"),
+  acceptsSpeechPlaybackCompletion("speech-1", "turn-1", "speech-1", "turn-1"),
   true,
+);
+assert.equal(
+  acceptsSpeechPlaybackCompletion("speech-old", "turn-1", "speech-new", "turn-1"),
+  false,
 );
 assert.equal(
   acceptsSpeechPlaybackCompletion("speech-1", "turn-old", "speech-1", "turn-new"),
@@ -220,7 +508,7 @@ applyVisibleInterruptionOutcome(
   },
   applyVisibleIntimacy,
 );
-for (const interruption_kind of ["polite_stop", "synthesis_replaced"]) {
+for (const interruption_kind of ["polite_stop", "synthesis_replaced", "turn_timeout"]) {
   applyVisibleInterruptionOutcome(
     {
       interruption_kind,
@@ -511,6 +799,116 @@ assert.equal(
   objectOperationId({ id: "evt-fallback", correlation_id: "speech-fallback", payload: { speech_id: "   " } }),
   "speech-fallback",
 );
+
+const companionSpeechEvent = ({
+  id,
+  status,
+  event,
+  speechId = "speech-routed",
+  turnId = "turn-routed",
+  standalone,
+}) => ({
+  id,
+  source: "engine.multimodal",
+  kind: status === "started" ? "capability_started" : status === "delta" ? "output_delta" : "capability_failed",
+  status,
+  correlation_id: speechId,
+  payload: {
+    capability_id: "capability.speech_synthesis",
+    session_id: "default",
+    surface_mode: "companion",
+    ...(standalone !== undefined ? { standalone } : {}),
+    ...(turnId ? { turn_id: turnId } : {}),
+    ...(event ? { event, speech_id: speechId } : {}),
+  },
+});
+
+const routedSpeechState = createObjectRuntimeState();
+const foreignSpeechState = createObjectRuntimeState();
+assert.equal(
+  applyObjectRuntimeEvent(foreignSpeechState, companionSpeechEvent({
+    id: "evt-speech-foreign-session",
+    status: "started",
+    standalone: false,
+  }), "companion.other").phase,
+  "ignored",
+);
+assert.equal(foreignSpeechState.activeSpeechRoutes.size, 0);
+assert.equal(
+  applyObjectRuntimeEvent(routedSpeechState, companionSpeechEvent({
+    id: "evt-speech-start",
+    status: "started",
+    standalone: false,
+  }), "default").phase,
+  "started",
+);
+assert.equal(routedSpeechState.activeSpeechRoutes.has("speech-routed"), true);
+// Dialogue completion must not retire the independent speech route.
+routedSpeechState.activeDialogueOperationIds.delete("turn-routed");
+assert.notEqual(
+  applyObjectRuntimeEvent(routedSpeechState, companionSpeechEvent({
+    id: "evt-speech-late-segment",
+    status: "delta",
+    event: "tts_segment_synthesized",
+  }), "default").phase,
+  "ignored",
+);
+// Delta cancellation stops playback, while the single object terminal owns cleanup.
+assert.equal(
+  applyObjectRuntimeEvent(routedSpeechState, companionSpeechEvent({
+    id: "evt-speech-cancel-delta",
+    status: "delta",
+    event: "tts_cancelled",
+  }), "default").phase,
+  "cancelled",
+);
+assert.equal(routedSpeechState.activeSpeechRoutes.has("speech-routed"), true);
+assert.equal(
+  applyObjectRuntimeEvent(routedSpeechState, companionSpeechEvent({
+    id: "evt-speech-cancel-terminal",
+    status: "cancelled",
+    standalone: false,
+  }), "default").phase,
+  "cancelled",
+);
+assert.equal(routedSpeechState.activeSpeechRoutes.size, 0);
+assert.equal(routedSpeechState.activeSpeechOperationIds.size, 0);
+assert.equal(
+  applyObjectRuntimeEvent(routedSpeechState, companionSpeechEvent({
+    id: "evt-speech-after-terminal",
+    status: "delta",
+    event: "tts_segment_synthesized",
+  }), "default").phase,
+  "ignored",
+);
+
+const standaloneSpeechState = createObjectRuntimeState();
+assert.equal(
+  applyObjectRuntimeEvent(standaloneSpeechState, companionSpeechEvent({
+    id: "evt-standalone-start",
+    status: "started",
+    speechId: "speech-standalone-routed",
+    turnId: "",
+    standalone: true,
+  }), "default").phase,
+  "started",
+);
+for (const invalidSpeechStart of [
+  companionSpeechEvent({ id: "evt-unscoped", status: "started", standalone: undefined }),
+  companionSpeechEvent({ id: "evt-standalone-with-turn", status: "started", standalone: true }),
+  {
+    ...companionSpeechEvent({ id: "evt-roleplay-on-main", status: "started", standalone: false }),
+    payload: {
+      ...companionSpeechEvent({ id: "evt-roleplay-on-main", status: "started", standalone: false }).payload,
+      surface_mode: "roleplay",
+    },
+  },
+]) {
+  assert.equal(
+    applyObjectRuntimeEvent(createObjectRuntimeState(), invalidSpeechStart, "default").phase,
+    "ignored",
+  );
+}
 assert.equal(isProactiveRoastFollowUp("proactive_roast"), true);
 assert.equal(isProactiveRoastFollowUp("manual_vision"), false);
 assert.match(visionFollowUpPrompt("proactive_roast"), /定时围观吐槽/);

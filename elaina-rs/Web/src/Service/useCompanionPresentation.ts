@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useManagedWindowController } from "./useManagedWindowController";
 import { useWindowLayerCoordinator } from "./useWindowLayerCoordinator";
+import {
+  readVoiceEnabledPreference,
+  writeVoiceEnabledPreference,
+} from "./voicePreference";
 
 interface UseCompanionPresentationOptions {
   onVoiceDisabled?: () => void;
@@ -15,7 +19,7 @@ export const useCompanionPresentation = ({
   const [statusText, setStatusText] = useState("连接中...");
   const [systemNotice, setSystemNotice] = useState("");
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [voiceEnabled, setVoiceEnabled] = useState(readVoiceEnabledPreference);
   const [showSettings, setShowSettings] = useState(false);
   const settingsWindow = useManagedWindowController("settings");
   const [windowHovered, setWindowHovered] = useState(false);
@@ -53,6 +57,7 @@ export const useCompanionPresentation = ({
     setVoiceEnabled((enabled) => {
       const next = !enabled;
       if (!next) onVoiceDisabled?.();
+      writeVoiceEnabledPreference(next);
       return next;
     });
   };

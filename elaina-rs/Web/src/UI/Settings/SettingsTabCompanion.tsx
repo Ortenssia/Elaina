@@ -5,6 +5,7 @@ import type {
 } from "../../Service/tts";
 import type { ProactiveVisualRoastGrantState } from "../../Service/commandBus";
 import { commandBus, type RpSessionState } from "../../Service/commandBus";
+import { DEFAULT_ROLEPLAY_SESSION_ID } from "../../Service/roleplaySession";
 import { useEffect, useState } from "react";
 
 interface SettingsTabCompanionProps {
@@ -27,7 +28,7 @@ export const SettingsTabCompanion = ({
 }: SettingsTabCompanionProps) => {
   const [rpSession, setRpSession] = useState<RpSessionState | null>(null);
   const [rpMessage, setRpMessage] = useState("");
-  const sessionId = runtimeConfig?.companion.session_id || "default";
+  const sessionId = DEFAULT_ROLEPLAY_SESSION_ID;
 
   useEffect(() => {
     if (!runtimeConfig) return;
@@ -45,7 +46,6 @@ export const SettingsTabCompanion = ({
   const researchMode: ProactiveTopicResearchMode =
     runtimeConfig.companion.proactive_topic_research?.mode ?? "off";
   const rp = runtimeConfig.companion.rp ?? {
-    defaultMode: "companion" as const,
     director: {
       pace: "natural" as const,
       initiative: "natural" as const,
@@ -58,7 +58,6 @@ export const SettingsTabCompanion = ({
     worldBookMaxChars: 1800,
     styleExampleMax: 2,
     speechLookahead: 2,
-    voiceNarration: false,
     prewarmTts: true,
     dialogueQueueCapacity: 4,
     cardImportEnabled: true,
@@ -76,22 +75,11 @@ export const SettingsTabCompanion = ({
       </div>
 
       <div className="flex flex-col gap-3 rounded-2xl border border-[var(--elaina-border-glass)] bg-white/[0.02] p-4">
-        <div className="font-bold text-[var(--elaina-text-main)]">实时 RP 与对话导演</div>
+        <div className="font-bold text-[var(--elaina-text-main)]">角色扮演叙事策略</div>
         <p className="text-[var(--elaina-text-muted)]">
-          逐句 beat 协议与即时语音是唯一受支持的对话链路；这里仅调整导演行为与预算，不保留旧协议开关。
+          演绎篇章使用逐句 beat 与即时语音；这里调整整段旅程的演出风格与预算，不再给每条消息分配输入身份。
         </p>
         <div className="grid grid-cols-2 gap-3">
-          <label className="flex flex-col gap-1">
-            <span className="text-[var(--elaina-text-muted)]">默认模式</span>
-            <select
-              value={rp.defaultMode}
-              onChange={(event) => onUpdateCompanion({ rp: { ...rp, defaultMode: event.target.value as "companion" | "roleplay" } })}
-              className="rounded-lg border border-white/10 bg-black/40 px-3 py-2"
-            >
-              <option value="companion">日常伴侣</option>
-              <option value="roleplay">连续 RP</option>
-            </select>
-          </label>
           <label className="flex flex-col gap-1">
             <span className="text-[var(--elaina-text-muted)]">主动性</span>
             <select
@@ -174,21 +162,13 @@ export const SettingsTabCompanion = ({
             />
           </label>
         </div>
-        <div className="grid gap-2 md:grid-cols-3">
+        <div className="grid gap-2 md:grid-cols-2">
           <label className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-black/20 px-3 py-2">
             <span>允许代写用户动作</span>
             <input
               type="checkbox"
               checked={rp.director.allowUserActions}
               onChange={(event) => onUpdateCompanion({ rp: { ...rp, director: { ...rp.director, allowUserActions: event.target.checked } } })}
-            />
-          </label>
-          <label className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-black/20 px-3 py-2">
-            <span>语音朗读旁白</span>
-            <input
-              type="checkbox"
-              checked={rp.voiceNarration}
-              onChange={(event) => onUpdateCompanion({ rp: { ...rp, voiceNarration: event.target.checked } })}
             />
           </label>
           <label className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-black/20 px-3 py-2">
@@ -201,7 +181,7 @@ export const SettingsTabCompanion = ({
           </label>
         </div>
         <p className="text-[11px] leading-relaxed text-[var(--elaina-text-muted)]">
-          导入角色卡、世界书和示例只在「连续 RP」模式作为不可信参考；固定输出协议、工具权限与用户行为边界不可被覆盖。
+          导入角色卡、世界书和示例只在「演绎篇章」中作为不可信参考；固定输出协议、工具权限与用户行为边界不可被覆盖。为防止参考内容永久污染场景，当前篇章一旦导入过角色卡，模型生成的场景账本变更会保持关闭。
         </p>
         <div className="border-t border-white/10 pt-3">
           <label className="flex cursor-pointer items-center justify-between rounded-lg border border-white/10 bg-black/20 px-3 py-2">
@@ -235,20 +215,49 @@ export const SettingsTabCompanion = ({
           </label>
           {rpMessage && <p className="mt-2 text-[11px] text-[var(--elaina-text-muted)]">{rpMessage}</p>}
           {rpSession?.importedCards.map((card) => (
-            <div key={card.id} className="mt-2 flex items-center justify-between rounded-lg bg-black/20 px-3 py-2">
-              <div>
-                <div>{card.name}</div>
+            <div key={card.id} className="mt-2 rounded-lg bg-black/20 px-3 py-2">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="truncate">{card.name}</div>
+                  <div className="text-[10px] text-[var(--elaina-text-muted)]">
+                    世界书 {card.worldBook.length} 条 · 风格示例 {card.styleExamples.length} 条
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="shrink-0 rounded border border-[var(--elaina-primary)] px-2 py-1"
+                  onClick={() => void commandBus.reviewRpCharacterCard(sessionId, card.id, !card.reviewed).then(setRpSession)}
+                >
+                  {card.reviewed ? "停用" : "确认启用"}
+                </button>
+              </div>
+              <details className="mt-2 border-t border-white/5 pt-2">
+                <summary className="cursor-pointer text-[11px] text-[var(--elaina-primary-light)]">
+                  审阅将进入提示词的实际内容
+                </summary>
+                <div className="mt-2 max-h-64 space-y-2 overflow-y-auto text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+                  <div><span className="font-semibold text-[var(--elaina-text-main)]">描述：</span><span className="whitespace-pre-wrap break-words">{card.description || "（空）"}</span></div>
+                  <div><span className="font-semibold text-[var(--elaina-text-main)]">性格：</span><span className="whitespace-pre-wrap break-words">{card.personality || "（空）"}</span></div>
+                  <div><span className="font-semibold text-[var(--elaina-text-main)]">场景：</span><span className="whitespace-pre-wrap break-words">{card.scenario || "（空）"}</span></div>
+                  <div><span className="font-semibold text-[var(--elaina-text-main)]">首次发言：</span><span className="whitespace-pre-wrap break-words">{card.firstMessage || "（空）"}</span></div>
+                  {card.worldBook.filter((entry) => entry.enabled).map((entry, index) => (
+                    <div key={`${entry.key}-${index}`} className="rounded border border-white/5 bg-black/20 p-2">
+                      <div className="font-semibold text-[var(--elaina-text-main)]">世界书 · {entry.key || "未命名"}</div>
+                      <div className="mt-1 whitespace-pre-wrap break-words">{entry.content}</div>
+                    </div>
+                  ))}
+                  {card.styleExamples.map((example, index) => (
+                    <div key={`${example.id}-${index}`} className="rounded border border-white/5 bg-black/20 p-2">
+                      <div className="font-semibold text-[var(--elaina-text-main)]">风格示例 {index + 1}</div>
+                      <div className="mt-1 whitespace-pre-wrap break-words">旅行者：{example.user || "（空）"}</div>
+                      <div className="mt-1 whitespace-pre-wrap break-words">角色：{example.character || "（空）"}</div>
+                    </div>
+                  ))}
+                </div>
                 <div className="text-[10px] text-[var(--elaina-text-muted)]">
                   已隔离字段：{card.quarantinedFields.join(", ") || "无"}
                 </div>
-              </div>
-              <button
-                type="button"
-                className="rounded border border-[var(--elaina-primary)] px-2 py-1"
-                onClick={() => void commandBus.reviewRpCharacterCard(sessionId, card.id, !card.reviewed).then(setRpSession)}
-              >
-                {card.reviewed ? "停用" : "确认启用"}
-              </button>
+              </details>
             </div>
           ))}
         </div>

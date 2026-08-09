@@ -82,6 +82,7 @@ export const useWindowShell = ({
 
   return {
     showPlatform: platformWindow.isOpen,
+    platformWindowResolved: platformWindow.isResolved,
     openPlatform: () => {
       void platformWindow.open();
     },
