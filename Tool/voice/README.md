@@ -85,16 +85,19 @@ route is removed. The active route is:
 1. Silero detects short speech islands from the project-local cache on CPU.
 2. Islands separated by short pauses are assembled into one utterance.
 3. A pause of 650 ms is a strong sentence boundary.
-4. Eight seconds is a soft target: it causes a split only when a safe pause
-   exists.
+4. Eight seconds is a soft target: it causes a split only with at least 500 ms
+   of pause. A punctuation-only internal split requires at least 400 ms, so a
+   longer complete sentence wins over a marginal short cut.
 5. Twelve seconds is a hard review boundary. Continuous speech without a safe
    pause is quarantined rather than cut through a word.
 6. OpenAI Whisper or WhisperX transcribes a generous context. Aligned spans may
    refine a split only between timed speech spans.
 7. Text reasoning can mark a fragment or request a split only when an aligned
    acoustic gap exists. It cannot invent waveform timestamps.
-8. Final segments retain 120 ms head and 200 ms tail context by default and
-   record acoustic/aligned boundary reasons and confidence.
+8. VAD owns the complete outer head/tail context (120/200 ms by default).
+   Adjacent ASR units share one midpoint inside their real pause; their exported
+   intervals cannot overlap or drop audio. Boundary reasons and confidence are
+   retained for review.
 
 Full extraction example:
 

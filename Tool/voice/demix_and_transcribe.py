@@ -130,6 +130,7 @@ from voice_separation import (
 from utterance_segmentation import (
     SegmentationConfig,
     SpeechIsland,
+    allocate_complete_unit_bounds,
     assemble_speech_islands,
     semantic_review_reason,
     split_aligned_spans,
@@ -426,10 +427,9 @@ def transcribe_and_align_segment(
 
         try:
             units = split_aligned_spans(result.spans, config)
+            allocated_bounds = allocate_complete_unit_bounds(units, chunk_duration)
             results = []
-            for unit in units:
-                start_rel = max(0.0, unit.start - config.head_pad_seconds)
-                end_rel = min(chunk_duration, unit.end + config.tail_pad_seconds)
+            for unit, (start_rel, end_rel) in zip(units, allocated_bounds):
                 if end_rel <= start_rel:
                     continue
                 results.append(

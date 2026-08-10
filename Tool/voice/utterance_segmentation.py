@@ -25,9 +25,9 @@ class SegmentationConfig:
     soft_max_seconds: float = 8.0
     hard_max_seconds: float = 12.0
     sentence_pause_seconds: float = 0.65
-    soft_split_pause_seconds: float = 0.32
+    soft_split_pause_seconds: float = 0.50
     hard_split_pause_seconds: float = 0.18
-    punctuation_pause_seconds: float = 0.10
+    punctuation_pause_seconds: float = 0.40
     text_reasoning_pause_seconds: float = 0.08
     head_pad_seconds: float = 0.12
     tail_pad_seconds: float = 0.20
@@ -85,6 +85,46 @@ class TranscriptUnit:
     boundary_confidence: float
     accepted: bool
     quarantine_reason: str | None
+
+
+def allocate_complete_unit_bounds(
+    units: list[TranscriptUnit],
+    audio_duration: float,
+) -> list[tuple[float, float]]:
+    """Allocate one lossless cut per internal gap and retain VAD outer context.
+
+    ASR owns text and may propose internal units.  The surrounding acoustic
+    chunk owns the first head and final tail.  Each internal pause is assigned
+    exactly once at its midpoint, so adjacent slices cannot overlap or drop
+    audio around the boundary.
+    """
+    if audio_duration <= 0:
+        raise ValueError("audio duration must be positive")
+    if not units:
+        return []
+
+    previous_end = -1.0
+    for unit in units:
+        if unit.start < 0 or unit.end <= unit.start:
+            raise ValueError(f"invalid transcript unit: {unit}")
+        if unit.end > audio_duration + 1e-6:
+            raise ValueError("transcript unit exceeds acoustic chunk duration")
+        if unit.start < previous_end:
+            raise ValueError("transcript units overlap or are out of order")
+        previous_end = unit.end
+
+    cuts = [
+        (left.end + right.start) / 2.0
+        for left, right in zip(units, units[1:])
+    ]
+    bounds = []
+    for index in range(len(units)):
+        start = 0.0 if index == 0 else cuts[index - 1]
+        end = audio_duration if index == len(units) - 1 else cuts[index]
+        if end <= start:
+            raise ValueError("allocated transcript interval is empty")
+        bounds.append((round(start, 6), round(end, 6)))
+    return bounds
 
 
 def _validate_islands(islands: list[SpeechIsland]) -> list[SpeechIsland]:

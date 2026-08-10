@@ -651,3 +651,112 @@ Status: Complete.
 Startup sync result: Not applicable.
 
 Commit: `feat(voice): add per-segment echo review`.
+
+## 2026-08-10 Completeness-First Boundary Correction
+
+Status: Complete; pending focused human listening.
+
+### Scope
+
+- Correct the small set of unnatural or stuttering utterance cuts reported by
+  the user after full-episode listening.
+- Prefer a longer complete sentence over a shorter clip whenever the evidence
+  for an internal split is marginal.
+- Keep the accepted no-global-dereverberation separation result unchanged;
+  this update owns segmentation and slicing only.
+
+### Affected Surfaces And Compatibility
+
+- `Tool/voice/utterance_segmentation.py` for completeness-first pause defaults
+  and deterministic allocation of audio around aligned internal boundaries.
+- `Tool/voice/demix_and_transcribe.py` for applying one shared cut point per
+  adjacent transcript unit while retaining full VAD-owned outer context.
+- Focused voice integrity tests, the voice-tool README, this planning record,
+  and a new ignored boundary-regression listening candidate.
+- All paths remain caller/project-derived. No model, dependency, source audio,
+  Demucs profile, OS contract, or Startup executable changes.
+
+### Implementation Steps
+
+1. Raise the soft-duration split pause from 320 ms to 500 ms and the
+   punctuation-only split pause from 100 ms to 400 ms. The 650 ms strong
+   sentence pause and 12-second safety boundary remain unchanged.
+2. Make VAD boundaries authoritative for the first head and final tail of each
+   acoustic chunk; ASR timestamps may propose only internal boundaries.
+3. Allocate every internal gap once at a shared midpoint. The left unit ends
+   where the right unit starts, so slicing cannot overlap, duplicate, or drop
+   audio around a pause.
+4. Add regression tests proving marginal punctuation pauses join, strong
+   pauses split, outer context is preserved, and adjacent allocated intervals
+   are monotonic and lossless.
+5. Update the README and run unit/syntax gates.
+
+### Verification And Real Run
+
+- Run the complete voice integrity suite and Python compilation.
+- Re-segment a focused copy of the existing episode-1 vocal stem around the
+  previously observed 60–120 second context. Do not rerun Demucs.
+- Verify no accepted adjacent intervals overlap, no internal boundary leaves a
+  negative/duplicated gap, no clip exceeds the hard limit, and all generated
+  files match their manifest hashes and durations.
+- Preserve the old full-episode artifacts for comparison; do not overwrite
+  human-reviewed evidence in this update.
+
+### Rollback, Startup, And Follow-Up
+
+- Rollback is the code/test/document commit plus removal of the new ignored
+  focused candidate. Existing separated stems and full-episode cuts remain
+  intact.
+- Startup sync is not applicable.
+- The focused candidate still requires audible comparison. If it passes, rerun
+  segmentation for the complete episode from the existing `vocals.wav` without
+  repeating separation.
+
+### Result
+
+- Raised the marginal soft split requirement from 320 ms to 500 ms and the
+  punctuation-only split requirement from 100 ms to 400 ms. The strong 650 ms
+  sentence pause and 12-second hard safety boundary remain unchanged.
+- Added deterministic complete-unit boundary allocation: the VAD chunk owns
+  the outer head/tail, and every ASR-internal gap is assigned exactly once at
+  a shared midpoint. Adjacent slices therefore cannot overlap or lose pause
+  audio because of independent padding.
+- Re-segmented episode 1 from 60 to 120 seconds using the existing separated
+  `vocals.wav`; Demucs was not rerun. The focused run produced 7 accepted
+  utterances totaling 29.24 seconds and 2 quarantines.
+- The previously touching pair is now one complete utterance:
+  `魔術試験合格おめでとう！イレイナあなたは私たちの誇りよ。`
+- Accepted intervals have zero overlaps, zero touching boundaries, and a
+  minimum adjacent acoustic gap of 416 ms. All focused files match recorded
+  hashes and durations and contain finite samples.
+
+### Changed And Verified
+
+- Added regression coverage for marginal punctuation joins, clear pause
+  splits, completeness past the soft target, retained outer context, and one
+  shared lossless internal cut.
+- `python -m unittest discover -s Tool/voice/tests -p "test_*.py" -v` passed
+  all 19 tests.
+- Python syntax compilation passed for the segmentation module, runner,
+  acceptance helper, and focused test file.
+- Generated the flat listening candidate at
+  `Voice/Evaluation/cleaning/anime_ep01_boundary_fix_60_120/` with its own
+  manifest and pending human-acceptance record.
+
+### Problems And Remaining Risk
+
+- The historical standalone 60-second candidate was not available at the
+  expected path, so the mechanical comparison used rows from the preserved
+  full-episode manifest that overlap 60--120 seconds. Those rows have different
+  surrounding ASR context; the comparison is directional rather than a
+  byte-identical A/B test.
+- The last focused utterance reaches the artificial 120-second window edge and
+  is textually incomplete. It remains review evidence only; a successful
+  listening decision should be followed by a full-episode segmentation rerun,
+  where that artificial edge does not exist.
+- Human listening remains authoritative for whether the changed pauses remove
+  the reported unnatural/stuttering cuts without over-merging dialogue.
+
+Startup sync result: Not applicable.
+
+Commit: `fix(voice): prefer complete utterance boundaries`.

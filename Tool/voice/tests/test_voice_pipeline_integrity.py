@@ -25,6 +25,8 @@ from utterance_segmentation import (
     AlignedSpan,
     SegmentationConfig,
     SpeechIsland,
+    TranscriptUnit,
+    allocate_complete_unit_bounds,
     assemble_speech_islands,
     semantic_review_reason,
     split_aligned_spans,
@@ -280,6 +282,44 @@ class UtteranceSegmentationTests(unittest.TestCase):
         self.assertEqual(1, len(no_gap))
         self.assertEqual(2, len(with_gap))
         self.assertTrue(with_gap[0].boundary_reason.startswith("text_reasoning_with_pause"))
+
+    def test_marginal_punctuation_pause_joins_but_strong_pause_splits(self) -> None:
+        config = SegmentationConfig()
+        marginal = split_aligned_spans(
+            [AlignedSpan("本当？", 0.0, 1.0), AlignedSpan("はい。", 1.32, 2.0)],
+            config,
+        )
+        strong = split_aligned_spans(
+            [AlignedSpan("本当？", 0.0, 1.0), AlignedSpan("はい。", 1.42, 2.0)],
+            config,
+        )
+        self.assertEqual(1, len(marginal))
+        self.assertEqual(2, len(strong))
+
+    def test_soft_limit_prefers_complete_unit_until_clear_pause(self) -> None:
+        config = SegmentationConfig()
+        joined = assemble_speech_islands(
+            [SpeechIsland(0.0, 8.2), SpeechIsland(8.6, 10.0)],
+            config,
+            audio_duration=10.0,
+        )
+        split = assemble_speech_islands(
+            [SpeechIsland(0.0, 8.2), SpeechIsland(8.75, 10.0)],
+            config,
+            audio_duration=10.0,
+        )
+        self.assertEqual(1, len(joined))
+        self.assertEqual(2, len(split))
+        self.assertTrue(split[0].boundary_reason.startswith("soft_limit_pause"))
+
+    def test_aligned_units_share_one_cut_and_keep_outer_context(self) -> None:
+        units = [
+            TranscriptUnit("前です。", 0.2, 1.0, "pause", 1.0, True, None),
+            TranscriptUnit("後です。", 1.24, 2.0, "end", 1.0, True, None),
+        ]
+        bounds = allocate_complete_unit_bounds(units, 2.4)
+        self.assertEqual([(0.0, 1.12), (1.12, 2.4)], bounds)
+        self.assertEqual(bounds[0][1], bounds[1][0])
 
     def test_semantic_review_flags_connective_but_not_complete_question(self) -> None:
         self.assertEqual(
