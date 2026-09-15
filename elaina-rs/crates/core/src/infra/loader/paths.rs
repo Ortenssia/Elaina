@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 /// Walk upward from cwd to find project root.
 ///
 /// A generated `Characters/Elaina/World` directory alone must not make a crate
-/// subdirectory look like the project root, so the character descriptor is part
-/// of the root marker.
+/// subdirectory look like the project root, so the canonical Persona entry is
+/// part of the root marker.
 pub fn get_project_root() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let override_root = std::env::var_os("ELAINA_ROOT")
@@ -22,7 +22,7 @@ fn resolve_project_root(cwd: &Path, override_root: Option<PathBuf>) -> PathBuf {
             && ancestor
                 .join("Characters")
                 .join("Elaina")
-                .join("character.yaml")
+                .join(crate::infra::loader::character::CHARACTER_ENTRY_RELATIVE_PATH)
                 .is_file()
         {
             return ancestor.to_path_buf();
@@ -111,8 +111,10 @@ mod tests {
             let root = std::env::temp_dir().join(format!("elaina_root_test_{nanos}_{unique}"));
             std::fs::create_dir_all(root.join("Config")).unwrap();
             let character_dir = root.join("Characters").join("Elaina");
-            std::fs::create_dir_all(&character_dir).unwrap();
-            std::fs::write(character_dir.join("character.yaml"), "name: Elaina\n").unwrap();
+            let entry =
+                character_dir.join(crate::infra::loader::character::CHARACTER_ENTRY_RELATIVE_PATH);
+            std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+            std::fs::write(entry, "version: 3\n").unwrap();
             Self { root }
         }
     }

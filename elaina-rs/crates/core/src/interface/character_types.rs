@@ -84,25 +84,6 @@ pub struct OutfitDescriptor {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
-pub struct BehaviorDescriptor {
-    #[serde(default)]
-    pub roast_config: serde_json::Value,
-    #[serde(default)]
-    pub interaction_patterns: serde_json::Value,
-}
-
-fn deserialize_present_persona_sources<'de, D>(
-    deserializer: D,
-) -> Result<Option<Vec<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<Vec<String>>::deserialize(deserializer)?
-        .map(Some)
-        .ok_or_else(|| serde::de::Error::custom("persona_sources must be a sequence, not null"))
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct CharacterDescriptor {
     pub id: String,
     pub name: String,
@@ -116,15 +97,7 @@ pub struct CharacterDescriptor {
     #[serde(default)]
     pub wardrobe: Vec<OutfitDescriptor>,
     #[serde(default)]
-    pub behavior: BehaviorDescriptor,
-    #[serde(default)]
     pub lore_paths: Vec<PathBuf>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_present_persona_sources",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub persona_sources: Option<Vec<String>>,
     #[serde(default, skip_serializing)]
     pub persona_files: Vec<String>,
 }

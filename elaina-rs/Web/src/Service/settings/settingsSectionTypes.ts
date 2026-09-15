@@ -122,7 +122,7 @@ export interface SettingsAppearanceSection {
   currentProvider: string;
   setCharacters: import("react").Dispatch<import("react").SetStateAction<CharacterSummary[]>>;
   setActiveCharacterId: (id: string) => void;
-  forceState: (newIntimacy: number | null, newMood: string | null) => Promise<void>;
+  forceMood: (newMood: string) => Promise<void>;
   previewSkin: (path: string) => Promise<void>;
   cancelWardrobePreview: () => Promise<void>;
   commitWardrobePreview: () => Promise<string>;

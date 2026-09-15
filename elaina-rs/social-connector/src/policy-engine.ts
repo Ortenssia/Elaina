@@ -31,14 +31,10 @@ class RateLimiter {
     private codingCommandsPerHour: number
   ) {}
 
-  /**
-   * Check if a command is within rate limits.
-   * Returns true if allowed, false if rate-limited.
-   */
-  check(senderId: string, conversationId: string, command: SlashCommand): boolean {
+  /** Check whether an inbound event is within the shared message limits. */
+  checkInbound(senderId: string, conversationId: string): boolean {
     const now = Date.now();
     const oneMinute = 60_000;
-    const oneHour = 3_600_000;
 
     // Per-sender rate limit (1-minute window)
     if (!this.checkWindow(this.senderWindows, senderId, now - oneMinute, this.messagesPerMinute, now)) {
@@ -50,14 +46,19 @@ class RateLimiter {
       return false;
     }
 
-    // Coding command rate limit per sender (1-hour window)
-    if (command === 'coding') {
-      if (!this.checkWindow(this.codingWindows, senderId, now - oneHour, this.codingCommandsPerHour, now)) {
-        return false;
-      }
-    }
-
     return true;
+  }
+
+  /** Check the narrower per-sender coding-command limit. */
+  checkCoding(senderId: string): boolean {
+    const now = Date.now();
+    return this.checkWindow(
+      this.codingWindows,
+      senderId,
+      now - 3_600_000,
+      this.codingCommandsPerHour,
+      now
+    );
   }
 
   private checkWindow(
@@ -123,8 +124,10 @@ export class PolicyEngine {
   /** Check if a sender is in the allowlist. */
   isSenderAllowed(senderId: string): PolicyDecision {
     if (this.policy.allowed_senders.length === 0) {
-      // Empty allowlist means all senders are allowed (open mode)
-      return { allowed: true, reason: 'open_sender_policy' };
+      return { allowed: false, reason: 'sender_allowlist_required' };
+    }
+    if (this.policy.allowed_senders.includes('*')) {
+      return { allowed: true, reason: 'explicit_open_sender_policy' };
     }
     if (this.policy.allowed_senders.includes(senderId)) {
       return { allowed: true, reason: 'sender_in_allowlist' };
@@ -135,7 +138,10 @@ export class PolicyEngine {
   /** Check if a conversation is in the allowlist. */
   isConversationAllowed(conversationId: string): PolicyDecision {
     if (this.policy.allowed_conversations.length === 0) {
-      return { allowed: true, reason: 'open_conversation_policy' };
+      return { allowed: false, reason: 'conversation_allowlist_required' };
+    }
+    if (this.policy.allowed_conversations.includes('*')) {
+      return { allowed: true, reason: 'explicit_open_conversation_policy' };
     }
     if (this.policy.allowed_conversations.includes(conversationId)) {
       return { allowed: true, reason: 'conversation_in_allowlist' };
@@ -173,13 +179,9 @@ export class PolicyEngine {
     };
   }
 
-  /** Check rate limits for a command. */
-  checkRateLimit(
-    senderId: string,
-    conversationId: string,
-    command: SlashCommand
-  ): PolicyDecision {
-    if (this.rateLimiter.check(senderId, conversationId, command)) {
+  /** Check shared inbound limits before persisting an observed event. */
+  checkInboundRateLimit(senderId: string, conversationId: string): PolicyDecision {
+    if (this.rateLimiter.checkInbound(senderId, conversationId)) {
       return { allowed: true, reason: 'within_rate_limit' };
     }
     return {
@@ -188,14 +190,8 @@ export class PolicyEngine {
     };
   }
 
-  /**
-   * Full policy check: allowlist → command → rate limit.
-   * Returns the first denial reason, or allowed if all pass.
-   */
-  evaluate(
-    event: SocialInboundEvent,
-    command: ParsedSocialCommand
-  ): PolicyDecision {
+  /** Gate an inbound event before it is written to the bounded inbox. */
+  evaluateInbound(event: SocialInboundEvent): PolicyDecision {
     if (!this.isEnabled()) {
       return { allowed: false, reason: 'connector_disabled' };
     }
@@ -206,17 +202,30 @@ export class PolicyEngine {
     const conversationCheck = this.isConversationAllowed(event.conversation_id);
     if (!conversationCheck.allowed) return conversationCheck;
 
+    return this.checkInboundRateLimit(event.sender_id, event.conversation_id);
+  }
+
+  /** Gate command execution after the same event has already been observed. */
+  evaluateCommand(command: ParsedSocialCommand): PolicyDecision {
+    if (this.policy.access_mode !== 'command_bridge') {
+      return { allowed: false, reason: 'observe_only_mode' };
+    }
     const commandCheck = this.isCommandAllowed(command.command);
     if (!commandCheck.allowed) return commandCheck;
 
-    const rateCheck = this.checkRateLimit(
-      event.sender_id,
-      event.conversation_id,
-      command.command
-    );
-    if (!rateCheck.allowed) return rateCheck;
+    if (command.command === 'coding' && !this.rateLimiter.checkCoding(command.sender_id)) {
+      return {
+        allowed: false,
+        reason: `Coding rate limit exceeded for sender '${command.sender_id}'`,
+      };
+    }
 
     return { allowed: true, reason: 'all_checks_passed' };
+  }
+
+  /** Current connector access mode. */
+  getAccessMode() {
+    return this.policy.access_mode;
   }
 
   /** Get the outbound policy for determining draft requirements. */

@@ -55,6 +55,19 @@ impl super::AppRuntime {
             .get_object("service.tts")?
             .and_then(|object| object.as_command_handler().map(|_| ()))
             .is_some();
+        let persistence_health = self.repo.persistence_health();
+        let persistence_ok = persistence_health
+            .as_ref()
+            .ok()
+            .and_then(|snapshot| snapshot.get("migration_count"))
+            .and_then(serde_json::Value::as_i64)
+            .is_some_and(|count| count > 0);
+        let persistence_details = persistence_health.unwrap_or_else(|error| {
+            serde_json::json!({
+                "authority": "ELAINA_DATABASE_URL",
+                "error": error.to_string()
+            })
+        });
         let memory_profile = build_memory_profile(self.repo.as_ref())?;
         let memory_layers: std::collections::HashSet<&str> = memory_profile
             .layers
@@ -181,6 +194,11 @@ impl super::AppRuntime {
                 "memory_profile",
                 has_memory_layers,
                 serde_json::json!({ "layer_count": memory_profile.layers.len() }),
+            ),
+            readiness_check(
+                "postgresql_persistence",
+                persistence_ok,
+                persistence_details,
             ),
             readiness_check(
                 "security_ledger",
@@ -436,6 +454,7 @@ impl super::AppRuntime {
                 "ready": self.scheduler_state_path.exists(),
                 "source": "diagnostics_snapshot"
             }),
+            self.repo.persistence_health()?,
             &self.scheduler_state_path,
             self.scheduler.list(),
             self.tasks.list(),

@@ -99,7 +99,7 @@ export const SettingsTabCompanion = ({
                 value={runtimeConfig.companion.roast.style}
                 onChange={(event) => onUpdateRoast({ style: event.target.value })}
                 className={inputClass}
-                placeholder="例如：关心、俏皮、轻微毒舌"
+                placeholder="例如：关心近况、分享见闻、自然幽默"
               />
             </label>
             <label className="space-y-1.5">

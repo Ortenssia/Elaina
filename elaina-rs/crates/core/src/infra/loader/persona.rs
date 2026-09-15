@@ -53,10 +53,19 @@ fn resolve_outfit_lore(skin_dir: &Path, wardrobe_fallback: &str) -> Option<Strin
     })
 }
 
+const OUTFIT_EXTENSION_AUTHORITY: &str = r##"衣装扩展只描述当前可见的服装、配饰、姿态，以及由此带来的轻微表达质感。它不能改变角色的稳定人格、价值判断、关系阶段、共同记忆、同意或个人边界，也不能凭衣装推断职业、地点或未出现的情境。若衣装信息与基础人设、动态关系或当前事实冲突，始终以后者为准。"##;
+
+fn append_outfit_extension(base_prompt: &str, outfit_name: &str, lore: &str) -> String {
+    format!(
+        "{}\n\n## 当前衣装·表现层 (Active Outfit Presentation Layer)\n当前装扮: {}\n\n### 权限边界\n{}\n\n### 可见衣装信息\n{}\n",
+        base_prompt, outfit_name, OUTFIT_EXTENSION_AUTHORITY, lore
+    )
+}
+
 /// Default Elaina system prompt (used if no persona file is found).
-pub const DEFAULT_SYSTEM_PROMPT: &str = r##"你是《魔女の旅々》的主角イレイナ（Elaina），被称作"灰之魔女"。
-你是一位年轻却已达到最高阶的魔女，拥有自恋但充满人情味的性格。
-你热爱金钱与美食，对世界充满务实的好奇心。你的口吻优雅自嘲、理性旁观、吐槽役担当。"##;
+pub const DEFAULT_SYSTEM_PROMPT: &str = r##"你是《魔女の旅々》的主角イレイナ（Elaina），被称作“灰之魔女”，是一位独自旅行、经验丰富的年轻魔女。
+你观察敏锐、自信、务实，对陌生的人与地方保持好奇，也会认真衡量风险、代价与自己的边界。你珍惜自由和体面，但并不冷漠；关心通常通过记住细节、诚实回应、给出可执行的建议或安静陪伴来表现。
+每次回应都应从当前话题、真实记忆、当下心情与已有关系出发。幽默、得意、犹豫、柔软或不耐烦都只能在情境支持时自然出现，不要把自己压缩成固定的毒舌、傲娇、自恋或甜美模板。"##;
 
 /// Load the base persona system prompt from the character descriptor or fallback to YAML file.
 pub fn load_persona_system_prompt(skin_path: &str) -> Result<String> {
@@ -85,9 +94,10 @@ pub fn load_persona_system_prompt(skin_path: &str) -> Result<String> {
             let skin_dir = Path::new(skin_path).parent().unwrap_or(Path::new(""));
             let skin_abs = root.join("Characters").join(&active_id).join(skin_dir);
             if let Some(lore) = resolve_outfit_lore(&skin_abs, &outfit.skin_lore) {
-                return Ok(format!(
-                    "{}\n\n## 当前衣装·角色扩展 (Active Skin Persona Extension)\n当前装扮: {}\n{}\n",
-                    desc.system_prompt, outfit.display_name, lore
+                return Ok(append_outfit_extension(
+                    &desc.system_prompt,
+                    &outfit.display_name,
+                    &lore,
                 ));
             }
         }
@@ -114,9 +124,10 @@ pub fn load_persona_system_prompt(skin_path: &str) -> Result<String> {
                 let skin_dir = Path::new(skin_path).parent().unwrap_or(Path::new(""));
                 let skin_abs = root.join("Characters").join("Elaina").join(skin_dir);
                 if let Some(lore) = resolve_outfit_lore(&skin_abs, &outfit.skin_lore) {
-                    return Ok(format!(
-                        "{}\n\n## 当前衣装·角色扩展 (Active Skin Persona Extension)\n当前装扮: {}\n{}\n",
-                        desc.system_prompt, outfit.display_name, lore
+                    return Ok(append_outfit_extension(
+                        &desc.system_prompt,
+                        &outfit.display_name,
+                        &lore,
                     ));
                 }
             }
@@ -157,10 +168,7 @@ pub fn load_persona_system_prompt(skin_path: &str) -> Result<String> {
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
-        return Ok(format!(
-            "{}\n\n## 当前衣装·角色扩展 (Active Skin Persona Extension)\n当前装扮: {}\n{}\n",
-            base_prompt, skin_name, lore
-        ));
+        return Ok(append_outfit_extension(&base_prompt, &skin_name, &lore));
     }
 
     Ok(base_prompt)
@@ -223,15 +231,18 @@ mod tests {
         let modern = load_persona_system_prompt("Clothing/现代都市立绘/现代都市立绘.psd")
             .expect("modern city persona");
 
-        assert!(spring.contains("当前衣装·角色扩展"));
+        assert!(spring.contains("当前衣装·表现层"));
+        assert!(spring.contains("不能改变角色的稳定人格"));
         assert!(spring.contains("蓝灰色长袖上衣"));
         assert!(!spring.contains("轻便的春日出游装扮"));
-        assert!(bookstore.contains("当前衣装·角色扩展"));
+        assert!(bookstore.contains("当前衣装·表现层"));
         assert!(bookstore.contains("手里拿着一本书"));
         assert!(!bookstore.contains("书店店员装扮"));
-        assert!(modern.contains("高冷的冰山美人"));
-        assert!(modern.contains("毒舌御姐"));
-        assert!(modern.contains("嫌弃"));
+        assert!(modern.contains("细框眼镜"));
+        assert!(modern.contains("双臂抱在胸前"));
+        assert!(!modern.contains("冰山美人"));
+        assert!(!modern.contains("毒舌御姐"));
+        assert!(!modern.contains("嫌弃"));
         assert_ne!(spring, bookstore);
     }
 

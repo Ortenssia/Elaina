@@ -13,6 +13,7 @@ use tauri::Manager;
 use tokio::sync::broadcast;
 
 mod commands;
+mod memory_release;
 pub mod mobile_server;
 pub mod window_manager;
 
@@ -22,12 +23,197 @@ pub struct AppState {
     pub window_manager: Option<Arc<window_manager::WindowManager>>,
     pub last_pointer_position: Option<(i32, i32)>,
     pub last_user_activity_at: std::time::Instant,
+    pub low_memory_sleeping: bool,
 }
 
 pub type ManagedAppState = Mutex<AppState>;
 
-fn start_scheduler_loop(runtime: Arc<AppRuntime>, app_handle: tauri::AppHandle) {
+const ELAINA_TRAY_ID: &str = "elaina-tray";
+
+fn low_memory_sleep_requested() -> bool {
+    std::env::args_os().any(|argument| argument == std::ffi::OsStr::new("--low-memory-sleep"))
+}
+
+fn set_tray_tooltip(app_handle: &tauri::AppHandle, tooltip: &str) {
+    if let Some(tray) = app_handle.tray_by_id(ELAINA_TRAY_ID) {
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+}
+
+fn parse_main_window_size(value: &str) -> (f64, f64) {
+    value
+        .split_once('x')
+        .and_then(|(width, height)| {
+            Some((
+                width.trim().parse::<f64>().ok()?,
+                height.trim().parse::<f64>().ok()?,
+            ))
+        })
+        .filter(|(width, height)| *width >= 320.0 && *height >= 320.0)
+        .unwrap_or((850.0, 650.0))
+}
+
+fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
+    if let Some(window) = app_handle.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+        if let Ok(mut state) = app_handle.state::<ManagedAppState>().lock() {
+            state.low_memory_sleeping = false;
+        }
+        set_tray_tooltip(app_handle, "Elaina");
+        return;
+    }
+
+    let (window_manager, app_context, was_sleeping) = {
+        let state = app_handle.state::<ManagedAppState>();
+        let Ok(mut state) = state.lock() else {
+            return;
+        };
+        let was_sleeping = state.low_memory_sleeping;
+        state.low_memory_sleeping = false;
+        (
+            state.window_manager.clone(),
+            state.app_context.clone(),
+            was_sleeping,
+        )
+    };
+    let Some(window_manager) = window_manager else {
+        return;
+    };
+    let config = app_context
+        .as_ref()
+        .map(|context| context.runtime.current_runtime_config());
+    let (width, height) = config
+        .as_ref()
+        .map(|config| parse_main_window_size(&config.companion.window_size))
+        .unwrap_or((850.0, 650.0));
+    let always_on_top = config
+        .as_ref()
+        .map(|config| config.companion.always_on_top)
+        .unwrap_or(true);
+    let descriptor = window_manager::WindowDescriptor {
+        id: "main".into(),
+        title: "Elaina - イレイナ (Rust)".into(),
+        url: "index.html".into(),
+        width,
+        height,
+        min_width: None,
+        min_height: None,
+        resizable: true,
+        transparent: true,
+        decorations: false,
+        always_on_top,
+    };
+    if let Err(error) = window_manager.open_window(descriptor) {
+        tracing::error!("Failed to recreate main WebView after low-memory sleep: {error}");
+        if let Ok(mut state) = app_handle.state::<ManagedAppState>().lock() {
+            state.low_memory_sleeping = true;
+        }
+        set_tray_tooltip(app_handle, "Elaina（唤醒失败）");
+        return;
+    }
+    tracing::info!("Recreated main WebView after low-memory sleep");
+    if let Some(window) = app_handle.get_webview_window("main") {
+        let _ = window.set_shadow(false);
+        let _ = window.set_ignore_cursor_events(true);
+    }
+    set_tray_tooltip(app_handle, "Elaina");
+
+    if was_sleeping {
+        if let Some(context) = app_context {
+            tauri::async_runtime::spawn(async move {
+                // Let the recreated frontend attach to the event bus before a
+                // queued autonomous dialogue starts streaming.
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                if let Err(error) = context.runtime.resume_queued_life_intent_after_wake().await {
+                    tracing::warn!("Failed to resume queued LifeIntent after wake: {error}");
+                }
+            });
+        }
+    }
+}
+
+fn enter_low_memory_sleep(app_handle: &tauri::AppHandle) {
+    let (window_manager, app_context) = {
+        let state = app_handle.state::<ManagedAppState>();
+        let Ok(mut state) = state.lock() else {
+            return;
+        };
+        state.low_memory_sleeping = true;
+        (state.window_manager.clone(), state.app_context.clone())
+    };
+    if let Some(window_manager) = window_manager {
+        window_manager.close_all_windows();
+    }
+    if let Some(window) = app_handle.get_webview_window("main") {
+        let _ = window.close();
+    }
+    set_tray_tooltip(app_handle, "Elaina（低内存休眠中）");
+    tracing::info!("Entered low-memory sleep; WebViews closed and Lumos runtime retained");
+
+    if let Some(context) = app_context {
+        tauri::async_runtime::spawn(async move {
+            context.process_supervisor.stop_all().await;
+        });
+    }
+}
+
+fn refresh_sleeping_intent_hint(runtime: &AppRuntime, app_handle: &tauri::AppHandle) {
+    let sleeping = app_handle
+        .state::<ManagedAppState>()
+        .lock()
+        .map(|state| state.low_memory_sleeping)
+        .unwrap_or(false);
+    if !sleeping {
+        return;
+    }
+    let has_intent = runtime
+        .lumos
+        .read()
+        .map(|engine| {
+            engine.state.intents.active.iter().any(|intent| {
+                matches!(
+                    intent.status,
+                    elaina_core::domain::life::intent::LifeIntentStatus::Pending
+                        | elaina_core::domain::life::intent::LifeIntentStatus::Queued
+                )
+            })
+        })
+        .unwrap_or(false);
+    if has_intent {
+        set_tray_tooltip(app_handle, "Elaina 有话想说（点击唤醒）");
+    } else {
+        set_tray_tooltip(app_handle, "Elaina（低内存休眠中）");
+    }
+}
+
+fn low_memory_discovery_ready(runtime: &AppRuntime) -> bool {
+    runtime
+        .lumos
+        .read()
+        .map(|engine| {
+            low_memory_discovery_state_ready(
+                engine.state.energy.level,
+                engine.state.time_context.phase,
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn low_memory_discovery_state_ready(
+    energy_level: f64,
+    phase: elaina_core::domain::life::time_awareness::TimePhase,
+) -> bool {
+    energy_level > 0.35
+        && !matches!(
+            phase,
+            elaina_core::domain::life::time_awareness::TimePhase::Night
+        )
+}
+
+fn start_scheduler_loop(context: Arc<AppContext>, app_handle: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
+        let runtime = context.runtime.clone();
         runtime.tick_lumos_startup();
 
         if let Err(error) = runtime.tick_scheduler_from_system("startup", None).await {
@@ -38,6 +224,7 @@ fn start_scheduler_loop(runtime: Arc<AppRuntime>, app_handle: tauri::AppHandle) 
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
 
             runtime.tick_lumos();
+            refresh_sleeping_intent_hint(&runtime, &app_handle);
 
             if let Err(error) = runtime.tick_scheduler_from_system("interval", None).await {
                 tracing::warn!("Interval scheduler tick failed: {error}");
@@ -55,6 +242,46 @@ fn start_scheduler_loop(runtime: Arc<AppRuntime>, app_handle: tauri::AppHandle) 
                 .await
             {
                 tracing::warn!("Idle scheduler tick failed: {error}");
+            }
+
+            let sleeping = app_handle
+                .state::<ManagedAppState>()
+                .lock()
+                .map(|state| state.low_memory_sleeping)
+                .unwrap_or(false);
+            if sleeping && low_memory_discovery_ready(&runtime) {
+                match context
+                    .autonomous_discovery_service
+                    .discover_if_due()
+                    .await
+                {
+                    Ok(
+                        elaina_core::service::agent::autonomous_discovery::DiscoveryOutcome::Learned {
+                            title,
+                            source_url,
+                        },
+                    ) => {
+                        let short_title: String = title.chars().take(36).collect();
+                        set_tray_tooltip(
+                            &app_handle,
+                            &format!("Elaina 刚了解到：{short_title}（点击唤醒）"),
+                        );
+                        tracing::info!(title, source_url, "Low-memory autonomous discovery stored");
+                    }
+                    Ok(
+                        elaina_core::service::agent::autonomous_discovery::DiscoveryOutcome::Degraded {
+                            reason,
+                        },
+                    ) => {
+                        tracing::warn!(reason, "Low-memory autonomous discovery is degraded");
+                    }
+                    Ok(
+                        elaina_core::service::agent::autonomous_discovery::DiscoveryOutcome::NotDue,
+                    ) => {}
+                    Err(error) => {
+                        tracing::warn!("Low-memory autonomous discovery failed: {error}");
+                    }
+                }
             }
         }
     });
@@ -382,7 +609,28 @@ fn collect_system_stats_windows() -> String {
 
 #[cfg(test)]
 mod system_stats_collector_tests {
-    use super::{run_system_stats_collector, SYSTEM_STATS_FALLBACK};
+    use super::{
+        low_memory_discovery_state_ready, parse_main_window_size, run_system_stats_collector,
+        SYSTEM_STATS_FALLBACK,
+    };
+    use elaina_core::domain::life::time_awareness::TimePhase;
+
+    #[test]
+    fn main_window_size_parser_rejects_invalid_or_tiny_values() {
+        assert_eq!(parse_main_window_size("850x650"), (850.0, 650.0));
+        assert_eq!(parse_main_window_size("invalid"), (850.0, 650.0));
+        assert_eq!(parse_main_window_size("100x100"), (850.0, 650.0));
+    }
+
+    #[test]
+    fn low_memory_discovery_respects_energy_and_night_rest() {
+        assert!(low_memory_discovery_state_ready(0.36, TimePhase::Morning));
+        assert!(!low_memory_discovery_state_ready(
+            0.35,
+            TimePhase::Afternoon
+        ));
+        assert!(!low_memory_discovery_state_ready(1.0, TimePhase::Night));
+    }
 
     #[tokio::test]
     async fn system_stats_collector_preserves_result() {
@@ -489,6 +737,15 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     configure_webview2_user_data_folder();
 
+    let low_memory_boot = low_memory_sleep_requested();
+    let mut tauri_context = tauri::generate_context!();
+    if low_memory_boot {
+        // A configured window is created before `setup` runs. Remove it from
+        // the boot context so low-memory mode can initialize Lumos and the
+        // tray without paying for WebView2; wake recreates the same window.
+        tauri_context.config_mut().app.windows.clear();
+    }
+
     let (event_bus, _rx) = EventBus::new(1024);
 
     let bootstrap_bus = event_bus.clone();
@@ -502,8 +759,10 @@ pub fn run() {
             window_manager: None,
             last_pointer_position: None,
             last_user_activity_at: std::time::Instant::now(),
+            low_memory_sleeping: false,
         }))
         .setup(move |app| {
+            tracing::info!("Tauri setup entered");
             let app_handle = app.handle().clone();
 
             if let Err(error) = app
@@ -531,9 +790,17 @@ pub fn run() {
                 let app_handle = app_handle.clone();
                 let bootstrap_bus = bootstrap_bus.clone();
                 async move {
+                    tracing::info!("Starting Elaina runtime bootstrap");
                     match bootstrap(bootstrap_bus).await {
                         Ok(ctx) => {
                             let ctx = Arc::new(ctx);
+                            if low_memory_sleep_requested() {
+                                ctx.dialogue_service.set_speech_streaming_enabled(false);
+                                ctx.tts_service.set_enabled(false);
+                                tracing::info!(
+                                    "TTS disabled for the low-memory session; silent discovery remains active"
+                                );
+                            }
                             let scheduler_runtime = ctx.runtime.clone();
                             let state = app_handle.state::<ManagedAppState>();
                             if let Ok(mut s) = state.lock() {
@@ -546,7 +813,7 @@ pub fn run() {
                                 scheduler_runtime.clone(),
                             );
 
-                            start_scheduler_loop(scheduler_runtime, app_handle.clone());
+                            start_scheduler_loop(ctx.clone(), app_handle.clone());
 
                             let config = ctx.runtime.current_runtime_config();
 
@@ -589,12 +856,17 @@ pub fn run() {
 
                             // Keep the Web control shell interactive while
                             // transparent empty space remains click-through.
-                            if let Some(window) = app_handle.get_webview_window("main") {
-                                let app_handle_for_loop = app_handle.clone();
-                                tauri::async_runtime::spawn(async move {
-                                    loop {
-                                        tokio::time::sleep(std::time::Duration::from_millis(35))
+                            let app_handle_for_loop = app_handle.clone();
+                            tauri::async_runtime::spawn(async move {
+                                loop {
+                                    let Some(window) =
+                                        app_handle_for_loop.get_webview_window("main")
+                                    else {
+                                        tokio::time::sleep(std::time::Duration::from_millis(250))
                                             .await;
+                                        continue;
+                                    };
+                                    tokio::time::sleep(std::time::Duration::from_millis(35)).await;
 
                                         let (cx, cy) =
                                             match crate::commands::window::read_global_cursor_position()
@@ -670,8 +942,11 @@ pub fn run() {
                                         } else {
                                             let _ = window.set_ignore_cursor_events(true);
                                         }
-                                    }
-                                });
+                                }
+                            });
+
+                            if low_memory_sleep_requested() {
+                                enter_low_memory_sleep(&app_handle);
                             }
                         }
                         Err(e) => {
@@ -740,8 +1015,9 @@ pub fn run() {
             open_window_cmd,
             close_window_cmd,
             get_system_stats,
+            memory_release::release_memory,
         ])
-        .build(tauri::generate_context!())
+        .build(tauri_context)
         .expect("error while building tauri application")
         .run(|_app_handle, event| {
             if let tauri::RunEvent::Exit = event {
@@ -782,31 +1058,22 @@ fn configure_webview2_user_data_folder() {
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "显示", true, None::<&str>)?;
-    let hide_item = MenuItem::with_id(app, "hide", "隐藏", true, None::<&str>)?;
+    let sleep_item = MenuItem::with_id(app, "sleep", "低内存休眠", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show_item, &hide_item, &quit_item])?;
+    let menu = Menu::with_items(app, &[&show_item, &sleep_item, &quit_item])?;
     let icon = app
         .default_window_icon()
         .cloned()
         .ok_or_else(|| tauri::Error::AssetNotFound("default window icon".into()))?;
 
-    TrayIconBuilder::new()
+    TrayIconBuilder::with_id(ELAINA_TRAY_ID)
         .tooltip("Elaina")
         .icon(icon)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            }
-            "hide" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
-                }
-            }
+            "show" => show_or_recreate_main_window(app),
+            "sleep" => enter_low_memory_sleep(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -821,11 +1088,12 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 if let Some(window) = app.get_webview_window("main") {
                     let visible = window.is_visible().unwrap_or(false);
                     if visible {
-                        let _ = window.hide();
+                        enter_low_memory_sleep(app);
                     } else {
-                        let _ = window.show();
-                        let _ = window.set_focus();
+                        show_or_recreate_main_window(app);
                     }
+                } else {
+                    show_or_recreate_main_window(app);
                 }
             }
         })

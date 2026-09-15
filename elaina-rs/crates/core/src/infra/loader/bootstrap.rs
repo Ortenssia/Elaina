@@ -2,8 +2,11 @@ use std::sync::Arc;
 
 use crate::engine::dialogue_engine::DialogueEngine;
 use crate::engine::multimodal_engine::MultimodalEngine;
-use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
+use crate::infra::database::postgres::PostgresDatabase;
+use crate::infra::database::postgres_activity::PostgresActivityRepository;
+use crate::infra::database::postgres_memory::PostgresMemoryRepository;
 use crate::infra::database::MemoryRepo;
+use crate::infra::loader::canonical_world_book::load_canonical_world_book;
 use crate::infra::loader::config::load_runtime_config;
 use crate::infra::loader::env::load_dotenv;
 use crate::infra::loader::paths::get_config_dir;
@@ -35,6 +38,8 @@ pub struct AppContext {
     pub event_bus: EventBus,
     pub dialogue_service: Arc<DialogueService>,
     pub memory_service: Arc<MemoryService>,
+    pub autonomous_discovery_service:
+        Arc<crate::service::agent::autonomous_discovery::AutonomousDiscoveryService>,
     pub tts_service: Arc<TtsService>,
     pub asr_service: Arc<AsrService>,
     pub vision_service: Arc<VisionService>,
@@ -97,39 +102,35 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         Arc::new(crate::infra::vfs::LocalFsBackend::new(root.join("Data"))),
     );
 
-    let db_paths_to_try = [
-        "/characters/Elaina/Background/Elaina_Memory.db",
-        "/characters/Elaina/Elaina_Memory.db",
-        "/sys/elaina_memory.db",
-        "/shared/elaina_memory.db",
-    ];
+    let database = Arc::new(PostgresDatabase::from_env()?);
+    let database_health = database.health_snapshot()?;
+    tracing::info!(
+        database = %database_health["database"],
+        user = %database_health["user"],
+        server_version = %database_health["server_version"],
+        migration_count = %database_health["migration_count"],
+        "PostgreSQL persistence authority is ready"
+    );
+    let repo = Arc::new(PostgresMemoryRepository::new(database.clone()));
+    let activity_store: Arc<dyn crate::interface::ActivityStore> =
+        Arc::new(PostgresActivityRepository::new(database.clone()));
 
-    let mut db_path = None;
-    for path in db_paths_to_try {
-        if let Ok(Some(local)) = crate::infra::vfs::VfsNode::resolve_local_path(
-            vfs_mount.as_ref(),
-            &crate::infra::vfs::VfsPath::new(path),
-        ) {
-            if local.exists() {
-                db_path = Some(local);
-                break;
-            }
-        }
-    }
-
-    let db_path = db_path.unwrap_or_else(|| {
-        crate::infra::vfs::VfsNode::resolve_local_path(
-            vfs_mount.as_ref(),
-            &crate::infra::vfs::VfsPath::new("/characters/Elaina/Background/Elaina_Memory.db"),
-        )
-        .unwrap()
-        .unwrap()
-    });
-    let repo = Arc::new(SQLiteMemoryRepository::new(
-        db_path
-            .to_str()
-            .unwrap_or("Characters/Elaina/Background/Elaina_Memory.db"),
-    )?);
+    let canonical_world_book_path = root
+        .join("Characters")
+        .join("Elaina")
+        .join("World")
+        .join("Canon")
+        .join("world_book.yaml");
+    let canonical_world_book = load_canonical_world_book(&canonical_world_book_path, "elaina")?;
+    let canonical_lore_report = repo
+        .sync_managed_lore_entries(&canonical_world_book.source, &canonical_world_book.entries)?;
+    tracing::info!(
+        source = %canonical_world_book.source,
+        entries = canonical_lore_report.entries,
+        removed = canonical_lore_report.removed,
+        path = %canonical_world_book_path.display(),
+        "Canonical character World Book synchronized"
+    );
 
     let clients = build_clients(&config);
 
@@ -142,6 +143,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         event_bus.clone(),
         vfs_mount.clone(),
         &root,
+        activity_store,
     ));
     let shared_config = runtime.config.clone();
     // Ensure the default agent profile exists on first boot.
@@ -202,6 +204,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         supervisor.clone(),
         event_bus.clone(),
     ));
+    tts_service.start_idle_reaper();
     if config.companion.prewarm_tts {
         let warm_tts = tts_service.clone();
         tokio::spawn(async move {
@@ -315,16 +318,19 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     let search_files = Arc::new(crate::service::agent::file_ops::FileSearchCapability::new());
     registry.register_capability(search_files)?;
     let agent_memory_store = Arc::new(crate::infra::database::agent_memory::AgentMemoryStore::new(
-        get_project_root()
-            .join("Config")
-            .join("agent_memory.db")
-            .to_string_lossy()
-            .as_ref(),
-    )?);
+        database.clone(),
+    ));
     let agent_memory = Arc::new(
-        crate::service::agent::agent_memory::AgentMemoryCapability::new(agent_memory_store),
+        crate::service::agent::agent_memory::AgentMemoryCapability::new(agent_memory_store.clone()),
     );
     registry.register_capability(agent_memory)?;
+    dialogue_service.attach_discovery_memory(agent_memory_store.clone());
+    let autonomous_discovery_service = Arc::new(
+        crate::service::agent::autonomous_discovery::AutonomousDiscoveryService::new(
+            repo.clone() as Arc<dyn MemoryRepo>,
+            agent_memory_store,
+        )?,
+    );
     // Dangerous, grant-gated file mutation. Registered so a granted principal
     // can use it, but excluded from the default agent profile — invocation
     // requires an explicit security grant.
@@ -536,6 +542,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         event_bus,
         dialogue_service,
         memory_service,
+        autonomous_discovery_service,
         tts_service,
         asr_service,
         vision_service,

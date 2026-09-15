@@ -115,6 +115,8 @@ export type SocialMemoryPolicy =
   | 'trusted_private_summary'
   | 'per_conversation_opt_in';
 
+export type SocialAccessMode = 'observe_only' | 'command_bridge';
+
 export interface ConnectorRateLimits {
   messages_per_minute: number;
   coding_commands_per_hour: number;
@@ -124,6 +126,7 @@ export interface ConnectorPolicyConfig {
   connector_id: string;
   platform: string;
   enabled: boolean;
+  access_mode: SocialAccessMode;
   allowed_senders: string[];
   allowed_conversations: string[];
   allowed_commands: SocialCommandCategory[];
@@ -139,6 +142,7 @@ export interface ConnectorHealth {
   platform: string;
   running: boolean;
   enabled: boolean;
+  access_mode: SocialAccessMode;
   last_connected_at?: string;
   last_event_at?: string;
   events_received: number;

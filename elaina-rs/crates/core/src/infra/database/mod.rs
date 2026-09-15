@@ -1,12 +1,10 @@
 pub mod agent_memory;
 pub mod json_rp;
-pub mod migrations;
 pub mod models;
+pub mod postgres;
+pub mod postgres_activity;
+pub mod postgres_memory;
 pub mod social_account_ledger;
-pub mod sqlite_activity;
-pub mod sqlite_dialogue;
-pub mod sqlite_lore;
-pub mod sqlite_memory;
 
 use crate::domain::task::{ActionPlan, TaskRecord};
 use crate::interface::command::CommandKind;
@@ -83,6 +81,9 @@ pub trait TaskLedger: Send + Sync {
 /// lore, maintenance, and embeddings. Requires SecurityLedger and TaskLedger
 /// so that a single Arc<dyn MemoryRepo> still grants access to all three.
 pub trait MemoryRepo: SecurityLedger + TaskLedger + SocialAccountLedger {
+    /// Non-secret relational health details used by readiness and diagnostics.
+    fn persistence_health(&self) -> Result<serde_json::Value>;
+
     // ── Dialogue turns ──────────────────────────────────────────
     fn add_dialogue_turn(
         &self,

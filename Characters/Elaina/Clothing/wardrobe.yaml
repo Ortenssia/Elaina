@@ -2,7 +2,7 @@
   name: SchoolUniform
   display_name: 学院制服
   skin_lore: |
-    深色金边的魔法学院优等生制服，端正、自信而理性。
+    深色金边的魔法学院制服，配有学院徽章与魔杖。
   render_config:
     model_path: Characters/Elaina/Clothing/学院私服/学院私服.psd
   hit_zones:
@@ -25,7 +25,7 @@
   name: SpringOuting
   display_name: 春游
   skin_lore: |
-    蓝灰上衣与花纹白色长裙组成的清新温柔春日装。
+    蓝灰上衣与花纹白色长裙组成的轻便春日装。
   render_config:
     model_path: Characters/Elaina/Clothing/春游/春游.psd
   hit_zones:
@@ -43,7 +43,7 @@
   name: SeaBreeze
   display_name: 海风
   skin_lore: |
-    蓝白渐变、带月星饰品的轻盈梦幻礼裙。
+    蓝白渐变、带月星饰品的轻盈礼裙。
   render_config:
     model_path: Characters/Elaina/Clothing/海风/海风.psd
   hit_zones:
@@ -61,7 +61,7 @@
   name: Cafe
   display_name: 咖啡店
   skin_lore: |
-    浅色学院风便装，干净、温柔而略带含蓄。
+    浅色学院风便装，搭配长袜、乐福鞋与手提包。
   render_config:
     model_path: Characters/Elaina/Clothing/咖啡店/咖啡店.psd
   hit_zones:
@@ -84,7 +84,7 @@
   name: OffShoulder
   display_name: 露肩
   skin_lore: |
-    奶油白与紫色搭配的甜美活泼露肩裙。
+    奶油白与紫色搭配的轻盈露肩裙。
   render_config:
     model_path: Characters/Elaina/Clothing/露肩/露肩.psd
   hit_zones:
@@ -102,7 +102,7 @@
   name: AutumnOuting
   display_name: 秋游
   skin_lore: |
-    棕色长外套、格纹短裙与长靴组成的活泼旅行装。
+    棕色长外套、格纹短裙与长靴组成的旅行装。
   render_config:
     model_path: Characters/Elaina/Clothing/秋游/秋游.psd
   hit_zones:
@@ -120,7 +120,7 @@
   name: Bookstore
   display_name: 书店
   skin_lore: |
-    手持书本的知性阅读系私服，温和而有主见。
+    淡紫针织衫、深色短裙与手持书本的日常私服。
   render_config:
     model_path: Characters/Elaina/Clothing/书店/书店.psd
   hit_zones:
@@ -138,7 +138,7 @@
   name: Casual
   display_name: 私服
   skin_lore: |
-    整洁克制的日常学姐私服，自然、理性而不过分热络。
+    白色衬衫、深色短开衫与格纹短裙组成的日常私服。
   render_config:
     model_path: Characters/Elaina/Clothing/私服/私服.psd
   hit_zones:
@@ -156,7 +156,7 @@
   name: Evening
   display_name: 晚间
   skin_lore: |
-    自信妩媚的晚间约会装，成熟从容而略带玩味。
+    白紫色露肩上衣、层叠短裙与高跟鞋组成的晚间外出装。
   render_config:
     model_path: Characters/Elaina/Clothing/晚间/晚间.psd
   hit_zones:
@@ -174,7 +174,7 @@
   name: ModernCity
   display_name: 现代都市立绘
   skin_lore: |
-    戴眼镜、抱臂的高冷毒舌御姐装，神情冷淡而略显嫌弃。
+    细框眼镜、黑色高领上衣与浅紫裙装组成的现代都市装。
   render_config:
     model_path: Characters/Elaina/Clothing/现代都市立绘/现代都市立绘.psd
   hit_zones:
@@ -192,7 +192,7 @@
   name: Lavender
   display_name: 薰衣草少女
   skin_lore: |
-    配有草帽的薰衣草紫长裙，浪漫、明朗而富有活力。
+    配有草帽与系带凉鞋的薰衣草紫长裙。
   render_config:
     model_path: Characters/Elaina/Clothing/薰衣草少女/薰衣草少女.psd
   hit_zones:
@@ -210,7 +210,7 @@
   name: Swimsuit
   display_name: 泳装
   skin_lore: |
-    白紫蕾丝泳装与透明薄纱，轻快、自信又略带害羞。
+    白紫蕾丝泳装搭配透明薄纱披衣、花饰与凉鞋。
   render_config:
     model_path: Characters/Elaina/Clothing/泳装/泳装.psd
   hit_zones:

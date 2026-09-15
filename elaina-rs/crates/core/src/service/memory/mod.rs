@@ -39,6 +39,12 @@ pub use context_builder::LoreBudget;
 
 use semantic_retriever::SemanticMemoryRetriever;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TransientMemoryRelease {
+    pub embedding_entries_cleared: usize,
+    pub lore_cache_cleared: bool,
+}
+
 pub struct MemoryService {
     metadata: ObjectMetadata,
     capability: CapabilityDescriptor,
@@ -109,6 +115,23 @@ impl MemoryService {
             .read()
             .map(|config| config.clone())
             .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+    }
+
+    /// Release only reconstructible process-local caches. Durable dialogue,
+    /// memories, relationship state, user facts, and world-book rows remain
+    /// untouched in the repository.
+    pub fn release_transient_caches(&self) -> TransientMemoryRelease {
+        let embedding_entries_cleared = self.retriever.release_embedding_cache();
+        let lore_cache_cleared = self
+            .lore_cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+            .is_some();
+        TransientMemoryRelease {
+            embedding_entries_cleared,
+            lore_cache_cleared,
+        }
     }
 
     /// Return the world-book entries, reusing the cached snapshot when it is
@@ -239,18 +262,29 @@ impl MemoryService {
         )
     }
 
-    /// Spawn async consolidation (fire-and-forget, replacing Python's threading.Thread).
+    /// Persist the raw exchange synchronously, then spawn provider-backed
+    /// derived consolidation. A missing or failed provider cannot erase
+    /// short-term dialogue continuity.
     pub fn consolidate_async(
         self: &Arc<Self>,
         user_input: String,
         ja_text: String,
         zh_text: String,
-    ) {
+    ) -> Result<()> {
+        let config = self.current_config();
+        consolidator::record_memory_exchange(
+            self.repo.as_ref(),
+            &user_input,
+            &ja_text,
+            &zh_text,
+            &config.companion.session_id,
+        )?;
+
         let self_ref = self.clone();
         tokio::spawn(async move {
             let config = self_ref.current_config();
             if let Some(client) = self_ref.clients.get(&config.reason_primary.provider) {
-                let _ = consolidator::consolidate_memory_exchange(
+                if let Err(error) = consolidator::consolidate_recorded_memory_exchange(
                     self_ref.repo.as_ref(),
                     client,
                     &config.reason_primary.model,
@@ -258,11 +292,22 @@ impl MemoryService {
                     &user_input,
                     &ja_text,
                     &zh_text,
-                    &config.companion.session_id,
                 )
-                .await;
+                .await
+                {
+                    tracing::warn!(
+                        session_id = %config.companion.session_id,
+                        "Derived memory consolidation failed after raw dialogue was persisted: {error}"
+                    );
+                }
+            } else {
+                tracing::warn!(
+                    provider = %config.reason_primary.provider,
+                    "Derived memory consolidation skipped because the reasoning provider is unavailable; raw dialogue remains persisted"
+                );
             }
         });
+        Ok(())
     }
 
     pub async fn generate_lore_from_seed(&self, seed_word: &str) -> Result<Value> {
@@ -363,11 +408,11 @@ impl Capability for MemoryService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
+    use crate::infra::database::postgres_memory::PostgresMemoryRepository;
 
     #[test]
     fn scoped_room_memory_isolated_by_participant() {
-        let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
+        let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
         let service = MemoryService::new(repo, HashMap::new(), RuntimeConfig::default());
 
         service
@@ -417,7 +462,7 @@ mod tests {
 
     #[tokio::test]
     async fn keyword_lore_remains_available_without_semantic_provider() {
-        let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
+        let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
         repo.add_lore_entry(
             "灰之魔女",
             "伊蕾娜是一位旅行中的魔女。",
@@ -443,5 +488,64 @@ mod tests {
             .lore_entries
             .iter()
             .any(|entry| entry.key == "灰之魔女"));
+    }
+
+    #[tokio::test]
+    async fn transient_release_discards_snapshot_but_preserves_durable_lore() {
+        let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
+        repo.add_lore_entry(
+            "内存整理测试",
+            "这条世界知识必须在缓存整理后继续存在。",
+            true,
+            "test",
+            "",
+            100,
+            "in_context",
+            0,
+            "global",
+            "substring",
+            false,
+        )
+        .unwrap();
+        let service = MemoryService::new(repo.clone(), HashMap::new(), RuntimeConfig::default());
+
+        let context = service.get_memory_context("内存整理测试").await.unwrap();
+        assert!(context
+            .lore_entries
+            .iter()
+            .any(|entry| entry.key == "内存整理测试"));
+
+        let release = service.release_transient_caches();
+        assert!(release.lore_cache_cleared);
+        assert!(repo
+            .get_all_lore_entries()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.key == "内存整理测试"));
+    }
+
+    #[tokio::test]
+    async fn raw_exchange_is_visible_before_derived_consolidation_runs() {
+        let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
+        let service = Arc::new(MemoryService::new(
+            repo.clone(),
+            HashMap::new(),
+            RuntimeConfig::default(),
+        ));
+
+        service
+            .consolidate_async(
+                "我刚才说的内容".into(),
+                "さっきの話".into(),
+                "我记得你刚才说的内容。".into(),
+            )
+            .expect("raw exchange persistence");
+
+        let turns = repo
+            .get_recent_dialogue_turns(4, "default")
+            .expect("immediate dialogue read");
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].sender, "user");
+        assert_eq!(turns[1].sender, "elaina");
     }
 }

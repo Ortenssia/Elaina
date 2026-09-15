@@ -1015,6 +1015,152 @@ First platform: QQ official bot sandbox
   - TypeScript sidecar preferred for rapid prototyping
 ```
 
+## 2026-08-15: Domestic Social Read-Only Expansion
+
+Purpose: let low-memory Elaina observe authorized domestic social surfaces
+without turning a personal social account into an unattended automation target.
+
+This pass treats "can access" as a capability contract rather than a claim that
+every consumer app exposes a safe public API:
+
+```text
+QQ official bot
+  Implemented connector. Add observe-only ingestion for allowlisted group/DM
+  events. Credentials and a real Gateway smoke remain operator work.
+
+Weibo Open Platform
+  Official authenticated API/CLI route exists for reads such as search and
+  trends. Register it in the capability catalog; adapter and account login are
+  still required before Elaina can consume it.
+
+WeChat Official Account / WeCom
+  Official server callbacks and scoped application APIs are valid connector
+  routes. They do not grant access to a user's personal WeChat history,
+  contacts, Moments, or arbitrary public-account articles.
+
+Bilibili Open Platform
+  Official application authorization, public user data, webhooks, and live
+  message streams are valid future routes. Developer qualification and account
+  authorization are required.
+
+Personal QQ/WeChat, Xiaohongshu, Douyin, Zhihu, or other consumer-client state
+  No unattended connector unless the platform supplies an official, scoped API.
+  Visible manual assist remains the fallback.
+```
+
+Implementation slice D0:
+
+```text
+1. Expose a domestic social platform catalog through settings_read so the UI
+   can distinguish implemented, credential-gated, planned, and manual-only
+   routes.
+2. Add an explicit sidecar access mode:
+   observe_only (default) or command_bridge.
+3. Ingest every fresh, allowlisted QQ inbound event into the bounded social
+   inbox before considering slash-command dispatch.
+4. In observe_only mode, never dispatch commands or send replies.
+5. Make empty sender/conversation allowlists fail closed. An explicit wildcard
+   is permitted only for local sandbox experiments.
+6. Keep the existing no-long-term-memory default. Observed social content is
+   untrusted external data, not a user fact, relationship signal, instruction,
+   or autonomous-discovery note.
+```
+
+Planned verification:
+
+```text
+social-connector npm run check
+social-connector npm run build
+cargo test -p elaina-core -- --test-threads=1
+cargo check --workspace
+Web npm run build
+```
+
+Known external dependency:
+
+```text
+No local test can prove a live domestic platform round trip without current
+platform credentials, application approval, and an explicitly authorized
+sender/conversation. This pass must report those states honestly instead of
+silently falling back to page scraping or personal-client automation.
+```
+
+### D0 Result
+
+Changed:
+
+```text
+- Added observe_only (default) and command_bridge connector access modes.
+- QQ now ingests every fresh, allowlisted inbound event into the bounded social
+  inbox before any slash-command decision.
+- observe_only never dispatches the slash command after ingestion.
+- Empty sender or conversation allowlists now deny inbound events. Explicit *
+  is accepted only for QQ sandbox startup.
+- Added a domestic platform capability catalog for QQ Bot, Weibo Open
+  Platform, WeChat Official Account, WeCom, Bilibili Open Platform, and the
+  manual-only consumer-client fallback.
+- Exposed the platform catalog and live access mode in the Web social-account
+  control surface.
+```
+
+Verified:
+
+```text
+social-connector npm run check                         passed
+social-connector npm test                              4 passed
+social-connector npm run build                         passed
+Web npm run build                                      passed
+cargo fmt --all -- --check                             passed
+cargo check --workspace                                passed
+cargo test -p elaina-core -- --test-threads=1          981 passed,
+                                                       11 ignored, 0 failed
+cargo build -p elaina-tauri                            passed
+```
+
+Real-run result:
+
+```text
+The exact Startup debug artifact remained alive for an 8-second hidden
+--low-memory-sleep smoke. Working set was 32.54 MiB and private memory was
+7.71 MiB. No social account was contacted during this smoke.
+```
+
+Startup sync result:
+
+```text
+E:\Elaina\Startup\elaina-tauri-debug.exe
+43,769,856 bytes
+SHA256 4346D4365A3F6D0B5009530E3C708087E31C5E99B43C824E1748A4040109AF00
+The source and Startup artifact hashes matched.
+```
+
+Problems encountered:
+
+```text
+The first core test run omitted ELAINA_DATABASE_URL and therefore reported 25
+database-backed failures. Re-running with the repository .env value injected
+into the Cargo child process produced the clean 981/0 result above.
+```
+
+Remaining risks/follow-up:
+
+```text
+- QQ still needs refreshed live credentials, populated allowlists, and a real
+  inbound observation smoke.
+- Weibo, WeChat Official Account, WeCom, and Bilibili entries describe official
+  routes but do not yet have local adapters.
+- Observed inbox content remains separate from autonomous discovery memory.
+  A later promotion workflow must require source trust rules and explicit
+  account-owner policy; it must not silently learn private messages.
+```
+
+Commit:
+
+```text
+Not created. The shared worktree already contains broad user-owned changes;
+this pass preserved them and did not stage or commit unrelated work.
+```
+
 ## N1 Bring-Up Notes
 
 ### 2026-06-03: QQ Sandbox Bring-Up Status
@@ -1194,9 +1340,10 @@ commands from being counted as successful dispatches.
 
 ## Plan Status
 
-Last updated: 2026-06-03
-Status: N1 BRING-UP — Gateway route implemented; live QQ credential smoke
-pending.
+Last updated: 2026-08-15
+Status: D0 LOCAL COMPLETE; N1 live QQ credential smoke remains pending.
+Observe-only inbox ingestion, fail-closed allowlists, access-mode reporting,
+and the domestic platform capability catalog are implemented and verified.
 Sidecar ↔ Elaina local restart verification passed. QQ Gateway implementation,
 token fetch path, gateway discovery path, heartbeat, dispatch translation, and
 reconnect handling are in code.
@@ -1204,9 +1351,15 @@ Remaining external work: refresh the current QQ robot AppID/AppSecret pair in
 social-connector/.env, run real QQ `/status` inbound smoke over Gateway, fill
 sender/group allowlists, decide the /coding grant/planned-session route, and run
 real QQ outbound reply smoke.
-303 Rust tests passing after ACL fix; social-connector TypeScript check/build
-also pass after the Gateway implementation.
+981 Rust tests pass with the repository PostgreSQL test URL loaded; 11 tests are
+ignored and 0 fail. Social-connector TypeScript check, 4 policy/pipeline tests,
+build, Web build, workspace check, Tauri debug build, Startup hash sync, and a
+hidden low-memory smoke also pass.
 
 ## References
 
 - QQ Bot official documentation: https://bot.q.qq.com/wiki/
+- Weibo Open Platform CLI/API: https://open.weibo.com/cli/index
+- WeChat Official Account message API: https://developers.weixin.qq.com/doc/offiaccount/Message_Management/Receiving_standard_messages.html
+- WeCom callback API: https://developer.work.weixin.qq.com/document/path/90238
+- Bilibili Open Platform: https://openhome.bilibili.com/doc

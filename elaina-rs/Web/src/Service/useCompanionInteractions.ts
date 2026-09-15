@@ -147,8 +147,8 @@ export const useCompanionInteractions = ({
       void playInteractiveVoice(partName, dialogue.key, intentEpoch);
 
       try {
-        const increment = partName.toLowerCase().includes("face") || partName.includes("脸") ? 0.2 : 0.1;
-        const next = await commandBus.updateIntimacy(increment);
+        const interaction = partName === "head" ? "head" : "body";
+        const next = await commandBus.recordCompanionInteraction(interaction);
         setIntimacy(next);
       } catch (err) {
         // Background intimacy sync is best-effort; the visible interaction already happened.

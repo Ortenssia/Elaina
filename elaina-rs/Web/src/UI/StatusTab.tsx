@@ -7,7 +7,7 @@ interface StatusTabProps {
   ttsServices: TtsServiceStatus[];
   activeTtsProvider?: string;
   onRefreshTtsServices: () => void;
-  onForceState: (newIntimacy: number | null, newMood: string | null) => void;
+  onForceMood: (newMood: string) => void;
 }
 
 export default function StatusTab(props: StatusTabProps) {
@@ -18,7 +18,7 @@ export default function StatusTab(props: StatusTabProps) {
     ttsServices,
     activeTtsProvider,
     onRefreshTtsServices,
-    onForceState,
+    onForceMood,
   } = props;
 
   return (
@@ -26,7 +26,7 @@ export default function StatusTab(props: StatusTabProps) {
       <div className="flex justify-between items-center bg-[var(--elaina-bg-surface)]/40 border border-[var(--elaina-border-glass)] px-3.5 py-2.5 rounded-xl">
         <span className="text-[var(--elaina-text-muted)] font-medium">关系档位:</span>
         <span className="font-bold text-[var(--elaina-gold)] drop-shadow-[0_0_6px_var(--elaina-gold-glow)]">
-          {levelDesc || "正常的毒舌吐槽、冷静旁观的旅行者"}
+          {levelDesc || "已有基本熟悉感的同行者"}
         </span>
       </div>
       <div className="flex justify-between items-center bg-[var(--elaina-bg-surface)]/40 border border-[var(--elaina-border-glass)] px-3.5 py-2.5 rounded-xl">
@@ -88,22 +88,11 @@ export default function StatusTab(props: StatusTabProps) {
         </div>
       </div>
 
-      <div className="flex flex-col gap-2 border-t border-[var(--elaina-border-glass)] pt-3.5">
-        <span className="text-[var(--elaina-text-muted)] font-bold mb-0.5 px-1">设定亲密度 ({intimacy.toFixed(1)}):</span>
-        <div className="grid grid-cols-2 gap-2">
-          <button onClick={() => onForceState(10.0, null)} className="bg-[var(--elaina-bg-deep)]/60 hover:bg-[var(--elaina-primary)]/20 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] py-1.5 rounded-lg text-[10px] transition-all font-semibold">
-            10 (冷淡疏离)
-          </button>
-          <button onClick={() => onForceState(35.0, null)} className="bg-[var(--elaina-bg-deep)]/60 hover:bg-[var(--elaina-primary)]/20 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] py-1.5 rounded-lg text-[10px] transition-all font-semibold">
-            35 (日常毒舌)
-          </button>
-          <button onClick={() => onForceState(65.0, null)} className="bg-[var(--elaina-bg-deep)]/60 hover:bg-[var(--elaina-primary)]/20 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] py-1.5 rounded-lg text-[10px] transition-all font-semibold">
-            65 (温柔同伴)
-          </button>
-          <button onClick={() => onForceState(90.0, null)} className="bg-[var(--elaina-bg-deep)]/60 hover:bg-[var(--elaina-primary)]/20 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] py-1.5 rounded-lg text-[10px] transition-all font-semibold">
-            90 (甜度拉满)
-          </button>
-        </div>
+      <div className="flex flex-col gap-1.5 border-t border-[var(--elaina-border-glass)] pt-3.5 px-1">
+        <span className="text-[var(--elaina-text-muted)] font-bold">亲密度：{intimacy.toFixed(1)}</span>
+        <span className="text-[10px] leading-relaxed text-[var(--elaina-text-muted)]/80">
+          关系状态由长期对话、共同经历与受管互动自然变化，不能手动选择档位。
+        </span>
       </div>
 
       <div className="flex flex-col gap-2 border-t border-[var(--elaina-border-glass)] pt-3.5">
@@ -112,7 +101,7 @@ export default function StatusTab(props: StatusTabProps) {
           {["Normal", "Happy", "Teasing", "Sulking", "Proud"].map((m) => (
             <button
               key={m}
-              onClick={() => onForceState(null, m)}
+              onClick={() => onForceMood(m)}
               className={`px-3 py-1 rounded-lg text-[10px] transition-all ${
                 currentMood === m
                   ? "bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] border border-[var(--elaina-primary-light)]/20 text-white font-bold shadow-[0_0_8px_rgba(124,92,191,0.4)]"

@@ -87,7 +87,7 @@ pub fn build_v3_release_gate_snapshot(
     let profile_health_ok = profiles
         .iter()
         .all(|profile| profile.health.status != CharacterHealthStatus::Broken);
-    let diagnostics_ok = diagnostics.version == "diagnostics-bundle-v1";
+    let diagnostics_ok = diagnostics.version == "diagnostics-bundle-v2";
     let release_scopes_ok = framework
         .release_gate
         .runtime_scopes
@@ -96,7 +96,7 @@ pub fn build_v3_release_gate_snapshot(
     let backup_restore = StableBackupRestoreFlow {
         checkpoint_dir: diagnostics.backup_restore.checkpoint_dir.clone(),
         backup_scopes: vec![
-            "sqlite_memory",
+            "postgresql_persistence",
             "scheduler_state",
             "runtime_config",
             "characters",
@@ -203,7 +203,7 @@ pub fn build_v3_release_gate_snapshot(
             required_pre_update_steps: vec![
                 "write_diagnostics_bundle",
                 "write_v3_release_evidence",
-                "backup_sqlite_memory",
+                "backup_postgresql_with_pg_dump",
                 "backup_scheduler_state",
             ],
             required_post_update_checks: vec![
@@ -273,6 +273,7 @@ mod tests {
         };
         let diagnostics = build_diagnostics_bundle(
             serde_json::json!({ "ready": true }),
+            serde_json::json!({ "migration_count": 1 }),
             std::path::Path::new("Characters/Elaina/World/Runtime/scheduler_state.json"),
             Vec::new(),
             Vec::new(),

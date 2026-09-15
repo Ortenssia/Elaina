@@ -1,12 +1,15 @@
 use crate::{AppError, Result};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub use crate::interface::character_types::{
-    BehaviorDescriptor, CharacterDescriptor, ExpressionMap, HitRect, HitZone, OutfitDescriptor,
-    OutfitRenderConfig, OutfitVoiceGroups, VoiceDescriptor,
+    CharacterDescriptor, ExpressionMap, HitRect, HitZone, OutfitDescriptor, OutfitRenderConfig,
+    OutfitVoiceGroups, VoiceDescriptor,
 };
+
+pub(crate) const CHARACTER_ENTRY_RELATIVE_PATH: &str = "Persona/elaina.yaml";
+const CHARACTER_ENTRY_VERSION: u32 = 3;
 
 pub(crate) fn normalize_skin_path(skin_path: &str) -> Result<String> {
     let normalized = skin_path.trim().replace('\\', "/");
@@ -33,270 +36,99 @@ pub(crate) fn normalize_skin_path(skin_path: &str) -> Result<String> {
 impl CharacterDescriptor {
     pub fn load_from_dir<P: AsRef<Path>>(dir: P) -> Result<Self> {
         let dir = dir.as_ref();
-
-        let char_yaml_path = dir.join("character.yaml");
-        let char_yaml = std::fs::read_to_string(&char_yaml_path).map_err(|e| {
-            crate::AppError::Config(format!(
-                "Failed to read {}: {}",
-                char_yaml_path.display(),
-                e
-            ))
-        })?;
-        let mut desc: CharacterDescriptor = serde_yaml::from_str(&char_yaml).map_err(|e| {
-            crate::AppError::Config(format!(
-                "Failed to parse {}: {}",
-                char_yaml_path.display(),
-                e
-            ))
-        })?;
-
-        let voice_yaml_path = dir.join("voice.yaml");
-        if voice_yaml_path.exists() {
-            if let Ok(voice_yaml) = std::fs::read_to_string(&voice_yaml_path) {
-                if let Ok(voice) = serde_yaml::from_str(&voice_yaml) {
-                    desc.voice = voice;
-                }
-            }
+        let entry_path = dir.join(CHARACTER_ENTRY_RELATIVE_PATH);
+        let entry: CharacterEntryFile = read_required_yaml(&entry_path)?;
+        if entry.version != CHARACTER_ENTRY_VERSION {
+            return Err(AppError::Config(format!(
+                "Unsupported character entry version {} in {}; expected {}",
+                entry.version,
+                entry_path.display(),
+                CHARACTER_ENTRY_VERSION
+            )));
         }
 
-        let expr_yaml_path = dir.join("expressions.yaml");
-        if expr_yaml_path.exists() {
-            if let Ok(expr_yaml) = std::fs::read_to_string(&expr_yaml_path) {
-                if let Ok(expressions) = serde_yaml::from_str(&expr_yaml) {
-                    desc.expressions = expressions;
-                }
-            }
+        let id = required_text("character.id", entry.character.id, &entry_path)?;
+        let name = required_text("character.name", entry.character.name, &entry_path)?;
+        let display_name = required_text(
+            "character.display_name",
+            entry.character.display_name,
+            &entry_path,
+        )?;
+        let system_prompt = required_text(
+            "persona.system_prompt",
+            entry.persona.system_prompt,
+            &entry_path,
+        )?;
+        let languages = entry
+            .character
+            .languages
+            .into_iter()
+            .map(|language| language.trim().to_string())
+            .collect::<Vec<_>>();
+        if languages.is_empty() || languages.iter().any(String::is_empty) {
+            return Err(AppError::Config(format!(
+                "character.languages in {} must contain non-empty language ids",
+                entry_path.display()
+            )));
         }
 
-        let wardrobe_yaml_path = dir.join("wardrobe.yaml");
-        if wardrobe_yaml_path.exists() {
-            if let Ok(wardrobe_yaml) = std::fs::read_to_string(&wardrobe_yaml_path) {
-                if let Ok(wardrobe) = serde_yaml::from_str(&wardrobe_yaml) {
-                    desc.wardrobe = wardrobe;
-                }
-            }
-        }
+        let voice = read_required_yaml(&dir.join("Voice").join("voice.yaml"))?;
+        let expressions = read_required_yaml(&dir.join("Clothing").join("expressions.yaml"))?;
+        let wardrobe = read_required_yaml(&dir.join("Clothing").join("wardrobe.yaml"))?;
 
-        let behavior_yaml_path = dir.join("behavior.yaml");
-        if behavior_yaml_path.exists() {
-            if let Ok(behavior_yaml) = std::fs::read_to_string(&behavior_yaml_path) {
-                if let Ok(behavior) = serde_yaml::from_str(&behavior_yaml) {
-                    desc.behavior = behavior;
-                }
-            }
-        }
-
-        let persona_dir = dir.join("Persona");
-        let declared_persona_sources = desc.persona_sources.clone().unwrap_or_default();
-        let persona_sources =
-            resolve_explicit_persona_sources(&persona_dir, &declared_persona_sources)?;
-        desc.persona_sources = Some(
-            persona_sources
-                .iter()
-                .map(|source| source.relative_path.clone())
-                .collect(),
-        );
-        desc.persona_files = persona_sources
-            .iter()
-            .map(|source| source.relative_path.clone())
-            .collect();
-
-        if let Some(persona_prompt) = load_persona_sources_prompt(&persona_sources)? {
-            if desc.system_prompt.trim().is_empty() {
-                desc.system_prompt = persona_prompt;
-            } else {
-                desc.system_prompt = format!(
-                    "{}\n\n## Persona Directory Extensions\n{}",
-                    desc.system_prompt.trim_end(),
-                    persona_prompt
-                );
-            }
-        }
-
-        Ok(desc)
+        Ok(CharacterDescriptor {
+            id,
+            name,
+            display_name,
+            system_prompt,
+            languages,
+            voice,
+            expressions,
+            wardrobe,
+            lore_paths: Vec::new(),
+            persona_files: vec!["elaina.yaml".to_string()],
+        })
     }
 }
 
-#[derive(Debug, Deserialize, Default)]
-struct PersonaFile {
-    #[serde(default)]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CharacterEntryFile {
+    version: u32,
+    character: CharacterEntryMetadata,
     persona: PersonaSection,
-    #[serde(default)]
-    system_prompt: String,
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CharacterEntryMetadata {
+    id: String,
+    name: String,
+    display_name: String,
+    languages: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct PersonaSection {
-    #[serde(default)]
     system_prompt: String,
 }
 
-#[derive(Debug, Clone)]
-struct ResolvedPersonaSource {
-    relative_path: String,
-    path: PathBuf,
+fn read_required_yaml<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|error| AppError::Config(format!("Failed to read {}: {error}", path.display())))?;
+    serde_yaml::from_str(&raw)
+        .map_err(|error| AppError::Config(format!("Failed to parse {}: {error}", path.display())))
 }
 
-fn resolve_explicit_persona_sources(
-    persona_dir: &Path,
-    declared_sources: &[String],
-) -> Result<Vec<ResolvedPersonaSource>> {
-    if declared_sources.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let canonical_persona_dir = std::fs::canonicalize(persona_dir).map_err(|error| {
-        AppError::Config(format!(
-            "Failed to resolve explicit Persona root {}: {error}",
-            persona_dir.display()
-        ))
-    })?;
-    let mut seen = HashSet::new();
-    let mut resolved = Vec::with_capacity(declared_sources.len());
-
-    for declared in declared_sources {
-        let relative_path = normalize_persona_source(declared)?;
-        let duplicate_key = relative_path.to_lowercase();
-        if !seen.insert(duplicate_key) {
-            return Err(AppError::Config(format!(
-                "Duplicate persona source declaration: {relative_path}"
-            )));
-        }
-
-        let candidate = persona_dir.join(&relative_path);
-        let canonical_candidate = std::fs::canonicalize(&candidate).map_err(|error| {
-            AppError::Config(format!(
-                "Failed to resolve persona source {}: {error}",
-                candidate.display()
-            ))
-        })?;
-        if !canonical_candidate.starts_with(&canonical_persona_dir) {
-            return Err(AppError::Config(format!(
-                "Persona source must stay under {}: {relative_path}",
-                persona_dir.display()
-            )));
-        }
-        if !canonical_candidate.is_file() {
-            return Err(AppError::Config(format!(
-                "Persona source is not a file: {}",
-                candidate.display()
-            )));
-        }
-
-        resolved.push(ResolvedPersonaSource {
-            relative_path,
-            path: canonical_candidate,
-        });
-    }
-
-    Ok(resolved)
-}
-
-fn normalize_persona_source(source: &str) -> Result<String> {
-    let normalized = source.trim().replace('\\', "/");
-    if normalized.is_empty() || normalized.starts_with('/') || Path::new(&normalized).is_absolute()
-    {
-        return Err(AppError::Config(
-            "Persona source must be a non-empty relative path".into(),
-        ));
-    }
-
-    let segments = normalized.split('/').collect::<Vec<_>>();
-    if segments.iter().any(|segment| {
-        segment.is_empty() || *segment == "." || *segment == ".." || segment.contains(':')
-    }) {
-        return Err(AppError::Config(format!(
-            "Persona source contains invalid path components: {source}"
-        )));
-    }
-
-    let normalized = segments.join("/");
-    let path = Path::new(&normalized);
-    let extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase);
-    if !matches!(
-        extension.as_deref(),
-        Some("md") | Some("yaml") | Some("yml")
-    ) {
-        return Err(AppError::Config(format!(
-            "Persona source must use .md, .yaml, or .yml: {source}"
-        )));
-    }
-
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    if file_name.ends_with("_generated.md") {
-        return Err(AppError::Config(format!(
-            "Generated Persona output cannot be declared as a source: {source}"
-        )));
-    }
-
-    Ok(normalized)
-}
-
-fn load_persona_sources_prompt(sources: &[ResolvedPersonaSource]) -> Result<Option<String>> {
-    let mut fragments = Vec::new();
-
-    for source in sources {
-        let fragment = read_persona_fragment(&source.path)?;
-        let fragment = match fragment {
-            Some(fragment) => fragment,
-            None => {
-                return Err(AppError::Config(format!(
-                    "Explicit persona source contains no prompt content: {}",
-                    source.relative_path
-                )));
-            }
-        };
-        let label = Path::new(&source.relative_path)
-            .file_stem()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "persona".to_string());
-        fragments.push(format!("### {}\n{}", label, fragment.trim()));
-    }
-
-    if fragments.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(fragments.join("\n\n")))
-    }
-}
-
-fn read_persona_fragment(path: &Path) -> Result<Option<String>> {
-    let content = std::fs::read_to_string(path).map_err(|error| {
-        AppError::Config(format!(
-            "Failed to read persona source {}: {error}",
+fn required_text(field: &str, value: String, path: &Path) -> Result<String> {
+    let value = value.trim().to_string();
+    if value.is_empty() {
+        Err(AppError::Config(format!(
+            "{field} in {} must not be empty",
             path.display()
-        ))
-    })?;
-    let ext = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| ext.to_ascii_lowercase())
-        .unwrap_or_default();
-
-    if ext == "yaml" || ext == "yml" {
-        let parsed = serde_yaml::from_str::<PersonaFile>(&content).map_err(|error| {
-            AppError::Config(format!(
-                "Failed to parse persona source {}: {error}",
-                path.display()
-            ))
-        })?;
-        if !parsed.persona.system_prompt.trim().is_empty() {
-            Ok(Some(parsed.persona.system_prompt))
-        } else if !parsed.system_prompt.trim().is_empty() {
-            Ok(Some(parsed.system_prompt))
-        } else {
-            Ok(None)
-        }
-    } else if content.trim().is_empty() {
-        Ok(None)
+        )))
     } else {
-        Ok(Some(content))
+        Ok(value)
     }
 }
 
@@ -428,8 +260,8 @@ impl CharacterCatalog {
                 continue;
             }
 
-            let character_yaml = path.join("character.yaml");
-            if !character_yaml.exists() {
+            let character_entry = path.join(CHARACTER_ENTRY_RELATIVE_PATH);
+            if !character_entry.is_file() {
                 continue;
             }
 
@@ -481,25 +313,25 @@ fn character_health(desc: &CharacterDescriptor) -> CharacterHealth {
     if desc.system_prompt.trim().is_empty() {
         issues.push(CharacterHealthIssue {
             code: "missing_system_prompt".into(),
-            message: "character.yaml or Persona/ must provide a system prompt".into(),
+            message: "Persona/elaina.yaml must provide persona.system_prompt".into(),
         });
     }
     if desc.languages.is_empty() {
         issues.push(CharacterHealthIssue {
             code: "missing_languages".into(),
-            message: "character.yaml should declare at least one language".into(),
+            message: "Persona/elaina.yaml must declare at least one character language".into(),
         });
     }
     if desc.wardrobe.is_empty() {
         issues.push(CharacterHealthIssue {
             code: "missing_wardrobe".into(),
-            message: "wardrobe.yaml should define at least one outfit".into(),
+            message: "Clothing/wardrobe.yaml should define at least one outfit".into(),
         });
     }
     if desc.expressions.map.is_empty() {
         issues.push(CharacterHealthIssue {
             code: "missing_expressions".into(),
-            message: "expressions.yaml should define mood to expression mappings".into(),
+            message: "Clothing/expressions.yaml should define mood mappings".into(),
         });
     }
 
@@ -531,6 +363,7 @@ mod tests {
     use crate::interface::character::CharacterObject;
     use crate::interface::object::AppObject;
     use std::fs;
+    use std::path::PathBuf;
 
     fn temporary_character_dir(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -546,236 +379,92 @@ mod tests {
         dir
     }
 
-    fn write_character_manifest(dir: &Path, persona_sources: Option<&[&str]>) {
-        let persona_declaration = match persona_sources {
-            None => String::new(),
-            Some(sources) if sources.is_empty() => "persona_sources: []\n".to_string(),
-            Some(sources) => format!(
-                "persona_sources:\n{}\n",
-                sources
-                    .iter()
-                    .map(|source| format!("  - '{source}'"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            ),
-        };
-        fs::write(
-            dir.join("character.yaml"),
-            format!(
-                "id: test\nname: Test\ndisplay_name: Test Character\nsystem_prompt: base persona\nlanguages: [zh]\n{persona_declaration}"
-            ),
-        )
-        .expect("write temporary character manifest");
-    }
-
-    #[test]
-    fn explicit_persona_sources_preserve_order_and_ignore_undeclared_files() {
-        let dir = temporary_character_dir("explicit_order");
-        let persona_dir = dir.join("Persona");
-        fs::create_dir_all(&persona_dir).expect("create Persona directory");
-        fs::write(persona_dir.join("first.md"), "FIRST DECLARED")
-            .expect("write first persona source");
-        fs::write(persona_dir.join("second.md"), "SECOND DECLARED")
-            .expect("write second persona source");
-        fs::write(persona_dir.join("undeclared.md"), "UNDECLARED CONTENT")
-            .expect("write undeclared persona source");
-        write_character_manifest(&dir, Some(&[" second.md ", "first.md"]));
-
-        let desc = CharacterDescriptor::load_from_dir(&dir).expect("load explicit Persona sources");
-
-        assert_eq!(
-            desc.persona_sources,
-            Some(vec!["second.md".into(), "first.md".into()])
-        );
-        assert_eq!(desc.persona_files, vec!["second.md", "first.md"]);
-        let second = desc
-            .system_prompt
-            .find("SECOND DECLARED")
-            .expect("second source must be loaded");
-        let first = desc
-            .system_prompt
-            .find("FIRST DECLARED")
-            .expect("first source must be loaded");
-        assert!(second < first, "manifest order must control prompt order");
-        assert!(!desc.system_prompt.contains("UNDECLARED CONTENT"));
-
-        fs::remove_dir_all(dir).expect("remove temporary character directory");
-    }
-
-    #[test]
-    fn explicit_empty_persona_sources_use_only_the_base_prompt() {
-        let dir = temporary_character_dir("explicit_empty");
-        let persona_dir = dir.join("Persona");
-        fs::create_dir_all(&persona_dir).expect("create Persona directory");
-        fs::write(persona_dir.join("undeclared.md"), "MUST NOT LOAD")
-            .expect("write undeclared persona source");
-        write_character_manifest(&dir, Some(&[]));
-
-        let desc = CharacterDescriptor::load_from_dir(&dir).expect("load base-only Persona");
-
-        assert_eq!(desc.persona_sources, Some(Vec::new()));
-        assert!(desc.persona_files.is_empty());
-        assert_eq!(desc.system_prompt, "base persona");
-
-        fs::remove_dir_all(dir).expect("remove temporary character directory");
-    }
-
-    #[test]
-    fn explicit_null_persona_sources_is_a_configuration_error() {
-        let dir = temporary_character_dir("explicit_null");
-        for declaration in ["persona_sources:\n", "persona_sources: null\n"] {
-            fs::write(
-                dir.join("character.yaml"),
-                format!(
-                    "id: test\nname: Test\ndisplay_name: Test Character\nsystem_prompt: base persona\nlanguages: [zh]\n{declaration}"
-                ),
-            )
-            .expect("write null Persona declaration");
-
-            let error = CharacterDescriptor::load_from_dir(&dir)
-                .expect_err("an explicit null Persona declaration must fail");
-            assert!(error.to_string().contains("Failed to parse"));
-        }
-        fs::remove_dir_all(dir).expect("remove temporary character directory");
-    }
-
-    #[test]
-    fn explicit_persona_sources_allow_safe_nested_paths() {
-        let dir = temporary_character_dir("safe_nested");
-        let nested_dir = dir.join("Persona").join("nested");
-        fs::create_dir_all(&nested_dir).expect("create nested Persona directory");
-        fs::write(
-            nested_dir.join("voice.yaml"),
-            "persona:\n  system_prompt: NESTED PERSONA\n",
-        )
-        .expect("write nested Persona source");
-        write_character_manifest(&dir, Some(&[r"nested\voice.yaml"]));
-
-        let desc = CharacterDescriptor::load_from_dir(&dir).expect("load nested Persona source");
-
-        assert_eq!(
-            desc.persona_sources,
-            Some(vec!["nested/voice.yaml".to_string()])
-        );
-        assert_eq!(desc.persona_files, vec!["nested/voice.yaml"]);
-        assert!(desc.system_prompt.contains("NESTED PERSONA"));
-        fs::remove_dir_all(dir).expect("remove temporary character directory");
-    }
-
-    #[test]
-    fn explicit_persona_sources_reject_missing_files() {
-        let dir = temporary_character_dir("missing_file");
+    fn write_minimal_character_layout(dir: &Path) {
         fs::create_dir_all(dir.join("Persona")).expect("create Persona directory");
-        write_character_manifest(&dir, Some(&["missing.md"]));
-
-        let error = CharacterDescriptor::load_from_dir(&dir)
-            .expect_err("a missing explicit Persona source must fail");
-
-        assert!(error
-            .to_string()
-            .contains("Failed to resolve persona source"));
-        fs::remove_dir_all(dir).expect("remove temporary character directory");
+        fs::create_dir_all(dir.join("Clothing")).expect("create Clothing directory");
+        fs::create_dir_all(dir.join("Voice")).expect("create Voice directory");
+        fs::write(
+            dir.join(CHARACTER_ENTRY_RELATIVE_PATH),
+            "version: 3\ncharacter:\n  id: test\n  name: Test\n  display_name: Test Character\n  languages: [zh]\npersona:\n  system_prompt: base persona\n",
+        )
+        .expect("write character entry");
+        fs::write(
+            dir.join("Clothing/expressions.yaml"),
+            "Normal: idle\nHappy: smile\n",
+        )
+        .expect("write expressions");
+        fs::write(
+            dir.join("Clothing/wardrobe.yaml"),
+            "- id: default\n  name: Default\n  display_name: Default\n  skin_lore: ''\n  render_config:\n    model_path: Clothing/Test/test.psd\n",
+        )
+        .expect("write wardrobe");
+        fs::write(
+            dir.join("Voice/voice.yaml"),
+            "preferred_provider: style_bert\nref_audio_map: {}\nstyle_overrides: {}\nspeed_overrides: {}\n",
+        )
+        .expect("write voice descriptor");
     }
 
     #[test]
-    fn explicit_persona_sources_reject_malformed_or_empty_content() {
-        let dir = temporary_character_dir("invalid_content");
-        let persona_dir = dir.join("Persona");
-        fs::create_dir_all(&persona_dir).expect("create Persona directory");
+    fn persona_entry_is_the_only_character_authority() {
+        let dir = temporary_character_dir("sole_entry");
+        write_minimal_character_layout(&dir);
 
-        for (file_name, content, expected_error) in [
-            (
-                "malformed.yaml",
-                "persona: [",
-                "Failed to parse persona source",
-            ),
-            ("empty.yaml", "persona: {}\n", "contains no prompt content"),
-            ("empty.md", "  \n", "contains no prompt content"),
-        ] {
-            fs::write(persona_dir.join(file_name), content).expect("write invalid Persona source");
-            write_character_manifest(&dir, Some(&[file_name]));
+        let desc = CharacterDescriptor::load_from_dir(&dir).expect("load canonical entry");
 
-            let error = CharacterDescriptor::load_from_dir(&dir)
-                .expect_err("malformed or empty explicit Persona content must fail");
-            assert!(
-                error.to_string().contains(expected_error),
-                "unexpected error for {file_name}: {error}"
-            );
-        }
-
-        fs::remove_dir_all(dir).expect("remove temporary character directory");
-    }
-
-    #[test]
-    fn explicit_persona_sources_reject_unsafe_paths_and_wrong_extensions() {
-        for source in [
-            "../escape.md",
-            "nested/../escape.md",
-            "/absolute.md",
-            r"C:\absolute.md",
-            "notes.txt",
-        ] {
-            let error = normalize_persona_source(source)
-                .expect_err("unsafe or unsupported Persona source must fail");
-            assert!(
-                error.to_string().contains("Persona source"),
-                "unexpected error for {source}: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn explicit_persona_sources_reject_portable_duplicate_names() {
-        let dir = temporary_character_dir("duplicate");
-        let persona_dir = dir.join("Persona");
-        fs::create_dir_all(&persona_dir).expect("create Persona directory");
-        fs::write(persona_dir.join("base.md"), "BASE").expect("write persona source");
-        write_character_manifest(&dir, Some(&["base.md", "BASE.md"]));
-
-        let error = CharacterDescriptor::load_from_dir(&dir)
-            .expect_err("case-insensitive duplicate Persona sources must fail");
-        assert!(error.to_string().contains("Duplicate persona source"));
-
-        fs::remove_dir_all(dir).expect("remove temporary character directory");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn explicit_persona_sources_reject_symlink_escape() {
-        use std::os::unix::fs::symlink;
-
-        let dir = temporary_character_dir("symlink_escape");
-        let persona_dir = dir.join("Persona");
-        fs::create_dir_all(&persona_dir).expect("create Persona directory");
-        let outside = dir.join("outside.md");
-        fs::write(&outside, "OUTSIDE PERSONA").expect("write outside Persona source");
-        symlink(&outside, persona_dir.join("escape.md")).expect("create Persona escape symlink");
-        write_character_manifest(&dir, Some(&["escape.md"]));
-
-        let error = CharacterDescriptor::load_from_dir(&dir)
-            .expect_err("a symlink outside the Persona root must fail");
-
-        assert!(error.to_string().contains("must stay under"));
-        fs::remove_dir_all(dir).expect("remove temporary character directory");
-    }
-
-    #[test]
-    fn missing_persona_sources_do_not_discover_sidecars() {
-        let dir = temporary_character_dir("missing_sources");
-        let persona_dir = dir.join("Persona");
-        fs::create_dir_all(&persona_dir).expect("create Persona directory");
-        fs::write(persona_dir.join("undeclared.md"), "MUST NOT LOAD")
-            .expect("write undeclared Persona source");
-        write_character_manifest(&dir, None);
-
-        let desc = CharacterDescriptor::load_from_dir(&dir)
-            .expect("missing Persona declaration should use only the base prompt");
-
-        assert_eq!(desc.persona_sources, Some(Vec::new()));
-        assert!(desc.persona_files.is_empty());
+        assert_eq!(desc.id, "test");
         assert_eq!(desc.system_prompt, "base persona");
-
+        assert_eq!(desc.persona_files, vec!["elaina.yaml"]);
+        assert_eq!(
+            desc.expressions.map.get("Normal").map(String::as_str),
+            Some("idle")
+        );
         fs::remove_dir_all(dir).expect("remove temporary character directory");
+    }
+
+    #[test]
+    fn missing_or_wrong_version_persona_entry_fails_closed() {
+        let missing = temporary_character_dir("missing_entry");
+        let error = CharacterDescriptor::load_from_dir(&missing)
+            .expect_err("missing canonical entry must fail");
+        assert!(
+            error.to_string().contains("Persona\\elaina.yaml")
+                || error.to_string().contains("Persona/elaina.yaml")
+        );
+        fs::remove_dir_all(missing).expect("remove missing-entry fixture");
+
+        let wrong = temporary_character_dir("wrong_version");
+        write_minimal_character_layout(&wrong);
+        let entry = wrong.join(CHARACTER_ENTRY_RELATIVE_PATH);
+        let raw = fs::read_to_string(&entry).expect("read entry fixture");
+        fs::write(&entry, raw.replacen("version: 3", "version: 2", 1))
+            .expect("write wrong version");
+        let error = CharacterDescriptor::load_from_dir(&wrong)
+            .expect_err("unsupported entry version must fail");
+        assert!(error.to_string().contains("expected 3"));
+        fs::remove_dir_all(wrong).expect("remove wrong-version fixture");
+    }
+
+    #[test]
+    fn required_domain_sidecars_fail_closed() {
+        for relative_path in [
+            "Clothing/wardrobe.yaml",
+            "Clothing/expressions.yaml",
+            "Voice/voice.yaml",
+        ] {
+            let dir = temporary_character_dir("missing_sidecar");
+            write_minimal_character_layout(&dir);
+            fs::remove_file(dir.join(relative_path)).expect("remove required sidecar");
+            let error = CharacterDescriptor::load_from_dir(&dir)
+                .expect_err("missing required sidecar must fail");
+            assert!(
+                error
+                    .to_string()
+                    .contains(relative_path.replace('/', "\\").as_str())
+                    || error.to_string().contains(relative_path)
+            );
+            fs::remove_dir_all(dir).expect("remove sidecar fixture");
+        }
     }
 
     #[test]
@@ -788,9 +477,10 @@ mod tests {
             assert_eq!(desc.name, "Elaina");
             assert!(!desc.system_prompt.is_empty());
             assert!(desc.languages.contains(&"zh".to_string()));
-            assert_eq!(desc.persona_sources.as_deref(), Some(&[][..]));
-            assert!(desc.persona_files.is_empty());
-            assert!(!desc.system_prompt.contains("Persona Directory Extensions"));
+            assert_eq!(desc.persona_files, vec!["elaina.yaml"]);
+            assert!(desc.system_prompt.contains("# 基础身份"));
+            assert!(!desc.system_prompt.contains("## 输出格式"));
+            assert!(!desc.system_prompt.contains("web_search"));
 
             let character = Character::new(desc);
             assert_eq!(character.id(), "character.elaina");

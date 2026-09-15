@@ -60,6 +60,9 @@ pub struct DialogueService {
     runtime: Option<Weak<dyn AgentRuntimePort>>,
     rp_store: Arc<JsonRpSessionStore>,
     speech_stream_sink: std::sync::RwLock<Option<Weak<dyn SpeechStreamSink>>>,
+    speech_streaming_enabled: AtomicBool,
+    discovery_memory:
+        std::sync::RwLock<Option<Arc<crate::infra::database::agent_memory::AgentMemoryStore>>>,
 }
 
 impl DialogueService {
@@ -99,6 +102,8 @@ impl DialogueService {
             runtime: None,
             rp_store: Arc::new(JsonRpSessionStore::in_memory()),
             speech_stream_sink: std::sync::RwLock::new(None),
+            speech_streaming_enabled: AtomicBool::new(true),
+            discovery_memory: std::sync::RwLock::new(None),
         }
     }
 
@@ -117,7 +122,24 @@ impl DialogueService {
         }
     }
 
+    pub fn set_speech_streaming_enabled(&self, enabled: bool) {
+        self.speech_streaming_enabled
+            .store(enabled, Ordering::SeqCst);
+    }
+
+    pub fn attach_discovery_memory(
+        &self,
+        memory: Arc<crate::infra::database::agent_memory::AgentMemoryStore>,
+    ) {
+        if let Ok(mut slot) = self.discovery_memory.write() {
+            *slot = Some(memory);
+        }
+    }
+
     fn speech_stream_sink(&self) -> Option<Arc<dyn SpeechStreamSink>> {
+        if !self.speech_streaming_enabled.load(Ordering::Relaxed) {
+            return None;
+        }
         self.speech_stream_sink
             .read()
             .ok()
@@ -177,23 +199,42 @@ impl DialogueService {
     /// Falls back to the boot-time `self.system_prompt` when the runtime
     /// reference is not available (e.g. during tests or early initialization).
     fn effective_system_prompt(&self) -> String {
-        if let Some(weak_runtime) = self.runtime.as_ref() {
+        let mut prompt = if let Some(weak_runtime) = self.runtime.as_ref() {
             if let Some(runtime) = weak_runtime.upgrade() {
                 let skin = runtime.effective_skin();
                 if !skin.is_empty() {
                     match crate::infra::loader::persona::load_persona_system_prompt(&skin) {
-                        Ok(prompt) => return prompt,
+                        Ok(prompt) => prompt,
                         Err(error) => {
                             tracing::warn!(
                                 "Failed to load persona for effective skin '{}': {error}",
                                 skin
                             );
+                            self.system_prompt.clone()
                         }
                     }
+                } else {
+                    self.system_prompt.clone()
                 }
+            } else {
+                self.system_prompt.clone()
             }
+        } else {
+            self.system_prompt.clone()
+        };
+
+        let discovery_available = self
+            .discovery_memory
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .is_some_and(|memory| {
+                crate::service::agent::autonomous_discovery::discovery_memory_available(&memory)
+            });
+        if discovery_available {
+            prompt.push_str(crate::service::agent::autonomous_discovery::discovery_prompt_cue());
         }
-        self.system_prompt.clone()
+        prompt
     }
 
     // ── Non-streaming validated beat reply ─────────────────────
@@ -271,7 +312,7 @@ impl DialogueService {
             user_prompt.to_string(),
             reply.ja_text.clone(),
             reply.zh_text.clone(),
-        );
+        )?;
 
         Ok(reply)
     }
@@ -339,7 +380,7 @@ impl DialogueService {
                     user_prompt.to_string(),
                     ja.clone(),
                     zh.clone(),
-                );
+                )?;
                 let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
                     display_zh: zh.clone(),
                     display_ja: ja.clone(),
@@ -445,8 +486,11 @@ impl DialogueService {
             }));
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
 
-            self.memory_service
-                .consolidate_async(user_prompt.to_string(), ja.clone(), zh.clone());
+            self.memory_service.consolidate_async(
+                user_prompt.to_string(),
+                ja.clone(),
+                zh.clone(),
+            )?;
 
             let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
                 display_zh: zh.clone(),
@@ -566,8 +610,11 @@ impl DialogueService {
             }));
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
 
-            self.memory_service
-                .consolidate_async(user_prompt.to_string(), ja.clone(), zh.clone());
+            self.memory_service.consolidate_async(
+                user_prompt.to_string(),
+                ja.clone(),
+                zh.clone(),
+            )?;
 
             let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
                 display_zh: zh.clone(),
@@ -674,8 +721,11 @@ impl DialogueService {
                 text: ja.clone(),
             }));
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
-            self.memory_service
-                .consolidate_async(user_prompt.to_string(), ja.clone(), zh.clone());
+            self.memory_service.consolidate_async(
+                user_prompt.to_string(),
+                ja.clone(),
+                zh.clone(),
+            )?;
 
             let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
                 display_zh: zh.clone(),
@@ -1174,7 +1224,7 @@ impl DialogueService {
                     user_prompt.to_string(),
                     final_reply.ja_text.clone(),
                     final_reply.zh_text.clone(),
-                );
+                )?;
             }
             return Ok(());
         }

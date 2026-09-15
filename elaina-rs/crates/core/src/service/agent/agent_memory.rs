@@ -239,7 +239,7 @@ mod tests {
     use super::*;
 
     fn capability() -> AgentMemoryCapability {
-        let store = Arc::new(AgentMemoryStore::new_in_memory().unwrap());
+        let store = Arc::new(AgentMemoryStore::new_for_tests().unwrap());
         AgentMemoryCapability::new(store)
     }
 

@@ -361,7 +361,7 @@ mod tests {
     use crate::domain::activity::{
         ActionSchema, ActionWindow, CartridgeId, MembershipPolicy, StateEnvelope, TransitionOutput,
     };
-    use crate::infra::database::sqlite_activity::SqliteActivityRepository;
+    use crate::infra::database::postgres_activity::PostgresActivityRepository;
     use crate::interface::{ActivityInstanceRecord, BranchRecord};
 
     struct TestGodCartridge;
@@ -438,7 +438,7 @@ mod tests {
 
     fn make_service() -> (GodService, Arc<dyn ActivityStore>) {
         let store: Arc<dyn ActivityStore> =
-            Arc::new(SqliteActivityRepository::new_in_memory().unwrap());
+            Arc::new(PostgresActivityRepository::new_for_tests().unwrap());
         (GodService::new(store.clone()), store)
     }
 

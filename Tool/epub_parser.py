@@ -177,11 +177,13 @@ def process_all_novels(src_dir: Path, out_dir: Path, is_japanese: bool = False) 
 if __name__ == "__main__":
     import sys
     
-    # Defaults based on workspace paths
-    zh_src = Path("F:/Resources/Elaina/魔女之旅-中文小说")
-    ja_src = Path("F:/Resources/Elaina/魔女の旅々-日语小说")
-    
-    parsed_root = Path("F:/Resources/Elaina/Parsed_Text")
+    # Local novel assets are external to the repository and configurable.
+    resources_root = Path(os.environ.get("ELAINA_RESOURCES_DIR", r"E:\Resources\Elaina"))
+    zh_src = resources_root / "魔女之旅-中文小说"
+    ja_src = resources_root / "魔女の旅々-日语小说"
+    parsed_root = Path(
+        os.environ.get("ELAINA_PARSED_TEXT_DIR", str(resources_root / "Parsed_Text"))
+    )
     zh_out = parsed_root / "zh"
     ja_out = parsed_root / "ja"
 
@@ -195,4 +197,4 @@ if __name__ == "__main__":
     ja_count = process_all_novels(ja_src, ja_out, is_japanese=True)
     print(f"-> 成功提取日文小说: {ja_count} 本")
     
-    print("\n[EpubParser] 处理全部完成！文本已保存在 F:\\Resources\\Elaina\\Parsed_Text 中。")
+    print(f"\n[EpubParser] 处理全部完成！文本已保存在 {parsed_root} 中。")

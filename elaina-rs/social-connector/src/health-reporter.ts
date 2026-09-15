@@ -2,7 +2,7 @@
 // Tracks connector health and periodically reports status to the PC Elaina
 // runtime via HTTP POST.
 
-import type { ConnectorHealth } from './types.js';
+import type { ConnectorHealth, SocialAccessMode } from './types.js';
 
 export class HealthReporter {
   private eventsReceived = 0;
@@ -17,6 +17,7 @@ export class HealthReporter {
     private connectorId: string,
     private platform: string,
     private enabled: boolean,
+    private accessMode: SocialAccessMode,
     private reportUrl: string,
     private authToken?: string,
     private reportIntervalMs: number = 30_000
@@ -61,6 +62,7 @@ export class HealthReporter {
       platform: this.platform,
       running: this.running,
       enabled: this.enabled,
+      access_mode: this.accessMode,
       last_connected_at: this.lastConnectedAt ?? undefined,
       last_event_at: this.lastEventAt ?? undefined,
       events_received: this.eventsReceived,

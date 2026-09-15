@@ -201,9 +201,11 @@ cp target/debug/elaina-tauri.exe ../Startup/elaina-tauri-debug.exe
 cargo build -p elaina-tauri --release
 cp target/release/elaina-tauri.exe ../Startup/elaina-tauri.exe
 ```
-The `Startup/` directory at the project root contains the launcher entry points
-(`启动Rust版本.bat`, `魔女の工房.bat`). Failing to deploy here means the launcher
-runs a stale binary and the latest changes are invisible.
+The `Startup/` directory at the project root contains the supported Rust
+launcher entry point (`启动Rust版本.bat`). Failing to deploy here means the
+launcher runs a stale binary and the latest changes are invisible. The legacy
+Python character workshop is retired; character definitions are maintained as
+reviewed manifests under `Characters/<id>/`.
 
 Do not copy Elaina executables into the Windows shell login Startup folder. The
 repository-root `Startup` deployment directory and the OS autostart folder are

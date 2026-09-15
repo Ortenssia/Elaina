@@ -20,7 +20,7 @@ use crate::domain::activity::{
     TransitionOutput, WindowChangeKind, WindowMode,
 };
 use crate::engine::activity::{ProcessActionResult, SeededRandomProvider};
-use crate::infra::database::sqlite_activity::SqliteActivityRepository;
+use crate::infra::database::postgres_activity::PostgresActivityRepository;
 use crate::interface::{ActivityStore, BranchRecord};
 
 // ── CounterCartridge ──────────────────────────────────────────────
@@ -284,7 +284,7 @@ fn run_consistency_test(
     expected_final_state: serde_json::Value,
 ) {
     let store: Arc<dyn ActivityStore> =
-        Arc::new(SqliteActivityRepository::new_in_memory().expect("in-memory store"));
+        Arc::new(PostgresActivityRepository::new_for_tests().expect("PostgreSQL test store"));
     let random: Arc<SeededRandomProvider> = Arc::new(SeededRandomProvider::new(42));
 
     let mut engine = {
@@ -349,7 +349,7 @@ fn consistency_sequential_reset() {
 #[test]
 fn consistency_effects_cartridge_requests_effects() {
     let store: Arc<dyn ActivityStore> =
-        Arc::new(SqliteActivityRepository::new_in_memory().unwrap());
+        Arc::new(PostgresActivityRepository::new_for_tests().unwrap());
     let random: Arc<SeededRandomProvider> = Arc::new(SeededRandomProvider::new(42));
 
     let mut engine = {
@@ -382,7 +382,7 @@ fn consistency_effects_cartridge_requests_effects() {
 #[test]
 fn consistency_replay_produces_same_hashes() {
     let store: Arc<dyn ActivityStore> =
-        Arc::new(SqliteActivityRepository::new_in_memory().unwrap());
+        Arc::new(PostgresActivityRepository::new_for_tests().unwrap());
     let random: Arc<SeededRandomProvider> = Arc::new(SeededRandomProvider::new(42));
 
     let mut engine1 = {
@@ -485,7 +485,7 @@ fn consistency_branch_creation_and_fork() {
     use crate::domain::activity::BranchId;
 
     let store: Arc<dyn ActivityStore> =
-        Arc::new(SqliteActivityRepository::new_in_memory().unwrap());
+        Arc::new(PostgresActivityRepository::new_for_tests().unwrap());
     let random: Arc<SeededRandomProvider> = Arc::new(SeededRandomProvider::new(42));
 
     let mut engine = {

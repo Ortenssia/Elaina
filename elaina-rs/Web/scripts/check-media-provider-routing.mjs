@@ -13,7 +13,6 @@ const activeFiles = [
   ["elaina-rs", "crates", "core", "src", "service", "speech", "tts_providers.rs"],
   ["elaina-rs", "Web", "src", "Service", "settings", "modelSettings.ts"],
   ["elaina-rs", "Web", "src", "Service", "tts.ts"],
-  ["Tool", "character", "Loader", "config_loader.py"],
   [".env.example"],
   ["README.md"],
   ["MANUAL.zh-CN.md"],
@@ -24,6 +23,10 @@ for (const parts of activeFiles) {
   if (/speechapi/i.test(contents)) {
     throw new Error(`obsolete SpeechAPI reference remains in ${parts.join("/")}`);
   }
+}
+
+if (existsSync(join(workspaceRoot, "Tool", "character"))) {
+  throw new Error("retired Python character runtime must not be restored");
 }
 
 const modelSettings = read(

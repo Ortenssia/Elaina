@@ -67,13 +67,11 @@ export function useAppearanceSettings({
   const [wardrobePreviewToken, setWardrobePreviewToken] = useState<string | null>(null);
   const [wardrobePreviewRevision, setWardrobePreviewRevision] = useState<number | null>(null);
 
-  const forceState = async (newIntimacy: number | null, newMood: string | null) => {
+  const forceMood = async (newMood: string) => {
     try {
-      await commandBus.forceState(newIntimacy, newMood);
-      setCharacterState(newIntimacy, newMood);
-      if (newMood !== null) {
-        setMascotMood(newMood);
-      }
+      await commandBus.forceMood(newMood);
+      setCharacterState(null, newMood);
+      setMascotMood(newMood);
     } catch (err) {
       console.error("Failed to update character state:", err);
     }
@@ -360,7 +358,7 @@ export function useAppearanceSettings({
     hasWardrobePreview,
     setCharacters,
     setActiveCharacterId,
-    forceState,
+    forceMood,
     previewSkin,
     commitWardrobePreview,
     cancelWardrobePreview,

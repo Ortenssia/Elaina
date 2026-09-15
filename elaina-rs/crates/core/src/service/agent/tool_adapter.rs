@@ -305,7 +305,8 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_dispatch_rejects_spoofed_profile_before_capability_lookup() {
-        use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
+        use crate::infra::database::postgres_activity::PostgresActivityRepository;
+        use crate::infra::database::postgres_memory::PostgresMemoryRepository;
         use crate::infra::loader::config::RuntimeConfig;
         use crate::interface::bus::EventBus;
         use crate::runtime::AppRuntime;
@@ -316,12 +317,15 @@ mod tests {
             crate::interface::new_protocol_id("root")
         ));
         let (event_bus, _rx) = EventBus::new(8);
+        let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
+        let activity_store = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
         let runtime = AppRuntime::new_with_root(
             RuntimeConfig::default(),
-            Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap()),
+            repo,
             event_bus,
             Arc::new(crate::infra::vfs::VfsMount::new()),
             &root,
+            activity_store,
         );
         let registry = ObjectRegistry::new();
         let context = AgentToolExecutionContext {

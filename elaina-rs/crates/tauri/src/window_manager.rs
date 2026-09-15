@@ -147,6 +147,17 @@ impl WindowManager {
         managed.remove(id);
         Ok(())
     }
+
+    pub fn close_all_windows(&self) {
+        let ids = self
+            .managed_windows
+            .lock()
+            .map(|managed| managed.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for id in ids {
+            let _ = self.close_window(&id);
+        }
+    }
 }
 
 #[cfg(test)]

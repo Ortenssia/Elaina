@@ -197,7 +197,7 @@ function renderTabContent(
           onUpdateProactiveTopicResearch={lumos.updateProactiveTopicResearch}
           onUpdateTraveler={appearance.updateTraveler}
           onRefreshTtsServices={tts.refreshTtsServiceStatus}
-          onForceState={appearance.forceState}
+          onForceMood={appearance.forceMood}
         />
       ) : null;
 

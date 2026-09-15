@@ -69,13 +69,24 @@ Characters/*
 !Characters/_template/
 !Characters/Elaina/
 Characters/Elaina/*
-!Characters/Elaina/character.yaml
-!Characters/Elaina/wardrobe.yaml
+!Characters/Elaina/Persona/
+Characters/Elaina/Persona/*
+!Characters/Elaina/Persona/elaina.yaml
+!Characters/Elaina/World/
+Characters/Elaina/World/*
+!Characters/Elaina/World/Canon/
+Characters/Elaina/World/Canon/*
+!Characters/Elaina/World/Canon/world_book.yaml
 !Characters/Elaina/Clothing/
 Characters/Elaina/Clothing/*
+!Characters/Elaina/Clothing/wardrobe.yaml
+!Characters/Elaina/Clothing/expressions.yaml
 !Characters/Elaina/Clothing/*/
 Characters/Elaina/Clothing/*/*
 !Characters/Elaina/Clothing/*/skin_lore.yaml
+!Characters/Elaina/Voice/
+Characters/Elaina/Voice/*
+!Characters/Elaina/Voice/voice.yaml
 weight.json
 
 # ── Vision training data ──────────────────────────────────────────

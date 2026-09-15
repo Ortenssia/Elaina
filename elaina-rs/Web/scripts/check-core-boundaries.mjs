@@ -114,14 +114,14 @@ const KNOWN_DEBT = [].map(([ruleId, path, line, source]) => ({
 // These include line identity: moving or changing one fails closed and requires
 // an explicit review instead of silently broadening the exception.
 const TEST_ONLY_MATCHES = [
-  ["engine-direct-infra", "engine/activity/effects.rs", 145, "use crate::infra::database::sqlite_activity::SqliteActivityRepository;"],
-  ["engine-direct-infra", "engine/activity/test_cartridges.rs", 23, "use crate::infra::database::sqlite_activity::SqliteActivityRepository;"],
+  ["engine-direct-infra", "engine/activity/effects.rs", 145, "use crate::infra::database::postgres_activity::PostgresActivityRepository;"],
+  ["engine-direct-infra", "engine/activity/test_cartridges.rs", 23, "use crate::infra::database::postgres_activity::PostgresActivityRepository;"],
   ["engine-raw-external-io", "engine/life/mod.rs", 826, 'std::fs::create_dir_all(&path).expect("create test dir");'],
   ["engine-raw-external-io", "engine/life/mod.rs", 944, "std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();"],
   ["engine-raw-external-io", "engine/life/mod.rs", 946, "std::fs::write(&state_path, future).unwrap();"],
   ["engine-raw-external-io", "engine/life/mod.rs", 955, "assert_eq!(std::fs::read(&state_path).unwrap(), future);"],
-  ["service-concrete-layer", "service/social_account/tests.rs", 22, "use crate::runtime::AppRuntime;"],
-  ["service-concrete-layer", "service/agent/tool_adapter.rs", 311, "use crate::runtime::AppRuntime;"],
+  ["service-concrete-layer", "service/social_account/tests.rs", 23, "use crate::runtime::AppRuntime;"],
+  ["service-concrete-layer", "service/agent/tool_adapter.rs", 312, "use crate::runtime::AppRuntime;"],
   ["service-concrete-layer", "service/activity/mod.rs", 15, "use crate::engine::activity::{ActivityService, ProcessActionResult, SeededRandomProvider};"],
   ["service-concrete-layer", "service/activity/builtin.rs", 187, "use crate::engine::activity::SeededRandomProvider;"],
   ["service-concrete-layer", "service/activity/trpg.rs", 707, "use crate::engine::activity::{ActivityService, ProcessActionResult, ReplayRandomProvider};"],

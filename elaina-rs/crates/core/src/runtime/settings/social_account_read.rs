@@ -3,7 +3,9 @@
 //!         social_account_drafts, social_account_audit
 
 use crate::interface::command::AppCommand;
-use crate::interface::social_account::{SocialAuditEntry, SocialInboundEvent, SocialOutboundDraft};
+use crate::interface::social_account::{
+    domestic_social_platform_catalog, SocialAuditEntry, SocialInboundEvent, SocialOutboundDraft,
+};
 use crate::{AppError, Result};
 
 use super::super::helpers::payload_str;
@@ -51,7 +53,10 @@ impl super::super::AppRuntime {
                     .and_then(|s| serde_json::to_value(s).ok())
             })
             .collect();
-        Ok(serde_json::json!({ "accounts": statuses }))
+        Ok(serde_json::json!({
+            "accounts": statuses,
+            "platforms": domestic_social_platform_catalog(),
+        }))
     }
 
     /// Read status for a single connector.

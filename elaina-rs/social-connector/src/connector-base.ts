@@ -77,6 +77,7 @@ export abstract class BaseConnector implements SocialConnector {
       this.connectorId,
       this.platform,
       policy.enabled,
+      policy.access_mode,
       runtimeUrl + '/mobile/command',
       this.authToken
     );
@@ -240,16 +241,44 @@ export abstract class BaseConnector implements SocialConnector {
       return { dispatched: false, reason: 'timestamp_drift_exceeded' };
     }
 
-    // 0. Check if this is a command message
+    if (event.text.length > 2_000) {
+      return { dispatched: false, reason: 'message_too_long' };
+    }
+
+    // 0. Allowlist and shared inbound rate limit. Empty allowlists fail closed.
+    const inboundDecision = this.policyEngine.evaluateInbound(event);
+    if (!inboundDecision.allowed) {
+      console.log(
+        `[${this.name}] Policy denied event from ${event.sender_id}: ${inboundDecision.reason}`
+      );
+      return { dispatched: false, reason: inboundDecision.reason };
+    }
+
+    // 1. Persist the fresh, authorized event before any command decision. The
+    // runtime bounds this inbox and keeps it out of long-term memory by default.
+    try {
+      await this.ingestEventToRuntime(event);
+    } catch (err) {
+      this.health.setError(`Event ingestion failed: ${(err as Error).message}`);
+      return {
+        dispatched: false,
+        reason: `ingest_error: ${(err as Error).message}`,
+      };
+    }
+
+    if (this.policyEngine.getAccessMode() === 'observe_only') {
+      this.health.setError(null);
+      return { dispatched: false, reason: 'observed_to_inbox' };
+    }
+
+    // 2. Check if this is a command message.
     const commandType = this.parseCommand(event.text);
 
     if (!commandType) {
-      // Not a command message; if risk.mentions_elaina is true, could route
-      // to dialogue, but for now we only process slash commands.
-      return { dispatched: false, reason: 'not_a_command' };
+      return { dispatched: false, reason: 'observed_not_a_command' };
     }
 
-    // 2. Build parsed command
+    // 3. Build parsed command
     const parsed: ParsedSocialCommand = {
       event_id: event.event_id,
       platform: event.platform,
@@ -263,8 +292,8 @@ export abstract class BaseConnector implements SocialConnector {
       received_at: event.received_at,
     };
 
-    // 3. Policy evaluation
-    const decision = this.policyEngine.evaluate(event, parsed);
+    // 4. Command policy evaluation. Inbound allowlist/rate checks already ran.
+    const decision = this.policyEngine.evaluateCommand(parsed);
     if (!decision.allowed) {
       console.log(
         `[${this.name}] Policy denied command '${commandType}' from ${event.sender_id}: ${decision.reason}`
@@ -272,7 +301,7 @@ export abstract class BaseConnector implements SocialConnector {
       return { dispatched: false, reason: decision.reason };
     }
 
-    // 4. Build mobile command envelope and dispatch
+    // 5. Build mobile command envelope and dispatch
     const envelope = this.buildEnvelope(parsed);
     try {
       await this.dispatchToRuntime(envelope);
@@ -435,6 +464,25 @@ export abstract class BaseConnector implements SocialConnector {
         `Runtime command failed: ${result.error?.message || result.error?.code || result.status || 'unknown error'}`
       );
     }
+  }
+
+  /** Persist one authorized event into Elaina's bounded social inbox. */
+  protected async ingestEventToRuntime(event: SocialInboundEvent): Promise<void> {
+    const envelope: MobileCommandEnvelope = {
+      protocol_version: 'elaina.backend.v1.0',
+      auth_token: this.authToken,
+      device_id: `social.${this.connectorId}`,
+      target: 'runtime.elaina',
+      kind: 'settings_write',
+      correlation_id: `social_ingest_${event.event_id}`,
+      causation_id: event.event_id,
+      payload: {
+        action: 'ingest_social_event',
+        event,
+      },
+    };
+
+    await this.dispatchToRuntime(envelope);
   }
 
   // ── Audit helper ────────────────────────────────────────────────────

@@ -142,11 +142,28 @@ impl EffectProcessor {
 mod tests {
     use super::*;
     use crate::domain::activity::EffectId;
-    use crate::infra::database::sqlite_activity::SqliteActivityRepository;
+    use crate::infra::database::postgres_activity::PostgresActivityRepository;
+    use crate::interface::ActivityInstanceRecord;
     use std::sync::Arc;
 
-    fn make_store() -> Arc<dyn ActivityStore> {
-        Arc::new(SqliteActivityRepository::new_in_memory().unwrap())
+    fn make_store(instance_id: &str) -> Arc<dyn ActivityStore> {
+        let store = Arc::new(PostgresActivityRepository::new_for_tests().unwrap());
+        let now = chrono::Utc::now().to_rfc3339();
+        store
+            .create_instance(&ActivityInstanceRecord {
+                id: instance_id.to_string(),
+                lifecycle_state: "active".into(),
+                cartridge_id: "cartridge.effect_test".into(),
+                ruleset_version: "1".into(),
+                state_schema_version: "1".into(),
+                state_payload_json: "{}".into(),
+                state_content_hash: "state_initial".into(),
+                main_branch_id: format!("branch_{instance_id}"),
+                created_at: now.clone(),
+                updated_at: now,
+            })
+            .unwrap();
+        store
     }
 
     fn sample_effect(id: &str, instance_id: &str) -> EffectRecord {
@@ -168,8 +185,8 @@ mod tests {
 
     #[test]
     fn execute_effect_completed() {
-        let store = make_store();
         let instance_id = "exec_test";
+        let store = make_store(instance_id);
         store
             .create_effect_record(&sample_effect("eff_exec", instance_id))
             .unwrap();
@@ -194,8 +211,8 @@ mod tests {
 
     #[test]
     fn execute_effect_failed() {
-        let store = make_store();
         let instance_id = "fail_test";
+        let store = make_store(instance_id);
         store
             .create_effect_record(&sample_effect("eff_fail", instance_id))
             .unwrap();
@@ -216,8 +233,8 @@ mod tests {
 
     #[test]
     fn pause_and_retry_effect() {
-        let store = make_store();
         let instance_id = "pause_test";
+        let store = make_store(instance_id);
         store
             .create_effect_record(&sample_effect("eff_pause", instance_id))
             .unwrap();
@@ -246,8 +263,8 @@ mod tests {
 
     #[test]
     fn cancel_effect() {
-        let store = make_store();
         let instance_id = "cancel_test";
+        let store = make_store(instance_id);
         store
             .create_effect_record(&sample_effect("eff_cancel", instance_id))
             .unwrap();
@@ -261,8 +278,8 @@ mod tests {
 
     #[test]
     fn get_pending_effects() {
-        let store = make_store();
         let instance_id = "pending_test";
+        let store = make_store(instance_id);
 
         store
             .create_effect_record(&sample_effect("e1", instance_id))

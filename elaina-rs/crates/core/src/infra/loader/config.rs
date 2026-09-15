@@ -317,7 +317,7 @@ pub struct CompanionConfig {
     #[serde(default)]
     pub dialogue: CompanionDialogueConfig,
     /// Preload the configured character voice during normal application boot.
-    #[serde(default = "default_true_bool")]
+    #[serde(default)]
     pub prewarm_tts: bool,
 }
 
@@ -348,7 +348,7 @@ impl Default for CompanionConfig {
             tts_cross_engine_fallback: true,
             mascot_render_scale: default_mascot_render_scale(),
             dialogue: CompanionDialogueConfig::default(),
-            prewarm_tts: true,
+            prewarm_tts: false,
         }
     }
 }
@@ -585,28 +585,18 @@ pub struct AgentMemoryConfig {
     /// Maximum number of entries before LRU eviction (default 1000).
     #[serde(default = "default_memory_max_entries")]
     pub max_entries: usize,
-
-    /// SQLite database path, relative to project root (default
-    /// "Config/agent_memory.db").
-    #[serde(default = "default_memory_db_path")]
-    pub db_path: String,
 }
 
 impl Default for AgentMemoryConfig {
     fn default() -> Self {
         Self {
             max_entries: default_memory_max_entries(),
-            db_path: default_memory_db_path(),
         }
     }
 }
 
 fn default_memory_max_entries() -> usize {
     1000
-}
-
-fn default_memory_db_path() -> String {
-    "Config/agent_memory.db".into()
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -882,7 +872,7 @@ companion:
   dialogue:
     expansionBias: balanced
     speechLookahead: 2
-  prewarm_tts: true
+  prewarm_tts: false
 
 roleplay:
   director:
@@ -1137,6 +1127,14 @@ mod tests {
         assert_eq!(backup["thinking_mode"].as_str(), Some("disabled"));
         assert_eq!(primary["streaming_tools"].as_bool(), Some(false));
         assert_eq!(backup["streaming_tools"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn local_tts_prewarm_is_opt_in_for_low_memory_boot() {
+        assert!(!CompanionConfig::default().prewarm_tts);
+        let defaults: serde_yaml::Value =
+            serde_yaml::from_str(DEFAULT_SETTING_YAML).expect("embedded settings must parse");
+        assert_eq!(defaults["companion"]["prewarm_tts"].as_bool(), Some(false));
     }
 
     #[test]

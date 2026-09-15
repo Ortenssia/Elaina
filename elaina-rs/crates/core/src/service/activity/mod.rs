@@ -13,7 +13,7 @@ mod tests {
         TransitionOutput, WindowChangeKind, WindowMode,
     };
     use crate::engine::activity::{ActivityService, ProcessActionResult, SeededRandomProvider};
-    use crate::infra::database::sqlite_activity::SqliteActivityRepository;
+    use crate::infra::database::postgres_activity::PostgresActivityRepository;
     use crate::interface::ActivityStore;
     use std::sync::Arc;
 
@@ -76,7 +76,7 @@ mod tests {
 
     fn make_service() -> ActivityService {
         let store: Arc<dyn ActivityStore> =
-            Arc::new(SqliteActivityRepository::new_in_memory().unwrap());
+            Arc::new(PostgresActivityRepository::new_for_tests().unwrap());
         let random: Arc<dyn RandomProvider> = Arc::new(SeededRandomProvider::new(42));
         ActivityService::new(store, random)
     }
@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn replay_produces_same_state() {
         let store: Arc<dyn ActivityStore> =
-            Arc::new(SqliteActivityRepository::new_in_memory().unwrap());
+            Arc::new(PostgresActivityRepository::new_for_tests().unwrap());
         let random: Arc<dyn RandomProvider> = Arc::new(SeededRandomProvider::new(42));
 
         // Create and run activity
@@ -266,7 +266,7 @@ mod tests {
     #[test]
     fn committed_events_are_chained_and_randomness_is_recorded() {
         let store: Arc<dyn ActivityStore> =
-            Arc::new(SqliteActivityRepository::new_in_memory().unwrap());
+            Arc::new(PostgresActivityRepository::new_for_tests().unwrap());
         let random: Arc<dyn RandomProvider> = Arc::new(SeededRandomProvider::new(42));
         let service = ActivityService::new(store.clone(), random);
         let mut engine = service

@@ -20,7 +20,7 @@ A personal desktop AI companion featuring a Live2D mascot, bilingual voice inter
 | **Bilingual Dialogue** | Japanese voice output (TTS) + simplified Chinese subtitles via LLM APIs (DeepSeek, DashScope, OpenAI-compatible). |
 | **Voice Interaction** | Push-to-talk or continuous ASR → LLM → TTS pipeline. |
 | **Vision Awareness** | Periodic desktop screenshot capture for contextual commentary. |
-| **Memory System** | Episodic, semantic, preference, procedural, relationship, and lore layers backed by SQLite. |
+| **Memory System** | Episodic, semantic, preference, procedural, relationship, and reviewed-lore layers backed by native PostgreSQL. |
 | **OS Console** | Operator cockpit: readiness gate, scheduler, task/action queues, memory inspector, TTS services, security audit. |
 
 | 功能 | 说明 |
@@ -29,7 +29,7 @@ A personal desktop AI companion featuring a Live2D mascot, bilingual voice inter
 | **双语对话** | 日文语音输出 + 简体中文字幕，通过 LLM API 驱动。 |
 | **语音交互** | 按键说话或持续录音 → ASR → LLM → TTS 全链路。 |
 | **视觉感知** | 定时截取桌面截图，提供上下文评论。 |
-| **记忆系统** | 情景、语义、偏好、程序、关系和世界书六层记忆，SQLite 持久化。 |
+| **记忆系统** | 情景、语义、偏好、程序、关系和经审核世界书六层记忆，由本机 PostgreSQL 持久化。 |
 | **OS 控制台** | 运维面板：就绪检查、调度器、任务队列、记忆查看、TTS 服务、安全审计。 |
 
 ### Life OS v5 — 生命模拟
@@ -86,7 +86,7 @@ elaina-rs/
         ├── Renderer/    程序化 Live2D 渲染器
         └── components/  MascotCanvas（运动控制、绘制、碰撞检测）
 
-Tool/                   开发者工具 — 角色制作工坊、语音管道、PSD 处理
+Tool/                   开发者工具 — 语音管道、原著解析、世界书待审稿、PSD 处理
 ```
 
 All communication goes through a **versioned object protocol**: `AppCommand` → `SecurityGuard` → `dispatch` → `CommandHandler` → `ObjectEvent`.
@@ -101,6 +101,7 @@ All communication goes through a **versioned object protocol**: `AppCommand` →
 
 - [Rust](https://rustup.rs) 1.80+
 - [Node.js](https://nodejs.org) 20+
+- Native PostgreSQL 18 with a local application database
 - API keys for at least one LLM provider (DeepSeek, DashScope, or any OpenAI-compatible endpoint)
 
 ### 1. Clone & Install / 克隆并安装
@@ -124,7 +125,18 @@ MAINMODELAPI_API_KEY="sk-your-key-here"
 
 MULTIMODELAPI_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
 MULTIMODELAPI_API_KEY="sk-your-key-here"
+
+ELAINA_DATABASE_URL="postgresql://elaina_app:replace-me@127.0.0.1:5432/elaina"
 ```
+
+PostgreSQL installation remains user-managed. After installing it locally,
+run `Tool/postgres/initialize.ps1` once to create the project role/database and
+write the ignored local connection URL. Use `Tool/postgres/health.ps1` for a
+non-mutating readiness check.
+
+PostgreSQL 由用户在本机管理。安装完成后运行一次
+`Tool/postgres/initialize.ps1` 创建项目角色与数据库；
+`Tool/postgres/health.ps1` 用于只读健康检查。
 
 On first launch the app auto-generates `Config/setting.yaml` with `${ENV_VAR}` references — no manual config file editing needed.
 
@@ -224,6 +236,7 @@ All runtime settings live in `Config/setting.yaml` (auto-generated on first run)
 | `MAINMODELAPI_API_KEY` | 主推理模型 API key |
 | `MULTIMODELAPI_BASE_URL` | 视觉/多模态/ASR 模型端点 |
 | `MULTIMODELAPI_API_KEY` | 视觉/多模态/ASR 模型 API key |
+| `ELAINA_DATABASE_URL` | 本机 PostgreSQL 应用角色连接（必填） |
 
 ### Optional / 可选配置
 

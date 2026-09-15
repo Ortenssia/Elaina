@@ -29,10 +29,10 @@ export type RuntimeSnapshotAction =
   | { type: "set_tts_service_busy"; ttsServiceBusy: string | null };
 
 const intimacyLevelDescription = (intimacy: number) => {
-  if (intimacy <= 15.0) return "冷淡、带刺的戒备关系";
-  if (intimacy <= 50.0) return "正常的毒舌吐槽、冷静旁观的旅行者";
-  if (intimacy <= 85.0) return "亲切的朋友、偶尔毒舌的傲娇学姐";
-  return "极其温柔甜美、托付一生的旅伴";
+  if (intimacy <= 15.0) return "尚未建立稳定默契";
+  if (intimacy <= 50.0) return "已有基本熟悉感的同行者";
+  if (intimacy <= 85.0) return "相互熟悉、可以坦诚交流的旅伴";
+  return "深度信任、仍保有彼此边界的长期旅伴";
 };
 
 export const createRuntimeSnapshot = (): RuntimeSnapshot => ({

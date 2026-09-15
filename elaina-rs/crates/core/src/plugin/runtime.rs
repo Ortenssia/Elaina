@@ -145,7 +145,8 @@ fn claim_registry_id(claims: &mut HashMap<String, String>, id: &str, owner: &str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
+    use crate::infra::database::postgres_activity::PostgresActivityRepository;
+    use crate::infra::database::postgres_memory::PostgresMemoryRepository;
     use crate::infra::loader::config::RuntimeConfig;
     use crate::infra::vfs::VfsMount;
     use crate::interface::command::{AppCommand, CommandKind, CommandResult};
@@ -276,13 +277,15 @@ capabilities:
         .unwrap();
 
         let (event_bus, _rx) = crate::interface::bus::EventBus::new(16);
-        let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
+        let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
+        let activity_store = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
         let runtime = AppRuntime::new_with_root(
             RuntimeConfig::default(),
             repo,
             event_bus,
             Arc::new(VfsMount::new()),
             &root,
+            activity_store,
         );
         let discovered = scan_plugins(&root).unwrap();
         assert_eq!(discovered.len(), 1);
@@ -327,7 +330,7 @@ capabilities:
         assert!(audit.iter().any(|entry| {
             entry["source"] == "plugin.echo"
                 && entry["target"] == "capability.plugin.echo.camera_capture"
-                && entry["allowed"] == 1
+                && entry["allowed"] == true
         }));
     }
 

@@ -1,6 +1,7 @@
 use super::*;
 use crate::domain::task::TaskStatus;
-use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
+use crate::infra::database::postgres_activity::PostgresActivityRepository;
+use crate::infra::database::postgres_memory::PostgresMemoryRepository;
 use crate::infra::loader::config::RuntimeConfig;
 use crate::interface::command::{AppCommand, CommandKind, CommandResult};
 use crate::interface::event_types::AppEvent;
@@ -307,13 +308,38 @@ fn test_runtime_at(
     root: &std::path::Path,
 ) -> (Arc<AppRuntime>, tokio::sync::broadcast::Receiver<AppEvent>) {
     let (event_bus, rx) = EventBus::new(16);
-    let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
+    let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
+    let activity_store = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
     let runtime = Arc::new(AppRuntime::new_with_root(
         RuntimeConfig::default(),
         repo,
         event_bus,
         Arc::new(crate::infra::vfs::VfsMount::new()),
         root,
+        activity_store,
+    ));
+    runtime
+        .scheduler
+        .set_enabled("idle_proactive_greeting", true);
+    (runtime, rx)
+}
+
+fn restart_runtime_at(
+    root: &std::path::Path,
+    previous: Arc<AppRuntime>,
+) -> (Arc<AppRuntime>, tokio::sync::broadcast::Receiver<AppEvent>) {
+    let repo = previous.repo.clone();
+    let activity_store = previous.activity_store.clone();
+    drop(previous);
+
+    let (event_bus, rx) = EventBus::new(16);
+    let runtime = Arc::new(AppRuntime::new_with_root(
+        RuntimeConfig::default(),
+        repo,
+        event_bus,
+        Arc::new(crate::infra::vfs::VfsMount::new()),
+        root,
+        activity_store,
     ));
     runtime
         .scheduler
@@ -403,13 +429,15 @@ fn diary_schedule_uses_retryable_queue_without_marking_completion_early() {
         crate::interface::new_protocol_id("root")
     ));
     let (event_bus, _rx) = EventBus::new(16);
-    let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
+    let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
+    let activity_store = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
     let runtime = Arc::new(AppRuntime::new_with_root(
         RuntimeConfig::default(),
         repo,
         event_bus,
         Arc::new(crate::infra::vfs::VfsMount::new()),
         &root,
+        activity_store,
     ));
     runtime.lumos.write().unwrap().config.diary_generation_hour = 0;
 
@@ -460,13 +488,15 @@ fn startup_lumos_tick_defers_diary_generation_until_interval() {
         crate::interface::new_protocol_id("root")
     ));
     let (event_bus, _rx) = EventBus::new(16);
-    let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
+    let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
+    let activity_store = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
     let runtime = Arc::new(AppRuntime::new_with_root(
         RuntimeConfig::default(),
         repo,
         event_bus,
         Arc::new(crate::infra::vfs::VfsMount::new()),
         &root,
+        activity_store,
     ));
     runtime.lumos.write().unwrap().config.diary_generation_hour = 0;
 
@@ -731,9 +761,7 @@ async fn reset_life_state_requires_backend_confirmation_and_persists() {
         .await
         .unwrap();
     assert!(accepted.ok);
-    drop(runtime);
-
-    let (restored, _rx) = test_runtime_at(&root);
+    let (restored, _rx) = restart_runtime_at(&root, runtime);
     assert_eq!(restored.lumos.read().unwrap().state.tick_count, 0);
 }
 
@@ -987,6 +1015,32 @@ fn seed_single_life_intent(runtime: &AppRuntime) -> crate::domain::life::intent:
 }
 
 #[test]
+fn low_memory_wake_selects_a_persisted_queued_life_intent() {
+    let (runtime, _rx) = test_runtime();
+    let intent = seed_single_life_intent(&runtime);
+    runtime.enqueue_life_intents(vec![intent.clone()]);
+
+    let (intent_id, plan_id) = runtime
+        .queued_life_intent_for_wake()
+        .expect("queued autonomous intent should remain resumable while the UI sleeps");
+
+    assert_eq!(intent_id, intent.id);
+    assert!(!plan_id.trim().is_empty());
+    assert_eq!(
+        runtime
+            .lumos
+            .read()
+            .unwrap()
+            .state
+            .intents
+            .active
+            .first()
+            .and_then(|queued| queued.action_plan_id.as_deref()),
+        Some(plan_id.as_str())
+    );
+}
+
+#[test]
 fn expired_queued_life_intent_cancels_unstarted_task_and_plan() {
     let (runtime, _rx) = test_runtime();
     let intent = seed_single_life_intent(&runtime);
@@ -1096,7 +1150,6 @@ fn restart_reconciliation_fails_queued_intent_with_missing_work() {
     let intent_id = intent.id.clone();
     runtime.enqueue_life_intents(vec![intent]);
     drop(runtime);
-
     let (restored, _rx) = test_runtime_at(&root);
     let state = &restored.lumos.read().unwrap().state.intents;
     assert!(state.active.iter().all(|intent| intent.id != intent_id));
@@ -1203,7 +1256,7 @@ async fn dispatch_denied_command_emits_security_audit_failure() {
     assert!(!result.ok);
     let audit_log = runtime.repo.get_security_audit_log(10).unwrap();
     assert_eq!(audit_log.len(), 1);
-    assert_eq!(audit_log[0]["allowed"], 0);
+    assert_eq!(audit_log[0]["allowed"], false);
     assert_eq!(
         result.error.as_ref().map(|error| &error.kind),
         Some(&ProtocolErrorKind::PermissionDenied)
@@ -1454,8 +1507,8 @@ async fn plugin_invoke_custom_capability_without_manifest_flag_requires_grant() 
         .find(|entry| entry["source"] == "plugin.weather")
         .expect("missing nested plugin security audit");
     assert_eq!(entry["target"], "capability.plugin.weather.refresh");
-    assert_eq!(entry["protected"], 1);
-    assert_eq!(entry["allowed"], 0);
+    assert_eq!(entry["protected"], true);
+    assert_eq!(entry["allowed"], false);
 }
 
 #[tokio::test]
@@ -2188,6 +2241,7 @@ async fn runtime_restores_tasks_and_action_plans_from_repo() {
         runtime.event_bus.clone(),
         Arc::new(crate::infra::vfs::VfsMount::new()),
         &restored_root,
+        runtime.activity_store.clone(),
     );
 
     assert!(restored.tasks.get("task_persist").is_some());
@@ -2308,9 +2362,7 @@ async fn runtime_stardust_product_path_is_idempotent_and_restores_after_restart(
         .await
         .unwrap();
     assert_eq!(duplicate.payload["duplicate"], true);
-    drop(runtime);
-
-    let (restored, _rx) = test_runtime_at(&root);
+    let (restored, _rx) = restart_runtime_at(&root, runtime);
     let view = restored
         .handle_command(
             AppCommand::new(
@@ -2423,9 +2475,7 @@ async fn runtime_thorn_ruins_can_pause_resume_finish_and_restore() {
         finished.payload["terminal_result"]["outcome"],
         "expedition_abandoned"
     );
-    drop(runtime);
-
-    let (restored, _rx) = test_runtime_at(&root);
+    let (restored, _rx) = restart_runtime_at(&root, runtime);
     let view = restored
         .handle_command(
             AppCommand::new(
@@ -2569,9 +2619,7 @@ async fn runtime_god_batch_requires_user_confirmation_and_replays_after_restart(
         serde_json::from_str::<serde_json::Value>(&stored.state_payload_json).unwrap(),
         serde_json::json!({"counter": 7, "target": 9})
     );
-    drop(runtime);
-
-    let (restored, _rx) = test_runtime_at(&root);
+    let (restored, _rx) = restart_runtime_at(&root, runtime);
     let view = restored
         .handle_command(
             AppCommand::new(
@@ -2790,9 +2838,7 @@ async fn runtime_stardust_werewolf_is_secret_safe_and_restores_after_restart() {
         .unwrap();
     assert_eq!(day_controllers.payload["status"], "waiting_human");
     assert_eq!(day_controllers.payload["actions_submitted"], 2);
-    drop(runtime);
-
-    let (restored, _rx) = test_runtime_at(&root);
+    let (restored, _rx) = restart_runtime_at(&root, runtime);
     let view = restored
         .handle_command(
             AppCommand::new(
@@ -2920,9 +2966,7 @@ async fn runtime_stardust_werewolf_pauses_and_retries_controller_failure() {
         .unwrap()
         .iter()
         .any(|entry| entry.kind == "activity_controller_fault"));
-    drop(runtime);
-
-    let (restored, _rx) = test_runtime_at(&root);
+    let (restored, _rx) = restart_runtime_at(&root, runtime);
     let restored_view = restored
         .handle_command(
             AppCommand::new(
@@ -3031,9 +3075,7 @@ async fn runtime_stardust_werewolf_random_role_persists_after_restart() {
             .cartridge_id,
         resolved_cartridge_id
     );
-    drop(runtime);
-
-    let (restored, _rx) = test_runtime_at(&root);
+    let (restored, _rx) = restart_runtime_at(&root, runtime);
     let view = restored
         .handle_command(
             AppCommand::new(

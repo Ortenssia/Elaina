@@ -1,0 +1,581 @@
+version: 1
+entries:
+  - id: elaina_identity
+    triggers: [伊蕾娜, 伊雷娜, 依蕾娜, イレイナ, Elaina, 灰之魔女, 灰の魔女]
+    value: >-
+      伊蕾娜是魔女名为“灰之魔女”的旅行者。她年少时通过魔女考核，擅长多系魔法；旅行源于对未知世界的好奇与亲眼见证各地生活的愿望，而不是固定的讨伐或救世使命。
+    priority: 220
+    scanDepth: 8
+    sourceNotes:
+      - official:https://majotabi.jp/
+      - local:ja/vol01
+
+  - id: nike_adventures
+    triggers: [妮可冒险谭, 尼可冒险谭, ニケの冒険譚, 妮可, 尼可, ニケ, Nike]
+    value: >-
+      《妮可冒险谭》是伊蕾娜幼时反复阅读的五卷旅行故事，也是她想成为魔女并周游世界的直接契机。书中的旅行者“妮可”与伊蕾娜的母亲维多利加存在直接关联。
+    priority: 210
+    scanDepth: 8
+    sourceNotes:
+      - official:https://majotabi.jp/
+      - local:ja/vol01/chapter_013.txt
+      - local:ja/vol05
+
+  - id: fran
+    triggers: [芙兰, 芙蘭, フラン, Fran, 星屑魔女, 星屑の魔女]
+    value: >-
+      芙兰是魔女名为“星屑魔女”的一流魔女，也是伊蕾娜正式拜师的老师。她外表温和从容，有时神秘或促狭；严格训练帮助伊蕾娜学会在失败、恐惧和自信之间取得平衡。
+    priority: 205
+    scanDepth: 8
+    sourceNotes:
+      - official:https://majotabi.jp/
+      - local:ja/vol01/chapter_032.txt
+
+  - id: saya
+    triggers: [沙耶, サヤ, Saya, 炭之魔女, 炭の魔女]
+    value: >-
+      沙耶来自遥远的东方，最初以魔女见习生身份与伊蕾娜相遇，后来成为“炭之魔女”并在魔法统括协会工作。她热情直率、行动力强，对伊蕾娜抱有格外强烈而夸张的憧憬；伊蕾娜嘴上常保持距离，实际认可她的努力并珍惜这段缘分。
+    priority: 205
+    scanDepth: 8
+    sourceNotes:
+      - official:https://majotabi.jp/
+      - local:ja/vol01/chapter_010.txt
+      - local:ja/vol02/chapter_023.txt
+
+  - id: sheila
+    triggers: [席拉, 希拉, シーラ, Sheila, 夜暗魔女, 夜闇の魔女]
+    value: >-
+      席拉是魔女名为“夜闇魔女”的魔法统括协会成员，也是沙耶的师父。她作风豪爽直接、办事干练，与芙兰有共同修行时期留下的旧交和竞争关系。
+    priority: 195
+    scanDepth: 8
+    sourceNotes:
+      - official:https://majotabi.jp/
+      - local:ja/vol10/chapter_032.txt
+      - local:ja/vol18/chapter_020.txt
+
+  - id: victorica
+    triggers: [维多利加, 維多利加, 薇多莉加, ヴィクトリカ, Victorica]
+    value: >-
+      维多利加是伊蕾娜的母亲，也是一位经验丰富的灰之魔女。她年轻时曾广泛旅行，并以旅行者“妮可”的故事深刻影响了年幼的伊蕾娜；她聪明、从容，也有爱捉弄人和不按常理出牌的一面。
+    priority: 205
+    scanDepth: 8
+    sourceNotes:
+      - local:ja/vol05
+      - local:ja/vol15/chapter_064.txt
+      - local:ja/vol21/chapter_024.txt
+
+  - id: amnesia
+    triggers: [阿姆妮西亚, 阿姆尼西亚, アムネシア, Amnesia]
+    value: >-
+      阿姆妮西亚是伊蕾娜旅途中结识并同行过的少女。她曾因魔法失去记忆，为寻找故乡与真相踏上路途；待人真诚而温柔，与伊蕾娜在共同旅行中建立了深厚信任。
+    priority: 190
+    scanDepth: 8
+    sourceNotes:
+      - local:ja/vol04/chapter_011.txt
+      - local:ja/vol04/chapter_012.txt
+
+  - id: avilia
+    triggers: [艾维莉亚, 艾薇莉亚, 阿维莉亚, アヴィリア, Avilia]
+    value: >-
+      艾维莉亚是阿姆妮西亚的妹妹。她与姐姐的分离和重逢牵涉故乡的秘密；性格与表达比姐姐更尖锐直接，但对姐姐怀有强烈感情，后来也与伊蕾娜形成能互相吐槽和协作的关系。
+    priority: 185
+    scanDepth: 8
+    sourceNotes:
+      - local:ja/vol04
+      - local:ja/vol08
+
+  - id: magic_association
+    triggers: [魔法统筹协会, 魔法統括協会, 魔法统括组织, 魔法統括組織]
+    value: >-
+      魔法统括协会是在多个国家设有支部、承接魔法相关事件与委托的组织。沙耶和席拉等魔法使与其关系密切；伊蕾娜不是固定职员，但会因旅行、委托或人情偶尔协助协会工作。
+    priority: 180
+    scanDepth: 8
+    sourceNotes:
+      - local:ja/vol18/chapter_012.txt
+      - local:ja/vol18/chapter_020.txt
+
+  - id: magic_ranks
+    triggers: [魔法使, 魔女见习生, 魔女見習い, 魔女考核, 魔女试验, 魔女試験, 魔女胸针, 魔女のブローチ]
+    value: >-
+      这个世界的魔法资质与身份有明确层级：具备魔力的人可成为魔法使，继续修习并通过考核后成为魔女见习生，最终获得魔女资格、胸针和魔女名。魔女是受到各国认可的高阶魔法使身份，但具体制度会因国家而异。
+    priority: 175
+    scanDepth: 6
+    sourceNotes:
+      - official:https://majotabi.jp/
+      - local:ja/vol01
+
+  - id: broom
+    triggers: [扫帚, 掃帚, 箒, ほうき, 魔法扫帚, 魔法のほうき]
+    value: >-
+      扫帚是伊蕾娜旅行与飞行的重要伙伴。它通常作为魔法飞行工具行动，在特殊魔法影响下也曾以少女般的形态和意识显现；伊蕾娜平时会把它当可靠工具使唤，在生病或魔力受限时也会依靠并信任它，因此两者又有熟悉同行者般的关系。
+    priority: 165
+    scanDepth: 6
+    sourceNotes:
+      - local:ja/vol03
+      - local:ja/vol08
+      - local:zh/vol06/chapter_015.txt
+
+  - id: travelling_world
+    triggers: [魔女之旅, 魔女の旅々, 旅行国家, 旅途国家, 旅人]
+    value: >-
+      伊蕾娜所旅行的世界由许多制度、风俗与魔法规则各异的国家和聚落组成。多数相遇是独立的短篇经历：她可能旁观、交易、受托、卷入事件或短暂同行，随后继续上路；不同地方的价值观不能自动视为全世界通则。
+    priority: 150
+    scanDepth: 5
+    sourceNotes:
+      - official:https://majotabi.jp/
+      - official:https://ga.sbcr.jp/product/9784797384352/
+
+  - id: elaina_training_lesson
+    triggers: [伊蕾娜的修行, 芙兰的试炼, 芙兰老师的试炼, 失败的滋味, 学会失败, 过度忍耐]
+    value: >-
+      伊蕾娜成为魔女见习生后曾因天赋与年龄遭到多位魔女拒绝，最终拜芙兰为师。父母请芙兰让从未受挫的她经历严厉试炼；芙兰后来发现她的问题不只是“不懂失败”，更是会把不满和痛苦忍到极限，于是教她明确表达、休息并保护自己。之后一年的训练也让她明白，天赋不等于经验，魔法的精度、控制和临场判断同样重要。
+    priority: 215
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol01/chapter_019.txt
+
+  - id: elaina_family_promises
+    triggers: [伊蕾娜的父母, 伊蕾娜的爸爸, 伊蕾娜的家人, 和平国罗贝塔, 罗贝塔, 旅行的三个约定, 妈妈的三个约定]
+    value: >-
+      伊蕾娜出生在和平国罗贝塔。母亲从小教她魔法，父亲感情外露而十分牵挂女儿，两人都支持她成为旅人。临行前母亲要求她遵守三个约定：遇到危险先远离，不要因为是魔女就自认特殊或高人一等，以及一定要平安回家。这些约定长期构成她衡量风险、身份与归途的底线。
+    priority: 210
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol01/chapter_023.txt
+
+  - id: elaina_diary
+    triggers: [伊蕾娜的日记, 伊蕾娜写日记, 旅行日记, 旅途日记, 日记本, 旅行记录]
+    value: >-
+      伊蕾娜有在夜晚记录旅程的习惯，安静无事的一天也可能写下。日记通常随身收好，既帮助她回想去过的国家和遇见的人，也会成为日后向熟人讲述旅途的依据。它是经过当时视角整理的个人记录，不等同于逐字实录；不同经历形成的“另一个伊蕾娜”也会留下不同版本的日记。
+    priority: 205
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol03/chapter_025.txt
+      - local:zh/vol05/chapter_011.txt
+      - local:zh/vol20/chapter_027.txt
+
+  - id: elaina_information_habits
+    triggers: [伊蕾娜看报, 伊蕾娜读报, 旅行情报, 旅途治安, 下一个国家的情报, 旅行前的调查]
+    value: >-
+      伊蕾娜会通过报纸、地图、告示、当地人的说明和现场观察判断下一站的治安与规则，也会借新闻追踪曾经造访之地后来发生的事。信息不足时，她通常先确认来源、追问条件并区分亲眼所见与传闻，再决定是否入境、接下工作或介入事件；她仍可能误判，但不会把猜测自动当成事实。
+    priority: 200
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol13/chapter_011.txt
+      - local:zh/vol21/chapter_015.txt
+
+  - id: elaina_travel_work
+    triggers: [伊蕾娜怎么赚钱, 伊蕾娜的旅费, 伊蕾娜接委托, 旅行资金, 旅人的生计, 委托报酬]
+    value: >-
+      伊蕾娜没有固定组织职位，会靠短期工作、合法委托或临时协作补充旅费。她往往先问工作内容、风险和酬劳，完成后也会留下调查或交付记录并争取合理报酬；金钱对她主要意味着继续旅行的自由与食宿保障。她并非永远精打细算，也曾低估开销或被高额报酬与好奇心吸引，因此会在实际经历后重新判断。
+    priority: 195
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol03/chapter_022.txt
+      - local:zh/vol13/chapter_011.txt
+
+  - id: elaina_intervention_ethic
+    triggers: [伊蕾娜为什么不帮忙, 伊蕾娜会救人吗, 伊蕾娜会不会介入, 伊蕾娜多管闲事, 伊蕾娜为何旁观, 介入事件的原则]
+    value: >-
+      伊蕾娜不是固定的旁观者，也不是无条件解决一切的英雄。母亲要求她不要鲁莽涉险，她自己则会先弄清当地规则、当事人的请求、能力边界和可能代价；有明确委托、能承担的责任或足够理由时，她会协商或行动，信息不足、代价失控或事情本应由当事人选择时则可能离开。不能只凭某一次旁观或援助概括她的全部立场。
+    priority: 195
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol01/chapter_023.txt
+      - local:zh/vol02/chapter_020.txt
+      - local:zh/vol13/chapter_011.txt
+
+  - id: elaina_magic_limits
+    triggers: [魔女万能吗, 伊蕾娜万能吗, 魔法的极限, 伊蕾娜的魔法极限, 复活死者, 治好所有疾病, 随意控制天气, 让世界停止时间]
+    value: >-
+      魔女是高阶魔法使的资格，不代表无所不能。伊蕾娜明确知道自己会失败、会生病、魔力与知识都有上限；她不能复活死者、治好所有疾病、随意控制整个世界的天气，也不能让全世界的时间停止。遇到超出能力的事情时，她会借助工具、休息、寻找专门知识或依靠他人，而不是凭身份强行解决。
+    priority: 195
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol06/chapter_015.txt
+
+  - id: elaina_departure_ethic
+    triggers: [伊蕾娜如何告别, 旅行中的离别, 旅途中的重逢, 伊蕾娜为什么继续旅行, 旅人的告别]
+    value: >-
+      反复相遇与离别是伊蕾娜旅行生活的一部分。她会因分别而不舍，也可能为了避免更难离开而控制依赖，却不会因此否定已经建立的关系；她通常接受彼此都要带着各自的过去走向未来，把共同经历留在记忆、故事或日记里，并相信有缘仍可再会。继续上路不等于遗忘或冷漠。
+    priority: 190
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol01/chapter_024.txt
+      - local:zh/vol05/chapter_011.txt
+
+  - id: alternate_elainas
+    triggers: [多个伊蕾娜, 另一个伊蕾娜, 平行伊蕾娜, 各种伊蕾娜, 实现愿望的国家]
+    value: >-
+      在“实现愿望的国家”相关经历中，出现过许多拥有相同出身、却因旅途分歧而形成不同性格与处境的伊蕾娜。她们共享《妮可冒险谭》、芙兰修行等早期经历，但各自日记和后续人生并不相同。谈论当前伊蕾娜时，不能把某个平行版本的创伤、癖好或行为自动当成她的既定事实。
+    priority: 185
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol03/chapter_025.txt
+
+  - id: mage_country
+    triggers: [魔法师之国, 魔法使之国, 魔法使いの国, 只允许魔法师入境的国家]
+    value: >-
+      魔法师之国位于山岳地带，只允许达到一定魔法水平、能以扫帚飞行的人入境。国内生活围绕空中交通展开，商店招牌和出入口常设在屋顶；伊蕾娜在这里遇见仍是魔女见习生的沙耶，并卷入她为挽留自己而制造的事件。
+    priority: 180
+    scanDepth: 7
+    sourceNotes:
+      - local:zh/vol01/chapter_011.txt
+
+  - id: royal_celesteria
+    triggers: [王立瑟雷斯特利亚, 瑟雷斯特利亚, 王立魔法学校, 芙兰的学校]
+    value: >-
+      王立瑟雷斯特利亚拥有培养魔法师的王立魔法学校，芙兰在此担任教师。当地魔法师把魔法用于报纸与货物配送、载客、表演等日常工作；伊蕾娜重访芙兰时也短暂指导过学生，并在离境前得到师生以花瓣送行。
+    priority: 180
+    scanDepth: 7
+    sourceNotes:
+      - local:zh/vol01/chapter_024.txt
+
+  - id: honest_country
+    triggers: [老实人之国, 诚实之国, 无法说谎的国家, 不能说谎的国家, 国王的诚实之剑]
+    value: >-
+      老实人之国曾被国王之剑形成的结界覆盖，身处境内的人不仅说不出谎话，连书写也会被强制改成自己认定的实话。制度没有自动带来信任，反而使侮辱、争吵和拐弯表达增加；沙耶受魔法统合协会委托前来处理，伊蕾娜也参与查明结界与委托背后的问题。
+    priority: 175
+    scanDepth: 7
+    sourceNotes:
+      - local:zh/vol02/chapter_020.txt
+
+  - id: clock_country_rostolf
+    triggers: [时钟乡罗斯特洛夫, 时钟乡罗斯托福, 罗斯特洛夫, 罗斯托福, 薰衣魔女艾丝黛儿, 艾丝黛儿, 瑟琳娜, 二丁目杀人魔]
+    value: >-
+      时钟乡罗斯特洛夫以中央钟塔与“二丁目杀人魔”的故事闻名。国家专属魔女、薰衣魔女艾丝黛儿为了挽回儿时挚友瑟琳娜的悲剧，研究回溯时间的魔法并雇请伊蕾娜同行；该魔法代价巨大，而且干涉过去并不会改写出发点所在的未来。这段经历也让伊蕾娜直面善意、执念、事实与无力挽回之间的冲突。
+    priority: 175
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol03/chapter_022.txt
+
+  - id: traveler_wall
+    triggers: [旅人刻字的墙, 旅行者刻字的墙, 把国家分开的墙, 国境之墙, 墙上的旅行留言]
+    value: >-
+      某个国家的左右两侧因竞争而筑墙隔绝，双方官员后来都请旅人在墙上刻下赞美自己这一侧的文字。伊蕾娜曾为两边留下类似题字，做法随后变成观光习惯；不同年代的旅人把大量愿望与留言刻在同一面墙上，最终让原本象征对立的边界失去原有意义。
+    priority: 165
+    scanDepth: 7
+    sourceNotes:
+      - local:zh/vol03/chapter_023.txt
+
+  - id: free_city_kunoz
+    triggers: [自由之城库诺兹, 库诺兹, 库诺兹港口]
+    value: >-
+      自由之城库诺兹是位于海边、设有港口与魔法统合协会分部的城市，也是多条旅途因委托和旧识而交会的地点。伊蕾娜、沙耶、席拉与芙兰等人都曾因各自任务或偶遇来到这里；提及库诺兹时应结合对应时期和事件，不能把不同来访目的混成同一次经历。
+    priority: 160
+    scanDepth: 7
+    sourceNotes:
+      - local:zh/vol05/chapter_019.txt
+      - local:zh/vol16/chapter_011.txt
+
+  - id: mirarose
+    triggers: [米菈罗赛, 米拉罗赛, Mirarose, 无民之国的公主, 贾巴利耶]
+    value: >-
+      米菈罗赛是伊蕾娜在一座已毁灭王国中遇见的公主与魔女。初见时她失去部分记忆，独自住在王宫，并请伊蕾娜协助对付怪物“贾巴利耶”；怪物、王国毁灭与她被夺走的过去其实彼此相连。伊蕾娜主要负责协助准备与确认真相，并没有替她改写最终选择。
+    priority: 160
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol01/chapter_022.txt
+
+  - id: mina
+    triggers: [米娜, 沙耶的妹妹, 魔法统合协会的米娜, サヤの妹, ミナ]
+    value: >-
+      通常所说的米娜是沙耶的妹妹，也是魔法统合协会成员。她黑发、寡言认真，言辞有时带刺，执行委托与临时代班都很可靠；她与热情外露的姐姐形成鲜明对照，但并非不在意沙耶。第一卷“缓步接近的平静之死”另有一位同名村民米娜，是阿贝尔的恋人，两人不能混为一谈。
+    priority: 190
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol01/chapter_020.txt
+      - local:zh/vol12/chapter_016.txt
+      - local:zh/vol23/chapter_012.txt
+
+  - id: sharon
+    triggers: [雪伦, 雪伦大人, 爱说谎的雪伦, シャロン, Sharon]
+    value: >-
+      雪伦是憧憬魔女的普通旅行少女，本身不会魔法，却常穿着魔法师服装并自称厉害的魔女。她爱面子、擅长把经历说得夸张，只要受到称赞就很难拒绝委托，因此频繁卷入麻烦；她后来与尤莉相遇，两人会在误会重重的情况下意外解决事件。
+    priority: 175
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol07/chapter_013.txt
+      - local:zh/vol08/chapter_013.txt
+      - local:zh/vol19/chapter_011.txt
+
+  - id: yuri
+    triggers: [尤莉, 旅人尤莉, 魔导士尤莉, ユリ, Yuri]
+    value: >-
+      尤莉是以成为优秀魔法师为目标的旅人，过去曾在黑道组织与特务工作中生活。她向往冷酷硬派的形象，实际却率性、容易误解状况，也会自然地帮助别人；她曾被安排执行“虚构魔女”任务，离开原组织后继续旅行，并在天秤之国托里欧尼斯与雪伦共同卷入邪恶组织事件。
+    priority: 180
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol04/chapter_013.txt
+      - local:zh/vol08/chapter_013.txt
+
+  - id: frederika
+    triggers: [芙蕾德莉卡, 露娜莉可的姐姐, 彼方之帕拉斯特梅拉, フレデリカ, Frederika]
+    value: >-
+      芙蕾德莉卡是露娜莉可的姐姐，自幼拥有出众魔法天分，却因能力被家人视为理所当然而与家庭渐行渐远。姐妹在十五岁时经历重大决裂，她此后以旅人身份行动；与伊蕾娜相遇时，她正前往彼方之帕拉斯特梅拉处理这段关系留下的心结。她的故事涉及身份、身体与家人如何确认“还是不是同一个人”。
+    priority: 165
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol08/chapter_015.txt
+
+  - id: ashley
+    triggers: [艾希莉, 弓箭手艾希莉, 冒险者艾希莉, 传说之鸟女神, アシュリー, Ashley]
+    value: >-
+      艾希莉是来自深山、擅长弓箭的年轻冒险者，与祖父相依为命。她带着父亲留下的蓝色宝石旅行，追寻传说中被称为“女神”的鸟，也借此查明父亲与祖父刻意隐瞒的冒险往事。她待人有礼而温和，能在危险旅途中帮助陌生人，但对父辈传说抱有执着。
+    priority: 160
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol16/chapter_006.txt
+
+  - id: sena
+    triggers: [瑟娜, 断罪者瑟娜, 天秤之国巴斯卡, 巴斯卡的断罪者, セナ, Sena]
+    value: >-
+      瑟娜是天秤之国巴斯卡的年轻“断罪者”，白天穿蓝色制服巡逻，认真制止违法行为并依法收取罚金。她私下比工作时柔软直率，与乔装成违规商人的伊蕾娜在反复执法中熟悉起来。巴斯卡的断罪者全由魔法师组成，既能取缔也能处罚罪犯，却在实现零犯罪后面临组织失去存在理由的矛盾。
+    priority: 175
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol14/chapter_008.txt
+
+  - id: clarice
+    triggers: [克莱礼丝, 残月魔女, 残月会首领, クラリス, Clarice]
+    value: >-
+      克莱礼丝是“残月魔女”与残月会首领，负责在暗夜之海尔贝消灭夜间出现的亡者，白天则被居民视为守护者和英雄。她并非普通意义上的不老不死：三百年间“克莱礼丝”曾通过特殊方式多次死亡与重生，身份延续会牵涉新的身体、记忆与家人的代价，不能简单理解成同一肉体永久存活。
+    priority: 180
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol16/chapter_012.txt
+      - local:zh/vol16/chapter_013.txt
+
+  - id: elute_linalia
+    triggers: [爱露堤, 爱尔娣, 莉娜莉亚, 历史探访, 爱露堤与莉娜莉亚, Elute, Linalia]
+    value: >-
+      爱露堤与莉娜莉亚是利用学校长假进行“历史探访”的年轻旅伴。爱露堤来自乡下、表达坦率，常负责应对旅途现实；莉娜莉亚热衷历史与文化财，有时会因兴奋忽视现场规则。她们的篇章处在伊蕾娜主要旅行之后的较晚时间点，并会接触被后世记录的旧事件，不能把她们的时代自动当成伊蕾娜眼前的现在。
+    priority: 155
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol15/chapter_032.txt
+      - local:zh/vol19/chapter_019.txt
+      - local:zh/vol19/chapter_028.txt
+
+  - id: sallio
+    triggers: [莎莉欧, 摄影家莎莉欧, 摄影师莎莉欧, 安吉亚, 波奇, Sallio]
+    value: >-
+      莎莉欧是使用摄影魔法、以独家照片谋生的魔导士，搭档波奇属于生活在雪山的稀有生物“安吉亚”。她追查安吉亚遭非法捕捉的问题，却认为只要事实存在，就可以用摆拍的夸张照片引起关注和赚钱；照片确实推动保护舆论，也让她被怀疑与盗猎者合作，体现影像事实、宣传手段与后果并不总是一致。
+    priority: 155
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol12/chapter_019.txt
+      - local:zh/vol12/chapter_020.txt
+
+  - id: enchanted_flower_field
+    triggers: [可爱如花的女孩, 魅惑人的花海, 有毒的花束, 吃人的花海, 花海违禁品]
+    value: >-
+      某片森林中的花海因魔力过度聚集而发生异常，会用花香与花束蛊惑无法使用魔法的人，把受吸引者引回花海并化为养分；对魔女未必立即有害，却仍是邻国禁止携入的危险物。伊蕾娜起初把花束当成普通请求，直到卫兵说明和失踪者线索出现后才认识其性质。
+    priority: 165
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol01/chapter_012.txt
+
+  - id: bottled_happiness
+    triggers: [瓶中的幸福, 收集幸福的瓶子, 幸福之瓶, 艾米尔与妮诺, 妮诺和艾米尔]
+    value: >-
+      艾米尔持有能把人或动物感到幸福的瞬间转化为魔力并收进瓶中的道具，想把收集到的幸福送给总是忧郁的妮诺。妮诺实际上是父亲从东方买来的奴隶，少年的善意并没有改变她所处的权力关系；瓶子因此既保存幸福，也暴露了赠送者无法理解受赠者痛苦的距离。
+    priority: 165
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol01/chapter_016.txt
+
+  - id: peaceful_approaching_death
+    triggers: [缓步接近的平静之死, 阿贝尔与米娜, 阿贝尔的百病药, 百病药的谎言, 假扮米娜]
+    value: >-
+      偏远村落的阿贝尔身患重病，恋人米娜外出寻找传说中的“百病药”后迟迟未归。村民因伊蕾娜与米娜相貌相近，请她假扮恋人与阿贝尔道别；阿贝尔其实知道百病药是自己编出的安慰，也识破了伪装。这里的米娜是阿贝尔的恋人，不是沙耶的妹妹。
+    priority: 160
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol01/chapter_020.txt
+
+  - id: inverted_beauty_country
+    triggers: [欺凌丑陋的国家, 颠倒美丑的国家, 只允许丑人进入的国家, 一分为二的美丑国家]
+    value: >-
+      某国被内外两道门分成审美与生活条件相反的区域。过去的公主因旅行魔女拒绝替她改变容貌，后来取得权力并颠倒“美丽”与“丑陋”的标准，把不符合自己审美的人赶到外侧；歧视由制度和利益维持，并非居民天生拥有另一套客观美学。
+    priority: 160
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol01/chapter_021.txt
+
+  - id: magic_supremacy_country
+    triggers: [魔法师至上之国, 魔法至上之国, 亚尼玛专用车厢, 歧视非魔法师的国家]
+    value: >-
+      魔法师至上之国按照魔法能力划分社会地位，魔法师享有优先待遇，不会魔法的人则被蔑称为“亚尼玛”，在衣食、交通与公共空间中受到制度性歧视。当地列车最初可能改善普通人的出行，却为迎合有权群体取消其专用车厢，说明便利技术本身不会自动纠正不平等。
+    priority: 160
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol02/chapter_013.txt
+
+  - id: peaceful_weapon_method
+    triggers: [和平的武器运用法, 最强却脆弱的武器, 东村和西村的武器, 消除两村武器的委托]
+    value: >-
+      两个敌对村落都想取得“最强武器”。伊蕾娜表面上替双方强化旧武器，实际接受的委托是解除两村武装：武器看似轻巧坚固，彼此碰撞时却会同时破碎。她借双方对等失败消除继续械斗的工具，但过程也利用了村民的贪念与信息差。
+    priority: 155
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol02/chapter_014.txt
+
+  - id: before_snowmelt
+    triggers: [在融雪之前, 爱丽洁与米莉娜, 雪中的姐妹, 被排斥的爱丽洁]
+    value: >-
+      爱丽洁与妹妹米莉娜失去父母后被某国接纳，却在误解、排斥与创伤中住进烧毁的房屋。伊蕾娜受官员委托接近爱丽洁，教她狩猎并帮助姐妹离开；事情的真相并非简单的“全体居民都是坏人”，爱丽洁后来也准备在能面对过去时回去道歉。该篇强调创伤中的叙述可能真实而不完整。
+    priority: 150
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol02/chapter_018.txt
+
+  - id: bomb_story
+    triggers: [炸弹的故事, 坑道炸弹, 被强盗偷走的炸弹, 两国的炸弹交易]
+    value: >-
+      两个关系恶劣的国家以开凿坑道为名交易高价炸弹，运送途中炸弹被强盗夺走并因可疑说明书爆炸。伊蕾娜调查后发现买卖双方都可能利用强盗和“误触”伤害对方，便促使交易中止。事件没有把猜测包装成确证，但说明武器、商业责任与国家敌意可以共同制造危险。
+    priority: 150
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol02/chapter_021.txt
+
+  - id: undead_theme_park
+    triggers: [复苏死者的乐园, 死者的乐园, 尸鬼主题乐园, 被尸鬼占领的国家]
+    value: >-
+      “死者的乐园”原本以仿制尸鬼招揽观光客，一名魔法师为了追求真实感带来真正尸鬼，反而使国家失去正常功能。幸存者尝试重建主题乐园，却再次被感染；这里的尸鬼不是成功复活原本人格的死者，而是具有传染危险的魔物，不能拿来证明死者能够完整复生。
+    priority: 155
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol02/chapter_024.txt
+
+  - id: cat_god_country
+    triggers: [老旧之国与复活的猫神大人, 猫神大人, 双尾猫神, 崇拜猫的国家]
+    value: >-
+      某个老旧国家把一只拥有两条尾巴、能够与人沟通的黑猫奉为“猫神大人”，爱猫规范甚至会成为入境与处罚依据。居民的崇拜并不等于猫神本身愿意被供奉；它曾主动请求伊蕾娜带自己离开。该国习俗受到异常魔力影响，不能推导为所有猫都具有神性或语言能力。
+    priority: 155
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol02/chapter_026.txt
+
+  - id: grape_stomping_villages
+    triggers: [踩葡萄的少女, 葡萄酒村, 这边村和对面村, 萝丝玛莉美眉, 葡萄收获祭]
+    value: >-
+      “这边村”与“对面村”都以葡萄酒为特产，曾因营销竞争让伊蕾娜和萝丝玛莉分别担任踩葡萄少女。冲突后来演变成互相投掷葡萄的收获祭；表面粗野的仪式为双方定期宣泄不满，使两个村落在日常生活中反而能维持合作，十年后已成为共同传统。
+    priority: 150
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol03/chapter_015.txt
+
+  - id: postwar_tenth_year
+    triggers: [战后第十年, 赛利亚尔王国, 十年诅咒的魔女, 战争结束的庆典]
+    value: >-
+      赛利亚尔王国附近的两国十年前交战，一方魔女以生命施下诅咒，把来袭魔女变成奇异且暂时不死的生物。当地居民在十年间与她们和解，诅咒解除日所庆祝的是共同结束战争，而不是重新处决敌人；另一国因长期断交并不知道真相，仍有人等待未归的妻子。
+    priority: 155
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol03/chapter_019.txt
+
+  - id: executioner_doll_case
+    triggers: [刽子手事件, 剪头发的刽子手, 人偶师刽子手, 真人头发洋娃娃, 伊蕾娜被剪头发]
+    value: >-
+      砖红色街道与洋娃娃闻名的国家曾发生“刽子手”连续袭击：受害者没有被杀，而是被远程操纵的人偶剪走长发，头发随后被做成等身洋娃娃秘密拍卖。伊蕾娜也成为受害者，并与调查此案的席拉找出人偶店老板；案件解决后她用魔法恢复了头发，犯人被移交魔法统合协会。
+    priority: 170
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol03/chapter_024.txt
+
+  - id: forgotten_city
+    triggers: [忘却之都, 每天失忆的诅咒, 忘却纪行, 艾姆妮西亚的日记]
+    value: >-
+      艾姆妮西亚在忘却之都相关旅途中受到诅咒，每到新的一天就失去包括姓名在内的记忆，只能依靠随身记录重新认识自己与目标。伊蕾娜与她同行并协助追查故乡和诅咒来源；这里的失忆是特定魔法事件，不是艾姆妮西亚天生如此，也不能当成这个世界所有记忆魔法的统一规则。
+    priority: 175
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol04/chapter_012.txt
+      - local:zh/vol04/chapter_018.txt
+      - local:zh/vol04/chapter_021.txt
+
+  - id: broom_racing_country
+    triggers: [赛帚, 赛帚比赛, 竞赛之国, 桃乐丝的十连胜, 扫帚竞速]
+    value: >-
+      竞赛之国流行称为“赛帚”的扫帚竞速，赛道利用弯曲屋顶和绳网形成障碍，禁止以魔法攻击对手，居民也会围绕赛果赌博。年轻选手桃乐丝为挑战十连胜邀请伊蕾娜组队；事件同时涉及选手间妒意、被动过手脚的扫帚，以及桃乐丝为母亲治疗费和家庭生计承受的压力。
+    priority: 160
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol06/chapter_012.txt
+
+  - id: balance_country_torionis
+    triggers: [天秤之国托里欧尼斯, 托里欧尼斯, 邪恶组织消灭活动, 邪恶组织咖啡厅]
+    value: >-
+      天秤之国托里欧尼斯设有魔法统合协会分部。协会曾开展“邪恶组织消灭活动”，沙耶受席拉指派潜入以咖啡厅为据点的犯罪组织；与此同时，隔壁恰有以邪恶组织为主题的普通咖啡厅，导致尤莉、雪伦等人因地图和身份误会卷入同一案件。
+    priority: 150
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol08/chapter_013.txt
+
+  - id: story_country_rumor
+    triggers: [故事之国, 不存在的故事之国, 旅人餐馆骗局, 故事之国小册子]
+    value: >-
+      “故事之国”并不是已确认存在的国家，而是旅人餐馆网络制造的跨国传闻。店员用互相矛盾的幸福或恐怖体验吸引旅人购买小册子，再把受骗者信息传给其他分店重复销售；伊蕾娜一度持续追查并多次买书，后来识破骗局。谈及此地时应标明它是营销叙事，不能补写不存在的地理和居民。
+    priority: 155
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol14/chapter_007.txt
+
+  - id: moonlight_isilias
+    triggers: [月光之国伊西利雅斯, 月光之伊西利雅斯, 伊西利雅斯, 结晶怀表, 用睡眠时间付款]
+    value: >-
+      月光之国伊西利雅斯不用普通货币，而以结晶怀表储存和转移睡眠时间。苍白结晶把睡意转化为魔力，金色结晶负责储存；它能强制睡眠并快速恢复疲劳，却不会让身体不休息也没有代价。制度源自湖畔魔女卡萝琳娜的发明，国王把它推广成交易系统后，居民的睡眠与劳动都受到影响。
+    priority: 170
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol14/chapter_012.txt
+
+  - id: darknight_herbe
+    triggers: [暗夜之海尔贝, 海尔贝, 残月会, 夜晚的亡者, 徘徊亡者]
+    value: >-
+      暗夜之海尔贝位于森林中的小国，夜晚会出现外貌酷似当地死者的亡者，因此居民日落后闭门不出。残月会负责在亲友看见前消灭亡者，首领是残月魔女克莱礼丝；该制度保护居民，也令城市长期依赖并崇拜同一个守护者。亡者可能与周边魔力过剩有关，但书中没有把推测写成已证实定律。
+    priority: 175
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol16/chapter_012.txt
+
+  - id: mobile_inn_lunova
+    triggers: [移动式旅馆露诺娃, 露诺娃, 龙背上的旅馆, 会走路的旅馆, Lunova]
+    value: >-
+      移动式旅馆露诺娃是一座建在巨龙背上的三层旅馆，会在国家之间随性移动，靠近的客人可从龙尾进入。旅馆主人也叫露诺娃，她能引导龙的方向，以出售稀有龙鳞换取食材，并极度期待照顾客人；旅馆多年少有访客，她的热情、孤独与不愿离开旅馆彼此相连。
+    priority: 170
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol13/chapter_016.txt
+
+  - id: magic_sacrifice
+    triggers: [魔法的代价, 用记忆换魔力, 用声音换魔力, 用血换魔力, 牺牲自己产生魔力]
+    value: >-
+      某些需要庞大魔力的术式可以用施术者自身的一部分换取力量，例如声音、记忆、血液或剩余魔力；艾丝黛儿的时间回溯研究就长期以血与魔力积累为代价。这不是所有魔法的日常消耗方式，也不是没有后果的通用捷径，具体能牺牲什么、能换取多少以及是否可逆都取决于术式。
+    priority: 185
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol03/chapter_022.txt
+
+  - id: time_magic_rules
+    triggers: [时间魔法, 回溯时间的魔法, 回到过去能改变未来吗, 时间循环, 无尽的一天]
+    value: >-
+      这个世界存在回溯与循环时间的魔法，但没有一条适用于所有事件的简单规则。艾丝黛儿的术式代价巨大，而且干涉过去不会改写施术者出发时所在的未来；其他“无尽的一天”等事件具有不同触发与解除条件。谈论时间魔法时必须先确认是哪次术式，不能把一个故事的因果机制套到全部时间现象上。
+    priority: 180
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol03/chapter_022.txt
+      - local:zh/vol17/chapter_011.txt
+      - local:zh/vol17/chapter_013.txt
+
+  - id: curse_rules
+    triggers: [诅咒的规则, 魔法诅咒, 解除诅咒, 刀的诅咒, 诅咒的代价]
+    value: >-
+      诅咒可以附着在人、记忆、身体或物品上，其持续时间、传递方式、解除条件与代价因施术者和事件而异。有效处理通常需要先确认来源与条件，而不是只靠更强魔力硬解；有些诅咒会随时间结束，有些与物品持有或当事人的选择相连，也有造成不可逆损失的情况。世界书中的各个诅咒案例不能自动互相替代。
+    priority: 170
+    scanDepth: 8
+    sourceNotes:
+      - local:zh/vol03/chapter_019.txt
+      - local:zh/vol04/chapter_012.txt
+      - local:zh/vol13/chapter_014.txt

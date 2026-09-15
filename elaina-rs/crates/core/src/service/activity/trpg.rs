@@ -705,13 +705,13 @@ mod tests {
     use super::*;
     use crate::domain::activity::ActionIntent;
     use crate::engine::activity::{ActivityService, ProcessActionResult, ReplayRandomProvider};
-    use crate::infra::database::sqlite_activity::SqliteActivityRepository;
+    use crate::infra::database::postgres_activity::PostgresActivityRepository;
     use crate::interface::ActivityStore;
     use std::sync::Arc;
 
     fn engine_with_roll(id: &str, raw_roll: u64) -> crate::engine::activity::ActivityEngine {
         let store: Arc<dyn ActivityStore> =
-            Arc::new(SqliteActivityRepository::new_in_memory().unwrap());
+            Arc::new(PostgresActivityRepository::new_for_tests().unwrap());
         let random = Arc::new(ReplayRandomProvider::new(vec![
             crate::domain::activity::RandomResult::new(
                 CHECK_RANDOM_NAME,

@@ -361,6 +361,7 @@ mod tests {
         };
         let diagnostics = build_diagnostics_bundle(
             serde_json::json!({ "ready": true }),
+            serde_json::json!({ "migration_count": 1 }),
             std::path::Path::new("Characters/Elaina/World/Runtime/scheduler_state.json"),
             Vec::new(),
             Vec::new(),

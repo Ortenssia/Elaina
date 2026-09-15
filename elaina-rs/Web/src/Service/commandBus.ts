@@ -66,6 +66,19 @@ export interface MemoryInfo {
   counts: MemoryCounts;
 }
 
+export interface MemoryReleaseReport {
+  status: "supported" | "degraded" | "unsupported" | string;
+  before: { working_set_bytes: number | null; private_bytes: number | null };
+  after: { working_set_bytes: number | null; private_bytes: number | null };
+  working_set_reduced_bytes: number | null;
+  embedding_entries_cleared: number;
+  lore_cache_cleared: boolean;
+  tts_services_stopped: number;
+  active_speech_skipped: boolean;
+  actions: string[];
+  limitations: string[];
+}
+
 export interface ClearMemoryPayload {
   dialogue_history: boolean;
   user_facts: boolean;
@@ -934,7 +947,8 @@ export interface DiagnosticsBundle {
   };
   backup_restore: {
     checkpoint_dir: string;
-    sqlite_candidates: string[];
+    database_authority: string;
+    backup_format: string;
     smoke_manifest: string[];
     restore_order: string[];
   };
@@ -1430,6 +1444,9 @@ export const commandBus = {
   getSystemStats: () =>
     invoke<string>("get_system_stats"),
 
+  releaseMemory: () =>
+    invoke<MemoryReleaseReport>("release_memory"),
+
   getSkins: () =>
     dispatchProtocolPayload<SkinCatalog>(
       "runtime.elaina",
@@ -1522,17 +1539,16 @@ export const commandBus = {
       profile,
     }),
 
-  forceState: (intimacy: number | null, mood: string | null) =>
+  forceMood: (mood: string) =>
     dispatchProtocolCommand("runtime.elaina", "state_update", {
       action: "force_state",
-      intimacy,
       mood,
     }).then(() => undefined),
 
-  updateIntimacy: (delta: number) =>
+  recordCompanionInteraction: (interaction: "head" | "body") =>
     dispatchProtocolPayload<number>("runtime.elaina", "state_update", {
-      action: "update_intimacy",
-      delta,
+      action: "record_companion_interaction",
+      interaction,
     }),
 
   getMemoryInfo: () =>
@@ -2209,7 +2225,7 @@ export const commandBus = {
   // ── Social Account Agent ────────────────────────────────────
 
   listSocialAccounts: () =>
-    dispatchProtocolPayload<{ accounts: unknown[] }>("runtime.elaina", "settings_read", {
+    dispatchProtocolPayload<{ accounts: unknown[]; platforms: unknown[] }>("runtime.elaina", "settings_read", {
       scope: "social_accounts",
     }),
 

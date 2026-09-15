@@ -2,7 +2,8 @@
 mod soak_tests {
     use std::sync::Arc;
 
-    use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
+    use crate::infra::database::postgres_activity::PostgresActivityRepository;
+    use crate::infra::database::postgres_memory::PostgresMemoryRepository;
     use crate::infra::loader::bootstrap::bootstrap;
     use crate::infra::loader::config::RuntimeConfig;
     use crate::infra::vfs::VfsMount;
@@ -213,13 +214,15 @@ mod soak_tests {
             "elaina_scheduler_soak_{}",
             crate::interface::new_protocol_id("root")
         ));
-        let repo = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
+        let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
+        let activity_store = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
         let runtime = AppRuntime::new_with_root(
             RuntimeConfig::default(),
             repo,
             event_bus,
             Arc::new(VfsMount::new()),
             &test_root,
+            activity_store,
         );
 
         let tasks_before = runtime.tasks.list().len();

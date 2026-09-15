@@ -171,7 +171,7 @@ export const useCompanionInputMedia = ({
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       const path = await commandBus.saveCameraFrame({ data_url: canvas.toDataURL("image/png") });
       await commandBus.analyzeVision({
-        instruction: "请用中文简短描述摄像头画面，并以伊蕾娜的毒舌但不失礼貌的语气给一句回应。",
+        instruction: "请用中文简短、客观地描述摄像头画面，再以伊蕾娜自然、有观察力且尊重边界的口吻回应一句；不要强行吐槽，也不要推断画面外的信息。",
         image_paths: [path],
       });
     } catch (err) {

@@ -1,25 +1,45 @@
 # Database Layer
 
-The Database layer persists state through repositories.
+The Database layer persists relational state through repository boundaries.
 
-Current implementation:
+## Authority
 
-- `crates/core/src/infra/database/sqlite_memory/`
-- `crates/core/src/infra/database/migrations.rs`
-- `crates/core/src/infra/database/models.rs`
-- task/action-plan ledger tables for runtime work history
-- security audit and security grant persistence
-- memory profile source data for Memora-backed reads
+- Native PostgreSQL is the only relational authority.
+- `ELAINA_DATABASE_URL` is mandatory. Missing, malformed, or unreachable
+  configuration fails bootstrap; there is no SQLite or in-memory fallback.
+- Versioned SQL lives under `crates/core/migrations/postgres/`.
+- `infra/database/postgres.rs` owns the bounded `r2d2` pool and applies
+  migrations before repositories become visible.
+- `postgres_memory`, `postgres_activity`, and `agent_memory` implement the
+  stable repository contracts. Services do not issue SQL directly.
+- Tests that exercise SQL use a unique temporary PostgreSQL schema and drop it
+  after the repository owner is released.
 
-Persistence boundaries:
+## Ownership Boundaries
 
-- Database persists durable memory, task/action ledgers, security records, and repository-owned state.
-- Life OS state persists as character-local JSON under `Characters/Elaina/World/Life/life_state.json`.
-- Scheduler runtime state persists under `Characters/Elaina/World/Runtime/scheduler_state.json`.
+- PostgreSQL persists dialogue, user facts, milestones, mutable lore, character
+  relational state, embedding caches, tasks/action plans, security and social
+  ledgers, activity state, and agent working memory.
+- Reviewed character canon remains declarative at
+  `Characters/Elaina/World/Canon/world_book.yaml`. Bootstrap transactionally
+  synchronizes its managed rows into PostgreSQL; model output cannot promote
+  itself into canon.
+- `Tool/build_lorebook.py` only writes ignored, review-pending drafts. It never
+  writes PostgreSQL or the canonical manifest.
+- Life OS state remains character-local JSON at
+  `Characters/Elaina/World/Life/life_state.json`.
+- Scheduler state remains character-local JSON at
+  `Characters/Elaina/World/Runtime/scheduler_state.json`.
+- RP session JSON remains outside this relational migration.
 
-Planned migration:
+## Operations
 
-- Keep SQLite access behind repository traits and runtime helper methods.
-- Avoid letting service modules write SQL directly.
-- Keep character-local World JSON state separate from global repository tables unless a feature needs queryable history.
-- The broader core cleanup has moved this layer under `infra/database`; keep the public repository traits stable across future internal reshuffles.
+- Native service setup is user-managed; repository scripts do not download or
+  install PostgreSQL.
+- `Tool/postgres/initialize.ps1` creates the application role/database and
+  stores only the application URL in ignored `.env`.
+- `Tool/postgres/health.ps1` is the non-mutating readiness check.
+- Backups use `pg_dump --format=custom`; restores use `pg_restore` while the
+  application is stopped.
+- Diagnostics must expose server version and applied migration count without
+  exposing credentials or the full connection URL.

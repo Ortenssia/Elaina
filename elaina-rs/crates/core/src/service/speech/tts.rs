@@ -1,7 +1,11 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
+use tokio::sync::OwnedRwLockReadGuard;
 
 use super::tts_preflight::{validate_voice_text, VoiceTextValidationResult};
 use super::tts_providers::{normalize_tts_provider, resolve_ref_audio};
@@ -20,7 +24,36 @@ use crate::interface::{
 use crate::Result;
 
 use crate::interface::ObjectRegistry;
-use std::sync::Arc;
+
+const TTS_IDLE_UNLOAD_AFTER: Duration = Duration::from_secs(10 * 60);
+const TTS_IDLE_REAPER_INTERVAL: Duration = Duration::from_secs(30);
+
+struct TtsUsageLease {
+    _guard: OwnedRwLockReadGuard<()>,
+    last_activity: Arc<Mutex<Instant>>,
+}
+
+impl Drop for TtsUsageLease {
+    fn drop(&mut self) {
+        if let Ok(mut last_activity) = self.last_activity.lock() {
+            *last_activity = Instant::now();
+        }
+    }
+}
+
+fn idle_unload_due(idle_for: Duration, unload_after: Duration) -> bool {
+    idle_for >= unload_after
+}
+
+fn ensure_tts_enabled(enabled: bool) -> Result<()> {
+    if enabled {
+        Ok(())
+    } else {
+        Err(crate::AppError::Unsupported(
+            "TTS is disabled for this low-memory session".into(),
+        ))
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum PrewarmSupervisorAction {
@@ -75,12 +108,7 @@ fn resolve_outfit_delivery(
         voice_variation: voice.voice_variation.clamp(0.1, 2.0),
         pause_variation: voice.pause_variation.clamp(0.1, 2.0),
     });
-    let neutral_like = mood.is_empty()
-        || mood.eq_ignore_ascii_case("Normal")
-        || mood.eq_ignore_ascii_case("Neutral")
-        || mood.eq_ignore_ascii_case("Proud")
-        || mood.eq_ignore_ascii_case("Gentle");
-    let effective_mood = if neutral_like {
+    let effective_mood = if mood.trim().is_empty() {
         voice
             .map(|voice| voice.default_mood.as_str())
             .unwrap_or(mood)
@@ -103,6 +131,16 @@ pub struct TtsService {
     supervisor: Arc<crate::infra::supervisor::ExternalProcessSupervisor>,
     event_bus: crate::interface::bus::EventBus,
     activation_lock: Arc<tokio::sync::Mutex<()>>,
+    usage_gate: Arc<tokio::sync::RwLock<()>>,
+    last_activity: Arc<Mutex<Instant>>,
+    enabled: AtomicBool,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct TtsResourceRelease {
+    pub services_stopped: usize,
+    pub active_speech_skipped: bool,
+    pub errors: Vec<String>,
 }
 
 impl TtsService {
@@ -119,7 +157,11 @@ impl TtsService {
         std::fs::create_dir_all(&cache_dir).ok();
 
         let root = crate::infra::loader::paths::get_project_root();
-        let voice_path = root.join("Characters").join("Elaina").join("voice.yaml");
+        let voice_path = root
+            .join("Characters")
+            .join("Elaina")
+            .join("Voice")
+            .join("voice.yaml");
         let voice_desc = if voice_path.exists() {
             if let Ok(content) = std::fs::read_to_string(&voice_path) {
                 serde_yaml::from_str::<VoiceDescriptor>(&content).ok()
@@ -181,7 +223,155 @@ impl TtsService {
             supervisor,
             event_bus,
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
+            usage_gate: Arc::new(tokio::sync::RwLock::new(())),
+            last_activity: Arc::new(Mutex::new(Instant::now())),
+            enabled: AtomicBool::new(true),
         }
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::SeqCst);
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    async fn acquire_usage_lease(&self) -> TtsUsageLease {
+        let guard = self.usage_gate.clone().read_owned().await;
+        if let Ok(mut last_activity) = self.last_activity.lock() {
+            *last_activity = Instant::now();
+        }
+        TtsUsageLease {
+            _guard: guard,
+            last_activity: self.last_activity.clone(),
+        }
+    }
+
+    pub fn start_idle_reaper(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(TTS_IDLE_REAPER_INTERVAL).await;
+                let Some(service) = weak.upgrade() else {
+                    break;
+                };
+                service.unload_idle_managed_services().await;
+            }
+        });
+    }
+
+    async fn unload_idle_managed_services(&self) {
+        let idle_for = self
+            .last_activity
+            .lock()
+            .map(|last_activity| last_activity.elapsed())
+            .unwrap_or_default();
+        if !idle_unload_due(idle_for, TTS_IDLE_UNLOAD_AFTER) {
+            return;
+        }
+
+        let _exclusive = self.usage_gate.clone().write_owned().await;
+        let idle_for = self
+            .last_activity
+            .lock()
+            .map(|last_activity| last_activity.elapsed())
+            .unwrap_or_default();
+        if !idle_unload_due(idle_for, TTS_IDLE_UNLOAD_AFTER) {
+            return;
+        }
+
+        for spec in TTS_SERVICES {
+            let managed = self
+                .supervisor
+                .status(spec.id)
+                .ok()
+                .is_some_and(|status| status.pid.is_some());
+            if managed {
+                if let Err(error) = self.supervisor.stop(spec.id).await {
+                    tracing::warn!(
+                        provider = spec.id,
+                        "Failed to unload idle managed TTS provider: {error}"
+                    );
+                } else {
+                    tracing::info!(
+                        provider = spec.id,
+                        idle_seconds = idle_for.as_secs(),
+                        "Unloaded idle managed TTS provider"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Stop process-supervised voice providers when no synthesis holds a usage
+    /// lease. The provider remains enabled and will start lazily next time.
+    pub async fn release_idle_managed_services(&self) -> TtsResourceRelease {
+        let Ok(_exclusive) = self.usage_gate.clone().try_write_owned() else {
+            return TtsResourceRelease {
+                active_speech_skipped: true,
+                ..TtsResourceRelease::default()
+            };
+        };
+
+        let mut release = TtsResourceRelease::default();
+        for spec in TTS_SERVICES {
+            let managed = self
+                .supervisor
+                .status(spec.id)
+                .ok()
+                .is_some_and(|status| status.pid.is_some());
+            if !managed {
+                continue;
+            }
+            match self.supervisor.stop(spec.id).await {
+                Ok(()) => release.services_stopped += 1,
+                Err(error) => release
+                    .errors
+                    .push(format!("Failed to stop {}: {error}", spec.id)),
+            }
+        }
+        release
+    }
+
+    async fn ensure_provider_ready(&self, provider: &str) -> Result<()> {
+        let spec = TTS_SERVICES
+            .iter()
+            .find(|spec| spec.id == provider)
+            .ok_or_else(|| crate::AppError::NotFound(format!("TTS provider '{provider}'")))?;
+        if is_port_online(spec.port) {
+            return Ok(());
+        }
+
+        let _activation_guard = self.activation_lock.lock().await;
+        if is_port_online(spec.port) {
+            return Ok(());
+        }
+
+        self.start_tts_service(provider)
+            .await
+            .map_err(crate::AppError::Other)?;
+        for _ in 0..90 {
+            if is_port_online(spec.port) {
+                return Ok(());
+            }
+            let status = self.supervisor.status(provider)?;
+            match prewarm_supervisor_action(&status) {
+                PrewarmSupervisorAction::Wait => {}
+                PrewarmSupervisorAction::Restart => {
+                    self.restart_tts_service(provider)
+                        .await
+                        .map_err(crate::AppError::Other)?;
+                }
+                PrewarmSupervisorAction::Fail(error) => {
+                    return Err(crate::AppError::Other(error));
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        Err(crate::AppError::Other(format!(
+            "TTS provider '{provider}' did not become ready within 45 seconds"
+        )))
     }
 
     /// Synthesize speech from text. Returns path to the generated WAV file.
@@ -192,6 +382,7 @@ impl TtsService {
         params: Option<serde_json::Value>,
         cancellation_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<String> {
+        ensure_tts_enabled(self.is_enabled())?;
         let mut config = self.config.read().unwrap().clone();
         if let Some(ref params_val) = params {
             if let Some(prov_override) = params_val.get("provider").and_then(Value::as_str) {
@@ -262,6 +453,12 @@ impl TtsService {
                 "Provider '{provider}' does not support voice language '{voice_lang}' (supported: {supported_langs:?})"
             )));
         }
+
+        // Keep the provider alive for the whole synthesis, including cold
+        // start. The idle reaper takes the exclusive side of this gate, so it
+        // cannot unload a model while an incremental segment is in flight.
+        let _usage_lease = self.acquire_usage_lease().await;
+        self.ensure_provider_ready(provider).await?;
 
         let root = crate::infra::loader::paths::get_project_root();
         let model_identity = config.tts_primary.model.clone();
@@ -740,6 +937,7 @@ impl TtsService {
     }
 
     pub async fn start_tts_service(&self, service: &str) -> std::result::Result<(), String> {
+        ensure_tts_enabled(self.is_enabled()).map_err(|error| error.to_string())?;
         let spec = TTS_SERVICES
             .iter()
             .find(|spec| spec.id == service)
@@ -755,6 +953,7 @@ impl TtsService {
     }
 
     pub async fn start_all_tts_services(&self) -> std::result::Result<(), String> {
+        ensure_tts_enabled(self.is_enabled()).map_err(|error| error.to_string())?;
         for spec in TTS_SERVICES {
             if !is_port_online(spec.port) {
                 self.supervisor
@@ -767,6 +966,7 @@ impl TtsService {
     }
 
     pub async fn prewarm_selected_provider(&self) -> std::result::Result<(), String> {
+        ensure_tts_enabled(self.is_enabled()).map_err(|error| error.to_string())?;
         let config = self.config.read().unwrap().clone();
         let provider = normalize_tts_provider(&config.tts_primary.provider)
             .map_err(|error| error.to_string())?;
@@ -847,6 +1047,7 @@ impl TtsService {
     }
 
     pub async fn restart_tts_service(&self, service: &str) -> std::result::Result<(), String> {
+        ensure_tts_enabled(self.is_enabled()).map_err(|error| error.to_string())?;
         let spec = TTS_SERVICES
             .iter()
             .find(|spec| spec.id == service)
@@ -875,7 +1076,9 @@ impl TtsService {
     }
 
     pub async fn recover_failed_tts_services(&self) -> Vec<TtsServiceStatus> {
-        self.supervisor.recover_failed().await;
+        if self.is_enabled() {
+            self.supervisor.recover_failed().await;
+        }
         self.get_tts_service_status()
     }
 }
@@ -1069,6 +1272,7 @@ impl CommandHandler for TtsService {
                     serde_json::to_value(self.recover_failed_tts_services().await)?
                 }
                 CommandKind::SpeechServiceActivate => {
+                    ensure_tts_enabled(self.is_enabled())?;
                     let provider = command
                         .payload
                         .get("provider")
@@ -1160,10 +1364,13 @@ mod tests {
     use super::preflight_voice_text_for_synthesis;
     use super::publish_cache_atomically;
     use super::resolve_outfit_delivery;
-    use super::{prewarm_supervisor_action, PrewarmSupervisorAction};
+    use super::{
+        ensure_tts_enabled, idle_unload_due, prewarm_supervisor_action, PrewarmSupervisorAction,
+    };
     use crate::infra::loader::outfit_profile::{OutfitProfile, OutfitVoiceProfile};
     use crate::infra::supervisor::{ExternalServiceStatus, ProcessStatus};
     use std::cell::Cell;
+    use std::time::Duration;
 
     fn supervised_status(
         status: ProcessStatus,
@@ -1215,6 +1422,23 @@ mod tests {
     }
 
     #[test]
+    fn idle_voice_unload_waits_for_the_full_quiet_window() {
+        let limit = Duration::from_secs(600);
+        assert!(!idle_unload_due(Duration::from_secs(599), limit));
+        assert!(idle_unload_due(Duration::from_secs(600), limit));
+        assert!(idle_unload_due(Duration::from_secs(900), limit));
+    }
+
+    #[test]
+    fn low_memory_session_rejects_tts_activation() {
+        assert!(ensure_tts_enabled(true).is_ok());
+        let error = ensure_tts_enabled(false).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("disabled for this low-memory session"));
+    }
+
+    #[test]
     fn fnv1a_64_is_deterministic() {
         let a = fnv1a_64(b"hello world");
         let b = fnv1a_64(b"hello world");
@@ -1246,7 +1470,7 @@ mod tests {
     }
 
     #[test]
-    fn outfit_delivery_uses_default_only_for_neutral_like_turns() {
+    fn outfit_delivery_uses_default_only_when_turn_has_no_mood() {
         let profile = OutfitProfile {
             skin_prompt: String::new(),
             description: String::new(),
@@ -1259,8 +1483,7 @@ mod tests {
                 pause_variation: 0.7,
             }),
         };
-        let (speed, style_weight, tuning, mood) =
-            resolve_outfit_delivery(Some(&profile), "Neutral");
+        let (speed, style_weight, tuning, mood) = resolve_outfit_delivery(Some(&profile), "");
         assert_eq!(speed, Some(0.92));
         assert_eq!(style_weight, Some(1.0));
         let tuning = tuning.expect("Style-Bert tuning");
@@ -1269,18 +1492,21 @@ mod tests {
         assert_eq!(tuning.pause_variation, 0.7);
         assert_eq!(mood, "Gentle");
 
+        let (_, _, _, neutral_mood) = resolve_outfit_delivery(Some(&profile), "Neutral");
+        assert_eq!(neutral_mood, "Neutral");
+
         let (_, _, _, explicit_mood) = resolve_outfit_delivery(Some(&profile), "Angry");
         assert_eq!(explicit_mood, "Angry");
     }
 
     #[test]
-    fn modern_city_profile_drives_cold_voice_baseline() {
+    fn modern_city_profile_does_not_override_the_turn_mood() {
         let profile = crate::infra::loader::outfit_profile::load_outfit_profile(
             "Clothing/现代都市立绘/现代都市立绘.psd",
         )
         .expect("modern city profile");
         let (speed, style_weight, _, mood) = resolve_outfit_delivery(Some(&profile), "Neutral");
-        assert_eq!(mood, "Proud");
+        assert_eq!(mood, "Neutral");
         assert_eq!(speed, Some(0.94));
         assert_eq!(style_weight, Some(1.35));
     }

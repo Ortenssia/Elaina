@@ -42,12 +42,14 @@ def extract_pdf(pdf_path: Path, out_txt_path: Path) -> bool:
 
 
 def main():
-    proj_root = Path(__file__).resolve().parents[1]
-    parsed_root = proj_root / "Parsed_Text" if (proj_root / "Parsed_Text").exists() else Path("F:/Resources/Elaina/Parsed_Text")
-    
+    resources_root = Path(os.environ.get("ELAINA_RESOURCES_DIR", r"E:\Resources\Elaina"))
+    parsed_root = Path(
+        os.environ.get("ELAINA_PARSED_TEXT_DIR", str(resources_root / "Parsed_Text"))
+    )
+
     # Define source paths
-    zh_other_dir = Path("F:/Resources/Elaina/魔女之旅-中文小说/其他")
-    ja_root_dir = Path("F:/Resources/Elaina/魔女の旅々-日语小说")
+    zh_other_dir = resources_root / "魔女之旅-中文小说" / "其他"
+    ja_root_dir = resources_root / "魔女の旅々-日语小说"
     
     # 1. Parse BD Special PDF (正直者の魔法)
     pdf_path = ja_root_dir / "魔女の旅々_BD特典_正直者の魔法.pdf"

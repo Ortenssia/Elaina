@@ -12,6 +12,7 @@ pub struct DiagnosticsBundle {
     pub version: &'static str,
     pub generated_at: DateTime<Utc>,
     pub readiness_gate: serde_json::Value,
+    pub persistence: serde_json::Value,
     pub degraded_state: DegradedStateReport,
     pub scheduler_recovery: SchedulerRecoveryReport,
     pub backup_restore: BackupRestorePlan,
@@ -50,7 +51,8 @@ pub struct SchedulerRecoveryReport {
 #[derive(Debug, Clone, Serialize)]
 pub struct BackupRestorePlan {
     pub checkpoint_dir: String,
-    pub sqlite_candidates: Vec<String>,
+    pub database_authority: &'static str,
+    pub backup_format: &'static str,
     pub smoke_manifest: Vec<&'static str>,
     pub restore_order: Vec<&'static str>,
 }
@@ -64,6 +66,7 @@ pub struct DiagnosticsWriteResult {
 
 pub fn build_diagnostics_bundle(
     readiness_gate: serde_json::Value,
+    persistence: serde_json::Value,
     scheduler_state_path: &Path,
     scheduler_jobs: Vec<SchedulerJob>,
     tasks: Vec<TaskRecord>,
@@ -89,9 +92,10 @@ pub fn build_diagnostics_bundle(
     let degraded = failed_tasks > 0 || failed_action_plans > 0;
 
     DiagnosticsBundle {
-        version: "diagnostics-bundle-v1",
+        version: "diagnostics-bundle-v2",
         generated_at: Utc::now(),
         readiness_gate,
+        persistence,
         degraded_state: DegradedStateReport {
             status: if degraded { "degraded" } else { "ready" },
             failed_tasks,
@@ -115,10 +119,8 @@ pub fn build_diagnostics_bundle(
         },
         backup_restore: BackupRestorePlan {
             checkpoint_dir: diagnostics_dir().to_string_lossy().to_string(),
-            sqlite_candidates: sqlite_backup_candidates()
-                .into_iter()
-                .map(|path| path.to_string_lossy().to_string())
-                .collect(),
+            database_authority: "ELAINA_DATABASE_URL",
+            backup_format: "pg_dump custom format",
             smoke_manifest: vec![
                 "readiness_gate",
                 "scheduler_state",
@@ -129,8 +131,8 @@ pub fn build_diagnostics_bundle(
             ],
             restore_order: vec![
                 "stop_supervised_services",
-                "backup_existing_sqlite",
-                "restore_sqlite_candidate",
+                "backup_postgresql_with_pg_dump",
+                "restore_postgresql_with_pg_restore",
                 "restore_scheduler_state",
                 "run_readiness_gate",
             ],
@@ -171,17 +173,6 @@ fn diagnostics_dir() -> PathBuf {
         .join("diagnostics")
 }
 
-fn sqlite_backup_candidates() -> Vec<PathBuf> {
-    let root = get_project_root();
-    vec![
-        root.join("Characters")
-            .join("Elaina")
-            .join("Background")
-            .join("Elaina_Memory.db"),
-        root.join("Data").join("Runtime").join("Elaina_Memory.db"),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +181,12 @@ mod tests {
     fn diagnostics_bundle_reports_degraded_state_and_restore_plan() {
         let bundle = build_diagnostics_bundle(
             serde_json::json!({ "ready": true }),
+            serde_json::json!({
+                "database": "elaina",
+                "user": "elaina_app",
+                "server_version": "18.4",
+                "migration_count": 1
+            }),
             Path::new("Data/Runtime/scheduler_state.json"),
             Vec::new(),
             Vec::new(),
@@ -197,7 +194,8 @@ mod tests {
             vec![serde_json::json!({ "allowed": 0 })],
         );
 
-        assert_eq!(bundle.version, "diagnostics-bundle-v1");
+        assert_eq!(bundle.version, "diagnostics-bundle-v2");
+        assert_eq!(bundle.persistence["migration_count"], 1);
         assert_eq!(bundle.degraded_state.supervisor_policy.restart_limit, 3);
         assert!(bundle
             .backup_restore

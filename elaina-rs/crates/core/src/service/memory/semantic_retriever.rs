@@ -54,6 +54,13 @@ impl BoundedEmbeddingCache {
             }
         }
     }
+
+    fn release(&mut self) -> usize {
+        let released = self.map.len();
+        self.map = HashMap::new();
+        self.order = VecDeque::new();
+        released
+    }
 }
 
 pub struct SemanticMemoryRetriever {
@@ -76,6 +83,15 @@ impl SemanticMemoryRetriever {
     /// Insert into the in-memory cache, scoping the write guard to this call.
     fn cache_put(&self, key: String, value: Vec<f32>) {
         self.embedding_cache.write().unwrap().insert(key, value);
+    }
+
+    /// Discard embeddings that can be reconstructed from the durable database
+    /// cache or provider. This never removes stored memory or lore records.
+    pub fn release_embedding_cache(&self) -> usize {
+        self.embedding_cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .release()
     }
 
     /// Resolve a single embedding (in-memory cache → DB cache → network).
@@ -243,5 +259,17 @@ mod tests {
         cache.insert("a".into(), vec![9.0]); // refresh, not a new slot
         assert_eq!(cache.get("a"), Some(vec![9.0]));
         assert_eq!(cache.order.len(), 1);
+    }
+
+    #[test]
+    fn bounded_cache_release_drops_entries_and_order_storage() {
+        let mut cache = BoundedEmbeddingCache::new(2);
+        cache.insert("a".into(), vec![1.0]);
+        cache.insert("b".into(), vec![2.0]);
+
+        assert_eq!(cache.release(), 2);
+        assert!(cache.map.is_empty());
+        assert!(cache.order.is_empty());
+        assert_eq!(cache.release(), 0);
     }
 }

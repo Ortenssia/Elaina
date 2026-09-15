@@ -90,8 +90,16 @@ impl AppRuntime {
         repo: Arc<dyn MemoryRepo>,
         event_bus: EventBus,
         vfs_mount: Arc<crate::infra::vfs::VfsMount>,
+        activity_store: Arc<dyn ActivityStore>,
     ) -> Self {
-        Self::new_with_root(config, repo, event_bus, vfs_mount, &get_project_root())
+        Self::new_with_root(
+            config,
+            repo,
+            event_bus,
+            vfs_mount,
+            &get_project_root(),
+            activity_store,
+        )
     }
 
     pub fn new_with_root(
@@ -100,6 +108,7 @@ impl AppRuntime {
         event_bus: EventBus,
         vfs_mount: Arc<crate::infra::vfs::VfsMount>,
         project_root: &std::path::Path,
+        activity_store: Arc<dyn ActivityStore>,
     ) -> Self {
         let characters_dir = project_root.join("Characters");
         let elaina_world_dir = characters_dir.join("Elaina").join("World");
@@ -160,26 +169,6 @@ impl AppRuntime {
                 JsonRpSessionStore::unavailable(&rp_store_path, error.to_string())
             },
         ));
-        let activity_path = project_root
-            .join("Data")
-            .join("Runtime")
-            .join("stardust_activity.db");
-        let activity_store: Arc<dyn ActivityStore> =
-            match crate::infra::database::sqlite_activity::SqliteActivityRepository::new(
-                &activity_path.to_string_lossy(),
-            ) {
-                Ok(store) => Arc::new(store),
-                Err(error) => {
-                    tracing::error!(
-                        "Failed to open persistent Stardust Activity store at {}: {error}; using in-memory degraded store",
-                        activity_path.display()
-                    );
-                    Arc::new(
-                        crate::infra::database::sqlite_activity::SqliteActivityRepository::new_in_memory()
-                            .expect("in-memory Activity store must initialize"),
-                    )
-                }
-            };
         let runtime = Self {
             metadata: ObjectMetadata::new("runtime.elaina", ObjectType::Runtime, "Elaina Runtime"),
             registry: Arc::new(ObjectRegistry::new()),

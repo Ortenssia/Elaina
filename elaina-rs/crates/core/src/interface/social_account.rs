@@ -213,6 +213,11 @@ pub struct ConnectorPolicy {
     #[serde(default)]
     pub enabled: bool,
 
+    /// Whether authorized inbound events are only observed or may also be
+    /// interpreted as commands. Observation is the safe default.
+    #[serde(default)]
+    pub access_mode: SocialAccessMode,
+
     /// Platform user ids allowed to send commands
     #[serde(default)]
     pub allowed_senders: Vec<String>,
@@ -236,6 +241,21 @@ pub struct ConnectorPolicy {
     /// Per-connector rate limits
     #[serde(default)]
     pub rate_limits: ConnectorRateLimits,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SocialAccessMode {
+    /// Persist fresh, allowlisted events to the bounded social inbox only.
+    ObserveOnly,
+    /// Allow the explicit slash-command bridge after event ingestion.
+    CommandBridge,
+}
+
+impl Default for SocialAccessMode {
+    fn default() -> Self {
+        Self::ObserveOnly
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,6 +357,10 @@ pub struct ConnectorStatus {
     #[serde(default)]
     pub enabled: bool,
 
+    /// Current inbound behavior reported by the connector process.
+    #[serde(default)]
+    pub access_mode: SocialAccessMode,
+
     /// ISO8601 timestamp of last successful platform connection
     #[serde(default)]
     pub last_connected_at: Option<String>,
@@ -360,6 +384,150 @@ pub struct ConnectorStatus {
     /// Current error message if connector is in a failed state
     #[serde(default)]
     pub error: Option<String>,
+}
+
+// ── Domestic platform capability catalog ──────────────────────────────
+
+/// Honest availability states for domestic social surfaces. A catalog entry
+/// never implies that account credentials or user authorization already exist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SocialPlatformAvailability {
+    ImplementedCredentialsRequired,
+    OfficialAdapterRequired,
+    ManualAssistOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SocialPlatformCapability {
+    ObserveAuthorizedMessages,
+    ReadPublicContent,
+    SearchPublicContent,
+    ReadTrends,
+    ReceiveWebhooks,
+    LiveEvents,
+    DraftOutbound,
+    ApprovedOutbound,
+    CommandBridge,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SocialPlatformCatalogEntry {
+    pub platform: String,
+    pub display_name: String,
+    pub availability: SocialPlatformAvailability,
+    pub official_route: String,
+    pub capabilities: Vec<SocialPlatformCapability>,
+    pub requires_user_authorization: bool,
+    pub unattended_personal_account_access: bool,
+    pub note: String,
+}
+
+/// Platform catalog shown by the social-account control surface. Only QQ has
+/// an implemented local adapter today; the other entries document official,
+/// scoped routes that must be implemented and authorized before use.
+pub fn domestic_social_platform_catalog() -> Vec<SocialPlatformCatalogEntry> {
+    use SocialPlatformAvailability::{
+        ImplementedCredentialsRequired, ManualAssistOnly, OfficialAdapterRequired,
+    };
+    use SocialPlatformCapability::{
+        ApprovedOutbound, CommandBridge, DraftOutbound, LiveEvents, ObserveAuthorizedMessages,
+        ReadPublicContent, ReadTrends, ReceiveWebhooks, SearchPublicContent,
+    };
+
+    vec![
+        SocialPlatformCatalogEntry {
+            platform: "qq_bot".into(),
+            display_name: "QQ 官方机器人".into(),
+            availability: ImplementedCredentialsRequired,
+            official_route: "QQ Bot Gateway/API".into(),
+            capabilities: vec![
+                ObserveAuthorizedMessages,
+                LiveEvents,
+                DraftOutbound,
+                ApprovedOutbound,
+                CommandBridge,
+            ],
+            requires_user_authorization: true,
+            unattended_personal_account_access: false,
+            note: "本地连接器已实现；需要有效 AppID/AppSecret 和发送者、会话允许列表。".into(),
+        },
+        SocialPlatformCatalogEntry {
+            platform: "weibo".into(),
+            display_name: "微博开放平台".into(),
+            availability: OfficialAdapterRequired,
+            official_route: "Weibo Open API/CLI".into(),
+            capabilities: vec![
+                ReadPublicContent,
+                SearchPublicContent,
+                ReadTrends,
+                DraftOutbound,
+                ApprovedOutbound,
+            ],
+            requires_user_authorization: true,
+            unattended_personal_account_access: false,
+            note: "官方读取、检索与趋势能力可接入；仍需安装适配器并完成账号授权。".into(),
+        },
+        SocialPlatformCatalogEntry {
+            platform: "wechat_official".into(),
+            display_name: "微信公众号".into(),
+            availability: OfficialAdapterRequired,
+            official_route: "WeChat Official Account callbacks/API".into(),
+            capabilities: vec![
+                ObserveAuthorizedMessages,
+                ReceiveWebhooks,
+                DraftOutbound,
+                ApprovedOutbound,
+            ],
+            requires_user_authorization: true,
+            unattended_personal_account_access: false,
+            note: "仅限已授权公众号的消息与接口范围，不等于读取个人微信、朋友圈或任意文章。".into(),
+        },
+        SocialPlatformCatalogEntry {
+            platform: "wecom".into(),
+            display_name: "企业微信".into(),
+            availability: OfficialAdapterRequired,
+            official_route: "WeCom application callbacks/API".into(),
+            capabilities: vec![
+                ObserveAuthorizedMessages,
+                ReceiveWebhooks,
+                DraftOutbound,
+                ApprovedOutbound,
+                CommandBridge,
+            ],
+            requires_user_authorization: true,
+            unattended_personal_account_access: false,
+            note: "需要企业自建应用和管理员授权，能力受应用可见范围约束。".into(),
+        },
+        SocialPlatformCatalogEntry {
+            platform: "bilibili".into(),
+            display_name: "哔哩哔哩开放平台".into(),
+            availability: OfficialAdapterRequired,
+            official_route: "Bilibili Open Platform API/Webhooks".into(),
+            capabilities: vec![
+                ReadPublicContent,
+                ObserveAuthorizedMessages,
+                ReceiveWebhooks,
+                LiveEvents,
+                DraftOutbound,
+                ApprovedOutbound,
+            ],
+            requires_user_authorization: true,
+            unattended_personal_account_access: false,
+            note: "需要开发者资质、应用审核及关联账号授权；不使用未公开网页接口。".into(),
+        },
+        SocialPlatformCatalogEntry {
+            platform: "consumer_clients".into(),
+            display_name: "个人微信/QQ及其他消费端".into(),
+            availability: ManualAssistOnly,
+            official_route: "Visible manual assist".into(),
+            capabilities: vec![],
+            requires_user_authorization: true,
+            unattended_personal_account_access: false,
+            note: "小红书、抖音、知乎等没有合适官方授权接口时，仅允许可见的人工辅助。".into(),
+        },
+    ]
 }
 
 // ── Audit record ─────────────────────────────────────────────────────────
@@ -590,5 +758,37 @@ mod tests {
             SocialMemoryPolicy::default(),
             SocialMemoryPolicy::NoLongTermMemoryWithoutOptIn
         );
+    }
+
+    #[test]
+    fn social_access_defaults_to_observe_only() {
+        assert_eq!(SocialAccessMode::default(), SocialAccessMode::ObserveOnly);
+    }
+
+    #[test]
+    fn domestic_catalog_distinguishes_real_and_manual_routes() {
+        let catalog = domestic_social_platform_catalog();
+        let qq = catalog
+            .iter()
+            .find(|entry| entry.platform == "qq_bot")
+            .expect("QQ official bot route must remain visible");
+        assert_eq!(
+            qq.availability,
+            SocialPlatformAvailability::ImplementedCredentialsRequired
+        );
+        assert!(qq
+            .capabilities
+            .contains(&SocialPlatformCapability::ObserveAuthorizedMessages));
+        assert!(!qq.unattended_personal_account_access);
+
+        let consumer_clients = catalog
+            .iter()
+            .find(|entry| entry.platform == "consumer_clients")
+            .expect("manual-only consumer route must be explicit");
+        assert_eq!(
+            consumer_clients.availability,
+            SocialPlatformAvailability::ManualAssistOnly
+        );
+        assert!(consumer_clients.capabilities.is_empty());
     }
 }

@@ -83,7 +83,7 @@ pub fn v3_transition_framework() -> V3TransitionFramework {
                 required_outcomes: vec![
                     "service_supervisor_recovery_limits",
                     "diagnostics_bundle_entry",
-                    "sqlite_backup_restore_plan",
+                    "postgresql_backup_restore_plan",
                     "scheduler_state_corruption_recovery",
                 ],
                 exit_gate: vec![

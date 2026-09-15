@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type {
   ActionPlan,
   DiagnosticsBundle,
@@ -10,7 +11,9 @@ import type {
   ServiceLogTail,
   V3ReleaseGateSnapshot,
   PlatformSupportSnapshot,
+  MemoryReleaseReport,
 } from "../../Service/commandBus";
+import { commandBus } from "../../Service/commandBus";
 import type { TtsServiceStatus } from "../../Service/tts";
 import type { CharacterSummary } from "../../Service/commandBus";
 import {
@@ -94,6 +97,25 @@ export const SettingsTabSystemCore = ({
   onRestartTtsService,
   onReadTtsServiceLogs,
 }: SettingsTabSystemCoreProps) => {
+  const [memoryReleaseBusy, setMemoryReleaseBusy] = useState(false);
+  const [memoryRelease, setMemoryRelease] = useState<MemoryReleaseReport | null>(null);
+  const [memoryReleaseError, setMemoryReleaseError] = useState<string | null>(null);
+
+  const releaseMemory = async () => {
+    if (memoryReleaseBusy) return;
+    setMemoryReleaseBusy(true);
+    setMemoryReleaseError(null);
+    try {
+      setMemoryRelease(await commandBus.releaseMemory());
+    } catch (error) {
+      setMemoryReleaseError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setMemoryReleaseBusy(false);
+    }
+  };
+
+  const toMiB = (bytes: number | null | undefined) =>
+    bytes == null ? "不可用" : `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
 
   return (
     <div className="flex flex-col gap-4 text-xs text-[var(--elaina-text-main)]">
@@ -302,6 +324,52 @@ export const SettingsTabSystemCore = ({
           )}
         </Panel>
       </div>
+
+      <Panel title="Elaina 内存整理 (Self Memory Release)">
+        <div className="grid gap-3 xl:grid-cols-[1fr_auto]">
+          <div>
+            <div className="font-bold text-[var(--elaina-gold)]">只整理 Elaina 自身，不触碰其他程序</div>
+            <div className="mt-1 leading-relaxed text-[var(--elaina-text-muted)]">
+              清空可重建缓存、卸载闲置语音服务，并在 Windows 上整理当前主进程的驻留工作集。长期记忆、对话、关系、用户事实与世界书不会被删除。
+            </div>
+          </div>
+          <button
+            className="self-start rounded-lg border border-[var(--elaina-gold)]/30 bg-[var(--elaina-gold)]/10 px-4 py-2 text-[10px] font-black text-[var(--elaina-gold)] hover:bg-[var(--elaina-gold)]/20 disabled:cursor-wait disabled:opacity-50"
+            disabled={memoryReleaseBusy}
+            onClick={releaseMemory}
+          >
+            {memoryReleaseBusy ? "正在整理…" : "立即整理"}
+          </button>
+        </div>
+        {memoryReleaseError && (
+          <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-950/30 p-3 text-rose-300">
+            {memoryReleaseError}
+          </div>
+        )}
+        {memoryRelease && (
+          <div className="mt-3 grid gap-3">
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+              <MiniStat label="整理前驻留" value={toMiB(memoryRelease.before.working_set_bytes)} />
+              <MiniStat label="整理后驻留" value={toMiB(memoryRelease.after.working_set_bytes)} />
+              <MiniStat label="驻留下降" value={toMiB(memoryRelease.working_set_reduced_bytes)} />
+              <MiniStat label="状态" value={memoryRelease.status.toUpperCase()} />
+            </div>
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+              <MiniStat label="Embedding 缓存" value={`${memoryRelease.embedding_entries_cleared} 项`} />
+              <MiniStat label="世界书快照" value={memoryRelease.lore_cache_cleared ? "已清空" : "原本为空"} />
+              <MiniStat label="语音服务" value={`${memoryRelease.tts_services_stopped} 个停止`} />
+              <MiniStat label="正在说话" value={memoryRelease.active_speech_skipped ? "已保护" : "无"} />
+            </div>
+            <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/30 p-3">
+              {memoryRelease.actions.map((action) => <div key={action}>· {action}</div>)}
+              <div className="mt-2 border-t border-[var(--elaina-border-glass)]/40 pt-2 text-[10px] text-[var(--elaina-text-muted)]">
+                {memoryRelease.limitations.map((limitation) => <div key={limitation}>· {limitation}</div>)}
+                <div className="mt-1">缓存会在后续使用中重建，语音下次启用可能有冷启动延迟。</div>
+              </div>
+            </div>
+          </div>
+        )}
+      </Panel>
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Panel title="任务与行动队列 (Tasks)">

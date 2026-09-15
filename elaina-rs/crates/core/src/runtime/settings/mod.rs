@@ -142,13 +142,15 @@ impl super::AppRuntime {
     pub(super) fn handle_state_update(&self, command: &AppCommand) -> Result<serde_json::Value> {
         match payload_str(command, "action")? {
             "force_state" => {
-                if let Some(intimacy) = command
+                if command
                     .payload
                     .get("intimacy")
-                    .and_then(serde_json::Value::as_f64)
+                    .is_some_and(|value| !value.is_null())
                 {
-                    let level = classify_intimacy_level(intimacy);
-                    self.repo.set_character_state("intimacy", level, intimacy)?;
+                    return Err(AppError::PermissionDenied(
+                        "Direct intimacy setting is disabled; relationship state changes only through governed interactions"
+                            .into(),
+                    ));
                 }
                 if let Some(mood) = command
                     .payload
@@ -159,12 +161,12 @@ impl super::AppRuntime {
                 }
                 Ok(serde_json::Value::Null)
             }
-            "update_intimacy" => {
-                let delta = command
-                    .payload
-                    .get("delta")
-                    .and_then(serde_json::Value::as_f64)
-                    .ok_or_else(|| AppError::Parse("Missing 'delta' in payload".into()))?;
+            "update_intimacy" => Err(AppError::PermissionDenied(
+                "Arbitrary intimacy deltas are disabled; use a governed interaction event".into(),
+            )),
+            "record_companion_interaction" => {
+                let interaction = payload_str(command, "interaction")?;
+                let delta = governed_companion_interaction_delta(interaction)?;
                 let current = self
                     .repo
                     .get_character_state("intimacy")?
@@ -288,6 +290,16 @@ impl super::AppRuntime {
     }
 }
 
+fn governed_companion_interaction_delta(interaction: &str) -> Result<f64> {
+    match interaction {
+        "head" => Ok(0.1),
+        "body" => Ok(0.05),
+        other => Err(AppError::Unsupported(format!(
+            "Companion interaction '{other}' cannot change relationship state"
+        ))),
+    }
+}
+
 fn command_kind_for_plugin_capability(kind: &CapabilityKind) -> Result<CommandKind> {
     let kind = match kind {
         CapabilityKind::Dialogue => CommandKind::Custom("dialogue".into()),
@@ -306,4 +318,16 @@ fn command_kind_for_plugin_capability(kind: &CapabilityKind) -> Result<CommandKi
     };
     kind.validate_unambiguous()?;
     Ok(kind)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::governed_companion_interaction_delta;
+
+    #[test]
+    fn companion_relationship_events_use_backend_owned_deltas() {
+        assert_eq!(governed_companion_interaction_delta("head").unwrap(), 0.1);
+        assert_eq!(governed_companion_interaction_delta("body").unwrap(), 0.05);
+        assert!(governed_companion_interaction_delta("set_to_90").is_err());
+    }
 }

@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use elaina_core::infra::database::sqlite_memory::SQLiteMemoryRepository;
+use elaina_core::infra::database::postgres::PostgresDatabase;
+use elaina_core::infra::database::postgres_activity::PostgresActivityRepository;
+use elaina_core::infra::database::postgres_memory::PostgresMemoryRepository;
 use elaina_core::infra::loader::config::RuntimeConfig;
 use elaina_core::infra::vfs::VfsMount;
 use elaina_core::interface::bus::EventBus;
@@ -31,13 +33,16 @@ async fn main() -> Result<()> {
     write_manifest(&plugin_dir)?;
 
     let (event_bus, _rx) = EventBus::new(16);
-    let repo = Arc::new(SQLiteMemoryRepository::new_in_memory()?);
+    let database = Arc::new(PostgresDatabase::isolated_from_env()?);
+    let repo = Arc::new(PostgresMemoryRepository::new(database.clone()));
+    let activity_store = Arc::new(PostgresActivityRepository::new(database));
     let runtime = AppRuntime::new_with_root(
         RuntimeConfig::default(),
         repo,
         event_bus,
         Arc::new(VfsMount::new()),
         &root,
+        activity_store,
     );
 
     let discovered = scan_plugins(&root)?;

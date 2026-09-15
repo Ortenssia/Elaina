@@ -2,11 +2,12 @@
 //!
 //! These tests exercise the full Rust-side flow without requiring
 //! a GUI, QQ sandbox credentials, or network access. They use an
-//! in-memory SQLite repository and a real AppRuntime instance.
+//! isolated PostgreSQL schema and a real AppRuntime instance.
 
 #[cfg(test)]
 mod e2e_tests {
-    use crate::infra::database::sqlite_memory::SQLiteMemoryRepository;
+    use crate::infra::database::postgres_activity::PostgresActivityRepository;
+    use crate::infra::database::postgres_memory::PostgresMemoryRepository;
     use crate::infra::database::MemoryRepo;
     use crate::interface::command::{
         validate_mobile_settings_write_action, CommandKind, MobileCommandEnvelope,
@@ -14,19 +15,21 @@ mod e2e_tests {
     use crate::interface::protocol::default_protocol_version;
     use crate::interface::social_account::{
         ConnectorPolicy, ConnectorRateLimits, ConnectorStatus, ConversationType, DraftStatus,
-        ExternalVisibility, OutboundPolicy, SocialApprovalKind, SocialAuditAction,
-        SocialAuditEntry, SocialCommandCategory, SocialDraftAudit, SocialEventRisk,
-        SocialInboundEvent, SocialMemoryPolicy, SocialOutboundDraft, SocialSlashCommand,
-        DEFAULT_INBOX_MAX_EVENTS,
+        ExternalVisibility, OutboundPolicy, SocialAccessMode, SocialApprovalKind,
+        SocialAuditAction, SocialAuditEntry, SocialCommandCategory, SocialDraftAudit,
+        SocialEventRisk, SocialInboundEvent, SocialMemoryPolicy, SocialOutboundDraft,
+        SocialSlashCommand, DEFAULT_INBOX_MAX_EVENTS,
     };
     use crate::runtime::AppRuntime;
     use std::sync::Arc;
 
     const TEST_AUTH_TOKEN: &str = "test-social-token";
 
-    /// Build a minimal AppRuntime backed by an in-memory SQLite database.
+    /// Build a minimal AppRuntime backed by an isolated PostgreSQL schema.
     fn make_runtime() -> AppRuntime {
-        let repo: Arc<dyn MemoryRepo> = Arc::new(SQLiteMemoryRepository::new_in_memory().unwrap());
+        let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
+        let activity_store = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
+        let repo: Arc<dyn MemoryRepo> = repo;
         let (event_bus, _rx) = crate::interface::bus::EventBus::new(128);
         let vfs_mount = Arc::new(crate::infra::vfs::VfsMount::new());
         let config = Default::default();
@@ -34,7 +37,7 @@ mod e2e_tests {
             "elaina_social_account_test_{}",
             crate::interface::new_protocol_id("root")
         ));
-        AppRuntime::new_with_root(config, repo, event_bus, vfs_mount, &root)
+        AppRuntime::new_with_root(config, repo, event_bus, vfs_mount, &root, activity_store)
     }
 
     // ── DTO round-trip tests ───────────────────────────────────────────
@@ -220,6 +223,7 @@ mod e2e_tests {
             connector_id: "qq_bot_elaina_lab".into(),
             platform: "qq".into(),
             enabled: true,
+            access_mode: SocialAccessMode::ObserveOnly,
             allowed_senders: vec!["user_test".into()],
             allowed_conversations: vec!["group_test".into()],
             allowed_commands: vec![
@@ -265,6 +269,7 @@ mod e2e_tests {
             connector_id: "qq_bot_elaina_lab".into(),
             platform: "qq".into(),
             enabled: true,
+            access_mode: SocialAccessMode::ObserveOnly,
             allowed_senders: vec![],
             allowed_conversations: vec![],
             allowed_commands: vec![SocialCommandCategory::Dialogue],
@@ -323,6 +328,7 @@ mod e2e_tests {
             connector_id: "qq_bot_elaina_lab".into(),
             platform: "qq".into(),
             enabled: true,
+            access_mode: SocialAccessMode::ObserveOnly,
             allowed_senders: vec![],
             allowed_conversations: vec![],
             allowed_commands: vec![SocialCommandCategory::Dialogue],
@@ -410,6 +416,7 @@ mod e2e_tests {
             platform: "qq".into(),
             running: true,
             enabled: true,
+            access_mode: SocialAccessMode::ObserveOnly,
             last_connected_at: Some("2026-06-03T00:00:00Z".into()),
             last_event_at: None,
             events_received: 0,
@@ -533,6 +540,7 @@ mod e2e_tests {
             connector_id: "qq_bot_elaina_lab".into(),
             platform: "qq".into(),
             enabled: true,
+            access_mode: SocialAccessMode::ObserveOnly,
             allowed_senders: vec![],
             allowed_conversations: vec![],
             allowed_commands: vec![],
@@ -563,6 +571,7 @@ mod e2e_tests {
             connector_id: "qq_bot_elaina_lab".into(),
             platform: "qq".into(),
             enabled: true,
+            access_mode: SocialAccessMode::ObserveOnly,
             allowed_senders: vec!["user_trusted".into()],
             allowed_conversations: vec![],
             allowed_commands: vec![],
@@ -592,6 +601,7 @@ mod e2e_tests {
             connector_id: "qq_temp_conn".into(),
             platform: "qq".into(),
             enabled: true,
+            access_mode: SocialAccessMode::ObserveOnly,
             allowed_senders: vec![],
             allowed_conversations: vec![],
             allowed_commands: vec![],
@@ -606,6 +616,7 @@ mod e2e_tests {
             platform: "qq".into(),
             running: false,
             enabled: false,
+            access_mode: SocialAccessMode::ObserveOnly,
             last_connected_at: None,
             last_event_at: None,
             events_received: 0,
@@ -694,6 +705,7 @@ mod e2e_tests {
             connector_id: "qq_bot_elaina_lab".into(),
             platform: "qq".into(),
             enabled: true,
+            access_mode: SocialAccessMode::ObserveOnly,
             allowed_senders: vec![],
             allowed_conversations: vec![],
             allowed_commands: vec![],

@@ -186,7 +186,8 @@ fn character_directory(root: &Path, character_id: &str) -> Result<PathBuf> {
             return Ok(path);
         }
 
-        let descriptor_path = path.join("character.yaml");
+        let descriptor_path =
+            path.join(crate::infra::loader::character::CHARACTER_ENTRY_RELATIVE_PATH);
         let Ok(content) = std::fs::read_to_string(descriptor_path) else {
             continue;
         };
@@ -194,7 +195,8 @@ fn character_directory(root: &Path, character_id: &str) -> Result<PathBuf> {
             continue;
         };
         if value
-            .get("id")
+            .get("character")
+            .and_then(|character| character.get("id"))
             .and_then(serde_yaml::Value::as_str)
             .is_some_and(|id| id.eq_ignore_ascii_case(character_id))
         {
@@ -508,8 +510,11 @@ mod tests {
 
         let modern = load_outfit_profile("Clothing/现代都市立绘/现代都市立绘.psd")
             .expect("modern city profile should load");
-        assert!(modern.skin_prompt.contains("冰山美人"));
-        assert!(modern.skin_prompt.contains("毒舌御姐"));
+        assert!(modern.skin_prompt.contains("细框眼镜"));
+        assert!(modern.skin_prompt.contains("双臂抱在胸前"));
+        assert!(!modern.skin_prompt.contains("冰山美人"));
+        assert!(!modern.skin_prompt.contains("毒舌御姐"));
+        assert!(!modern.skin_prompt.contains("嫌弃"));
         let mv = modern.voice.expect("modern city voice profile");
         assert_eq!(mv.default_mood, "Proud");
         assert_eq!(mv.speed, 0.94);

@@ -6,6 +6,7 @@ Groups vertical columns and sorts from right to left to reconstruct Japanese nar
 from __future__ import annotations
 
 import sys
+import os
 from pathlib import Path
 import fitz  # PyMuPDF
 
@@ -65,11 +66,12 @@ def reconstruct_pdf_vtext(pdf_path: Path, out_txt_path: Path):
 
 
 def main():
-    proj_root = Path(__file__).resolve().parents[1]
-    pdf_path = Path("F:/Resources/Elaina/魔女の旅々-日语小说/魔女の旅々_BD特典_正直者の魔法.pdf")
-    out_txt_path = proj_root / "Parsed_Text" / "ja" / "正直者的魔法" / "chapter_001.txt"
-    if not out_txt_path.parent.exists():
-        out_txt_path = Path("F:/Resources/Elaina/Parsed_Text/ja/正直者的魔法/chapter_001.txt")
+    resources_root = Path(os.environ.get("ELAINA_RESOURCES_DIR", r"E:\Resources\Elaina"))
+    parsed_root = Path(
+        os.environ.get("ELAINA_PARSED_TEXT_DIR", str(resources_root / "Parsed_Text"))
+    )
+    pdf_path = resources_root / "魔女の旅々-日语小说" / "魔女の旅々_BD特典_正直者の魔法.pdf"
+    out_txt_path = parsed_root / "ja" / "正直者的魔法" / "chapter_001.txt"
         
     if pdf_path.exists():
         reconstruct_pdf_vtext(pdf_path, out_txt_path)

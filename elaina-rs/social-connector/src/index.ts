@@ -11,7 +11,7 @@
 //   CONNECTOR_ID=qq_bot_elaina_lab node ... # custom connector id
 
 import 'dotenv/config';
-import type { ConnectorPolicyConfig } from './types.js';
+import type { ConnectorPolicyConfig, SocialAccessMode } from './types.js';
 import { QQConnector } from './platforms/qq.js';
 
 const RUNTIME_URL = process.env.ELAINA_RUNTIME_URL || 'http://127.0.0.1:11451';
@@ -29,10 +29,25 @@ function loadPolicy(): ConnectorPolicyConfig {
     ? process.env.ELAINA_QQ_ALLOWED_CONVERSATIONS.split(',').map((s) => s.trim()).filter(Boolean)
     : [];
 
+  const configuredAccessMode = process.env.ELAINA_SOCIAL_ACCESS_MODE || 'observe_only';
+  if (configuredAccessMode !== 'observe_only' && configuredAccessMode !== 'command_bridge') {
+    throw new Error(
+      `Invalid ELAINA_SOCIAL_ACCESS_MODE '${configuredAccessMode}'; expected observe_only or command_bridge`
+    );
+  }
+  const accessMode = configuredAccessMode as SocialAccessMode;
+
+  const explicitOpenAccess =
+    allowedSenders.includes('*') || allowedConversations.includes('*');
+  if (explicitOpenAccess && process.env.QQ_SANDBOX_MODE !== 'true') {
+    throw new Error('Wildcard social allowlists are permitted only when QQ_SANDBOX_MODE=true');
+  }
+
   return {
     connector_id: CONNECTOR_ID,
     platform: PLATFORM,
     enabled: process.env.CONNECTOR_ENABLED !== 'false',
+    access_mode: accessMode,
     allowed_senders: allowedSenders,
     allowed_conversations: allowedConversations,
     allowed_commands: ['dialogue', 'coding_start', 'coding_status', 'coding_approve', 'coding_cancel'],
@@ -54,6 +69,7 @@ async function main(): Promise<void> {
   const policy = loadPolicy();
   console.log(
     `[elaina-social-connector] Policy: enabled=${policy.enabled}, ` +
+    `access_mode=${policy.access_mode}, ` +
     `allowed_senders=${policy.allowed_senders.length}, ` +
     `allowed_conversations=${policy.allowed_conversations.length}`
   );

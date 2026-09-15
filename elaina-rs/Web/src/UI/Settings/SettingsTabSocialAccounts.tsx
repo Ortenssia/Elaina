@@ -13,12 +13,27 @@ interface ConnectorStatus {
   platform: string;
   running: boolean;
   enabled: boolean;
+  access_mode: "observe_only" | "command_bridge";
   last_connected_at?: string;
   last_event_at?: string;
   events_received: number;
   commands_dispatched: number;
   outbound_sent: number;
   error?: string;
+}
+
+interface SocialPlatformCatalogEntry {
+  platform: string;
+  display_name: string;
+  availability:
+    | "implemented_credentials_required"
+    | "official_adapter_required"
+    | "manual_assist_only";
+  official_route: string;
+  capabilities: string[];
+  requires_user_authorization: boolean;
+  unattended_personal_account_access: boolean;
+  note: string;
 }
 
 interface SocialInboundEvent {
@@ -75,6 +90,7 @@ interface Props {
 
 export function SettingsTabSocialAccounts({ onRefresh }: Props) {
   const [accounts, setAccounts] = useState<ConnectorStatus[]>([]);
+  const [platforms, setPlatforms] = useState<SocialPlatformCatalogEntry[]>([]);
   const [inbox, setInbox] = useState<SocialInboundEvent[]>([]);
   const [drafts, setDrafts] = useState<SocialOutboundDraft[]>([]);
   const [auditLog, setAuditLog] = useState<SocialAuditEntry[]>([]);
@@ -97,6 +113,7 @@ export function SettingsTabSocialAccounts({ onRefresh }: Props) {
     try {
       const result = await commandBus.listSocialAccounts();
       setAccounts((result.accounts || []) as ConnectorStatus[]);
+      setPlatforms((result.platforms || []) as SocialPlatformCatalogEntry[]);
       if (result.accounts?.length > 0 && !selectedConnector) {
         setSelectedConnector((result.accounts[0] as ConnectorStatus).connector_id);
       }
@@ -188,6 +205,55 @@ export function SettingsTabSocialAccounts({ onRefresh }: Props) {
           </button>
         </div>
 
+        {/* Honest platform capability catalog */}
+        <div className="relative mt-4 grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+          {platforms.map((entry) => (
+            <div
+              key={entry.platform}
+              className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/15 p-3"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-[11px] font-black text-[var(--elaina-text-main)]">
+                    {entry.display_name}
+                  </div>
+                  <div className="mt-0.5 text-[9px] text-[var(--elaina-text-muted)]">
+                    {entry.official_route}
+                  </div>
+                </div>
+                <span className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[8px] font-black ${
+                  entry.availability === "implemented_credentials_required"
+                    ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300"
+                    : entry.availability === "official_adapter_required"
+                      ? "border-sky-400/30 bg-sky-400/10 text-sky-300"
+                      : "border-amber-400/30 bg-amber-400/10 text-amber-300"
+                }`}>
+                  {{
+                    implemented_credentials_required: "已实现·待授权",
+                    official_adapter_required: "官方接口·待适配",
+                    manual_assist_only: "仅人工辅助",
+                  }[entry.availability]}
+                </span>
+              </div>
+              <div className="mt-2 text-[9px] leading-relaxed text-[var(--elaina-text-muted)]">
+                {entry.note}
+              </div>
+              {entry.capabilities.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {entry.capabilities.slice(0, 4).map((capability) => (
+                    <span
+                      key={capability}
+                      className="rounded-full border border-[var(--elaina-border-glass)] px-1.5 py-0.5 text-[8px] text-[var(--elaina-text-muted)]"
+                    >
+                      {capability}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
         {/* Connector list */}
         <div className="relative mt-5 flex flex-wrap gap-2">
           {accounts.map((account) => (
@@ -234,8 +300,13 @@ export function SettingsTabSocialAccounts({ onRefresh }: Props) {
               <MiniStat label="Platform" value={selectedAccount.platform} />
               <MiniStat label="Running" value={selectedAccount.running ? "Yes" : "No"} />
               <MiniStat label="Enabled" value={selectedAccount.enabled ? "Yes" : "No"} />
-              <MiniStat label="Error" value={selectedAccount.error || "None"} />
+              <MiniStat label="Access" value={selectedAccount.access_mode || "observe_only"} />
             </div>
+            {selectedAccount.error && (
+              <div className="mt-2 rounded-lg border border-rose-400/25 bg-rose-400/10 px-2.5 py-2 text-[9px] text-rose-300">
+                {selectedAccount.error}
+              </div>
+            )}
             <div className="mt-2 grid grid-cols-3 gap-2">
               <MiniStat label="Events Received" value={`${selectedAccount.events_received}`} />
               <MiniStat label="Commands Sent" value={`${selectedAccount.commands_dispatched}`} />

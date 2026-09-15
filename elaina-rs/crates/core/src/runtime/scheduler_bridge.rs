@@ -1,7 +1,7 @@
 use super::helpers::*;
 use chrono::Utc;
 
-use crate::domain::life::intent::{LifeIntent, LifeIntentKind};
+use crate::domain::life::intent::{LifeIntent, LifeIntentKind, LifeIntentStatus};
 use crate::domain::task::{
     ActionPlan, ActionPlanStatus, ActionStep, ActionStepStatus, TaskPatch, TaskStatus,
 };
@@ -12,6 +12,50 @@ use crate::service::proactive_os::{proactive_policy_allows_auto_execute, Proacti
 use crate::{AppError, Result};
 
 impl super::AppRuntime {
+    pub fn queued_life_intent_for_wake(&self) -> Option<(String, String)> {
+        let now = Utc::now();
+        let engine = self.lumos.read().ok()?;
+        engine
+            .state
+            .intents
+            .active
+            .iter()
+            .filter(|intent| intent.status == LifeIntentStatus::Queued)
+            .filter(|intent| intent.expires_at > now)
+            .filter_map(|intent| {
+                intent.action_plan_id.as_ref().map(|plan_id| {
+                    (
+                        intent.priority,
+                        intent.created_at,
+                        intent.id.clone(),
+                        plan_id.clone(),
+                    )
+                })
+            })
+            .max_by(|left, right| left.0.cmp(&right.0).then_with(|| right.1.cmp(&left.1)))
+            .map(|(_, _, intent_id, plan_id)| (intent_id, plan_id))
+    }
+
+    pub async fn resume_queued_life_intent_after_wake(&self) -> Result<Option<String>> {
+        let Some((intent_id, plan_id)) = self.queued_life_intent_for_wake() else {
+            return Ok(None);
+        };
+        let command = AppCommand::new(
+            new_protocol_id("cmd_wake"),
+            "runtime.low_memory_wake",
+            "runtime.elaina",
+            crate::interface::CommandKind::SettingsWrite,
+        )
+        .with_payload(serde_json::json!({
+            "action": "resume_queued_life_intent",
+            "life_intent_id": intent_id.clone(),
+            "action_plan_id": plan_id.clone(),
+            "async_step_timeout_ms": 120_000,
+        }));
+        self.execute_action_plan(&command, &plan_id).await?;
+        Ok(Some(intent_id))
+    }
+
     pub(super) fn emit_task_event(
         &self,
         command: &AppCommand,

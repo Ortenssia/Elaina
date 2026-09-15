@@ -44,7 +44,7 @@ interface SettingsTabLumosHubProps {
   onUpdateProactiveTopicResearch: (mode: ProactiveTopicResearchMode) => void;
   onUpdateTraveler: (patch: Partial<TravelerConfig>) => void;
   onRefreshTtsServices: () => void;
-  onForceState: (newIntimacy: number | null, newMood: string | null) => void;
+  onForceMood: (newMood: string) => void;
 }
 
 const inputClass =
@@ -176,7 +176,7 @@ export function SettingsTabLumosHub(props: SettingsTabLumosHubProps) {
           ttsServices={props.ttsServices}
           activeTtsProvider={runtimeConfig.tts_primary.provider}
           onRefreshTtsServices={props.onRefreshTtsServices}
-          onForceState={props.onForceState}
+          onForceMood={props.onForceMood}
         />
       ) : null}
     </div>

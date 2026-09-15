@@ -137,11 +137,11 @@ async fn build_memory_context_inner(
 
     let relevant_history = if !user_query.trim().is_empty() {
         let mut results = repo.search_dialogue_history(user_query, 4, session_id)?;
-        let st_texts: std::collections::HashSet<String> = short_term_history
+        let st_turns: std::collections::HashSet<String> = short_term_history
             .iter()
-            .map(|t| t.zh_text.clone())
+            .map(dialogue_turn_identity)
             .collect();
-        results.retain(|t| !st_texts.contains(&t.zh_text));
+        results.retain(|turn| !st_turns.contains(&dialogue_turn_identity(turn)));
         results
     } else {
         Vec::new()
@@ -241,7 +241,7 @@ async fn build_memory_context_inner(
         lore_entries = select_lore_within_budget(&lore_entries, &budget);
     }
 
-    let user_facts = repo.get_all_user_facts()?;
+    let user_facts = rank_user_facts_for_query(repo.get_all_user_facts()?, user_query);
     let character_states = repo.get_all_character_states()?;
 
     Ok(MemoryContext {
@@ -251,6 +251,94 @@ async fn build_memory_context_inner(
         relevant_history,
         lore_entries,
     })
+}
+
+fn dialogue_turn_identity(turn: &crate::interface::DialogueTurn) -> String {
+    format!(
+        "{}\0{}\0{}\0{}",
+        turn.timestamp, turn.sender, turn.zh_text, turn.ja_text
+    )
+}
+
+fn rank_user_facts_for_query(
+    mut facts: Vec<crate::interface::UserFact>,
+    user_query: &str,
+) -> Vec<crate::interface::UserFact> {
+    let query = user_query.trim().to_lowercase();
+    if query.is_empty() || is_general_memory_query(&query) {
+        return facts;
+    }
+
+    let mut scored = facts
+        .drain(..)
+        .map(|fact| {
+            let searchable =
+                format!("{} {}", fact.key.replace('_', " "), fact.value).to_lowercase();
+            let score = character_ngram_overlap(&query, &searchable);
+            (fact, score)
+        })
+        .collect::<Vec<_>>();
+    scored.sort_by(|(a, a_score), (b, b_score)| {
+        b_score
+            .partial_cmp(a_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                b.confidence
+                    .partial_cmp(&a.confidence)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+
+    let has_relevant = scored.first().is_some_and(|(_, score)| *score > 0.0);
+    scored
+        .into_iter()
+        .filter(|(_, score)| !has_relevant || *score > 0.0)
+        .take(if has_relevant { 12 } else { 2 })
+        .map(|(fact, _)| fact)
+        .collect()
+}
+
+fn is_general_memory_query(query: &str) -> bool {
+    [
+        "记得我",
+        "关于我",
+        "我是谁",
+        "我的资料",
+        "我的偏好",
+        "what do you remember",
+        "about me",
+        "remember me",
+    ]
+    .iter()
+    .any(|marker| query.contains(marker))
+}
+
+fn character_ngram_overlap(query: &str, candidate: &str) -> f64 {
+    let query_chars = query
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && !ch.is_ascii_punctuation())
+        .collect::<Vec<_>>();
+    if query_chars.is_empty() {
+        return 0.0;
+    }
+    let candidate_chars = candidate.chars().collect::<Vec<_>>();
+    let mut query_grams = std::collections::HashSet::new();
+    for ch in &query_chars {
+        query_grams.insert(ch.to_string());
+    }
+    for window in query_chars.windows(2) {
+        query_grams.insert(format!("{}{}", window[0], window[1]));
+    }
+    let mut candidate_grams = std::collections::HashSet::new();
+    for ch in &candidate_chars {
+        candidate_grams.insert(ch.to_string());
+    }
+    for window in candidate_chars.windows(2) {
+        candidate_grams.insert(format!("{}{}", window[0], window[1]));
+    }
+    let overlap = query_grams.intersection(&candidate_grams).count();
+    overlap as f64 / query_grams.len() as f64
 }
 
 fn priority_component(entry: &LoreEntry) -> f64 {
@@ -394,7 +482,20 @@ fn select_lore_within_budget(entries: &[LoreEntry], budget: &LoreBudget) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infra::database::postgres_memory::PostgresMemoryRepository;
+    use crate::infra::database::MemoryRepo;
+    use crate::infra::loader::canonical_world_book::load_canonical_world_book;
     use crate::interface::LoreEntry;
+    use std::path::Path;
+
+    fn fact(key: &str, value: &str, confidence: f64) -> crate::interface::UserFact {
+        crate::interface::UserFact {
+            key: key.to_string(),
+            value: value.to_string(),
+            confidence,
+            updated_at: chrono::Utc::now().naive_utc(),
+        }
+    }
 
     fn make_entry(key: &str, match_mode: &str, case_sensitive: bool) -> LoreEntry {
         LoreEntry {
@@ -519,5 +620,203 @@ mod tests {
             .map(|e| e.value.len() + e.key.len() + 20)
             .sum();
         assert!(total <= 1000);
+    }
+
+    #[test]
+    fn user_facts_are_ranked_for_the_current_topic() {
+        let facts = vec![
+            fact("user_favorite_drink", "喜欢红茶", 0.8),
+            fact("user_project", "正在制作桌宠", 0.99),
+            fact("user_city", "住在杭州", 0.9),
+        ];
+
+        let selected = rank_user_facts_for_query(facts, "我平时喜欢喝什么？");
+
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].key, "user_favorite_drink");
+    }
+
+    #[test]
+    fn unrelated_fact_fallback_is_small_and_confidence_ordered() {
+        let facts = vec![
+            fact("user_alpha", "甲", 0.4),
+            fact("user_beta", "乙", 0.9),
+            fact("user_gamma", "丙", 0.8),
+        ];
+
+        let selected = rank_user_facts_for_query(facts, "解释一下量子隧穿");
+
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected[0].key, "user_beta");
+        assert_eq!(selected[1].key, "user_gamma");
+    }
+
+    #[tokio::test]
+    async fn canonical_world_book_alias_reaches_context_without_embeddings() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .join("Characters/Elaina/World/Canon/world_book.yaml");
+        let book = load_canonical_world_book(&path, "elaina").expect("canonical manifest");
+        let repo = PostgresMemoryRepository::new_for_tests().expect("repository");
+        repo.sync_managed_lore_entries(&book.source, &book.entries)
+            .expect("managed lore sync");
+
+        let context = build_memory_context_with_budget(
+            &repo,
+            None,
+            None,
+            "",
+            "芙兰老师和你是什么关系？",
+            "default",
+            "",
+            &[],
+            LoreBudget {
+                max_chars: 3_500,
+                max_entries: 16,
+            },
+            Some(repo.get_all_lore_entries().expect("cached lore")),
+        )
+        .await
+        .expect("memory context");
+
+        assert_eq!(context.lore_entries.len(), 1);
+        assert!(context.lore_entries[0].key.contains("フラン"));
+        assert!(context.lore_entries[0].value.contains("老师"));
+    }
+
+    #[tokio::test]
+    async fn canonical_world_book_retrieves_behavior_and_place_topics_without_embeddings() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .join("Characters/Elaina/World/Canon/world_book.yaml");
+        let book = load_canonical_world_book(&path, "elaina").expect("canonical manifest");
+        let repo = PostgresMemoryRepository::new_for_tests().expect("repository");
+        repo.sync_managed_lore_entries(&book.source, &book.entries)
+            .expect("managed lore sync");
+        let cached_lore = repo.get_all_lore_entries().expect("cached lore");
+
+        let diary_context = build_memory_context_with_budget(
+            &repo,
+            None,
+            None,
+            "",
+            "你写旅行日记是为了什么？",
+            "default",
+            "",
+            &[],
+            LoreBudget {
+                max_chars: 3_500,
+                max_entries: 16,
+            },
+            Some(cached_lore.clone()),
+        )
+        .await
+        .expect("diary memory context");
+
+        assert_eq!(diary_context.lore_entries.len(), 1);
+        assert!(diary_context.lore_entries[0].key.contains("旅行日记"));
+        assert!(diary_context.lore_entries[0].value.contains("个人记录"));
+
+        let limits_context = build_memory_context_with_budget(
+            &repo,
+            None,
+            None,
+            "",
+            "魔女能复活死者吗？",
+            "default",
+            "",
+            &[],
+            LoreBudget {
+                max_chars: 3_500,
+                max_entries: 16,
+            },
+            Some(cached_lore.clone()),
+        )
+        .await
+        .expect("magic limits memory context");
+
+        assert_eq!(limits_context.lore_entries.len(), 1);
+        assert!(limits_context.lore_entries[0].key.contains("复活死者"));
+        assert!(limits_context.lore_entries[0]
+            .value
+            .contains("不能复活死者"));
+
+        let place_context = build_memory_context_with_budget(
+            &repo,
+            None,
+            None,
+            "",
+            "时钟乡罗斯托福发生过什么？",
+            "default",
+            "",
+            &[],
+            LoreBudget {
+                max_chars: 3_500,
+                max_entries: 16,
+            },
+            Some(cached_lore),
+        )
+        .await
+        .expect("place memory context");
+
+        assert_eq!(place_context.lore_entries.len(), 1);
+        assert!(place_context.lore_entries[0]
+            .key
+            .contains("时钟乡罗斯特洛夫"));
+        assert!(place_context.lore_entries[0].value.contains("艾丝黛儿"));
+    }
+
+    #[tokio::test]
+    async fn optional_canonical_lore_activates_by_keyword_and_stays_dormant_otherwise() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .join("Characters/Elaina/World/Canon/world_book.yaml");
+        let book = load_canonical_world_book(&path, "elaina").expect("canonical manifest");
+        let repo = PostgresMemoryRepository::new_for_tests().expect("repository");
+        repo.sync_managed_lore_entries(&book.source, &book.entries)
+            .expect("managed lore sync");
+        let cached_lore = repo.get_all_lore_entries().expect("cached lore");
+
+        let activated = build_memory_context_with_budget(
+            &repo,
+            None,
+            None,
+            "",
+            "月光之国为什么用睡眠时间付款？",
+            "default",
+            "",
+            &[],
+            LoreBudget {
+                max_chars: 3_500,
+                max_entries: 16,
+            },
+            Some(cached_lore.clone()),
+        )
+        .await
+        .expect("keyword-activated context");
+
+        assert_eq!(activated.lore_entries.len(), 1);
+        assert!(activated.lore_entries[0].key.contains("月光之国伊西利雅斯"));
+        assert!(activated.lore_entries[0].value.contains("结晶怀表"));
+
+        let dormant = build_memory_context_with_budget(
+            &repo,
+            None,
+            None,
+            "",
+            "今天晚饭吃什么比较好？",
+            "default",
+            "",
+            &[],
+            LoreBudget {
+                max_chars: 3_500,
+                max_entries: 16,
+            },
+            Some(cached_lore),
+        )
+        .await
+        .expect("unrelated context");
+
+        assert!(dormant.lore_entries.is_empty());
     }
 }
