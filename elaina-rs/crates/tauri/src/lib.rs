@@ -34,6 +34,15 @@ fn low_memory_sleep_requested() -> bool {
     std::env::args_os().any(|argument| argument == std::ffi::OsStr::new("--low-memory-sleep"))
 }
 
+/// DevTools are opt-in so a daily debug launch does not pay for an extra
+/// WebView2 renderer. Enable with `--devtools` or `ELAINA_DEVTOOLS=1`.
+fn devtools_requested() -> bool {
+    std::env::args_os().any(|argument| argument == std::ffi::OsStr::new("--devtools"))
+        || std::env::var("ELAINA_DEVTOOLS")
+            .map(|value| value == "1")
+            .unwrap_or(false)
+}
+
 fn set_tray_tooltip(app_handle: &tauri::AppHandle, tooltip: &str) {
     if let Some(tray) = app_handle.tray_by_id(ELAINA_TRAY_ID) {
         let _ = tray.set_tooltip(Some(tooltip));
@@ -945,7 +954,13 @@ pub fn run() {
             {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.set_shadow(false);
-                    let _ = window.open_devtools();
+                    // DevTools are opt-in. Opening them on every debug launch
+                    // spawns an extra WebView2 renderer, so a daily debug run
+                    // paid for a panel nobody was looking at.
+                    if devtools_requested() {
+                        let _ = window.open_devtools();
+                        tracing::info!("DevTools opened (--devtools / ELAINA_DEVTOOLS=1)");
+                    }
                 }
             }
             #[cfg(not(debug_assertions))]

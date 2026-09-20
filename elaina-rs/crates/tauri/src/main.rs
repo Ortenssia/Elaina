@@ -56,6 +56,52 @@ mod single_instance {
     }
 }
 
+/// Release log rotation ceiling. The log is append-only next to the
+/// executable, so an uncapped file grows for the lifetime of the install.
+/// Debug builds log to stdout, so this is only read by the release writer.
+#[cfg_attr(debug_assertions, allow(dead_code))]
+const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Resolve the tracing level for this launch.
+///
+/// `DEBUG` is no longer the default for debug builds: it emitted per-statement
+/// SQL logging that dominated startup CPU and allocation churn. Opt in with
+/// `--debug-log` / `--verbose` or `ELAINA_LOG_LEVEL=debug`.
+fn resolve_log_level() -> tracing::Level {
+    let flag = std::env::args_os().any(|argument| {
+        argument == "--debug-log" || argument == "--verbose"
+    });
+    log_level_from(flag, std::env::var("ELAINA_LOG_LEVEL").ok().as_deref())
+}
+
+fn log_level_from(verbose_flag: bool, env_value: Option<&str>) -> tracing::Level {
+    if verbose_flag {
+        return tracing::Level::DEBUG;
+    }
+    match env_value.unwrap_or_default().to_ascii_lowercase().as_str() {
+        "debug" | "trace" => tracing::Level::DEBUG,
+        "warn" => tracing::Level::WARN,
+        "error" => tracing::Level::ERROR,
+        _ => tracing::Level::INFO,
+    }
+}
+
+/// Rotate the log file once it exceeds `MAX_LOG_BYTES`, keeping one previous
+/// file so a recent investigation is not lost. Only the release writer calls
+/// this; it stays compiled in debug builds so the behaviour is unit tested.
+#[cfg_attr(debug_assertions, allow(dead_code))]
+fn rotate_log_if_needed(path: &std::path::Path) {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return;
+    };
+    if metadata.len() < MAX_LOG_BYTES {
+        return;
+    }
+    let previous = path.with_extension("log.1");
+    let _ = std::fs::remove_file(&previous);
+    let _ = std::fs::rename(path, &previous);
+}
+
 fn main() {
     let Some(_single_instance) = single_instance::acquire() else {
         return;
@@ -63,25 +109,27 @@ fn main() {
 
     #[cfg(debug_assertions)]
     {
-        // Debug: 输出到终端，显示 DEBUG 及以上级别
+        // Debug: 输出到终端。默认 INFO，避免逐条 SQL 日志主导启动开销；
+        // 需要详细日志时使用 --debug-log / --verbose 或 ELAINA_LOG_LEVEL=debug。
         tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
+            .with_max_level(resolve_log_level())
             .with_target(false)
             .init();
     }
 
     #[cfg(not(debug_assertions))]
     {
-        // Release: 控制台已隐藏，将 INFO+ 日志写入 exe 同目录的 elaina.log
+        // Release: 控制台已隐藏，将日志写入 exe 同目录的 elaina.log（带轮转）。
         use std::fs::OpenOptions;
         let log_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         let log_path = log_dir.join("elaina.log");
+        rotate_log_if_needed(&log_path);
         if let Ok(file) = OpenOptions::new().create(true).append(true).open(&log_path) {
             tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::INFO)
+                .with_max_level(resolve_log_level())
                 .with_target(false)
                 .with_ansi(false)
                 .with_writer(std::sync::Mutex::new(file))
@@ -91,4 +139,50 @@ fn main() {
     }
 
     elaina_tauri::run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{log_level_from, rotate_log_if_needed, MAX_LOG_BYTES};
+
+    #[test]
+    fn debug_logging_is_opt_in() {
+        assert_eq!(log_level_from(false, None), tracing::Level::INFO);
+        assert_eq!(log_level_from(false, Some("")), tracing::Level::INFO);
+        assert_eq!(log_level_from(false, Some("info")), tracing::Level::INFO);
+        assert_eq!(log_level_from(true, None), tracing::Level::DEBUG);
+        assert_eq!(log_level_from(false, Some("DEBUG")), tracing::Level::DEBUG);
+        assert_eq!(log_level_from(false, Some("warn")), tracing::Level::WARN);
+        assert_eq!(log_level_from(false, Some("error")), tracing::Level::ERROR);
+    }
+
+    #[test]
+    fn log_rotates_once_past_the_ceiling_and_keeps_one_previous_file() {
+        let unique = format!(
+            "elaina_log_rotate_{}.log",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let path = std::env::temp_dir().join(unique);
+        let previous = path.with_extension("log.1");
+
+        std::fs::write(&path, b"small").unwrap();
+        rotate_log_if_needed(&path);
+        assert!(path.exists(), "a small log must not be rotated");
+
+        std::fs::write(&path, vec![b'x'; (MAX_LOG_BYTES + 1) as usize]).unwrap();
+        rotate_log_if_needed(&path);
+        assert!(!path.exists(), "an oversized log must be rotated away");
+        assert!(previous.exists(), "one previous log file is kept");
+
+        std::fs::write(&path, b"small").unwrap();
+        rotate_log_if_needed(&path);
+        assert!(path.exists());
+        assert!(previous.exists(), "the previous log survives a small run");
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&previous);
+    }
 }

@@ -169,6 +169,29 @@ Out of scope:
 2. Extend the `release_memory` report with the components it cannot reclaim
    (WebView2 children) so the number is not misleading.
 
+## Implementation Status
+
+### Phase 1 — Stop paying for developer defaults: **complete** (2026-09-20)
+
+1. DevTools are opt-in: `--devtools` or `ELAINA_DEVTOOLS=1`. A debug launch no
+   longer opens the panel automatically.
+2. Debug builds log at `INFO` by default. Verbose logging is opt-in through
+   `--debug-log` / `--verbose` or `ELAINA_LOG_LEVEL=debug|info|warn|error`.
+3. The release writer rotates `elaina.log` at 8 MiB and keeps one previous file
+   (`elaina.log.1`) instead of appending forever.
+4. The launcher gained option `[4] Debug + DevTools + 详细日志` and states that
+   DevTools and detailed SQL logging are no longer automatic.
+
+Deliberate deviation: no "daily use release" launcher option was added. The
+release artifact in `Startup/` predates every recent change, so pointing the
+daily path at it would run a stale binary. The debug build stays the daily
+option now that its two developer-only costs are opt-in. Revisit when a fresh
+release build is explicitly prepared.
+
+### Phase 2–4
+
+Not started.
+
 ## Verification
 
 | Touch area | Gate |
@@ -229,10 +252,51 @@ autostart folder is touched.
 
 ```text
 Changed:
+- crates/tauri/src/lib.rs: `devtools_requested()` helper; `open_devtools()` now
+  runs only when `--devtools` / `ELAINA_DEVTOOLS=1` is set.
+- crates/tauri/src/main.rs: `resolve_log_level()` / `log_level_from()` with an
+  INFO default and explicit opt-in for DEBUG; `rotate_log_if_needed()` caps the
+  release log at 8 MiB and keeps `elaina.log.1`; unit tests for both.
+- Startup/启动Rust版本.bat: new `[4] Debug + DevTools + 详细日志` option and a
+  note that DevTools and detailed logging are no longer automatic. `Startup/`
+  is gitignored, so this launcher change is a local deployment change and is
+  not part of the commit; it must be reapplied if the directory is regenerated.
+
 Verified:
+- `cargo test -p elaina-tauri --bin elaina-tauri` 2/2 passed
+  (`debug_logging_is_opt_in`, `log_rotates_once_past_the_ceiling_and_keeps_one_previous_file`).
+- `cargo build -p elaina-tauri` clean with no warnings.
+
 Real-run result:
+- Default launch (`--dev-mode`, 50 s, stdout captured): 12 log lines, 0 SQL
+  statements, no DevTools marker. Baseline before the change was 883 lines in
+  60 s dominated by per-statement SQL logging.
+- Opt-in launch (`--dev-mode --devtools --debug-log`, 45 s): 882 lines, 161 SQL
+  statements, and the `DevTools opened (--devtools / ELAINA_DEVTOOLS=1)` marker,
+  proving the opt-in path works.
+- The renderer memory saved by not opening DevTools was NOT measured: a
+  sandboxed launch spawns no WebView2 children, so the reduction must be
+  confirmed in a normal desktop session.
+
 Startup sync result:
+- `elaina-rs/target/debug/elaina-tauri.exe` copied to
+  `Startup/elaina-tauri-debug.exe` (44,273,664 bytes).
+
 Problems encountered:
+- The sandboxed launch cannot write `Data/Runtime/rp_sessions.json`
+  (os error 5), so the app logs a degraded RP surface during probe runs. This is
+  a sandbox artefact, not a product regression.
+- One shell invocation failed with a fork resource error while chaining
+  `taskkill` and `rm`; re-running the commands separately succeeded.
+
 Remaining risks/follow-up:
+- Phases 2–4 remain open, including the renderer reclamation and the unused
+  `Config/routing.yaml` degrade policy.
+- Debug builds still ship without a console-visible log by default; developers
+  who relied on automatic DEBUG output must now pass `--debug-log`.
+- `cargo test -p elaina-core --lib` has 27 environment-only failures
+  (`ELAINA_DATABASE_URL is required`), unchanged by this work.
+
 Commit:
+- Recorded after the commit lands.
 ```
