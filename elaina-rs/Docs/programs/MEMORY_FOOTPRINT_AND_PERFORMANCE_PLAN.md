@@ -430,4 +430,5 @@ Remaining risks/follow-up:
 Commit:
 - `b4afe4d` perf(shell): make DevTools and verbose logging opt-in.
 - `7a8caf6` perf(shell): report the whole process group from release_memory.
+- `8f9f0a7` perf(tts): make the voice engine idle window configurable.
 ```
