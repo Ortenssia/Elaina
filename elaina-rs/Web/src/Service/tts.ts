@@ -139,6 +139,8 @@ export interface CompanionConfig {
   mascot_render_scale?: number;
   dialogue: CompanionDialogueConfig;
   prewarm_tts: boolean;
+  /** Minutes a warm voice engine may stay idle before it is stopped. 0 keeps it resident. */
+  tts_idle_unload_minutes?: number;
   roast: {
     intervalMinutes: number;
     style: string;
@@ -336,6 +338,12 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
       config.companion.display_emotion_decoration ?? true,
     ),
     mascot_render_scale: normalizeMascotRenderScale(config.companion.mascot_render_scale),
+    tts_idle_unload_minutes: boundedInteger(
+      config.companion.tts_idle_unload_minutes,
+      0,
+      240,
+      10,
+    ),
     dialogue: {
       expansionBias: ["concise", "balanced", "rich"].includes(
         config.companion.dialogue?.expansionBias,

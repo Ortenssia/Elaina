@@ -21,6 +21,10 @@ pub struct ProcessGroupMemorySnapshot {
     pub self_private_bytes: Option<u64>,
     pub descendant_count: usize,
     pub webview2_descendant_count: usize,
+    /// Python descendants. The supervised voice engines are the expected
+    /// members: each one holds a full torch runtime plus its model.
+    pub python_descendant_count: usize,
+    pub python_descendant_working_set_bytes: Option<u64>,
     pub descendant_working_set_bytes: Option<u64>,
     pub total_working_set_bytes: Option<u64>,
     pub method: &'static str,
@@ -101,8 +105,10 @@ pub async fn release_memory(
     actions.push(trim.detail);
     if group_before.descendant_count > 0 {
         actions.push(format!(
-            "Measured {} descendant process(es), {} of them WebView2 renderers",
-            group_before.descendant_count, group_before.webview2_descendant_count
+            "Measured {} descendant process(es): {} WebView2 renderer(s), {} Python voice/service process(es)",
+            group_before.descendant_count,
+            group_before.webview2_descendant_count,
+            group_before.python_descendant_count
         ));
     } else {
         actions.push(format!(
@@ -231,7 +237,9 @@ fn process_group_memory() -> ProcessGroupMemorySnapshot {
     let mut pending = vec![unsafe { GetCurrentProcessId() }];
     let mut visited = std::collections::HashSet::new();
     let mut descendant_bytes: u64 = 0;
+    let mut python_bytes: u64 = 0;
     let mut measured_any = false;
+    let mut measured_python = false;
     while let Some(parent) = pending.pop() {
         let Some(direct) = children.get(&parent) else {
             continue;
@@ -242,12 +250,21 @@ fn process_group_memory() -> ProcessGroupMemorySnapshot {
             }
             pending.push(*pid);
             group.descendant_count += 1;
-            if name.starts_with("msedgewebview2") {
+            let is_webview = name.starts_with("msedgewebview2");
+            let is_python = name.starts_with("python");
+            if is_webview {
                 group.webview2_descendant_count += 1;
+            }
+            if is_python {
+                group.python_descendant_count += 1;
             }
             if let Some(bytes) = working_set_of(*pid) {
                 descendant_bytes += bytes;
                 measured_any = true;
+                if is_python {
+                    python_bytes += bytes;
+                    measured_python = true;
+                }
             }
         }
     }
@@ -261,6 +278,9 @@ fn process_group_memory() -> ProcessGroupMemorySnapshot {
         // A single-process run is a real state (for example the low-memory
         // resident mode), not a sampling failure.
         group.total_working_set_bytes = self_snapshot.working_set_bytes;
+    }
+    if measured_python {
+        group.python_descendant_working_set_bytes = Some(python_bytes);
     }
     group
 }
@@ -305,6 +325,8 @@ fn process_group_memory() -> ProcessGroupMemorySnapshot {
         self_private_bytes: self_snapshot.private_bytes,
         descendant_count: 0,
         webview2_descendant_count: 0,
+        python_descendant_count: 0,
+        python_descendant_working_set_bytes: None,
         descendant_working_set_bytes: None,
         total_working_set_bytes: self_snapshot.working_set_bytes,
         method: "self_only_no_group_sampler",
@@ -383,6 +405,7 @@ mod tests {
             // The test binary is not a Tauri shell, so it must not claim
             // WebView2 children it does not have.
             assert_eq!(group.webview2_descendant_count, 0);
+            assert_eq!(group.python_descendant_count, 0);
         }
 
         #[cfg(not(target_os = "windows"))]

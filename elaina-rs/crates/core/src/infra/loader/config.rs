@@ -319,6 +319,18 @@ pub struct CompanionConfig {
     /// Preload the configured character voice during normal application boot.
     #[serde(default)]
     pub prewarm_tts: bool,
+    /// Minutes a managed voice engine may stay warm without synthesis before it
+    /// is stopped. `0` keeps engines resident until they are stopped explicitly.
+    /// Each warm engine holds a full torch runtime plus its model, so this is
+    /// the main lever on voice-engine memory for idle-ish sessions.
+    #[serde(default = "default_tts_idle_unload_minutes")]
+    pub tts_idle_unload_minutes: u64,
+}
+
+pub const MAX_TTS_IDLE_UNLOAD_MINUTES: u64 = 240;
+
+pub fn default_tts_idle_unload_minutes() -> u64 {
+    10
 }
 
 impl Default for CompanionConfig {
@@ -349,6 +361,7 @@ impl Default for CompanionConfig {
             mascot_render_scale: default_mascot_render_scale(),
             dialogue: CompanionDialogueConfig::default(),
             prewarm_tts: false,
+            tts_idle_unload_minutes: default_tts_idle_unload_minutes(),
         }
     }
 }
@@ -873,6 +886,7 @@ companion:
     expansionBias: balanced
     speechLookahead: 2
   prewarm_tts: false
+  tts_idle_unload_minutes: 10  # Stop an idle voice engine after N minutes; 0 keeps it resident
 
 roleplay:
   director:
@@ -1135,6 +1149,17 @@ mod tests {
         let defaults: serde_yaml::Value =
             serde_yaml::from_str(DEFAULT_SETTING_YAML).expect("embedded settings must parse");
         assert_eq!(defaults["companion"]["prewarm_tts"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn idle_voice_unload_window_defaults_to_ten_minutes() {
+        assert_eq!(CompanionConfig::default().tts_idle_unload_minutes, 10);
+        let defaults: serde_yaml::Value =
+            serde_yaml::from_str(DEFAULT_SETTING_YAML).expect("embedded settings must parse");
+        assert_eq!(
+            defaults["companion"]["tts_idle_unload_minutes"].as_u64(),
+            Some(10)
+        );
     }
 
     #[test]

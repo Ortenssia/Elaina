@@ -101,6 +101,8 @@ export interface ProcessGroupMemorySnapshot {
   self_private_bytes: number | null;
   descendant_count: number;
   webview2_descendant_count: number;
+  python_descendant_count: number;
+  python_descendant_working_set_bytes: number | null;
   descendant_working_set_bytes: number | null;
   total_working_set_bytes: number | null;
   method: string;

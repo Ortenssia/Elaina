@@ -25,8 +25,18 @@ use crate::Result;
 
 use crate::interface::ObjectRegistry;
 
-const TTS_IDLE_UNLOAD_AFTER: Duration = Duration::from_secs(10 * 60);
 const TTS_IDLE_REAPER_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Resolve the idle-unload window from configuration. `0` disables the idle
+/// reaper so engines stay resident until they are stopped explicitly.
+fn idle_unload_window(minutes: u64) -> Option<Duration> {
+    if minutes == 0 {
+        return None;
+    }
+    Some(Duration::from_secs(
+        minutes.min(crate::infra::loader::config::MAX_TTS_IDLE_UNLOAD_MINUTES) * 60,
+    ))
+}
 
 struct TtsUsageLease {
     _guard: OwnedRwLockReadGuard<()>,
@@ -144,6 +154,15 @@ pub struct TtsResourceRelease {
 }
 
 impl TtsService {
+    /// Configured idle-unload window in minutes. Falls back to the default when
+    /// the configuration cannot be read.
+    fn idle_unload_minutes(&self) -> u64 {
+        self.config
+            .read()
+            .map(|config| config.companion.tts_idle_unload_minutes)
+            .unwrap_or_else(|_| crate::infra::loader::config::default_tts_idle_unload_minutes())
+    }
+
     pub(crate) fn new(
         config: Arc<std::sync::RwLock<RuntimeConfig>>,
         effective_skin: Arc<dyn Fn() -> String + Send + Sync>,
@@ -262,12 +281,15 @@ impl TtsService {
     }
 
     async fn unload_idle_managed_services(&self) {
+        let Some(unload_after) = idle_unload_window(self.idle_unload_minutes()) else {
+            return;
+        };
         let idle_for = self
             .last_activity
             .lock()
             .map(|last_activity| last_activity.elapsed())
             .unwrap_or_default();
-        if !idle_unload_due(idle_for, TTS_IDLE_UNLOAD_AFTER) {
+        if !idle_unload_due(idle_for, unload_after) {
             return;
         }
 
@@ -277,7 +299,7 @@ impl TtsService {
             .lock()
             .map(|last_activity| last_activity.elapsed())
             .unwrap_or_default();
-        if !idle_unload_due(idle_for, TTS_IDLE_UNLOAD_AFTER) {
+        if !idle_unload_due(idle_for, unload_after) {
             return;
         }
 
@@ -1365,7 +1387,8 @@ mod tests {
     use super::publish_cache_atomically;
     use super::resolve_outfit_delivery;
     use super::{
-        ensure_tts_enabled, idle_unload_due, prewarm_supervisor_action, PrewarmSupervisorAction,
+        ensure_tts_enabled, idle_unload_due, idle_unload_window, prewarm_supervisor_action,
+        PrewarmSupervisorAction,
     };
     use crate::infra::loader::outfit_profile::{OutfitProfile, OutfitVoiceProfile};
     use crate::infra::supervisor::{ExternalServiceStatus, ProcessStatus};
@@ -1427,6 +1450,20 @@ mod tests {
         assert!(!idle_unload_due(Duration::from_secs(599), limit));
         assert!(idle_unload_due(Duration::from_secs(600), limit));
         assert!(idle_unload_due(Duration::from_secs(900), limit));
+    }
+
+    #[test]
+    fn idle_unload_window_is_configurable_and_zero_disables_it() {
+        assert_eq!(idle_unload_window(0), None);
+        assert_eq!(idle_unload_window(3), Some(Duration::from_secs(180)));
+        assert_eq!(idle_unload_window(10), Some(Duration::from_secs(600)));
+        assert_eq!(
+            idle_unload_window(u64::MAX),
+            Some(Duration::from_secs(
+                crate::infra::loader::config::MAX_TTS_IDLE_UNLOAD_MINUTES * 60
+            )),
+            "an oversized value must clamp instead of overflowing"
+        );
     }
 
     #[test]

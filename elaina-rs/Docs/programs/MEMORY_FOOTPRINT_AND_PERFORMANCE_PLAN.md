@@ -222,6 +222,65 @@ still needs an explicit implement-or-delete decision.
 - Showing the cost next to each performance option (render scale, prewarm,
   proactive research) is still open.
 
+## Voice Engine Footprint (2026-09-20)
+
+### Measured facts
+
+- Only two engines are supervised:
+  `style-bert-vits2-jpextra` (:5000, engine-local venv) and
+  `gpt-sovits-v2proplus` (:9880, shared conda env). The launcher's
+  "start all voice services" script also references GPT-SoVITS-V4 (:9881) and
+  CosyVoice3 (:5001), but those scripts are absent from `Startup/WebUI` and
+  neither service is registered in `TTS_SERVICES`, so Elaina can neither start,
+  stop, nor report them.
+- The Style-Bert "venv" is a venv layered on the GPT-SoVITS conda interpreter
+  (`pyvenv.cfg` → `home = .conda/envs/GPTSoVITS`, Python 3.10.20), so both
+  engines run Python 3.10 with torch 2.5.1+cu118.
+- Measured with `elaina-rs/scripts/measure_tts_engine_cost.py`: base interpreter
+  **36 MB** → **331 MB after `import torch`** (peak 331 MB); import took 3.2 s
+  warm and 20.3 s on the first cold run; `cuda_available=True`, so the cu118
+  build is in use and a CUDA context is created as well.
+- Model weights on disk: Style-Bert `Elaina_e100_s41000.safetensors` 240 MB plus
+  the shared Japanese DeBERTa; GPT-SoVITS SoVITS 165 MB + GPT 148 MB plus
+  cnhubert/BERT. A warm engine is therefore roughly 0.7–1.5 GB resident.
+- **Attribution**: the supervisor spawns each engine with `Command::new(...)`, so
+  an engine is a child process of Elaina and a per-app task manager counts it
+  under `elaina-rs`. One warm engine plus WebView2 plus the core process already
+  explains a ~1.9 GB reading without any leak.
+- Behaviour that already limits the cost: lazy start on demand
+  (`ensure_provider_ready` starts only the selected provider), idle unload after
+  the configured window (reaper every 30 s), explicit stop from
+  `release_memory`, previous-engine stop on the activation path, cross-engine
+  fallback that only uses an engine which is already online, and
+  `--low-memory-sleep` disabling TTS entirely.
+
+### Changed
+
+- `companion.tts_idle_unload_minutes` (default 10, `0` = never, clamped to 240)
+  now drives the idle reaper, and 星仪调律 exposes 2 / 5 / 10 / 30 / never.
+  Default behaviour is unchanged.
+- `release_memory` now separates WebView2 and Python descendants, so the voice
+  engine is visible inside the group total instead of hiding in it.
+
+### Remaining options, ranked (not implemented)
+
+1. **Keep only one engine warm.** The lazy path can leave the previously active
+   engine warm for up to the idle window when the route changes without an
+   activation. Enforcing one warm engine lowers the peak but makes engine
+   switching slower, so it needs an explicit product decision.
+2. **Shorter idle window.** Now available as configuration; the cheapest lever
+   for idle-ish sessions.
+3. **CPU-only torch or ONNX Runtime.** The measured 331 MB torch floor plus the
+   CUDA context is the largest fixed cost. Style-Bert already ships ONNX exports
+   of its BERT (`bert/deberta-v2-large-japanese-char-wwm-onnx`), so an ONNX
+   Runtime engine could remove torch from the process entirely. This is a real
+   project rather than a tuning change.
+4. **Unload the model but keep the process.** Keeps the fast path while freeing
+   the weights; requires engine-side support.
+5. **Fix the launcher.** `启动全部语音服务.bat` starts a V4 script that does not
+   exist and mentions CosyVoice3, which nothing in the app supervises. Either
+   register those services in `TTS_SERVICES` or drop them from the launcher.
+
 ## Verification
 
 | Touch area | Gate |
@@ -282,20 +341,29 @@ autostart folder is touched.
 
 ```text
 Changed:
+- crates/core/src/infra/loader/config.rs: `companion.tts_idle_unload_minutes`
+  (default 10, `MAX_TTS_IDLE_UNLOAD_MINUTES = 240`) plus the embedded default
+  YAML and a defaults test.
+- crates/core/src/service/speech/tts.rs: `idle_unload_window()` replaces the
+  fixed `TTS_IDLE_UNLOAD_AFTER` constant, `TtsService::idle_unload_minutes()`
+  reads the configured window, and a test covers clamping and the `0` disable.
+- crates/tauri/src/memory_release.rs: `ProcessGroupMemorySnapshot` now also
+  reports the Python descendant count and working set; the action line names
+  WebView2 and Python separately.
+- crates/tauri/Cargo.toml: added the `Win32_Foundation` and
+  `Win32_System_Diagnostics_ToolHelp` windows-sys features.
+- Web/src/Service/tts.ts: `tts_idle_unload_minutes` on `CompanionConfig`,
+  normalized to 0..240 with a default of 10.
+- Web/src/UI/Settings/SettingsTabGeneral.tsx: 星仪调律 gained the 引擎保温
+  control (2 / 5 / 10 / 30 / never).
+- Web/src/UI/Settings/SettingsTabSystemCore.tsx, Web/src/Service/commandBus.ts:
+  the Python descendant stat and the updated limitation note.
+- elaina-rs/scripts/measure_tts_engine_cost.py: reproducible engine-cost probe.
 - crates/tauri/src/lib.rs: `devtools_requested()` helper; `open_devtools()` now
   runs only when `--devtools` / `ELAINA_DEVTOOLS=1` is set.
 - crates/tauri/src/main.rs: `resolve_log_level()` / `log_level_from()` with an
   INFO default and explicit opt-in for DEBUG; `rotate_log_if_needed()` caps the
   release log at 8 MiB and keeps `elaina.log.1`; unit tests for both.
-- crates/tauri/src/memory_release.rs: `ProcessGroupMemorySnapshot` plus
-  `process_group_memory()` (ToolHelp32 descendant walk with per-process working
-  set) and `working_set_of()`; the report gained `group_before` / `group_after`
-  and a descendant-measurement action line; non-Windows reports
-  `self_only_no_group_sampler` instead of guessing.
-- crates/tauri/Cargo.toml: added the `Win32_Foundation` and
-  `Win32_System_Diagnostics_ToolHelp` windows-sys features.
-- Web/src/Service/commandBus.ts, Web/src/UI/Settings/SettingsTabSystemCore.tsx:
-  the new group fields and four extra stat tiles.
 - Startup/启动Rust版本.bat: new `[4] Debug + DevTools + 详细日志` option and a
   note that DevTools and detailed logging are no longer automatic. `Startup/`
   is gitignored, so this launcher change is a local deployment change and is
@@ -304,11 +372,15 @@ Changed:
 Verified:
 - `cargo test -p elaina-tauri --bin elaina-tauri` 2/2 passed
   (`debug_logging_is_opt_in`, `log_rotates_once_past_the_ceiling_and_keeps_one_previous_file`).
-- `cargo test -p elaina-tauri --lib` 9/9 passed, including
+- `cargo test -p elaina-tauri --lib` 10/10 passed, including
   `group_sampler_reports_the_app_process_and_its_descendants` and
   `group_sampler_sees_and_measures_a_spawned_child`, which proves the descendant
   walk enumerates and measures another process rather than returning an empty
   list.
+- `cargo test -p elaina-core --lib speech::tts` 74/74 passed, including the new
+  `idle_unload_window_is_configurable_and_zero_disables_it`.
+- `cargo test -p elaina-core --lib loader::config` 27/27 passed, including the
+  new `idle_voice_unload_window_defaults_to_ten_minutes`.
 - `cargo build -p elaina-tauri` clean with no warnings.
 - `npm --prefix elaina-rs/Web run build` clean, including every gate in the
   build chain.
@@ -320,6 +392,12 @@ Real-run result:
 - Opt-in launch (`--dev-mode --devtools --debug-log`, 45 s): 882 lines, 161 SQL
   statements, and the `DevTools opened (--devtools / ELAINA_DEVTOOLS=1)` marker,
   proving the opt-in path works.
+- Config compatibility launch after adding `tts_idle_unload_minutes`: the live
+  `Config/setting.yaml` has no such key yet, and the app bootstrapped to
+  `Bootstrap complete` with 12 log lines and no config error or warning, so the
+  serde default is honoured.
+- Engine floor measured with `elaina-rs/scripts/measure_tts_engine_cost.py`:
+  base 36 MB → 331 MB after `import torch`, 3.2 s warm import, CUDA available.
 - The renderer memory saved by not opening DevTools was NOT measured: a
   sandboxed launch spawns no WebView2 children, so the reduction must be
   confirmed in a normal desktop session.

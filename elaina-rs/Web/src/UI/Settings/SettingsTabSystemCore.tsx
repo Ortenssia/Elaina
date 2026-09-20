@@ -363,8 +363,11 @@ export const SettingsTabSystemCore = ({
                 label="其中 WebView2"
                 value={`${memoryRelease.group_before.webview2_descendant_count} 个渲染进程`}
               />
+              <MiniStat
+                label="其中 Python"
+                value={`${toMiB(memoryRelease.group_before.python_descendant_working_set_bytes)} / ${memoryRelease.group_before.python_descendant_count} 个`}
+              />
               <MiniStat label="整体合计" value={toMiB(memoryRelease.group_before.total_working_set_bytes)} />
-              <MiniStat label="采样方式" value={memoryRelease.group_before.method} />
             </div>
             <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
               <MiniStat label="Embedding 缓存" value={`${memoryRelease.embedding_entries_cleared} 项`} />
@@ -377,7 +380,7 @@ export const SettingsTabSystemCore = ({
               <div className="mt-2 border-t border-[var(--elaina-border-glass)]/40 pt-2 text-[10px] text-[var(--elaina-text-muted)]">
                 {memoryRelease.limitations.map((limitation) => <div key={limitation}>· {limitation}</div>)}
                 <div className="mt-1">缓存会在后续使用中重建，语音下次启用可能有冷启动延迟。</div>
-                <div className="mt-1">看板娘清晰度、窗口数量与语音服务是整体占用最大的三项。</div>
+                <div className="mt-1">看板娘清晰度、窗口数量与语音服务是整体占用最大的三项；语音引擎作为子进程计入合计，可在星仪调律调整引擎保温时间。</div>
               </div>
             </div>
           </div>

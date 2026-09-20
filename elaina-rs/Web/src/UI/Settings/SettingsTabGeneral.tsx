@@ -1145,6 +1145,19 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 />
                 <span>TTS 主引擎失败时回退到备用引擎</span>
               </label>
+              <div className="text-[var(--elaina-text-muted)]">引擎保温</div>
+              <select
+                value={String(runtimeConfig.companion.tts_idle_unload_minutes ?? 10)}
+                onChange={(e) => onUpdateCompanion({ tts_idle_unload_minutes: Number(e.target.value) })}
+                className={modelInputClass}
+                title="空闲多久后关闭语音引擎进程；引擎常驻时每个约占用数百 MB 到 1 GB 以上"
+              >
+                <option value="2">2 分钟（最省内存）</option>
+                <option value="5">5 分钟</option>
+                <option value="10">10 分钟（默认）</option>
+                <option value="30">30 分钟（切换更快）</option>
+                <option value="0">从不卸载（最省等待）</option>
+              </select>
             </div>
           </div>
 
