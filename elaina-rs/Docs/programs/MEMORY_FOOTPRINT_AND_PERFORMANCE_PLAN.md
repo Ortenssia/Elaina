@@ -281,6 +281,62 @@ still needs an explicit implement-or-delete decision.
    exist and mentions CosyVoice3, which nothing in the app supervises. Either
    register those services in `TTS_SERVICES` or drop them from the launcher.
 
+### Runtime replacement: torch → ONNX Runtime / Rust / C++ (2026-09-20)
+
+Measured with `elaina-rs/scripts/measure_tts_engine_cost.py` (same probe, one
+module argument):
+
+| Runtime | Resident after import | Above the interpreter |
+|---|---|---|
+| Python 3.10.20 base | 36 MB | — |
+| torch 2.5.1+cu118 | 331 MB | +295 MB |
+| onnxruntime 1.23.2 | 66 MB | +30 MB |
+
+Findings:
+
+- Both engines already ship first-party ONNX export tooling: Style-Bert has
+  `convert_onnx.py`, `convert_bert_onnx.py`, `ConvertONNX.bat` and the ONNX
+  BERT directories; GPT-SoVITS has `onnx_export.py`,
+  `module/attentions_onnx.py` and `module/models_onnx.py`.
+- ORT is already installed in both environments: `onnxruntime` in the Style-Bert
+  venv, `onnxruntime` / `onnxruntime_gpu` 1.23.2 in the GPT-SoVITS conda env.
+- The installed ORT currently reports only `AzureExecutionProvider` and
+  `CPUExecutionProvider` — **no CUDA execution provider**. The path available
+  today is therefore CPU inference, which trades latency for memory.
+- The separate process is not the expensive part: the interpreter is ~36 MB.
+  The cost sits inside the process, not at the process boundary.
+
+Conclusion on a C++ rewrite:
+
+- What a rewrite is actually for is removing the 295 MB torch floor. Replacing
+  the inference runtime with ONNX Runtime achieves most of that without
+  changing language or adding a toolchain.
+- The repository has no C++ and no C/C++ build system: 259 `.rs` files, a
+  TypeScript frontend, and Python tools. Adding C++ introduces a second
+  toolchain (MSVC / CMake / vcpkg on Windows) plus a full inference rewrite
+  (tokenizer, G2P, BERT, vocoder, autoregressive decode with a KV cache) and
+  permanent upstream tracking of two actively changing model projects.
+- If a native host is wanted at all, Rust is the better fit: it is already the
+  implementation language, and `ort` or `candle` can host the same ONNX graphs.
+  A Rust engine also removes the interpreter and could even run in-process, at
+  the cost of the crash isolation the current design deliberately keeps.
+
+Recommended order:
+
+1. Export both models to ONNX and move the Python servers onto ORT. Measure
+   latency and audio quality in a foreground session.
+2. If a leaner engine is still wanted, host the same graphs from Rust via `ort`
+   and drop Python entirely.
+3. Reach for C++ only when a specific C++ inference stack becomes necessary;
+   otherwise it duplicates what ONNX Runtime already provides.
+
+Open questions for the user:
+
+- Accept CPU inference latency (no CUDA EP in the installed ORT), or invest in a
+  CUDA-capable ORT install?
+- ONNX exports can shift prosody slightly, so a listening A/B is required before
+  switching the default engine.
+
 ## Verification
 
 | Touch area | Gate |
