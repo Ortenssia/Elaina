@@ -376,5 +376,5 @@ Remaining risks/follow-up:
   automated test asserts it yet.
 
 Commit:
-- Not committed in this session; the working tree holds the change.
+- `fe19ebc` feat(settings): share one persisted provider model catalog.
 ```
