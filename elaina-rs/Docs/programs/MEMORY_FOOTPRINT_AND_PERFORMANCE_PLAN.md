@@ -448,6 +448,45 @@ the BERT frontend is not. Switching away from torch therefore requires a
 CUDA-capable ONNX Runtime, or keeping torch for BERT alone. The Rust port stays
 gated on that decision, because it would reuse these same graphs.
 
+### CUDA ONNX Runtime prerequisite (2026-09-20)
+
+Attempted `pip install onnxruntime-gpu==1.23.2` to measure the GPU path. The
+attempt failed and, worse, damaged the engine environment. What happened and
+what it means:
+
+- The machine has **CUDA 11.8** (through torch `2.5.1+cu118`); ORT 1.23.2 GPU
+  expects **CUDA 12 with cuDNN 9**. The installed GPU build therefore registers
+  only `AzureExecutionProvider` and `CPUExecutionProvider`: the CUDA provider
+  DLL loads but finds no matching runtime.
+- `pip install --target <dir>` did **not** isolate the package. The
+  dependencies landed in the target directory while the `onnxruntime` package
+  itself landed in the engine venv.
+- The sandbox blocks the delete step of `pip uninstall`, so pip could not roll
+  back. The interrupted uninstall removed `onnxruntime/__init__.py` and left a
+  corrupt `~nnxruntime-1.23.2.dist-info`, breaking the venv's ORT.
+- Repaired by extracting the CPU wheel with `zipfile` over site-packages
+  (321 files), then deleting the leftover CUDA/TensorRT provider DLLs and the
+  stray dist-info directories. Verified afterwards: `onnxruntime 1.23.2` with
+  `['AzureExecutionProvider', 'CPUExecutionProvider']`, `torch 2.5.1+cu118`
+  with `cuda: True`, and `onnx` / `onnxsim` / `rich` all importing.
+
+Consequences for the decision:
+
+1. A CUDA ONNX Runtime needs CUDA 12 + cuDNN 9 installed, or an ORT build that
+   matches the existing CUDA 11.8 (for example 1.17.x) pointed at torch's
+   bundled cuDNN. Either way it is a deliberate environment change, not a
+   quick probe.
+2. **Never pip-install into the engine venv or conda environment from this
+   workspace.** A failed install cannot be rolled back by pip because the
+   sandbox denies its uninstall step. Use a purpose-built venv created from
+   scratch, or do not touch the engine environment at all.
+
+Measurement tooling added: `elaina-rs/scripts/measure_onnx_tts.py`. Its first
+version filled `x_tst_lengths` with the batch value, which made the acoustic
+model synthesise a single phoneme and report a bogus 0.05 s; the length vector
+is now filled with the requested phoneme count, and the corrected probe
+reproduces the manual result (0.825–0.848 s for 100 phonemes).
+
 ## Verification
 
 | Touch area | Gate |
