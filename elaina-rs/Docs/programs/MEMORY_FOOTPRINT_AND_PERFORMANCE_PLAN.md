@@ -351,5 +351,5 @@ Remaining risks/follow-up:
 
 Commit:
 - `b4afe4d` perf(shell): make DevTools and verbose logging opt-in.
-- `9ff7eb5`-series: process-group memory reporting in `release_memory`.
+- `7a8caf6` perf(shell): report the whole process group from release_memory.
 ```
