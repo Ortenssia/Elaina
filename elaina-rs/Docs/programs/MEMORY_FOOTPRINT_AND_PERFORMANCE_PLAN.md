@@ -298,5 +298,5 @@ Remaining risks/follow-up:
   (`ELAINA_DATABASE_URL is required`), unchanged by this work.
 
 Commit:
-- Recorded after the commit lands.
+- `b4afe4d` perf(shell): make DevTools and verbose logging opt-in.
 ```
