@@ -346,6 +346,7 @@ Current important `settings_read` scopes:
 | `security_grants` | User-approved persistent capability grants. |
 | `coding_agent_sessions` | Coding-agent session list snapshot with optional `limit` and `include_archived`. |
 | `coding_agent_session` | One coding-agent session snapshot by `id`, including status, adapter, worktree metadata, log tail, terminal cause, and approval state when available. |
+| `model_catalog` | Persisted provider model catalog: per provider host, refresh status, `fetched_at`, `last_error`, and the model list with source, capability list, and capability confidence. |
 
 Life OS settings scopes are read-only today. State changes come from runtime events and existing command paths:
 
@@ -434,7 +435,79 @@ Expected payload shape:
 
 The frontend must treat this payload as a snapshot. It must not resolve intent competition, TTL expiry, proactive-mode suppression, or task outcome mapping in React.
 
-### 12.1. Coding-Agent Protocol Surface
+### 12.1. Model Catalog Surface
+
+Provider model lists are owned by the backend, not by a settings tab. One
+persisted catalog is the single source of truth for both the Providers
+(`魔力源泉`) and Models (`思考回路`) surfaces, so a refresh performed in one
+window is visible in every window and survives a restart.
+
+`settings_read { scope: "model_catalog" }` returns a snapshot:
+
+```json
+{
+  "version": 1,
+  "providers": {
+    "MultimodelAPI": {
+      "host": "dashscope.aliyuncs.com",
+      "status": "ok",
+      "fetched_at": "2026-09-20T11:40:00Z",
+      "last_error": null,
+      "models": [
+        {
+          "id": "qwen3.7-max-2026-06-08",
+          "source": "live",
+          "capabilities": ["capability.dialogue", "capability.vision_analysis"],
+          "confidence": "inferred",
+          "first_seen_at": "2026-09-20T11:40:00Z",
+          "last_seen_at": "2026-09-20T11:40:00Z"
+        }
+      ]
+    }
+  }
+}
+```
+
+Field contracts:
+
+- `status`: `never`, `ok`, `stale`, or `error`. `stale` means a refresh failed
+  but previously known models are retained.
+- `source`: `live` (provider `/models`), `preset` (offline seed), or `manual`
+  (typed by the user).
+- `confidence`: `declared` (provider advertised it), `inferred` (backend rule
+  table), or `unknown`.
+- Capability ids use the canonical `capability.*` namespace
+  (`capability.dialogue`, `capability.text_generation`,
+  `capability.vision_analysis`, `capability.speech_recognition`,
+  `capability.speech_synthesis`, `capability.embedding`).
+- The catalog stores model ids and the provider host only. API keys are never
+  persisted there.
+
+Write actions:
+
+| Action | Payload | Effect |
+|---|---|---|
+| `refresh_provider_models` | `provider` | Fetch one provider `/models`, merge, persist. Returns the provider entry. |
+| `refresh_all_provider_models` | none | Refresh configured providers with bounded concurrency. Returns the snapshot plus `refreshed`. |
+| `upsert_manual_model` | `provider`, `model` | Record a hand-typed model id. |
+| `seed_provider_presets` | `provider`, `models[]` | Seed offline presets when no live data exists. Live results replace preset entries. |
+| `remove_provider_models` | `provider` | Drop the entry when a provider is deleted. |
+| `rename_provider_models` | `from`, `to` | Move the entry when a provider is renamed. |
+
+Rules:
+
+- A failed refresh never deletes models. It records `last_error` and moves the
+  entry to `stale` (`error` when nothing was ever fetched).
+- The UI must not hide a model because of an inferred capability. Capability is
+  ordering plus a visible warning; the model stays selectable.
+- Capability classification lives in
+  `crates/core/src/infra/providers/model_catalog.rs`. Clients must not
+  re-derive it from hard-coded model-name prefixes.
+- Startup refresh is bounded: providers without a base URL or API key are
+  skipped, the freshness window is 24 hours, and a failed refresh is retried no
+  sooner than 10 minutes.
+
+### 12.2. Coding-Agent Protocol Surface
 
 Coding-agent orchestration uses the same backend protocol as the PC UI, future
 mobile clients, and detachable adapters. The frontend sends `AppCommand`

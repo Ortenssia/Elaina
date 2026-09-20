@@ -14,6 +14,8 @@ import type {
   LifeNarrativeSnapshot,
   LifeStateSnapshot,
   MemoryProfile,
+  ModelCatalogProvider,
+  ModelCatalogSnapshot,
   ProactiveModeId,
   ProactiveOsSnapshot,
   ProactiveVisualRoastGrantState,
@@ -46,12 +48,20 @@ import type {
 // ── Models Section ──────────────────────────────────────────────────
 
 export interface SettingsModelsSection {
-  fetchingState: Record<string, boolean>;
+  catalog: ModelCatalogSnapshot | null;
+  catalogLoading: boolean;
+  syncingState: Record<string, boolean>;
+  syncingAll: boolean;
+  loadCatalog: () => Promise<void>;
+  catalogEntryFor: (provider: string) => ModelCatalogProvider | undefined;
+  syncProvider: (provider: string) => Promise<void>;
+  syncAllProviders: () => Promise<void>;
+  commitManualModel: (provider: string, model: string) => Promise<void>;
+  mergeTtsCatalog: (entries: TtsModelCatalogEntry[]) => void;
   updateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
   routeProviderOptions: (key: RouteKey) => string[];
   routeModelOptions: (key: RouteKey) => string[];
-  handleFetchModels: (name: string, baseUrl: string, apiKey: string) => void;
-  mergeFetchedModels: (models: Record<string, string[]>) => void;
+  routeModelWarnings: (key: RouteKey) => Record<string, string>;
   getTtsCatalogEntry: (provider: string) => TtsModelCatalogEntry | undefined;
 }
 

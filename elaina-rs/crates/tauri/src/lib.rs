@@ -287,61 +287,6 @@ fn start_scheduler_loop(context: Arc<AppContext>, app_handle: tauri::AppHandle) 
     });
 }
 
-#[tauri::command]
-async fn fetch_models_from_provider(
-    base_url: String,
-    api_key: String,
-) -> Result<Vec<String>, String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let mut req = client.get(&url);
-    if !api_key.is_empty() {
-        req = req.header("Authorization", format!("Bearer {api_key}"));
-    }
-
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("Failed to send request: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Server returned error status: {}", resp.status()));
-    }
-
-    let data: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse JSON: {e}"))?;
-
-    let mut models = Vec::new();
-    if let Some(arr) = data["data"].as_array() {
-        for item in arr {
-            if let Some(id) = item["id"].as_str() {
-                models.push(id.to_string());
-            }
-        }
-    } else if let Some(arr) = data.as_array() {
-        for item in arr {
-            if let Some(id) = item.as_str() {
-                models.push(id.to_string());
-            } else if let Some(id) = item["id"].as_str() {
-                models.push(id.to_string());
-            }
-        }
-    } else if let Some(id) = data["id"].as_str() {
-        models.push(id.to_string());
-    }
-
-    if models.is_empty() {
-        return Err("No models found in response".to_string());
-    }
-
-    Ok(models)
-}
-
 #[cfg(target_os = "linux")]
 fn get_cpu_usage_linux() -> u32 {
     fn read_cpu_ticks() -> Option<(u64, u64)> {
@@ -815,6 +760,17 @@ pub fn run() {
 
                             start_scheduler_loop(ctx.clone(), app_handle.clone());
 
+                            // Refresh provider model lists in the background.
+                            // The Models and Providers settings surfaces read
+                            // the same persisted catalog, so a stale list is
+                            // corrected without blocking startup or the UI.
+                            tauri::async_runtime::spawn({
+                                let catalog_runtime = ctx.runtime.clone();
+                                async move {
+                                    catalog_runtime.refresh_model_catalog_in_background().await;
+                                }
+                            });
+
                             let config = ctx.runtime.current_runtime_config();
 
                             // Handle Linux window modes on startup
@@ -1004,7 +960,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             quit_app,
             get_my_label,
-            fetch_models_from_provider,
             commands::protocol::dispatch_app_command,
             commands::protocol::dispatch_mobile_command,
             commands::status::get_registered_objects,

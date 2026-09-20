@@ -32,6 +32,7 @@ use crate::infra::database::MemoryRepo;
 use crate::infra::loader::character::CharacterCatalog;
 use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::loader::paths::get_project_root;
+use crate::infra::providers::model_catalog::ModelCatalogStore;
 use crate::infra::scheduler::SchedulerStore;
 use crate::interface::agent_runtime::AgentRuntimePort;
 use crate::interface::bus::EventBus;
@@ -62,6 +63,7 @@ pub struct AppRuntime {
     pub security_guard: SecurityGuard,
     pub agent_profile_store: Arc<JsonAgentProfileStore>,
     pub rp_session_store: Arc<JsonRpSessionStore>,
+    pub model_catalog: Arc<ModelCatalogStore>,
     pub tasks: TaskStore,
     pub action_plans: ActionPlanStore,
     pub scheduler: SchedulerStore,
@@ -169,6 +171,19 @@ impl AppRuntime {
                 JsonRpSessionStore::unavailable(&rp_store_path, error.to_string())
             },
         ));
+        let model_catalog_path = project_root
+            .join("Data")
+            .join("Runtime")
+            .join("model_catalog.json");
+        let model_catalog = Arc::new(
+            ModelCatalogStore::open(&model_catalog_path).unwrap_or_else(|error| {
+                tracing::warn!(
+                    path = %model_catalog_path.display(),
+                    "Failed to open model catalog; provider model lists fall back to presets: {error}"
+                );
+                ModelCatalogStore::unavailable(&model_catalog_path, error.to_string())
+            }),
+        );
         let runtime = Self {
             metadata: ObjectMetadata::new("runtime.elaina", ObjectType::Runtime, "Elaina Runtime"),
             registry: Arc::new(ObjectRegistry::new()),
@@ -180,6 +195,7 @@ impl AppRuntime {
             security_guard: SecurityGuard::new(),
             agent_profile_store,
             rp_session_store,
+            model_catalog,
             tasks: TaskStore::from_records(task_records),
             action_plans: ActionPlanStore::from_plans(action_plans),
             scheduler,

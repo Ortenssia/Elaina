@@ -19,23 +19,36 @@ import {
 } from "../../Service/tts";
 import { type useNavigationConfig, type CustomNavigationConfig } from "./useNavigationConfig";
 import type { RouteKey, SettingsTab } from "../../Service/settingsTypes";
-import type { ProviderDescriptor, CapabilityDescriptor } from "../../Service/commandBus";
+import type {
+  ProviderDescriptor,
+  CapabilityDescriptor,
+  ModelCatalogProvider,
+  ModelCatalogSnapshot,
+  ModelCatalogStatus,
+} from "../../Service/commandBus";
 
 interface SettingsTabGeneralProps {
   tab: SettingsTab;
   runtimeConfig: RuntimeConfig | null;
   registeredProviders: ProviderDescriptor[];
   registeredCapabilities: CapabilityDescriptor[];
-  fetchingState: Record<string, boolean>;
+  catalog: ModelCatalogSnapshot | null;
+  catalogLoading: boolean;
+  syncingState: Record<string, boolean>;
+  syncingAll: boolean;
   ttsProviderMatrix: TtsProviderMatrixEntry[];
   onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
   onRouteProviderOptions: (key: RouteKey) => string[];
   onRouteModelOptions: (key: RouteKey) => string[];
+  onRouteModelWarnings: (key: RouteKey) => Record<string, string>;
   onUpdateProvider: (name: string, patch: Partial<ProviderConfig>) => void;
   onAddProvider: (name: string) => void;
   onDeleteProvider: (name: string) => void;
   onRenameProvider: (oldName: string, newName: string) => void;
-  onFetchModels: (name: string, baseUrl: string, apiKey: string) => void;
+  onSyncProvider: (name: string) => void;
+  onSyncAllProviders: () => void;
+  onCommitManualModel: (provider: string, model: string) => void;
+  catalogEntryFor: (provider: string) => ModelCatalogProvider | undefined;
   onUpdateCompanion: (patch: Partial<CompanionConfig>) => void;
   getTtsCatalogEntry: (provider: string) => import("../../Service/tts").TtsModelCatalogEntry | undefined;
   onActivateTtsProvider: (provider: string, model: string, language: string) => void;
@@ -94,6 +107,35 @@ const routeStatusClass = (route?: ModelRoute) => {
 };
 
 const TERMINAL_ACTIVATION_PHASES = new Set(["ready", "failed"]);
+
+// ── Model catalog presentation helpers ──────────────────────────────
+
+const CATALOG_STATUS_LABEL: Record<ModelCatalogStatus, string> = {
+  never: "未同步",
+  ok: "已同步",
+  stale: "同步失败·保留上次",
+  error: "同步失败",
+};
+
+const catalogStatusClass = (status: ModelCatalogStatus) => {
+  if (status === "ok") return "border-emerald-300/25 bg-emerald-400/10 text-emerald-200";
+  if (status === "stale") return "border-amber-300/25 bg-amber-400/10 text-amber-200";
+  if (status === "error") return "border-rose-300/25 bg-rose-400/10 text-rose-200";
+  return "border-[var(--elaina-border-glass)] bg-white/5 text-[var(--elaina-text-muted)]";
+};
+
+const formatSyncTime = (iso?: string | null) => {
+  if (!iso) return "从未同步";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return "从未同步";
+  const now = Date.now();
+  const minutes = Math.floor((now - parsed.getTime()) / 60000);
+  if (minutes < 1) return "刚刚同步";
+  if (minutes < 60) return `${minutes} 分钟前同步`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前同步`;
+  return `${Math.floor(hours / 24)} 天前同步`;
+};
 
 const activationPhaseLabel = (phase?: string) => {
   switch (phase) {
@@ -190,6 +232,10 @@ interface RouteCardProps {
   route: ModelRoute;
   providerOptions: string[];
   modelOptions: string[];
+  modelWarnings: Record<string, string>;
+  syncing: boolean;
+  onSync: () => void;
+  onCommitManualModel: (model: string) => void;
   onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
   runtimeConfig: RuntimeConfig | null;
   ttsProviderMatrix: TtsProviderMatrixEntry[];
@@ -213,6 +259,10 @@ const RouteCard: React.FC<RouteCardProps> = ({
   route,
   providerOptions,
   modelOptions,
+  modelWarnings,
+  syncing,
+  onSync,
+  onCommitManualModel,
   onUpdateRoute,
   runtimeConfig,
   ttsProviderMatrix,
@@ -228,6 +278,8 @@ const RouteCard: React.FC<RouteCardProps> = ({
   const providerCap = ttsProviderMatrix.find(
     (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(route.provider)
   )?.capability;
+  const datalistId = `${routeKey}_model_options`;
+  const modelWarning = modelWarnings[route.model];
 
   return (
     <article className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3.5">
@@ -236,13 +288,25 @@ const RouteCard: React.FC<RouteCardProps> = ({
           <div className="text-sm font-bold text-[var(--elaina-text-main)]">{label}</div>
           <div className="mt-0.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">{description}</div>
         </div>
-        <span className={`flex-shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
-          routeKey === "tts_primary" && isActiveTtsRoute
-            ? "border-emerald-300/25 bg-emerald-400/10 text-emerald-200"
-            : routeStatusClass(route)
-        }`}>
-          {routeKey === "tts_primary" ? (isActiveTtsRoute ? "当前引擎" : "待启用") : routeStatusLabel(route)}
-        </span>
+        <div className="flex flex-shrink-0 items-center gap-1.5">
+          {routeKey !== "tts_primary" && (
+            <button
+              onClick={onSync}
+              disabled={syncing || !route.provider}
+              title="重新拉取该提供商的最新模型列表"
+              className="rounded-full border border-[var(--elaina-gold)]/35 bg-[var(--elaina-gold)]/10 px-2 py-0.5 text-[10px] font-bold text-[var(--elaina-gold)] transition-colors hover:bg-[var(--elaina-gold)]/20 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              {syncing ? "同步中" : "同步"}
+            </button>
+          )}
+          <span className={`flex-shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+            routeKey === "tts_primary" && isActiveTtsRoute
+              ? "border-emerald-300/25 bg-emerald-400/10 text-emerald-200"
+              : routeStatusClass(route)
+          }`}>
+            {routeKey === "tts_primary" ? (isActiveTtsRoute ? "当前引擎" : "待启用") : routeStatusLabel(route)}
+          </span>
+        </div>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <label className="min-w-0">
@@ -281,19 +345,32 @@ const RouteCard: React.FC<RouteCardProps> = ({
           <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
             模型名称
           </span>
-          <select
+          <input
             name={`${routeKey}_model`}
+            list={datalistId}
             value={route.model}
             disabled={activationBusy}
             onChange={(e) => onUpdateRoute(routeKey, { model: e.target.value })}
+            onBlur={(e) => {
+              const typed = e.target.value.trim();
+              if (typed && !modelOptions.includes(typed)) {
+                onCommitManualModel(typed);
+              }
+            }}
+            placeholder="从列表选择，或直接输入模型 ID"
+            title="可直接输入模型 ID；不在列表中的模型会记入手动条目"
             className={modelInputClass}
-          >
+          />
+          <datalist id={datalistId}>
             {modelOptions.map((model) => (
-              <option key={model} value={model}>
-                {model}
-              </option>
+              <option key={model} value={model} />
             ))}
-          </select>
+          </datalist>
+          {modelWarning && (
+            <span className="mt-1 block text-[10px] leading-relaxed text-amber-200/85">
+              ⚠ {modelWarning}，仍可继续使用
+            </span>
+          )}
         </label>
         {routeKey === "tts_primary" && providerCap && (
           <label className="col-span-full min-w-0 mt-1 block">
@@ -557,16 +634,23 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   runtimeConfig,
   registeredProviders,
   registeredCapabilities,
+  catalog,
+  catalogLoading,
+  syncingState,
+  syncingAll,
   ttsProviderMatrix,
-  fetchingState,
   onUpdateRoute,
   onRouteProviderOptions,
   onRouteModelOptions,
+  onRouteModelWarnings,
   onUpdateProvider,
   onAddProvider,
   onDeleteProvider,
   onRenameProvider,
-  onFetchModels,
+  onSyncProvider,
+  onSyncAllProviders,
+  onCommitManualModel,
+  catalogEntryFor,
   onUpdateCompanion,
   getTtsCatalogEntry,
   onActivateTtsProvider,
@@ -582,6 +666,23 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   const [ttsDraftLanguage, setTtsDraftLanguage] = React.useState(
     runtimeConfig?.companion.tts_speech_language || "ja",
   );
+
+  const catalogProviders = catalog?.providers ?? {};
+  const configuredProviderNames = Object.keys(runtimeConfig?.providers ?? {});
+  const syncedProviderCount = configuredProviderNames.filter(
+    (name) => catalogProviders[name]?.status === "ok",
+  ).length;
+  const catalogModelCount = Object.values(catalogProviders).reduce(
+    (total, entry) => total + (entry?.models?.length ?? 0),
+    0,
+  );
+  const latestSyncValues = Object.values(catalogProviders)
+    .map((entry) => entry?.fetched_at)
+    .filter((value): value is string => Boolean(value))
+    .sort();
+  const latestSync = latestSyncValues.length > 0
+    ? latestSyncValues[latestSyncValues.length - 1]
+    : undefined;
 
   React.useEffect(() => {
     if (!runtimeConfig) return;
@@ -616,6 +717,24 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
         <div className="flex flex-col gap-3.5 text-xs">
           {runtimeConfig ? (
             <>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[var(--elaina-text-main)]">模型目录</div>
+                  <div className="mt-0.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+                    {catalogLoading
+                      ? "正在读取模型目录…"
+                      : `${syncedProviderCount}/${configuredProviderNames.length} 个提供商已同步 · 共 ${catalogModelCount} 个模型 · ${formatSyncTime(latestSync)}`}
+                  </div>
+                </div>
+                <button
+                  onClick={onSyncAllProviders}
+                  disabled={syncingAll || configuredProviderNames.length === 0}
+                  title="依次拉取所有已配置提供商的模型列表；失败的会保留上次结果"
+                  className="rounded-lg border border-[var(--elaina-gold)]/40 bg-[var(--elaina-gold)]/15 px-3 py-1.5 text-[10px] font-bold text-[var(--elaina-gold)] transition-colors hover:bg-[var(--elaina-gold)]/25 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {syncingAll ? "同步中…" : "全部同步"}
+                </button>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div className="rounded-xl border border-[var(--elaina-gold)]/20 bg-[var(--elaina-gold)]/8 px-3 py-2.5">
                   <div className="text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">主推理</div>
@@ -691,6 +810,10 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                           route={route}
                           providerOptions={onRouteProviderOptions(key)}
                           modelOptions={modelOptions}
+                          modelWarnings={onRouteModelWarnings(key)}
+                          syncing={Boolean(syncingState[route.provider])}
+                          onSync={() => onSyncProvider(route.provider)}
+                          onCommitManualModel={(model) => onCommitManualModel(route.provider, model)}
                           onUpdateRoute={key === "tts_primary" ? updateTtsDraft : onUpdateRoute}
                           runtimeConfig={runtimeConfig}
                           ttsProviderMatrix={ttsProviderMatrix}
@@ -781,6 +904,8 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
             Object.entries(runtimeConfig.providers).map(([name, provider]) => {
               const regProvider = registeredProviders.find(p => p.name === name);
               const vendor = regProvider?.vendor ?? "";
+              const entry = catalogEntryFor(name);
+              const status: ModelCatalogStatus = entry?.status ?? "never";
               return (
               <div
                 key={name}
@@ -794,10 +919,20 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                         {vendor}
                       </span>
                     )}
+                    <span className="text-[10px] text-[var(--elaina-text-muted)] truncate">
+                      {entry
+                        ? `${entry.models.length} 个模型 · ${formatSyncTime(entry.fetched_at)}`
+                        : "尚未同步模型列表"}
+                    </span>
                   </div>
-                  <span className="rounded-full border border-blue-300/25 bg-blue-400/10 px-2 py-0.5 text-[10px] font-bold text-blue-200">
-                    OpenAI-compatible
-                  </span>
+                  <div className="flex flex-shrink-0 flex-col items-end gap-1">
+                    <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${catalogStatusClass(status)}`}>
+                      {CATALOG_STATUS_LABEL[status]}
+                    </span>
+                    <span className="rounded-full border border-blue-300/25 bg-blue-400/10 px-2 py-0.5 text-[10px] font-bold text-blue-200">
+                      OpenAI-compatible
+                    </span>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -869,11 +1004,12 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
 
                 <div className="mt-2.5 flex gap-2">
                   <button
-                    onClick={() => onFetchModels(name, provider.base_url, provider.api_key)}
-                    disabled={fetchingState[name] || !provider.base_url}
+                    onClick={() => onSyncProvider(name)}
+                    disabled={Boolean(syncingState[name]) || !provider.base_url}
+                    title="拉取该提供商的最新模型列表；失败时保留上次结果"
                     className="px-3 py-1.5 text-[10px] font-bold text-white bg-[var(--elaina-primary)]/70 hover:bg-[var(--elaina-primary)] disabled:opacity-50 rounded-lg transition-all"
                   >
-                    {fetchingState[name] ? "获取中..." : "获取模型列表"}
+                    {syncingState[name] ? "同步中..." : "同步模型列表"}
                   </button>
                   <button
                     onClick={() => onDeleteProvider(name)}
@@ -882,6 +1018,12 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                     删除提供商
                   </button>
                 </div>
+                {entry?.last_error && status !== "ok" && (
+                  <div className="mt-2 rounded-lg border border-amber-300/25 bg-amber-400/10 px-3 py-2 text-[10px] leading-relaxed text-amber-100">
+                    上次同步失败：{entry.last_error}
+                    {entry.models.length > 0 && `（仍保留 ${entry.models.length} 个模型）`}
+                  </div>
+                )}
               </div>
             );
           })}

@@ -41,7 +41,36 @@ if (!modelSettings.includes("qwen3.7-max-2026-06-08")) {
   throw new Error("Settings must expose the Qwen3.7 Max visual-capable snapshot");
 }
 if (!modelSettings.includes("isVisionCapableModel") || !modelSettings.includes("isAsrCapableModel")) {
-  throw new Error("vision and ASR model routes must use capability-specific filters");
+  throw new Error("vision and ASR model routes must use capability-specific predicates");
+}
+if (
+  !modelSettings.includes("capability.vision_analysis") ||
+  !modelSettings.includes("capability.speech_recognition")
+) {
+  throw new Error("vision and ASR routes must bind to canonical capability ids");
+}
+if (!modelSettings.includes("CAPABILITY_BY_ROUTE")) {
+  throw new Error("vision and ASR routes must declare the capability required per route");
+}
+
+// Capability classification is backend-owned: the UI must not re-derive it from
+// hard-coded model-name prefixes, and the catalog must keep the rule table.
+const modelCatalog = read(
+  "elaina-rs",
+  "crates",
+  "core",
+  "src",
+  "infra",
+  "providers",
+  "model_catalog.rs",
+);
+for (const marker of ["CAPABILITY_RULES", "capability.vision_analysis", "capability.speech_recognition"]) {
+  if (!modelCatalog.includes(marker)) {
+    throw new Error(`model catalog must own capability classification (missing ${marker})`);
+  }
+}
+if (/isVisionCapableModel\s*=\s*\(model: string\)/.test(modelSettings)) {
+  throw new Error("vision capability must not be inferred from raw model-name prefixes in the UI");
 }
 
 const embeddedConfig = read(

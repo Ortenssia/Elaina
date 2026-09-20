@@ -1,3 +1,4 @@
+import { commandBus } from "../commandBus";
 import type { RouteKey } from "../settingsTypes";
 import type { ProviderConfig, RuntimeConfig } from "../tts";
 import type { NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
@@ -71,6 +72,11 @@ export function useProviderSettings({
       }
       return nextConfig;
     });
+    // Keep the persisted model catalog aligned with the provider list, so a
+    // re-created provider does not inherit a stale model list.
+    void commandBus.removeProviderModels(name).catch((err) => {
+      console.error(`Failed to drop model catalog entry for ${name}:`, err);
+    });
   };
 
   const renameProvider = (oldName: string, newName: string) => {
@@ -93,6 +99,9 @@ export function useProviderSettings({
         }
       }
       return nextConfig;
+    });
+    void commandBus.renameProviderModels(oldName, newName).catch((err) => {
+      console.error(`Failed to move model catalog entry ${oldName} -> ${newName}:`, err);
     });
   };
 

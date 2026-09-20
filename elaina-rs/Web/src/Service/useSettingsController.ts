@@ -279,7 +279,7 @@ export const useSettingsController = ({
         appearance.setActiveCharacterId(charactersData.active_character_id);
 
         void commandBus.getTtsModels()
-          .then((ttsModelsData) => models.mergeFetchedModels(ttsModelsData))
+          .then((ttsModelsData) => models.mergeTtsCatalog(ttsModelsData))
           .catch((err) => console.error("Failed to fetch local TTS models:", err));
       } catch (err) {
         console.error("Failed to fetch settings info:", err);

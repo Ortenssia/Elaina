@@ -34,6 +34,36 @@ export interface CapabilityDescriptor {
   extra?: any;
 }
 
+export type ModelCatalogSource = "live" | "preset" | "manual";
+export type ModelCatalogConfidence = "declared" | "inferred" | "unknown";
+export type ModelCatalogStatus = "never" | "ok" | "stale" | "error";
+
+export interface ModelCatalogModel {
+  id: string;
+  source: ModelCatalogSource;
+  capabilities: string[];
+  confidence: ModelCatalogConfidence;
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+export interface ModelCatalogProvider {
+  host: string;
+  status: ModelCatalogStatus;
+  fetched_at?: string | null;
+  last_error?: string | null;
+  models: ModelCatalogModel[];
+}
+
+export interface ModelCatalogSnapshot {
+  version: number;
+  providers: Record<string, ModelCatalogProvider>;
+}
+
+export interface ModelCatalogRefreshResult extends ModelCatalogSnapshot {
+  refreshed?: ModelCatalogProvider[];
+}
+
 export interface AgentProfile {
   id: string;
   label: string;
@@ -1438,8 +1468,56 @@ export const commandBus = {
       roleplay,
     }).then(() => undefined),
 
-  fetchModelsFromProvider: (baseUrl: string, apiKey: string) =>
-    invoke<string[]>("fetch_models_from_provider", { baseUrl, apiKey }),
+  // ── Model catalog (shared by Providers and Models surfaces) ────
+
+  getModelCatalog: () =>
+    dispatchProtocolPayload<ModelCatalogSnapshot>(
+      "runtime.elaina",
+      "settings_read",
+      { scope: "model_catalog" },
+    ),
+
+  refreshProviderModels: (provider: string) =>
+    dispatchProtocolPayload<ModelCatalogProvider>(
+      "runtime.elaina",
+      "settings_write",
+      { action: "refresh_provider_models", provider },
+    ),
+
+  refreshAllProviderModels: () =>
+    dispatchProtocolPayload<ModelCatalogRefreshResult>(
+      "runtime.elaina",
+      "settings_write",
+      { action: "refresh_all_provider_models" },
+    ),
+
+  upsertManualModel: (provider: string, model: string) =>
+    dispatchProtocolPayload<ModelCatalogProvider>(
+      "runtime.elaina",
+      "settings_write",
+      { action: "upsert_manual_model", provider, model },
+    ),
+
+  seedProviderPresets: (provider: string, models: string[]) =>
+    dispatchProtocolPayload<ModelCatalogProvider>(
+      "runtime.elaina",
+      "settings_write",
+      { action: "seed_provider_presets", provider, models },
+    ),
+
+  removeProviderModels: (provider: string) =>
+    dispatchProtocolCommand(
+      "runtime.elaina",
+      "settings_write",
+      { action: "remove_provider_models", provider },
+    ).then(() => undefined),
+
+  renameProviderModels: (from: string, to: string) =>
+    dispatchProtocolCommand(
+      "runtime.elaina",
+      "settings_write",
+      { action: "rename_provider_models", from, to },
+    ).then(() => undefined),
 
   getSystemStats: () =>
     invoke<string>("get_system_stats"),

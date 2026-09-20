@@ -24,6 +24,9 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_config_read(scope, command) {
             return result;
         }
+        if let Some(result) = self.dispatch_model_catalog_read(scope, command) {
+            return result;
+        }
 
         if let Some(result) = self.dispatch_character_read(scope, command) {
             return result;

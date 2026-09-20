@@ -28,6 +28,9 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_config_write(action, command).await {
             return result;
         }
+        if let Some(result) = self.dispatch_model_catalog_write(action, command).await {
+            return result;
+        }
         if let Some(result) = self.dispatch_character_write(action, command).await {
             return result;
         }

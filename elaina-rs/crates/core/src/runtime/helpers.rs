@@ -20,6 +20,24 @@ pub(super) fn payload_bool(command: &AppCommand, key: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub(super) fn payload_string_list(command: &AppCommand, key: &str) -> Result<Vec<String>> {
+    let value = command
+        .payload
+        .get(key)
+        .ok_or_else(|| AppError::Parse(format!("Missing '{key}' in payload")))?;
+    let array = value
+        .as_array()
+        .ok_or_else(|| AppError::Parse(format!("'{key}' must be an array of strings")))?;
+    let mut items = Vec::with_capacity(array.len());
+    for entry in array {
+        let text = entry
+            .as_str()
+            .ok_or_else(|| AppError::Parse(format!("'{key}' must contain only strings")))?;
+        items.push(text.to_string());
+    }
+    Ok(items)
+}
+
 pub(super) fn task_status_to_operation(status: &TaskStatus) -> OperationStatus {
     match status {
         TaskStatus::Pending => OperationStatus::Accepted,

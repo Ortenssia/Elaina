@@ -111,6 +111,8 @@ Latest full project-health verification: 2026-06-15.
 | [GPT_SOVITS_SPEECH_GENERATION_PIPELINE_REPAIR_PLAN.md](./programs/GPT_SOVITS_SPEECH_GENERATION_PIPELINE_REPAIR_PLAN.md) | Complete remaining multilingual GPT-SoVITS phases. |
 | [MOBILE_APP_CONTROL_PLANE_PLAN.md](./programs/MOBILE_APP_CONTROL_PLANE_PLAN.md) | Build pairing, event transport, and a dedicated mobile client. |
 | [MOVE_INTIMACY_MOOD_TO_COMPANION_TAB_PLAN.md](./programs/MOVE_INTIMACY_MOOD_TO_COMPANION_TAB_PLAN.md) | Pending UI relocation. |
+| [MEMORY_FOOTPRINT_AND_PERFORMANCE_PLAN.md](./programs/MEMORY_FOOTPRINT_AND_PERFORMANCE_PLAN.md) | Reduce the default resident footprint and implement or remove the declared degradation policy. |
+| [MODEL_CATALOG_SYNC_PLAN.md](./programs/MODEL_CATALOG_SYNC_PLAN.md) | One persisted provider model catalog shared by the Providers and Models surfaces. |
 | [NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md](./programs/NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md) | **Retired on 2026-08-09.** The archived experiment remains as historical evidence, but its four crates, native process supervisor, protocol/layout adapters, feature gates, scripts, and runtime selector have been removed. Web Canvas is the sole renderer. Restoration now requires Git history rather than a configuration switch. |
 | [SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./programs/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) | Continue settings information architecture and product polish. |
 | [SOCIAL_ACCOUNT_AGENT_PLAN.md](./programs/SOCIAL_ACCOUNT_AGENT_PLAN.md) | Complete external QQ/social credential smoke and productization. |

@@ -17,6 +17,7 @@ pub(crate) mod config;
 mod diagnostics;
 mod life;
 mod memory;
+mod model_catalog;
 mod platform_compatibility;
 pub(crate) mod proactive;
 mod read;

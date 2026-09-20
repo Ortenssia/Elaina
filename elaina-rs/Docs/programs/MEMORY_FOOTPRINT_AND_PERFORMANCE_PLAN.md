@@ -1,0 +1,238 @@
+# Memory Footprint And Performance Mode Plan
+
+## Purpose
+
+Answer three questions with evidence and turn them into a bounded work list:
+
+1. Why does the desktop app show a large resident footprint (a task manager
+   attributed roughly 1.9 GB to `elaina-rs`)?
+2. What are the components behind that number?
+3. How is performance currently managed, and what can be optimized?
+
+## Current Diagnosis
+
+Diagnosis status: **complete** (2026-09-20). The measurement baseline below is
+recorded; Phase 1–4 implementation has not started, so the result record at the
+end of this document is still a template.
+
+### What the task manager number actually contains
+
+The desktop app is a Tauri shell: one Rust process plus Chromium/WebView2 child
+processes. A per-app task manager aggregates the whole group, so the headline
+number is the sum of the core process and every WebView2 child, not one heap.
+
+Measured on 2026-09-20 with a background launch of the debug build from the
+project root:
+
+| Component | Evidence | Observed / derived |
+|---|---|---|
+| Rust core process (`elaina-tauri-debug.exe`) | `WorkingSet` sampling of the process tree | 51–72 MB working set, 10.9 MB private, 27 threads |
+| Main window renderer (React UI + mascot canvas) | Chromium renderer per webview | ~90–200 MB |
+| WebView2 GPU process | canvas compositing | ~40–120 MB |
+| WebView2 network/utility/storage helpers | Chromium baseline | ~30–70 MB |
+| DevTools renderer | `open_devtools()` runs under `debug_assertions` | +80–200 MB |
+| Settings / platform windows | each additional webview | +60–150 MB each |
+| Elaina Browser window | separate WebView2 environment via `data_directory` | +150–300 MB (own browser/GPU/network group) |
+| Mascot canvas backing store | `dpr = clamp(renderScale, 2, 3)` over the 1280×1280 layout | 19–56 MB per buffer, ×2–3 buffers |
+| Decoded clothing layers | 26 layers, 1.6 M pixels total | ~6 MB |
+| TTS services | separate Python processes (`Style-Bert-VITS2-JPEXTRA:5000`, `GPT-SoVITS-V2ProPlus:9880`, `GPT-SoVITS-V4:9881`, `CosyVoice3:5001`) | 1–3 GB **each** once a torch model is loaded |
+| PostgreSQL server | external service used for persistence | ~100–300 MB (not counted as the app) |
+
+The Rust core is therefore not the problem. The footprint is Chromium
+processes, and the largest single multiplier a user can change is
+`mascot_render_scale`.
+
+### Confirmed contributors
+
+1. **Debug build opens DevTools automatically.**
+   `crates/tauri/src/lib.rs` calls `window.open_devtools()` inside a
+   `#[cfg(debug_assertions)]` block. The repository launcher defaults to the
+   debug build ("当前验证构建, 推荐"), so a normal daily launch pays for an extra
+   renderer.
+2. **Debug builds log at `DEBUG` level to stdout.**
+   `crates/tauri/src/main.rs` initialises `with_max_level(tracing::Level::DEBUG)`
+   for debug builds. A 60-second launch produced 883 lines dominated by
+   per-statement SQL logging, which is CPU and allocation churn.
+3. **One renderer per window, plus a separate browser environment.**
+   `crates/tauri/src/window_manager.rs` gives `browser.elaina` its own
+   `data_directory`, so it does not share the main WebView2 environment and
+   spawns an independent browser/GPU/network group.
+4. **Canvas resolution is scaled up to 3×.**
+   `MascotCanvas.tsx` uses `dpr = Math.min(3, Math.max(2, renderScale))` and the
+   active configuration sets `mascot_render_scale: 3.0`, the highest option.
+   Pixel memory and fill cost scale with the square of that factor.
+5. **The canvas repaints continuously.**
+   The RAF loop throttles to 30 fps when motion is not high-frequency, but it
+   never stops while the window is open, so the renderer and GPU process stay
+   warm and cannot return memory to the OS.
+6. **No memory-pressure policy is active.**
+   `Config/routing.yaml` declares `degrade.gpu_threshold_percent`,
+   `degrade.ram_threshold_percent`, and `degrade.action_order`
+   (`lower_fps` → `disable_vision` → `shorten_reply`), but **no Rust or
+   TypeScript code reads `routing.yaml`**. The policy is dead configuration.
+
+### What already exists for performance management
+
+| Surface | Behaviour |
+|---|---|
+| `release_memory` command + 系统核心 tab button | Clears reconstructible embedding cache and world-book snapshot cache, stops idle managed voice services, then calls `EmptyWorkingSet` on the Elaina process itself. Explicitly self-scoped: it does not touch WebView2 children. |
+| Tray "低内存休眠" and launcher option 3 (`--low-memory-sleep`) | Closes all WebViews, keeps Lumos and the tray alive, stops supervised services, and surfaces pending intent in the tray tooltip. |
+| `mascot_render_scale` (2.0 / 2.5 / 3.0) | User-facing canvas resolution ceiling. |
+| `prewarm_tts`, `voice_thoughts`, `proactive_topic_research.maxToolCalls`, `roast.intervalMinutes` | User-facing knobs that bound background work. |
+| Scheduler jobs (`startup_self_check`, `daily_memory_consolidation`, `idle_proactive_greeting`) | Bounded maintenance rather than continuous polling. |
+| `runtime.memory.*` budget (8192 context tokens, reserved output, ratios) | Bounds prompt/memory growth per turn; it does not bound process memory. |
+
+### Gaps
+
+- No RAM/GPU sampling, so no automatic degradation exists.
+- No explicit WebView2 reclamation when a managed window closes.
+- No log rotation: the release build appends to `elaina.log` next to the
+  executable with no size cap.
+- No idle stop for the mascot render loop when the window is hidden.
+- Debug builds are the default launcher path, which is the worst case for both
+  memory and log volume.
+
+## Scope
+
+- Reduce the default footprint without changing product behaviour.
+- Make the existing knobs reachable and honest (documented cost per option).
+- Implement or remove the declared degradation policy.
+
+Out of scope:
+
+- Rewriting the renderer or removing WebView2.
+- Changing TTS model loading strategy or provider selection.
+- Touching PostgreSQL.
+
+## Affected Surfaces
+
+- `crates/tauri/src/lib.rs` (DevTools gating).
+- `crates/tauri/src/main.rs` (log level and rotation).
+- `crates/tauri/src/window_manager.rs` (window close reclamation, optional
+  shared environment for the browser window).
+- `crates/tauri/src/memory_release.rs` (reporting scope; optional child trim).
+- `Web/src/components/MascotCanvas.tsx` (idle pause, adaptive render scale).
+- `Web/src/UI/Settings/SettingsTabSystemCore.tsx` and the 星仪调律 tab
+  (surface the cost of each option).
+- `Config/routing.yaml` and a new runtime policy module if degradation is
+  implemented.
+- `Startup/启动Rust版本.bat` (launcher default and a performance mode).
+
+## Path/OS Compatibility Check
+
+- No new hard-coded paths. Log paths continue to derive from the executable
+  directory.
+- Working-set trimming and child-process trimming are Windows-specific and must
+  stay behind a `cfg` boundary with an explicit `degraded` status on other
+  platforms, following the existing `trim_current_process_working_set` pattern.
+- Memory sampling must report `unknown` rather than assuming a platform API is
+  available.
+- Any renderer change must keep the Linux fallback path intact.
+
+## Implementation Steps
+
+### Phase 1 — Stop paying for developer defaults (low risk)
+
+1. Gate DevTools behind an explicit flag (`--devtools`) instead of opening it
+   in every debug launch.
+2. Add a launcher option that runs the release build for daily use, and label
+   the debug build as verification-only.
+3. Cap the log file: rotate `elaina.log` at a size limit and keep one previous
+   file.
+4. Keep the debug SQL logging available but not the default in daily runs.
+
+### Phase 2 — Reclaim renderer memory
+
+1. On managed-window close, confirm the webview is actually destroyed and that
+   its renderer exits; add an explicit close if any path only hides the window.
+2. Pause the mascot RAF loop when the window is hidden or occluded
+   (`document.visibilityState`), and resume on show.
+3. Make `mascot_render_scale` adaptive: use the configured value while
+   interacting, drop to 2.0 when idle for a bounded period.
+4. Consider sharing one WebView2 environment for the browser window so it does
+   not spawn a second browser/GPU group.
+
+### Phase 3 — Implement the declared degradation policy
+
+1. Add a bounded sampler that reads total RSS of the app process group and
+   reports `supported` / `unknown` per platform.
+2. Either implement `Config/routing.yaml` `degrade` actions in order
+   (`lower_fps` → `disable_vision` → `shorten_reply`) with hysteresis and a
+   visible status, or delete the section and document that no automatic
+   degradation exists. Dead configuration must not stay.
+3. Surface current pressure and the applied action in 系统核心.
+
+### Phase 4 — Honest UI
+
+1. Show the measured cost next to each performance option (render scale,
+   prewarm, proactive research).
+2. Extend the `release_memory` report with the components it cannot reclaim
+   (WebView2 children) so the number is not misleading.
+
+## Verification
+
+| Touch area | Gate |
+|---|---|
+| Rust only | `cargo check --workspace` plus `cargo test -p elaina-core --lib` for touched modules |
+| Frontend | `npm --prefix elaina-rs/Web run build` (includes protocol, boundary, and release-gate checks) |
+| Functional | Debug/release build, background launch, per-process working-set sampling before and after the change |
+
+Measurement method (already used for this diagnosis):
+
+1. Build the affected artifact.
+2. Launch it in the background from the project root with stdout redirected to
+   a file.
+3. Enumerate the process group with the parent/child relation and record
+   working set and private bytes per process.
+4. Compare against the pre-change numbers recorded here.
+
+Recorded baseline (debug build, sandboxed launch, 2026-09-20): core process
+51–72 MB working set. WebView2 children could not be attributed inside the
+sandbox because the environment denied the child processes; a normal desktop
+launch is required for the full group measurement, and that limitation must be
+stated in any later evidence.
+
+## Real-run Plan
+
+1. Capture a baseline with the release build, no windows other than the main
+   window, mascot render scale 2.0.
+2. Open settings, the platform window, and the Elaina browser one at a time and
+   record the delta for each.
+3. Apply the Phase 1 and Phase 2 changes and repeat the same sequence.
+4. Report the delta per window and per phase. Mark perceived smoothness and
+   visual quality as unverified unless a foreground pass is requested.
+
+## Startup Sync Plan
+
+After a successful Windows build, deploy the verified binary to the
+repository-root `Startup` directory through the documented script. No OS
+autostart folder is touched.
+
+## Rollback / Follow-up Risks
+
+- **Renderer trim is best-effort.** `EmptyWorkingSet` on child processes may be
+  declined; report `degraded` instead of claiming success.
+- **Window close semantics.** Closing a webview to save memory can lose
+  in-progress UI state; verify each window's reopen path before changing it.
+- **Visual regression.** Adaptive render scale changes perceived sharpness.
+  Keep it configurable and default to the current behaviour until the user
+  accepts a change.
+- **TTS stop cost.** Stopping idle voice services frees the most memory but the
+  next utterance pays a model load. Keep the existing "skip while speaking"
+  guard.
+- **Log rotation** can drop evidence needed for a later investigation; keep one
+  previous file.
+- **Measurement limits.** Sandboxed launches cannot see WebView2 children, so
+  group totals must be measured in a normal desktop session.
+
+## Result Record
+
+```text
+Changed:
+Verified:
+Real-run result:
+Startup sync result:
+Problems encountered:
+Remaining risks/follow-up:
+Commit:
+```
