@@ -383,6 +383,47 @@ Sequencing: validate the ONNX graphs with a Python + ORT server first, then port
 the proven host to Rust. That keeps "is it the export or the port?" from being
 debugged at the same time.
 
+### ONNX export experiment: Style-Bert (2026-09-20)
+
+Ran the first-party export for the configured voice:
+
+```text
+cd Voice/Engines/Style-Bert-VITS2
+venv/Scripts/python.exe convert_onnx.py \
+    --model model_assets/Elaina/Elaina_e100_s41000.safetensors
+```
+
+Result:
+
+- **Export works.** `Elaina_e100_s41000.onnx`, 237.9 MB. Total 532.8 s, of which
+  onnxsim took 492.6 s. Simplification barely changed the size
+  (250.64 MB → 249.41 MB) because the graph keeps intermediate outputs.
+- **The export process peaked near 4.8 GB of RAM** during onnxsim. It is a
+  one-time offline step, but it must not run while the companion is live.
+- **The graph loads in the installed ORT 1.23.2 CPU in 5.4 s with no
+  unsupported ops.**
+- Signature: `x_tst`, `x_tst_lengths`, `sid`, `tones`, `language`,
+  `bert [1,1024,len]`, `style_vec [1,256]`, plus the four scalar controls.
+  Batch and length are dynamic; the output is the waveform plus several
+  intermediate outputs.
+- **Acoustic model on CPU: 0.83–0.95 s for 100 phonemes → 2.5 s of audio**, about
+  2.8× real time. That part is fine for interactive use.
+- **The BERT frontend is the blocker.** The exported graph is
+  `model_fp16.onnx` (opset 17, 74 `Cast` nodes and a large Shape/Gather/Slice
+  sprawl) and takes **13–15 s on CPU** for a 64-token sequence.
+  `convert_bert_onnx.py` can also emit FP32 (`model.onnx`), which is not present
+  in the model directory today and has not been measured.
+
+Conclusion: a Python + ORT CPU switch is not a straight win yet. The acoustic
+model is fast enough; the BERT feature extraction is not. Next decisions:
+
+1. Re-export the Japanese BERT in FP32 and re-measure, or
+2. install a CUDA-capable ONNX Runtime so both graphs run on GPU, or
+3. keep GPU torch for BERT only.
+
+Only after that is settled does the Rust port make sense, because the same ONNX
+graphs would be reused by the `ort` host.
+
 ## Verification
 
 | Touch area | Gate |
