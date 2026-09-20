@@ -188,9 +188,39 @@ daily path at it would run a stale binary. The debug build stays the daily
 option now that its two developer-only costs are opt-in. Revisit when a fresh
 release build is explicitly prepared.
 
-### Phase 2–4
+### Phase 2 — Reclaim renderer memory: **partially complete** (2026-09-20)
 
-Not started.
+1. **Window close already destroys the webview — no change needed.**
+   `WindowManager::close_window` calls `window.close()`, which destroys the
+   WebView2 window rather than hiding it, and `open_window` recreates it on
+   demand. Verified by inspection; nothing to fix.
+2. **Canvas pause while hidden: not implemented.** Chromium already throttles
+   `requestAnimationFrame` for a hidden document, and the main window is either
+   visible or destroyed by the low-memory path, so the expected win did not
+   justify touching the render loop.
+3. **Adaptive render scale: deferred, not implemented.** Dropping the scale
+   while idle changes perceived sharpness, which cannot be accepted from
+   background evidence. It needs an explicit foreground visual acceptance pass
+   before it ships, and it must stay configurable.
+4. **Sharing the browser WebView2 environment: rejected.** The separate
+   `data_directory` on `browser.elaina` is deliberate profile isolation;
+   sharing the main environment would merge the browser's cookies and session
+   with the app UI. The memory cost is accepted as the price of that boundary.
+
+### Phase 3 — Degradation policy
+
+Not started. `Config/routing.yaml` `degrade` remains dead configuration and
+still needs an explicit implement-or-delete decision.
+
+### Phase 4 — Honest UI: **partially complete** (2026-09-20)
+
+- `release_memory` now reports the whole process group: the Elaina process, the
+  descendant count, how many of those are WebView2 processes, the descendant
+  working set, the group total, and the sampling method. 系统核心 shows these
+  next to the self-only numbers, so the reclaim button no longer looks
+  ineffective when most of the footprint sits in renderers it cannot trim.
+- Showing the cost next to each performance option (render scale, prewarm,
+  proactive research) is still open.
 
 ## Verification
 
@@ -257,6 +287,15 @@ Changed:
 - crates/tauri/src/main.rs: `resolve_log_level()` / `log_level_from()` with an
   INFO default and explicit opt-in for DEBUG; `rotate_log_if_needed()` caps the
   release log at 8 MiB and keeps `elaina.log.1`; unit tests for both.
+- crates/tauri/src/memory_release.rs: `ProcessGroupMemorySnapshot` plus
+  `process_group_memory()` (ToolHelp32 descendant walk with per-process working
+  set) and `working_set_of()`; the report gained `group_before` / `group_after`
+  and a descendant-measurement action line; non-Windows reports
+  `self_only_no_group_sampler` instead of guessing.
+- crates/tauri/Cargo.toml: added the `Win32_Foundation` and
+  `Win32_System_Diagnostics_ToolHelp` windows-sys features.
+- Web/src/Service/commandBus.ts, Web/src/UI/Settings/SettingsTabSystemCore.tsx:
+  the new group fields and four extra stat tiles.
 - Startup/启动Rust版本.bat: new `[4] Debug + DevTools + 详细日志` option and a
   note that DevTools and detailed logging are no longer automatic. `Startup/`
   is gitignored, so this launcher change is a local deployment change and is
@@ -265,7 +304,14 @@ Changed:
 Verified:
 - `cargo test -p elaina-tauri --bin elaina-tauri` 2/2 passed
   (`debug_logging_is_opt_in`, `log_rotates_once_past_the_ceiling_and_keeps_one_previous_file`).
+- `cargo test -p elaina-tauri --lib` 9/9 passed, including
+  `group_sampler_reports_the_app_process_and_its_descendants` and
+  `group_sampler_sees_and_measures_a_spawned_child`, which proves the descendant
+  walk enumerates and measures another process rather than returning an empty
+  list.
 - `cargo build -p elaina-tauri` clean with no warnings.
+- `npm --prefix elaina-rs/Web run build` clean, including every gate in the
+  build chain.
 
 Real-run result:
 - Default launch (`--dev-mode`, 50 s, stdout captured): 12 log lines, 0 SQL
@@ -280,7 +326,8 @@ Real-run result:
 
 Startup sync result:
 - `elaina-rs/target/debug/elaina-tauri.exe` copied to
-  `Startup/elaina-tauri-debug.exe` (44,273,664 bytes).
+  `Startup/elaina-tauri-debug.exe` (44,312,576 bytes) with the rebuilt
+  `Web/dist` embedded.
 
 Problems encountered:
 - The sandboxed launch cannot write `Data/Runtime/rp_sessions.json`
@@ -288,10 +335,15 @@ Problems encountered:
   a sandbox artefact, not a product regression.
 - One shell invocation failed with a fork resource error while chaining
   `taskkill` and `rm`; re-running the commands separately succeeded.
+- The process-group report could not be exercised through the UI in this
+  session, so the descendant walk is proven by unit test rather than by a live
+  `release_memory` invocation on a running Tauri window.
 
 Remaining risks/follow-up:
-- Phases 2–4 remain open, including the renderer reclamation and the unused
-  `Config/routing.yaml` degrade policy.
+- Phases 3 and the rest of Phase 4 remain open, including the unused
+  `Config/routing.yaml` degrade policy and the per-option cost labels.
+- Adaptive render scale needs a foreground visual acceptance pass before it can
+  ship.
 - Debug builds still ship without a console-visible log by default; developers
   who relied on automatic DEBUG output must now pass `--debug-log`.
 - `cargo test -p elaina-core --lib` has 27 environment-only failures
@@ -299,4 +351,5 @@ Remaining risks/follow-up:
 
 Commit:
 - `b4afe4d` perf(shell): make DevTools and verbose logging opt-in.
+- `9ff7eb5`-series: process-group memory reporting in `release_memory`.
 ```

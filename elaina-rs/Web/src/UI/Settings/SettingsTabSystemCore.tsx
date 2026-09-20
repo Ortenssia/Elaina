@@ -349,10 +349,22 @@ export const SettingsTabSystemCore = ({
         {memoryRelease && (
           <div className="mt-3 grid gap-3">
             <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-              <MiniStat label="整理前驻留" value={toMiB(memoryRelease.before.working_set_bytes)} />
+              <MiniStat label="Elaina 进程驻留" value={toMiB(memoryRelease.before.working_set_bytes)} />
               <MiniStat label="整理后驻留" value={toMiB(memoryRelease.after.working_set_bytes)} />
               <MiniStat label="驻留下降" value={toMiB(memoryRelease.working_set_reduced_bytes)} />
               <MiniStat label="状态" value={memoryRelease.status.toUpperCase()} />
+            </div>
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+              <MiniStat
+                label="子进程驻留"
+                value={`${toMiB(memoryRelease.group_before.descendant_working_set_bytes)} / ${memoryRelease.group_before.descendant_count} 个`}
+              />
+              <MiniStat
+                label="其中 WebView2"
+                value={`${memoryRelease.group_before.webview2_descendant_count} 个渲染进程`}
+              />
+              <MiniStat label="整体合计" value={toMiB(memoryRelease.group_before.total_working_set_bytes)} />
+              <MiniStat label="采样方式" value={memoryRelease.group_before.method} />
             </div>
             <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
               <MiniStat label="Embedding 缓存" value={`${memoryRelease.embedding_entries_cleared} 项`} />
@@ -365,6 +377,7 @@ export const SettingsTabSystemCore = ({
               <div className="mt-2 border-t border-[var(--elaina-border-glass)]/40 pt-2 text-[10px] text-[var(--elaina-text-muted)]">
                 {memoryRelease.limitations.map((limitation) => <div key={limitation}>· {limitation}</div>)}
                 <div className="mt-1">缓存会在后续使用中重建，语音下次启用可能有冷启动延迟。</div>
+                <div className="mt-1">看板娘清晰度、窗口数量与语音服务是整体占用最大的三项。</div>
               </div>
             </div>
           </div>

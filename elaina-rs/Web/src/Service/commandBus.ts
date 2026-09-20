@@ -96,10 +96,22 @@ export interface MemoryInfo {
   counts: MemoryCounts;
 }
 
+export interface ProcessGroupMemorySnapshot {
+  self_working_set_bytes: number | null;
+  self_private_bytes: number | null;
+  descendant_count: number;
+  webview2_descendant_count: number;
+  descendant_working_set_bytes: number | null;
+  total_working_set_bytes: number | null;
+  method: string;
+}
+
 export interface MemoryReleaseReport {
   status: "supported" | "degraded" | "unsupported" | string;
   before: { working_set_bytes: number | null; private_bytes: number | null };
   after: { working_set_bytes: number | null; private_bytes: number | null };
+  group_before: ProcessGroupMemorySnapshot;
+  group_after: ProcessGroupMemorySnapshot;
   working_set_reduced_bytes: number | null;
   embedding_entries_cleared: number;
   lore_cache_cleared: boolean;
