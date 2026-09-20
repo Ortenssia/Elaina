@@ -337,6 +337,52 @@ Open questions for the user:
 - ONNX exports can shift prosody slightly, so a listening A/B is required before
   switching the default engine.
 
+### Rust native voice engine (2026-09-20)
+
+Rust is the better native host for this repository: it is already the
+implementation language, `axum 0.7` is already a dependency (used by the mobile
+server), and `ort` or `candle` can host the exported graphs.
+
+Contract surface to reimplement is small. Elaina calls five endpoints in total:
+
+- Style-Bert-VITS2 :5000 — `POST /voice`, `GET /models/info`
+- GPT-SoVITS :9880 — `POST /tts`, `GET /set_gpt_weights`,
+  `GET /set_sovits_weights`
+
+The supervisor spawns an arbitrary command and waits for a port, so replacing
+the Python server with a Rust binary means changing the manifest command and
+arguments only. Lazy start, idle unload, restart budget, log capture, the
+previous-engine stop on activation, and `release_memory` all keep working
+unchanged.
+
+Two shapes:
+
+1. **Supervised Rust engine binary (preferred).** Keeps crash isolation, the
+   existing lifecycle, and per-engine reporting. Expected floor roughly 40–70 MB
+   (native ORT, no interpreter) against 331 MB today.
+2. **In-process inside the core.** Removes IPC and the second process, but loses
+   crash isolation, shares GPU memory with the app, and needs `spawn_blocking`
+   so synthesis never blocks the async runtime. Not recommended as a first step.
+
+Runtime choice: `ort` (load the ONNX graphs) is pragmatic; `candle` can read
+safetensors directly but would require porting the VITS, HiFi-GAN and DeBERTa
+architectures; `tch` keeps the torch floor and gains nothing.
+
+The real work is not the HTTP host: it is Japanese G2P (today `pyopenjtalk`,
+OpenJTalk underneath), the DeBERTa tokenizer (HF `tokenizers` is written in
+Rust, so it is available natively), the vocoder and duration/pitch predictors
+via ONNX, style-vector loading, and GPT-SoVITS autoregressive decoding with a
+KV cache.
+
+Risks: the installed ORT exposes no CUDA execution provider, so a Rust build
+needs a CUDA-capable ORT before GPU latency is preserved; ONNX parity must be
+validated by listening A/B; GPT-SoVITS ONNX export may hit unsupported ops; and
+two upstream model projects must be tracked permanently.
+
+Sequencing: validate the ONNX graphs with a Python + ORT server first, then port
+the proven host to Rust. That keeps "is it the export or the port?" from being
+debugged at the same time.
+
 ## Verification
 
 | Touch area | Gate |
