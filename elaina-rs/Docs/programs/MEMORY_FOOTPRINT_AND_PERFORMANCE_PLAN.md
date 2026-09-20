@@ -414,15 +414,39 @@ Result:
   `convert_bert_onnx.py` can also emit FP32 (`model.onnx`), which is not present
   in the model directory today and has not been measured.
 
-Conclusion: a Python + ORT CPU switch is not a straight win yet. The acoustic
-model is fast enough; the BERT feature extraction is not. Next decisions:
+### BERT frontend follow-up (2026-09-20)
 
-1. Re-export the Japanese BERT in FP32 and re-measure, or
-2. install a CUDA-capable ONNX Runtime so both graphs run on GPU, or
-3. keep GPU torch for BERT only.
+The FP32 question is now answered with three measurements:
 
-Only after that is settled does the Rust port make sense, because the same ONNX
-graphs would be reused by the `ort` host.
+| BERT graph | CPU time for a 64-token sequence |
+|---|---|
+| `model_fp16.onnx` as shipped in the `-onnx` directory | 13.4–15.5 s |
+| the same graph cast back to FP32 | 9.5–12.8 s |
+| fresh `convert_bert_onnx.py --language JP` FP32 export | 11.5–11.8 s |
+
+The fresh export validates against torch (max difference 0.000179 against a
+0.001 threshold), so the graph is correct — it is simply slow. Precision is not
+the cause: the op histogram is unchanged across all three
+(539 `Unsqueeze`, 311 `Shape`, 291 `Squeeze`, 290 `Gather`), which means
+onnxsim never simplified the dynamic-shape export.
+
+Forcing a static shape (`onnxsim --input-shape input_ids:1,64 ...`) did not
+finish: constant folding of `Tile` / `ConstantOfShape` drove the process past
+**12 GB of RAM** and it was stopped. A static-shape variant would have to be
+produced with `--no-large-tensor`, and even then the gain is speculative.
+
+Two side findings:
+
+- The shipped `convert_bert_onnx.py` FP16 step fails its own validation with a
+  `Cast` type mismatch, so the FP16 asset that was present earlier did not come
+  from this script version. The FP32 path is the trustworthy one.
+- The export wrote `model.onnx` (1244 MB, validated) into the torch BERT
+  directory. The unvalidated FP16 output and the intermediate were deleted.
+
+**Verdict: a CPU-only ONNX path is a dead end.** The acoustic model is fine,
+the BERT frontend is not. Switching away from torch therefore requires a
+CUDA-capable ONNX Runtime, or keeping torch for BERT alone. The Rust port stays
+gated on that decision, because it would reuse these same graphs.
 
 ## Verification
 
