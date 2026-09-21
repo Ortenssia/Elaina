@@ -58,6 +58,8 @@ def create_app(engine):
         usage = psutil.Process().memory_info()
         return {"status": "ok", "runtime": "onnx-cuda", "precision": "float32",
                 "providers": voice.bert.get_providers(), "active_model": voice.active_identity,
+                "active_profile": voice.active_profile,
+                "session_profile": voice.session_profile,
                 "torch_imported": "torch" in sys.modules,
                 "memory": {key: getattr(usage, key) for key in
                            ("rss", "peak_wset", "private", "peak_pagefile") if hasattr(usage, key)}}

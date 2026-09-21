@@ -1,5 +1,169 @@
 # Memory Footprint And Performance Mode Plan
 
+## ONNX Synthesis Latency And Precision Work (2026-09-21)
+
+Status: implemented and verified; user requests lower synthesis time and experiments
+with quantization. The user chose measurement with other GPU applications running.
+
+Scope:
+- Reduce current ONNX synthesis latency while retaining its peak-RAM benefit.
+  Separate cold loading, first synthesis, repeated short/long synthesis and peak
+  working set/private commit. Preserve current voice identity and clothing assets.
+- Compare bounded session/graph tuning, FP16 or mixed precision, and a compatible
+  quantization experiment. Never assume smaller weights imply faster CUDA inference.
+- Keep original FP32 assets/environment and previous validation evidence available.
+  Enable only a measured improvement with output validity/numerical comparison;
+  do not infer listening quality from silent tests.
+
+Affected surfaces and compatibility:
+- Project-owned `scripts/tts_onnx` runtime, offline conversion/measurement tools,
+  validation evidence/selection as needed, and this planning record. Changes to
+  supervised service selection are allowed only if needed for validated profiles.
+- Derive paths from engine roots/arguments. Keep CUDA behavior behind existing
+  compatibility helpers. Generated candidate assets and audio remain local.
+  Do not install into the original PyTorch venv or change global CUDA/PATH.
+
+Implementation and verification:
+1. Inspect current session configuration and profile time spent in BERT/acoustic
+   sessions. Record a fresh representative multi-run baseline.
+2. Prepare separate precision/quantization candidates and benchmark sequentially
+   in fresh processes, without concurrent GPU work or audio playback.
+3. Compare numerical outputs, memory, first/warm latency and actual provider
+   execution. Reject slower/inaccurate candidates and document their evidence.
+4. Integrate the selected profile, retain rollback, and run focused behavioral
+   checks, real HTTP smoke, relevant core gates if Rust changes, and Debug build.
+5. Sync/hash the repository Startup executable and run its hidden lifecycle smoke.
+   Update results, remaining limits and commit name, then commit the scoped work.
+
+Risks/rollback:
+- Precision conversion can break normalization/duration predictors or change
+  voice output. INT8 operators may fall back to CPU with this CUDA provider;
+  TensorRT entails separate calibration/runtime requirements. Test before enabling.
+- Graph fusion/workspace/thread tuning may trade memory for speed. Retain the
+  current validated FP32 route and the explicit PyTorch rollback.
+
+Changed:
+- Added repeatable candidate conversion, fresh-process experiments, deterministic
+  waveform/latency comparisons, acceptance gates and focused behavioral tests.
+  Candidate graphs, audio and JSON evidence remain under local ignored paths.
+- Selected `pointwise-fp32`: 154 eligible ungrouped, stride-one, zero-padding 1x1
+  acoustic Conv operations become equivalent MatMul/Add operations. Weight values
+  remain FP32, with no quantization or TF32. Grouped/larger/strided convolutions
+  and overridable initializers are not rewritten.
+- Both BERT and acoustic sessions use ORT graph optimization and two intra-op
+  threads. BERT CPU arena remains disabled; acoustic arena reclamation and bounded
+  CUDA convolution workspace remain unchanged. Original BERT/acoustic assets and
+  the original ONNX configuration remain available.
+- The bundled BERT loader cannot accept SessionOptions. A guarded adapter registers
+  the prepared session in its existing language cache; normal upstream tokenization,
+  G2P, assist text and feature extraction remain in use. An incompatible upstream
+  cache contract reports an explicit error instead of silently changing behavior.
+- `latency-validated.json` independently gates automatic selection of the fast
+  profile. Explicit candidate mode permits pre-acceptance HTTP checks; auto keeps
+  the original ONNX profile until checks pass. Health reports actual session and
+  acoustic profiles. Missing/incomplete candidate assets retain the baseline.
+- `accept_latency.py` enabled the locally verified profile. It requires fifteen
+  matching deterministic waveforms, >=5% lower warm medians for all three lengths,
+  peak resident/committed memory within a 2% measurement tolerance, and a successful
+  real CUDA HTTP request. It records graph/weight hashes and evidence paths.
+
+Production-path measurements (Windows, current concurrent GPU workload):
+
+| Metric | Previous ONNX profile | Pointwise FP32 profile |
+|---|---:|---:|
+| Warm 17-character median | 0.6847 s | 0.6410 s (6.4% lower) |
+| Warm 51-character median | 0.7930 s | 0.6619 s (16.5% lower) |
+| Warm 92-character median | 0.8744 s | 0.7235 s (17.3% lower) |
+| Process peak working set | 1103.45 MiB | 1071.67 MiB |
+| Process peak private commit | 4849.49 MiB | 4767.80 MiB |
+| Runtime/model load | 11.24 s | 13.65 s |
+| First synthesis after load | 1.42 s | 1.49 s |
+
+- Each production process ran five rounds of three lengths, with round zero kept
+  as first-use evidence and four rounds used for warm medians. This mode exercises
+  the actual runtime configuration without experiment session interception. Actual
+  BERT/acoustic thread counts were 0/0 before and 2/2 after. All fifteen waveforms
+  matched sample rate/frame counts, with correlation >=0.99999995 and SNR >=70 dB.
+- Working-set peak decreased another 31.78 MiB (2.9%) and peak private commit by
+  81.69 MiB (1.7%). These are voice-process RAM/commit metrics, not whole-system or
+  VRAM savings. No cold-start speed improvement is claimed; graph initialization
+  still costs seconds, and first-use latency did not improve in this paired run.
+- Earlier forward/reverse paired candidate tests showed 17-33% and 23-32% lower
+  warm medians for the final two-session configuration. Concurrent GPU activity
+  caused substantial variability; the user explicitly chose to keep that usage
+  scenario. The more conservative production-path numbers above are the reported
+  result, not a universal performance guarantee.
+- Primary evidence: `Data/Runtime/tts_latency/production_baseline/result.json`,
+  `production_candidate/result.json`, and `production_candidate/comparison.json`.
+  Paired candidate evidence is in `paired_baseline`, `matmul`, `matmul_confirm`,
+  and `baseline_confirm` under the same directory. Experimental production graph
+  weights and deployed weights have matching SHA-256
+  `F7DB9712F509C409CFCF4F8CC357074070F4CE406EB1F49C24B70870C334C6DD`.
+
+Quantization/tuning experiments and rejected routes:
+- Dynamic INT8 BERT MatMul executed on CPU despite a CUDA-first session: the ORT
+  profile recorded 1188 MatMulInteger and 792 DynamicQuantizeLinear CPU executions
+  across nine utterances. Waveform/frame-count checks failed; it was not enabled.
+  Profiled timings carry instrumentation overhead and are not treated as a clean
+  latency comparison. Evidence: `bert_int8_all2` and its ORT profile files.
+- FP16 BERT alone failed the strict waveform gate and increased resident memory
+  in the exploratory run. Whole-acoustic FP16 failed during duration-mask Reshape.
+  Generic conversion also exposed unsorted I/O casts and duplicate cast names;
+  the offline tool now topologically sorts and assigns unique unnamed-node names.
+- Naively blocking non-decoder nodes still inserted FP16 round trips between FP32
+  nodes and failed at runtime. Extracting/converting/rejoining only the decoder
+  preserved duration/flow FP32 math and passed waveform checks (SNR 45.86-48.99 dB).
+  It did not outperform the selected FP32 pointwise graph in exploratory runs and
+  had a slightly higher resident peak (1123.82 MiB); it remains an unselected
+  experiment, not a claim that all mixed-precision approaches are ineffective.
+- Larger convolution workspaces/HEURISTIC increased memory, TF32 failed the strict
+  waveform gate, and exhaustive search added initialization/profiling cost.
+  Disabling per-call arena reclamation did not provide dependable improvement.
+  These settings remain unchanged. Tuning only the acoustic session also regressed
+  in a reverse-order run, so both sessions are tuned and verified together.
+- ORT profiles located the dominant cost in acoustic Conv operators. Rewriting
+  pointwise Conv reduced dispatch work while preserving FP32 numerical agreement.
+  TensorRT/calibrated INT8 and retraining were not attempted. Primary references
+  and reproduction commands are linked in `scripts/tts_onnx/README.md`.
+
+Verification and real-run result:
+- `test_latency.py`: 3 tests passed. Tests compare actual ORT outputs across six
+  dynamic batch/length combinations while retaining a grouped strided Conv, verify
+  marker/asset/rollback behavior, and reject slower, memory-heavier, invalid-memory
+  or numerically changed acceptance evidence.
+- Fourteen Python files parsed successfully. `git diff --check` passed. No Rust
+  or frontend source changed; `cargo build -p elaina-tauri` passed for the final
+  Debug artifact. Final staged planning/whitespace checks are recorded at commit.
+- Explicit-profile HTTP smoke and a second fresh-process `auto` smoke both passed:
+  actual pointwise BERT/acoustic profiles, CUDA-first providers, no torch import,
+  valid 44.1 kHz mono WAV and invalid-request rejection. Cold acoustic-load-inclusive
+  HTTP requests took 8.33/8.83 s; these were not paired cold-start speed benchmarks.
+  Each harness stopped only its owned child. Evidence: `tts_latency/http/` and
+  `tts_latency/http_auto/`, including logs, WAVs and JSON.
+- Rebuilt and synced the repository Startup Debug executable; both files are
+  44,378,624 bytes with SHA-256
+  `8A739BFC77E47DE73ACD9B1A25CE147ED412E8F5E409D45BE96ECEF5CB82F9BE`.
+  The unchanged hash is expected because this update changes Python inference,
+  not Rust/frontend sources. Release and OS-login Startup remain untouched.
+- Ran the exact Startup executable hidden for 30 seconds with
+  `--dev-mode --low-memory-sleep` and repository-root working directory. Bootstrap,
+  ONNX runtime selection and low-memory entry were logged without WARN/ERROR;
+  only the probe process was stopped. This verifies shell lifecycle, while the
+  separate automatic HTTP smoke verifies actual optimized synthesis. Evidence:
+  `Data/Runtime/onnx_latency_startup_e3253823d29d42c19c6a725148f0db40/`.
+
+Remaining limits/rollback:
+- The benefit is warm synthesis latency in the measured usage scenario; GPU load,
+  text, power state and hardware affect timing. Cold loading still takes seconds.
+- Numerical comparison passed; no audio was played and listening acceptance is
+  unverified. Clothing, voice identity and original assets remain untouched.
+- Restart with `ELAINA_ONNX_PROFILE=baseline`, or rename the latency marker and
+  restart, to retain the prior ONNX profile. The earlier `torch` runtime override
+  still works. Dependencies, weights or graph/session changes require revalidation.
+- The profile depends on the bundled BERT cache contract and current CUDA model;
+  upstream upgrades and other voices/platforms need their own validation.
+- Commit name: `perf(tts): accelerate ONNX synthesis with pointwise graph rewrites`.
+
 ## GPU ONNX Runtime Peak-Memory Work (2026-09-21)
 
 Status: implemented and locally validated; explicitly authorized after the

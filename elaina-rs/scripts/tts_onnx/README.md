@@ -99,3 +99,56 @@ the application. Existing externally owned services are not replaced; stop them
 through their owner before verifying a runtime switch. The original environment
 and models are preserved. The normal supervisor and idle-reclamation behavior
 continue to own the selected service.
+
+## Synthesis latency profile
+
+The optional `pointwise-fp32` profile replaces eligible ungrouped, stride-one,
+zero-padding 1x1 acoustic convolutions with equivalent MatMul/Add operations.
+It retains FP32, TF32 disabled, bounded convolution workspace, and the existing
+arena reclamation policy. Both BERT and acoustic sessions use graph optimization
+and two intra-op threads. The bundled BERT loader has no SessionOptions argument,
+so the adapter registers its session in the upstream language cache, with an
+explicit compatibility check. Tokenization, G2P, assist text and inference still
+use the bundled upstream implementation.
+
+The production profile is independently gated by
+`onnx-runtime/latency-validated.json`. An absent/incomplete marker retains the
+original ONNX configuration. Set `ELAINA_ONNX_PROFILE=baseline` and restart to
+roll back the latency optimization while retaining ONNX memory savings; removing
+or renaming the latency marker has the same effect. The explicit
+`pointwise-fp32` override is for candidate validation before enabling `auto`.
+
+Prepare and validate from the repository root using the variables above:
+
+```powershell
+& $onnxPython -B "$scripts/convert_candidate.py" "$engine/onnx-runtime/models/Elaina/Elaina_e100_s41000.onnx" "$engine/onnx-runtime/pointwise/models/Elaina/Elaina_e100_s41000.onnx" --mode fp32-matmul
+& $onnxPython -B "$scripts/test_latency.py"
+& $onnxPython -B "$scripts/experiment.py" --engine-root $engine --output "$evidence/latency-baseline" --rounds 5 --production-profile baseline
+& $onnxPython -B "$scripts/experiment.py" --engine-root $engine --output "$evidence/latency-candidate" --rounds 5 --production-profile pointwise-fp32
+& $onnxPython -B "$scripts/compare_experiments.py" "$evidence/latency-baseline" "$evidence/latency-candidate"
+& $onnxPython -B "$scripts/smoke_http.py" --engine-root $engine --output "$evidence/latency-http" --profile pointwise-fp32
+& $onnxPython -B "$scripts/accept_latency.py" --engine-root $engine --comparison "$evidence/latency-candidate/comparison.json" --http-smoke "$evidence/latency-http/http-smoke.json"
+```
+
+Check every command's exit status before continuing. Conversion refuses to
+overwrite an existing destination. Acceptance requires fifteen numerically
+matching deterministic waveforms, at least 5% lower warm median time for each
+of three text lengths, resident/committed peaks within 2% of the current ONNX
+baseline, and a successful actual CUDA HTTP request. The 2% is a measurement
+tolerance, not a claimed saving. Timings can vary with concurrent GPU workloads;
+repeat in both orders in the intended usage environment. Exact production mode
+does not intercept sessions. Other experiment options affect only the disposable
+benchmark process and never enable candidates automatically.
+
+`convert_candidate.py` also supports experimental FP16, extracted-decoder FP16,
+and dynamic INT8 MatMul candidates. The extracted decoder isolates FP16 casts
+from duration/flow computations. Full-model conversion, INT8, TF32 and larger
+workspaces were not selected: they failed accuracy/execution checks, used more
+memory, or did not show a dependable speed advantage. In the measured CUDA
+runtime, dynamic INT8 MatMul ran on CPU; a smaller graph was not faster.
+These results apply to this model/provider, not all GPU quantization methods.
+
+Relevant primary documentation: [ORT quantization](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html),
+[FP16/mixed precision](https://onnxruntime.ai/docs/performance/model-optimizations/float16.html),
+[CUDA convolution options](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html),
+and [session threading](https://onnxruntime.ai/docs/performance/tune-performance/threading.html).

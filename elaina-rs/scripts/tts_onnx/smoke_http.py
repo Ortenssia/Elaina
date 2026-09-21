@@ -20,6 +20,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--profile", choices=("auto", "baseline", "pointwise-fp32"))
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     with socket.socket() as available:
@@ -28,6 +29,8 @@ def main():
     url = f"http://127.0.0.1:{port}"
     evidence = {}
     env = dict(os.environ, PYTHONUTF8="1", PYTHONUNBUFFERED="1")
+    if args.profile:
+        env["ELAINA_ONNX_PROFILE"] = args.profile
     with (args.output / "server.log").open("wb") as log:
         process = subprocess.Popen(
             [sys.executable, "-B", str(Path(__file__).with_name("server.py")),
