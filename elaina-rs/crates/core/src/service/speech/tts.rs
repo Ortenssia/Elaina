@@ -1,16 +1,16 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
-use tokio::sync::OwnedRwLockReadGuard;
 
 use super::tts_preflight::{validate_voice_text, VoiceTextValidationResult};
 use super::tts_providers::{normalize_tts_provider, resolve_ref_audio};
 
 use super::tts_service_manager::{get_manifest, is_port_online, TTS_SERVICES};
+use super::tts_usage::TtsRuntimeUsage;
 use super::tts_wav::looks_like_audio;
 
 use crate::infra::loader::config::RuntimeConfig;
@@ -36,23 +36,6 @@ fn idle_unload_window(minutes: u64) -> Option<Duration> {
     Some(Duration::from_secs(
         minutes.min(crate::infra::loader::config::MAX_TTS_IDLE_UNLOAD_MINUTES) * 60,
     ))
-}
-
-struct TtsUsageLease {
-    _guard: OwnedRwLockReadGuard<()>,
-    last_activity: Arc<Mutex<Instant>>,
-}
-
-impl Drop for TtsUsageLease {
-    fn drop(&mut self) {
-        if let Ok(mut last_activity) = self.last_activity.lock() {
-            *last_activity = Instant::now();
-        }
-    }
-}
-
-fn idle_unload_due(idle_for: Duration, unload_after: Duration) -> bool {
-    idle_for >= unload_after
 }
 
 fn ensure_tts_enabled(enabled: bool) -> Result<()> {
@@ -136,13 +119,13 @@ pub struct TtsService {
     effective_skin: Arc<dyn Fn() -> String + Send + Sync>,
     active_character_id: Arc<dyn Fn() -> String + Send + Sync>,
     cache_dir: PathBuf,
+    synthesis_log_dir: PathBuf,
     voice_desc: Option<VoiceDescriptor>,
     registry: Arc<ObjectRegistry>,
     supervisor: Arc<crate::infra::supervisor::ExternalProcessSupervisor>,
     event_bus: crate::interface::bus::EventBus,
     activation_lock: Arc<tokio::sync::Mutex<()>>,
-    usage_gate: Arc<tokio::sync::RwLock<()>>,
-    last_activity: Arc<Mutex<Instant>>,
+    usage: Arc<TtsRuntimeUsage>,
     enabled: AtomicBool,
 }
 
@@ -176,6 +159,9 @@ impl TtsService {
         std::fs::create_dir_all(&cache_dir).ok();
 
         let root = crate::infra::loader::paths::get_project_root();
+        let synthesis_log_dir = std::env::var_os("ELAINA_TTS_LOG_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("Data/Runtime"));
         let voice_path = root
             .join("Characters")
             .join("Elaina")
@@ -237,13 +223,13 @@ impl TtsService {
             effective_skin,
             active_character_id,
             cache_dir,
+            synthesis_log_dir,
             voice_desc,
             registry,
             supervisor,
             event_bus,
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
-            usage_gate: Arc::new(tokio::sync::RwLock::new(())),
-            last_activity: Arc::new(Mutex::new(Instant::now())),
+            usage: Arc::new(TtsRuntimeUsage::new()),
             enabled: AtomicBool::new(true),
         }
     }
@@ -254,17 +240,6 @@ impl TtsService {
 
     pub fn is_enabled(&self) -> bool {
         self.enabled.load(Ordering::Relaxed)
-    }
-
-    async fn acquire_usage_lease(&self) -> TtsUsageLease {
-        let guard = self.usage_gate.clone().read_owned().await;
-        if let Ok(mut last_activity) = self.last_activity.lock() {
-            *last_activity = Instant::now();
-        }
-        TtsUsageLease {
-            _guard: guard,
-            last_activity: self.last_activity.clone(),
-        }
     }
 
     pub fn start_idle_reaper(self: &Arc<Self>) {
@@ -284,26 +259,10 @@ impl TtsService {
         let Some(unload_after) = idle_unload_window(self.idle_unload_minutes()) else {
             return;
         };
-        let idle_for = self
-            .last_activity
-            .lock()
-            .map(|last_activity| last_activity.elapsed())
-            .unwrap_or_default();
-        if !idle_unload_due(idle_for, unload_after) {
-            return;
-        }
-
-        let _exclusive = self.usage_gate.clone().write_owned().await;
-        let idle_for = self
-            .last_activity
-            .lock()
-            .map(|last_activity| last_activity.elapsed())
-            .unwrap_or_default();
-        if !idle_unload_due(idle_for, unload_after) {
-            return;
-        }
-
         for spec in TTS_SERVICES {
+            let Some((_exclusive, idle_for)) = self.usage.try_reclaim(spec.id, unload_after) else {
+                continue;
+            };
             let managed = self
                 .supervisor
                 .status(spec.id)
@@ -329,7 +288,7 @@ impl TtsService {
     /// Stop process-supervised voice providers when no synthesis holds a usage
     /// lease. The provider remains enabled and will start lazily next time.
     pub async fn release_idle_managed_services(&self) -> TtsResourceRelease {
-        let Ok(_exclusive) = self.usage_gate.clone().try_write_owned() else {
+        let Ok(_exclusive) = self.usage.gate.clone().try_write_owned() else {
             return TtsResourceRelease {
                 active_speech_skipped: true,
                 ..TtsResourceRelease::default()
@@ -338,6 +297,14 @@ impl TtsService {
 
         let mut release = TtsResourceRelease::default();
         for spec in TTS_SERVICES {
+            // Wait for any concurrent reaper stop, with all user operations
+            // excluded by the session gate. Holding a read lease is sufficient
+            // to prevent another reaper from racing this explicit stop.
+            let _provider = self
+                .usage
+                .acquire_provider(spec.id)
+                .await
+                .expect("registered TTS usage");
             let managed = self
                 .supervisor
                 .status(spec.id)
@@ -370,7 +337,7 @@ impl TtsService {
             return Ok(());
         }
 
-        self.start_tts_service(provider)
+        self.start_tts_service_unleased(provider)
             .await
             .map_err(crate::AppError::Other)?;
         for _ in 0..90 {
@@ -381,7 +348,7 @@ impl TtsService {
             match prewarm_supervisor_action(&status) {
                 PrewarmSupervisorAction::Wait => {}
                 PrewarmSupervisorAction::Restart => {
-                    self.restart_tts_service(provider)
+                    self.restart_tts_service_unleased(provider)
                         .await
                         .map_err(crate::AppError::Other)?;
                 }
@@ -405,6 +372,12 @@ impl TtsService {
         cancellation_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<String> {
         ensure_tts_enabled(self.is_enabled())?;
+        if cancellation_flag
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            return Err(crate::AppError::Other("TTS synthesis cancelled".into()));
+        }
         let mut config = self.config.read().unwrap().clone();
         if let Some(ref params_val) = params {
             if let Some(prov_override) = params_val.get("provider").and_then(Value::as_str) {
@@ -475,12 +448,6 @@ impl TtsService {
                 "Provider '{provider}' does not support voice language '{voice_lang}' (supported: {supported_langs:?})"
             )));
         }
-
-        // Keep the provider alive for the whole synthesis, including cold
-        // start. The idle reaper takes the exclusive side of this gate, so it
-        // cannot unload a model while an incremental segment is in flight.
-        let _usage_lease = self.acquire_usage_lease().await;
-        self.ensure_provider_ready(provider).await?;
 
         let root = crate::infra::loader::paths::get_project_root();
         let model_identity = config.tts_primary.model.clone();
@@ -595,17 +562,11 @@ impl TtsService {
         let cache_hash = fnv1a_64(cache_seed.as_bytes());
         let cache_key = format!("elaina_rs_{:016x}.{ext}", cache_hash);
         let cache_path = self.cache_dir.join(&cache_key);
+        let cache_hit = super::tts_wav::is_valid_cached_wav(&cache_path);
 
         // Always log every synthesis request (before cache check)
-        if let Ok(log_dir) = std::env::var("ELAINA_TTS_LOG_DIR").or_else(|_| {
-            Ok::<String, std::env::VarError>(
-                crate::infra::loader::paths::get_project_root()
-                    .join("Data/Runtime")
-                    .to_string_lossy()
-                    .to_string(),
-            )
-        }) {
-            let log_path = std::path::PathBuf::from(&log_dir).join("tts_synthesis.log");
+        {
+            let log_path = self.synthesis_log_dir.join("tts_synthesis.log");
             if let Ok(mut file) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -621,16 +582,33 @@ impl TtsService {
                     effective_mood,
                     clean.len(),
                     ref_audio.display(),
-                    cache_path.exists()
-                        && cache_path.metadata().map(|m| m.len()).unwrap_or(0) > 1024,
+                    cache_hit,
                     clean
                 );
             }
         }
 
-        if cache_path.exists() && cache_path.metadata().map(|m| m.len()).unwrap_or(0) > 1024 {
+        if cancellation_flag
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            return Err(crate::AppError::Other("TTS synthesis cancelled".into()));
+        }
+        if cache_hit {
             return Ok(cache_path.to_string_lossy().to_string());
         }
+
+        // Cached playback needs no model, lease, or activity refresh. Only a
+        // miss enters a live inference session and starts the selected engine.
+        let _session = self.usage.gate.clone().read_owned().await;
+        if cancellation_flag
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            return Err(crate::AppError::Other("TTS synthesis cancelled".into()));
+        }
+        let primary_usage = self.usage.acquire_provider(provider).await?;
+        self.ensure_provider_ready(provider).await?;
 
         let provider_id = format!("provider.{provider}");
         let primary_result = if let Ok(Some(obj)) = self.registry.get_object(&provider_id) {
@@ -659,6 +637,8 @@ impl TtsService {
                 "TTS provider '{provider_id}' is not registered in the catalog."
             )))
         };
+
+        drop(primary_usage);
 
         // ── Cross-engine fallback (D-4) ──
         // Returns (bytes, effective_provider, fallback_engaged)
@@ -694,6 +674,7 @@ impl TtsService {
                         9880
                     };
 
+                    let _fallback_usage = self.usage.acquire_provider(fallback_provider).await?;
                     if !is_port_online(fallback_port) {
                         tracing::warn!(
                             "Primary TTS '{}' failed and fallback '{}' is offline (port {}).",
@@ -959,6 +940,16 @@ impl TtsService {
     }
 
     pub async fn start_tts_service(&self, service: &str) -> std::result::Result<(), String> {
+        let _session = self.usage.gate.clone().read_owned().await;
+        let _provider = self
+            .usage
+            .acquire_provider(service)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.start_tts_service_unleased(service).await
+    }
+
+    async fn start_tts_service_unleased(&self, service: &str) -> std::result::Result<(), String> {
         ensure_tts_enabled(self.is_enabled()).map_err(|error| error.to_string())?;
         let spec = TTS_SERVICES
             .iter()
@@ -977,12 +968,7 @@ impl TtsService {
     pub async fn start_all_tts_services(&self) -> std::result::Result<(), String> {
         ensure_tts_enabled(self.is_enabled()).map_err(|error| error.to_string())?;
         for spec in TTS_SERVICES {
-            if !is_port_online(spec.port) {
-                self.supervisor
-                    .start(spec.id)
-                    .await
-                    .map_err(|e| format!("Failed to start TTS {}: {}", spec.id, e))?;
-            }
+            self.start_tts_service(spec.id).await?;
         }
         Ok(())
     }
@@ -992,7 +978,13 @@ impl TtsService {
         let config = self.config.read().unwrap().clone();
         let provider = normalize_tts_provider(&config.tts_primary.provider)
             .map_err(|error| error.to_string())?;
-        self.start_tts_service(provider).await?;
+        let session = self.usage.gate.clone().read_owned().await;
+        let provider_usage = self
+            .usage
+            .acquire_provider(provider)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.start_tts_service_unleased(provider).await?;
         let port = if provider == "style-bert-vits2-jpextra" {
             5000
         } else {
@@ -1015,6 +1007,10 @@ impl TtsService {
                     "en" => "Ready.",
                     _ => "準備できました。",
                 };
+                // Synthesize acquires its own session. Release these guards
+                // first to avoid recursive read acquisition behind a writer.
+                drop(provider_usage);
+                drop(session);
                 self.synthesize(
                     sample,
                     "Normal",
@@ -1045,7 +1041,7 @@ impl TtsService {
                         "TTS provider exited during prewarm; retrying within restart budget"
                     );
                     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                    self.restart_tts_service(provider).await?;
+                    self.restart_tts_service_unleased(provider).await?;
                 }
                 PrewarmSupervisorAction::Fail(error) => return Err(error),
             }
@@ -1069,6 +1065,16 @@ impl TtsService {
     }
 
     pub async fn restart_tts_service(&self, service: &str) -> std::result::Result<(), String> {
+        let _session = self.usage.gate.clone().write_owned().await;
+        let _provider = self
+            .usage
+            .acquire_provider(service)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.restart_tts_service_unleased(service).await
+    }
+
+    async fn restart_tts_service_unleased(&self, service: &str) -> std::result::Result<(), String> {
         ensure_tts_enabled(self.is_enabled()).map_err(|error| error.to_string())?;
         let spec = TTS_SERVICES
             .iter()
@@ -1098,6 +1104,8 @@ impl TtsService {
     }
 
     pub async fn recover_failed_tts_services(&self) -> Vec<TtsServiceStatus> {
+        let _session = self.usage.gate.clone().write_owned().await;
+        let _providers = self.usage.acquire_all().await;
         if self.is_enabled() {
             self.supervisor.recover_failed().await;
         }
@@ -1321,6 +1329,7 @@ impl CommandHandler for TtsService {
                         supervisor: self.supervisor.clone(),
                         event_bus: self.event_bus.clone(),
                         activation_lock: self.activation_lock.clone(),
+                        usage: self.usage.clone(),
                     };
 
                     serde_json::to_value(
@@ -1379,6 +1388,10 @@ impl Capability for TtsService {
 }
 
 #[cfg(test)]
+#[path = "tts_memory_tests.rs"]
+mod memory_tests;
+
+#[cfg(test)]
 mod tests {
     use super::super::tts_providers::{is_speakable_text, normalize_tts_provider};
     use super::effective_skin_from_reader;
@@ -1387,8 +1400,7 @@ mod tests {
     use super::publish_cache_atomically;
     use super::resolve_outfit_delivery;
     use super::{
-        ensure_tts_enabled, idle_unload_due, idle_unload_window, prewarm_supervisor_action,
-        PrewarmSupervisorAction,
+        ensure_tts_enabled, idle_unload_window, prewarm_supervisor_action, PrewarmSupervisorAction,
     };
     use crate::infra::loader::outfit_profile::{OutfitProfile, OutfitVoiceProfile};
     use crate::infra::supervisor::{ExternalServiceStatus, ProcessStatus};
@@ -1442,14 +1454,6 @@ mod tests {
             prewarm_supervisor_action(&status),
             PrewarmSupervisorAction::Wait
         );
-    }
-
-    #[test]
-    fn idle_voice_unload_waits_for_the_full_quiet_window() {
-        let limit = Duration::from_secs(600);
-        assert!(!idle_unload_due(Duration::from_secs(599), limit));
-        assert!(idle_unload_due(Duration::from_secs(600), limit));
-        assert!(idle_unload_due(Duration::from_secs(900), limit));
     }
 
     #[test]

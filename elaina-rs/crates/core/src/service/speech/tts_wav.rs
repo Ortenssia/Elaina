@@ -1,5 +1,56 @@
 use crate::Result;
 
+/// Validate a disk cache entry without allocating a buffer for the waveform.
+/// A length-only check accepts truncated WAVs and large HTML/error responses.
+pub(crate) fn is_valid_cached_wav(path: &std::path::Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+
+    fn validate(path: &std::path::Path) -> std::io::Result<bool> {
+        let mut file = std::fs::File::open(path)?;
+        let file_len = file.metadata()?.len();
+        if file_len <= 1024 {
+            return Ok(false);
+        }
+        let mut header = [0u8; 12];
+        file.read_exact(&mut header)?;
+        if &header[..4] != b"RIFF" || &header[8..] != b"WAVE" {
+            return Ok(false);
+        }
+        let riff_end = u32::from_le_bytes(header[4..8].try_into().unwrap()) as u64 + 8;
+        if riff_end > file_len || riff_end < 44 {
+            return Ok(false);
+        }
+        let mut cursor = 12u64;
+        let mut frame_bytes = 0u16;
+        while cursor + 8 <= riff_end {
+            file.seek(SeekFrom::Start(cursor))?;
+            let mut chunk = [0u8; 8];
+            file.read_exact(&mut chunk)?;
+            let len = u32::from_le_bytes(chunk[4..].try_into().unwrap()) as u64;
+            let end = cursor + 8 + len;
+            if end > riff_end {
+                return Ok(false);
+            }
+            if &chunk[..4] == b"fmt " && len >= 16 {
+                let mut format = [0u8; 16];
+                file.read_exact(&mut format)?;
+                let channels = u16::from_le_bytes(format[2..4].try_into().unwrap());
+                let sample_rate = u32::from_le_bytes(format[4..8].try_into().unwrap());
+                frame_bytes = u16::from_le_bytes(format[12..14].try_into().unwrap());
+                if channels == 0 || sample_rate == 0 || frame_bytes == 0 {
+                    return Ok(false);
+                }
+            } else if &chunk[..4] == b"data" {
+                return Ok(frame_bytes > 0 && len > 0 && len % u64::from(frame_bytes) == 0);
+            }
+            cursor = end + len % 2;
+        }
+        Ok(false)
+    }
+
+    validate(path).unwrap_or(false)
+}
+
 pub fn looks_like_audio(content: &[u8], ext: &str) -> bool {
     if content.len() <= 1024 {
         return false;

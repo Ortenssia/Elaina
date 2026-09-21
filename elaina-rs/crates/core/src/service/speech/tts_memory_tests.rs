@@ -1,0 +1,349 @@
+//! Silent behavioral coverage using offline cache entries and disposable
+//! supervised processes. No database, voice server, user config, or playback.
+use super::*;
+use crate::infra::supervisor::{ExternalProcessSupervisor, ExternalServiceManifest, RestartPolicy};
+use crate::interface::bus::EventBus;
+use futures::FutureExt;
+use std::collections::HashMap;
+use std::sync::RwLock;
+
+const TEXT: &str = "これはキャッシュの確認です。";
+
+struct Fixture {
+    root: PathBuf,
+    service: TtsService,
+}
+
+fn wav() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&3236u32.to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&16000u32.to_le_bytes());
+    bytes.extend_from_slice(&32000u32.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&3200u32.to_le_bytes());
+    bytes.resize(3244, 0);
+    bytes
+}
+
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "elaina_tts_memory_{}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let reference = root.join("reference.wav");
+        std::fs::write(&reference, wav()).unwrap();
+        let (bus, _rx) = EventBus::new(32);
+        let mut config = RuntimeConfig::default();
+        config.companion.skin.clear();
+        config.companion.tts_cross_engine_fallback = false;
+        config.companion.tts_idle_unload_minutes = 10;
+        config.companion.tts_speech_language = "ja".into();
+        config.tts_primary.provider = TTS_SERVICES[0].id.into();
+        config.tts_primary.model = "fixture".into();
+        let mut service = TtsService::new(
+            Arc::new(RwLock::new(config)),
+            Arc::new(String::new),
+            Arc::new(String::new),
+            Arc::new(ObjectRegistry::new()),
+            Arc::new(ExternalProcessSupervisor::new(bus.clone())),
+            bus.clone(),
+        );
+        // Discard discovered real manifests. Missing/corrupt cache tests must
+        // never launch a model or call a real provider on this machine.
+        service.supervisor = Arc::new(ExternalProcessSupervisor::new(bus));
+        service.cache_dir = root.clone();
+        service.synthesis_log_dir = root.clone();
+        service.voice_desc = Some(VoiceDescriptor {
+            ref_audio_map: HashMap::from([("Normal".into(), reference)]),
+            ..VoiceDescriptor::default()
+        });
+        Self { root, service }
+    }
+
+    fn cached_path(&self, provider: &str) -> PathBuf {
+        // Fixture for the existing on-disk cache identity, not a new cache
+        // format. Calling the real synthesize entry point verifies ordering.
+        let seed = format!(
+            "{provider}|fixture|ja|{TEXT}|Normal|{}|1.0000|1.20|0.20|0.60|0.80",
+            self.root.join("reference.wav").display(),
+        );
+        self.root
+            .join(format!("elaina_rs_{:016x}.wav", fnv1a_64(seed.as_bytes())))
+    }
+
+    fn register_child(&self, provider: &str) {
+        self.service
+            .supervisor
+            .register(ExternalServiceManifest {
+                id: provider.into(),
+                kind: "test".into(),
+                label: "Disposable TTS lifecycle fixture".into(),
+                command: std::env::current_exe()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                args: vec![
+                    "--exact".into(),
+                    "service::speech::tts::memory_tests::supervised_fixture_process".into(),
+                    "--ignored".into(),
+                    "--nocapture".into(),
+                ],
+                cwd: self.root.clone(),
+                env: HashMap::from([(
+                    "ELAINA_TTS_FIXTURE_MARKER".into(),
+                    self.root
+                        .join(format!("{provider}.ready"))
+                        .to_string_lossy()
+                        .into_owned(),
+                )]),
+                health_check_url: None,
+                expected_port: None,
+                restart: RestartPolicy::Never,
+                log_path: Some(self.root.join(format!("{provider}.log"))),
+            })
+            .unwrap();
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+#[tokio::test]
+async fn valid_cached_speech_needs_no_engine_and_does_not_refresh_idle_time() {
+    let fixture = Fixture::new();
+    for spec in TTS_SERVICES {
+        let path = fixture.cached_path(spec.id);
+        std::fs::write(&path, wav()).unwrap();
+        fixture
+            .service
+            .usage
+            .age_provider(spec.id, Duration::from_secs(600));
+        // Cache reuse must work even while live inference is unavailable.
+        let _exclusive = fixture.service.usage.gate.clone().write_owned().await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            fixture
+                .service
+                .synthesize(TEXT, "Normal", Some(json!({"provider": spec.id})), None),
+        )
+        .await
+        .expect("cache lookup waited for an engine lease")
+        .unwrap();
+        assert_eq!(PathBuf::from(result), path);
+        assert!(fixture.service.supervisor.list_statuses().is_empty());
+        assert!(fixture
+            .service
+            .usage
+            .try_reclaim(spec.id, Duration::from_secs(600))
+            .is_some());
+    }
+}
+
+#[tokio::test]
+async fn corrupt_missing_or_different_model_cache_requires_inference() {
+    let fixture = Fixture::new();
+    for spec in TTS_SERVICES {
+        let path = fixture.cached_path(spec.id);
+        for bytes in [vec![b'x'; 4096], wav()[..2048].to_vec()] {
+            std::fs::write(&path, bytes).unwrap();
+            let result = fixture
+                .service
+                .synthesize(TEXT, "Normal", Some(json!({"provider": spec.id})), None)
+                .await;
+            assert!(
+                result.is_err(),
+                "invalid cache was returned without inference"
+            );
+        }
+        std::fs::write(&path, wav()).unwrap();
+        assert!(fixture
+            .service
+            .synthesize(
+                TEXT,
+                "Normal",
+                Some(json!({
+                    "provider": spec.id, "model": "different-model",
+                })),
+                None
+            )
+            .await
+            .is_err());
+        std::fs::remove_file(&path).unwrap();
+        assert!(fixture
+            .service
+            .synthesize(TEXT, "Normal", Some(json!({"provider": spec.id})), None)
+            .await
+            .is_err());
+    }
+}
+
+#[tokio::test]
+async fn cancelled_request_does_not_return_cached_audio() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.cached_path(TTS_SERVICES[0].id), wav()).unwrap();
+    let result = fixture
+        .service
+        .synthesize(TEXT, "Normal", None, Some(Arc::new(AtomicBool::new(true))))
+        .await;
+    assert!(result.unwrap_err().to_string().contains("cancelled"));
+    assert!(fixture.service.supervisor.list_statuses().is_empty());
+}
+
+#[test]
+#[ignore = "invoked only as a disposable child by the lifecycle smoke"]
+fn supervised_fixture_process() {
+    let marker = std::env::var_os("ELAINA_TTS_FIXTURE_MARKER").expect("fixture marker required");
+    std::fs::write(marker, b"ready").unwrap();
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+#[tokio::test]
+async fn reaper_stops_only_the_idle_supervised_process() {
+    let fixture = Fixture::new();
+    let a = TTS_SERVICES[0].id;
+    let b = TTS_SERVICES[1].id;
+    let outcome = std::panic::AssertUnwindSafe(async {
+        for spec in TTS_SERVICES {
+            fixture.register_child(spec.id);
+            fixture.service.supervisor.start(spec.id).await.unwrap();
+        }
+        for spec in TTS_SERVICES {
+            let marker = fixture.root.join(format!("{}.ready", spec.id));
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("fixture child did not start");
+        }
+        let a_pid = fixture.service.supervisor.status(a).unwrap().pid;
+        let b_pid = fixture.service.supervisor.status(b).unwrap().pid;
+        let session = fixture.service.usage.gate.clone().read_owned().await;
+        let active = fixture.service.usage.acquire_provider(a).await.unwrap();
+        for spec in TTS_SERVICES {
+            fixture
+                .service
+                .usage
+                .age_provider(spec.id, Duration::from_secs(601));
+        }
+        fixture
+            .service
+            .config
+            .write()
+            .unwrap()
+            .companion
+            .tts_idle_unload_minutes = 0;
+        fixture.service.unload_idle_managed_services().await;
+        assert_eq!(fixture.service.supervisor.status(b).unwrap().pid, b_pid);
+        fixture
+            .service
+            .config
+            .write()
+            .unwrap()
+            .companion
+            .tts_idle_unload_minutes = 10;
+        fixture.service.unload_idle_managed_services().await;
+        let a_after = fixture.service.supervisor.status(a).unwrap().pid;
+        let b_after = fixture.service.supervisor.status(b).unwrap().pid;
+        drop(active);
+        drop(session);
+        fixture.service.unload_idle_managed_services().await;
+        let a_after_completion = fixture.service.supervisor.status(a).unwrap().pid;
+        fixture
+            .service
+            .usage
+            .age_provider(a, Duration::from_secs(601));
+        fixture.service.unload_idle_managed_services().await;
+        let a_after_expiry = fixture.service.supervisor.status(a).unwrap().pid;
+        (
+            a_pid,
+            b_pid,
+            a_after,
+            b_after,
+            a_after_completion,
+            a_after_expiry,
+        )
+    })
+    .catch_unwind()
+    .await;
+    fixture.service.supervisor.stop_all().await;
+    let outcome = outcome.unwrap_or_else(|error| std::panic::resume_unwind(error));
+    let (a_pid, b_pid, a_after, b_after, a_after_completion, a_after_expiry) = outcome;
+    assert!(a_pid.is_some() && b_pid.is_some());
+    assert_eq!(a_after, a_pid, "active provider was stopped");
+    assert_eq!(
+        b_after, None,
+        "idle provider was kept alive by the active provider"
+    );
+    assert_eq!(
+        a_after_completion, a_pid,
+        "completion must start a fresh quiet window"
+    );
+    assert_eq!(a_after_expiry, None);
+    println!("tts_memory_smoke active_pid={a_pid:?} idle_pid={b_pid:?} idle_stopped=true active_preserved=true final_stopped=true");
+}
+
+#[tokio::test]
+async fn idle_unload_can_repeat_beyond_the_crash_retry_budget() {
+    let fixture = Fixture::new();
+    let provider = TTS_SERVICES[0].id;
+    fixture.register_child(provider);
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let budget = fixture
+            .service
+            .supervisor
+            .status(provider)
+            .unwrap()
+            .max_restart_attempts;
+        for cycle in 0..budget + 2 {
+            fixture
+                .service
+                .supervisor
+                .start(provider)
+                .await
+                .unwrap_or_else(|error| panic!("cold start after idle cycle {cycle}: {error}"));
+            assert!(fixture
+                .service
+                .supervisor
+                .status(provider)
+                .unwrap()
+                .pid
+                .is_some());
+            fixture
+                .service
+                .usage
+                .age_provider(provider, Duration::from_secs(601));
+            fixture.service.unload_idle_managed_services().await;
+            let stopped = fixture.service.supervisor.status(provider).unwrap();
+            assert_eq!(stopped.pid, None);
+            assert!(!stopped.restart_limited);
+        }
+        println!(
+            "tts_memory_smoke unload_wake_cycles={} crash_retry_budget={budget} completed=true",
+            budget + 2
+        );
+    })
+    .catch_unwind()
+    .await;
+    fixture.service.supervisor.stop_all().await;
+    outcome.unwrap_or_else(|error| std::panic::resume_unwind(error));
+}

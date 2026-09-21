@@ -22,6 +22,7 @@ pub struct ActivationContext {
     pub supervisor: Arc<crate::infra::supervisor::ExternalProcessSupervisor>,
     pub event_bus: EventBus,
     pub activation_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(super) usage: Arc<super::tts_usage::TtsRuntimeUsage>,
 }
 
 #[derive(Debug, Serialize)]
@@ -82,6 +83,10 @@ pub async fn run_activation_transaction(
             error
         })?;
 
+    // Exclude live inference before taking the startup/activation mutex. The
+    // reverse order would deadlock a cold synthesis waiting on that mutex.
+    let _session = ctx.usage.gate.clone().write_owned().await;
+    let _providers = ctx.usage.acquire_all().await;
     let previous = {
         let config = ctx.config.read().unwrap();
         PreviousRoute {

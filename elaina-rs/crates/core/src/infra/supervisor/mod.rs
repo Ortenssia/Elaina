@@ -245,6 +245,10 @@ impl ExternalProcessSupervisor {
     }
 
     pub async fn stop(&self, id: &str) -> Result<()> {
+        self.stop_internal(id, true).await
+    }
+
+    async fn stop_internal(&self, id: &str, reset_retry_budget: bool) -> Result<()> {
         let proc = {
             let procs = self.processes.read().unwrap();
             procs
@@ -272,11 +276,19 @@ impl ExternalProcessSupervisor {
             *proc.pid.write().unwrap() = None;
             *proc.status.write().unwrap() = ProcessStatus::Stopped;
         }
+        if reset_retry_budget {
+            // An intentional unload ends a service session. Its next cold
+            // start is not another crash retry; repeated idle unload/wake
+            // cycles must not exhaust the failure budget.
+            *proc.restart_attempts.write().unwrap() = 0;
+            *proc.last_error.write().unwrap() = None;
+            *proc.status.write().unwrap() = ProcessStatus::Stopped;
+        }
         Ok(())
     }
 
     pub async fn restart(&self, id: &str) -> Result<()> {
-        let _ = self.stop(id).await;
+        let _ = self.stop_internal(id, false).await;
         self.start(id).await
     }
 
@@ -512,5 +524,16 @@ mod tests {
         let status = supervisor.status("service.limited").unwrap();
         assert_eq!(status.status, ProcessStatus::Failed);
         assert!(status.restart_limited);
+
+        // Failure recovery must not silently reset its own retry budget.
+        assert!(supervisor.restart("service.limited").await.is_err());
+        assert!(supervisor.status("service.limited").unwrap().restart_limited);
+
+        // Explicit stop (including idle unload) begins a fresh session.
+        supervisor.stop("service.limited").await.unwrap();
+        let stopped = supervisor.status("service.limited").unwrap();
+        assert_eq!(stopped.status, ProcessStatus::Stopped);
+        assert_eq!(stopped.restart_attempts, 0);
+        assert!(!stopped.restart_limited);
     }
 }

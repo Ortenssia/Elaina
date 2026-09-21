@@ -1,5 +1,135 @@
 # Memory Footprint And Performance Mode Plan
 
+## Voice Runtime Follow-up (2026-09-21)
+
+Status: implemented and verified on 2026-09-21; this record reopens and
+completes the scoped voice lifecycle work.
+
+Scope:
+- Reduce unnecessary residency of the existing managed voice engines. The user
+  explicitly excludes clothing sharpness and renderer quality from this work.
+- Serve valid cached speech without starting or refreshing a voice engine.
+- Track quiet time independently for each provider, including synthesis,
+  fallback, explicit startup/prewarm, and activation/rollback protection.
+- Preserve the configured idle timeout, current models, Python environments,
+  inference precision, output quality, and external-service ownership.
+
+Affected surfaces:
+- Core speech cache lookup and managed-provider usage/lifecycle coordination.
+- Process-supervisor retry accounting for intentional unload versus crash
+  recovery: repeated idle unload/wake cycles must not exhaust failure retries.
+- Focused executable regression coverage and a silent voice-memory smoke route.
+- This planning record and the repository Startup debug deployment.
+
+Path/OS compatibility check:
+- Reuse runtime path helpers and existing process-supervisor adapters; introduce
+  no machine paths, new inference dependencies, or Windows-only production logic.
+- Test fixtures use temporary directories and supervised disposable processes.
+
+Implementation steps:
+1. Resolve the existing speech cache key and validate the cached WAV before any
+   provider startup. Preserve provider/model/outfit/language identity and
+   cancellation; cache misses retain the existing synthesis path.
+2. Separate provider activity clocks and usage guards so an active provider
+   cannot keep an unrelated idle provider resident. Protect cold startup,
+   fallback synthesis, prewarm, and activation from reclamation.
+3. Add behavioral coverage for cache hits with engines offline, cache misses,
+   invalid cache files, independent idle expiry, and in-flight protection.
+   Intentional stop resets the failure retry budget; restart after a failure
+   preserves the budget. Exercise more unload/wake cycles than that budget.
+4. Rebuild, run the scoped gates and silent executable checks, deploy the
+   verified debug artifact, and record measured results and limits.
+
+Verification:
+- `cargo test -p elaina-core --lib service::speech`
+- `cargo check --workspace`
+- `cargo build -p elaina-tauri` and the relevant executable smoke artifact.
+- Planning guard, whitespace check, and focused review of the resulting diff.
+
+Real-run plan:
+- Use an app-native harness against the same TtsService implementation to prove
+  cache reuse with offline engines and independently reclaimed disposable
+  providers without changing user routing or playing audio.
+- Launch the exact rebuilt Startup debug artifact hidden in low-memory mode,
+  confirm bootstrap and collect process memory; stop only the probe process.
+- Measure a real configured provider's cache reuse if the available local
+  environment permits it. Distinguish model-memory measurements from fixtures.
+
+Startup sync plan:
+- Copy the verified debug executable from the workspace target directory into
+  repository-root Startup; compare hashes. Do not build or replace release.
+
+Rollback/follow-up risks:
+- Lease ordering must not deadlock nested startup/prewarm or fallback calls.
+- Reclamation must never stop in-flight synthesis, activation, or rollback, and
+  must only stop processes owned by the supervisor.
+- Faster reclamation can expose existing cold-start latency; the user-selected
+  idle interval remains unchanged. Full loaded-model RAM and audio quality are
+  separate from silent lifecycle evidence.
+
+Result:
+- Valid cached WAVs now return before provider startup or activity refresh.
+  Validation reads only headers/chunk metadata, with bounded memory, and rejects
+  truncated or non-WAV entries. Cache identity and synthesis parameters remain
+  unchanged. Both supported providers are covered by executable cache tests.
+- Each provider has an independent quiet-time clock and in-flight lease. The
+  reaper can stop an idle provider while another is synthesizing. Session
+  coordination protects activation, rollback, explicit release, and recovery;
+  startup, prewarm, and fallback protect the provider they use.
+- Implementation exposed a related retry-accounting issue: successful cold
+  starts counted toward the three-attempt budget even after deliberate unload.
+  Intentional stop now resets that budget; failure-driven restart preserves it.
+- Clothing files, renderer scale, model weights, inference precision, Python
+  environments, and the configured idle timeout were not changed.
+
+Verification results (Windows, debug):
+- `cargo test -p elaina-core --lib service::speech`: 85 passed, 0 failed,
+  1 ignored. The ignored entry is the disposable child-process helper invoked
+  explicitly by the lifecycle tests, not an unexecuted acceptance scenario.
+- `cargo test -p elaina-core --lib infra::supervisor`: 3 passed, 0 failed;
+  exhausted failure retries remain limited until an explicit stop.
+- App-native tests called the real synthesis entry point with offline engines:
+  valid cache hits returned without an engine lease or activity refresh;
+  missing, truncated, corrupt, and different-model cache entries required
+  inference; a cancelled request did not return cached speech.
+- Real disposable processes under the existing supervisor proved idle B stops
+  while active A survives, completion starts a fresh quiet window, timeout 0
+  disables reclamation, and five unload/wake cycles exceed the three-attempt
+  crash budget without exhausting it. Tests stop their owned processes.
+- `cargo check --workspace`, `cargo build -p elaina-tauri`,
+  `node elaina-rs/Web/scripts/check-core-boundaries.mjs`, and `git diff --check`
+  passed. `node elaina-rs/scripts/check-planning-record.mjs` also passed with
+  all eight scoped files staged; the configured pre-commit hook reruns it.
+- All 554 existing local WAV cache entries had a declared RIFF size within the
+  file length. This was a compatibility header scan, not a playback test.
+
+Exact-artifact run and Startup sync:
+- Copied `elaina-rs/target/debug/elaina-tauri.exe` to repository
+  `Startup/elaina-tauri-debug.exe`; both are 44,365,312 bytes with SHA-256
+  `3BBA06FABF373EF552E61446104AA97C8EB23CF9553D90A063B1C5C827B40CD0`.
+  Release and OS-login Startup were untouched; the previous debug artifact
+  was retained with the temporary smoke evidence for rollback.
+- Launched `Startup/elaina-tauri-debug.exe --dev-mode --low-memory-sleep`
+  hidden with the project root as working directory. Six samples over 30 seconds
+  confirmed `Bootstrap complete` and `Entered low-memory sleep`, with no
+  WARN/ERROR log lines. Main-process working set was 34.66-34.71 MiB and private
+  memory 8.35-8.42 MiB; its console host used 12.09 MiB working set. No WebView
+  or Python descendants appeared. Only the probe process was stopped afterward.
+- Evidence is in the local temporary directory
+  `elaina-voice-memory-115949f9fd1d49348883876d0c292152` (`result.json`, stdout,
+  stderr, previous debug executable). The sleep-mode sample proves lifecycle
+  health, not a reduction in active voice-model memory.
+
+Remaining limits:
+- No loaded-model before/after benchmark, live-provider latency comparison, or
+  listening/visual acceptance was performed. Runtime tests used synthetic audio
+  and disposable provider processes; no full model was started for acceptance.
+- PyTorch/model memory during actual inference is unchanged. Savings depend on
+  cache reuse and idle engines becoming reclaimable; cold-start latency and the
+  existing ten-minute default idle interval remain. No ONNX/environment migration
+  or speculative memory-saving total is claimed.
+- Commit name: `perf(tts): avoid unnecessary voice engine residency`.
+
 ## Purpose
 
 Answer three questions with evidence and turn them into a bounded work list:
