@@ -1,5 +1,172 @@
 # Memory Footprint And Performance Mode Plan
 
+## GPU ONNX Runtime Peak-Memory Work (2026-09-21)
+
+Status: implemented and locally validated; explicitly authorized after the
+voice-lifecycle follow-up. Final deployment evidence is recorded below.
+
+Scope and acceptance:
+- Reduce system-RAM peak of the configured Style-Bert Japanese voice using
+  ONNX Runtime GPU; measure cold load, first synthesis, and repeated synthesis
+  in fresh processes against the existing PyTorch route. Report working-set,
+  private memory, GPU memory, and latency separately.
+- Preserve clothing quality, routing/model identity, synthesis controls, and
+  original model assets. Use the existing acoustic export and a validated BERT
+  export; start with FP32 where possible. Audible parity is not inferred from
+  silent checks; preserve the PyTorch route for rollback and unsupported models.
+- Prepare an isolated runtime without installing into the existing venv or
+  conda environment. Do not make an unverified runtime the default.
+
+Affected surfaces and compatibility:
+- A project-owned ONNX service adapter/setup and measurement tools, the existing
+  TTS supervisor manifest selection, and this result record. Keep API compatibility
+  with the current provider; do not duplicate application orchestration.
+- All paths derive from project/engine roots or explicit arguments. CUDA/DLL
+  discovery is isolated behind platform helpers. Missing GPU support reports a
+  clear failure or uses the existing verified PyTorch route, never silent slow
+  CPU fallback. Generated environments, optimized graphs, and benchmark audio
+  remain local artifacts, not committed model binaries.
+
+Steps:
+1. Verify a compatible CUDA execution provider in an isolated environment and
+   run the existing BERT/acoustic graphs; inspect the actual assigned provider.
+2. Build a torch-free service path with the existing tokenizer/G2P and synthesis
+   semantics. Tune graph/session loading if plain ONNX increases the RAM peak.
+3. Compare short/long Japanese utterances, output validity and numerical parity,
+   latency and whole-process memory. Preserve raw structured benchmark evidence.
+4. Integrate only the verified route, with focused tests, `cargo check --workspace`,
+   debug build, background exact-artifact smoke, and repository Startup hash sync.
+5. Update this record with results, failed experiments, remaining limits, rollback
+   instructions, and commit name; commit the completed scoped update.
+
+Risks and rollback:
+- CUDA/cuDNN compatibility, graph fallback, stochastic acoustic output, provider
+  model names, startup timeout, and ONNX graph-loading duplication require checks.
+- Runtime migration is accepted only with measured peak-RAM benefit; larger
+  disk usage or lower VRAM alone does not satisfy the user's request.
+- Preserve the original Python environments and server entry point. Revert the
+  runtime selection to recover the previously verified PyTorch behavior.
+
+Changed:
+- Added project-owned `scripts/tts_onnx` setup, asset preparation, torch-free
+  HTTP service, graph profiling, paired benchmarks, numerical audio comparison,
+  HTTP smoke, acceptance tooling, and a reproduction/rollback README.
+- Created an isolated local `venv-onnx` with ORT GPU 1.23.2 and compatible NVIDIA
+  CUDA 12/cuDNN 9 wheels. Existing PyTorch venv/conda packages remain untouched.
+  CUDA DLL discovery changes only the new process environment. The original
+  offline pronunciation dictionary is copied; existing user-dictionary semantics
+  and tokenizer/G2P are retained.
+- Externalized the existing matching BERT and acoustic FP32 ONNX weights without
+  quantization or precision conversion. The upstream BERT loader requires the
+  historical `model_fp16.onnx` filename; its actual weights remain FP32.
+- The service reuses upstream inference, serializes synthesis, and keeps at most
+  one acoustic checkpoint loaded. It preserves the application's voice query
+  contract and model identity `Elaina/Elaina_e100_s41000`.
+- The existing supervisor selects ONNX in default `auto` mode only when a local
+  successful validation marker and required BERT/acoustic/dictionary/runtime
+  artifacts exist. `ELAINA_STYLE_BERT_RUNTIME=torch` is explicit rollback;
+  `onnx` explicitly fails when preparation is missing. No duplicate supervisor
+  or change to idle policy, clothing resources, or renderer quality was added.
+- After the checks below, `accept_runtime.py` wrote the local `validated.json`;
+  the prepared runtime is enabled for the next application launch.
+
+Measured results (Windows, RTX 4070 Laptop, separate fresh processes):
+
+| Metric | Original PyTorch | Selected ONNX CUDA FP32 |
+|---|---:|---:|
+| Process peak working set | 1776.59 MiB | 1091.49 MiB |
+| Process peak private commit | 4703.64 MiB | 4547.14 MiB |
+| Runtime/model load | 21.80 s | 11.24 s |
+| First 17-character synthesis, after loading | 1.61 s | 1.12 s |
+| 51-character synthesis | 0.57 s | 1.11 s |
+| Repeated 17-character synthesis | 0.41 s | 0.58 s |
+
+- Peak working set fell by 685.10 MiB (38.6%); peak private commit fell by
+  156.50 MiB (3.3%). Windows `peak_pagefile` is committed private memory, not
+  physical residency, actual pagefile traffic, or GPU VRAM. Whole-application
+  and GPU peak memory were not measured, so the 38.6% is not claimed for them.
+- The sample covers loading and short/long/repeated utterances. Deterministic
+  independent runs also showed 1777.45 versus 1093.66 MiB working-set peaks.
+  Larger inputs/concurrent workloads can have different peaks and timings.
+- Evidence: `Data/Runtime/tts_onnx_baseline.log`, `tts_onnx_default.log`,
+  `tts_onnx_benchmark/`, and `tts_onnx_benchmark_default/`. Benchmark processes
+  exited; saved WAVs were not played.
+
+Verification and real-run results:
+- `probe_graph.py` executed BERT on CUDA, with actual ORT profile records showing
+  660 MatMul and 3 Conv CUDA kernel executions over three runs. CPU shape ops
+  remain permitted; CPU-only fallback is rejected. Evidence:
+  `Data/Runtime/onnx-bert-profile_2026-09-21_16-45-02.json` and
+  `Data/Runtime/onnx_bert_cuda_probe.log`.
+- `benchmark.py torch|onnx --deterministic` and `compare_audio.py` passed on three
+  saved outputs: 44.1 kHz, identical frame counts, correlation 0.999945-0.999951,
+  SNR 39.55-39.93 dB, finite nonempty PCM. Evidence:
+  `Data/Runtime/tts_onnx_parity/comparison.json`. This checks numerical agreement,
+  not audible acceptance, and does not claim bit-identical stochastic speech.
+- `smoke_http.py` started the actual ONNX server hidden on an ephemeral local
+  port, retrieved the model catalog, POSTed the application's voice query, and
+  verified a valid 44.1 kHz WAV. Invalid model/style/language/reference-audio
+  requests returned 422. Health confirmed CUDA first and no imported torch.
+  First voice HTTP request took 15.61 s including acoustic model loading;
+  working-set peak was 1082.35 MiB. The harness stopped its owned server.
+  Evidence: `Data/Runtime/tts_onnx_http_smoke/http-smoke.json`, log and WAV.
+- Acceptance validated measured RAM/commit, real-time synthesis, waveform and
+  HTTP evidence before enabling. `pip check` reported no broken dependencies;
+  all nine new Python files passed AST parsing.
+- `cargo test -p elaina-core --lib service::speech`: 86 passed, 0 failed,
+  1 ignored (disposable helper invoked by lifecycle tests). New behavioral
+  coverage proves unvalidated/partial assets retain the original route, explicit
+  invalid/not-ready modes fail, validated assets select ONNX, and torch rolls
+  back. Paths with spaces are covered.
+- `cargo check --workspace`, `cargo build -p elaina-tauri`, and the core-boundary
+  gate passed. `git diff --check` and the staged planning guard also passed.
+
+Startup sync and exact-artifact result:
+- Copied the current debug executable into repository-root
+  `Startup/elaina-tauri-debug.exe`; build and deployment are 44,378,624 bytes with
+  matching SHA-256
+  `8A739BFC77E47DE73ACD9B1A25CE147ED412E8F5E409D45BE96ECEF5CB82F9BE`.
+  Kept the previous debug artifact with local evidence. Release and Windows
+  OS-login Startup were untouched.
+- Ran that exact Startup artifact hidden with `--dev-mode --low-memory-sleep`,
+  repository-root working directory, for 30 seconds. Logs confirmed
+  `Using validated ONNX CUDA voice runtime (FP32)`, `Bootstrap complete`, and
+  `Entered low-memory sleep`, with no WARN/ERROR lines. Six process samples were
+  35.49-35.54 MiB working set and 9.03-9.09 MiB private memory. Only the probe
+  process was stopped. This verifies runtime selection and lifecycle; active
+  inference evidence comes from the separate real HTTP/model runs above.
+- Evidence: `Data/Runtime/onnx_startup_487d4ab47520467aab23f8bf343c474f/`
+  contains the result JSON, stdout/stderr and previous executable.
+
+Problems encountered and decisions:
+- Initial CUDA initialization succeeded but first convolution exposed a missing
+  dynamically loaded cuDNN engine DLL. Retained `add_dll_directory` handles plus
+  a process-local NVIDIA wheel bin PATH fixed actual inference, with no system
+  CUDA installation or global PATH edits.
+- HEURISTIC convolution search reduced working set but increased peak private
+  commit (4796.19 MiB) and slowed synthesis. It was rejected. DEFAULT algorithm,
+  bounded workspace, disabled TF32 and FP32 external weights produced the selected
+  measurements; this configuration passed the subsequent waveform/HTTP checks.
+- An FP16-only BERT experiment before this migration reduced GPU allocations but
+  did not reduce process working-set peak; that alone was not accepted as meeting
+  the user's system-RAM goal.
+
+Remaining limits and rollback:
+- Current acceptance covers the configured Japanese exported model. Other
+  checkpoints need matching exports/preparation and fresh validation, or the
+  original runtime. Reference-audio style extraction remains a PyTorch feature;
+  the current application Style-Bert adapter does not use that parameter.
+- Synthesis remains faster than playback in measured samples, but long/repeated
+  sentences were slower than PyTorch. Cold starts still incur model loading.
+  No listening/visual QA or Linux runtime acceptance was performed.
+- Asset preparation intentionally refuses to overwrite generated exports. Fresh
+  environments/assets add disk usage. Changing dependencies/models/settings
+  requires new validation; the marker is local evidence, not a universal guarantee.
+- Rollback: launch with `ELAINA_STYLE_BERT_RUNTIME=torch`, or rename the local
+  `onnx-runtime/validated.json` and restart. Original environments/assets remain.
+  An externally owned existing service must be stopped by its owner for switching.
+- Commit name: `perf(tts): add validated ONNX CUDA voice runtime`.
+
 ## Voice Runtime Follow-up (2026-09-21)
 
 Status: implemented and verified on 2026-09-21; this record reopens and

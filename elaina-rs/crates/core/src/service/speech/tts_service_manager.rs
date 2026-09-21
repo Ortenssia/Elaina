@@ -106,7 +106,7 @@ pub fn is_port_online(port: u16) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::TTS_SERVICES;
+    use super::{get_python_executable, style_bert_onnx_command, PythonEnv, TTS_SERVICES};
 
     #[test]
     fn style_bert_uses_single_process_pyopenjtalk_startup() {
@@ -118,6 +118,74 @@ mod tests {
         assert!(style_bert
             .env_vars
             .contains(&("DISABLE_PYOPENJTALK_WORKER", "true")));
+    }
+
+    #[test]
+    fn onnx_requires_validation_and_complete_artifacts_with_explicit_rollback() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina-onnx-route-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = root.join("voice engine");
+        assert!(style_bert_onnx_command(&root, &engine, "auto")
+            .unwrap()
+            .is_none());
+        assert!(style_bert_onnx_command(&root, &engine, "onnx").is_err());
+        assert!(style_bert_onnx_command(&root, &engine, "typo").is_err());
+        let runtime = engine.join("onnx-runtime");
+        let python = get_python_executable(
+            &PythonEnv::LocalVenv {
+                relative_dir: "venv-onnx",
+            },
+            &engine,
+            &root,
+        );
+        for path in [
+            python.clone(),
+            root.join("elaina-rs/scripts/tts_onnx/server.py"),
+            runtime.join("assets.json"),
+            runtime.join("bert/model_fp16.onnx"),
+            runtime.join("bert/model_fp16.onnx.data"),
+            runtime.join("models/Elaina/Elaina_e100_s41000.onnx"),
+            runtime.join("models/Elaina/Elaina_e100_s41000.onnx.data"),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        std::fs::create_dir_all(runtime.join("dictionary")).unwrap();
+        std::fs::write(runtime.join("validated.json"), b"{}").unwrap();
+        assert!(style_bert_onnx_command(&root, &engine, "auto")
+            .unwrap()
+            .is_none());
+        std::fs::write(
+            runtime.join("validated.json"),
+            br#"{"schema":1,"runtime":"onnx-cuda","peak_ram_verified":true,"validated_model":"Elaina/Elaina_e100_s41000"}"#,
+        )
+        .unwrap();
+        let (selected, args) = style_bert_onnx_command(&root, &engine, "auto")
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected, python);
+        assert_eq!(args[0], "-B");
+        assert_eq!(args[3], engine.to_string_lossy());
+        assert!(style_bert_onnx_command(&root, &engine, "torch")
+            .unwrap()
+            .is_none());
+        let acoustic_data = runtime.join("models/Elaina/Elaina_e100_s41000.onnx.data");
+        std::fs::remove_file(&acoustic_data).unwrap();
+        assert!(style_bert_onnx_command(&root, &engine, "auto")
+            .unwrap()
+            .is_none());
+        std::fs::write(acoustic_data, b"fixture").unwrap();
+        std::fs::remove_file(runtime.join("bert/model_fp16.onnx.data")).unwrap();
+        assert!(style_bert_onnx_command(&root, &engine, "auto")
+            .unwrap()
+            .is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
@@ -150,6 +218,79 @@ fn get_python_executable(
     }
 }
 
+/// An isolated runtime is opt-in through local validation evidence. An
+/// environment override provides rollback without touching model/config files.
+fn style_bert_onnx_command(
+    project_root: &std::path::Path,
+    engine_dir: &std::path::Path,
+    mode: &str,
+) -> std::result::Result<Option<(std::path::PathBuf, Vec<String>)>, String> {
+    if mode == "torch" {
+        return Ok(None);
+    }
+    if !matches!(mode, "auto" | "onnx") {
+        return Err("ELAINA_STYLE_BERT_RUNTIME must be auto, onnx, or torch".into());
+    }
+    let runtime_dir = engine_dir.join("onnx-runtime");
+    let validated = std::fs::read(runtime_dir.join("validated.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|record| {
+            let model_ready = record
+                .get("validated_model")
+                .and_then(|v| v.as_str())
+                .is_some_and(|identity| {
+                    let parts: Vec<_> = identity.split('/').collect();
+                    parts.len() == 2
+                        && parts.iter().all(|part| {
+                            !part.is_empty()
+                                && !matches!(*part, "." | "..")
+                                && !part.contains(['\\', ':'])
+                        })
+                        && runtime_dir
+                            .join(format!("models/{identity}.onnx"))
+                            .is_file()
+                        && runtime_dir
+                            .join(format!("models/{identity}.onnx.data"))
+                            .is_file()
+                });
+            model_ready
+                && record.get("schema").and_then(|v| v.as_u64()) == Some(1)
+                && record.get("runtime").and_then(|v| v.as_str()) == Some("onnx-cuda")
+                && record.get("peak_ram_verified").and_then(|v| v.as_bool()) == Some(true)
+        });
+    let python = get_python_executable(
+        &PythonEnv::LocalVenv {
+            relative_dir: "venv-onnx",
+        },
+        engine_dir,
+        project_root,
+    );
+    let server = project_root.join("elaina-rs/scripts/tts_onnx/server.py");
+    let ready = validated
+        && python.is_file()
+        && server.is_file()
+        && runtime_dir.join("dictionary").is_dir()
+        && runtime_dir.join("assets.json").is_file()
+        && runtime_dir.join("bert/model_fp16.onnx").is_file()
+        && runtime_dir.join("bert/model_fp16.onnx.data").is_file();
+    if !ready {
+        if mode == "onnx" {
+            return Err("ONNX voice runtime is not prepared and peak-RAM validated; run its setup/validation or select torch".into());
+        }
+        return Ok(None);
+    }
+    Ok(Some((
+        python,
+        vec![
+            "-B".into(),
+            server.to_string_lossy().into_owned(),
+            "--engine-root".into(),
+            engine_dir.to_string_lossy().into_owned(),
+        ],
+    )))
+}
+
 pub fn get_manifest(
     spec: &TtsServiceSpec,
 ) -> std::result::Result<crate::infra::supervisor::ExternalServiceManifest, String> {
@@ -162,7 +303,7 @@ pub fn get_manifest(
         ));
     }
 
-    let python_path = get_python_executable(&spec.env_type, &engine_dir, &project_root);
+    let mut python_path = get_python_executable(&spec.env_type, &engine_dir, &project_root);
     if !python_path.exists() {
         return Err(format!(
             "Python executable not found at: {}",
@@ -206,6 +347,16 @@ pub fn get_manifest(
     let mut args = vec![spec.script.to_string()];
     for arg in spec.args {
         args.push(arg.to_string());
+    }
+    if spec.id == "style-bert-vits2-jpextra" {
+        let mode = std::env::var("ELAINA_STYLE_BERT_RUNTIME").unwrap_or_else(|_| "auto".into());
+        if let Some((onnx_python, onnx_args)) =
+            style_bert_onnx_command(&project_root, &engine_dir, &mode)?
+        {
+            python_path = onnx_python;
+            args = onnx_args;
+            tracing::info!("Using validated ONNX CUDA voice runtime (FP32)");
+        }
     }
 
     Ok(crate::infra::supervisor::ExternalServiceManifest {

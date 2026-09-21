@@ -1,0 +1,130 @@
+"""Local Style-Bert HTTP adapter using validated ONNX CUDA model exports."""
+import argparse
+import io
+import threading
+from pathlib import Path
+from urllib.parse import unquote
+
+from runtime import OnnxVoice
+
+
+def create_app(engine):
+    from fastapi import FastAPI, HTTPException, Query
+    from fastapi.responses import Response
+    from scipy.io import wavfile
+    from style_bert_vits2.constants import (
+        DEFAULT_ASSIST_TEXT_WEIGHT, DEFAULT_LENGTH, DEFAULT_LINE_SPLIT,
+        DEFAULT_NOISE, DEFAULT_NOISEW, DEFAULT_SDP_RATIO, DEFAULT_SPLIT_INTERVAL,
+        DEFAULT_STYLE, DEFAULT_STYLE_WEIGHT,
+    )
+    from style_bert_vits2.tts_model import TTSModel
+
+    voice = OnnxVoice(engine)
+    lock = threading.Lock()
+    app = FastAPI(title="Elaina ONNX voice runtime")
+    catalog = []
+    graph_root = voice.engine / "onnx-runtime/models"
+    for graph in sorted(graph_root.glob("*/*.onnx")):
+        identity = graph.relative_to(graph_root).with_suffix("").as_posix()
+        assets = voice.engine / "model_assets" / graph.parent.name
+        model = TTSModel(graph, assets / "config.json", assets / "style_vectors.npy",
+                         device="cuda", onnx_providers=voice.providers)
+        catalog.append((identity, model))
+    if not catalog:
+        raise RuntimeError("No prepared ONNX voice exports; run prepare_assets.py")
+
+    def reject(message, parameter):
+        raise HTTPException(422, detail=[{"type": "invalid_params", "msg": message,
+                                          "loc": ["query", parameter]}])
+
+    def resolve(model_name, model_id):
+        if model_name:
+            matches = [entry for entry in catalog
+                       if entry[0] == model_name or entry[1].model_path.stem == model_name]
+            if not matches:
+                matches = [entry for entry in catalog if entry[0].split("/")[0] == model_name]
+            if not matches:
+                reject(f"model_name={model_name} not found in prepared ONNX exports; use PyTorch for unexported models", "model_name")
+            return matches[0]
+        if model_id < 0 or model_id >= len(catalog):
+            reject(f"model_id={model_id} not found", "model_id")
+        return catalog[model_id]
+
+    @app.get("/")
+    @app.get("/health")
+    def health():
+        import psutil
+        import sys
+        usage = psutil.Process().memory_info()
+        return {"status": "ok", "runtime": "onnx-cuda", "precision": "float32",
+                "providers": voice.bert.get_providers(), "active_model": voice.active_identity,
+                "torch_imported": "torch" in sys.modules,
+                "memory": {key: getattr(usage, key) for key in
+                           ("rss", "peak_wset", "private", "peak_pagefile") if hasattr(usage, key)}}
+
+    @app.get("/models/info")
+    def models_info():
+        return {str(index): {"config_path": str(model.config_path),
+                            "model_path": str(model.model_path), "device": "cuda",
+                            "spk2id": model.spk2id, "id2spk": model.id2spk,
+                            "style2id": model.style2id}
+                for index, (_, model) in enumerate(catalog)}
+
+    @app.api_route("/voice", methods=["GET", "POST"])
+    def synthesize(
+        text: str = Query(..., min_length=1, max_length=1000),
+        encoding: str = "utf-8", model_name: str = None, model_id: int = 0,
+        speaker_name: str = None, speaker_id: int = 0,
+        sdp_ratio: float = DEFAULT_SDP_RATIO, noise: float = DEFAULT_NOISE,
+        noisew: float = DEFAULT_NOISEW, length: float = DEFAULT_LENGTH,
+        language: str = "JP", auto_split: bool = DEFAULT_LINE_SPLIT,
+        split_interval: float = DEFAULT_SPLIT_INTERVAL,
+        assist_text: str = None, assist_text_weight: float = DEFAULT_ASSIST_TEXT_WEIGHT,
+        style: str = DEFAULT_STYLE, style_weight: float = DEFAULT_STYLE_WEIGHT,
+        reference_audio_path: str = None,
+    ):
+        identity, metadata = resolve(model_name, model_id)
+        if language != "JP":
+            reject("JP-Extra model only supports JP", "language")
+        if reference_audio_path:
+            reject("Reference-audio style extraction requires the PyTorch runtime", "reference_audio_path")
+        if speaker_name is not None:
+            if speaker_name not in metadata.spk2id:
+                reject(f"speaker_name={speaker_name} not found", "speaker_name")
+            speaker_id = metadata.spk2id[speaker_name]
+        elif speaker_id not in metadata.id2spk:
+            reject(f"speaker_id={speaker_id} not found", "speaker_id")
+        if style not in metadata.style2id:
+            reject(f"style={style} not found", "style")
+        if length <= 0 or split_interval < 0 or not 0 <= sdp_ratio <= 1:
+            reject("Invalid synthesis timing controls", "length")
+        with lock:
+            sr, audio = voice.infer(
+                identity, unquote(text, encoding=encoding), language=language,
+                speaker_id=speaker_id, sdp_ratio=sdp_ratio, noise=noise,
+                noise_w=noisew, length=length, line_split=auto_split,
+                split_interval=split_interval, assist_text=assist_text,
+                assist_text_weight=assist_text_weight, use_assist_text=bool(assist_text),
+                style=style, style_weight=style_weight,
+            )
+        stream = io.BytesIO()
+        wavfile.write(stream, sr, audio)
+        return Response(content=stream.getvalue(), media_type="audio/wav")
+
+    return app
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--engine-root", type=Path, required=True)
+    parser.add_argument("--port", type=int, default=5000)
+    args = parser.parse_args()
+    from runtime import configure
+    configure(args.engine_root)
+    import uvicorn
+    uvicorn.run(create_app(args.engine_root), host="127.0.0.1", port=args.port,
+                log_level="info", access_log=False)
+
+
+if __name__ == "__main__":
+    main()

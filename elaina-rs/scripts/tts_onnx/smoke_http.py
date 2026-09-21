@@ -1,0 +1,101 @@
+"""Exercise the real HTTP voice contract and terminate only the owned server."""
+import argparse
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import wave
+from pathlib import Path
+
+import psutil
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--engine-root", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    with socket.socket() as available:
+        available.bind(("127.0.0.1", 0))
+        port = available.getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    evidence = {}
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONUNBUFFERED="1")
+    with (args.output / "server.log").open("wb") as log:
+        process = subprocess.Popen(
+            [sys.executable, "-B", str(Path(__file__).with_name("server.py")),
+             "--engine-root", str(args.engine_root.resolve()), "--port", str(port)],
+            stdout=log, stderr=log, env=env,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        try:
+            deadline = time.monotonic() + 60
+            while True:
+                if process.poll() is not None:
+                    raise RuntimeError(f"Server exited ({process.returncode}); see server.log")
+                try:
+                    with urllib.request.urlopen(url + "/health", timeout=2) as response:
+                        evidence["startup"] = json.load(response)
+                    break
+                except (OSError, urllib.error.URLError):
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("ONNX server did not become healthy")
+                    time.sleep(0.2)
+            assert evidence["startup"]["runtime"] == "onnx-cuda"
+            with urllib.request.urlopen(url + "/models/info") as response:
+                catalog = json.load(response)
+            assert catalog["0"]["spk2id"].get("Elaina") is not None
+            query = {"text": "こんにちは。音声の確認をしています。", "encoding": "utf-8",
+                     "language": "JP", "style": "Neutral", "style_weight": "1.2",
+                     "length": "1.0", "sdp_ratio": "0.2", "noise": "0.6", "noisew": "0.8",
+                     "auto_split": "false", "split_interval": "0.18",
+                     "model_name": "Elaina_e100_s41000", "speaker_name": "Elaina"}
+            request = urllib.request.Request(url + "/voice?" + urllib.parse.urlencode(query), method="POST")
+            started = time.monotonic()
+            with urllib.request.urlopen(request, timeout=60) as response:
+                audio = response.read()
+                assert response.headers.get_content_type() == "audio/wav"
+            with wave.open(io.BytesIO(audio)) as wav:
+                assert wav.getframerate() == 44100 and wav.getnchannels() == 1
+                assert wav.getnframes() > 4410
+                evidence["voice"] = {"seconds": time.monotonic() - started,
+                                     "frames": wav.getnframes(), "bytes": len(audio)}
+            (args.output / "http-voice.wav").write_bytes(audio)
+            for key, value in (("model_name", "missing-model"), ("style", "missing-style"),
+                               ("language", "EN"), ("reference_audio_path", "unsupported.wav")):
+                invalid = dict(query, **{key: value})
+                request = urllib.request.Request(url + "/voice?" + urllib.parse.urlencode(invalid), method="POST")
+                try:
+                    urllib.request.urlopen(request, timeout=10)
+                    raise AssertionError(f"Invalid {key} was accepted")
+                except urllib.error.HTTPError as error:
+                    assert error.code == 422
+            evidence["invalid_requests_rejected"] = True
+            with urllib.request.urlopen(url + "/health") as response:
+                evidence["after_synthesis"] = json.load(response)
+            assert not evidence["after_synthesis"]["torch_imported"]
+        finally:
+            if process.poll() is None:
+                parent = psutil.Process(process.pid)
+                children = parent.children(recursive=True)
+                for child in reversed(children):
+                    try:
+                        child.terminate()
+                    except psutil.NoSuchProcess:
+                        pass
+                process.terminate()
+                psutil.wait_procs(children, timeout=5)
+                process.wait(timeout=5)
+    (args.output / "http-smoke.json").write_text(json.dumps(evidence, indent=2))
+    print(json.dumps(evidence), flush=True)
+
+
+if __name__ == "__main__":
+    main()
