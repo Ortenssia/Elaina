@@ -304,6 +304,9 @@ fn test_runtime() -> (Arc<AppRuntime>, tokio::sync::broadcast::Receiver<AppEvent
     test_runtime_at(&root)
 }
 
+#[path = "tests/model_catalog.rs"]
+mod model_catalog;
+
 fn test_runtime_at(
     root: &std::path::Path,
 ) -> (Arc<AppRuntime>, tokio::sync::broadcast::Receiver<AppEvent>) {

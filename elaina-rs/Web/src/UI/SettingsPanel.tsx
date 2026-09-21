@@ -240,7 +240,6 @@ function renderTabContent(
       );
 
     case "models":
-    case "providers":
     case "preferences":
       return (
         <SettingsTabGeneral

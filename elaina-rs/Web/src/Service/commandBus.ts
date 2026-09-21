@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
-import type { RpConfig, RpDirectorSettings, RpMode, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
+import type { ProviderConfig, RpConfig, RpDirectorSettings, RpMode, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
 
 export interface RuntimeStatus {
   intimacy: number;
@@ -49,6 +49,8 @@ export interface ModelCatalogModel {
 
 export interface ModelCatalogProvider {
   host: string;
+  endpoint?: string;
+  source_id?: string;
   status: ModelCatalogStatus;
   fetched_at?: string | null;
   last_error?: string | null;
@@ -1491,25 +1493,25 @@ export const commandBus = {
       { scope: "model_catalog" },
     ),
 
-  refreshProviderModels: (provider: string) =>
+  refreshProviderModels: (provider: string, provider_config?: ProviderConfig) =>
     dispatchProtocolPayload<ModelCatalogProvider>(
       "runtime.elaina",
       "settings_write",
-      { action: "refresh_provider_models", provider },
+      { action: "refresh_provider_models", provider, provider_config },
     ),
 
-  refreshAllProviderModels: () =>
+  refreshAllProviderModels: (providers?: Record<string, ProviderConfig>) =>
     dispatchProtocolPayload<ModelCatalogRefreshResult>(
       "runtime.elaina",
       "settings_write",
-      { action: "refresh_all_provider_models" },
+      { action: "refresh_all_provider_models", providers },
     ),
 
-  upsertManualModel: (provider: string, model: string) =>
+  upsertManualModel: (provider: string, model: string, provider_config?: ProviderConfig) =>
     dispatchProtocolPayload<ModelCatalogProvider>(
       "runtime.elaina",
       "settings_write",
-      { action: "upsert_manual_model", provider, model },
+      { action: "upsert_manual_model", provider, model, provider_config },
     ),
 
   seedProviderPresets: (provider: string, models: string[]) =>

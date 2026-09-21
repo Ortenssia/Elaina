@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && npm run check:protocol && npm run check:window-shell && npm run check:render-sync && npm run check:speech-lifecycle && npm run check:rp-presentation && npm run check:mouth-signal && npm run check:release-gate && npm run check:linux-compat && npm run check:core-boundaries && npm run check:settings-boundary && npm run check:media-routing && vite build",
+    "build": "tsc && npm run check:protocol && npm run check:window-shell && npm run check:render-sync && npm run check:speech-lifecycle && npm run check:rp-presentation && npm run check:mouth-signal && npm run check:release-gate && npm run check:linux-compat && npm run check:core-boundaries && npm run check:settings-boundary && npm run check:model-catalog && npm run check:media-routing && vite build",
     "check:protocol": "node scripts/check-protocol-boundary.mjs",
     "check:window-shell": "node scripts/check-window-shell.mjs",
     "check:render-sync": "node scripts/check-render-object-sync.mjs",
@@ -16,6 +16,7 @@
     "check:release-gate": "node scripts/check-release-gate.mjs",
     "check:linux-compat": "node scripts/check-linux-compatibility.mjs",
     "check:core-boundaries": "node scripts/check-core-boundaries.mjs",
+    "check:model-catalog": "node scripts/check-model-catalog.mjs",
     "check:settings-boundary": "node scripts/check-settings-lumos-boundary.mjs",
     "check:media-routing": "node scripts/check-media-provider-routing.mjs",
     "check:knip": "knip",

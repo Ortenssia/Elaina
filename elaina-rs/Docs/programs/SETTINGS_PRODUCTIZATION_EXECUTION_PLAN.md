@@ -2520,6 +2520,151 @@ Remaining risks / follow-up:
 
 Commit: proposed `fix(dialogue): restore companion continuity`.
 
+## Follow-up: Magic Circuit Provider Refresh Repair (2026-09-21)
+
+Status: complete; discovery and unified settings verified, with the existing
+conversation connection restart boundary stated explicitly.
+
+Scope: Repair endpoint editing, model discovery and catalog identity, and merge
+the Providers and Models settings pages into one user-facing Magic Circuit
+(`魔力回路`) page. A refresh must use the endpoint and credentials visible in
+the form; provider names must not select a vendor's model inventory.
+
+Affected surfaces: Settings navigation and saved navigation compatibility,
+provider/model controller and cards, model-catalog commands and persistence,
+provider client configuration where needed, and focused executable regressions.
+
+Path/OS compatibility check: Keep existing runtime path resolution and portable
+HTTP behavior. Preserve existing runtime configuration shape and old command
+callers with additive optional fields. Do not change user credentials or routes
+as part of local verification.
+
+Implementation steps:
+
+1. Trace draft configuration, saved configuration, catalog fetching and runtime
+   provider selection; repair stale-state boundaries with explicit ownership.
+2. Scope model catalogs to normalized endpoint identity, replace successful
+   discovery inventories, and retain failure fallback only for the same source.
+   Remove provider-name vendor aliases and prevent stale async results.
+3. Combine connection editing, model refresh feedback and route selection under
+   Magic Circuit, including migration of customized navigation.
+4. Add deterministic local HTTP and frontend behavior regressions covering an
+   endpoint switch, authentication failure, persistence, and request races.
+
+Verification: Focused Rust catalog/runtime tests and frontend executable tests;
+`cargo check --workspace`, frontend production build and release/settings gates;
+Debug Tauri rebuild; `git diff --check`.
+
+Real-run plan: Exercise the real command/store/HTTP boundary against local mock
+providers without production credentials. Run the exact Debug artifact hidden
+for a bounded lifecycle check and record limitations of hidden WebView startup.
+
+Startup sync plan: Copy the verified Debug executable to the repository-root
+Startup deployment directory, including its matching runtime DLL if required,
+and compare hashes. Leave Release artifacts unchanged.
+
+Rollback/follow-up risks: Endpoint identity migration must discard legacy
+cross-source catalog entries rather than label them current. In-flight requests
+must not overwrite a newer source. Existing routes should remain explicit and
+must not silently choose a different model. Provider client hot application
+will be verified or explicitly surfaced as a restart boundary.
+
+### Result Record
+
+Changed:
+
+- Replaced the separate public Providers/Models navigation entries with Magic
+  Circuit. Existing customized navigation migrates both IDs to one entry and
+  retires the old default labels. Connection editing and model inspection now
+  precede route assignment; boot-time diagnostics are collapsed.
+- Discovery sends the current form's connection, including unsaved providers.
+  `refresh_provider_models` and `upsert_manual_model` accept optional
+  `provider_config`; `refresh_all_provider_models` accepts optional `providers`.
+  Omitted fields preserve the existing command behavior. Discovery previews do
+  not implicitly save unrelated settings or activate a different conversation
+  connection.
+- Catalog records add normalized `endpoint` and SHA-256 `source_id` fields. The
+  source digest covers the endpoint and trimmed credential; credentials are not
+  stored in the catalog. Endpoint identity includes scheme, port and API path.
+  Legacy unscoped entries are hidden until refreshed and replaced on rebinding.
+- Removed cloud provider-name presets. Successful discovery replaces the live
+  inventory, including a valid empty inventory; explicit manual entries survive
+  only within the same source. Failures retain cached models only from that
+  exact source. The existing selected route remains explicit, with a warning if
+  its model is not in the current inventory.
+- Added source checks, request tokens and frontend response ordering so old
+  refreshes cannot overwrite a newer refresh or restore a deleted provider.
+  Provider rename/delete reloads the shared catalog and reports cleanup errors.
+- The page exposes model source, inventory, refresh failure and authentication
+  guidance, masks the key, and explains Save/restart semantics. Conversation
+  client pools still apply connection edits on restart; this update does not
+  claim client-pool hot replacement.
+
+Verified:
+
+- `cargo test -p elaina-core model_catalog --lib --no-fail-fast`: 23 passed,
+  0 failed. Includes actual loopback HTTP requests through the runtime command
+  handler, draft endpoint/path/key assertions, new unsaved providers, 401
+  isolation, disk catalog reload, settings VFS save/reload, route persistence,
+  same-source fallback, source migration and delayed-response ordering.
+- PostgreSQL-dependent runtime tests used the existing local connection via an
+  environment variable and the repository's isolated, automatically removed
+  test schema. Model catalog/config files used temporary roots.
+- `npm run build`: TypeScript, maintained protocol/release/settings/platform
+  gates, the new executable model-catalog gate, and Vite production build passed.
+  The executable frontend gate covers draft payloads, stale reads/responses,
+  credential edits, batch discovery, navigation migration and server-rendered
+  combined form content. It is now part of every frontend build.
+- `cargo check --workspace` and `git diff --check`: passed.
+- `cargo build -p elaina-tauri`: final Debug build passed after the current
+  frontend assets were generated. Release was not built or replaced.
+
+Real-run result:
+
+- Launched the exact final Debug executable with `--dev-mode --low-memory-sleep`
+  using a hidden Windows process from the repository root. PID 31584 remained
+  alive for 20 seconds. Structured logs confirmed Tauri setup, runtime bootstrap
+  start and Bootstrap complete, with no bootstrap failure. Only that PID was
+  stopped. `Config/setting.yaml` hashes before/after matched.
+- Evidence is in `.cache/magic-circuit-20260921-212506/lifecycle.json` and its
+  adjacent stdout/stderr logs. Low-memory mode intentionally creates no main
+  WebView, so this proves native lifecycle/bootstrap, not pixel layout or
+  interactive rendering. The actual catalog command/HTTP/store behavior and
+  settings persistence passed the executable tests above; production DeepSeek
+  account authorization is not claimed as verified.
+
+Startup sync result:
+
+- Copied the verified executable to repository `Startup/elaina-tauri-debug.exe`.
+  Source and destination SHA-256 both equal
+  `645B76593F28D3C7851E20272140D0C71B9B885739BE7A20EB3FA3061224E51C`.
+- This Cargo target builds the executable with its Rust library linked in; no
+  separate runtime DLL replacement was required. Release artifacts and the
+  Windows login Startup folder were not modified.
+
+Problems encountered:
+
+- The first runtime test run lacked `ELAINA_DATABASE_URL`. Loading only that
+  setting into the test process resolved it; no production database rows were
+  used by the fixture. An initial test-only private helper call was replaced
+  with the public command handler, improving protocol coverage.
+- Existing Vite dynamic-import/chunk-size warnings remain non-fatal.
+
+Remaining risks/follow-up:
+
+- Provider URL/key/client-pool edits require Save and app restart for dialogue;
+  discovery itself uses the form immediately. No production endpoint/key or
+  selected route was rewritten during implementation.
+- Arbitrary vendor pagination is not implemented. A response declaring
+  `has_more` is reported as incomplete instead of replacing the catalog with a
+  misleading partial success. Unsupported provider protocols remain explicit
+  errors with manual model entry available.
+- Rollback is the cohesive change commit; cached inventories can be rebuilt by
+  refresh. Foreground visual acceptance and live account authorization remain
+  outside the silent local verification evidence.
+
+Commit: `fix(settings): unify magic circuit and endpoint model refresh`.
+
 ## Review Checklist
 
 For every PR or local change set:

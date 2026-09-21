@@ -280,6 +280,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
   )?.capability;
   const datalistId = `${routeKey}_model_options`;
   const modelWarning = modelWarnings[route.model];
+  const [modelEdited, setModelEdited] = React.useState(false);
 
   return (
     <article className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3.5">
@@ -350,12 +351,13 @@ const RouteCard: React.FC<RouteCardProps> = ({
             list={datalistId}
             value={route.model}
             disabled={activationBusy}
-            onChange={(e) => onUpdateRoute(routeKey, { model: e.target.value })}
+            onChange={(e) => { setModelEdited(true); onUpdateRoute(routeKey, { model: e.target.value }); }}
             onBlur={(e) => {
               const typed = e.target.value.trim();
-              if (typed && !modelOptions.includes(typed)) {
+              if (modelEdited && typed && !modelOptions.includes(typed)) {
                 onCommitManualModel(typed);
               }
+              setModelEdited(false);
             }}
             placeholder="从列表选择，或直接输入模型 ID"
             title="可直接输入模型 ID；不在列表中的模型会记入手动条目"
@@ -634,7 +636,6 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   runtimeConfig,
   registeredProviders,
   registeredCapabilities,
-  catalog,
   catalogLoading,
   syncingState,
   syncingAll,
@@ -667,7 +668,8 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
     runtimeConfig?.companion.tts_speech_language || "ja",
   );
 
-  const catalogProviders = catalog?.providers ?? {};
+  const catalogProviders: Record<string, ModelCatalogProvider> = Object.fromEntries(Object.keys(runtimeConfig?.providers ?? {})
+    .flatMap((name) => { const entry = catalogEntryFor(name); return entry ? [[name, entry]] : []; }));
   const configuredProviderNames = Object.keys(runtimeConfig?.providers ?? {});
   const syncedProviderCount = configuredProviderNames.filter(
     (name) => catalogProviders[name]?.status === "ok",
@@ -707,19 +709,267 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
     });
   };
 
-  if (settingsTab !== "models" && settingsTab !== "providers" && settingsTab !== "preferences") {
+  if (settingsTab !== "models" && settingsTab !== "preferences") {
     return null;
   }
 
   return (
     <>
       {settingsTab === "models" && (
+        <div className="flex flex-col gap-4 text-sm mb-6">
+          <div className="flex flex-wrap justify-between items-center gap-2 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 px-3.5 py-2.5">
+            <div>
+              <div className="text-sm font-bold text-[var(--elaina-text-main)]">1 · 连接与模型列表</div>
+              <div className="mt-0.5 text-[10px] text-[var(--elaina-text-muted)]">刷新使用当前填写的地址和密钥。修改后请点击页面底部“保存”；连接改动重启应用后用于对话。</div>
+            </div>
+            {!showAddProviderForm && (
+              <button
+                onClick={() => {
+                  setNewProviderName("");
+                  setShowAddProviderForm(true);
+                }}
+                className="px-3 py-1.5 text-xs font-bold text-white bg-[var(--elaina-primary)]/80 hover:bg-[var(--elaina-primary)] rounded-lg transition-all"
+              >
+                添加提供商
+              </button>
+            )}
+            {showAddProviderForm && (
+              <div className="flex items-center gap-2">
+                <input
+                  value={newProviderName}
+                  onChange={(e) => setNewProviderName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && newProviderName.trim()) {
+                      onAddProvider(newProviderName.trim());
+                      setShowAddProviderForm(false);
+                      setNewProviderName("");
+                    } else if (e.key === "Escape") {
+                      setShowAddProviderForm(false);
+                      setNewProviderName("");
+                    }
+                  }}
+                  placeholder="例如 CustomAPI"
+                  autoFocus
+                  className="px-3 py-1.5 text-xs rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] w-40 focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50"
+                />
+                <button
+                  onClick={() => {
+                    if (newProviderName.trim()) {
+                      onAddProvider(newProviderName.trim());
+                      setShowAddProviderForm(false);
+                      setNewProviderName("");
+                    }
+                  }}
+                  disabled={!newProviderName.trim()}
+                  className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-600/80 hover:bg-emerald-500 disabled:opacity-50 rounded-lg transition-all"
+                >
+                  确认
+                </button>
+                <button
+                  onClick={() => {
+                    setShowAddProviderForm(false);
+                    setNewProviderName("");
+                  }}
+                  className="px-3 py-1.5 text-xs font-bold text-[var(--elaina-text-muted)] bg-white/5 hover:bg-white/10 rounded-lg transition-all"
+                >
+                  取消
+                </button>
+              </div>
+            )}
+          </div>
+
+          {runtimeConfig &&
+            Object.entries(runtimeConfig.providers).map(([name, provider]) => {
+              const entry = catalogEntryFor(name);
+              const status: ModelCatalogStatus = entry?.status ?? "never";
+              return (
+              <div
+                key={name}
+                className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3.5"
+              >
+                <div className="mb-2.5 flex items-start justify-between gap-3">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <ProviderNameInput name={name} onRename={onRenameProvider} />
+                    <span className="text-[10px] text-[var(--elaina-text-muted)] truncate">
+                      {entry
+                        ? `${entry.models.length} 个模型 · ${formatSyncTime(entry.fetched_at)}`
+                        : "尚未同步模型列表"}
+                    </span>
+                  </div>
+                  <div className="flex flex-shrink-0 flex-col items-end gap-1">
+                    <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${catalogStatusClass(status)}`}>
+                      {CATALOG_STATUS_LABEL[status]}
+                    </span>
+                    <span className="rounded-full border border-blue-300/25 bg-blue-400/10 px-2 py-0.5 text-[10px] font-bold text-blue-200">
+                      OpenAI-compatible
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="min-w-0">
+                    <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
+                      接口地址
+                    </span>
+                    <input
+                      value={provider.base_url}
+                      onChange={(e) => onUpdateProvider(name, { base_url: e.target.value })}
+                      className={modelInputClass}
+                      placeholder="例如 https://api.deepseek.com 或 http://127.0.0.1:1234/v1"
+                      title="接口地址 Base URL，例如 OpenAI-compatible 服务地址"
+                    />
+                  </label>
+                  <label className="min-w-0">
+                    <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
+                      密钥
+                    </span>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={provider.api_key}
+                      onChange={(e) => onUpdateProvider(name, { api_key: e.target.value })}
+                      className={modelInputClass}
+                      placeholder="例如 sk-...；本地服务可填 lm-studio"
+                      title="API Key；本地服务可填占位值"
+                    />
+                  </label>
+                  <label>
+                    <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-text-muted)]">
+                      超时秒数
+                    </span>
+                    <input
+                      type="number"
+                      value={provider.timeout_seconds}
+                      onChange={(e) => onUpdateProvider(name, { timeout_seconds: Number(e.target.value) })}
+                      className={modelInputClass}
+                      placeholder="秒"
+                      title="请求超时秒数"
+                    />
+                  </label>
+                  <label>
+                    <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-text-muted)]">
+                      最大输出
+                    </span>
+                    <input
+                      type="number"
+                      value={provider.max_tokens}
+                      onChange={(e) => onUpdateProvider(name, { max_tokens: Number(e.target.value) })}
+                      className={modelInputClass}
+                      placeholder="max tokens"
+                      title="模型最大输出 token 数"
+                    />
+                  </label>
+                  <label>
+                    <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-text-muted)]">
+                      温度
+                    </span>
+                    <input
+                      type="number"
+                      step="0.05"
+                      value={provider.temperature}
+                      onChange={(e) => onUpdateProvider(name, { temperature: Number(e.target.value) })}
+                      className={modelInputClass}
+                      placeholder="0.0-1.0"
+                      title="采样温度，越高越发散"
+                    />
+                  </label>
+                </div>
+
+                <div className="mt-2.5 flex gap-2">
+                  <button
+                    onClick={() => onSyncProvider(name)}
+                    disabled={syncingAll || Boolean(syncingState[name]) || !provider.base_url.trim()}
+                    title="按当前地址和密钥刷新；仅同一来源失败时保留上次结果"
+                    className="px-3 py-1.5 text-[10px] font-bold text-white bg-[var(--elaina-primary)]/70 hover:bg-[var(--elaina-primary)] disabled:opacity-50 rounded-lg transition-all"
+                  >
+                    {syncingState[name] ? "刷新中..." : "刷新模型列表"}
+                  </button>
+                  <button
+                    onClick={() => onDeleteProvider(name)}
+                    className="px-3 py-1.5 text-[10px] font-bold text-red-300 border border-red-500/30 bg-red-950/20 hover:bg-red-900/30 rounded-lg transition-all"
+                  >
+                    删除提供商
+                  </button>
+                </div>
+                <div className="mt-2 text-[10px] text-[var(--elaina-text-muted)] break-all">
+                  {entry?.endpoint ? `模型来源：${entry.endpoint}/models` : "当前连接尚未刷新模型列表；旧接口的列表不会用于当前连接。"}
+                </div>
+                {entry && entry.models.length > 0 && (
+                  <details className="mt-2 text-xs">
+                    <summary className="cursor-pointer text-[var(--elaina-gold)]">查看 {entry.models.length} 个模型</summary>
+                    <div className="mt-2 max-h-48 overflow-y-auto flex flex-wrap gap-1.5">
+                      {entry.models.map((model) => (
+                        <span key={model.id} className="rounded bg-white/5 px-2 py-1 break-all">
+                          {model.id}{model.source === "manual" ? " · 手动" : ""}
+                        </span>
+                      ))}
+                    </div>
+                  </details>
+                )}
+                {entry?.last_error && status !== "ok" && (
+                  <div className="mt-2 rounded-lg border border-amber-300/25 bg-amber-400/10 px-3 py-2 text-[10px] leading-relaxed text-amber-100">
+                    上次同步失败：{entry.last_error}
+                    {entry.models.length > 0 && `（仍保留 ${entry.models.length} 个模型）`}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          <div className="rounded-lg border border-[var(--elaina-border-glass)]/60 bg-[var(--elaina-bg-deep)]/15 px-3 py-2 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+            Base URL 是兼容 OpenAI 的接口根地址；API Key 是对应服务密钥；超时秒数控制等待多久；最大输出控制回复长度上限；温度越高，回复越随机。
+          </div>
+
+          <details className="text-xs text-[var(--elaina-text-muted)]">
+            <summary className="cursor-pointer">高级：启动时加载的提供商与能力</summary>
+          {registeredCapabilities.length > 0 && (
+            <div className="mt-3 border-t border-[var(--elaina-border-glass)] pt-3">
+              <div className="text-[var(--elaina-text-main)] text-xs font-bold mb-2">系统能力 (Capabilities)</div>
+              <div className="flex flex-wrap gap-1.5">
+                {registeredCapabilities.map((cap) => (
+                  <span
+                    key={cap.id}
+                    className="px-2 py-0.5 rounded-md bg-purple-500/15 border border-purple-500/25 text-purple-200 text-[10px] font-mono"
+                    title={cap.description}
+                  >
+                    {cap.name || cap.id} ({cap.kind})
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {registeredProviders.length > 0 && (
+            <div className="mt-3 border-t border-[var(--elaina-border-glass)] pt-3">
+              <div className="text-[var(--elaina-text-main)] text-xs font-bold mb-2">已加载插件与提供商</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {registeredProviders.map((prov) => (
+                  <div
+                    key={prov.id}
+                    className="p-2 rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 flex flex-col gap-0.5 text-xs"
+                  >
+                    <div className="flex justify-between items-center gap-2">
+                      <span className="text-[var(--elaina-text-main)] font-bold font-mono truncate">{prov.name}</span>
+                      <span className="flex-shrink-0 px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-200 text-[9px] uppercase font-mono tracking-wider">
+                        {prov.kind}
+                      </span>
+                    </div>
+                    <span className="text-[var(--elaina-text-muted)] text-[10px] leading-snug">{prov.description}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          </details>
+        </div>
+      )}
+
+      {settingsTab === "models" && (
         <div className="flex flex-col gap-3.5 text-xs">
           {runtimeConfig ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 px-3.5 py-2.5">
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-[var(--elaina-text-main)]">模型目录</div>
+                  <div className="text-xs font-bold text-[var(--elaina-text-main)]">2 · 模型用途与路由</div>
                   <div className="mt-0.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
                     {catalogLoading
                       ? "正在读取模型目录…"
@@ -728,11 +978,11 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 </div>
                 <button
                   onClick={onSyncAllProviders}
-                  disabled={syncingAll || configuredProviderNames.length === 0}
-                  title="依次拉取所有已配置提供商的模型列表；失败的会保留上次结果"
+                  disabled={syncingAll || Object.values(syncingState).some(Boolean) || configuredProviderNames.length === 0}
+                  title="按当前填写的连接配置刷新全部模型列表"
                   className="rounded-lg border border-[var(--elaina-gold)]/40 bg-[var(--elaina-gold)]/15 px-3 py-1.5 text-[10px] font-bold text-[var(--elaina-gold)] transition-colors hover:bg-[var(--elaina-gold)]/25 disabled:cursor-not-allowed disabled:opacity-45"
                 >
-                  {syncingAll ? "同步中…" : "全部同步"}
+                  {syncingAll ? "刷新中…" : "刷新全部模型"}
                 </button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -811,7 +1061,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                           providerOptions={onRouteProviderOptions(key)}
                           modelOptions={modelOptions}
                           modelWarnings={onRouteModelWarnings(key)}
-                          syncing={Boolean(syncingState[route.provider])}
+                          syncing={syncingAll || Boolean(syncingState[route.provider])}
                           onSync={() => onSyncProvider(route.provider)}
                           onCommitManualModel={(model) => onCommitManualModel(route.provider, model)}
                           onUpdateRoute={key === "tts_primary" ? updateTtsDraft : onUpdateRoute}
@@ -832,241 +1082,6 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
           ) : (
             <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 px-4 py-8 text-center text-[var(--elaina-text-muted)] text-xs">
               还没有载入运行时配置。
-            </div>
-          )}
-        </div>
-      )}
-
-      {settingsTab === "providers" && (
-        <div className="flex flex-col gap-4 text-sm">
-          <div className="flex flex-wrap justify-between items-center gap-2 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 px-3.5 py-2.5">
-            <div>
-              <div className="text-sm font-bold text-[var(--elaina-text-main)]">提供商管理</div>
-              <div className="mt-0.5 text-[10px] text-[var(--elaina-text-muted)]">先登记提供商，再把它们绑定到模型路由。</div>
-            </div>
-            {!showAddProviderForm && (
-              <button
-                onClick={() => {
-                  setNewProviderName("");
-                  setShowAddProviderForm(true);
-                }}
-                className="px-3 py-1.5 text-xs font-bold text-white bg-[var(--elaina-primary)]/80 hover:bg-[var(--elaina-primary)] rounded-lg transition-all"
-              >
-                添加提供商
-              </button>
-            )}
-            {showAddProviderForm && (
-              <div className="flex items-center gap-2">
-                <input
-                  value={newProviderName}
-                  onChange={(e) => setNewProviderName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && newProviderName.trim()) {
-                      onAddProvider(newProviderName.trim());
-                      setShowAddProviderForm(false);
-                      setNewProviderName("");
-                    } else if (e.key === "Escape") {
-                      setShowAddProviderForm(false);
-                      setNewProviderName("");
-                    }
-                  }}
-                  placeholder="例如 CustomAPI"
-                  autoFocus
-                  className="px-3 py-1.5 text-xs rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] w-40 focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50"
-                />
-                <button
-                  onClick={() => {
-                    if (newProviderName.trim()) {
-                      onAddProvider(newProviderName.trim());
-                      setShowAddProviderForm(false);
-                      setNewProviderName("");
-                    }
-                  }}
-                  disabled={!newProviderName.trim()}
-                  className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-600/80 hover:bg-emerald-500 disabled:opacity-50 rounded-lg transition-all"
-                >
-                  确认
-                </button>
-                <button
-                  onClick={() => {
-                    setShowAddProviderForm(false);
-                    setNewProviderName("");
-                  }}
-                  className="px-3 py-1.5 text-xs font-bold text-[var(--elaina-text-muted)] bg-white/5 hover:bg-white/10 rounded-lg transition-all"
-                >
-                  取消
-                </button>
-              </div>
-            )}
-          </div>
-
-          {runtimeConfig &&
-            Object.entries(runtimeConfig.providers).map(([name, provider]) => {
-              const regProvider = registeredProviders.find(p => p.name === name);
-              const vendor = regProvider?.vendor ?? "";
-              const entry = catalogEntryFor(name);
-              const status: ModelCatalogStatus = entry?.status ?? "never";
-              return (
-              <div
-                key={name}
-                className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3.5"
-              >
-                <div className="mb-2.5 flex items-start justify-between gap-3">
-                  <div className="flex min-w-0 flex-col gap-1">
-                    <ProviderNameInput name={name} onRename={onRenameProvider} />
-                    {vendor && (
-                      <span className="text-[10px] text-[var(--elaina-text-muted)] truncate" title={vendor}>
-                        {vendor}
-                      </span>
-                    )}
-                    <span className="text-[10px] text-[var(--elaina-text-muted)] truncate">
-                      {entry
-                        ? `${entry.models.length} 个模型 · ${formatSyncTime(entry.fetched_at)}`
-                        : "尚未同步模型列表"}
-                    </span>
-                  </div>
-                  <div className="flex flex-shrink-0 flex-col items-end gap-1">
-                    <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${catalogStatusClass(status)}`}>
-                      {CATALOG_STATUS_LABEL[status]}
-                    </span>
-                    <span className="rounded-full border border-blue-300/25 bg-blue-400/10 px-2 py-0.5 text-[10px] font-bold text-blue-200">
-                      OpenAI-compatible
-                    </span>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <label className="min-w-0">
-                    <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
-                      接口地址
-                    </span>
-                    <input
-                      value={provider.base_url}
-                      onChange={(e) => onUpdateProvider(name, { base_url: e.target.value })}
-                      className={modelInputClass}
-                      placeholder="例如 https://api.deepseek.com 或 http://127.0.0.1:1234/v1"
-                      title="接口地址 Base URL，例如 OpenAI-compatible 服务地址"
-                    />
-                  </label>
-                  <label className="min-w-0">
-                    <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
-                      密钥
-                    </span>
-                    <input
-                      value={provider.api_key}
-                      onChange={(e) => onUpdateProvider(name, { api_key: e.target.value })}
-                      className={modelInputClass}
-                      placeholder="例如 sk-...；本地服务可填 lm-studio"
-                      title="API Key；本地服务可填占位值"
-                    />
-                  </label>
-                  <label>
-                    <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-text-muted)]">
-                      超时秒数
-                    </span>
-                    <input
-                      type="number"
-                      value={provider.timeout_seconds}
-                      onChange={(e) => onUpdateProvider(name, { timeout_seconds: Number(e.target.value) })}
-                      className={modelInputClass}
-                      placeholder="秒"
-                      title="请求超时秒数"
-                    />
-                  </label>
-                  <label>
-                    <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-text-muted)]">
-                      最大输出
-                    </span>
-                    <input
-                      type="number"
-                      value={provider.max_tokens}
-                      onChange={(e) => onUpdateProvider(name, { max_tokens: Number(e.target.value) })}
-                      className={modelInputClass}
-                      placeholder="max tokens"
-                      title="模型最大输出 token 数"
-                    />
-                  </label>
-                  <label>
-                    <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-text-muted)]">
-                      温度
-                    </span>
-                    <input
-                      type="number"
-                      step="0.05"
-                      value={provider.temperature}
-                      onChange={(e) => onUpdateProvider(name, { temperature: Number(e.target.value) })}
-                      className={modelInputClass}
-                      placeholder="0.0-1.0"
-                      title="采样温度，越高越发散"
-                    />
-                  </label>
-                </div>
-
-                <div className="mt-2.5 flex gap-2">
-                  <button
-                    onClick={() => onSyncProvider(name)}
-                    disabled={Boolean(syncingState[name]) || !provider.base_url}
-                    title="拉取该提供商的最新模型列表；失败时保留上次结果"
-                    className="px-3 py-1.5 text-[10px] font-bold text-white bg-[var(--elaina-primary)]/70 hover:bg-[var(--elaina-primary)] disabled:opacity-50 rounded-lg transition-all"
-                  >
-                    {syncingState[name] ? "同步中..." : "同步模型列表"}
-                  </button>
-                  <button
-                    onClick={() => onDeleteProvider(name)}
-                    className="px-3 py-1.5 text-[10px] font-bold text-red-300 border border-red-500/30 bg-red-950/20 hover:bg-red-900/30 rounded-lg transition-all"
-                  >
-                    删除提供商
-                  </button>
-                </div>
-                {entry?.last_error && status !== "ok" && (
-                  <div className="mt-2 rounded-lg border border-amber-300/25 bg-amber-400/10 px-3 py-2 text-[10px] leading-relaxed text-amber-100">
-                    上次同步失败：{entry.last_error}
-                    {entry.models.length > 0 && `（仍保留 ${entry.models.length} 个模型）`}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-          <div className="rounded-lg border border-[var(--elaina-border-glass)]/60 bg-[var(--elaina-bg-deep)]/15 px-3 py-2 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
-            Base URL 是兼容 OpenAI 的接口根地址；API Key 是对应服务密钥；超时秒数控制等待多久；最大输出控制回复长度上限；温度越高，回复越随机。
-          </div>
-
-          {registeredCapabilities.length > 0 && (
-            <div className="mt-3 border-t border-[var(--elaina-border-glass)] pt-3">
-              <div className="text-[var(--elaina-text-main)] text-xs font-bold mb-2">系统能力 (Capabilities)</div>
-              <div className="flex flex-wrap gap-1.5">
-                {registeredCapabilities.map((cap) => (
-                  <span
-                    key={cap.id}
-                    className="px-2 py-0.5 rounded-md bg-purple-500/15 border border-purple-500/25 text-purple-200 text-[10px] font-mono"
-                    title={cap.description}
-                  >
-                    {cap.name || cap.id} ({cap.kind})
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {registeredProviders.length > 0 && (
-            <div className="mt-3 border-t border-[var(--elaina-border-glass)] pt-3">
-              <div className="text-[var(--elaina-text-main)] text-xs font-bold mb-2">已加载插件与提供商</div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {registeredProviders.map((prov) => (
-                  <div
-                    key={prov.id}
-                    className="p-2 rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 flex flex-col gap-0.5 text-xs"
-                  >
-                    <div className="flex justify-between items-center gap-2">
-                      <span className="text-[var(--elaina-text-main)] font-bold font-mono truncate">{prov.name}</span>
-                      <span className="flex-shrink-0 px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-200 text-[9px] uppercase font-mono tracking-wider">
-                        {prov.kind}
-                      </span>
-                    </div>
-                    <span className="text-[var(--elaina-text-muted)] text-[10px] leading-snug">{prov.description}</span>
-                  </div>
-                ))}
-              </div>
             </div>
           )}
         </div>

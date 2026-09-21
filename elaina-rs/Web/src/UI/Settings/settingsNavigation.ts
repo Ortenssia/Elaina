@@ -29,20 +29,11 @@ export interface ChapterDefinition {
 export const TAB_DEFINITIONS: Record<SettingsTab, TabDefinition> = {
   models: {
     key: "models",
-    label: "思考回路",
-    hint: "模型与路由",
+    label: "魔力回路",
+    hint: "接口、模型与路由",
     sigil: "✧",
-    title: "思考回路",
-    subtitle: "把思考、感知、听写与声音炼成绑定到各自的模型契约。",
-    visibility: "default",
-  },
-  providers: {
-    key: "providers",
-    label: "魔力源泉",
-    hint: "提供商与密钥",
-    sigil: "◇",
-    title: "魔力源泉",
-    subtitle: "管理 OpenAI-compatible 端点、本地服务和模型清单来源。",
+    title: "魔力回路",
+    subtitle: "配置服务接口、刷新模型列表，并绑定思考、感知与声音所用的模型。",
     visibility: "default",
   },
   preferences: {
@@ -139,7 +130,7 @@ export const DEFAULT_CHAPTERS: ChapterDefinition[] = [
   {
     title: "星仪与引擎",
     hint: "交互偏好与模型服务",
-    tabs: ["preferences", "models", "providers"],
+    tabs: ["preferences", "models"],
   },
   {
     title: "外界与守卫",

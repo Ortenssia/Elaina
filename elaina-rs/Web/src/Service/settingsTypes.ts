@@ -5,7 +5,6 @@ export type SettingsTab =
   | "life"
   | "system"
   | "models"
-  | "providers"
   | "preferences"
   | "wardrobe"
   | "memory"
@@ -18,7 +17,6 @@ export const SETTINGS_TAB_KEYS: readonly SettingsTab[] = [
   "life",
   "system",
   "models",
-  "providers",
   "preferences",
   "wardrobe",
   "memory",

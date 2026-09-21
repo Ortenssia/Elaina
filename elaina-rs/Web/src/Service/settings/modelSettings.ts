@@ -17,45 +17,11 @@ import {
 } from "../tts";
 import type { NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
 import { patchProviderScopedModelRoute } from "./modelRoutePolicy";
+import { connectionKey, matchingCatalog, modelCatalogSourceId } from "./modelCatalogState";
 
-/**
- * Offline seed lists. These are only used to give a provider *some* options
- * before its first successful `/models` refresh; the persisted backend model
- * catalog is the source of truth. Vendor lists here are deliberately small.
- */
-export const MODEL_PRESETS: Record<string, string[]> = {
-  DeepSeek: ["deepseek-v4-flash", "deepseek-v4-pro"],
-  Bailian: [
-    "qwen3.7-max-2026-06-08",
-    "qwen3.7-plus-2026-05-26",
-    "qwen3.5-omni-plus-2026-03-15",
-    "qwen-vl-plus",
-    "qwen-vl-max",
-    "qwen3-asr-flash",
-  ],
-  "Alibaba Cloud": ["qwen3.5-omni-plus-2026-03-15", "qwen3-asr-flash", "qwen3-tts-vd-2026-01-26"],
-  OpenAI: ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo"],
-  Anthropic: ["claude-sonnet-4-20250514", "claude-3-5-sonnet-20241022", "claude-3-haiku-20240307"],
-  "Zhipu AI": ["glm-4-plus", "glm-4-flash", "glm-4v-plus"],
-  Moonshot: ["moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k"],
-  LMStudio: ["local-model"],
-  ...TTS_MODEL_PRESETS,
-};
-
-const MODEL_PRESET_ALIASES: Record<string, string> = {
-  MainmodelAPI: "DeepSeek",
-  MultimodelAPI: "Bailian",
-};
-
-const resolveModelPresets = (providerName: string): string[] => {
-  const direct = MODEL_PRESETS[providerName];
-  if (direct) return [...direct];
-  const aliasTarget = MODEL_PRESET_ALIASES[providerName];
-  if (aliasTarget && MODEL_PRESETS[aliasTarget]) {
-    return [...MODEL_PRESETS[aliasTarget]];
-  }
-  return [];
-};
+// Cloud inventories come only from the selected endpoint. Local TTS keeps its
+// provider-specific presets because it has a separate discovery contract.
+export const MODEL_PRESETS = TTS_MODEL_PRESETS;
 
 // ── Capability hints ────────────────────────────────────────────────
 // The backend catalog owns capability classification. These helpers only turn
@@ -117,7 +83,20 @@ export function useModelSettings({
   const [syncingState, setSyncingState] = useState<Record<string, boolean>>({});
   const [syncingAll, setSyncingAll] = useState(false);
   const [fetchedTtsModels, setFetchedTtsModels] = useState<TtsModelCatalogEntry[]>([]);
-  const seededProvidersRef = useRef<Set<string>>(new Set());
+  const configRef = useRef(runtimeConfig);
+  configRef.current = runtimeConfig;
+  const mutationRef = useRef(0);
+  const catalogLoadRef = useRef(0);
+  const requestsRef = useRef<Record<string, number>>({});
+  const [identities, setIdentities] = useState<Record<string, { key: string; id: string }>>({});
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all(Object.entries(runtimeConfig?.providers ?? {}).map(async ([name, config]) =>
+      [name, { key: connectionKey(config), id: await modelCatalogSourceId(config) }] as const,
+    )).then((entries) => { if (!cancelled) setIdentities(Object.fromEntries(entries)); })
+      .catch((error) => showSystemNotice(`模型目录来源校验失败：${error}`, 5000));
+    return () => { cancelled = true; };
+  }, [runtimeConfig?.providers, showSystemNotice]);
 
   const getTtsCatalogEntry = useCallback((provider: string) => {
     return fetchedTtsModels.find(
@@ -126,47 +105,30 @@ export function useModelSettings({
   }, [fetchedTtsModels]);
 
   const catalogEntryFor = useCallback(
-    (provider: string): ModelCatalogProvider | undefined => catalog?.providers?.[provider],
-    [catalog],
+    (provider: string): ModelCatalogProvider | undefined => matchingCatalog(
+      catalog?.providers?.[provider], runtimeConfig?.providers[provider], identities[provider],
+    ),
+    [catalog, runtimeConfig?.providers, identities],
   );
 
   const loadCatalog = useCallback(async () => {
     setCatalogLoading(true);
+    const revision = mutationRef.current;
+    const loadId = ++catalogLoadRef.current;
     try {
-      setCatalog(await commandBus.getModelCatalog());
+      const snapshot = await commandBus.getModelCatalog();
+      if (revision === mutationRef.current && loadId === catalogLoadRef.current) setCatalog(snapshot);
     } catch (err) {
       console.error("Failed to load model catalog:", err);
+      showSystemNotice(`读取模型目录失败：${err}`, 5000);
     } finally {
-      setCatalogLoading(false);
+      if (loadId === catalogLoadRef.current) setCatalogLoading(false);
     }
-  }, []);
+  }, [showSystemNotice]);
 
   useEffect(() => {
     void loadCatalog();
   }, [loadCatalog]);
-
-  // Seed offline presets once per provider so a fresh install still has
-  // something to select before the first live refresh.
-  useEffect(() => {
-    if (!runtimeConfig || !catalog) return;
-    const pending = Object.keys(runtimeConfig.providers).filter((name) => {
-      if (seededProvidersRef.current.has(name)) return false;
-      if (catalog.providers?.[name]?.models?.length) return false;
-      return resolveModelPresets(name).length > 0;
-    });
-    if (pending.length === 0) return;
-    pending.forEach((name) => seededProvidersRef.current.add(name));
-    void (async () => {
-      try {
-        for (const name of pending) {
-          await commandBus.seedProviderPresets(name, resolveModelPresets(name));
-        }
-        await loadCatalog();
-      } catch (err) {
-        console.error("Failed to seed model presets:", err);
-      }
-    })();
-  }, [runtimeConfig, catalog, loadCatalog]);
 
   const modelOptionsForProvider = (provider: string, currentModel?: string) => {
     const ttsEntry = getTtsCatalogEntry(provider);
@@ -178,11 +140,10 @@ export function useModelSettings({
         return [currentModel].filter(Boolean) as string[];
       }
     }
-    const catalogModels = (catalog?.providers?.[provider]?.models ?? []).map((model) => model.id);
-    const presets = resolveModelPresets(provider);
-    return Array.from(
-      new Set([...catalogModels, ...presets, currentModel].filter(Boolean) as string[]),
-    );
+    if (LOCAL_TTS_PROVIDERS.includes(normalizeTtsProvider(provider))) {
+      return Array.from(new Set([...(TTS_MODEL_PRESETS[provider] ?? []), currentModel].filter(Boolean) as string[]));
+    }
+    return (catalogEntryFor(provider)?.models ?? []).map((model) => model.id);
   };
 
   /**
@@ -196,14 +157,18 @@ export function useModelSettings({
     if (!required || !predicate || !runtimeConfig) return {};
     const provider = runtimeConfig[key]?.provider;
     const entry = provider ? catalogEntryFor(provider) : undefined;
-    if (!entry) return {};
+    if (!entry) return runtimeConfig[key].model
+      ? { [runtimeConfig[key].model]: "尚未验证当前接口的模型列表，请刷新后确认模型" } : {};
     const label = ROUTE_CAPABILITY_LABEL[key] ?? "该能力";
     const warnings: Record<string, string> = {};
     for (const model of entry.models) {
-      if (model.confidence === "declared") continue;
       if (!predicate(model.capabilities)) {
         warnings[model.id] = `可能不支持${label}`;
       }
+    }
+    const selected = runtimeConfig[key].model;
+    if (selected && !entry.models.some((model) => model.id === selected)) {
+      warnings[selected] = "当前接口未返回此模型，请重新选择或确认手动模型 ID";
     }
     return warnings;
   };
@@ -291,40 +256,10 @@ export function useModelSettings({
         })
         .map((provider) => normalizeTtsProvider(provider.name));
       if (filtered.length === 0) return LOCAL_TTS_PROVIDERS;
-    } else if (key === "asr_primary") {
-      filtered = registeredProviders
-        .filter((provider) => {
-          if (provider.kind === "asr" || provider.supported_capabilities.includes("capability.speech_recognition")) return true;
-          if (provider.kinds && provider.kinds.includes("asr")) return true;
-          return false;
-        })
-        .map((provider) => provider.name);
-    } else if (key === "vision_primary") {
-      filtered = registeredProviders
-        .filter((provider) => {
-          if (provider.kind === "vision" || provider.supported_capabilities.includes("capability.vision_analysis")) return true;
-          if (provider.kinds && provider.kinds.includes("vision")) return true;
-          return false;
-        })
-        .map((provider) => provider.name);
-    } else if (key === "reason_primary" || key === "reason_backup") {
-      filtered = registeredProviders
-        .filter((provider) => {
-          if (
-            provider.kind === "llm" ||
-            provider.supported_capabilities.includes("capability.dialogue") ||
-            provider.supported_capabilities.includes("capability.text_generation")
-          ) {
-            return true;
-          }
-          if (provider.kinds && (provider.kinds.includes("llm") || provider.kinds.includes("multimodal"))) return true;
-          return false;
-        })
-        .map((provider) => provider.name);
-    }
-
-    if (key === "reason_primary" || key === "reason_backup") {
-      filtered = [...filtered, ...Object.keys(runtimeConfig.providers)];
+    } else {
+      // Editable providers are authoritative; boot-time descriptors may describe
+      // the previous connection and must not hide a newly configured endpoint.
+      filtered = Object.keys(runtimeConfig.providers);
     }
 
     const current = runtimeConfig[key]?.provider;
@@ -355,65 +290,62 @@ export function useModelSettings({
   };
 
   const syncProvider = useCallback(async (provider: string) => {
-    if (!provider) return;
+    const config = configRef.current?.providers[provider];
+    if (!config) return;
+    const key = connectionKey(config);
+    const revision = ++mutationRef.current;
+    requestsRef.current[provider] = revision;
+    const isCurrent = () => requestsRef.current[provider] === revision
+      && connectionKey(configRef.current?.providers[provider]) === key;
     setSyncingState((prev) => ({ ...prev, [provider]: true }));
     try {
-      const entry = await commandBus.refreshProviderModels(provider);
-      setCatalog((prev) => {
-        if (!prev) return prev;
-        return { ...prev, providers: { ...prev.providers, [provider]: entry } };
-      });
-      if (entry.status === "ok") {
-        showSystemNotice(`已同步 ${provider} 的模型列表（${entry.models.length} 个模型）。`, 3000);
-      } else {
-        showSystemNotice(
-          `${provider} 同步失败，仍保留上次的 ${entry.models.length} 个模型：${entry.last_error ?? "未知原因"}`,
-          5000,
-        );
-      }
+      const entry = await commandBus.refreshProviderModels(provider, { ...config });
+      if (!isCurrent()) return;
+      ++mutationRef.current;
+      setCatalog((prev) => ({ version: prev?.version ?? 1, providers: { ...prev?.providers, [provider]: entry } }));
+      showSystemNotice(entry.status === "ok"
+        ? `已从当前接口刷新 ${provider} 的 ${entry.models.length} 个模型。连接改动请保存后重启应用。`
+        : `${provider} 刷新失败：${entry.last_error ?? "未知原因"}${entry.models.length ? `（保留同一接口的 ${entry.models.length} 个模型）` : ""}`,
+        entry.status === "ok" ? 3500 : 6000);
     } catch (err) {
-      console.error(`Failed to refresh models for provider ${provider}:`, err);
-      showSystemNotice(`同步 ${provider} 模型失败: ${err}`, 5000);
+      if (!isCurrent()) return;
+      ++mutationRef.current;
+      setCatalog((prev) => ({ version: prev?.version ?? 1, providers: { ...prev?.providers, [provider]: {
+        host: "", endpoint: config.base_url.trim().replace(/\/+$/, ""),
+        source_id: identities[provider]?.id, status: "error", models: [], last_error: String(err),
+      } } }));
+      showSystemNotice(`刷新 ${provider} 模型失败: ${err}`, 5000);
     } finally {
-      setSyncingState((prev) => ({ ...prev, [provider]: false }));
+      if (requestsRef.current[provider] === revision) {
+        setSyncingState((prev) => ({ ...prev, [provider]: false }));
+      }
     }
-  }, [showSystemNotice]);
+  }, [identities, showSystemNotice]);
 
   const syncAllProviders = useCallback(async () => {
-    const providers = Object.keys(runtimeConfig?.providers ?? {});
-    if (providers.length === 0) return;
+    if (syncingAll) return;
+    const providers = Object.keys(configRef.current?.providers ?? {});
     setSyncingAll(true);
-    setSyncingState(Object.fromEntries(providers.map((name) => [name, true])));
     try {
-      const snapshot = await commandBus.refreshAllProviderModels();
-      setCatalog({ version: snapshot.version, providers: snapshot.providers });
-      const failed = (snapshot.refreshed ?? []).filter((entry) => entry.status !== "ok").length;
-      showSystemNotice(
-        failed === 0
-          ? `已同步 ${providers.length} 个提供商的模型列表。`
-          : `模型同步完成，其中 ${failed} 个提供商失败并保留上次结果。`,
-        failed === 0 ? 3000 : 5000,
-      );
-    } catch (err) {
-      console.error("Failed to refresh all provider models:", err);
-      showSystemNotice(`同步全部模型失败: ${err}`, 5000);
-    } finally {
-      setSyncingAll(false);
-      setSyncingState({});
-    }
-  }, [runtimeConfig, showSystemNotice]);
+      // Use the same draft-aware, race-safe path as an individual refresh.
+      for (let index = 0; index < providers.length; index += 3) {
+        await Promise.all(providers.slice(index, index + 3).map(syncProvider));
+      }
+    } finally { setSyncingAll(false); }
+  }, [syncProvider, syncingAll]);
 
   const commitManualModel = useCallback(async (provider: string, model: string) => {
+    const config = configRef.current?.providers[provider];
     const trimmed = model.trim();
-    if (!provider || !trimmed) return;
+    if (!config || !trimmed) return;
+    const key = connectionKey(config);
+    ++mutationRef.current;
     try {
-      const entry = await commandBus.upsertManualModel(provider, trimmed);
-      setCatalog((prev) => {
-        if (!prev) return prev;
-        return { ...prev, providers: { ...prev.providers, [provider]: entry } };
-      });
+      const entry = await commandBus.upsertManualModel(provider, trimmed, { ...config });
+      if (connectionKey(configRef.current?.providers[provider]) !== key) return;
+      ++mutationRef.current;
+      setCatalog((prev) => ({ version: prev?.version ?? 1, providers: { ...prev?.providers, [provider]: entry } }));
     } catch (err) {
-      console.error("Failed to record manual model:", err);
       showSystemNotice(`记录手动模型失败: ${err}`, 5000);
     }
   }, [showSystemNotice]);

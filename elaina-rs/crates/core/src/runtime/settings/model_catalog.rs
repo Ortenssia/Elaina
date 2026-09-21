@@ -14,10 +14,12 @@
 //! settings surfaces. Refresh actions run here so that desktop, mobile, and
 //! adapter clients all mutate the same persisted record.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+
+use crate::infra::loader::config::ProviderConfig;
 
 use crate::infra::providers::model_catalog::{
-    fetch_provider_models, CatalogProvider, DEFAULT_REFRESH_TTL_SECS,
+    catalog_source_id, CatalogProvider, DEFAULT_REFRESH_TTL_SECS,
 };
 use crate::interface::command::AppCommand;
 use crate::{AppError, Result};
@@ -49,7 +51,7 @@ impl super::super::AppRuntime {
     ) -> Option<Result<serde_json::Value>> {
         match action {
             "refresh_provider_models" => Some(self.refresh_provider_models(command).await),
-            "refresh_all_provider_models" => Some(self.refresh_all_provider_models().await),
+            "refresh_all_provider_models" => Some(self.refresh_all_provider_models(command).await),
             "upsert_manual_model" => Some(self.upsert_manual_model(command)),
             "seed_provider_presets" => Some(self.seed_provider_presets(command)),
             "remove_provider_models" => Some(self.remove_provider_models(command)),
@@ -58,27 +60,50 @@ impl super::super::AppRuntime {
         }
     }
 
-    async fn refresh_provider_models(
-        &self,
-        command: &AppCommand,
-    ) -> Result<serde_json::Value> {
+    async fn refresh_provider_models(&self, command: &AppCommand) -> Result<serde_json::Value> {
         let provider = payload_str(command, "provider")?.to_string();
-        let entry = self.refresh_one_provider(&provider).await;
+        // A draft connection previews discovery without saving unrelated form
+        // fields. Older callers continue to use the saved runtime connection.
+        let draft: Option<ProviderConfig> = command
+            .payload
+            .get("provider_config")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()?;
+        let entry = match draft {
+            Some(config) => {
+                self.model_catalog
+                    .refresh(&provider, &config.base_url, &config.api_key)
+                    .await?
+            }
+            None => self.refresh_one_provider(&provider).await,
+        };
         serde_json::to_value(entry).map_err(AppError::from)
     }
 
-    async fn refresh_all_provider_models(&self) -> Result<serde_json::Value> {
+    async fn refresh_all_provider_models(&self, command: &AppCommand) -> Result<serde_json::Value> {
         let config = self.current_runtime_config();
-        let providers: Vec<String> = config.providers.keys().cloned().collect();
+        let providers: HashMap<String, ProviderConfig> = command
+            .payload
+            .get("providers")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()?
+            .unwrap_or(config.providers);
+        let providers: Vec<_> = providers.into_iter().collect();
 
         let mut entries: Vec<CatalogProvider> = Vec::new();
         for chunk in providers.chunks(MAX_PARALLEL_REFRESHES) {
             let mut handles = Vec::new();
-            for provider in chunk {
-                handles.push(self.refresh_one_provider(provider));
+            for (provider, config) in chunk {
+                handles.push(self.model_catalog.refresh(
+                    provider,
+                    &config.base_url,
+                    &config.api_key,
+                ));
             }
             let results = futures::future::join_all(handles).await;
-            entries.extend(results);
+            for result in results {
+                entries.push(result?);
+            }
         }
 
         let snapshot = self.model_catalog.snapshot();
@@ -99,30 +124,39 @@ impl super::super::AppRuntime {
                 .record_failure(provider, "", "提供商不存在")
                 .unwrap_or_else(|_| CatalogProvider::unavailable(provider));
         };
-        let base_url = provider_config.base_url.clone();
-        let api_key = provider_config.api_key.clone();
-
-        match fetch_provider_models(&base_url, &api_key).await {
-            Ok(models) => self
-                .model_catalog
-                .merge_live(provider, &base_url, models)
-                .unwrap_or_else(|error| {
-                    tracing::warn!(provider, "Failed to persist model catalog entry: {error}");
-                    CatalogProvider::unavailable(provider)
-                }),
-            Err(error) => {
-                tracing::warn!(provider, "Model list refresh failed: {error}");
-                self.model_catalog
-                    .record_failure(provider, &base_url, error.to_string())
-                    .unwrap_or_else(|_| CatalogProvider::unavailable(provider))
-            }
-        }
+        self.model_catalog
+            .refresh(
+                provider,
+                &provider_config.base_url,
+                &provider_config.api_key,
+            )
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    provider,
+                    "Model catalog refresh could not be published: {error}"
+                );
+                CatalogProvider::unavailable(provider)
+            })
     }
 
     fn upsert_manual_model(&self, command: &AppCommand) -> Result<serde_json::Value> {
         let provider = payload_str(command, "provider")?;
         let model = payload_str(command, "model")?;
-        let entry = self.model_catalog.upsert_manual(provider, model)?;
+        let config: Option<ProviderConfig> = command
+            .payload
+            .get("provider_config")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()?;
+        let entry = match config {
+            Some(config) => self.model_catalog.upsert_manual_for_source(
+                provider,
+                model,
+                &config.base_url,
+                &config.api_key,
+            )?,
+            None => self.model_catalog.upsert_manual(provider, model)?,
+        };
         serde_json::to_value(entry).map_err(AppError::from)
     }
 
@@ -157,7 +191,14 @@ impl super::super::AppRuntime {
             }
             if self
                 .model_catalog
-                .needs_refresh(name, DEFAULT_REFRESH_TTL_SECS)
+                .provider(name)
+                .map(|entry| {
+                    entry.source_id != catalog_source_id(&provider.base_url, &provider.api_key)
+                })
+                .unwrap_or(true)
+                || self
+                    .model_catalog
+                    .needs_refresh(name, DEFAULT_REFRESH_TTL_SECS)
             {
                 targets.insert(name.clone());
             }

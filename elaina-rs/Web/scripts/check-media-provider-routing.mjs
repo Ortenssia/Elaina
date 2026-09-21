@@ -37,8 +37,8 @@ const modelSettings = read(
   "settings",
   "modelSettings.ts",
 );
-if (!modelSettings.includes("qwen3.7-max-2026-06-08")) {
-  throw new Error("Settings must expose the Qwen3.7 Max visual-capable snapshot");
+if (modelSettings.includes("MODEL_PRESET_ALIASES") || modelSettings.includes("seedProviderPresets(")) {
+  throw new Error("Settings must discover cloud models from the configured endpoint, never from provider-name presets");
 }
 if (!modelSettings.includes("isVisionCapableModel") || !modelSettings.includes("isAsrCapableModel")) {
   throw new Error("vision and ASR model routes must use capability-specific predicates");

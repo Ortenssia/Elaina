@@ -9,6 +9,7 @@ interface UseProviderSettingsParams {
   runtimeConfig: RuntimeConfig | null;
   setRuntimeConfig: RuntimeConfigSetter;
   showSystemNotice: NoticeFn;
+  onCatalogChanged: () => Promise<void>;
   confirmAction: (message: string, options?: { confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
 
@@ -16,6 +17,7 @@ export function useProviderSettings({
   runtimeConfig,
   setRuntimeConfig,
   showSystemNotice,
+  onCatalogChanged,
   confirmAction,
 }: UseProviderSettingsParams) {
   const updateProvider = (name: string, patch: Partial<ProviderConfig>) => {
@@ -74,8 +76,8 @@ export function useProviderSettings({
     });
     // Keep the persisted model catalog aligned with the provider list, so a
     // re-created provider does not inherit a stale model list.
-    void commandBus.removeProviderModels(name).catch((err) => {
-      console.error(`Failed to drop model catalog entry for ${name}:`, err);
+    void commandBus.removeProviderModels(name).then(onCatalogChanged).catch((err) => {
+      showSystemNotice(`清理 ${name} 的模型列表失败：${err}`, 5000);
     });
   };
 
@@ -100,8 +102,8 @@ export function useProviderSettings({
       }
       return nextConfig;
     });
-    void commandBus.renameProviderModels(oldName, newName).catch((err) => {
-      console.error(`Failed to move model catalog entry ${oldName} -> ${newName}:`, err);
+    void commandBus.renameProviderModels(oldName, newName).then(onCatalogChanged).catch((err) => {
+      showSystemNotice(`迁移 ${oldName} 的模型列表失败：${err}`, 5000);
     });
   };
 

@@ -1,7 +1,7 @@
 //! Persisted provider model catalog.
 //!
 //! This is the single source of truth for the model lists shown in the
-//! Providers (`魔力源泉`) and Models (`思考回路`) settings surfaces. A live
+//! Magic Circuit (`魔力回路`) settings surface. A live
 //! `/models` response, an offline seed, and a manual entry are all merged into
 //! one durable record so that:
 //!
@@ -20,6 +20,7 @@ use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::{AppError, Result};
 
@@ -78,6 +79,12 @@ pub struct CatalogModel {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogProvider {
     pub host: String,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub source_id: String,
+    #[serde(skip)]
+    refresh_token: String,
     pub status: CatalogStatus,
     #[serde(default)]
     pub fetched_at: Option<String>,
@@ -91,6 +98,9 @@ impl CatalogProvider {
     fn empty(host: &str) -> Self {
         Self {
             host: host.to_string(),
+            endpoint: String::new(),
+            source_id: String::new(),
+            refresh_token: String::new(),
             status: CatalogStatus::Never,
             fetched_at: None,
             last_error: None,
@@ -103,6 +113,9 @@ impl CatalogProvider {
     pub fn unavailable(provider: &str) -> Self {
         Self {
             host: String::new(),
+            endpoint: String::new(),
+            source_id: String::new(),
+            refresh_token: String::new(),
             status: CatalogStatus::Error,
             fetched_at: None,
             last_error: Some(format!("{provider} 的模型目录不可用")),
@@ -227,10 +240,8 @@ impl ModelCatalogStore {
             .and_then(|guard| guard.providers.get(provider).cloned())
     }
 
-    /// Merge a successful `/models` response. Existing models are never
-    /// dropped here: the union keeps last-known-good entries that the provider
-    /// stopped advertising, so a partially paginated response cannot erase the
-    /// list a user is currently using.
+    /// Replace the advertised inventory. Only explicit manual entries from the
+    /// same endpoint survive when absent from a successful response.
     pub fn merge_live(
         &self,
         provider: &str,
@@ -238,48 +249,13 @@ impl ModelCatalogStore {
         models: Vec<DiscoveredModel>,
     ) -> Result<CatalogProvider> {
         self.mutate(|snapshot| {
-            let now = now_rfc3339();
             let entry = snapshot
                 .providers
                 .entry(provider.to_string())
                 .or_insert_with(|| CatalogProvider::empty(&host_of(base_url)));
 
-            let host = host_of(base_url);
-            if !host.is_empty() {
-                entry.host = host;
-            }
-            entry.status = CatalogStatus::Ok;
-            entry.fetched_at = Some(now.clone());
-            entry.last_error = None;
-
-            for discovered in models.into_iter().take(MAX_MODELS_PER_PROVIDER) {
-                let id = discovered.id.trim().to_string();
-                if id.is_empty() {
-                    continue;
-                }
-                let (capabilities, confidence) = if discovered.declared_capabilities.is_empty() {
-                    infer_capabilities(&id)
-                } else {
-                    (normalize_declared(&discovered.declared_capabilities), CapabilityConfidence::Declared)
-                };
-                match entry.models.iter_mut().find(|existing| existing.id == id) {
-                    Some(existing) => {
-                        existing.last_seen_at = now.clone();
-                        existing.source = ModelSource::Live;
-                        existing.capabilities = capabilities;
-                        existing.confidence = confidence;
-                    }
-                    None => entry.models.push(CatalogModel {
-                        id,
-                        source: ModelSource::Live,
-                        capabilities,
-                        confidence,
-                        first_seen_at: now.clone(),
-                        last_seen_at: now.clone(),
-                    }),
-                }
-            }
-            entry.models.sort_by(|a, b| a.id.cmp(&b.id));
+            bind_source(entry, base_url, "");
+            apply_live(entry, models);
             Ok(entry.clone())
         })
     }
@@ -298,16 +274,44 @@ impl ModelCatalogStore {
                 .providers
                 .entry(provider.to_string())
                 .or_insert_with(|| CatalogProvider::empty(&host_of(base_url)));
-            let host = host_of(base_url);
-            if !host.is_empty() {
-                entry.host = host;
+            bind_source(entry, base_url, "");
+            apply_failure(entry, error);
+            Ok(entry.clone())
+        })
+    }
+
+    /// Fetch using the supplied connection, never a provider-name alias. The
+    /// token is checked under the same write lock as publication, so a late
+    /// response cannot restore a deleted, renamed or superseded catalog.
+    pub async fn refresh(
+        &self,
+        provider: &str,
+        base_url: &str,
+        api_key: &str,
+    ) -> Result<CatalogProvider> {
+        let token = crate::interface::new_protocol_id("model-refresh");
+        self.mutate(|snapshot| {
+            let entry = snapshot
+                .providers
+                .entry(provider.to_string())
+                .or_insert_with(|| CatalogProvider::empty(""));
+            bind_source(entry, base_url, api_key);
+            entry.refresh_token = token.clone();
+            Ok(())
+        })?;
+        let result = fetch_provider_models(base_url, api_key).await;
+        self.mutate(|snapshot| {
+            let entry = snapshot
+                .providers
+                .get_mut(provider)
+                .filter(|entry| entry.refresh_token == token)
+                .ok_or_else(|| {
+                    AppError::Other("模型刷新已被新的操作取代，请使用最新结果".into())
+                })?;
+            match result {
+                Ok(models) => apply_live(entry, models),
+                Err(error) => apply_failure(entry, error.to_string()),
             }
-            entry.status = if entry.models.is_empty() {
-                CatalogStatus::Error
-            } else {
-                CatalogStatus::Stale
-            };
-            entry.last_error = Some(error);
             Ok(entry.clone())
         })
     }
@@ -344,6 +348,25 @@ impl ModelCatalogStore {
 
     /// Record a model the user typed by hand.
     pub fn upsert_manual(&self, provider: &str, model_id: &str) -> Result<CatalogProvider> {
+        self.upsert_manual_scoped(provider, model_id, None)
+    }
+
+    pub fn upsert_manual_for_source(
+        &self,
+        provider: &str,
+        model_id: &str,
+        base_url: &str,
+        api_key: &str,
+    ) -> Result<CatalogProvider> {
+        self.upsert_manual_scoped(provider, model_id, Some((base_url, api_key)))
+    }
+
+    fn upsert_manual_scoped(
+        &self,
+        provider: &str,
+        model_id: &str,
+        source: Option<(&str, &str)>,
+    ) -> Result<CatalogProvider> {
         let model_id = model_id.trim().to_string();
         if model_id.is_empty() {
             return Err(AppError::Config(
@@ -356,7 +379,14 @@ impl ModelCatalogStore {
                 .providers
                 .entry(provider.to_string())
                 .or_insert_with(|| CatalogProvider::empty(""));
-            match entry.models.iter_mut().find(|existing| existing.id == model_id) {
+            if let Some((base_url, api_key)) = source {
+                bind_source(entry, base_url, api_key);
+            }
+            match entry
+                .models
+                .iter_mut()
+                .find(|existing| existing.id == model_id)
+            {
                 Some(existing) => {
                     existing.last_seen_at = now.clone();
                     if existing.source != ModelSource::Live {
@@ -392,7 +422,8 @@ impl ModelCatalogStore {
             return Ok(());
         }
         self.mutate(|snapshot| {
-            if let Some(entry) = snapshot.providers.remove(old_name) {
+            if let Some(mut entry) = snapshot.providers.remove(old_name) {
+                entry.refresh_token.clear();
                 snapshot.providers.insert(new_name.to_string(), entry);
             }
             Ok(())
@@ -413,7 +444,9 @@ impl ModelCatalogStore {
         let Some(fetched) = parse_rfc3339(fetched_at) else {
             return true;
         };
-        let age = chrono::Utc::now().signed_duration_since(fetched).num_seconds();
+        let age = chrono::Utc::now()
+            .signed_duration_since(fetched)
+            .num_seconds();
         if entry.status == CatalogStatus::Error || entry.status == CatalogStatus::Stale {
             return age >= FAILED_REFRESH_RETRY_SECS;
         }
@@ -447,8 +480,9 @@ impl ModelCatalogStore {
         let Some(path) = self.path.as_ref() else {
             return Ok(());
         };
-        let payload = serde_json::to_vec_pretty(snapshot)
-            .map_err(|error| AppError::Config(format!("Failed to encode model catalog: {error}")))?;
+        let payload = serde_json::to_vec_pretty(snapshot).map_err(|error| {
+            AppError::Config(format!("Failed to encode model catalog: {error}"))
+        })?;
         let temp = path.with_extension("json.tmp");
         {
             let mut file = std::fs::File::create(&temp).map_err(|error| {
@@ -471,16 +505,100 @@ impl ModelCatalogStore {
     }
 }
 
-/// Fetch `{base_url}/models` and normalize the response.
-pub async fn fetch_provider_models(
-    base_url: &str,
-    api_key: &str,
-) -> Result<Vec<DiscoveredModel>> {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return Err(AppError::Config("Provider base URL is empty".to_string()));
+/// A complete endpoint identity includes scheme, port and API path. Reject
+/// credentials in URLs rather than reflecting them into catalog diagnostics.
+pub fn normalize_model_endpoint(base_url: &str) -> Result<String> {
+    let url = reqwest::Url::parse(base_url.trim()).map_err(|_| {
+        AppError::Config("接口地址无效，请填写完整的 http:// 或 https:// 地址".into())
+    })?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(AppError::Config(
+            "接口地址只能包含 HTTP(S) 主机、端口和路径；密钥请填在密钥栏".into(),
+        ));
     }
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+pub fn catalog_source_id(base_url: &str, api_key: &str) -> String {
+    let endpoint = normalize_model_endpoint(base_url).unwrap_or_default();
+    format!(
+        "{:x}",
+        Sha256::digest(format!("{endpoint}\n{}", api_key.trim()).as_bytes())
+    )
+}
+
+fn bind_source(entry: &mut CatalogProvider, base_url: &str, api_key: &str) {
+    let endpoint = normalize_model_endpoint(base_url).unwrap_or_default();
+    let source_id = catalog_source_id(base_url, api_key);
+    if entry.endpoint != endpoint || entry.source_id != source_id {
+        *entry = CatalogProvider::empty(&host_of(&endpoint));
+        entry.endpoint = endpoint;
+        entry.source_id = source_id;
+    }
+}
+
+fn apply_live(entry: &mut CatalogProvider, models: Vec<DiscoveredModel>) {
+    let now = now_rfc3339();
+    let previous = std::mem::take(&mut entry.models);
+    entry.models = previous
+        .iter()
+        .filter(|m| m.source == ModelSource::Manual)
+        .cloned()
+        .collect();
+    for discovered in models.into_iter().take(MAX_MODELS_PER_PROVIDER) {
+        let id = discovered.id.trim().to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let (capabilities, confidence) = if discovered.declared_capabilities.is_empty() {
+            infer_capabilities(&id)
+        } else {
+            (
+                normalize_declared(&discovered.declared_capabilities),
+                CapabilityConfidence::Declared,
+            )
+        };
+        let first_seen_at = previous
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.first_seen_at.clone())
+            .unwrap_or_else(|| now.clone());
+        entry.models.retain(|m| m.id != id);
+        entry.models.push(CatalogModel {
+            id,
+            source: ModelSource::Live,
+            capabilities,
+            confidence,
+            first_seen_at,
+            last_seen_at: now.clone(),
+        });
+    }
+    entry.models.sort_by(|a, b| a.id.cmp(&b.id));
+    entry.status = CatalogStatus::Ok;
+    entry.fetched_at = Some(now);
+    entry.last_error = None;
+}
+
+fn apply_failure(entry: &mut CatalogProvider, error: String) {
+    entry.status = if entry.models.is_empty() {
+        CatalogStatus::Error
+    } else {
+        CatalogStatus::Stale
+    };
+    entry.last_error = Some(error);
+}
+
+/// Fetch `{base_url}/models` and normalize the response.
+pub async fn fetch_provider_models(base_url: &str, api_key: &str) -> Result<Vec<DiscoveredModel>> {
+    let trimmed = normalize_model_endpoint(base_url)?;
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|error| AppError::Other(format!("Failed to build HTTP client: {error}")))?;
@@ -497,8 +615,15 @@ pub async fn fetch_provider_models(
         .map_err(|error| AppError::Other(format!("Failed to send request: {error}")))?;
     if !response.status().is_success() {
         return Err(AppError::Other(format!(
-            "Server returned error status: {}",
-            response.status()
+            "模型列表请求失败：HTTP {}；{}",
+            response.status(),
+            match response.status().as_u16() {
+                401 | 403 => "请检查该接口对应的 API Key 和访问权限",
+                404 => "请检查 Base URL 的 API 路径（服务可能要求 /v1）",
+                429 => "请求过于频繁，请稍后重试",
+                300..=399 => "接口返回重定向，请直接填写目标 API 地址",
+                _ => "请检查提供商服务状态",
+            }
         )));
     }
     let data: Value = response
@@ -507,9 +632,19 @@ pub async fn fetch_provider_models(
         .map_err(|error| AppError::Other(format!("Failed to parse JSON: {error}")))?;
 
     let models = parse_models_payload(&data);
-    if models.is_empty() {
+    let empty_list = data
+        .get("data")
+        .and_then(Value::as_array)
+        .or_else(|| data.as_array())
+        .is_some_and(|items| items.is_empty());
+    if models.is_empty() && !empty_list {
         return Err(AppError::Other(
-            "No models found in provider response".to_string(),
+            "接口未返回有效的模型列表，请检查 Base URL 和服务协议".to_string(),
+        ));
+    }
+    if data.get("has_more").and_then(Value::as_bool) == Some(true) {
+        return Err(AppError::Other(
+            "接口只返回了部分模型，当前尚不支持此分页协议".into(),
         ));
     }
     Ok(models)
@@ -687,7 +822,9 @@ pub fn infer_capabilities(model_id: &str) -> (Vec<String>, CapabilityConfidence)
     if capabilities.is_empty() {
         capabilities.push(CAP_TEXT_GENERATION.to_string());
         capabilities.push(CAP_DIALOGUE.to_string());
-    } else if !capabilities.iter().any(|capability| capability == CAP_EMBEDDING)
+    } else if !capabilities
+        .iter()
+        .any(|capability| capability == CAP_EMBEDDING)
         && !capabilities.iter().any(|capability| capability == CAP_TTS)
     {
         // Multimodal/omni models also answer text prompts.
@@ -738,6 +875,138 @@ fn parse_rfc3339(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn switching_source_discards_all_previous_models_and_failure_fallback() {
+        let catalog = store();
+        let old = "http://localhost:10001/v1";
+        catalog
+            .merge_live("MultimodelAPI", old, vec![DiscoveredModel::new("qwen-old")])
+            .unwrap();
+        catalog
+            .upsert_manual("MultimodelAPI", "manual-old")
+            .unwrap();
+        for changed in [
+            "http://localhost:10002/v1",
+            "http://localhost:10001/v2",
+            "https://api.deepseek.com",
+        ] {
+            let entry = catalog
+                .record_failure("MultimodelAPI", changed, "401")
+                .unwrap();
+            assert_eq!(entry.status, CatalogStatus::Error);
+            assert!(entry.models.is_empty());
+            assert!(entry.fetched_at.is_none());
+        }
+        let entry = catalog
+            .merge_live(
+                "MultimodelAPI",
+                "https://api.deepseek.com",
+                vec![DiscoveredModel::new("deepseek-current")],
+            )
+            .unwrap();
+        assert_eq!(entry.models.len(), 1);
+        assert_eq!(entry.models[0].id, "deepseek-current");
+    }
+
+    #[test]
+    fn successful_refresh_replaces_inventory_but_preserves_same_source_manual_entries() {
+        let catalog = store();
+        let endpoint = "https://api.deepseek.com";
+        catalog
+            .merge_live("P", endpoint, vec![DiscoveredModel::new("removed")])
+            .unwrap();
+        catalog.seed_presets("P", vec!["preset".into()]).unwrap();
+        catalog.upsert_manual("P", "manual").unwrap();
+        let entry = catalog
+            .merge_live(
+                "P",
+                endpoint,
+                vec![DiscoveredModel::new("new"), DiscoveredModel::new("new")],
+            )
+            .unwrap();
+        assert_eq!(
+            entry
+                .models
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["manual", "new"]
+        );
+    }
+
+    #[test]
+    fn source_identity_normalizes_urls_and_isolates_credentials() {
+        assert_eq!(
+            normalize_model_endpoint(" HTTPS://API.DEEPSEEK.COM:443/ ").unwrap(),
+            "https://api.deepseek.com"
+        );
+        assert_eq!(
+            catalog_source_id("https://api.deepseek.com/", " key "),
+            catalog_source_id("https://api.deepseek.com", "key")
+        );
+        assert_ne!(
+            catalog_source_id("https://api.deepseek.com", "key"),
+            catalog_source_id("https://api.deepseek.com", "other")
+        );
+        assert!(normalize_model_endpoint("https://user:secret@example.com").is_err());
+        assert!(normalize_model_endpoint("https://example.com?key=secret").is_err());
+        let mut legacy = CatalogProvider::empty("api.deepseek.com");
+        legacy.models.push(CatalogModel {
+            id: "legacy".into(),
+            source: ModelSource::Preset,
+            capabilities: vec![],
+            confidence: CapabilityConfidence::Unknown,
+            first_seen_at: String::new(),
+            last_seen_at: String::new(),
+        });
+        bind_source(&mut legacy, "https://api.deepseek.com", "key");
+        assert!(legacy.models.is_empty());
+        apply_live(&mut legacy, vec![DiscoveredModel::new("account-model")]);
+        bind_source(&mut legacy, "https://api.deepseek.com", "other");
+        apply_failure(&mut legacy, "401".into());
+        assert!(legacy.models.is_empty());
+        assert_eq!(legacy.status, CatalogStatus::Error);
+    }
+
+    #[tokio::test]
+    async fn late_response_cannot_overwrite_new_source_or_restore_deleted_provider() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let catalog = std::sync::Arc::new(store());
+        for delete in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buffer = [0; 2048];
+                socket.read(&mut buffer).await.unwrap();
+                started_tx.send(()).unwrap();
+                release_rx.await.unwrap();
+                let body = r#"{"data":[{"id":"obsolete"}]}"#;
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            });
+            let store = catalog.clone();
+            let pending = tokio::spawn(async move { store.refresh("P", &endpoint, "key").await });
+            started_rx.await.unwrap();
+            if delete {
+                catalog.remove_provider("P").unwrap();
+            } else {
+                catalog
+                    .refresh("P", "invalid-new-endpoint", "new-key")
+                    .await
+                    .unwrap();
+            }
+            release_tx.send(()).unwrap();
+            assert!(pending.await.unwrap().is_err());
+            server.await.unwrap();
+            assert!(catalog
+                .provider("P")
+                .map(|p| p.models.is_empty())
+                .unwrap_or(true));
+        }
+    }
+
     fn store() -> ModelCatalogStore {
         ModelCatalogStore::in_memory()
     }
@@ -774,7 +1043,11 @@ mod tests {
             .unwrap();
 
         let entry = catalog
-            .record_failure("MainmodelAPI", "https://api.deepseek.com", "401 unauthorized")
+            .record_failure(
+                "MainmodelAPI",
+                "https://api.deepseek.com",
+                "401 unauthorized",
+            )
             .unwrap();
 
         assert_eq!(entry.status, CatalogStatus::Stale);
@@ -787,7 +1060,11 @@ mod tests {
     fn failed_first_refresh_reports_error_without_models() {
         let catalog = store();
         let entry = catalog
-            .record_failure("CustomAPI", "http://127.0.0.1:1234/v1", "connection refused")
+            .record_failure(
+                "CustomAPI",
+                "http://127.0.0.1:1234/v1",
+                "connection refused",
+            )
             .unwrap();
         assert_eq!(entry.status, CatalogStatus::Error);
         assert!(entry.models.is_empty());
@@ -828,8 +1105,12 @@ mod tests {
     #[test]
     fn manual_entry_is_recorded_once() {
         let catalog = store();
-        catalog.upsert_manual("CustomAPI", "my-local-model").unwrap();
-        let entry = catalog.upsert_manual("CustomAPI", "my-local-model").unwrap();
+        catalog
+            .upsert_manual("CustomAPI", "my-local-model")
+            .unwrap();
+        let entry = catalog
+            .upsert_manual("CustomAPI", "my-local-model")
+            .unwrap();
         assert_eq!(entry.models.len(), 1);
         assert_eq!(entry.models[0].source, ModelSource::Manual);
     }
@@ -853,7 +1134,11 @@ mod tests {
     fn remove_provider_drops_entry() {
         let catalog = store();
         catalog
-            .merge_live("Temp", "https://example.com", vec![DiscoveredModel::new("m")])
+            .merge_live(
+                "Temp",
+                "https://example.com",
+                vec![DiscoveredModel::new("m")],
+            )
             .unwrap();
         catalog.remove_provider("Temp").unwrap();
         assert!(catalog.provider("Temp").is_none());
@@ -891,7 +1176,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(entry.models[0].confidence, CapabilityConfidence::Declared);
-        assert!(entry.models[0].capabilities.contains(&CAP_VISION.to_string()));
+        assert!(entry.models[0]
+            .capabilities
+            .contains(&CAP_VISION.to_string()));
     }
 
     #[test]
@@ -934,10 +1221,7 @@ mod tests {
     #[test]
     fn host_extraction_handles_ports_and_paths() {
         assert_eq!(host_of("https://api.deepseek.com"), "api.deepseek.com");
-        assert_eq!(
-            host_of("http://127.0.0.1:1234/v1"),
-            "127.0.0.1"
-        );
+        assert_eq!(host_of("http://127.0.0.1:1234/v1"), "127.0.0.1");
         assert_eq!(host_of("api.deepseek.com/"), "api.deepseek.com");
         assert_eq!(host_of(""), "");
     }
@@ -957,7 +1241,9 @@ mod tests {
             "data": [{ "id": "m", "modalities": ["vision", "text"] }]
         });
         let parsed = parse_models_payload(&declared);
-        assert!(parsed[0].declared_capabilities.contains(&CAP_VISION.to_string()));
+        assert!(parsed[0]
+            .declared_capabilities
+            .contains(&CAP_VISION.to_string()));
     }
 
     /// Exercises the real HTTP path against a local mock endpoint: a newly
@@ -994,7 +1280,10 @@ mod tests {
 
         assert_eq!(entry.status, CatalogStatus::Ok);
         assert_eq!(entry.host, "127.0.0.1");
-        assert!(entry.models.iter().any(|model| model.id == "qwen4-vl-max-2030-01-01"));
+        assert!(entry
+            .models
+            .iter()
+            .any(|model| model.id == "qwen4-vl-max-2030-01-01"));
 
         let unknown_release = entry
             .models
@@ -1002,15 +1291,50 @@ mod tests {
             .find(|model| model.id == "qwen4-vl-max-2030-01-01")
             .unwrap();
         assert_eq!(unknown_release.source, ModelSource::Live);
-        assert!(unknown_release.capabilities.contains(&CAP_VISION.to_string()));
+        assert!(unknown_release
+            .capabilities
+            .contains(&CAP_VISION.to_string()));
 
         let text_model = entry
             .models
             .iter()
             .find(|model| model.id == "deepseek-v5-flash")
             .unwrap();
-        assert!(text_model.capabilities.contains(&CAP_TEXT_GENERATION.to_string()));
+        assert!(text_model
+            .capabilities
+            .contains(&CAP_TEXT_GENERATION.to_string()));
         assert!(!text_model.capabilities.contains(&CAP_VISION.to_string()));
+    }
+
+    #[tokio::test]
+    async fn successful_empty_http_inventory_clears_advertised_models() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 2048];
+            socket.read(&mut buffer).await.unwrap();
+            let body = r#"{"data":[]}"#;
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+        let catalog = store();
+        catalog
+            .merge_live("P", &endpoint, vec![DiscoveredModel::new("old")])
+            .unwrap();
+        let entry = catalog.refresh("P", &endpoint, "").await.unwrap();
+        server.await.unwrap();
+        assert_eq!(entry.status, CatalogStatus::Ok);
+        assert!(entry.models.is_empty());
     }
 
     #[tokio::test]
@@ -1023,13 +1347,16 @@ mod tests {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut buffer = vec![0u8; 2048];
             let _ = socket.read(&mut buffer).await;
-            let response = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let response =
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             let _ = socket.write_all(response.as_bytes()).await;
             let _ = socket.flush().await;
         });
 
         let base_url = format!("http://127.0.0.1:{}/v1", addr.port());
-        let error = fetch_provider_models(&base_url, "bad-key").await.unwrap_err();
+        let error = fetch_provider_models(&base_url, "bad-key")
+            .await
+            .unwrap_err();
         server.await.unwrap();
         assert!(error.to_string().contains("401"));
     }

@@ -20,16 +20,18 @@ export interface CustomNavigationConfig {
 
 const STORAGE_KEY = "elaina_ui_navigation_config";
 
-function sanitizeCustomNavigationConfig(value: unknown): CustomNavigationConfig | null {
+export function sanitizeCustomNavigationConfig(value: unknown): CustomNavigationConfig | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as { chapters?: unknown; tabs?: unknown };
   if (!Array.isArray(raw.chapters)) return null;
 
+  const seen = new Set<SettingsTab>();
   const chapters = raw.chapters.flatMap((chapter, index) => {
     if (!chapter || typeof chapter !== "object") return [];
     const item = chapter as { id?: unknown; customTitle?: unknown; tabs?: unknown };
     if (!Array.isArray(item.tabs)) return [];
-    const tabs = item.tabs.filter(isSettingsTab);
+    const tabs = item.tabs.map((tab) => tab === "providers" ? "models" : tab).filter(isSettingsTab)
+      .filter((tab) => { if (seen.has(tab)) return false; seen.add(tab); return true; });
     if (tabs.length === 0) return [];
     return [{
       id: typeof item.id === "string" && item.id.trim() ? item.id : `custom_chapter_${index}`,
@@ -44,7 +46,8 @@ function sanitizeCustomNavigationConfig(value: unknown): CustomNavigationConfig 
     for (const [key, definition] of Object.entries(raw.tabs as Record<string, unknown>)) {
       if (!isSettingsTab(key) || !definition || typeof definition !== "object") continue;
       const label = (definition as { customLabel?: unknown }).customLabel;
-      tabs[key] = { key, customLabel: typeof label === "string" ? label : TAB_DEFINITIONS[key].label };
+      const retiredLabel = key === "models" && ["思考回路", "魔力源泉", "魔力泉源"].includes(String(label));
+      tabs[key] = { key, customLabel: typeof label === "string" && !retiredLabel ? label : TAB_DEFINITIONS[key].label };
     }
   }
   return { chapters, tabs };
@@ -70,6 +73,7 @@ export function useNavigationConfig(developerMode: boolean) {
 
   // Save to local storage whenever it changes
   const updateCustomConfig = (newConfig: CustomNavigationConfig | null) => {
+    newConfig = sanitizeCustomNavigationConfig(newConfig);
     setCustomConfig(newConfig);
     if (newConfig) {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(newConfig));

@@ -60,6 +60,7 @@ export const useSettingsController = ({
     runtimeConfig,
     setRuntimeConfig,
     showSystemNotice,
+    onCatalogChanged: models.loadCatalog,
     confirmAction,
   });
 
