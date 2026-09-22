@@ -254,9 +254,8 @@ function renderTabContent(
           syncingState={models.syncingState}
           syncingAll={models.syncingAll}
           onUpdateRoute={models.updateRoute}
-          onRouteProviderOptions={models.routeProviderOptions}
+          onRouteModelGroups={models.routeModelGroups}
           onRouteModelOptions={models.routeModelOptions}
-          onRouteModelWarnings={models.routeModelWarnings}
           onUpdateProvider={providers.updateProvider}
           onUpdateCompanion={lumos.updateCompanion}
           onAddProvider={providers.addProvider}

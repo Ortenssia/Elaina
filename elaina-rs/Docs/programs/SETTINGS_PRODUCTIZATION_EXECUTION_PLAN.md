@@ -2665,6 +2665,122 @@ Remaining risks/follow-up:
 
 Commit: `fix(settings): unify magic circuit and endpoint model refresh`.
 
+## Follow-up: Grouped Model Selection and Optional Perception (2026-09-22)
+
+Scope: Replace separate provider/model controls for model routes with a real
+model dropdown grouped by provider. A selection assigns both fields atomically.
+Allow optional perception routes to be disabled explicitly, as confirmed by
+the user, and prevent disabled vision/ASR from acquiring input or calling models.
+
+Affected surfaces: Magic Circuit route cards and model catalog adapter, input
+media controller, vision/ASR service guards, executable frontend/Rust regressions.
+Keep local TTS weight-pair selection and activation semantics intact.
+
+Path/OS compatibility check: Reuse existing runtime configuration and portable
+browser/service APIs. Disabled routes use explicit empty provider/model fields;
+existing nonempty bindings are preserved, including unavailable/manual models.
+No production credentials or user configuration are changed by verification.
+
+Implementation steps:
+
+1. Build grouped choices from every current-source provider catalog, keeping
+   duplicate model IDs distinct by provider and marking unavailable selections.
+2. Replace freeform route inputs with a select; retain manual catalog entry in
+   connection management. Add explicit disabled choices for optional routes.
+3. Gate media acquisition and service entry points when perception is disabled,
+   including configuration changes during a pending device permission request.
+4. Verify selection, disabled persistence, and no-call behavior through executable
+   tests; rebuild frontend and Debug Tauri and sync the verified Startup binary.
+
+Verification: Frontend executable gates and production build, focused vision/ASR
+and settings persistence tests, `cargo check --workspace`, Debug Tauri build,
+and `git diff --check`.
+
+Real-run plan: Background executable behavior harnesses plus a bounded hidden
+Debug lifecycle smoke from the repository root. No foreground UI automation.
+
+Startup sync plan: Replace only repository `Startup/elaina-tauri-debug.exe`
+after verification and compare source/destination hashes.
+
+Rollback/follow-up risks: Model inventory availability must not silently rewrite
+existing bindings. Local TTS needs its explicit activation/weight-pair workflow.
+Disabling a route prevents new requests; already dispatched upstream work cannot
+be recalled. Foreground layout and live-provider quality remain unverified.
+
+### Result Record
+
+Changed:
+
+- All Magic Circuit route cards now choose a model from provider-grouped native
+  selects. Values encode provider and model together, so equal model IDs cannot
+  bind to the wrong connection. Cloud groups use only current-source catalogs;
+  capability hints order/annotate choices without hiding new model IDs.
+- Vision and ASR offer an explicit disabled choice, clearing both binding
+  fields. Missing inventory entries retain the existing binding with a visible
+  warning. Manual model registration moved into connection management. Local
+  TTS retains explicit GPT/SoVITS weight controls and activation validation.
+- Disabled perception blocks browser device acquisition and model submission.
+  Turning it off closes active input devices and invalidates pending permission
+  requests/conversions, including a quick disable/re-enable cycle. Rust service
+  guards reject empty routes before file/client/network access. Proactive visual
+  capture also checks the saved route, independently of its authorization grant.
+- Updated the shell-control gate to reflect removal of provider-only controls;
+  executable selection/rendering regressions enforce the new grouped contract.
+
+Verified:
+
+- `npm run build`: TypeScript, all maintained gates, executable model catalog
+  and media guard regressions, and Vite production build passed. Additional TTS
+  catalog/explicit-selection regressions passed and are included in that build.
+- The frontend harness executed actual selection handlers, equal-ID provider
+  switching, disabled/re-enabled routes, stale-source exclusion, unavailable
+  binding rendering, active-device shutdown, and delayed-permission rejection.
+- Focused Rust library tests passed: `model_catalog` (24),
+  `proactive_visual_roast` (8), `service::speech::asr` (6), and `service::vision`
+  (4). These include VFS save/reload of disabled routes and capture rejection
+  even with an active grant. PostgreSQL fixtures used isolated test schemas.
+- `cargo check --workspace`, final `cargo build -p elaina-tauri`, and
+  `git diff --check` passed. The final Debug build ran after frontend generation
+  to ensure the embedded assets are current.
+
+Real-run result:
+
+- The exact Debug executable ran hidden on Windows from the repository root
+  with `--dev-mode --low-memory-sleep`. PID 27272 remained alive for 20 seconds;
+  logs confirmed Tauri setup and Bootstrap complete without bootstrap failure.
+  Only that process was stopped. The user settings file hash was unchanged.
+- Evidence: `.cache/magic-circuit-dropdown-20260922-111549/lifecycle.json` and
+  adjacent logs. Frontend build output is retained at
+  `.cache/magic-circuit-dropdown-build.log`. Low-memory mode verifies native
+  startup without opening a main WebView; layout and interaction ergonomics
+  are not inferred from this smoke or server rendering.
+
+Startup sync result:
+
+- Replaced repository `Startup/elaina-tauri-debug.exe`; source and destination
+  SHA-256 both equal
+  `F4E35274B35F2DD152F77FA50473FD979320848282B27C483C7CE5B11201BE47`.
+  The project launcher defaults to this Debug artifact. Release was untouched.
+
+Problems encountered:
+
+- The old shell gate required a provider-only selector. It was updated for the
+  requested single-model control, with executable grouped-select coverage.
+- A root-level `npx tsc` resolved an unrelated package; verification used the
+  existing Web-local compiler and package build. No dependency files changed.
+- Existing Vite dynamic-import and chunk-size warnings remain non-fatal.
+
+Remaining risks/follow-up:
+
+- Already dispatched upstream work cannot be recalled; disabling blocks new
+  requests and unfinished local media submissions. Actual model compatibility
+  and credentials still depend on the selected provider; no vendor protocols
+  or production account settings were changed.
+- Foreground visual acceptance and live account/media quality were not tested.
+  Rollback is the cohesive change commit; no persisted schema migration is needed.
+
+Commit: `fix(settings): group model choices and allow disabling perception`.
+
 ## Review Checklist
 
 For every PR or local change set:

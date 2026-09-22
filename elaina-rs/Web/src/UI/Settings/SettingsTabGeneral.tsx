@@ -1,4 +1,6 @@
 import React from "react";
+import { ModelRouteSelect } from "./ModelRouteSelect";
+import { isModelRouteEnabled, type ModelChoiceGroup } from "../../Service/settings/modelRoutePolicy";
 import {
   INTERACTION_LANGUAGE_OPTIONS,
   isGptSovitsProvider,
@@ -38,9 +40,8 @@ interface SettingsTabGeneralProps {
   syncingAll: boolean;
   ttsProviderMatrix: TtsProviderMatrixEntry[];
   onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
-  onRouteProviderOptions: (key: RouteKey) => string[];
+  onRouteModelGroups: (key: RouteKey) => ModelChoiceGroup[];
   onRouteModelOptions: (key: RouteKey) => string[];
-  onRouteModelWarnings: (key: RouteKey) => Record<string, string>;
   onUpdateProvider: (name: string, patch: Partial<ProviderConfig>) => void;
   onAddProvider: (name: string) => void;
   onDeleteProvider: (name: string) => void;
@@ -225,17 +226,29 @@ const ProviderNameInput: React.FC<ProviderNameInputProps> = ({ name, onRename })
   );
 };
 
+const ManualModelEntry: React.FC<{ provider: string; onCommit: (provider: string, model: string) => void }> = ({ provider, onCommit }) => {
+  const [model, setModel] = React.useState("");
+  return (
+    <details className="mt-2 text-xs">
+      <summary className="cursor-pointer text-[var(--elaina-text-muted)]">手动添加模型</summary>
+      <div className="mt-2 flex gap-2">
+        <input aria-label={`${provider} 手动模型 ID`} value={model} onChange={(event) => setModel(event.target.value)}
+          className={modelInputClass} placeholder="输入接口支持的模型 ID" />
+        <button type="button" disabled={!model.trim()} onClick={() => onCommit(provider, model.trim())}
+          className="shrink-0 rounded border border-[var(--elaina-gold)]/30 px-3 text-[var(--elaina-gold)] disabled:opacity-40">添加到列表</button>
+      </div>
+    </details>
+  );
+};
+
 interface RouteCardProps {
   routeKey: RouteKey;
   label: string;
   description: string;
   route: ModelRoute;
-  providerOptions: string[];
-  modelOptions: string[];
-  modelWarnings: Record<string, string>;
+  modelGroups: ModelChoiceGroup[];
   syncing: boolean;
   onSync: () => void;
-  onCommitManualModel: (model: string) => void;
   onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
   runtimeConfig: RuntimeConfig | null;
   ttsProviderMatrix: TtsProviderMatrixEntry[];
@@ -257,12 +270,9 @@ const RouteCard: React.FC<RouteCardProps> = ({
   label,
   description,
   route,
-  providerOptions,
-  modelOptions,
-  modelWarnings,
+  modelGroups,
   syncing,
   onSync,
-  onCommitManualModel,
   onUpdateRoute,
   runtimeConfig,
   ttsProviderMatrix,
@@ -278,9 +288,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
   const providerCap = ttsProviderMatrix.find(
     (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(route.provider)
   )?.capability;
-  const datalistId = `${routeKey}_model_options`;
-  const modelWarning = modelWarnings[route.model];
-  const [modelEdited, setModelEdited] = React.useState(false);
+  const optional = routeKey === "vision_primary" || routeKey === "asr_primary";
 
   return (
     <article className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3.5">
@@ -293,87 +301,45 @@ const RouteCard: React.FC<RouteCardProps> = ({
           {routeKey !== "tts_primary" && (
             <button
               onClick={onSync}
-              disabled={syncing || !route.provider}
-              title="重新拉取该提供商的最新模型列表"
+              disabled={syncing}
+              title="刷新所有提供商的模型选项"
               className="rounded-full border border-[var(--elaina-gold)]/35 bg-[var(--elaina-gold)]/10 px-2 py-0.5 text-[10px] font-bold text-[var(--elaina-gold)] transition-colors hover:bg-[var(--elaina-gold)]/20 disabled:cursor-not-allowed disabled:opacity-45"
             >
-              {syncing ? "同步中" : "同步"}
+              {syncing ? "刷新中" : "刷新模型"}
             </button>
           )}
           <span className={`flex-shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
             routeKey === "tts_primary" && isActiveTtsRoute
               ? "border-emerald-300/25 bg-emerald-400/10 text-emerald-200"
+              : optional && !isModelRouteEnabled(route)
+              ? "border-[var(--elaina-border-glass)] bg-white/5 text-[var(--elaina-text-muted)]"
               : routeStatusClass(route)
           }`}>
-            {routeKey === "tts_primary" ? (isActiveTtsRoute ? "当前引擎" : "待启用") : routeStatusLabel(route)}
+            {routeKey === "tts_primary" ? (isActiveTtsRoute ? "当前引擎" : "待启用") : (optional && !isModelRouteEnabled(route) ? "未启用" : routeStatusLabel(route))}
           </span>
         </div>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <label className="min-w-0">
-          <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
-            提供商
-          </span>
-          <select
-            name={`${routeKey}_provider`}
-            value={route.provider}
-            disabled={activationBusy}
-            onChange={(e) => {
-              const provider = e.target.value;
-              onUpdateRoute(routeKey, { provider });
-              
-              if (routeKey === "tts_primary" && runtimeConfig) {
-                const rememberedLanguage = ttsProviderLookupKeys(provider)
-                  .map((key) => runtimeConfig.companion.tts_provider_language_preferences?.[key])
-                  .find(Boolean);
-                const cap = ttsProviderMatrix.find(
-                  (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(provider)
-                )?.capability;
-                const tts_speech_language = rememberedLanguage || cap?.default_language || "ja";
-                onVoiceLanguageChange?.(tts_speech_language);
-              }
-            }}
-            className={modelInputClass}
-          >
-            {providerOptions.map((provider) => (
-              <option key={provider} value={provider}>
-                {provider}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="min-w-0">
-          <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
-            模型名称
-          </span>
-          <input
-            name={`${routeKey}_model`}
-            list={datalistId}
-            value={route.model}
-            disabled={activationBusy}
-            onChange={(e) => { setModelEdited(true); onUpdateRoute(routeKey, { model: e.target.value }); }}
-            onBlur={(e) => {
-              const typed = e.target.value.trim();
-              if (modelEdited && typed && !modelOptions.includes(typed)) {
-                onCommitManualModel(typed);
-              }
-              setModelEdited(false);
-            }}
-            placeholder="从列表选择，或直接输入模型 ID"
-            title="可直接输入模型 ID；不在列表中的模型会记入手动条目"
-            className={modelInputClass}
-          />
-          <datalist id={datalistId}>
-            {modelOptions.map((model) => (
-              <option key={model} value={model} />
-            ))}
-          </datalist>
-          {modelWarning && (
-            <span className="mt-1 block text-[10px] leading-relaxed text-amber-200/85">
-              ⚠ {modelWarning}，仍可继续使用
-            </span>
-          )}
-        </label>
+        <ModelRouteSelect
+          name={`${routeKey}_model`}
+          route={route}
+          groups={modelGroups}
+          optional={optional}
+          disabled={activationBusy}
+          className={modelInputClass}
+          onChange={(selection) => {
+            onUpdateRoute(routeKey, selection);
+            if (routeKey === "tts_primary" && selection.provider !== route.provider && runtimeConfig) {
+              const rememberedLanguage = ttsProviderLookupKeys(selection.provider)
+                .map((key) => runtimeConfig.companion.tts_provider_language_preferences?.[key])
+                .find(Boolean);
+              const cap = ttsProviderMatrix.find(
+                (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(selection.provider)
+              )?.capability;
+              onVoiceLanguageChange?.(rememberedLanguage || cap?.default_language || "ja");
+            }
+          }}
+        />
         {routeKey === "tts_primary" && providerCap && (
           <label className="col-span-full min-w-0 mt-1 block">
             <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
@@ -422,7 +388,7 @@ interface GptSovitsRouteCardProps {
   label: string;
   description: string;
   route: ModelRoute;
-  providerOptions: string[];
+  modelGroups: ModelChoiceGroup[];
   modelOptions: string[];
   onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
   runtimeConfig: RuntimeConfig | null;
@@ -440,7 +406,7 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
   label,
   description,
   route,
-  providerOptions,
+  modelGroups,
   modelOptions,
   onUpdateRoute,
   runtimeConfig,
@@ -484,38 +450,28 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
           {isActiveTtsRoute ? "当前引擎" : "待启用"}
         </span>
       </div>
-      <label className="mb-2.5 block min-w-0">
-        <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
-          提供商
-        </span>
-        <select
-          name={`${routeKey}_provider`}
-          value={route.provider}
+      <div className="mb-2.5">
+        <ModelRouteSelect
+          name={`${routeKey}_model`}
+          route={route}
+          groups={modelGroups}
           disabled={activationBusy}
-          onChange={(e) => {
-            const provider = e.target.value;
-            onUpdateRoute(routeKey, { provider });
-            
-            if (routeKey === "tts_primary" && runtimeConfig) {
-              const rememberedLanguage = ttsProviderLookupKeys(provider)
+          localWeights
+          className={modelInputClass}
+          onChange={(selection) => {
+            onUpdateRoute(routeKey, selection);
+            if (selection.provider !== route.provider && runtimeConfig) {
+              const rememberedLanguage = ttsProviderLookupKeys(selection.provider)
                 .map((key) => runtimeConfig.companion.tts_provider_language_preferences?.[key])
                 .find(Boolean);
               const cap = ttsProviderMatrix.find(
-                (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(provider)
+                (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(selection.provider)
               )?.capability;
-              const tts_speech_language = rememberedLanguage || cap?.default_language || "ja";
-              onVoiceLanguageChange(tts_speech_language);
+              onVoiceLanguageChange(rememberedLanguage || cap?.default_language || "ja");
             }
           }}
-          className={modelInputClass}
-        >
-          {providerOptions.map((provider) => (
-            <option key={provider} value={provider}>
-              {provider}
-            </option>
-          ))}
-        </select>
-      </label>
+        />
+      </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         {ttsCatalogEntry && ttsCatalogEntry.type === "gpt-sovits" && ttsCatalogEntry.missing_folders.length > 0 && (
           <div className="col-span-full rounded border border-rose-300/30 bg-rose-400/10 px-2.5 py-1.5 text-[10px] text-rose-200">
@@ -641,9 +597,8 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   syncingAll,
   ttsProviderMatrix,
   onUpdateRoute,
-  onRouteProviderOptions,
+  onRouteModelGroups,
   onRouteModelOptions,
-  onRouteModelWarnings,
   onUpdateProvider,
   onAddProvider,
   onDeleteProvider,
@@ -894,6 +849,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 <div className="mt-2 text-[10px] text-[var(--elaina-text-muted)] break-all">
                   {entry?.endpoint ? `模型来源：${entry.endpoint}/models` : "当前连接尚未刷新模型列表；旧接口的列表不会用于当前连接。"}
                 </div>
+                <ManualModelEntry provider={name} onCommit={onCommitManualModel} />
                 {entry && entry.models.length > 0 && (
                   <details className="mt-2 text-xs">
                     <summary className="cursor-pointer text-[var(--elaina-gold)]">查看 {entry.models.length} 个模型</summary>
@@ -996,9 +952,9 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 <div className="rounded-xl border border-cyan-300/20 bg-cyan-400/8 px-3 py-2.5">
                   <div className="text-[10px] font-bold tracking-[0.12em] text-cyan-200/80">感知</div>
                   <div className="mt-0.5 truncate text-sm font-bold text-[var(--elaina-text-main)]">
-                    {runtimeConfig.vision_primary.provider || "未选择"}
+                    {isModelRouteEnabled(runtimeConfig.vision_primary) ? runtimeConfig.vision_primary.model : "视觉未启用"}
                   </div>
-                  <div className="truncate text-[10px] text-[var(--elaina-text-muted)]">{runtimeConfig.vision_primary.model || "未配置模型"}</div>
+                  <div className="truncate text-[10px] text-[var(--elaina-text-muted)]">{isModelRouteEnabled(runtimeConfig.asr_primary) ? runtimeConfig.asr_primary.model : "听写未启用"}</div>
                 </div>
                 <div className="rounded-xl border border-pink-300/20 bg-pink-400/8 px-3 py-2.5">
                   <div className="text-[10px] font-bold tracking-[0.12em] text-pink-200/80">语音</div>
@@ -1037,7 +993,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                             label={label}
                             description={description}
                             route={route}
-                            providerOptions={onRouteProviderOptions(key)}
+                            modelGroups={onRouteModelGroups(key)}
                             modelOptions={modelOptions}
                             onUpdateRoute={updateTtsDraft}
                             runtimeConfig={runtimeConfig}
@@ -1058,12 +1014,9 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                           label={label}
                           description={description}
                           route={route}
-                          providerOptions={onRouteProviderOptions(key)}
-                          modelOptions={modelOptions}
-                          modelWarnings={onRouteModelWarnings(key)}
-                          syncing={syncingAll || Boolean(syncingState[route.provider])}
-                          onSync={() => onSyncProvider(route.provider)}
-                          onCommitManualModel={(model) => onCommitManualModel(route.provider, model)}
+                          modelGroups={onRouteModelGroups(key)}
+                          syncing={syncingAll || Object.values(syncingState).some(Boolean)}
+                          onSync={onSyncAllProviders}
                           onUpdateRoute={key === "tts_primary" ? updateTtsDraft : onUpdateRoute}
                           runtimeConfig={runtimeConfig}
                           ttsProviderMatrix={ttsProviderMatrix}

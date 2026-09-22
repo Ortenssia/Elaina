@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { blobTo16kPcm } from "./audio";
 import { commandBus } from "./commandBus";
+import type { RuntimeConfig } from "./tts";
+import { isModelRouteEnabled } from "./settings/modelRoutePolicy";
 
 interface CompanionInputMediaOptions {
+  runtimeConfig: RuntimeConfig | null;
   onStopAudio: () => void;
   setStatusText: (statusText: string) => void;
   showSystemNotice: (text: string, durationMs?: number) => void;
 }
 
 export const useCompanionInputMedia = ({
+  runtimeConfig,
   onStopAudio,
   setStatusText,
   showSystemNotice,
@@ -26,6 +30,39 @@ export const useCompanionInputMedia = ({
   const cameraStreamRef = useRef<MediaStream | null>(null);
   // Ref 版本用于同步判断，避免 React state 异步导致的竞态
   const micActiveRef = useRef(false);
+  const visionEnabled = isModelRouteEnabled(runtimeConfig?.vision_primary);
+  const asrEnabled = isModelRouteEnabled(runtimeConfig?.asr_primary);
+  const enabledRef = useRef({ vision: visionEnabled, asr: asrEnabled });
+  enabledRef.current = { vision: visionEnabled, asr: asrEnabled };
+  // A generation also invalidates pending permission/conversion work if the
+  // user disables then re-enables input before that work finishes.
+  const visionGeneration = useRef(0);
+  const asrGeneration = useRef(0);
+
+  useEffect(() => {
+    if (visionEnabled) return;
+    ++visionGeneration.current;
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+    cameraStreamRef.current = null;
+    setCameraOpen(false);
+  }, [visionEnabled]);
+
+  useEffect(() => {
+    if (asrEnabled) return;
+    ++asrGeneration.current;
+    micChunksRef.current = [];
+    if (mediaRecorderRef.current?.state === "recording") mediaRecorderRef.current.stop();
+    micStreamRef.current?.getTracks().forEach((track) => track.stop());
+    micStreamRef.current = null;
+    micActiveRef.current = false;
+    setMicActive(false);
+  }, [asrEnabled]);
+
+  const requireInput = (kind: "vision" | "asr") => {
+    if (enabledRef.current[kind]) return true;
+    showSystemNotice(`${kind === "vision" ? "视觉观测" : "语音听写"}未启用，请在魔力回路中选择模型并保存。`, 5000);
+    return false;
+  };
 
   useEffect(() => {
     if (cameraOpen && cameraVideoRef.current && cameraStreamRef.current) {
@@ -36,6 +73,8 @@ export const useCompanionInputMedia = ({
 
   useEffect(() => {
     return () => {
+      ++visionGeneration.current;
+      ++asrGeneration.current;
       cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
       if (silenceFrameRef.current !== null) cancelAnimationFrame(silenceFrameRef.current);
       micStreamRef.current?.getTracks().forEach((track) => track.stop());
@@ -103,6 +142,9 @@ export const useCompanionInputMedia = ({
   };
 
   const handleDesktopVision = async (includeMascot: boolean) => {
+    if (!requireInput("vision")) return;
+    const generation = visionGeneration.current;
+    const stillEnabled = () => enabledRef.current.vision && generation === visionGeneration.current;
     let captureUiSuppressed = false;
     try {
       setMediaBusy(true);
@@ -113,12 +155,14 @@ export const useCompanionInputMedia = ({
         setMascotOnlyCapture(true);
         await new Promise((resolve) => window.setTimeout(resolve, 180));
       }
+      if (!stillEnabled()) return;
       const imagePath = await commandBus.captureDesktop({ include_mascot: includeMascot });
       if (captureUiSuppressed) {
         captureUiSuppressed = false;
         setMascotOnlyCapture(false);
         await new Promise((resolve) => window.setTimeout(resolve, 40));
       }
+      if (!stillEnabled()) return;
       await commandBus.analyzeVision({
         instruction: includeMascot
           ? "请用中文简短描述这张桌面截图，注意其中包含桌宠角色本身。"
@@ -130,6 +174,7 @@ export const useCompanionInputMedia = ({
       setStatusText("ready");
       showSystemNotice("截屏或视觉分析失败：" + err, 8000);
     } finally {
+      if (!stillEnabled()) { setMediaBusy(false); setStatusText("ready"); }
       if (captureUiSuppressed) {
         setMascotOnlyCapture(false);
       }
@@ -143,8 +188,14 @@ export const useCompanionInputMedia = ({
       setCameraOpen(false);
       return;
     }
+    if (!requireInput("vision")) return;
+    const generation = visionGeneration.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      if (!enabledRef.current.vision || generation !== visionGeneration.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       cameraStreamRef.current = stream;
       setCameraOpen(true);
       setTimeout(() => {
@@ -159,6 +210,8 @@ export const useCompanionInputMedia = ({
   };
 
   const captureCameraFrame = async () => {
+    if (!requireInput("vision")) return;
+    const generation = visionGeneration.current;
     const video = cameraVideoRef.current;
     if (!video || video.videoWidth === 0) return;
     try {
@@ -170,6 +223,10 @@ export const useCompanionInputMedia = ({
       if (!ctx) throw new Error("无法创建摄像头画布");
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       const path = await commandBus.saveCameraFrame({ data_url: canvas.toDataURL("image/png") });
+      if (!enabledRef.current.vision || generation !== visionGeneration.current) {
+        setMediaBusy(false);
+        return;
+      }
       await commandBus.analyzeVision({
         instruction: "请用中文简短、客观地描述摄像头画面，再以伊蕾娜自然、有观察力且尊重边界的口吻回应一句；不要强行吐槽，也不要推断画面外的信息。",
         image_paths: [path],
@@ -181,6 +238,9 @@ export const useCompanionInputMedia = ({
   };
 
   const toggleMicRecording = async () => {
+    if (!requireInput("asr")) return;
+    const generation = asrGeneration.current;
+    const stillEnabled = () => enabledRef.current.asr && generation === asrGeneration.current;
     // 使用 ref 同步判断，避免 React state 异步更新导致的竞态
     if (mediaRecorderRef.current && micActiveRef.current) {
       stopMicRecording();
@@ -196,6 +256,10 @@ export const useCompanionInputMedia = ({
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!stillEnabled()) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       micStreamRef.current = stream;
       const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
         ? "audio/webm;codecs=opus"
@@ -203,19 +267,27 @@ export const useCompanionInputMedia = ({
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       micChunksRef.current = [];
       recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) micChunksRef.current.push(event.data);
+        if (stillEnabled() && mediaRecorderRef.current === recorder && event.data.size > 0) {
+          micChunksRef.current.push(event.data);
+        }
       };
       recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        if (mediaRecorderRef.current !== recorder) return;
         if (silenceFrameRef.current !== null) {
           cancelAnimationFrame(silenceFrameRef.current);
           silenceFrameRef.current = null;
         }
-        stream.getTracks().forEach((track) => track.stop());
         micStreamRef.current = null;
         mediaRecorderRef.current = null;
         // 同步更新 ref，state 异步更新
         micActiveRef.current = false;
         setMicActive(false);
+        if (!stillEnabled()) {
+          setMediaBusy(false);
+          setStatusText("ready");
+          return;
+        }
         setStatusText("transcribing");
         setMediaBusy(true);
         try {
@@ -228,6 +300,11 @@ export const useCompanionInputMedia = ({
           }
           const blob = new Blob(micChunksRef.current, { type: recorder.mimeType });
           const pcm = await blobTo16kPcm(blob);
+          if (!stillEnabled()) {
+            setStatusText("ready");
+            setMediaBusy(false);
+            return;
+          }
           if (pcm.byteLength < 1600) {
             setStatusText("ready");
             setMediaBusy(false);

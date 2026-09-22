@@ -16,7 +16,7 @@ import {
   type TtsModelCatalogEntry,
 } from "../tts";
 import type { NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
-import { patchProviderScopedModelRoute } from "./modelRoutePolicy";
+import { patchProviderScopedModelRoute, type ModelChoiceGroup } from "./modelRoutePolicy";
 import { connectionKey, matchingCatalog, modelCatalogSourceId } from "./modelCatalogState";
 
 // Cloud inventories come only from the selected endpoint. Local TTS keeps its
@@ -189,7 +189,7 @@ export function useModelSettings({
       if (!current) return current;
       const currentRoute = current[key];
       const nextRoute = patchProviderScopedModelRoute(currentRoute, patch);
-      if (key === "tts_primary" && patch.provider) {
+      if (key === "tts_primary" && patch.provider && patch.model === undefined) {
         const provider = normalizeTtsProvider(patch.provider);
         const ttsEntry = getTtsCatalogEntry(provider);
 
@@ -289,6 +289,24 @@ export function useModelSettings({
     return [...matching, ...remaining];
   };
 
+  const routeModelGroups = (key: RouteKey): ModelChoiceGroup[] => routeProviderOptions(key).map((provider) => {
+    if (key === "tts_primary") {
+      const entry = getTtsCatalogEntry(provider);
+      const pair = entry?.type === "gpt-sovits" ? entry.default_or_recommended_pair : undefined;
+      const current = runtimeConfig?.tts_primary;
+      const options = pair ? [`${pair[0]} | ${pair[1]}`] : modelOptionsForProvider(provider);
+      if (current?.provider === provider && current.model) options.push(current.model);
+      return { provider, models: [...new Set(options)].map((id) => ({ id })) };
+    }
+    const predicate = CAPABILITY_PREDICATE_BY_ROUTE[key];
+    const models = (catalogEntryFor(provider)?.models ?? []).map((model) => ({
+      id: model.id,
+      warning: predicate && !predicate(model.capabilities) ? `可能不支持${ROUTE_CAPABILITY_LABEL[key]}` : undefined,
+    }));
+    models.sort((a, b) => Number(Boolean(a.warning)) - Number(Boolean(b.warning)));
+    return { provider, models };
+  });
+
   const syncProvider = useCallback(async (provider: string) => {
     const config = configRef.current?.providers[provider];
     if (!config) return;
@@ -345,6 +363,7 @@ export function useModelSettings({
       if (connectionKey(configRef.current?.providers[provider]) !== key) return;
       ++mutationRef.current;
       setCatalog((prev) => ({ version: prev?.version ?? 1, providers: { ...prev?.providers, [provider]: entry } }));
+      showSystemNotice(`已添加 ${provider} 的模型 ${trimmed}，可在模型下拉列表中选择。`, 4000);
     } catch (err) {
       showSystemNotice(`记录手动模型失败: ${err}`, 5000);
     }
@@ -368,6 +387,7 @@ export function useModelSettings({
     updateRoute,
     routeProviderOptions,
     routeModelOptions,
+    routeModelGroups,
     routeModelWarnings,
     getTtsCatalogEntry,
   };

@@ -113,6 +113,11 @@ impl super::super::AppRuntime {
     ///
     /// Callers cannot choose the source or origin; both are fixed here.
     pub async fn dispatch_proactive_visual_roast_capture(&self) -> Result<CommandResult> {
+        if !self.current_runtime_config().vision_primary.is_enabled() {
+            return Err(crate::AppError::Config(
+                "视觉观测未启用，请在魔力回路中选择模型并保存。".into(),
+            ));
+        }
         let (removed, skipped) =
             crate::service::media::cleanup_stale_captures(std::time::Duration::from_secs(600));
         if removed > 0 || skipped > 0 {

@@ -49,6 +49,11 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl ModelRoute {
+    /// Empty perception bindings explicitly disable the corresponding feature.
+    pub fn is_enabled(&self) -> bool {
+        !self.provider.trim().is_empty() && !self.model.trim().is_empty()
+    }
+
     pub fn effective_thinking_mode(&self) -> Option<&str> {
         match self.thinking_mode.as_deref().map(str::trim) {
             Some("enabled") => Some("enabled"),

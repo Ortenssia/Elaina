@@ -144,6 +144,43 @@ assert.equal(calls[4].connection.base_url, newConnection.base_url);
 pending[4].resolve(newEntry);
 await batch;
 
+// Model choices span providers and retain the provider identity even for equal IDs.
+runtimeConfig = { ...runtimeConfig, providers: { Unsaved: newConnection, 'Second:"[]"': newConnection } };
+render();
+await tick();
+const secondRefresh = render().syncProvider('Second:"[]"');
+pending[5].resolve(newEntry);
+await secondRefresh;
+for (let i = 0; i < 20 && !render().catalogEntryFor('Second:"[]"'); i++) await tick();
+let groups = render().routeModelGroups("vision_primary");
+assert.deepEqual(groups.filter((group) => group.models.length).map((group) => group.provider), ["Unsaved", 'Second:"[]"']);
+const { ModelRouteSelect, modelChoiceValue } = pure("src/UI/Settings/ModelRouteSelect.tsx");
+const selectFor = (props) => React.Children.toArray(ModelRouteSelect(props).props.children).find((child) => child.type === "select");
+const chooser = (key, optional = true) => ({
+  name: `${key}_model`, route: runtimeConfig[key], groups: render().routeModelGroups(key), optional,
+  onChange: (patch) => render().updateRoute(key, patch),
+});
+runtimeConfig.vision_primary = { provider: "Unsaved", model: "brand-new-model", thinking_mode: "enabled", streaming_tools: true };
+selectFor(chooser("vision_primary")).props.onChange({ target: { value: modelChoiceValue('Second:"[]"', "brand-new-model") } });
+assert.deepEqual(runtimeConfig.vision_primary, { provider: 'Second:"[]"', model: "brand-new-model" });
+selectFor(chooser("vision_primary")).props.onChange({ target: { value: "" } });
+assert.deepEqual(runtimeConfig.vision_primary, { provider: "", model: "" });
+assert.equal(selectFor(chooser("vision_primary")).props.value, "");
+selectFor(chooser("vision_primary")).props.onChange({ target: { value: modelChoiceValue("Unsaved", "brand-new-model") } });
+assert.equal(runtimeConfig.vision_primary.provider, "Unsaved", "disabled features can be re-enabled from any provider");
+runtimeConfig.asr_primary = { provider: "", model: "" };
+const previousPrimary = runtimeConfig.reason_primary;
+selectFor(chooser("reason_primary", false)).props.onChange({ target: { value: "" } });
+assert.equal(runtimeConfig.reason_primary, previousPrimary, "required reasoning route cannot be disabled accidentally");
+runtimeConfig = { ...runtimeConfig, providers: { ...runtimeConfig.providers, Unsaved: oldConnection } };
+assert.deepEqual(render().routeModelGroups("vision_primary").find((group) => group.provider === "Unsaved").models, [], "grouped choices must drop old-source models immediately");
+const unavailable = renderToStaticMarkup(React.createElement(ModelRouteSelect, chooser("vision_primary")));
+assert.match(unavailable, /当前绑定，未在列表中/);
+assert.match(unavailable, /selected=""/);
+runtimeConfig = { ...runtimeConfig, providers: { ...runtimeConfig.providers, Unsaved: newConnection } };
+render();
+await tick();
+
 const { sanitizeCustomNavigationConfig } = load("src/UI/Settings/useNavigationConfig.ts");
 const migrated = sanitizeCustomNavigationConfig({
   chapters: [{ tabs: ["providers", "models", "preferences"] }, { tabs: ["models", "memory"] }],
@@ -160,10 +197,90 @@ const html = renderToStaticMarkup(React.createElement(SettingsTabGeneral, {
   tab: "models", runtimeConfig, registeredProviders: [], registeredCapabilities: [], catalogLoading: false,
   syncingAll: false, syncingState: {}, ttsProviderMatrix: [], ttsActivationState: null,
   catalogEntryFor: () => newEntry, getTtsCatalogEntry: () => undefined,
-  onRouteProviderOptions: () => ["Unsaved"], onRouteModelOptions: () => ["brand-new-model"], onRouteModelWarnings: () => ({}),
+  onRouteModelGroups: (key) => render().routeModelGroups(key), onRouteModelOptions: () => ["brand-new-model"],
 }));
 assert.match(html, /接口地址/);
 assert.match(html, /主推理核心/);
 assert.match(html, /https:\/\/api.deepseek.com\/models/);
 assert.match(html, /type="password"/);
-console.log("Magic Circuit executable regressions passed: draft refresh, source isolation, inventory, races, batch, navigation migration, unified rendering.");
+assert.match(html, /<select name="vision_primary_model"/);
+assert.match(html, /<optgroup label="Unsaved"/);
+assert.match(html, />不启用<\/option>/);
+assert.doesNotMatch(html, /name="(?:vision_primary|asr_primary|tts_primary)_provider"|<datalist/);
+
+// Local speech synthesis keeps both real Style-Bert models and explicit GPT pairs.
+render().mergeTtsCatalog([
+  { type: "style-bert", provider: "Style-Bert-VITS2-JPEXTRA", models: ["voice-a", "voice-b"], supported_languages: ["ja"], is_ready: true },
+  { type: "gpt-sovits", provider: "GPT-SoVITS-V2ProPlus", gpt_weights: ["voice.ckpt"], sovits_weights: ["voice.pth"],
+    default_or_recommended_pair: ["voice.ckpt", "voice.pth"], supported_languages: ["ja"], is_ready: true, missing_folders: [] },
+]);
+const speechGroups = render().routeModelGroups("tts_primary");
+assert.deepEqual(speechGroups.find((group) => group.provider === "Style-Bert-VITS2-JPEXTRA").models.map((model) => model.id), ["voice-a", "voice-b"]);
+assert.equal(speechGroups.find((group) => group.provider === "GPT-SoVITS-V2ProPlus").models[0].id, "voice.ckpt | voice.pth");
+render().updateRoute("tts_primary", { provider: "Style-Bert-VITS2-JPEXTRA", model: "voice-b" });
+assert.equal(runtimeConfig.tts_primary.model, "voice-b", "an explicit selection must not be replaced with the recommended model");
+
+// Execute actual input callbacks. Disabled routes must never request hardware or commands.
+const mediaHarness = hookHarness();
+const mediaCalls = [];
+const deviceRequests = [];
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: {
+  getUserMedia: (constraints) => { mediaCalls.push(constraints); const pending = deferred(); deviceRequests.push(pending); return pending.promise; },
+} } });
+const mediaLoad = loader({ react: mediaHarness.api, "./audio": { blobTo16kPcm: async () => new Uint8Array(3200) },
+  "./commandBus": { commandBus: new Proxy({}, { get: (_, name) => () => { mediaCalls.push(name); throw new Error("unexpected command"); } }) },
+});
+const { useCompanionInputMedia } = mediaLoad("src/Service/useCompanionInputMedia.ts");
+let mediaConfig = { vision_primary: { provider: "", model: "" }, asr_primary: { provider: "", model: "" } };
+const renderMedia = () => mediaHarness.render(() => useCompanionInputMedia({ runtimeConfig: mediaConfig,
+  onStopAudio: () => {}, setStatusText: () => {}, showSystemNotice: notice,
+}));
+let media = renderMedia();
+await media.handleDesktopVision(false);
+await media.toggleCamera();
+await media.captureCameraFrame();
+await media.toggleMicRecording();
+assert.deepEqual(mediaCalls, [], "disabled perception must not capture, request devices, or invoke commands");
+mediaConfig = { vision_primary: { provider: "p", model: "v" }, asr_primary: { provider: "p", model: "a" } };
+media = renderMedia();
+const cameraPending = media.toggleCamera();
+const microphonePending = media.toggleMicRecording();
+assert.deepEqual(mediaCalls, [{ video: true, audio: false }, { audio: true }]);
+mediaConfig = { vision_primary: { provider: "", model: "" }, asr_primary: { provider: "", model: "" } };
+renderMedia();
+// Even a quick re-enable cannot resurrect an old permission request.
+mediaConfig = { vision_primary: { provider: "p", model: "v" }, asr_primary: { provider: "p", model: "a" } };
+renderMedia();
+let stopped = 0;
+deviceRequests.forEach((request) => request.resolve({ getTracks: () => [{ stop: () => stopped++ }] }));
+await Promise.all([cameraPending, microphonePending]);
+assert.equal(stopped, 2);
+assert.equal(renderMedia().cameraOpen, false);
+assert.equal(renderMedia().micActive, false);
+assert.equal(mediaCalls.length, 2, "late permissions must not start a recorder or call a provider");
+
+// Disabling active devices stops their tracks and discards any recorded content.
+globalThis.window = { setTimeout };
+globalThis.MediaRecorder = class {
+  static isTypeSupported() { return true; }
+  state = "inactive";
+  mimeType = "audio/webm";
+  start() { this.state = "recording"; }
+  stop() { this.state = "inactive"; queueMicrotask(() => this.onstop?.()); }
+};
+media = renderMedia();
+const openCamera = media.toggleCamera();
+const startMic = media.toggleMicRecording();
+let activeStops = 0;
+deviceRequests.slice(2).forEach((request) => request.resolve({ getTracks: () => [{ stop: () => activeStops++ }] }));
+await Promise.all([openCamera, startMic]);
+assert.equal(renderMedia().micActive, true);
+assert.equal(renderMedia().cameraOpen, true);
+mediaConfig = { vision_primary: { provider: "", model: "" }, asr_primary: { provider: "", model: "" } };
+renderMedia();
+await tick();
+assert.ok(activeStops >= 2);
+assert.equal(renderMedia().micActive, false);
+assert.equal(renderMedia().cameraOpen, false);
+assert.ok(mediaCalls.every((call) => typeof call !== "string"), "disabling active media must not send it to any model");
+console.log("Magic Circuit executable regressions passed: source isolation, grouped selection, optional routes, media guards/races, refresh, persistence payloads and rendering.");

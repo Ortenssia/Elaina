@@ -174,7 +174,6 @@ if (!/id="companion-chat-input"/.test(files.chatPanel) || !/name="companion_chat
 }
 
 for (const fieldName of [
-  "`${routeKey}_provider`",
   "`${routeKey}_model`",
   "`${routeKey}_gpt_weight`",
   "`${routeKey}_sovits_weight`",

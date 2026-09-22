@@ -30,6 +30,7 @@ import type {
 } from "../commandBus";
 import type { TtsServiceStatus, TtsModelCatalogEntry, TtsActivationState } from "../tts";
 import type { RouteKey } from "../settingsTypes";
+import type { ModelChoiceGroup } from "./modelRoutePolicy";
 import type {
   CompanionConfig,
   ModelRoute,
@@ -61,6 +62,7 @@ export interface SettingsModelsSection {
   updateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
   routeProviderOptions: (key: RouteKey) => string[];
   routeModelOptions: (key: RouteKey) => string[];
+  routeModelGroups: (key: RouteKey) => ModelChoiceGroup[];
   routeModelWarnings: (key: RouteKey) => Record<string, string>;
   getTtsCatalogEntry: (provider: string) => TtsModelCatalogEntry | undefined;
 }

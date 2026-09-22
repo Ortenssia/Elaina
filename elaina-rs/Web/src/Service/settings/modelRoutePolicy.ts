@@ -5,6 +5,14 @@ export interface ProviderScopedModelRoute {
   streaming_tools?: boolean;
 }
 
+export interface ModelChoiceGroup {
+  provider: string;
+  models: { id: string; warning?: string }[];
+}
+
+export const isModelRouteEnabled = (route?: ProviderScopedModelRoute | null) =>
+  Boolean(route?.provider.trim() && route?.model?.trim());
+
 export const patchProviderScopedModelRoute = <T extends ProviderScopedModelRoute>(
   current: T,
   patch: Partial<T>,

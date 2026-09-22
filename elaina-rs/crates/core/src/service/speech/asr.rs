@@ -69,8 +69,19 @@ impl AsrService {
             .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
     }
 
+    fn enabled_config(&self) -> Result<RuntimeConfig> {
+        let config = self.current_config();
+        if !config.asr_primary.is_enabled() {
+            return Err(crate::AppError::Config(
+                "语音听写未启用，请在魔力回路中选择模型并保存。".into(),
+            ));
+        }
+        Ok(config)
+    }
+
     /// Transcribe raw PCM audio bytes to text.
     pub async fn transcribe_bytes(&self, pcm: &[u8], sample_rate: u32) -> Result<String> {
+        self.enabled_config()?;
         tracing::info!("ASR transcribe_bytes called");
         if pcm.len() < (sample_rate as usize / 4) {
             return Ok(String::new());
@@ -81,6 +92,7 @@ impl AsrService {
 
     /// Transcribe an audio file to text.
     pub async fn transcribe_file(&self, path: &str) -> Result<String> {
+        self.enabled_config()?;
         tracing::info!("ASR transcribe_file: {}", path);
         let bytes = std::fs::read(path)?;
         let ext = std::path::Path::new(path)
@@ -91,7 +103,7 @@ impl AsrService {
     }
 
     async fn transcribe_audio_bytes(&self, bytes: &[u8], ext: &str) -> Result<String> {
-        let config = self.current_config();
+        let config = self.enabled_config()?;
         let route = &config.asr_primary;
         let provider = config.providers.get(&route.provider).ok_or_else(|| {
             crate::AppError::Config(format!("ASR provider {} is not configured", route.provider))
@@ -290,6 +302,31 @@ mod tests {
         config.write().unwrap().asr_primary.model = "asr-hot-model".into();
 
         assert_eq!(service.current_config().asr_primary.model, "asr-hot-model");
+    }
+
+    #[tokio::test]
+    async fn disabled_asr_route_rejects_before_file_or_network_access() {
+        let config = Arc::new(RwLock::new(RuntimeConfig::default()));
+        let service = AsrService::new_shared(config.clone());
+        for (provider, model) in [("", ""), ("configured", " "), (" ", "asr-model")] {
+            let mut route = config.write().unwrap();
+            route.asr_primary.provider = provider.into();
+            route.asr_primary.model = model.into();
+            drop(route);
+            for error in [
+                service
+                    .transcribe_file("nonexistent.wav")
+                    .await
+                    .unwrap_err(),
+                service.transcribe_bytes(&[], 16000).await.unwrap_err(),
+                service
+                    .transcribe_audio_bytes(&[0; 8000], "wav")
+                    .await
+                    .unwrap_err(),
+            ] {
+                assert!(error.to_string().contains("语音听写未启用"));
+            }
+        }
     }
 
     #[test]

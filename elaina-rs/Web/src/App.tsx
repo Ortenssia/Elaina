@@ -233,6 +233,7 @@ function MainWindow() {
   }, []);
 
   const inputMedia = useCompanionInputMedia({
+    runtimeConfig,
     onStopAudio: () => retireCompanionSpeechRef.current("input_media"),
     setStatusText,
     showSystemNotice,

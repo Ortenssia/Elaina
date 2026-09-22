@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { getRandomDialogue, getRandomHoverGreeting, getRandomLongHoverGreeting } from "../dialogues";
 import { commandBus } from "./commandBus";
 import type { RuntimeConfig } from "./tts";
+import { isModelRouteEnabled } from "./settings/modelRoutePolicy";
 import { shouldArmLongHoverGreeting } from "./hoverGreetingPolicy";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 import { getRandomOpening, findAuthoritativeMatch, warmupOpeningPool } from "./openingGenerator";
@@ -276,7 +277,8 @@ export const useCompanionInteractions = ({
       }
       if (!isProactiveDialogueGenerationCurrent(generation)) return;
 
-      const visualEnabled = visualRoastGrant?.granted === true;
+      const visualEnabled = visualRoastGrant?.granted === true
+        && isModelRouteEnabled(runtimeConfig.vision_primary);
       if (visualEnabled) {
         await runVisualRoast(generation);
       } else {

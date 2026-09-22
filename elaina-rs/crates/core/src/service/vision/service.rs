@@ -95,6 +95,11 @@ impl VisionService {
     pub async fn describe(&self, instruction: &str, image_paths: &[String]) -> Result<String> {
         let config = self.current_config();
         let provider = &config.vision_primary;
+        if !provider.is_enabled() {
+            return Err(crate::AppError::Config(
+                "视觉观测未启用，请在魔力回路中选择模型并保存。".into(),
+            ));
+        }
         validate_visual_model(&provider.model)?;
         if let Some(client) = self.clients.get(&provider.provider) {
             client
@@ -149,6 +154,23 @@ mod tests {
             service.current_config().vision_primary.model,
             "vision-hot-model"
         );
+    }
+
+    #[tokio::test]
+    async fn disabled_vision_route_rejects_before_client_or_file_access() {
+        let config = Arc::new(RwLock::new(RuntimeConfig::default()));
+        let service = VisionService::new_shared(HashMap::new(), config.clone());
+        for (provider, model) in [("", ""), ("configured", " "), (" ", "image-model")] {
+            let mut route = config.write().unwrap();
+            route.vision_primary.provider = provider.into();
+            route.vision_primary.model = model.into();
+            drop(route);
+            let error = service
+                .describe("describe", &["nonexistent.png".into()])
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("视觉观测未启用"));
+        }
     }
 }
 

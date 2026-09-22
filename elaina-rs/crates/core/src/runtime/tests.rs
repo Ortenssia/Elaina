@@ -3214,6 +3214,10 @@ fn proactive_visual_roast_grant_default_is_off() {
 #[tokio::test]
 async fn proactive_visual_roast_capture_denied_without_grant() {
     let (runtime, _rx) = test_runtime();
+    let mut config = runtime.current_runtime_config();
+    config.vision_primary.provider = "test-vision".into();
+    config.vision_primary.model = "test-image-model".into();
+    runtime.publish_runtime_config(config);
     let probe = Arc::new(DesktopCaptureProbe::new());
     runtime.registry.register_capability(probe.clone()).unwrap();
 
@@ -3339,6 +3343,10 @@ async fn ui_frontend_dangerous_command_runs_with_matching_grant() {
 #[tokio::test]
 async fn proactive_visual_roast_capture_allowed_with_scoped_grant() {
     let (runtime, _rx) = test_runtime();
+    let mut config = runtime.current_runtime_config();
+    config.vision_primary.provider = "test-vision".into();
+    config.vision_primary.model = "test-image-model".into();
+    runtime.publish_runtime_config(config);
     let probe = Arc::new(DesktopCaptureProbe::new());
     runtime.registry.register_capability(probe.clone()).unwrap();
 
@@ -3371,6 +3379,10 @@ async fn proactive_visual_roast_capture_allowed_with_scoped_grant() {
 #[tokio::test]
 async fn proactive_visual_roast_grant_revoked_immediately() {
     let (runtime, _rx) = test_runtime();
+    let mut config = runtime.current_runtime_config();
+    config.vision_primary.provider = "test-vision".into();
+    config.vision_primary.model = "test-image-model".into();
+    runtime.publish_runtime_config(config);
     let probe = Arc::new(DesktopCaptureProbe::new());
     runtime.registry.register_capability(probe.clone()).unwrap();
 
