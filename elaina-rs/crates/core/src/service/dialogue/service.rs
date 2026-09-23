@@ -4,6 +4,7 @@ use std::sync::{Arc, RwLock, Weak};
 
 use futures::future::BoxFuture;
 use futures::StreamExt;
+use tracing::Instrument;
 
 use crate::domain::expression_resolver::ExpressionResolver;
 use crate::infra::database::json_rp::JsonRpSessionStore;
@@ -999,6 +1000,17 @@ impl DialogueService {
                     tool_schemas,
                     required_first_tool,
                 );
+            tracing::info!(
+                turn_id = %turn_id,
+                phase = "model_request_start",
+                total_elapsed_ms = turn_started.elapsed().as_millis(),
+                streaming_tools = use_streaming_tool_loop,
+                tool_count = tool_schemas.map_or(0, <[_]>::len),
+                system_prompt_bytes = prompt.system_prompt.len(),
+                message_count = messages.len(),
+                model_route = active_model_route.as_deref().unwrap_or("reason_primary"),
+                "Dialogue model request starting"
+            );
 
             let planning_result = if use_streaming_tool_loop {
                 tracing::debug!(
@@ -1025,6 +1037,7 @@ impl DialogueService {
                         &mut on_content,
                         &|| self.is_cancelled(),
                     )
+                    .instrument(tracing::info_span!("dialogue_model_stream", turn_id = %turn_id))
                     .await;
                 drop(on_content);
                 match streaming_result {
@@ -1047,6 +1060,7 @@ impl DialogueService {
                     }
                 }
             } else {
+                let planning_started = std::time::Instant::now();
                 let planning_result = crate::service::dialogue::chat_runner::run_agent_loop(
                     &config,
                     &self.clients,
@@ -1060,6 +1074,14 @@ impl DialogueService {
                     &single_use_tools,
                 )
                 .await?;
+                tracing::info!(
+                    turn_id = %turn_id,
+                    phase = "tool_planning_complete",
+                    elapsed_ms = planning_started.elapsed().as_millis(),
+                    total_elapsed_ms = turn_started.elapsed().as_millis(),
+                    executed_tool_calls = planning_result.executed_tool_calls,
+                    "Dialogue tool planning completed"
+                );
 
                 // Resolve the required-first-tool outcome before the final
                 // request so a degraded proactive turn cannot claim fresh
@@ -1078,6 +1100,7 @@ impl DialogueService {
                     }));
                 }
 
+                let final_request_started = std::time::Instant::now();
                 let mut stream = stream_agent_chat_with_route(
                     &config,
                     &self.clients,
@@ -1086,6 +1109,14 @@ impl DialogueService {
                     active_model_route.as_deref(),
                 )
                 .await?;
+                tracing::info!(
+                    turn_id = %turn_id,
+                    phase = "model_http_headers",
+                    elapsed_ms = final_request_started.elapsed().as_millis(),
+                    total_elapsed_ms = turn_started.elapsed().as_millis(),
+                    "Dialogue final stream headers received"
+                );
+                let mut first_content_logged = false;
                 while let Some(chunk) = stream.next().await {
                     if self.is_cancelled() {
                         stream_emitter.cancel();
@@ -1097,6 +1128,16 @@ impl DialogueService {
                     }
                     match chunk {
                         Ok(text) => {
+                            if !first_content_logged && !text.is_empty() {
+                                first_content_logged = true;
+                                tracing::info!(
+                                    turn_id = %turn_id,
+                                    phase = "first_model_content",
+                                    elapsed_ms = final_request_started.elapsed().as_millis(),
+                                    total_elapsed_ms = turn_started.elapsed().as_millis(),
+                                    "Dialogue first model content received"
+                                );
+                            }
                             let items = parser.push(&text)?;
                             stream_emitter.publish(&items)?;
                         }

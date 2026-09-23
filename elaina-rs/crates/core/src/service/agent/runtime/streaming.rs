@@ -110,6 +110,11 @@ async fn collect_stream_turn(
     on_content: &mut (dyn FnMut(&str) -> Result<()> + Send),
     is_cancelled: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<CompletedStreamTurn> {
+    let headers_received = std::time::Instant::now();
+    let mut first_event_logged = false;
+    let mut first_reasoning_logged = false;
+    let mut first_content_logged = false;
+    let mut first_tool_logged = false;
     let mut disposition = StreamDisposition::Undecided;
     let mut content = String::new();
     let mut reasoning = String::new();
@@ -121,7 +126,16 @@ async fn collect_stream_turn(
             return Err(AppError::Api("Streaming agent turn cancelled".into()));
         }
 
-        match event? {
+        let event = event?;
+        if !first_event_logged {
+            first_event_logged = true;
+            tracing::info!(
+                phase = "model_first_sse_event",
+                since_headers_ms = headers_received.elapsed().as_millis(),
+                "Model stream produced its first event"
+            );
+        }
+        match event {
             ChatStreamEvent::ContentDelta { choice_index, text } => {
                 if choice_index != 0 {
                     return Err(protocol_error(format!(
@@ -130,6 +144,14 @@ async fn collect_stream_turn(
                 }
                 if text.is_empty() {
                     continue;
+                }
+                if !first_content_logged {
+                    first_content_logged = true;
+                    tracing::info!(
+                        phase = "first_model_content",
+                        since_headers_ms = headers_received.elapsed().as_millis(),
+                        "Model stream produced its first visible content"
+                    );
                 }
                 if disposition == StreamDisposition::ToolCalls {
                     return Err(protocol_error(
@@ -145,6 +167,14 @@ async fn collect_stream_turn(
                     return Err(protocol_error(format!(
                         "only choice 0 is supported, got {choice_index}"
                     )));
+                }
+                if !first_reasoning_logged {
+                    first_reasoning_logged = true;
+                    tracing::info!(
+                        phase = "model_first_reasoning",
+                        since_headers_ms = headers_received.elapsed().as_millis(),
+                        "Model stream produced a hidden reasoning event"
+                    );
                 }
                 reasoning.push_str(&text);
             }
@@ -164,6 +194,14 @@ async fn collect_stream_turn(
                     return Err(protocol_error(
                         "provider emitted tool-call deltas after visible content",
                     ));
+                }
+                if !first_tool_logged {
+                    first_tool_logged = true;
+                    tracing::info!(
+                        phase = "model_first_tool_call",
+                        since_headers_ms = headers_received.elapsed().as_millis(),
+                        "Model stream produced a tool-call event"
+                    );
                 }
                 disposition = StreamDisposition::ToolCalls;
                 let partial = tool_calls.entry(tool_index).or_default();
@@ -192,6 +230,14 @@ async fn collect_stream_turn(
 
     let finish_reason = finish_reason.ok_or_else(|| protocol_error("missing finish reason"))?;
     let tool_calls = finalize_tool_calls(tool_calls)?;
+    tracing::info!(
+        phase = "model_stream_events_complete",
+        since_headers_ms = headers_received.elapsed().as_millis(),
+        reasoning_seen = first_reasoning_logged,
+        tool_call_seen = first_tool_logged,
+        content_seen = first_content_logged,
+        "Model stream events completed"
+    );
 
     match disposition {
         StreamDisposition::ToolCalls if finish_reason != "tool_calls" => Err(protocol_error(
@@ -259,6 +305,7 @@ impl AgentRuntime {
             ))
         })?;
 
+        let mut request_index = 0usize;
         loop {
             if is_cancelled() {
                 return Err(AppError::Api("Streaming agent turn cancelled".into()));
@@ -274,6 +321,17 @@ impl AgentRuntime {
                 None
             };
 
+            request_index += 1;
+            let request_started = std::time::Instant::now();
+            tracing::info!(
+                phase = "model_http_request_start",
+                request_index,
+                provider = %route.provider,
+                model = %route.model,
+                tool_count = request_tools.map_or(0, <[_]>::len),
+                thinking_mode = route.effective_thinking_mode().unwrap_or("provider_default"),
+                "Model HTTP stream request starting"
+            );
             let stream = client
                 .chat_agent_event_stream_with_tools_and_thinking(
                     &route.model,
@@ -284,6 +342,12 @@ impl AgentRuntime {
                     route.effective_thinking_mode(),
                 )
                 .await?;
+            tracing::info!(
+                phase = "model_http_headers",
+                request_index,
+                elapsed_ms = request_started.elapsed().as_millis(),
+                "Model HTTP stream headers received"
+            );
             let turn = collect_stream_turn(stream, on_content, is_cancelled).await?;
 
             if turn.tool_calls.is_empty() {
