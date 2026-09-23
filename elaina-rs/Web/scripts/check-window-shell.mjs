@@ -15,6 +15,12 @@ const defaultCapability = JSON.parse(
     "utf8",
   ),
 );
+const mainControlsCapability = JSON.parse(
+  readFileSync(
+    join(webRoot, "..", "crates", "tauri", "capabilities", "main-window-controls.json"),
+    "utf8",
+  ),
+);
 
 const files = {
   app: src("App.tsx"),
@@ -28,6 +34,7 @@ const files = {
   stageBinding: src("Service", "useCompanionStageBinding.ts"),
   presentation: src("Service", "useCompanionPresentation.ts"),
   windowShell: src("Service", "useWindowShell.ts"),
+  windowControls: src("UI", "WindowControls.tsx"),
   windowManager: tauri("window_manager.rs"),
 };
 
@@ -194,6 +201,28 @@ if (/showSettings:\s*isFullScreenOverlay/.test(files.stageBinding)) {
 
 if (!/isFullScreenOverlay:\s*showSettings\s*\|\|\s*showPlatform\s*\|\|\s*loadingVisible/.test(files.app)) {
   violations.push("Main overlay hit-region expression changed; review window state separation");
+}
+
+if (/windowSizePref:\s*runtimeConfig\?\.companion\.window_size\s*\?\?\s*"desktop_overlay"/.test(files.app)
+  || !/if\s*\(!windowSizePref\)\s*return/.test(files.windowShell)) {
+  violations.push("main window must not expand to desktop_overlay before runtime config loads");
+}
+
+if (!/<WindowControls onQuit=\{windowShell\.quitApp\}/.test(files.app)
+  || !/useRegisterHitRegion\("main_window_controls",\s*true,\s*getHitRegions\)/.test(files.windowControls)) {
+  violations.push("main window controls must stay mounted and register an interactive hit region");
+}
+
+if (!/appWindow\.minimize\(\)/.test(files.windowControls)
+  || !/appWindow\.toggleMaximize\(\)/.test(files.windowControls)
+  || !/onClick=\{onQuit\}/.test(files.windowControls)) {
+  violations.push("main window minimize, maximize/restore, and quit buttons must be wired");
+}
+
+if (JSON.stringify(mainControlsCapability.windows) !== JSON.stringify(["main"])
+  || !["core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-is-maximized"]
+    .every((permission) => mainControlsCapability.permissions.includes(permission))) {
+  violations.push("main window controls require scoped Tauri minimize/maximize permissions");
 }
 
 if (

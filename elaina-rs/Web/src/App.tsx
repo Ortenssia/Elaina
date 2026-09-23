@@ -4,6 +4,7 @@ import CompanionStage from "./UI/CompanionStage";
 import DialoguePlatform from "./UI/DialoguePlatform";
 import SettingsPanel from "./UI/SettingsPanel";
 import LoadingScreen from "./UI/LoadingScreen";
+import WindowControls from "./UI/WindowControls";
 import { installAudioGestureUnlock, type AudioStopReason } from "./Service/audio";
 import { useSettingsController } from "./Service/useSettingsController";
 import { useRuntimeBootstrap } from "./Service/useRuntimeBootstrap";
@@ -216,7 +217,7 @@ function MainWindow() {
     alwaysOnTop: runtimeConfig?.companion.always_on_top ?? true,
     audio: companionAudio,
     setStatusText,
-    windowSizePref: runtimeConfig?.companion.window_size ?? "desktop_overlay",
+    windowSizePref: runtimeConfig?.companion.window_size,
   });
   const { platformWindowResolved, showPlatform } = windowShell;
 
@@ -566,6 +567,7 @@ function MainWindow() {
         model={companionStage.model}
         refs={companionStage.refs}
       />
+      <WindowControls onQuit={windowShell.quitApp} />
     </div>
   );
 }

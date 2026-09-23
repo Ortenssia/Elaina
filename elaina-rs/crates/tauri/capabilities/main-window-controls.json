@@ -1,0 +1,10 @@
+{
+  "identifier": "main-window-controls",
+  "description": "Main companion window minimize and maximize controls",
+  "windows": ["main"],
+  "permissions": [
+    "core:window:allow-minimize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-toggle-maximize"
+  ]
+}

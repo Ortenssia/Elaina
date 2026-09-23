@@ -23,7 +23,7 @@ export const useWindowShell = ({
   alwaysOnTop = true,
   audio,
   setStatusText,
-  windowSizePref = "desktop_overlay",
+  windowSizePref,
 }: UseWindowShellParams) => {
   const platformWindow = useManagedWindowController("platform");
 
@@ -41,30 +41,35 @@ export const useWindowShell = ({
   };
 
   useEffect(() => {
+    // Tauri already created the configured initial viewport. Waiting for the
+    // runtime preference avoids a provisional monitor-sized overlay flash.
+    if (!windowSizePref) return;
     const adjustWindow = async () => {
       try {
-        if (windowSizePref === "desktop_overlay") {
-          const monitor = (await currentMonitor()) ?? (await primaryMonitor());
-          if (monitor) {
-            const size = monitor.workArea.size.toLogical(monitor.scaleFactor);
-            const position = monitor.workArea.position.toLogical(monitor.scaleFactor);
-            await appWindow.setPosition(position);
-            await appWindow.setSize(size);
+        if (!(await appWindow.isMaximized())) {
+          if (windowSizePref === "desktop_overlay") {
+            const monitor = (await currentMonitor()) ?? (await primaryMonitor());
+            if (monitor) {
+              const size = monitor.workArea.size.toLogical(monitor.scaleFactor);
+              const position = monitor.workArea.position.toLogical(monitor.scaleFactor);
+              await appWindow.setPosition(position);
+              await appWindow.setSize(size);
+            }
+          } else {
+            let width = 850;
+            let height = 650;
+            if (windowSizePref === "800x600") {
+              width = 800;
+              height = 600;
+            } else if (windowSizePref === "900x675") {
+              width = 900;
+              height = 675;
+            } else if (windowSizePref === "1000x750") {
+              width = 1000;
+              height = 750;
+            }
+            await appWindow.setSize(new LogicalSize(width, height));
           }
-        } else {
-          let width = 850;
-          let height = 650;
-          if (windowSizePref === "800x600") {
-            width = 800;
-            height = 600;
-          } else if (windowSizePref === "900x675") {
-            width = 900;
-            height = 675;
-          } else if (windowSizePref === "1000x750") {
-            width = 1000;
-            height = 750;
-          }
-          await appWindow.setSize(new LogicalSize(width, height));
         }
         await appWindow.setAlwaysOnTop(alwaysOnTop);
 
