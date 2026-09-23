@@ -3,7 +3,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commandBus, type HitZoneDescriptor } from "../Service/commandBus";
-import { MascotLayout, drawMoodOverlays, drawProceduralMouth } from "./MascotCanvas/MascotDrawing";
+import { MascotLayout, drawMoodOverlays, drawProceduralMouth, drawRestingMouth } from "./MascotCanvas/MascotDrawing";
 import { useMascotMotion } from "./MascotCanvas/MotionController";
 import { RenderedLayer, triggerPartAtClientPoint } from "./MascotCanvas/HitTestController";
 import { syncRenderObject } from "../Renderer/RenderObjectSync";
@@ -199,10 +199,13 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
       return {
         layer,
         isHair,
+        isFrontHair: nameLower.includes("front hair") || nameLower.includes("fronthair") || nameLower.includes("前发"),
         isBodyLayer,
         isHeadLayer: isHeadKeyword || isHair,
         isMouth: nameLower.includes("mouth") || nameLower.includes("嘴"),
         isEyebrow: nameLower.includes("eyebrow") || nameLower.includes("眉"),
+        isIris: nameLower.includes("irides") || nameLower.includes("iris") || nameLower.includes("瞳"),
+        isLeft: nameLower.endsWith("-l") || nameLower.endsWith("_l") || nameLower.includes("左"),
         isEye:
           (nameLower.includes("eyelash")
             || nameLower.includes("irides")
@@ -220,6 +223,8 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
         blendMode: canvasBlendMode(layer.blend_mode),
       };
     });
+    const faceLayer = preparedLayers.find((prepared) => prepared.isExactFace)?.layer;
+    const faceHeight = faceLayer?.height ?? 140;
 
     const characterBounds = visibleLayers.reduce(
       (bounds, layer) => ({
@@ -289,10 +294,13 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
         const {
           layer,
           isHair,
+          isFrontHair,
           isBodyLayer,
           isHeadLayer,
           isMouth,
           isEyebrow,
+          isIris,
+          isLeft,
           isEye,
           isExactFace,
           isFaceCandidate,
@@ -330,27 +338,17 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
         }
 
         if (isEyebrow) {
-          let eyebrowOffset = -motion.mouthVisual * 0.35;
-          if (["Happy", "Teasing", "Proud"].includes(mood)) {
-            eyebrowOffset = -1.2 - motion.mouthVisual * 0.8;
-          } else if (mood === "Angry") {
-            eyebrowOffset = 1.0;
-          } else if (["Sulking", "Sad", "Depressed"].includes(mood)) {
-            eyebrowOffset = 1.4;
-          }
-          dy += eyebrowOffset * scale;
+          dy += (isLeft ? motion.expression.browLeftY : motion.expression.browRightY) * faceHeight * scale;
         }
 
         if (isEye) {
-          let moodSquint = 1.0;
-          if (["Happy", "Teasing", "Proud"].includes(mood)) {
-            moodSquint = 0.94;
-          } else if (["Sulking", "Sad", "Depressed"].includes(mood)) {
-            moodSquint = 0.90;
-          }
           const centerY = dy + dh / 2;
-          dh = dh * motion.blinkScaleY * moodSquint;
+          dh *= motion.blinkScaleY * (isLeft ? motion.expression.eyeLeftOpen : motion.expression.eyeRightOpen);
           dy = centerY - dh / 2;
+          if (isIris) {
+            dx += motion.gaze.x * Math.min(dw * 0.075, 2.2 * scale);
+            dy += motion.gaze.y * Math.min(dh * 0.07, 1.2 * scale);
+          }
         }
 
         if (isMouth) {
@@ -371,32 +369,57 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
         ctx.globalAlpha = opacity;
         ctx.globalCompositeOperation = blendMode;
         if (isHair) {
-          const headSway = -motion.tilt.x * 0.0018;
-          const motionSway = -motion.headX * 0.008;
-          const shx = 0.03 * Math.sin(now * 2.5) + 0.01 * Math.sin(now * 6.0) + headSway + motionSway;
+          const headSway = -motion.tilt.x * (isFrontHair ? 0.0005 : 0.0008);
+          const motionSway = -motion.headX * (isFrontHair ? 0.002 : 0.003);
+          const shx = (isFrontHair ? 0.009 : 0.015) * Math.sin(now * (isFrontHair ? 1.6 : 1.25)) + headSway + motionSway;
           const anchorX = dx + dw / 2;
           const anchorY = dy;
           ctx.translate(anchorX, anchorY);
           ctx.transform(1, 0, shx, 1, 0, 0); // shear X
           ctx.translate(-anchorX, -anchorY);
         }
+        if (isEyebrow) {
+          const tilt = isLeft ? motion.expression.browLeftTilt : motion.expression.browRightTilt;
+          ctx.translate(dx + dw / 2, dy + dh / 2);
+          ctx.rotate(tilt);
+          ctx.translate(-(dx + dw / 2), -(dy + dh / 2));
+        }
 
         if (isMouth) {
           const openVal = motion.mouthVisual;
           if (openVal < 0.15) {
             ctx.save();
-            ctx.globalAlpha = 1.0 - (openVal / 0.15);
+            ctx.globalAlpha = opacity * (1.0 - openVal / 0.15) * (1 - motion.expression.mouthMix);
             ctx.drawImage(img, dx, dy, dw, dh);
+            ctx.restore();
+          }
+          if (openVal < 0.15 && motion.expression.mouthMix > 0.01) {
+            ctx.save();
+            ctx.globalAlpha = opacity * (1.0 - openVal / 0.15) * motion.expression.mouthMix;
+            drawRestingMouth(ctx, mouthBounds ?? [dx, dy, dw, dh], faceBounds, motion.expression);
             ctx.restore();
           }
           if (openVal > 0.05) {
             ctx.save();
-            ctx.globalAlpha = openVal < 0.15 ? (openVal - 0.05) / 0.10 : 1.0;
+            ctx.globalAlpha = opacity * (openVal < 0.15 ? (openVal - 0.05) / 0.10 : 1.0);
             drawProceduralMouth(ctx, mouthBounds ?? [dx, dy, dw, dh], faceBounds, openVal, mood);
             ctx.restore();
           }
         } else {
           ctx.drawImage(img, dx, dy, dw, dh);
+          if (isIris && motion.blinkScaleY < 0.6) {
+            const closed = Math.min(1, (0.6 - motion.blinkScaleY) / 0.4);
+            const eyeCenterX = dx + dw / 2;
+            const eyeCenterY = dy + dh / 2;
+            const halfWidth = dw * 0.8;
+            ctx.strokeStyle = `rgba(88, 62, 82, ${closed * 0.85})`;
+            ctx.lineWidth = Math.max(1, faceHeight * scale * 0.009);
+            ctx.lineCap = "round";
+            ctx.beginPath();
+            ctx.moveTo(eyeCenterX - halfWidth, eyeCenterY);
+            ctx.quadraticCurveTo(eyeCenterX, eyeCenterY + faceHeight * scale * 0.012, eyeCenterX + halfWidth, eyeCenterY);
+            ctx.stroke();
+          }
         }
         ctx.restore();
       });

@@ -1,3 +1,5 @@
+import type { ExpressionPose } from "./MotionController";
+
 interface Layer {
   name: string;
   filename: string;
@@ -157,6 +159,43 @@ export function drawMoodOverlays(
     ctx.lineTo(sx + lineSpacing, sy + sh);
     ctx.stroke();
 
+    ctx.restore();
+  }
+}
+
+export function drawRestingMouth(
+  ctx: CanvasRenderingContext2D,
+  mouthBounds: [number, number, number, number],
+  faceBounds: [number, number, number, number] | null,
+  pose: ExpressionPose,
+) {
+  const [mx, my, mw, mh] = mouthBounds;
+  const faceWidth = faceBounds?.[2] ?? mw * 5;
+  const faceHeight = faceBounds?.[3] ?? mh * 11;
+  const cx = mx + mw / 2;
+  const cy = my + mh / 2;
+  const width = Math.min(Math.max(faceWidth * 0.17, mw * 0.65), faceWidth * 0.23) * pose.mouthWidth;
+  const curve = pose.mouthCurve * faceHeight * 0.035;
+  const round = Math.max(0, Math.min(1, pose.mouthRound));
+
+  ctx.save();
+  ctx.strokeStyle = "rgba(104, 54, 73, 0.95)";
+  ctx.lineWidth = Math.max(1, faceWidth * 0.012);
+  ctx.lineCap = "round";
+  ctx.globalAlpha *= 1 - round;
+  ctx.beginPath();
+  ctx.moveTo(cx - width / 2, cy);
+  ctx.quadraticCurveTo(cx, cy + curve, cx + width / 2, cy);
+  ctx.stroke();
+  ctx.restore();
+
+  if (round > 0.01) {
+    ctx.save();
+    ctx.globalAlpha *= round;
+    ctx.fillStyle = "rgba(122, 58, 79, 0.92)";
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, Math.max(1.2, width * 0.16), Math.max(1.6, faceHeight * 0.023), 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
   }
 }
