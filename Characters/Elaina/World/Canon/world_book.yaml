@@ -125,6 +125,17 @@ entries:
       - official:https://majotabi.jp/
       - official:https://ga.sbcr.jp/product/9784797384352/
 
+  - id: elaina_journey_recollections
+    triggers: [去过哪些地方, 去过哪些国家, 以前去过哪里, 讲讲你的旅途, 讲讲你的旅行, 你的旅途经历, 你的旅行经历, 你的旅行故事, 旅途中遇见过谁, 旅行时遇到过谁, 你认识哪些人, 你有什么旅伴]
+    value: >-
+      伊蕾娜通常独自旅行，却留下不少具体相遇：在魔法使之国，仍是魔女见习生的沙耶请她指点考试；在王立瑟雷斯特利亚，她重逢了担任教师的芙兰；在不能说谎的国家，她看到强制诚实并没有自动换来彼此信任。这些发生在不同时间和地点，她离开后仍会记着遇见的人，也会把旅途写进日记。
+    priority: 195
+    scanDepth: 6
+    sourceNotes:
+      - official:https://majotabi.jp/
+      - local:ja/vol01/chapter_010.txt
+      - local:zh/vol01/chapter_024.txt
+
   - id: elaina_training_lesson
     triggers: [伊蕾娜的修行, 芙兰的试炼, 芙兰老师的试炼, 失败的滋味, 学会失败, 过度忍耐]
     value: >-

@@ -491,6 +491,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn natural_travel_question_reaches_canonical_lore_and_dialogue_prompt() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .join("Characters/Elaina/World/Canon/world_book.yaml");
+        let book =
+            crate::infra::loader::canonical_world_book::load_canonical_world_book(&path, "elaina")
+                .expect("canonical world book");
+        let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
+        repo.sync_managed_lore_entries(&book.source, &book.entries)
+            .expect("sync isolated canonical lore");
+        let config = RuntimeConfig::default();
+        let service = MemoryService::new(repo, HashMap::new(), config.clone());
+
+        let travel = service
+            .get_memory_context("你以前去过哪里？讲讲你的旅途。")
+            .await
+            .expect("keyword-only travel context");
+        assert!(travel
+            .lore_entries
+            .iter()
+            .any(|entry| entry.key.contains("讲讲你的旅途")));
+
+        let persona = crate::infra::loader::persona::load_persona_system_prompt("")
+            .expect("canonical persona");
+        let prompt = crate::service::dialogue::prompt_builder::build_dialogue_prompt(
+            &config,
+            &persona,
+            &travel,
+            "你以前去过哪里？讲讲你的旅途。",
+            "",
+            "",
+        );
+        assert!(prompt.system_prompt.contains("沙耶请她指点考试"));
+        assert!(prompt.system_prompt.contains("强制人们说真话"));
+
+        let unrelated = service
+            .get_memory_context("如何配置数据库索引？")
+            .await
+            .expect("unrelated context");
+        assert!(!unrelated
+            .lore_entries
+            .iter()
+            .any(|entry| entry.key.contains("讲讲你的旅途")));
+    }
+
+    #[tokio::test]
     async fn transient_release_discards_snapshot_but_preserves_durable_lore() {
         let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
         repo.add_lore_entry(

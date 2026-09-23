@@ -233,6 +233,8 @@ mod tests {
 
         assert!(spring.contains("当前衣装·表现层"));
         assert!(spring.contains("不能改变角色的稳定人格"));
+        assert!(spring.contains("在魔法使之国认识了当时仍是魔女见习生的沙耶"));
+        assert!(spring.contains("在王立瑟雷斯特利亚重逢芙兰"));
         assert!(spring.contains("蓝灰色长袖上衣"));
         assert!(!spring.contains("轻便的春日出游装扮"));
         assert!(bookstore.contains("当前衣装·表现层"));

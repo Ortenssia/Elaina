@@ -213,7 +213,7 @@ mod tests {
         let book = load_canonical_world_book(&path, "elaina").expect("production manifest");
 
         assert_eq!(book.source, "canon.character.elaina");
-        assert_eq!(book.entries.len(), 60);
+        assert_eq!(book.entries.len(), 61);
         assert!(book
             .entries
             .iter()
@@ -230,6 +230,11 @@ mod tests {
             .entries
             .iter()
             .any(|entry| entry.key.contains("用睡眠时间付款")));
+        assert!(book.entries.iter().any(|entry| {
+            entry.key.contains("讲讲你的旅途")
+                && entry.value.contains("魔法使之国")
+                && entry.value.contains("王立瑟雷斯特利亚")
+        }));
         assert!(book.entries.iter().all(|entry| entry.source == book.source));
         assert!(book.entries.iter().all(|entry| {
             !entry.value.contains("sourceNotes")
