@@ -1264,3 +1264,84 @@ Remaining risks/follow-up:
   requests a release build.
 
 Commit: `fix(voice): preserve incremental speech identity`.
+
+## 2026-09-23 Companion Speech Ownership And Audible Status Repair
+
+Scope:
+
+- Eliminate duplicate synthesis when dialogue completion and incremental speech events arrive in either order, including a long gap between streamed beats.
+- Make the speaking badge reflect actual playback; report playback failure and avoid treating a suspended audio context as successful start.
+- Correct the dialogue language template's stale RP schema reference for companion turns.
+
+Affected surfaces:
+
+- `Web/src/Service/useCompanionEventBridge.ts`, `Web/src/App.tsx`, `Web/src/Service/speechPlaybackLifecycle.ts`, and `Web/src/Service/audio.ts`.
+- Focused executable frontend regression checks and `Config/prompts/dialogue.yaml`.
+- The media routing build gate, whose active-config snapshot assertion conflicts with selectable and disabled vision/ASR routes.
+
+Path/OS compatibility check:
+
+- No new filesystem paths, protocol payloads, persistence fields, or platform-specific behavior. The browser audio-context check applies to all supported WebView engines.
+
+Implementation steps:
+
+1. Keep a turn-level backend speech ownership flag and clear the dialogue idle timer on stream completion and matching speech start. An idle timeout may expose existing text but must never dispatch another speech request.
+2. Move visible speaking state to confirmed audio start; return to synthesizing during incremental gaps and surface playback errors without suppressing text.
+3. Await audio-context resume, fail with a meaningful error when it remains suspended, and correct the prompt template's schema reference.
+4. Add executable event-order, silent-playback, and prompt-contract regression cases.
+
+Verification:
+
+- `npm --prefix elaina-rs/Web run check:speech-lifecycle`
+- `npm --prefix elaina-rs/Web run build`
+- `cargo build -p elaina-tauri` in `elaina-rs` (debug)
+- Focused deterministic event and audio harness; background-silent exact-artifact lifecycle smoke; `git diff --check`.
+
+Real-run plan:
+
+- Run the rebuilt debug executable hidden with the repository root as its working directory and verify process readiness and shutdown. Deterministic event/audio harnesses will cover timing and output-state behavior that a background process cannot audibly prove.
+
+Startup sync plan:
+
+- After successful debug build and verification, sync the verified debug executable to repository `Startup/` and compare hashes. Do not produce a release artifact.
+
+Rollback/follow-up risks:
+
+- Audio-device output cannot be judged by a background-silent run. A suspended WebView audio context will now produce a visible failure and retain the text rather than claiming speech started.
+- Preserve the existing legacy voice-text path when the backend does not start streamed speech.
+
+Changed:
+
+- The frontend no longer issues speech from an idle timer. Dialogue completion and incremental speech events now retain one turn owner regardless of delivery order, while the legacy validated voice-text outcome still dispatches once.
+- The speaking badge follows actual media `playing` events. Buffering and gaps between segments return it to synthesis; an unavailable or interrupted audio context and stalled media produce a visible playback failure while preserving text.
+- A user gesture creates and unlocks the shared audio context before delayed TTS. The companion prompt template now delegates schema selection to the active surface contract.
+- The media routing build gate no longer requires the user's active vision and ASR routes to be fixed Qwen snapshots; capability checks and the obsolete-provider guard remain.
+- A deterministic event/audio harness covers both event orders, the eight-second idle gap, legacy voice fallback, missing and late outcomes, full-WAV and incremental playback states, audio-context suspension, gesture unlock, and startup/stall timeouts.
+
+Verified:
+
+- `npm --prefix elaina-rs/Web run build`: passed, including the speech lifecycle, model catalog, media routing, protocol, release, and compatibility gates.
+- `cargo test -p elaina-core infra::loader::dialogue_prompts::tests -- --nocapture`: 12 passed; the updated prompt YAML is embedded and valid.
+- `cargo build -p elaina-tauri`: debug build passed.
+- `git diff --check`: passed; Git emitted line-ending conversion notices only.
+
+Real-run result:
+
+- Windows 11 background-silent exact debug executable launch from the repository root: process remained alive after 18 seconds and emitted no stderr. The process was then stopped by its recorded PID.
+- The event/audio harness proves event-order and status behavior with deterministic clocks. Background evidence cannot prove audible output on the user's device.
+
+Startup sync result:
+
+- Copied the final verified debug executable to repository `Startup/elaina-tauri-debug.exe`; source and destination SHA-256 both equal `DB877B2B4F8A30675A49EF5D5ED25747D7D5522262CB34DAFC587CE2200A63B8`.
+- The release executable was not built or replaced.
+
+Problems encountered:
+
+- The first frontend build exposed a pre-existing media-routing gate that assumed fixed active Qwen models. The user's now-optional model routes invalidated that assumption; the gate was corrected and the full build passed.
+- Audible device-level output is not observable in the required background-silent acceptance route.
+
+Remaining risks/follow-up:
+
+- A muted or disconnected physical output device cannot be inferred from WebView media events; the new playback error path covers software-visible failures, while physical audibility remains unverified.
+
+Commit: `fix(voice): prevent duplicate speech and false playback status`.

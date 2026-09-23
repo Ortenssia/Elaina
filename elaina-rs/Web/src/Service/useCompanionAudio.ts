@@ -32,6 +32,7 @@ export interface CompanionAudioPlaybackCallbacks {
   speechId?: string;
   onCompleted?: () => void;
   onStarted?: () => void;
+  onBuffering?: () => void;
   onTimeUpdate?: (currentTime: number, duration: number) => void;
   onFailed?: (error: unknown) => void;
   onStopped?: (reason: AudioStopReason) => void;
@@ -132,50 +133,64 @@ export const useCompanionAudio = () => {
     activePlaybackRef.current = playbackOwner;
     speechOwnerRef.current = playbackOwner;
     const playbackGeneration = ++playbackGenerationRef.current;
-    activeAudioRef.current = playAudioWithLipSync(
-      next.wavPath,
-      (volume) => mouthSignal.publish(volume),
-      (result) => {
-        const ownsPlaybackSlot = playbackGenerationRef.current === playbackGeneration;
-        if (ownsPlaybackSlot) {
-          activeAudioRef.current = null;
-          activePlaybackRef.current = null;
-          setAudioActive(false);
-          mouthSignal.reset();
-        }
-        if (result.status === "completed") {
-          transitionSpeechPlayback("playback_completed");
-          next.callbacks.onCompleted?.();
-        } else if (result.status === "failed") {
-          transitionSpeechPlayback("playback_failed");
-          next.callbacks.onFailed?.(result.error);
-        } else {
-          transitionSpeechPlayback("playback_stopped");
-          next.callbacks.onStopped?.(result.reason);
-        }
-        if (!ownsPlaybackSlot) return;
-        const pauseAfterMs = Math.max(0, Math.min(1500, next.callbacks.pauseAfterMs ?? 0));
-        if (result.status === "completed" && pauseAfterMs > 0) {
-          queueAdvanceTimerRef.current = window.setTimeout(() => {
-            queueAdvanceTimerRef.current = null;
+    try {
+      activeAudioRef.current = playAudioWithLipSync(
+        next.wavPath,
+        (volume) => mouthSignal.publish(volume),
+        (result) => {
+          const ownsPlaybackSlot = playbackGenerationRef.current === playbackGeneration;
+          if (ownsPlaybackSlot) {
+            activeAudioRef.current = null;
+            activePlaybackRef.current = null;
+            setAudioActive(false);
+            mouthSignal.reset();
+          }
+          if (result.status === "completed") {
+            transitionSpeechPlayback("playback_completed");
+            next.callbacks.onCompleted?.();
+          } else if (result.status === "failed") {
+            transitionSpeechPlayback("playback_failed");
+            next.callbacks.onFailed?.(result.error);
+          } else {
+            transitionSpeechPlayback("playback_stopped");
+            next.callbacks.onStopped?.(result.reason);
+          }
+          if (!ownsPlaybackSlot) return;
+          const pauseAfterMs = Math.max(0, Math.min(1500, next.callbacks.pauseAfterMs ?? 0));
+          if (result.status === "completed" && pauseAfterMs > 0) {
+            queueAdvanceTimerRef.current = window.setTimeout(() => {
+              queueAdvanceTimerRef.current = null;
+              processQueue();
+            }, pauseAfterMs);
+          } else {
             processQueue();
-          }, pauseAfterMs);
-        } else {
-          processQueue();
-        }
-      },
-      () => {
-        transitionSpeechPlayback("audio_started");
-        next.callbacks.onStarted?.();
-      },
-      (currentTime, duration) => {
-        if (activePlaybackRef.current) {
-          activePlaybackRef.current.elapsedSeconds = currentTime;
-          activePlaybackRef.current.durationSeconds = duration;
-        }
-        next.callbacks.onTimeUpdate?.(currentTime, duration);
-      },
-    );
+          }
+        },
+        () => {
+          transitionSpeechPlayback("audio_started");
+          next.callbacks.onStarted?.();
+        },
+        (currentTime, duration) => {
+          if (activePlaybackRef.current) {
+            activePlaybackRef.current.elapsedSeconds = currentTime;
+            activePlaybackRef.current.durationSeconds = duration;
+          }
+          next.callbacks.onTimeUpdate?.(currentTime, duration);
+        },
+        () => {
+          transitionSpeechPlayback("audio_buffering");
+          next.callbacks.onBuffering?.();
+        },
+      );
+    } catch (error) {
+      activeAudioRef.current = null;
+      activePlaybackRef.current = null;
+      setAudioActive(false);
+      mouthSignal.reset();
+      transitionSpeechPlayback("playback_failed");
+      next.callbacks.onFailed?.(error);
+      processQueue();
+    }
   }, [mouthSignal, ownsPlaybackEntry, transitionSpeechPlayback]);
 
   const stopAudio = useCallback((

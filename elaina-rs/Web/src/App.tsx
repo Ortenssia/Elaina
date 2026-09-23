@@ -318,8 +318,12 @@ function MainWindow() {
     }
   };
 
-  const scheduleDialogueIdleFinish = (durationMs: number = 2800) => {
-    dialogueStream.scheduleIdleFinish(() => finishDialogueTurn(true), durationMs);
+  const scheduleDialogueIdleFinish = (durationMs: number = 2800, revealOnly: boolean = false) => {
+    dialogueStream.scheduleIdleFinish(() => {
+      // An idle timer may expose text or close a stalled turn, but never starts TTS.
+      if (revealOnly) dialogueStream.revealFullText();
+      else finishDialogueTurn(false);
+    }, durationMs);
   };
 
   const companionChat = useCompanionChatController({

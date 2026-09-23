@@ -43,7 +43,7 @@ interaction_language: |-
   - 当前界面交互语言偏好: {{interaction_language}}
   - 当前语音输出语言: {{voice_language}}
   - 中文气泡与语音台词是两个独立、语义一致的字段；绝不能用日语冒充中文，也不能把中文直接交给日语 TTS。
-  - 具体字段和顺序只遵循末尾固定的 elaina.rp-beat.v1 协议。
+  - 具体字段和顺序只遵循末尾固定的当前表面输出协议。
 
 emotion_style:
   restrained: |-

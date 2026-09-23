@@ -99,12 +99,6 @@ if (existsSync(activeConfigPath)) {
   if (/speechapi/i.test(activeConfig)) {
     throw new Error("active Config/setting.yaml still contains SpeechAPI");
   }
-  if (!activeConfig.includes("qwen3.7-max-2026-06-08")) {
-    throw new Error("active vision route is not using the visual-capable Qwen3.7 Max snapshot");
-  }
-  if (!activeConfig.includes("qwen3-asr-flash")) {
-    throw new Error("active ASR route is not using qwen3-asr-flash");
-  }
 }
 
 if (!existsSync(join(rustRoot, "Web", "src", "Service", "managedWindows.ts"))) {

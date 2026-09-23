@@ -129,7 +129,7 @@ let settleBeforeCommit = createIncrementalSpeechBatchState();
 settleBeforeCommit = advanceIncremental(settleBeforeCommit, "segment_queued");
 settleBeforeCommit = advanceIncremental(settleBeforeCommit, "playback_started");
 settleBeforeCommit = advanceIncremental(settleBeforeCommit, "segment_settled");
-assert.equal(incrementalSpeechVisibleStatus(settleBeforeCommit), "speaking");
+assert.equal(incrementalSpeechVisibleStatus(settleBeforeCommit), "synthesizing");
 settleBeforeCommit = advanceIncremental(settleBeforeCommit, "committed");
 assert.equal(incrementalSpeechVisibleStatus(settleBeforeCommit), "ready");
 
@@ -143,7 +143,7 @@ disabledWithQueuedSegments = advanceIncremental(disabledWithQueuedSegments, "seg
 disabledWithQueuedSegments = advanceIncremental(disabledWithQueuedSegments, "playback_started");
 disabledWithQueuedSegments = advanceIncremental(disabledWithQueuedSegments, "committed");
 disabledWithQueuedSegments = advanceIncremental(disabledWithQueuedSegments, "segment_settled");
-assert.equal(incrementalSpeechVisibleStatus(disabledWithQueuedSegments), "speaking");
+assert.equal(incrementalSpeechVisibleStatus(disabledWithQueuedSegments), "synthesizing");
 disabledWithQueuedSegments = advanceIncremental(disabledWithQueuedSegments, "segment_settled");
 assert.equal(incrementalSpeechVisibleStatus(disabledWithQueuedSegments), "ready");
 

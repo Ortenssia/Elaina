@@ -19,6 +19,8 @@ export type AudioPlaybackResult =
   | { status: "failed"; error: unknown };
 
 let sharedAudioContext: AudioContext | null = null;
+const PLAYBACK_START_TIMEOUT_MS = 8000;
+const PLAYBACK_STALL_TIMEOUT_MS = 15000;
 
 const getAudioContext = () => {
   if (!sharedAudioContext) {
@@ -31,8 +33,14 @@ const normalizeAudioPath = (path: string) => tauriConvertFileSrc(path.replace(/\
 
 export const installAudioGestureUnlock = () => {
   const handleGesture = () => {
-    if (sharedAudioContext && sharedAudioContext.state === "suspended") {
-      void sharedAudioContext.resume();
+    try {
+      const audioContext = getAudioContext();
+      if (audioContext.state === "running") return;
+      void audioContext.resume().catch((error) => {
+        console.warn("Audio context unlock failed:", error);
+      });
+    } catch (error) {
+      console.warn("Audio context could not be created:", error);
     }
   };
   window.addEventListener("click", handleGesture);
@@ -68,16 +76,13 @@ export const playAudioWithLipSync = (
   onSettled: (result: AudioPlaybackResult) => void,
   onStart?: () => void,
   onTimeUpdate?: (currentTime: number, duration: number) => void,
+  onBuffering?: () => void,
 ): AudioPlaybackHandle => {
   const audio = new Audio();
   audio.crossOrigin = "anonymous";
   audio.src = normalizeAudioPath(wavPath);
 
   const audioContext = getAudioContext();
-  if (audioContext.state === "suspended") {
-    void audioContext.resume();
-  }
-
   const source = audioContext.createMediaElementSource(audio);
   const analyser = audioContext.createAnalyser();
   analyser.fftSize = 256;
@@ -88,20 +93,41 @@ export const playAudioWithLipSync = (
   const dataArray = new Uint8Array(bufferLength);
   let animId = 0;
   let finalized = false;
+  let playbackStarted = false;
+  let playbackStartTimer: number | null = null;
+  let playbackStallTimer: number | null = null;
 
   const settle = (result: AudioPlaybackResult) => {
     if (finalized) return;
     finalized = true;
+    if (playbackStartTimer !== null) {
+      window.clearTimeout(playbackStartTimer);
+      playbackStartTimer = null;
+    }
+    if (playbackStallTimer !== null) {
+      window.clearTimeout(playbackStallTimer);
+      playbackStallTimer = null;
+    }
     cancelAnimationFrame(animId);
-    audio.onplay = null;
+    audio.onplaying = null;
+    audio.onwaiting = null;
+    audio.onstalled = null;
     audio.ontimeupdate = null;
     audio.onended = null;
     audio.onerror = null;
     source.disconnect();
     analyser.disconnect();
+    audioContext.removeEventListener("statechange", handleContextStateChange);
     onVolumeChange(0);
     onSettled(result);
   };
+
+  const handleContextStateChange = () => {
+    if (playbackStarted && audioContext.state !== "running") {
+      settle({ status: "failed", error: new Error("音频输出中断") });
+    }
+  };
+  audioContext.addEventListener("statechange", handleContextStateChange);
 
   const checkVolume = () => {
     analyser.getByteTimeDomainData(dataArray);
@@ -121,24 +147,58 @@ export const playAudioWithLipSync = (
     animId = requestAnimationFrame(checkVolume);
   };
 
-  audio.onplay = () => {
-    if (audioContext.state === "suspended") {
-      void audioContext.resume();
+  audio.onplaying = () => {
+    if (finalized) return;
+    if (audioContext.state !== "running") {
+      settle({ status: "failed", error: new Error("音频输出尚未就绪") });
+      return;
     }
+    if (playbackStartTimer !== null) {
+      window.clearTimeout(playbackStartTimer);
+      playbackStartTimer = null;
+    }
+    if (playbackStallTimer !== null) {
+      window.clearTimeout(playbackStallTimer);
+      playbackStallTimer = null;
+    }
+    playbackStarted = true;
     onStart?.();
-    checkVolume();
+    if (animId === 0) checkVolume();
+  };
+  audio.onwaiting = audio.onstalled = () => {
+    if (finalized) return;
+    onBuffering?.();
+    if (!playbackStarted) return;
+    cancelAnimationFrame(animId);
+    animId = 0;
+    if (playbackStallTimer !== null) window.clearTimeout(playbackStallTimer);
+    playbackStallTimer = window.setTimeout(() => {
+      settle({ status: "failed", error: new Error("音频缓冲超时") });
+    }, PLAYBACK_STALL_TIMEOUT_MS);
   };
   audio.onended = () => settle({ status: "completed" });
   audio.onerror = () => {
     settle({
       status: "failed",
-      error: new Error(`Audio element failed to play ${wavPath}`),
+      error: new Error("音频文件无法播放"),
     });
   };
-  audio.play().catch((e) => {
-    console.error("Audio playback error:", e);
-    settle({ status: "failed", error: e });
-  });
+  playbackStartTimer = window.setTimeout(() => {
+    settle({ status: "failed", error: new Error("音频启动超时") });
+  }, PLAYBACK_START_TIMEOUT_MS);
+  void (async () => {
+    try {
+      if (audioContext.state !== "running") await audioContext.resume();
+      if (finalized) return;
+      if (audioContext.state !== "running") {
+        throw new Error("音频输出尚未就绪");
+      }
+      await audio.play();
+    } catch (error) {
+      console.error("Audio playback error:", error);
+      settle({ status: "failed", error });
+    }
+  })();
 
   return {
     stop: (reason = "replacement") => {

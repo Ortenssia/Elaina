@@ -53,11 +53,13 @@ export interface IncrementalSpeechBatchState {
   finalized: boolean;
   pendingSegments: number;
   playbackStarted: boolean;
+  segmentPlaying: boolean;
 }
 
 export type IncrementalSpeechBatchEvent =
   | "segment_queued"
   | "playback_started"
+  | "playback_buffering"
   | "segment_settled"
   | "committed";
 
@@ -70,6 +72,7 @@ export const createIncrementalSpeechBatchState = (): IncrementalSpeechBatchState
   finalized: false,
   pendingSegments: 0,
   playbackStarted: false,
+  segmentPlaying: false,
 });
 
 export const transitionIncrementalSpeechBatch = (
@@ -80,9 +83,11 @@ export const transitionIncrementalSpeechBatch = (
     case "segment_queued":
       return { ...state, pendingSegments: state.pendingSegments + 1 };
     case "playback_started":
-      return { ...state, playbackStarted: true };
+      return { ...state, playbackStarted: true, segmentPlaying: true };
+    case "playback_buffering":
+      return { ...state, segmentPlaying: false };
     case "segment_settled":
-      return { ...state, pendingSegments: Math.max(0, state.pendingSegments - 1) };
+      return { ...state, pendingSegments: Math.max(0, state.pendingSegments - 1), segmentPlaying: false };
     case "committed":
       return { ...state, finalized: true };
   }
@@ -92,7 +97,7 @@ export const incrementalSpeechVisibleStatus = (
   state: IncrementalSpeechBatchState,
 ): IncrementalSpeechVisibleStatus => {
   if (state.finalized && state.pendingSegments === 0) return "ready";
-  if (state.playbackStarted) return "speaking";
+  if (state.segmentPlaying) return "speaking";
   return "synthesizing";
 };
 
