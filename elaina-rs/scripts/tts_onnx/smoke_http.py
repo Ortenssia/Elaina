@@ -21,6 +21,7 @@ def main():
     parser.add_argument("--engine-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--profile", choices=("auto", "baseline", "pointwise-fp32"))
+    parser.add_argument("--text", default="こんにちは。音声の確認をしています。")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     with socket.socket() as available:
@@ -52,10 +53,13 @@ def main():
                         raise TimeoutError("ONNX server did not become healthy")
                     time.sleep(0.2)
             assert evidence["startup"]["runtime"] == "onnx-cuda"
+            assert evidence["startup"]["active_model"] == "Elaina/Elaina_e100_s41000"
+            assert evidence["startup"]["first_inference_seconds"] > 0
+            assert evidence["startup"]["acoustic_load_seconds"] > 0
             with urllib.request.urlopen(url + "/models/info") as response:
                 catalog = json.load(response)
             assert catalog["0"]["spk2id"].get("Elaina") is not None
-            query = {"text": "こんにちは。音声の確認をしています。", "encoding": "utf-8",
+            query = {"text": args.text, "encoding": "utf-8",
                      "language": "JP", "style": "Neutral", "style_weight": "1.2",
                      "length": "1.0", "sdp_ratio": "0.2", "noise": "0.6", "noisew": "0.8",
                      "auto_split": "false", "split_interval": "0.18",
@@ -68,9 +72,19 @@ def main():
             with wave.open(io.BytesIO(audio)) as wav:
                 assert wav.getframerate() == 44100 and wav.getnchannels() == 1
                 assert wav.getnframes() > 4410
-                evidence["voice"] = {"seconds": time.monotonic() - started,
-                                     "frames": wav.getnframes(), "bytes": len(audio)}
+                first_frames = wav.getnframes()
+            evidence["voice"] = {"seconds": time.monotonic() - started,
+                                 "frames": first_frames, "bytes": len(audio)}
             (args.output / "http-voice.wav").write_bytes(audio)
+            started = time.monotonic()
+            with urllib.request.urlopen(request, timeout=60) as response:
+                repeat_audio = response.read()
+                assert response.headers.get_content_type() == "audio/wav"
+            with wave.open(io.BytesIO(repeat_audio)) as wav:
+                assert wav.getframerate() == 44100 and wav.getnchannels() == 1
+                evidence["voice_repeat"] = {"seconds": time.monotonic() - started,
+                                             "frames": wav.getnframes(),
+                                             "bytes": len(repeat_audio)}
             for key, value in (("model_name", "missing-model"), ("style", "missing-style"),
                                ("language", "EN"), ("reference_audio_path", "unsupported.wav")):
                 invalid = dict(query, **{key: value})

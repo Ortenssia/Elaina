@@ -2,6 +2,7 @@
 import argparse
 import io
 import threading
+import time
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -19,6 +20,7 @@ def create_app(engine):
     )
     from style_bert_vits2.tts_model import TTSModel
 
+    startup_started = time.perf_counter()
     voice = OnnxVoice(engine)
     lock = threading.Lock()
     app = FastAPI(title="Elaina ONNX voice runtime")
@@ -32,6 +34,30 @@ def create_app(engine):
         catalog.append((identity, model))
     if not catalog:
         raise RuntimeError("No prepared ONNX voice exports; run prepare_assets.py")
+
+    # Startup is not voice-ready until the selected model and its first CUDA
+    # inference have completed. Otherwise the first real speech request pays
+    # both costs (and may appear hung while the companion is already visible).
+    default_identity = catalog[0][0]
+    load_started = time.perf_counter()
+    voice.load(default_identity)
+    acoustic_load_seconds = time.perf_counter() - load_started
+    warmup_started = time.perf_counter()
+    sample_rate, warmup_audio = voice.infer(
+        default_identity, "準備できました。", language="JP",
+        speaker_id=0, line_split=False, style="Neutral",
+    )
+    warmup_seconds = time.perf_counter() - warmup_started
+    if sample_rate != 44100 or warmup_audio.size == 0:
+        raise RuntimeError("ONNX voice warm-up did not produce audio")
+    startup_seconds = time.perf_counter() - startup_started
+    print(
+        f"ONNX voice ready: model={default_identity} "
+        f"acoustic_load={acoustic_load_seconds:.2f}s "
+        f"first_inference={warmup_seconds:.2f}s "
+        f"startup={startup_seconds:.2f}s",
+        flush=True,
+    )
 
     def reject(message, parameter):
         raise HTTPException(422, detail=[{"type": "invalid_params", "msg": message,
@@ -60,6 +86,9 @@ def create_app(engine):
                 "providers": voice.bert.get_providers(), "active_model": voice.active_identity,
                 "active_profile": voice.active_profile,
                 "session_profile": voice.session_profile,
+                "acoustic_load_seconds": round(acoustic_load_seconds, 3),
+                "first_inference_seconds": round(warmup_seconds, 3),
+                "startup_seconds": round(startup_seconds, 3),
                 "torch_imported": "torch" in sys.modules,
                 "memory": {key: getattr(usage, key) for key in
                            ("rss", "peak_wset", "private", "peak_pagefile") if hasattr(usage, key)}}

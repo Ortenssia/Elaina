@@ -5904,3 +5904,99 @@ Real-run result:
   no listener on worker port 7861. A real Japanese request loaded the Elaina
   JPEXTRA model and returned a 178,220-byte WAV; cold start plus first synthesis
   completed in 14 seconds.
+
+### Step 41: Remove Pathological First-Request Voice Latency
+
+Status: Complete for the first-request mitigation; anomalous GPU stall cause remains under observation.
+
+Problem and evidence:
+
+- On 2026-09-23 at 13:25 local time, the first startup-opening ONNX request
+  logged 27.85 seconds inside `TTSModel.infer`. This is unacceptable for one
+  short spoken segment. The same service later synthesized segments in
+  0.64-1.06 seconds, and the prior isolated production benchmark measured
+  0.6-1.5 seconds after separately loading the model.
+- `OnnxVoice` loads the acoustic session lazily before calling upstream
+  `TTSModel.infer`, so its 27.85-second log is genuinely inside inference,
+  not model loading. A fresh same-text process measured 6.45 seconds to load
+  BERT, 7.77 seconds to load acoustics, 1.61 seconds for first inference, and
+  0.66 seconds for a repeat. The exceptional stall remains unproven. CUDA
+  convolution warnings also occur during sub-second runs and do not prove a
+  CPU fallback.
+
+Scope and implementation approach:
+
+1. Make the selected Elaina acoustic model and a real GPU inference ready
+   before the supervised service opens its HTTP listener. This moves any
+   exceptional first-inference delay before provider readiness, where it can
+   be diagnosed and recovered instead of stalling the first spoken segment.
+2. Enable boot-time voice prewarm for this 32-GiB/8-GiB local installation and
+   keep its selected engine resident between conversations. Retain the global
+   low-memory defaults and explicit low-memory release path. Capture separate
+   model-load and inference durations in the service diagnostics.
+3. Preserve the validated graph, GPU-only provider requirement, waveform,
+   provider contract, single-model memory bound, and rollback modes. Add a
+   focused regression check for the readiness invariant.
+
+Verification plan:
+
+- Run focused Python tests and a fresh-process HTTP comparison of first and
+  repeated synthesis using the same opening text. Record model load, first
+  request, repeat request, runtime profile, and relevant environment limits.
+- Run the repository's required Debug build and a bounded hidden real-app
+  startup smoke. Synchronize the verified Debug executable to Startup and
+  compare SHA-256 if Rust or other app build inputs change.
+- Update this record with measured results, remaining risks, Startup sync
+  status, and the commit name.
+
+Result:
+
+- The ONNX HTTP listener now opens only after the default Elaina model is
+  loaded and has produced one actual CUDA waveform. `/health` exposes separate
+  acoustic-load, first-inference, and full-startup seconds. No graph, voice
+  control, provider, or waveform conversion setting changed.
+- This installation's ignored `Config/setting.yaml` now enables background
+  `prewarm_tts` and sets `tts_idle_unload_minutes: 0`, so the model stays
+  resident between conversations. Global defaults remain opt-in/10 minutes.
+  Explicit low-memory release still stops the managed service.
+- The HTTP smoke now asserts an active Elaina model at readiness and measures
+  first and repeated requests for selectable text.
+
+Verification:
+
+- `test_latency.py`: 3 passed. Python syntax compilation and `git diff
+  --check`: passed.
+- Two isolated real CUDA HTTP runs passed with `pointwise-fp32` and no Torch
+  import. The run using the exact anomalous opening fragment measured 5.41 s
+  acoustic load, 1.049 s first internal inference, and 10.45 s full service
+  startup. After readiness, the first HTTP synthesis took 0.672 s and the
+  repeat took 0.609 s; both were valid 44.1-kHz WAVs.
+- `cargo build -p elaina-tauri`: passed in Debug. A hidden launch of that
+  executable loaded the installation prewarm setting. Its managed ONNX service
+  reported 10.24 s acoustic load, 1.91 s first internal inference, and 18.19 s
+  full service startup while the desktop booted. The startup-opening
+  uncached segments then synthesized in 0.67 s and 1.19 s.
+
+Problems and remaining risks:
+
+- The historical 27.85-second `TTSModel.infer` interval could not be
+  reproduced on the same text or profile, including a fresh process. The
+  ONNX CUDA convolution fallback-mode warnings appeared on sub-second runs
+  too, so they are not sufficient evidence of a CPU fallback or the 28-second
+  cause. Concurrent GPU/OS pressure at the original time is possible but
+  unproven. Startup timing is still workload-sensitive; readiness now exposes
+  the separate phases to make a recurrence diagnosable.
+- Keeping the provider resident uses roughly 1.1 GiB of working set and about
+  4.4 GiB private committed memory in the measured service. This is an
+  intentional speed-for-memory choice only for this 32-GiB/8-GiB installation.
+
+Startup sync:
+
+- Debug `target/debug/elaina-tauri.exe` was copied to
+  `Startup/elaina-tauri-debug.exe`; both SHA-256 hashes are
+  `24104A4FBE6F6F7BF9C2F07497691DBA740E4EB1FC7AD46C86F1554678D1050C`.
+  Release was not built or changed.
+
+Commit:
+
+- `fix(tts): prewarm ONNX voice before serving requests`
