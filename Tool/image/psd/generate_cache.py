@@ -3,6 +3,41 @@ import json
 import shutil
 from pathlib import Path
 
+
+def authored_mouth_bounds(non_transparent, layer_width: int, layer_height: int):
+    """Ignore detached alpha specks only when they make a mouth crop implausibly large."""
+    ys, xs = non_transparent
+    if len(xs) == 0 or len(xs) > 10000:
+        return None
+    span = max(int(xs.max() - xs.min()), int(ys.max() - ys.min()))
+    if span <= max(128, int(max(layer_width, layer_height) * 0.25)):
+        return None
+
+    remaining = set(zip(xs.tolist(), ys.tolist()))
+    largest = []
+    while remaining:
+        pending = [remaining.pop()]
+        component = []
+        while pending:
+            x, y = pending.pop()
+            component.append((x, y))
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    neighbor = (x + dx, y + dy)
+                    if neighbor in remaining:
+                        remaining.remove(neighbor)
+                        pending.append(neighbor)
+        if len(component) > len(largest):
+            largest = component
+
+    if len(largest) < len(xs) * 0.9:
+        return None
+    return (
+        min(x for x, _ in largest), min(y for _, y in largest),
+        max(x for x, _ in largest), max(y for _, y in largest),
+    )
+
+
 def publish_cache(build_dir: Path, cache_dir: Path):
     backup_dir = cache_dir.with_name(f"{cache_dir.name}_previous")
     if backup_dir.exists():
@@ -102,7 +137,7 @@ def generate_cache(skin_path_relative: str, character_id: str = "Elaina", force:
 
         manifest_layers = []
         for idx, layer in enumerate(psd):
-            name_lower = layer.name.lower().strip()
+            name_lower = layer.name.replace("\x00", "").lower().strip()
             is_bg = "background" in name_lower or "reference" in name_lower or "画布" in name_lower
             if is_bg or layer.width == 0 or layer.height == 0:
                 continue
@@ -119,6 +154,11 @@ def generate_cache(skin_path_relative: str, character_id: str = "Elaina", force:
             if non_transparent[0].size > 0 and non_transparent[1].size > 0:
                 ymin, ymax = non_transparent[0].min(), non_transparent[0].max()
                 xmin, xmax = non_transparent[1].min(), non_transparent[1].max()
+
+                if name_lower == "mouth":
+                    mouth_bounds = authored_mouth_bounds(non_transparent, layer.width, layer.height)
+                    if mouth_bounds is not None:
+                        xmin, ymin, xmax, ymax = mouth_bounds
                 
                 # Expand bounding box by 15 pixels to protect anti-aliasing and soft edges
                 ymin = max(0, ymin - 15)

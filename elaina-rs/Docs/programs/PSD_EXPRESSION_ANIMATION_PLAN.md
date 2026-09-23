@@ -85,3 +85,98 @@ closed-eye and mouth shapes at small display sizes, needs user visual review.
 The existing PSD facial art limits large head turns and elaborate lip shapes.
 
 Commit: `feat(mascot): smooth PSD expressions and gaze`.
+
+## Mouth artwork correction (planned 2026-09-23)
+
+Scope: Correct the reported mismatch between speaking mouth animation and the
+authored illustration. The current renderer fades out the PSD mouth at a low
+audio level and draws a generic procedural cavity. The new resting expression
+path also replaces the PSD mouth with generated geometry. The same
+artwork-native requirement applies to the added eyelid line and generated mood
+decorations. These synthetic strokes and overlays will be removed from the
+character drawing path.
+
+Affected surfaces: `Web/src/components/MascotCanvas.tsx`,
+`Web/src/components/MascotCanvas/MascotDrawing.ts`, the mouth-only pose fields
+in `Web/src/components/MascotCanvas/MotionController.ts`, and
+`Tool/image/psd/generate_cache.py`. Audit found that the Bookstore mouth cache
+includes a one-pixel alpha outlier at the PSD canvas corner, expanding its
+layout to 656×1105 around a roughly 16×8 mouth. Regenerate that local cache
+after fixing its crop. The speech signal and PSD cache format remain unchanged.
+
+Path/OS compatibility check: Canvas2D drawing of the already loaded mouth PNG
+is portable. The cache generator must use its existing NumPy/Pillow stack,
+without adding a dependency. No paths, OS adapters, provider contracts, or
+PSD sources change.
+
+Implementation steps: Keep the original mouth layer visible at every speech
+amplitude, apply only bounded source-image transforms around its authored
+center, remove synthetic mouth, eyelid, and mood-overlay drawing, and retain
+the eye/brow/hair transforms that deform existing artwork pixels. For an
+abnormally broad mouth crop, discard tiny detached alpha islands and retain
+the dominant authored mouth component; leave normal mouth crops unchanged.
+
+Verification: Re-run the frontend build and its speech/render checks, validate
+all 12 cache layouts contain a mouth layer, verify the Bookstore crop against
+the PSD's dominant mouth pixels, rebuild the debug executable, run
+the exact artifact hidden from the project root, and confirm the final
+rendering path contains no synthetic mouth geometry. Inspect the code path for
+0, intermediate, and maximum speech values. Visual quality remains a separate
+foreground acceptance question.
+
+Real-run plan: Background-silent debug executable startup with captured boot
+and error logs; stop only the launched process.
+
+Startup sync plan: Copy the verified debug executable to the repository-root
+Startup debug target and compare SHA-256. Do not replace the release build.
+
+Rollback/follow-up risks: The PSDs provide one mouth pose each. Source-only
+scaling preserves the original artwork but limits the visible degree of mouth
+opening. Mood decorations disappear until matching source artwork exists.
+Rich lip sync requires artist-authored additional mouth sprites or a proper
+deformable model; generic painted cavities must not return as a hidden fallback.
+
+## Mouth artwork correction result (2026-09-23)
+
+Changed: The PSD mouth PNG remains visible at rest and throughout speech. Audio
+amplitude applies only a bounded vertical scaling of the original pixels around
+the original layer center; no procedural cavity, replacement resting mouth,
+painted eyelid line, or mood symbol is drawn. Removed now-unused synthetic
+mouth pose fields. The PSD cache generator filters tiny detached alpha islands
+only when a mouth layer has an implausibly broad crop. Regenerated the Bookstore
+local cache from its source PSD: its mouth layout shrank from 656×1105 to 46×38
+without moving its authored visible mouth.
+
+Verified: `npm --prefix elaina-rs/Web run build` passed with its existing
+render/speech/protocol checks. A Node assertion checked rest, intermediate,
+and full speech transforms for all 12 outfits: mouth x, width, and center stay
+fixed and vertical growth is bounded. `python -m py_compile
+Tool/image/psd/generate_cache.py` passed. Source-PSD alpha audits showed only
+Bookstore needed detached-island correction (72 mouth pixels versus one corner
+pixel); all other outfit crops remain unchanged. After regeneration, all 12
+mouth cache PNG dimensions matched their layouts and every mouth rectangle lay
+within its face rectangle. `cargo build -p elaina-tauri` and `git diff --check`
+passed.
+
+Real-run result: On Windows, launched the exact rebuilt debug executable
+hidden from the project root with `--dev-mode` for 16 seconds. The process
+remained alive, `Bootstrap complete` appeared in stdout, and stderr was empty;
+then stopped only the launched process. This confirms startup and packaged
+frontend loading, not the perceived animation or audible synchronization.
+
+Startup sync result: Copied the rebuilt debug executable to repository-root
+`Startup/elaina-tauri-debug.exe`; SHA-256 matched the built artifact. The release
+executable was not changed.
+
+Problems encountered: The Bookstore source PSD contains one alpha pixel at the
+far canvas corner. The existing alpha-based crop included that pixel and
+created an oversized mouth layer. Its generated cache is ignored by Git, so
+this workspace's cache was rebuilt; other workspaces regenerate it through the
+updated script when requested.
+
+Remaining risks/follow-up: Foreground perceived quality and lip/audio timing
+were not visually or audibly accepted in this background verification. Each
+outfit has only one authored mouth pose; distinct phoneme shapes require new
+artist-authored source art or a rigged model.
+
+Commit: `fix(mascot): preserve authored PSD mouth during speech`.

@@ -3,7 +3,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commandBus, type HitZoneDescriptor } from "../Service/commandBus";
-import { MascotLayout, drawMoodOverlays, drawProceduralMouth, drawRestingMouth } from "./MascotCanvas/MascotDrawing";
+import { MascotLayout, authoredMouthBounds } from "./MascotCanvas/MascotDrawing";
 import { useMascotMotion } from "./MascotCanvas/MotionController";
 import { RenderedLayer, triggerPartAtClientPoint } from "./MascotCanvas/HitTestController";
 import { syncRenderObject } from "../Renderer/RenderObjectSync";
@@ -42,11 +42,6 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
   const [hitZones, setHitZones] = useState<HitZoneDescriptor[]>([]);
 
   const { updateMotion, isMouseOverMascotRef } = useMascotMotion(mouthSignal, mood, motionGroup);
-
-  // The animation effect reads mood from this ref so prop changes do not
-  // tear down and relaunch the RAF loop on every parent render.
-  const moodRef = useRef(mood);
-  moodRef.current = mood;
 
   // Ref to track drawn coordinates of each layer for hit testing
   const renderedLayersRef = useRef<RenderedLayer[]>([]);
@@ -213,11 +208,6 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
             || nameLower.includes("眼"))
           && !nameLower.includes("eyebrow"),
         isExactFace: nameLower === "face" || nameLower === "脸",
-        isFaceCandidate:
-          (nameLower.includes("face") || nameLower.includes("脸"))
-          && !nameLower.includes("shadow")
-          && !nameLower.includes("eyebrow")
-          && !nameLower.includes("eyelash"),
         shiftDepth: isHair ? layer.depth : isHeadKeyword ? faceDepth : bodyDepth,
         opacity: Math.max(0, Math.min(1, layer.opacity ?? 1)),
         blendMode: canvasBlendMode(layer.blend_mode),
@@ -252,8 +242,6 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
       lastPaintAt = frameTime;
 
       const now = Date.now() / 1000;
-      const mood = moodRef.current;
-
       const rect = canvasRectRef.current ?? canvas.getBoundingClientRect();
       const dpr = Math.min(3, Math.max(2, renderScale));
       const displayWidth = Math.floor(rect.width * dpr);
@@ -284,9 +272,6 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
       const maxShiftX = 8.0;
       const maxShiftY = 5.0;
 
-      let faceBounds: [number, number, number, number] | null = null;
-      let mouthBounds: [number, number, number, number] | null = null;
-
       // Clear layers info ref
       renderedLayersRef.current = [];
 
@@ -302,8 +287,6 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
           isIris,
           isLeft,
           isEye,
-          isExactFace,
-          isFaceCandidate,
           shiftDepth,
           opacity,
           blendMode,
@@ -331,12 +314,6 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
           dy += (motion.breathOffset * 0.22 + motion.bodyY) * scale;
         }
 
-        if (isExactFace) {
-          faceBounds = [dx, dy, dw, dh];
-        } else if (!faceBounds && isFaceCandidate) {
-          faceBounds = [dx, dy, dw, dh];
-        }
-
         if (isEyebrow) {
           dy += (isLeft ? motion.expression.browLeftY : motion.expression.browRightY) * faceHeight * scale;
         }
@@ -352,15 +329,10 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
         }
 
         if (isMouth) {
-          const baseScaleW = 1.0 + 0.15 * motion.mouthVisual;
-          const baseScaleH = 1.0 + 0.45 * motion.mouthVisual;
-          const originalW = dw;
-          const originalH = dh;
-          dw = Math.max(dw * baseScaleW, 4.0 * scale);
-          dh = Math.max(dh * baseScaleH, 1.2 * scale);
-          dx -= (dw - originalW) / 2.0;
-          dy -= (dh - originalH) / 2.0;
-          mouthBounds = [dx, dy, dw, dh];
+          // Keep the authored mouth image and its center throughout speech.
+          // These PSDs contain one mouth pose, so only a bounded deformation
+          // of those exact pixels is possible until new artwork is supplied.
+          [dx, dy, dw, dh] = authoredMouthBounds([dx, dy, dw, dh], layer.height, faceHeight, motion.mouthVisual);
         }
 
         renderedLayersRef.current.push({ name: layer.name, filename: layer.filename, dx, dy, dw, dh });
@@ -385,49 +357,10 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
           ctx.translate(-(dx + dw / 2), -(dy + dh / 2));
         }
 
-        if (isMouth) {
-          const openVal = motion.mouthVisual;
-          if (openVal < 0.15) {
-            ctx.save();
-            ctx.globalAlpha = opacity * (1.0 - openVal / 0.15) * (1 - motion.expression.mouthMix);
-            ctx.drawImage(img, dx, dy, dw, dh);
-            ctx.restore();
-          }
-          if (openVal < 0.15 && motion.expression.mouthMix > 0.01) {
-            ctx.save();
-            ctx.globalAlpha = opacity * (1.0 - openVal / 0.15) * motion.expression.mouthMix;
-            drawRestingMouth(ctx, mouthBounds ?? [dx, dy, dw, dh], faceBounds, motion.expression);
-            ctx.restore();
-          }
-          if (openVal > 0.05) {
-            ctx.save();
-            ctx.globalAlpha = opacity * (openVal < 0.15 ? (openVal - 0.05) / 0.10 : 1.0);
-            drawProceduralMouth(ctx, mouthBounds ?? [dx, dy, dw, dh], faceBounds, openVal, mood);
-            ctx.restore();
-          }
-        } else {
-          ctx.drawImage(img, dx, dy, dw, dh);
-          if (isIris && motion.blinkScaleY < 0.6) {
-            const closed = Math.min(1, (0.6 - motion.blinkScaleY) / 0.4);
-            const eyeCenterX = dx + dw / 2;
-            const eyeCenterY = dy + dh / 2;
-            const halfWidth = dw * 0.8;
-            ctx.strokeStyle = `rgba(88, 62, 82, ${closed * 0.85})`;
-            ctx.lineWidth = Math.max(1, faceHeight * scale * 0.009);
-            ctx.lineCap = "round";
-            ctx.beginPath();
-            ctx.moveTo(eyeCenterX - halfWidth, eyeCenterY);
-            ctx.quadraticCurveTo(eyeCenterX, eyeCenterY + faceHeight * scale * 0.012, eyeCenterX + halfWidth, eyeCenterY);
-            ctx.stroke();
-          }
-        }
+        ctx.drawImage(img, dx, dy, dw, dh);
         ctx.restore();
       });
       renderedLayersRef.current.reverse();
-
-      if (faceBounds !== null) {
-        drawMoodOverlays(ctx, faceBounds[0], faceBounds[1], faceBounds[2], faceBounds[3], mouthBounds, mood, layout.effects ?? null);
-      }
 
       animId = requestAnimationFrame(render);
     };

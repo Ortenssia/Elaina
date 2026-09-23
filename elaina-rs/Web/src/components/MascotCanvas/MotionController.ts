@@ -8,38 +8,33 @@ export interface ExpressionPose {
   browRightTilt: number;
   eyeLeftOpen: number;
   eyeRightOpen: number;
-  mouthCurve: number;
-  mouthRound: number;
-  mouthWidth: number;
-  mouthMix: number;
 }
 
 const NORMAL_POSE: ExpressionPose = {
   browLeftY: 0, browRightY: 0, browLeftTilt: 0, browRightTilt: 0,
-  eyeLeftOpen: 1, eyeRightOpen: 1, mouthCurve: 0, mouthRound: 0,
-  mouthWidth: 1, mouthMix: 0,
+  eyeLeftOpen: 1, eyeRightOpen: 1,
 };
 
 const EXPRESSIONS: Record<string, Partial<ExpressionPose>> = {
-  Happy: { browLeftY: -0.014, browRightY: -0.014, eyeLeftOpen: 0.94, eyeRightOpen: 0.94, mouthCurve: 0.9 },
-  Gentle: { browLeftY: -0.008, browRightY: -0.008, eyeLeftOpen: 0.95, eyeRightOpen: 0.95, mouthCurve: 0.65 },
-  Proud: { browLeftY: -0.013, browRightY: -0.004, browLeftTilt: -0.06, eyeLeftOpen: 0.92, mouthCurve: 0.65 },
-  Smug: { browLeftY: -0.015, browRightY: 0.003, browLeftTilt: -0.08, eyeLeftOpen: 0.88, mouthCurve: 0.6, mouthWidth: 0.85 },
-  Teasing: { browLeftY: -0.017, browRightY: 0.004, browLeftTilt: -0.09, eyeLeftOpen: 0.83, mouthCurve: 0.8, mouthWidth: 0.9 },
-  Angry: { browLeftY: 0.012, browRightY: 0.012, browLeftTilt: 0.12, browRightTilt: -0.12, eyeLeftOpen: 0.88, eyeRightOpen: 0.88, mouthCurve: -0.3 },
-  Annoyed: { browLeftY: 0.008, browRightY: 0.008, browLeftTilt: 0.07, browRightTilt: -0.07, eyeLeftOpen: 0.86, eyeRightOpen: 0.86, mouthCurve: -0.2 },
-  Sad: { browLeftY: -0.009, browRightY: -0.009, browLeftTilt: -0.09, browRightTilt: 0.09, eyeLeftOpen: 0.88, eyeRightOpen: 0.88, mouthCurve: -0.8 },
-  Depressed: { browLeftY: 0.008, browRightY: 0.008, eyeLeftOpen: 0.77, eyeRightOpen: 0.77, mouthCurve: -0.8 },
-  Sulking: { browLeftY: 0.007, browRightY: 0.007, eyeLeftOpen: 0.85, eyeRightOpen: 0.85, mouthCurve: -0.5 },
-  Surprised: { browLeftY: -0.027, browRightY: -0.027, eyeLeftOpen: 1.08, eyeRightOpen: 1.08, mouthRound: 1, mouthWidth: 0.75 },
-  Embarrassed: { browLeftY: -0.005, browRightY: -0.005, eyeLeftOpen: 0.91, eyeRightOpen: 0.91, mouthCurve: 0.35, mouthWidth: 0.82 },
-  Confused: { browLeftY: -0.018, browRightY: 0.005, browLeftTilt: -0.07, eyeLeftOpen: 0.95, eyeRightOpen: 0.87, mouthCurve: -0.15, mouthWidth: 0.8 },
-  Curious: { browLeftY: -0.018, browRightY: -0.014, eyeLeftOpen: 1.04, eyeRightOpen: 1.04, mouthCurve: 0.2, mouthRound: 0.15 },
-  Tired: { browLeftY: 0.009, browRightY: 0.009, eyeLeftOpen: 0.72, eyeRightOpen: 0.72, mouthCurve: -0.1, mouthWidth: 0.86 },
+  Happy: { browLeftY: -0.014, browRightY: -0.014, eyeLeftOpen: 0.94, eyeRightOpen: 0.94 },
+  Gentle: { browLeftY: -0.008, browRightY: -0.008, eyeLeftOpen: 0.95, eyeRightOpen: 0.95 },
+  Proud: { browLeftY: -0.013, browRightY: -0.004, browLeftTilt: -0.06, eyeLeftOpen: 0.92 },
+  Smug: { browLeftY: -0.015, browRightY: 0.003, browLeftTilt: -0.08, eyeLeftOpen: 0.88 },
+  Teasing: { browLeftY: -0.017, browRightY: 0.004, browLeftTilt: -0.09, eyeLeftOpen: 0.83 },
+  Angry: { browLeftY: 0.012, browRightY: 0.012, browLeftTilt: 0.12, browRightTilt: -0.12, eyeLeftOpen: 0.88, eyeRightOpen: 0.88 },
+  Annoyed: { browLeftY: 0.008, browRightY: 0.008, browLeftTilt: 0.07, browRightTilt: -0.07, eyeLeftOpen: 0.86, eyeRightOpen: 0.86 },
+  Sad: { browLeftY: -0.009, browRightY: -0.009, browLeftTilt: -0.09, browRightTilt: 0.09, eyeLeftOpen: 0.88, eyeRightOpen: 0.88 },
+  Depressed: { browLeftY: 0.008, browRightY: 0.008, eyeLeftOpen: 0.77, eyeRightOpen: 0.77 },
+  Sulking: { browLeftY: 0.007, browRightY: 0.007, eyeLeftOpen: 0.85, eyeRightOpen: 0.85 },
+  Surprised: { browLeftY: -0.027, browRightY: -0.027, eyeLeftOpen: 1.08, eyeRightOpen: 1.08 },
+  Embarrassed: { browLeftY: -0.005, browRightY: -0.005, eyeLeftOpen: 0.91, eyeRightOpen: 0.91 },
+  Confused: { browLeftY: -0.018, browRightY: 0.005, browLeftTilt: -0.07, eyeLeftOpen: 0.95, eyeRightOpen: 0.87 },
+  Curious: { browLeftY: -0.018, browRightY: -0.014, eyeLeftOpen: 1.04, eyeRightOpen: 1.04 },
+  Tired: { browLeftY: 0.009, browRightY: 0.009, eyeLeftOpen: 0.72, eyeRightOpen: 0.72 },
 };
 const POSE_KEYS = Object.keys(NORMAL_POSE) as (keyof ExpressionPose)[];
 const EXPRESSION_POSES = Object.fromEntries(
-  Object.entries(EXPRESSIONS).map(([name, change]) => [name, { ...NORMAL_POSE, ...change, mouthMix: 1 }]),
+  Object.entries(EXPRESSIONS).map(([name, change]) => [name, { ...NORMAL_POSE, ...change }]),
 ) as Record<string, ExpressionPose>;
 
 export function expressionPoseForMood(mood: string): ExpressionPose {
