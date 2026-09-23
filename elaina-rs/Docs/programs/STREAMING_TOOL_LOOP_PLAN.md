@@ -259,3 +259,57 @@ the Startup hash is recorded.
 ## Commit
 
 `perf(dialogue): fuse tool planning into response stream`
+
+## 2026-09-23: restore the verified local fast route
+
+The current installation's primary reasoning model changed to
+`MainmodelAPI/deepseek-flash`. The settings route policy correctly cleared the
+old model-specific `streaming_tools` opt-in, so ordinary tool-capable turns
+again take a planning request followed by a final streaming request. The
+ignored local configuration is the only intended functional change in this
+follow-up; the existing provider-gated loop and UI route policy stay intact.
+
+Before editing the route, rerun the explicit live compatibility test against
+the current configured model, including an indexed tool-call response, tool
+continuation, and content-only response. Compare two short ordinary requests
+through the planner/final sequence and the fused sequence, recording time to
+first visible content without logging credentials or response text. If the
+test passes, set `streaming_tools: true` only on the current primary route.
+
+Verify that YAML reload retains the option and the route-selection tests still
+pass. Since no binary code changes are planned, leave Startup artifacts
+untouched; record the final verification, remaining risks, and commit name
+here. The field can be removed to restore the previous request path.
+
+### Follow-up verification and result
+
+- On Windows 11, `cargo test -p elaina-core
+  live_primary_provider_streams_ordered_tool_call_deltas --lib -- --ignored`
+  passed against the current `MainmodelAPI/deepseek-flash` route both before
+  and after the configuration edit. It covered ordered streamed tool deltas,
+  a tool-result continuation, and a content-only tool-capable request.
+- A bounded, two-pair live comparison with the same short Chinese request and
+  irrelevant tool measured first content at 1.878–2.421 seconds for the
+  planner-plus-final path and 0.627–1.656 seconds for the fused path. These
+  are four network observations, not a stable percentile or a desktop UI
+  measurement; no credentials or response text were printed.
+- Set `streaming_tools: true` on the ignored local `reason_primary` route for
+  the current model. YAML reload confirmed it alongside `thinking_mode:
+  disabled`. The backup route remains unmodified.
+- The streaming-runtime tests passed (6 passed, 1 intentionally ignored);
+  chat-runner tests passed (16 passed). `cargo build -p elaina-tauri` passed
+  in debug and `elaina-rs/start_elaina.bat --check` passed.
+- Source and Startup debug executable hashes both remained
+  `DB877B2B4F8A30675A49EF5D5ED25747D7D5522262CB34DAFC587CE2200A63B8`;
+  the 44,412,416-byte artifact required no replacement. No release build was
+  made. `git diff --check` passed with only the existing LF-to-CRLF notice.
+- The execution policy rejected a hidden desktop process launch, so foreground
+  UI timing and spoken-audio latency remain unverified. The live protocol
+  test and launcher check provide executable evidence for the request route.
+  Required-first-tool turns still intentionally use the two-request path.
+  Changing the selected model or provider clears this model-specific opt-in
+  until the new route passes its own compatibility probe.
+
+### Follow-up commit
+
+`perf(dialogue): restore verified streaming route for current model`
