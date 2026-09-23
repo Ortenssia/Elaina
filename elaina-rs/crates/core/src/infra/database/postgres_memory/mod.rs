@@ -275,20 +275,27 @@ impl MemoryRepo for PostgresMemoryRepository {
 
         // Recall coherent exchanges rather than detached utterances. For a
         // user/room hit include the following reply; for an assistant hit
-        // include the preceding prompt. Window functions preserve adjacency
-        // within the requested session even when global identity values from
-        // other sessions are interleaved.
+        // include the preceding prompt. Probe only the ranked hits through
+        // the (session_id, id) index instead of computing a window over the
+        // entire session. The predicates preserve adjacency even when IDs
+        // have gaps or other sessions are interleaved.
         let rows = conn.query(
-            "WITH ordered AS (
-                 SELECT id,sender,
-                        lag(id) OVER (ORDER BY id) AS previous_id,
-                        lead(id) OVER (ORDER BY id) AS next_id
-                 FROM dialogue_history WHERE session_id=$1
+            "WITH hits AS (
+                 SELECT id,sender FROM dialogue_history
+                 WHERE session_id=$1 AND id=ANY($2)
              ), selected_ids AS (
-                 SELECT id FROM ordered WHERE id=ANY($2)
+                 SELECT id FROM hits
                  UNION
-                 SELECT CASE WHEN sender IN ('user','room') THEN next_id ELSE previous_id END
-                 FROM ordered WHERE id=ANY($2)
+                 SELECT CASE WHEN hit.sender IN ('user','room') THEN
+                     (SELECT next_turn.id FROM dialogue_history next_turn
+                      WHERE next_turn.session_id=$1 AND next_turn.id>hit.id
+                      ORDER BY next_turn.id ASC LIMIT 1)
+                     ELSE
+                     (SELECT previous_turn.id FROM dialogue_history previous_turn
+                      WHERE previous_turn.session_id=$1 AND previous_turn.id<hit.id
+                      ORDER BY previous_turn.id DESC LIMIT 1)
+                 END
+                 FROM hits hit
              )
              SELECT d.sender,d.zh_text,d.ja_text,d.timestamp,d.mood_state
              FROM dialogue_history d
@@ -1283,6 +1290,61 @@ mod tests {
         assert_eq!(recalled[1].sender, "elaina");
         assert!(recalled[0].zh_text.contains("京都"));
         assert!(recalled[1].zh_text.contains("京都"));
+    }
+
+    #[test]
+    fn dialogue_recall_neighbors_stay_in_session_across_gaps_and_edges() {
+        let repo = PostgresMemoryRepository::new_for_tests().unwrap();
+        let target = "recall-target";
+        let other = "recall-other";
+        repo.add_dialogue_turn("user", "甲号关键词问题", "", "Normal", target)
+            .unwrap();
+        repo.add_dialogue_turn("user", "其他会话消息", "", "Normal", other)
+            .unwrap();
+        repo.add_dialogue_turn("elaina", "甲号关键词回答", "", "Normal", target)
+            .unwrap();
+        repo.add_dialogue_turn("user", "第二个问题", "", "Normal", target)
+            .unwrap();
+        repo.add_dialogue_turn("user", "待删除的间隔", "", "Normal", target)
+            .unwrap();
+        repo.add_dialogue_turn("elaina", "其他会话回答", "", "Normal", other)
+            .unwrap();
+        repo.add_dialogue_turn("elaina", "乙号关键词回答", "", "Normal", target)
+            .unwrap();
+        repo.add_dialogue_turn("user", "末尾关键词问题", "", "Normal", target)
+            .unwrap();
+        repo.database()
+            .connection()
+            .unwrap()
+            .execute(
+                "DELETE FROM dialogue_history WHERE session_id=$1 AND zh_text=$2",
+                &[&target, &"待删除的间隔"],
+            )
+            .unwrap();
+
+        let both_hits = repo
+            .search_dialogue_history("甲号关键词", 2, target)
+            .unwrap();
+        assert_eq!(
+            both_hits.len(),
+            2,
+            "two hits sharing an exchange are unique"
+        );
+        assert_eq!(both_hits[0].zh_text, "甲号关键词问题");
+        assert_eq!(both_hits[1].zh_text, "甲号关键词回答");
+
+        let assistant_hit = repo
+            .search_dialogue_history("乙号关键词", 1, target)
+            .unwrap();
+        assert_eq!(assistant_hit.len(), 2);
+        assert_eq!(assistant_hit[0].zh_text, "第二个问题");
+        assert_eq!(assistant_hit[1].zh_text, "乙号关键词回答");
+
+        let last_hit = repo
+            .search_dialogue_history("末尾关键词", 1, target)
+            .unwrap();
+        assert_eq!(last_hit.len(), 1, "last user turn has no following reply");
+        assert_eq!(last_hit[0].zh_text, "末尾关键词问题");
     }
 
     #[test]
