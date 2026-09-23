@@ -7,6 +7,7 @@ import type {
   LoadingScreenModel,
 } from "../UI/LoadingScreen";
 import type { BootstrapStep } from "./useRuntimeBootstrap";
+import type { Opening } from "./openingGenerator";
 
 interface UseShellPanelsBindingParams {
   closePlatform: () => void;
@@ -15,7 +16,7 @@ interface UseShellPanelsBindingParams {
   loadingVisible: boolean;
   setLoadingVisible: (visible: boolean) => void;
   showPlatform: boolean;
-  showWelcomeBubble: (prechosenLine?: string) => void;
+  showWelcomeBubble: (opening: Opening) => void;
 }
 
 export const useShellPanelsBinding = ({
@@ -33,10 +34,10 @@ export const useShellPanelsBinding = ({
     launchMode,
   };
   const loadingActions: LoadingScreenActions = {
-    onAnimationEnd: (chosenLine) => {
+    onAnimationEnd: (opening) => {
       setLoadingVisible(false);
       window.setTimeout(() => {
-        showWelcomeBubble(chosenLine);
+        showWelcomeBubble(opening);
       }, 250);
     },
   };

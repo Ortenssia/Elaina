@@ -801,6 +801,7 @@ export const useCompanionEventBridge = ({
       if (effect.phase === "failed") {
         showSystemNotice(effect.message || "语音合成失败，已显示文字。", 5000);
       }
+      if (effect.phase === "failed" && !effect.turnId) bubbles.scheduleBubbleHide(12000);
     }
     if (effect.ttsWavPath !== undefined) {
       const activeTurnId = dialogueStream.getCurrentTurnId();

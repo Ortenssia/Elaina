@@ -255,12 +255,3 @@ export function getRandomOpening(): Opening {
   }
   return pick(cachedPool!);
 }
-
-/** 查一句匹配的权威句（按中文前10字），用于 prechosenLine 匹配 */
-export function findAuthoritativeMatch(prechosenLine: string): Opening | undefined {
-  return authoritativeOpenings.find(
-    (op) =>
-      prechosenLine.startsWith(op.zh.slice(0, 10)) ||
-      op.zh.startsWith(prechosenLine.slice(0, 10)),
-  );
-}

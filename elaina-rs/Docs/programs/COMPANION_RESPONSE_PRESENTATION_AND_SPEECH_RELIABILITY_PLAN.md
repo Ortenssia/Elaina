@@ -1345,3 +1345,120 @@ Remaining risks/follow-up:
 - A muted or disconnected physical output device cannot be inferred from WebView media events; the new playback error path covers software-visible failures, while physical audibility remains unverified.
 
 Commit: `fix(voice): prevent duplicate speech and false playback status`.
+
+## 2026-09-23 Startup Opening Completeness Repair
+
+Scope:
+
+- Keep the exact selected multilingual opening from the loading screen through
+  the welcome bubble and voice request. Dynamic openings currently lose their
+  identity because the shell forwards only Chinese text and the interaction
+  layer randomly selects a different opening when no static match exists.
+- Ensure loading completion invokes the welcome action once when automatic
+  completion and developer skip overlap.
+- Keep the welcome bubble visible through slow incremental synthesis/playback
+  instead of hiding it 12 seconds after dispatch. The observed 05:25 startup
+  synthesized a cold segment for roughly 28 seconds, while other segments
+  were cached; a fixed timer cannot represent playback completion.
+
+Affected surfaces:
+
+- `Web/src/UI/LoadingScreen.tsx`, `Web/src/Service/useShellPanelsBinding.ts`,
+  `Web/src/Service/useCompanionInteractions.ts`, and the owning speech/bubble
+  lifecycle if needed. Focused frontend startup-opening checks.
+
+Path/OS compatibility check:
+
+- This is browser UI state and existing TTS routing only. No filesystem paths,
+  platform adapters, protocol payloads, or persistence shapes change.
+
+Implementation steps:
+
+1. Pass the complete `Opening` value selected at loading through to welcome
+   display and language-specific voice text without re-randomizing it.
+2. Latch loading completion before scheduling fade/callback so skip and
+   automatic finish cannot dispatch two speech operations.
+3. Retain the welcome bubble while its standalone speech operation synthesizes
+   and plays; schedule normal hide only after terminal playback or failure.
+4. Add deterministic checks for dynamic identity, exactly-once completion, and
+   late segment/bubble behavior.
+
+Verification:
+
+- Run the focused frontend speech/loading checks and
+  `npm --prefix elaina-rs/Web run build`, rebuild `cargo build -p elaina-tauri`,
+  execute the exact debug artifact hidden from the project root, and run
+  `git diff --check`.
+
+Real-run plan:
+
+- Use a background-silent startup lifecycle smoke with a bounded duration,
+  capture boot/error logs, and stop only the launched process. Deterministic
+  frontend harnesses will cover timing that the process smoke cannot hear.
+
+Startup sync plan:
+
+- Copy only the verified debug executable to repository-root `Startup/` and
+  compare SHA-256 hashes. Leave the release executable untouched.
+
+Rollback/follow-up risks:
+
+- A cold local TTS model can still take tens of seconds for a segment. This
+  repair prevents misleading text/voice mismatch and premature bubble hiding;
+  it does not make synthesis itself faster. Physical audibility remains outside
+  background-silent verification.
+
+Changed:
+
+- The loading screen now retains and forwards the selected `Opening` object;
+  the welcome bubble uses its exact Chinese, Japanese, and English fields and
+  sends the configured-language text from that same object to TTS. Removed the
+  obsolete first-ten-Chinese-character static match and random fallback.
+- Automatic loading completion and developer skip share an exactly-once latch.
+  The completion timer is cleaned up on unmount, and the auto-finish effect
+  depends on stable completion state instead of the changing callback object.
+- A voiced welcome clears the old 12-second hide timer. The speech lifecycle
+  hides the bubble after the final segment settles, with a failure fallback;
+  an unvoiced welcome keeps the normal 12-second timer.
+- Added an executable frontend check for dynamic-opening identity, both loading
+  completion paths, duplicate skip, and a 60-second cold-synthesis interval.
+
+Verified:
+
+- `node elaina-rs/Web/scripts/check-startup-opening.mjs` passed.
+- `npm --prefix elaina-rs/Web run build` passed, including all existing speech,
+  protocol, render, release, compatibility, and media-routing checks and the
+  new startup-opening check.
+- `cargo build -p elaina-tauri` passed. `git diff --check` passed.
+
+Real-run result:
+
+- On Windows, launched the exact rebuilt debug executable hidden from the
+  project root with `--dev-mode` for 18 seconds. It remained alive, logged
+  `Bootstrap complete` and multiple startup Style-Bert requests, emitted no
+  stderr, and was stopped by its recorded PID. The timed frontend harness
+  verifies identity and bubble lifetime; the background run cannot establish
+  physical audibility or completion of a cold 28-second voice segment.
+
+Startup sync result:
+
+- Copied the verified debug executable to repository-root
+  `Startup/elaina-tauri-debug.exe`; its SHA-256 matched the built artifact.
+  The release executable was not changed.
+
+Problems encountered:
+
+- The reported 05:25 startup log recorded three Japanese opening segments,
+  with a cold Style-Bert generation taking roughly 28 seconds. This explains
+  a long gap but does not, by itself, prove why that individual run stopped;
+  its final audible output was not captured. The old fixed 12-second bubble
+  timer and dynamic-opening reselection are confirmed independent defects.
+
+Remaining risks/follow-up:
+
+- Local TTS cold generation can still cause a noticeable gap between
+  incremental segments. This change keeps the presentation consistent through
+  that gap but does not optimize the acoustic model. User-device audible
+  acceptance remains unverified by the repository's background-silent run.
+
+Commit: `fix(voice): preserve complete startup opening`.

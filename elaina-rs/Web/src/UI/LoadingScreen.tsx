@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { commandBus } from "../Service/commandBus";
 import { LoadingStyles } from "./Loading/LoadingAnimation";
-import { warmupOpeningPool, getRandomOpening } from "../Service/openingGenerator";
+import { warmupOpeningPool, getRandomOpening, type Opening } from "../Service/openingGenerator";
 import { LoadingSteps } from "./Loading/LoadingSteps";
 
 export interface LoadingStep {
@@ -20,7 +20,7 @@ export interface LoadingScreenModel {
 }
 
 export interface LoadingScreenActions {
-  onAnimationEnd?: (chosenLine: string) => void;
+  onAnimationEnd?: (opening: Opening) => void;
 }
 
 interface Props {
@@ -33,13 +33,18 @@ export default function LoadingScreen({ actions, model }: Props) {
   const { onAnimationEnd } = actions ?? {};
   const [fadingOut, setFadingOut] = useState(false);
   const [hidden, setHidden] = useState(false);
-  const [openingLine] = useState(() => {
+  const [opening] = useState(() => {
     warmupOpeningPool(30);
-    return getRandomOpening().zh;
+    return getRandomOpening();
   });
+  const openingLine = opening.zh;
   const [displayedText, setDisplayedText] = useState("");
   const [textDone, setTextDone] = useState(false);
   const typingRef = useRef<number | null>(null);
+  const completionRef = useRef(false);
+  const finishTimerRef = useRef<number | null>(null);
+  const onAnimationEndRef = useRef(onAnimationEnd);
+  onAnimationEndRef.current = onAnimationEnd;
   const prevVisible = useRef(visible);
 
   const [devLogs, setDevLogs] = useState<string[]>([]);
@@ -100,13 +105,22 @@ export default function LoadingScreen({ actions, model }: Props) {
     }
   }, [steps, launchMode, visible]);
 
-  const handleSkipLoading = () => {
+  const finishLoading = useCallback((fadeMs: number) => {
+    if (completionRef.current) return;
+    completionRef.current = true;
     setFadingOut(true);
-    window.setTimeout(() => {
+    finishTimerRef.current = window.setTimeout(() => {
+      finishTimerRef.current = null;
       setHidden(true);
-      onAnimationEnd?.(openingLine);
-    }, 450);
-  };
+      onAnimationEndRef.current?.(opening);
+    }, fadeMs);
+  }, [opening]);
+
+  useEffect(() => () => {
+    if (finishTimerRef.current !== null) window.clearTimeout(finishTimerRef.current);
+  }, []);
+
+  const handleSkipLoading = () => finishLoading(450);
 
   useEffect(() => {
     if (!visible) return;
@@ -134,20 +148,16 @@ export default function LoadingScreen({ actions, model }: Props) {
     };
   }, [visible, openingLine, launchMode]);
 
+  const allDone = steps.length > 0 && steps.every((s) => s.status === "done" || s.status === "error");
   useEffect(() => {
     if (!visible) return;
-    const allDone = steps.length > 0 && steps.every((s) => s.status === "done" || s.status === "error");
     if (allDone && textDone) {
       const timer = window.setTimeout(() => {
-        setFadingOut(true);
-        window.setTimeout(() => {
-          setHidden(true);
-          onAnimationEnd?.(openingLine);
-        }, 700);
+        finishLoading(700);
       }, 800);
       return () => clearTimeout(timer);
     }
-  }, [steps, textDone, visible, onAnimationEnd]);
+  }, [allDone, textDone, visible, finishLoading]);
 
   useEffect(() => {
     if (!visible && prevVisible.current) {

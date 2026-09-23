@@ -5,7 +5,7 @@ import type { RuntimeConfig } from "./tts";
 import { isModelRouteEnabled } from "./settings/modelRoutePolicy";
 import { shouldArmLongHoverGreeting } from "./hoverGreetingPolicy";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
-import { getRandomOpening, findAuthoritativeMatch, warmupOpeningPool } from "./openingGenerator";
+import type { Opening } from "./openingGenerator";
 import {
   armProactiveVisionFollowUp,
   captureProactiveDialogueGeneration,
@@ -29,6 +29,7 @@ interface CompanionInteractionBubbles {
 
 interface CompanionInteractionStream {
   replaceText: (zh: string, ja: string, en?: string) => void;
+  currentText: () => string;
 }
 
 interface UseCompanionInteractionsParams {
@@ -168,23 +169,24 @@ export const useCompanionInteractions = ({
     void playInteractiveVoice("idle", undefined, intentEpoch);
   };
 
-  const showWelcomeBubble = (prechosenLine?: string) => {
-    // Lazy-init the opening pool (authoritative + template-generated, cached in memory)
-    warmupOpeningPool(30);
-
-    let chosen = prechosenLine
-      ? (findAuthoritativeMatch(prechosenLine) ?? getRandomOpening())
-      : getRandomOpening();
-
+  const showWelcomeBubble = (chosen: Opening) => {
     const voiceLang = runtimeConfig?.companion.tts_speech_language ?? 'ja';
     const voiceText = voiceLang === 'en' ? chosen.en
       : voiceLang === 'zh' ? chosen.zh
       : chosen.ja;
 
     dialogueStream.replaceText(chosen.zh, chosen.ja, chosen.en);
-    scheduleBubbleHide(12000);
     if (voiceEnabled) {
-      void speakText(voiceText, chosen.mood);
+      // Cold synthesis can outlast the old 12-second timer. The speech
+      // lifecycle owns hiding once the final segment actually settles.
+      bubbles.clearBubbleTimer();
+      void speakText(voiceText, chosen.mood).then((accepted) => {
+        if (!accepted && dialogueStream.currentText() === chosen.zh) {
+          scheduleBubbleHide(12000);
+        }
+      });
+    } else {
+      scheduleBubbleHide(12000);
     }
   };
 

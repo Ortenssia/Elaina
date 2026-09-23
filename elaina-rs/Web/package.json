@@ -9,7 +9,7 @@
     "check:protocol": "node scripts/check-protocol-boundary.mjs",
     "check:window-shell": "node scripts/check-window-shell.mjs",
     "check:render-sync": "node scripts/check-render-object-sync.mjs",
-    "check:speech-lifecycle": "node scripts/check-speech-playback-lifecycle.mjs && node scripts/check-companion-speech-ownership.mjs",
+    "check:speech-lifecycle": "node scripts/check-speech-playback-lifecycle.mjs && node scripts/check-companion-speech-ownership.mjs && node scripts/check-startup-opening.mjs",
     "check:rp-presentation": "node scripts/check-rp-presentation-routing.mjs",
     "check:mouth-signal": "node scripts/check-mouth-signal.mjs",
     "check:tts-regression": "node scripts/check-tts-regression-matrix.mjs",
