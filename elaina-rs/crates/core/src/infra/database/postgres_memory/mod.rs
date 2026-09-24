@@ -1,5 +1,10 @@
 //! PostgreSQL implementation of the character memory and operational ledgers.
 
+mod consolidation;
+
+use crate::interface::memory_types::{
+    MemoryConsolidationJob, MemoryConsolidationResult, MemoryDelta,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -189,6 +194,33 @@ impl PostgresMemoryRepository {
 }
 
 impl MemoryRepo for PostgresMemoryRepository {
+    fn record_memory_exchange(
+        &self,
+        user: &str,
+        ja: &str,
+        zh: &str,
+        session: &str,
+        enqueue: bool,
+    ) -> Result<()> {
+        self.record_exchange(user, ja, zh, session, enqueue)
+    }
+    fn claim_memory_consolidation(&self) -> Result<Option<MemoryConsolidationJob>> {
+        self.claim_consolidation()
+    }
+    fn fail_memory_consolidation(&self, job: &MemoryConsolidationJob, error: &str) -> Result<()> {
+        self.fail_consolidation(job, error)
+    }
+    fn retry_failed_memory_consolidations(&self) -> Result<()> {
+        self.retry_failed_consolidations()
+    }
+    fn apply_memory_delta(
+        &self,
+        job: Option<&MemoryConsolidationJob>,
+        delta: &MemoryDelta,
+    ) -> Result<Option<MemoryConsolidationResult>> {
+        self.apply_delta(job, delta)
+    }
+
     fn persistence_health(&self) -> Result<serde_json::Value> {
         self.database.health_snapshot()
     }
@@ -509,6 +541,10 @@ impl MemoryRepo for PostgresMemoryRepository {
     ) -> Result<HashMap<String, i64>> {
         let mut conn = self.database.connection()?;
         let mut tx = conn.transaction()?;
+        if dialogue_history || user_facts || milestones || reset_character {
+            consolidation::lock(&mut tx)?;
+            tx.execute("DELETE FROM memory_consolidation_jobs", &[])?;
+        }
         let mut affected = HashMap::new();
         if dialogue_history {
             affected.insert(
@@ -559,6 +595,10 @@ impl MemoryRepo for PostgresMemoryRepository {
     ) -> Result<HashMap<String, i64>> {
         let mut conn = self.database.connection()?;
         let mut tx = conn.transaction()?;
+        if dialogue_history || user_facts || milestones {
+            consolidation::lock(&mut tx)?;
+            tx.execute("DELETE FROM memory_consolidation_jobs", &[])?;
+        }
         let mut affected = HashMap::new();
         if dialogue_history {
             affected.insert(
@@ -617,6 +657,10 @@ impl MemoryRepo for PostgresMemoryRepository {
         let like = format!("%{}%", escape_like_pattern(keyword));
         let mut conn = self.database.connection()?;
         let mut tx = conn.transaction()?;
+        if dialogue_history || user_facts || milestones {
+            consolidation::lock(&mut tx)?;
+            tx.execute("DELETE FROM memory_consolidation_jobs", &[])?;
+        }
         let mut affected = HashMap::new();
         if dialogue_history {
             affected.insert("dialogue_history".into(), tx.execute("DELETE FROM dialogue_history WHERE zh_text ILIKE $1 ESCAPE '\\' OR ja_text ILIKE $1 ESCAPE '\\' OR sender ILIKE $1 ESCAPE '\\'", &[&like])? as i64);

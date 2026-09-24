@@ -405,7 +405,9 @@ impl PostgresDatabase {
                     (SELECT count(*)::bigint FROM schema_migrations)",
             &[],
         )?;
+        let jobs = conn.query_one("SELECT count(*) FILTER (WHERE NOT failed), count(*) FILTER (WHERE failed) FROM memory_consolidation_jobs", &[])?;
         Ok(serde_json::json!({
+            "memory_consolidation": {"pending": jobs.get::<_, i64>(0), "failed": jobs.get::<_, i64>(1)},
             "database": row.get::<_, String>(0),
             "user": row.get::<_, String>(1),
             "server_version": row.get::<_, String>(2),
@@ -413,7 +415,7 @@ impl PostgresDatabase {
         }))
     }
 
-    fn migrate(&self) -> Result<()> {
+    pub(super) fn migrate(&self) -> Result<()> {
         let mut conn = self.connection()?;
         conn.batch_execute(
             "CREATE OR REPLACE FUNCTION elaina_utc_now() RETURNS TEXT
@@ -427,24 +429,30 @@ impl PostgresDatabase {
              )",
         )?;
 
-        if conn
-            .query_opt(
-                "SELECT 1 FROM schema_migrations WHERE id = $1",
-                &[&"0001_postgresql_authority"],
-            )?
-            .is_some()
-        {
-            return Ok(());
-        }
-
         let mut transaction = conn.transaction()?;
-        transaction.batch_execute(include_str!(
-            "../../../migrations/postgres/0001_postgresql_authority.sql"
-        ))?;
-        transaction.execute(
-            "INSERT INTO schema_migrations (id) VALUES ($1)",
-            &[&"0001_postgresql_authority"],
+        transaction.query(
+            "SELECT pg_advisory_xact_lock(hashtext(current_schema()), 1700)",
+            &[],
         )?;
+        let migrations = [
+            (
+                "0001_postgresql_authority",
+                include_str!("../../../migrations/postgres/0001_postgresql_authority.sql"),
+            ),
+            (
+                "0002_memory_consolidation",
+                include_str!("../../../migrations/postgres/0002_memory_consolidation.sql"),
+            ),
+        ];
+        for (id, sql) in migrations {
+            if transaction
+                .query_opt("SELECT 1 FROM schema_migrations WHERE id=$1", &[&id])?
+                .is_none()
+            {
+                transaction.batch_execute(sql)?;
+                transaction.execute("INSERT INTO schema_migrations (id) VALUES ($1)", &[&id])?;
+            }
+        }
         transaction.commit()?;
         Ok(())
     }
@@ -564,6 +572,6 @@ mod tests {
     #[tokio::test]
     async fn repository_connection_is_safe_inside_a_tokio_runtime() {
         let database = PostgresDatabase::isolated_from_env().expect("isolated database");
-        assert_eq!(database.health_snapshot().unwrap()["migration_count"], 1);
+        assert_eq!(database.health_snapshot().unwrap()["migration_count"], 2);
     }
 }

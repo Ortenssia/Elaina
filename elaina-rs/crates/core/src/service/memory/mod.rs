@@ -4,6 +4,7 @@
 // lore generation, maintenance prompts, and the MemoryService capability wrapper.
 // Pure memory scoring, budgeting, and rules stay in domain/memory.
 
+mod consolidation_worker;
 pub mod consolidator;
 pub mod context_builder;
 pub mod local_e5;
@@ -58,6 +59,7 @@ pub struct MemoryService {
     /// Cached world-book snapshot with the time it was read, refreshed after
     /// [`LORE_CACHE_TTL`]. Avoids a full lore table scan on every turn.
     lore_cache: RwLock<Option<(Instant, Vec<LoreEntry>)>>,
+    consolidation_worker_started: std::sync::atomic::AtomicBool,
 }
 
 impl MemoryService {
@@ -111,6 +113,7 @@ impl MemoryService {
             retriever: Arc::new(SemanticMemoryRetriever::new()),
             local_e5: LocalE5Embedder::new(),
             lore_cache: RwLock::new(None),
+            consolidation_worker_started: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -335,9 +338,8 @@ impl MemoryService {
         )
     }
 
-    /// Persist the raw exchange synchronously, then spawn provider-backed
-    /// derived consolidation. A missing or failed provider cannot erase
-    /// short-term dialogue continuity.
+    /// Persist both raw turns and their durable derivation job atomically.
+    /// A single leased worker resumes queued work after provider/process failure.
     pub fn consolidate_async(
         self: &Arc<Self>,
         user_input: String,
@@ -345,42 +347,28 @@ impl MemoryService {
         zh_text: String,
     ) -> Result<()> {
         let config = self.current_config();
-        consolidator::record_memory_exchange(
-            self.repo.as_ref(),
+        self.repo.record_memory_exchange(
             &user_input,
             &ja_text,
             &zh_text,
             &config.companion.session_id,
+            true,
         )?;
-
-        let self_ref = self.clone();
-        tokio::spawn(async move {
-            let config = self_ref.current_config();
-            if let Some(client) = self_ref.clients.get(&config.reason_primary.provider) {
-                if let Err(error) = consolidator::consolidate_recorded_memory_exchange(
-                    self_ref.repo.as_ref(),
-                    client,
-                    &config.reason_primary.model,
-                    config.reason_primary.effective_thinking_mode(),
-                    &user_input,
-                    &ja_text,
-                    &zh_text,
-                )
-                .await
-                {
-                    tracing::warn!(
-                        session_id = %config.companion.session_id,
-                        "Derived memory consolidation failed after raw dialogue was persisted: {error}"
-                    );
-                }
-            } else {
-                tracing::warn!(
-                    provider = %config.reason_primary.provider,
-                    "Derived memory consolidation skipped because the reasoning provider is unavailable; raw dialogue remains persisted"
-                );
-            }
-        });
+        self.start_consolidation_worker();
         Ok(())
+    }
+
+    /// Preserve Elaina's proactive speech without storing its internal
+    /// instruction as a fabricated user message or extracting user facts.
+    pub fn record_proactive_reply(&self, ja_text: &str, zh_text: &str) -> Result<()> {
+        let config = self.current_config();
+        self.repo.add_dialogue_turn(
+            "elaina",
+            zh_text,
+            ja_text,
+            "proactive",
+            &config.companion.session_id,
+        )
     }
 
     pub async fn generate_lore_from_seed(&self, seed_word: &str) -> Result<Value> {

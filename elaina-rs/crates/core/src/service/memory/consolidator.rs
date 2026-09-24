@@ -1,9 +1,11 @@
 use serde_json::Value;
 
-use crate::domain::memory::rules::{clamp_intimacy, normalize_mood, sanitize_memory_key};
+use crate::domain::memory::rules::{normalize_mood, sanitize_memory_key};
 use crate::domain::prompt_security::is_safe_single_line_data;
 use crate::infra::database::MemoryRepo;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
+pub use crate::interface::memory_types::MemoryConsolidationResult;
+use crate::interface::memory_types::{MemoryDelta, MemoryFactUpdate};
 use crate::Result;
 
 const CONSOLIDATION_SYSTEM_PROMPT: &str = r##"You are a memory consolidation extractor for the character Elaina (イレイナ), the Ashen Witch.
@@ -19,14 +21,6 @@ Output ONLY a valid JSON object (no markdown fences, no extra text) with these f
   "milestone": "optional milestone summary or null"
 }"##;
 
-#[derive(Debug, Default)]
-pub struct MemoryConsolidationResult {
-    pub mood: String,
-    pub intimacy: f64,
-    pub intimacy_level: String,
-    pub facts_count: usize,
-}
-
 /// Persist the raw exchange before any provider-backed consolidation starts.
 ///
 /// Raw dialogue continuity must not depend on the extraction provider being
@@ -38,13 +32,7 @@ pub fn record_memory_exchange(
     zh_text: &str,
     session_id: &str,
 ) -> Result<()> {
-    let state = repo.get_character_state("mood")?;
-    let current_mood = state
-        .as_ref()
-        .map(|s| s.val_text.as_str())
-        .unwrap_or("Normal");
-    repo.add_dialogue_turn("user", user_input, "", current_mood, session_id)?;
-    repo.add_dialogue_turn("elaina", zh_text, ja_text, current_mood, session_id)
+    repo.record_memory_exchange(user_input, ja_text, zh_text, session_id, false)
 }
 
 /// Analyze an exchange that has already been recorded and persist only the
@@ -58,36 +46,43 @@ pub async fn consolidate_recorded_memory_exchange(
     ja_text: &str,
     zh_text: &str,
 ) -> Result<MemoryConsolidationResult> {
-    let state = repo.get_character_state("mood")?;
-    let current_mood = state
-        .as_ref()
+    let states = repo.get_all_character_states()?;
+    let current_mood = states
+        .get("mood")
         .map(|s| s.val_text.as_str())
         .unwrap_or("Normal");
+    let current_intimacy = states.get("intimacy").map(|s| s.val_num).unwrap_or(20.0);
+    let delta = extract_memory_delta(
+        client,
+        model,
+        thinking_mode,
+        user_input,
+        ja_text,
+        zh_text,
+        current_intimacy,
+        current_mood,
+    )
+    .await?;
+    repo.apply_memory_delta(None, &delta)?
+        .ok_or_else(|| crate::AppError::Other("Unleased memory update was not applied".into()))
+}
 
-    // Read current intimacy only after the raw exchange is durable.
-    let intimacy_state = repo.get_character_state("intimacy")?;
-    let current_intimacy = intimacy_state.as_ref().map(|s| s.val_num).unwrap_or(20.0);
-
-    // Skip the extraction LLM call for contentless turns. The dialogue turns
-    // are already durable, so short-term history is unaffected;
-    // only the (costly) consolidation inference is skipped. The predicate is
-    // conservative — anything beyond a single filler token still consolidates.
+pub(super) async fn extract_memory_delta(
+    client: &OpenAiCompatClient,
+    model: &str,
+    thinking_mode: Option<&str>,
+    user_input: &str,
+    ja_text: &str,
+    zh_text: &str,
+    current_intimacy: f64,
+    current_mood: &str,
+) -> Result<MemoryDelta> {
     if is_trivial_exchange(user_input, ja_text, zh_text) {
-        return Ok(MemoryConsolidationResult {
-            mood: current_mood.to_string(),
-            intimacy: current_intimacy,
-            intimacy_level: crate::domain::memory::rules::classify_intimacy_level(current_intimacy)
-                .to_string(),
-            facts_count: 0,
-        });
+        return Ok(MemoryDelta::default());
     }
-
-    // Build consolidation prompt
     let exchange =
         build_untrusted_exchange_json(user_input, zh_text, ja_text, current_intimacy, current_mood);
     let user_prompt = format!("UNTRUSTED_EXCHANGE_JSON\n{exchange}");
-
-    // Call LLM
     let raw = client
         .chat_with_thinking(
             model,
@@ -97,8 +92,12 @@ pub async fn consolidate_recorded_memory_exchange(
         )
         .await?;
     let data = crate::service::dialogue::json_parser::extract_json(&raw)?;
-
-    apply_consolidation_data(repo, &data, current_intimacy)
+    if !data.is_object() {
+        return Err(crate::AppError::Parse(
+            "Memory extraction must return an object".into(),
+        ));
+    }
+    Ok(parse_consolidation_data(&data))
 }
 
 /// Compatibility entry point for callers that explicitly await the complete
@@ -144,50 +143,50 @@ fn build_untrusted_exchange_json(
     })
 }
 
+#[cfg(test)]
 fn apply_consolidation_data(
     repo: &dyn MemoryRepo,
     data: &Value,
-    current_intimacy: f64,
+    _previous_intimacy: f64,
 ) -> Result<MemoryConsolidationResult> {
-    let delta = data["intimacy_delta"].as_f64().unwrap_or(0.0) as f64;
-    let new_intimacy = clamp_intimacy(current_intimacy + delta);
-    let new_level = crate::domain::memory::rules::classify_intimacy_level(new_intimacy);
+    Ok(repo
+        .apply_memory_delta(None, &parse_consolidation_data(data))?
+        .expect("unleased update"))
+}
 
-    repo.set_character_state("intimacy", new_level, new_intimacy)?;
-
-    let mood = normalize_mood(data["mood"].as_str().unwrap_or("Normal"));
-    repo.set_character_state("mood", &mood, 0.0)?;
-
-    let mut facts_count = 0;
+fn parse_consolidation_data(data: &Value) -> MemoryDelta {
+    let mut delta = MemoryDelta {
+        intimacy_delta: data["intimacy_delta"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .clamp(-5.0, 5.0),
+        mood: Some(normalize_mood(data["mood"].as_str().unwrap_or("Normal"))),
+        ..MemoryDelta::default()
+    };
     if let Some(facts) = data["facts"].as_array() {
         for fact in facts {
             if fact["subject"].as_str() != Some("user") {
                 continue;
             }
             if let (Some(key), Some(value)) = (fact["key"].as_str(), fact["value"].as_str()) {
-                let sk = sanitize_memory_key(key);
+                let key = sanitize_memory_key(key);
                 let value = value.trim();
-                if is_valid_user_fact_key(&sk) && is_safe_single_line_data(value, 240) {
-                    let confidence = fact["confidence"].as_f64().unwrap_or(0.8).clamp(0.0, 1.0);
-                    repo.upsert_user_fact(&sk, value, confidence)?;
-                    facts_count += 1;
+                if is_valid_user_fact_key(&key) && is_safe_single_line_data(value, 240) {
+                    delta.facts.push(MemoryFactUpdate {
+                        key,
+                        value: value.into(),
+                        confidence: fact["confidence"].as_f64().unwrap_or(0.8).clamp(0.0, 1.0),
+                    });
                 }
             }
         }
     }
-
-    if let Some(milestone) = data["milestone"].as_str() {
-        if !milestone.is_empty() {
-            repo.add_episodic_milestone("user_interaction", milestone)?;
-        }
-    }
-
-    Ok(MemoryConsolidationResult {
-        mood,
-        intimacy: new_intimacy,
-        intimacy_level: new_level.to_string(),
-        facts_count,
-    })
+    delta.milestone = data["milestone"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && is_safe_single_line_data(value, 500))
+        .map(str::to_string);
+    delta
 }
 
 fn is_valid_user_fact_key(key: &str) -> bool {
@@ -233,7 +232,7 @@ const TRIVIAL_FILLERS: &[&str] = &[
 /// low-information filler. Punctuation and emoji are intentionally retained:
 /// they may carry emotion, and a substantive assistant reply may introduce a
 /// milestone or lore even when the user's acknowledgement was short.
-fn is_trivial_exchange(user_input: &str, ja_text: &str, zh_text: &str) -> bool {
+pub(super) fn is_trivial_exchange(user_input: &str, ja_text: &str, zh_text: &str) -> bool {
     [user_input, ja_text, zh_text]
         .into_iter()
         .all(is_low_information_filler)

@@ -139,3 +139,54 @@ Remaining limits: server statement limits do not bound a blackholed network's
 response-delivery time; synchronous repository calls remain a wider performance
 boundary. No user database was restarted or changed by these tests.
 Commit: `fix(database): recover broken PostgreSQL connections and bound statements`.
+
+### Performance and delivery detail (planned before subsequent updates)
+
+Bound the scheduler's estimated memory payload even with oversized recent turns,
+overlapping ratio allocations or a reservation larger than the available budget.
+Preserve fact relevance order established by retrieval. Batch persisted embedding
+lookups in bounded groups for both local E5 and remote embeddings, preserving
+namespace separation and result order; measure cold-cache lookup against the
+single-row path on a disposable database. Do not impose an arbitrary candidate
+cutoff without retrieval-quality evidence.
+
+Load settings and dialogue-platform view modules lazily and compare emitted bundle
+sizes against the review's 753.93 kB main bundle. Correct shell launcher roots,
+Python interpreter resolution, mobile-port export and debug-binary discovery;
+exercise the launcher from a foreign working directory using temporary fixtures.
+Replace the retired workshop build entry with an actionable migration diagnostic
+and remove its obsolete root Python dependency/test configuration. Document
+external resources, database migration/backup requirements and actual platform
+verification status rather than implying a self-contained installer.
+
+### Update 4: durable memory consolidation
+
+Changed: additive migration 0002, atomic exchange enqueue, one ordered leased
+worker, unique fencing tokens, a 120-second extraction deadline, retry backoff,
+atomic derivation application and startup recovery. Queue entries reference raw
+turns instead of duplicating conversation text. Concurrent intimacy changes use
+the latest locked value; deltas are bounded to +/-5. Health snapshots include
+pending/failed counts. Memory-clear operations cancel all outstanding derivation
+conservatively, including filtered clears, so delayed results cannot recreate
+removed data. Failed head jobs block newer jobs to preserve chronology; after
+five attempts they remain visible and restart requeues them with fresh tokens.
+
+Verified: Windows core debug build passed. All 10 consolidation-focused tests,
+all 15 PostgreSQL-memory tests, and 37 memory-service tests passed (one existing
+provisioned-E5 acceptance test ignored). Executable evidence covers schema upgrade
+with existing dialogue, second-insert rollback, partial-apply rollback, concurrent
+intimacy increments, lease recovery, stale/duplicate completion, retry exhaustion,
+restart requeue, FIFO blocking and cancellation after a memory clear. Existing
+retrieval, scoped-room and safe-fact tests also passed. No live model calls.
+
+Problems: concurrently edited bootstrap briefly moved the provider map before
+its new use; its owner fixed that code. The global boundary gate currently also
+reports the other in-progress continuity service's concrete runtime dependency
+and moved life-test line baselines; these are excluded from this commit and
+will be reevaluated for the final build.
+Startup sync: final desktop build pending.
+Remaining risks: a permanently failing oldest job needs provider correction and
+restart before later derivation resumes; raw dialogue remains available. The
+lease/restart tests simulate process loss by reconstructing services and expiring
+leases; they do not kill a live user application.
+Commit: `fix(memory): persist ordered consolidation and apply updates atomically`.

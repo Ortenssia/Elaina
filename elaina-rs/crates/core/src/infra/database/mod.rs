@@ -8,6 +8,9 @@ pub mod social_account_ledger;
 
 use crate::domain::task::{ActionPlan, TaskRecord};
 use crate::interface::command::CommandKind;
+use crate::interface::memory_types::{
+    MemoryConsolidationJob, MemoryConsolidationResult, MemoryDelta,
+};
 use crate::interface::security::SecurityDecision;
 use crate::Result;
 use models::*;
@@ -83,6 +86,25 @@ pub trait TaskLedger: Send + Sync {
 pub trait MemoryRepo: SecurityLedger + TaskLedger + SocialAccountLedger {
     /// Non-secret relational health details used by readiness and diagnostics.
     fn persistence_health(&self) -> Result<serde_json::Value>;
+
+    /// Persist an exchange atomically, optionally enqueueing durable derivation.
+    fn record_memory_exchange(
+        &self,
+        user: &str,
+        ja: &str,
+        zh: &str,
+        session: &str,
+        enqueue: bool,
+    ) -> Result<()>;
+    fn claim_memory_consolidation(&self) -> Result<Option<MemoryConsolidationJob>>;
+    fn fail_memory_consolidation(&self, job: &MemoryConsolidationJob, error: &str) -> Result<()>;
+    fn retry_failed_memory_consolidations(&self) -> Result<()>;
+    /// None means the job was already consumed, cancelled or superseded.
+    fn apply_memory_delta(
+        &self,
+        job: Option<&MemoryConsolidationJob>,
+        delta: &MemoryDelta,
+    ) -> Result<Option<MemoryConsolidationResult>>;
 
     // ── Dialogue turns ──────────────────────────────────────────
     fn add_dialogue_turn(
