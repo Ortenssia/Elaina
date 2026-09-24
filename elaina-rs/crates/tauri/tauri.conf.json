@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "elaina-rs",
+  "productName": "Elaina",
   "version": "0.1.0",
   "identifier": "com.elaina.rust",
   "build": {

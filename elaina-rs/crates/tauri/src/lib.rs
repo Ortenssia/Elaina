@@ -13,6 +13,8 @@ use tauri::Manager;
 use tokio::sync::broadcast;
 
 mod commands;
+#[cfg(target_os = "windows")]
+mod audio_identity;
 mod memory_release;
 pub mod mobile_server;
 pub mod window_manager;
@@ -784,6 +786,11 @@ async fn close_window_cmd(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // The guard owns its COM worker until the desktop event loop exits.
+    #[cfg(target_os = "windows")]
+    let _audio_identity = audio_identity::start();
+    #[cfg(not(target_os = "windows"))]
+    tracing::debug!("Audio session identity uses the platform's native app identity");
     #[cfg(target_os = "windows")]
     configure_webview2_user_data_folder();
 
@@ -1120,6 +1127,11 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(all(debug_assertions, target_os = "windows"))]
+pub fn run_audio_identity_smoke() -> i32 {
+    audio_identity::smoke::run()
 }
 
 #[cfg(target_os = "windows")]

@@ -2969,3 +2969,61 @@ Verification follow-up: the full Web gate exposed an existing regression test
 under infra/providers importing the dialogue service. Move the canonical Talk
 HTTP fixture to the dialogue test owner and keep its strict-cap assertion through
 the public client API; do not relax the architecture gate.
+
+
+## Windows Volume Mixer Identity (2026-09-25)
+
+### Plan
+
+The user screenshot shows Elaina audio labeled with the generic WebView2 icon
+and name in the Windows volume mixer. Reuse the existing Elaina app icon; the
+asset itself does not need redesign. Keep audio behavior and user volume intact.
+
+- Add a Windows-only desktop adapter that sets the display name and icon path
+  of this process and its own WebView2 audio sessions through Core Audio.
+- Derive icon resource paths from the running executable, with no installation
+  path assumptions. Limit ownership to the running host and verified WebView2
+  descendants; never rebrand other apps or the shared WebView2 installation.
+- Refresh boundedly for late-created streams and output-device changes. Keep COM
+  on its own thread, stop it with the app, and report platform errors as degraded
+  without interrupting playback. Other platforms retain their existing behavior.
+- Set the desktop product display name to Elaina. Keep the bundle identifier,
+  data directory, audio routes and native/browser playback architecture intact.
+- Verify ownership filtering and metadata idempotence, build debug Tauri, and run
+  a hidden WebView2 fixture with zero-gain audio against the actual Core Audio
+  sessions. Read back Elaina name/icon, ensure foreign sessions remain unchanged,
+  deploy the exact verified debug executable to repository Startup, and rerun.
+- Native mixer rendering/caching is OS-owned; metadata checks cannot prove pixels
+  in every Windows settings surface. Do not patch WebView2 binaries or reset any
+  system volume preferences. Rollback by reverting this adapter; session metadata
+  naturally expires with the session. Preserve concurrent work on main.
+
+### Reference evidence
+
+- Microsoft IAudioSessionControl SetDisplayName and SetIconPath documentation:
+  https://learn.microsoft.com/en-us/windows/win32/api/audiopolicy/nf-audiopolicy-iaudiosessioncontrol-seticonpath
+- WebView2 host/audio identity tracking: https://github.com/MicrosoftEdge/WebView2Feedback/issues/2236
+- Windows Settings can prioritize HWND icons over session icon metadata:
+  https://learn.microsoft.com/en-us/answers/questions/2074234/audiosessioncontrol-seticonpath-no-longer-works-vo
+
+### Results
+
+Implemented the Windows COM adapter, process ownership filtering, late-session
+refresh, display name, executable icon resource and explicit debug fixture.
+
+Verified: cargo check/build (locked, offline), audio ownership unit test, window
+shell/core boundary/release gates passed. Frozen and deployed executables passed
+`--audio-identity-smoke`: one real hidden WebView2 audio session round-tripped
+Elaina name/icon; volume/mute unchanged; 5 and 6 foreign sessions unchanged;
+repeat refresh performed zero writes. The fixture uses zero-gain audio and an
+isolated temporary WebView2 profile without normal application bootstrap.
+Startup debug SHA-256:
+`2a7641850fe4e2d395f69f59081915cf4825785d043ccb2ba50e88fbaaadaedd`.
+
+Problems: about:blank skipped fixture initialization and data URLs required an
+unused feature; a fixture-only registered URI scheme fixed both without changing
+production WebView policy. Foreground mixer pixels remain unverified: Windows
+Settings may cache or prioritize HWND branding. Linux/macOS retain native app
+identity; no native rendering checks were run there. Shared-tree integration
+includes concurrent work; the commit contains only this task's changes.
+Commit name: `fix(desktop): identify Elaina audio in the Windows volume mixer`.

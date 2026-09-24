@@ -105,6 +105,11 @@ fn rotate_log_if_needed(path: &std::path::Path) {
 mod reliability_smoke;
 
 fn main() {
+    #[cfg(all(debug_assertions, target_os = "windows"))]
+    if std::env::args_os().any(|argument| argument == "--audio-identity-smoke") {
+        std::process::exit(elaina_tauri::run_audio_identity_smoke());
+    }
+
     #[cfg(debug_assertions)]
     if std::env::args_os().any(|argument| argument == "--reliability-smoke") {
         std::process::exit(reliability_smoke::run());
