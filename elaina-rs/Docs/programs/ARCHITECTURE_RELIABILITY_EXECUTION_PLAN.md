@@ -1,8 +1,8 @@
 # Architecture Reliability Execution Plan
 
-Status: active follow-up implementation on main (2026-09-25); user authorized
-remaining items 1-5 and explicitly deferred cross-platform and live-provider
-acceptance (items 6-7).
+Status: authorized follow-up items 1-5 completed on main (2026-09-25), including
+the reported Talk-budget regression correction. Cross-platform and live-provider
+acceptance (items 6-7) remain deferred by the user.
 
 ## Scope and ownership
 
@@ -616,3 +616,35 @@ This corrects the introduced regression; earlier short-fixture acceptance did no
 prove real Talk compatibility. No paid model call was made. Native rebuild and
 Startup synchronization follow in the integration result.
 Commit: `fix(providers): separate recall budget from explicit request limits`.
+
+
+### Update 14: integrated debug artifact and Startup acceptance
+
+Verified: full Web build passed every configured gate and TypeScript; workspace
+cargo check --workspace --locked --offline passed after the Talk fix. Windows
+cargo build -p elaina-tauri --locked --offline produced the debug executable.
+The new debug-only --reliability-smoke ran on an immutable copy of that exact
+artifact and then on the deployed Startup executable. Both native Tauri event
+loops exited 0, checked six embedded assets and all frontend entry references,
+dispatched the governed memory-jobs settings read, and completed isolated local
+dialogue/retrieval/persistence/queue-drain checks. No window or tray was created.
+
+Deployment: repository Startup/elaina-tauri-debug.exe was replaced and its SHA-256
+matched the frozen verified build before and after execution:
+`e13c6b88116fb400d0283131ec59180119af622c4c759a6dcf03b7c5086444eb`.
+No unrelated process was stopped and no OS-login Startup location was touched.
+An already-running Elaina process needs one restart to load the replacement.
+The lockfile now records the already-committed Tauri chrono dependency and
+normal Cargo ordering; no dependency package version changed in this batch.
+
+Closure: client response deadlines, bounded asynchronous hot memory paths, online
+failed-job recovery, complete-request accounting with an explicit independent
+admission limit, local scale/sustained evidence, full build and repository Startup
+sync are complete. Request token ceilings remain opt-in because provider aliases
+do not establish their actual context capacity; the old 8192 recall budget is
+never reused as that capacity. Unknown tokenizer counts remain estimates. Native
+smoke checks do not certify normal-window rendering, live bootstrap state, audio,
+paid-provider quality or other operating systems. The user deferred items 6-7.
+Concurrent provider/settings changes remain owned by the other task and preserved
+in the working tree; source acceptance includes their current integrated form.
+Commit: `test(desktop): verify and deploy the integrated debug artifact`.

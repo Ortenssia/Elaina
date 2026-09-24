@@ -104,6 +104,40 @@ pub async fn run(quick: bool) -> Result<Value> {
         let database = Arc::new(PostgresDatabase::isolated_from_env()?);
         let repo = Arc::new(PostgresMemoryRepository::new(database.clone()));
         seed(&repo, rows)?;
+        if quick {
+            use crate::interface::command::{AppCommand, CommandKind};
+            let (bus, _events) = crate::interface::bus::EventBus::new(64);
+            let runtime = crate::runtime::AppRuntime::new_with_root(
+                config.clone(),
+                repo.clone(),
+                bus,
+                Arc::new(crate::infra::vfs::VfsMount::new()),
+                &_root.path,
+                Arc::new(
+                    crate::infra::database::postgres_activity::PostgresActivityRepository::new(
+                        database.clone(),
+                    ),
+                ),
+            );
+            let result = runtime
+                .dispatch(
+                    AppCommand::new(
+                        "reliability-settings-read",
+                        "ui.frontend",
+                        "runtime.elaina",
+                        CommandKind::SettingsRead,
+                    )
+                    .with_payload(json!({"scope":"memory_jobs"})),
+                )
+                .await?;
+            if !result.ok {
+                return Err(AppError::Other(format!(
+                    "Runtime smoke command failed: {:?}",
+                    result.error
+                )));
+            }
+        }
+
         let memory = Arc::new(MemoryService::new(repo.clone(), crate::infra::providers::client_factory::build_clients(&config), config.clone()));
         let dialogue = DialogueService::new(
             config.clone(),

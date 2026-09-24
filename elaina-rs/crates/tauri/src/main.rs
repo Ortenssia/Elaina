@@ -68,9 +68,8 @@ const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
 /// SQL logging that dominated startup CPU and allocation churn. Opt in with
 /// `--debug-log` / `--verbose` or `ELAINA_LOG_LEVEL=debug`.
 fn resolve_log_level() -> tracing::Level {
-    let flag = std::env::args_os().any(|argument| {
-        argument == "--debug-log" || argument == "--verbose"
-    });
+    let flag =
+        std::env::args_os().any(|argument| argument == "--debug-log" || argument == "--verbose");
     log_level_from(flag, std::env::var("ELAINA_LOG_LEVEL").ok().as_deref())
 }
 
@@ -102,7 +101,15 @@ fn rotate_log_if_needed(path: &std::path::Path) {
     let _ = std::fs::rename(path, &previous);
 }
 
+#[cfg(debug_assertions)]
+mod reliability_smoke;
+
 fn main() {
+    #[cfg(debug_assertions)]
+    if std::env::args_os().any(|argument| argument == "--reliability-smoke") {
+        std::process::exit(reliability_smoke::run());
+    }
+
     let Some(_single_instance) = single_instance::acquire() else {
         return;
     };
