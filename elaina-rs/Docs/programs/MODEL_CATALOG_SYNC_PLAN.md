@@ -484,3 +484,99 @@ Remaining risks/follow-up:
 
 Commit:
 - `fix(models): persist failed refresh cooldown`
+
+## Quality Review Round 4: Manual Model Retention (2026-09-24)
+
+### Plan
+
+- Scope: prevent an explicitly added model from disappearing after the provider
+  advertises the same ID and later omits it. Explicitly adding an existing live
+  model must also retain it across subsequent inventories.
+- Affected surfaces: core catalog manual registration and live merging, with
+  persistence and loopback HTTP regression tests. The existing frontend manual
+  add control and `source: "manual"` indicator consume the corrected behavior.
+- Compatibility: keep version 1 and existing JSON fields. `manual` records the
+  user's retention choice; fresh live capability metadata and observation times
+  still update when that ID is advertised. Live-only models still disappear when
+  omitted. A new endpoint or API key clears old-source manual entries as before.
+- Path/OS compatibility: use existing portable path handling and temporary-file
+  fixtures; introduce no platform branch, dependency, or hard-coded product path.
+- Implementation steps: reproduce manual-to-live-to-absent loss and registration
+  of an already-live ID; preserve manual origin while applying live metadata;
+  verify reopen and a manual addition during an in-flight HTTP refresh.
+- Verification: focused model-catalog tests, `cargo check --workspace`,
+  `cargo clippy --workspace --all-targets --message-format=short`, targeted
+  `rustfmt --check`, and the Web `check:model-catalog`, `check:core-boundaries`,
+  `check:protocol`, and `check:release-gate` checks.
+- Real-run plan: rebuild the Windows debug Tauri binary, then run the rebuilt
+  catalog test executable against isolated temporary files and a loopback server.
+  Use explicit request/release signals to exercise concurrency without sleeps.
+- Startup sync plan: copy the verified debug binary to the main repository's
+  `Startup/elaina-tauri-debug.exe` and compare SHA-256. Release is unchanged.
+- Rollback/follow-up risks: revert the completed commit to roll back. Existing
+  records whose manual origin was already overwritten cannot be reconstructed;
+  explicitly re-adding those IDs restores retention. This round does not change
+  preset seeding policy or add per-model deletion controls.
+- Isolation: use a clean checkout of round 3; preserve the main checkout's ongoing
+  E5 and character edits and exclude them from the verified build.
+
+### Results
+
+Changed:
+- Explicit registration now marks an existing live model as manual without losing
+  its first-seen timestamp or capability metadata. IDs remain deduplicated.
+- Live refresh preserves manual origin while updating advertised metadata. A
+  subsequent omission retains the manual model, including after a disk reopen.
+- Added three regression tests for successive inventories, manual registration of
+  an already-live ID, and manual registration during an in-flight HTTP request.
+
+Verified:
+- Before the fix, the focused suite had 32 passes and three expected failures:
+  manual origin was not recorded for an existing live ID, and both sequential and
+  in-flight registration scenarios lost the model on the next empty inventory.
+- `cargo build -p elaina-tauri`: Windows debug build passed.
+- After rebuilding, `cargo test -p elaina-core --lib
+  infra::providers::model_catalog::tests -- --test-threads=1`: 35 passed, zero
+  failures, in 2.02 seconds. Existing source-isolation, cooldown, response limits,
+  inventory replacement, and late-response tests also passed.
+- `cargo check --workspace`: passed.
+- `cargo clippy --workspace --all-targets --message-format=short`: passed without
+  lint allowances. Existing warnings remain (122 core-library, 168 core-test
+  including duplicates, eight shell warnings); none reference the changed file.
+- Targeted `rustfmt --edition 2021 --check` and `git diff --check`: passed.
+- Web `check:model-catalog`, `check:core-boundaries`, `check:protocol`, and
+  `check:release-gate`: all passed. No frontend source or asset rebuild was needed.
+
+Real-run result:
+- The rebuilt Windows test executable used temporary persisted files and a local
+  two-response HTTP server. While the first request was deliberately paused, a
+  manual model was added; that response then advertised the same ID. After
+  reopening the store, a second empty response retained the manual model and
+  removed the live-only model. The saved result survived another reopen.
+- Live capability declarations still update manual models, and explicit manual
+  registration preserves existing capabilities and the first-seen timestamp.
+- Evidence logs are `%TEMP%/elaina-catalog-round4-{baseline,build,tests,check,clippy}.log`.
+  Verification used no live provider, database, or foreground desktop interaction.
+
+Startup sync result:
+- Synced the debug binary to the main repository's
+  `Startup/elaina-tauri-debug.exe` (44,503,040 bytes).
+- Source and deployment SHA-256 match:
+  `2BB818C4187199426C2520BB16129D61A2097B49BC2CAD39EEF08C45C144D0FB`.
+- Release deployment remains unchanged.
+
+Problems encountered:
+- The three failures were intentional pre-fix regressions; the rebuilt functional
+  suite and workspace check passed after the fix.
+- Build/test evidence applies to the isolated completed-round-3 baseline plus
+  this fix. Unrelated E5 and character edits in the main checkout were preserved
+  and not included in the build.
+
+Remaining risks/follow-up:
+- Previously overwritten manual origins cannot be inferred from saved live
+  entries. Explicitly adding the same ID again now restores the manual marker.
+- No migration or JSON shape change is required. Foreground presentation and
+  actual provider availability were not verified by these background tests.
+
+Commit:
+- `fix(models): preserve manual entries across live refreshes`

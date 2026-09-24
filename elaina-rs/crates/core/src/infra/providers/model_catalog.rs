@@ -46,6 +46,7 @@ pub const CAP_EMBEDDING: &str = "capability.embedding";
 pub enum ModelSource {
     Live,
     Preset,
+    /// Explicit registration retained even when also advertised by the provider.
     Manual,
 }
 
@@ -412,9 +413,7 @@ impl ModelCatalogStore {
             {
                 Some(existing) => {
                     existing.last_seen_at = now.clone();
-                    if existing.source != ModelSource::Live {
-                        existing.source = ModelSource::Manual;
-                    }
+                    existing.source = ModelSource::Manual;
                 }
                 None => {
                     let (capabilities, confidence) = infer_capabilities(&model_id);
@@ -583,15 +582,21 @@ fn apply_live(entry: &mut CatalogProvider, models: Vec<DiscoveredModel>) {
                 CapabilityConfidence::Declared,
             )
         };
-        let first_seen_at = previous
-            .iter()
-            .find(|m| m.id == id)
+        let previous_model = previous.iter().find(|m| m.id == id);
+        let first_seen_at = previous_model
             .map(|m| m.first_seen_at.clone())
             .unwrap_or_else(|| now.clone());
+        // Live metadata can improve a manually added model without discarding
+        // the user's choice to keep it if a later inventory omits the ID.
+        let source = if previous_model.is_some_and(|m| m.source == ModelSource::Manual) {
+            ModelSource::Manual
+        } else {
+            ModelSource::Live
+        };
         entry.models.retain(|m| m.id != id);
         entry.models.push(CatalogModel {
             id,
-            source: ModelSource::Live,
+            source,
             capabilities,
             confidence,
             first_seen_at,
@@ -1377,6 +1382,136 @@ mod tests {
             .unwrap();
         assert_eq!(entry.models.len(), 1);
         assert_eq!(entry.models[0].source, ModelSource::Manual);
+    }
+
+    #[test]
+    fn manual_model_survives_live_discovery_and_omission_after_restart() {
+        let file = CatalogFile::new();
+        let catalog = ModelCatalogStore::open(&file.0).unwrap();
+        let endpoint = "https://example.com";
+        let manual = catalog
+            .upsert_manual_for_source("P", "custom-model", endpoint, "")
+            .unwrap()
+            .models
+            .remove(0);
+        let discovered = catalog
+            .merge_live(
+                "P",
+                endpoint,
+                vec![
+                    DiscoveredModel {
+                        id: manual.id.clone(),
+                        declared_capabilities: vec!["vision".into()],
+                    },
+                    DiscoveredModel::new("live-only"),
+                ],
+            )
+            .unwrap();
+        let observed = discovered
+            .models
+            .iter()
+            .find(|m| m.id == manual.id)
+            .unwrap();
+        assert_eq!(observed.first_seen_at, manual.first_seen_at);
+        assert_eq!(observed.confidence, CapabilityConfidence::Declared);
+        assert!(observed.capabilities.contains(&CAP_VISION.to_string()));
+        drop(catalog);
+
+        let reopened = ModelCatalogStore::open(&file.0).unwrap();
+        let omitted = reopened.merge_live("P", endpoint, Vec::new()).unwrap();
+        assert_eq!(omitted.models, vec![observed.clone()]);
+        assert_eq!(omitted.models[0].source, ModelSource::Manual);
+        let saved = ModelCatalogStore::open(&file.0).unwrap();
+        assert_eq!(saved.provider("P").unwrap().models, omitted.models);
+    }
+
+    #[test]
+    fn manual_registration_of_live_model_preserves_metadata_and_retention() {
+        let catalog = store();
+        let endpoint = "https://example.com";
+        let live = catalog
+            .merge_live(
+                "P",
+                endpoint,
+                vec![DiscoveredModel {
+                    id: "custom-model".into(),
+                    declared_capabilities: vec!["vision".into()],
+                }],
+            )
+            .unwrap()
+            .models
+            .remove(0);
+        let manual = catalog
+            .upsert_manual_for_source("P", " custom-model ", endpoint, "")
+            .unwrap();
+        assert_eq!(manual.models.len(), 1);
+        assert_eq!(manual.models[0].first_seen_at, live.first_seen_at);
+        assert_eq!(manual.models[0].capabilities, live.capabilities);
+        assert_eq!(manual.models[0].confidence, live.confidence);
+        assert_eq!(manual.models[0].source, ModelSource::Manual);
+        assert_eq!(
+            catalog
+                .merge_live("P", endpoint, Vec::new())
+                .unwrap()
+                .models,
+            manual.models,
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_addition_during_http_refresh_survives_restart_and_next_refresh() {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(async move {
+                let mut first_request = Some((started_tx, release_rx));
+                for body in [
+                    r#"{"data":[{"id":"manual"},{"id":"live-only"}]}"#,
+                    r#"{"data":[]}"#,
+                ] {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    read_http_request(&mut socket).await.unwrap();
+                    if let Some((started, release)) = first_request.take() {
+                        started.send(()).unwrap();
+                        release.await.unwrap();
+                    }
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len(),
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                }
+            });
+            let file = CatalogFile::new();
+            let catalog = std::sync::Arc::new(ModelCatalogStore::open(&file.0).unwrap());
+            let pending_store = catalog.clone();
+            let pending_endpoint = endpoint.clone();
+            let pending =
+                tokio::spawn(
+                    async move { pending_store.refresh("P", &pending_endpoint, "key").await },
+                );
+            started_rx.await.unwrap();
+            catalog
+                .upsert_manual_for_source("P", "manual", &endpoint, "key")
+                .unwrap();
+            release_tx.send(()).unwrap();
+            assert_eq!(pending.await.unwrap().unwrap().status, CatalogStatus::Ok);
+            drop(catalog);
+
+            let reopened = ModelCatalogStore::open(&file.0).unwrap();
+            let refreshed = reopened.refresh("P", &endpoint, "key").await.unwrap();
+            server.await.unwrap();
+            assert_eq!(refreshed.status, CatalogStatus::Ok);
+            assert_eq!(refreshed.models.len(), 1);
+            assert_eq!(refreshed.models[0].id, "manual");
+            assert_eq!(refreshed.models[0].source, ModelSource::Manual);
+            let saved = ModelCatalogStore::open(&file.0).unwrap();
+            assert_eq!(saved.provider("P").unwrap().models, refreshed.models);
+        })
+        .await
+        .expect("manual registration and both HTTP refreshes must complete");
     }
 
     #[test]
