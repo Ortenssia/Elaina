@@ -7,7 +7,7 @@ use crate::infra::database::postgres_activity::PostgresActivityRepository;
 use crate::infra::database::postgres_memory::PostgresMemoryRepository;
 use crate::infra::database::MemoryRepo;
 use crate::infra::loader::canonical_world_book::load_canonical_world_book;
-use crate::infra::loader::config::load_runtime_config;
+use crate::infra::loader::config::load_or_create_runtime_config;
 use crate::infra::loader::env::load_dotenv;
 use crate::infra::loader::paths::get_config_dir;
 use crate::infra::loader::paths::get_project_root;
@@ -58,23 +58,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     load_dotenv(&root.join(".env"));
 
     let config_dir = get_config_dir();
-    let config = match load_runtime_config(&config_dir) {
-        Ok(cfg) => cfg,
-        Err(_) => {
-            // First run: no setting.yaml found. Generate a default config
-            // with env-var placeholders so the first-run wizard can guide
-            // the user through provider setup.
-            std::fs::create_dir_all(&config_dir)?;
-            let default_yaml = crate::infra::loader::config::DEFAULT_SETTING_YAML;
-            let setting_path = config_dir.join("setting.yaml");
-            std::fs::write(&setting_path, default_yaml)?;
-            tracing::info!(
-                "First run: generated default config at {}",
-                setting_path.display()
-            );
-            load_runtime_config(&config_dir)?
-        }
-    };
+    let config = load_or_create_runtime_config(&config_dir)?;
 
     let vfs_mount = Arc::new(crate::infra::vfs::VfsMount::new());
     vfs_mount.mount(

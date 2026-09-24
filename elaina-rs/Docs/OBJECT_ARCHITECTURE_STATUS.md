@@ -109,6 +109,7 @@ Documentation/configuration retirement is recorded in
 
 | Program | Remaining purpose |
 |---|---|
+| [ARCHITECTURE_RELIABILITY_EXECUTION_PLAN.md](./programs/ARCHITECTURE_RELIABILITY_EXECUTION_PLAN.md) | Configuration protection, typed tool outcomes, persistence recovery, memory consistency and delivery verification. |
 | [AGENT_CAPABILITY_HINT_OVER_CHARACTER_PLAN.md](./programs/AGENT_CAPABILITY_HINT_OVER_CHARACTER_PLAN.md) | Runtime event-shape and visual acceptance for capability hints. |
 | [AGENT_CAPABILITY_RUNTIME_FIX_PLAN.md](./programs/AGENT_CAPABILITY_RUNTIME_FIX_PLAN.md) | Close capability execution and dialogue/TTS runtime acceptance. |
 | [ASR_VOICE_INPUT_FIX_PLAN.md](./programs/ASR_VOICE_INPUT_FIX_PLAN.md) | Complete real microphone acceptance. |

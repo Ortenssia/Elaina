@@ -5,6 +5,7 @@ use std::path::Path;
 use crate::infra::loader::env::env_expand;
 use crate::Result;
 
+mod atomic;
 mod document;
 
 const SETTING_FILE_NAME: &str = "setting.yaml";
@@ -687,13 +688,33 @@ impl RuntimeConfig {
 /// Load RuntimeConfig from the single authoritative `Config/setting.yaml`.
 pub fn load_runtime_config(config_dir: &Path) -> Result<RuntimeConfig> {
     let setting_path = config_dir.join(SETTING_FILE_NAME);
-    if !setting_path.exists() {
-        return Err(crate::AppError::Config(
-            "Config/setting.yaml does not exist".into(),
-        ));
-    }
     let content = std::fs::read_to_string(setting_path)?;
     document::decode(&content)
+}
+
+/// Initialize only a missing file; invalid or unreadable settings remain intact.
+pub fn load_or_create_runtime_config(config_dir: &Path) -> Result<RuntimeConfig> {
+    match load_runtime_config(config_dir) {
+        Err(crate::AppError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            use std::io::Write;
+            std::fs::create_dir_all(config_dir)?;
+            let path = config_dir.join(SETTING_FILE_NAME);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    file.write_all(DEFAULT_SETTING_YAML.as_bytes())?;
+                    file.sync_all()?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+            load_runtime_config(config_dir)
+        }
+        result => result,
+    }
 }
 
 /// Serialize every in-process read-modify-write transaction for setting.yaml.
@@ -715,11 +736,7 @@ pub fn save_runtime_config(config: &RuntimeConfig) -> crate::Result<()> {
 
 fn save_runtime_config_to(config: &RuntimeConfig, setting_path: &Path) -> Result<()> {
     let yaml = document::encode(config)?;
-    if let Some(parent) = setting_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(&setting_path, yaml)?;
-    Ok(())
+    atomic::replace(setting_path, yaml.as_bytes())
 }
 
 /// Default setting.yaml content generated on first run.
@@ -735,7 +752,10 @@ pub fn update_skin_in_settings(skin_path: &str) -> crate::Result<()> {
 fn update_skin_in_file(setting_path: &Path, skin_path: &str) -> Result<()> {
     if setting_path.exists() {
         let content = std::fs::read_to_string(&setting_path)?;
-        std::fs::write(setting_path, document::with_skin(&content, skin_path)?)?;
+        atomic::replace(
+            setting_path,
+            document::with_skin(&content, skin_path)?.as_bytes(),
+        )?;
     }
     Ok(())
 }
@@ -745,9 +765,9 @@ pub async fn save_runtime_config_vfs(
     vfs: &crate::infra::vfs::VfsMount,
     config: &RuntimeConfig,
 ) -> crate::Result<()> {
-    use crate::infra::vfs::VfsNode;
     let yaml = document::encode(config)?;
-    vfs.write(
+    write_settings_vfs(
+        vfs,
         &crate::infra::vfs::VfsPath::new("/sys").join(SETTING_FILE_NAME),
         yaml.as_bytes(),
     )
@@ -764,13 +784,30 @@ pub async fn update_skin_in_settings_vfs(
     let vfs_path = crate::infra::vfs::VfsPath::new("/sys").join(SETTING_FILE_NAME);
     if vfs.exists(&vfs_path).await? {
         let content = vfs.read_to_string(&vfs_path).await?;
-        vfs.write(
+        write_settings_vfs(
+            vfs,
             &vfs_path,
             document::with_skin(&content, skin_path)?.as_bytes(),
         )
         .await?;
     }
     Ok(())
+}
+
+async fn write_settings_vfs(
+    vfs: &crate::infra::vfs::VfsMount,
+    path: &crate::infra::vfs::VfsPath,
+    bytes: &[u8],
+) -> Result<()> {
+    use crate::infra::vfs::VfsNode;
+    if let Some(local_path) = vfs.resolve_local_path(path)? {
+        let bytes = bytes.to_vec();
+        tokio::task::spawn_blocking(move || atomic::replace(&local_path, &bytes))
+            .await
+            .map_err(|error| crate::AppError::Other(error.to_string()))?
+    } else {
+        vfs.write(path, bytes).await
+    }
 }
 
 #[cfg(test)]
@@ -799,6 +836,36 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn first_run_only_initializes_missing_settings() {
+        let fixture = SettingsFixture::new();
+        load_or_create_runtime_config(&fixture.0).unwrap();
+        let path = fixture.0.join(SETTING_FILE_NAME);
+        for invalid in ["companion: [", "companion:\n  rp: {}\n"] {
+            std::fs::write(&path, invalid).unwrap();
+            assert!(load_or_create_runtime_config(&fixture.0).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(load_or_create_runtime_config(&fixture.0).is_err());
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn failed_atomic_publication_preserves_target_and_cleans_temp() {
+        let fixture = SettingsFixture::new();
+        let target = fixture.0.join(SETTING_FILE_NAME);
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("keep"), "original").unwrap();
+        assert!(atomic::replace(&target, b"replacement").is_err());
+        assert_eq!(
+            std::fs::read_to_string(target.join("keep")).unwrap(),
+            "original"
+        );
+        assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 1);
     }
 
     #[tokio::test]
@@ -1014,9 +1081,9 @@ mod tests {
     }
 
     #[test]
-    fn semantic_embeddings_require_an_explicit_provider() {
+    fn semantic_embeddings_default_to_local_and_allow_explicit_disable() {
         let default_config = MemoryConfig::default();
-        assert_eq!(default_config.effective_embedding_provider(), None);
+        assert_eq!(default_config.effective_embedding_provider(), Some("local_e5_small"));
 
         let blank: MemoryConfig = serde_yaml::from_str("embeddingProvider: '  '\n").unwrap();
         assert_eq!(blank.effective_embedding_provider(), None);
