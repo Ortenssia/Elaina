@@ -4,6 +4,7 @@
 // lore generation, maintenance prompts, and the MemoryService capability wrapper.
 // Pure memory scoring, budgeting, and rules stay in domain/memory.
 
+mod blocking;
 mod consolidation_worker;
 pub mod consolidator;
 pub mod context_builder;
@@ -48,6 +49,7 @@ pub struct TransientMemoryRelease {
     pub lore_cache_cleared: bool,
 }
 
+#[derive(Clone)]
 pub struct MemoryService {
     metadata: ObjectMetadata,
     capability: CapabilityDescriptor,
@@ -58,8 +60,8 @@ pub struct MemoryService {
     local_e5: LocalE5Embedder,
     /// Cached world-book snapshot with the time it was read, refreshed after
     /// [`LORE_CACHE_TTL`]. Avoids a full lore table scan on every turn.
-    lore_cache: RwLock<Option<(Instant, Vec<LoreEntry>)>>,
-    consolidation_worker_started: std::sync::atomic::AtomicBool,
+    lore_cache: Arc<RwLock<Option<(Instant, Vec<LoreEntry>)>>>,
+    consolidation_worker_started: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl MemoryService {
@@ -112,8 +114,8 @@ impl MemoryService {
             config,
             retriever: Arc::new(SemanticMemoryRetriever::new()),
             local_e5: LocalE5Embedder::new(),
-            lore_cache: RwLock::new(None),
-            consolidation_worker_started: std::sync::atomic::AtomicBool::new(false),
+            lore_cache: Arc::new(RwLock::new(None)),
+            consolidation_worker_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -149,6 +151,7 @@ impl MemoryService {
                     tracing::warn!("Local E5 lore indexing skipped because the model did not load");
                     return;
                 }
+                let result = blocking::run_async(move || async move {
                 let entries = match repo.get_all_lore_entries() {
                     Ok(entries) => entries
                         .into_iter()
@@ -156,7 +159,7 @@ impl MemoryService {
                         .collect::<Vec<_>>(),
                     Err(error) => {
                         tracing::warn!(%error, "Local E5 lore indexing could not read world-book entries");
-                        return;
+                        return Err(error);
                     }
                 };
                 if let Err(error) = retriever
@@ -171,10 +174,15 @@ impl MemoryService {
                     .await
                 {
                     tracing::warn!(%error, "Local E5 lore indexing failed; keyword retrieval remains active");
-                    return;
+                    return Err(error);
                 }
-                local.mark_index_ready();
-                tracing::info!(entries = entries.len(), "Local E5 lore index is ready");
+                    local.mark_index_ready();
+                    Ok(entries.len())
+                }).await;
+                match result {
+                    Ok(entries) => tracing::info!(entries, "Local E5 lore index is ready"),
+                    Err(error) => tracing::warn!(%error, "Local E5 lore indexing did not finish"),
+                }
             });
         }
     }
@@ -234,6 +242,19 @@ impl MemoryService {
     }
 
     pub async fn get_memory_context_with_scope(
+        &self,
+        user_query: &str,
+        outfit_scope: &[String],
+    ) -> Result<crate::domain::memory::models::MemoryContext> {
+        let service = self.clone();
+        let query = user_query.to_owned();
+        let scope = outfit_scope.to_vec();
+        blocking::run_async(move || async move {
+            service.build_context_on_worker(&query, &scope).await
+        }).await
+    }
+
+    async fn build_context_on_worker(
         &self,
         user_query: &str,
         outfit_scope: &[String],
@@ -340,20 +361,17 @@ impl MemoryService {
 
     /// Persist both raw turns and their durable derivation job atomically.
     /// A single leased worker resumes queued work after provider/process failure.
-    pub fn consolidate_async(
+    pub async fn consolidate_async(
         self: &Arc<Self>,
         user_input: String,
         ja_text: String,
         zh_text: String,
     ) -> Result<()> {
         let config = self.current_config();
-        self.repo.record_memory_exchange(
-            &user_input,
-            &ja_text,
-            &zh_text,
-            &config.companion.session_id,
-            true,
-        )?;
+        let repo = self.repo.clone();
+        blocking::run(move || repo.record_memory_exchange(
+            &user_input, &ja_text, &zh_text, &config.companion.session_id, true,
+        )).await?;
         self.start_consolidation_worker();
         Ok(())
     }
@@ -396,6 +414,13 @@ impl MemoryService {
     }
 
     pub async fn run_maintenance(&self, apply_safe_updates: bool) -> Result<Value> {
+        let service = self.clone();
+        blocking::run_async(move || async move {
+            service.maintenance_on_worker(apply_safe_updates).await
+        }).await
+    }
+
+    async fn maintenance_on_worker(&self, apply_safe_updates: bool) -> Result<Value> {
         let config = self.current_config();
         if let Some(client) = self.clients.get(&config.reason_primary.provider) {
             maintenance::run_memory_maintenance(
@@ -410,6 +435,28 @@ impl MemoryService {
                 "No primary reasoning client configured".into(),
             ))
         }
+    }
+
+    pub async fn scoped_room_memory_async(
+        &self, conversation: &str, participant: &str, query: &str, limit: usize,
+    ) -> Result<Vec<DialogueTurn>> {
+        let (conversation, participant, query) = (conversation.to_owned(), participant.to_owned(), query.to_owned());
+        let service = self.clone();
+        blocking::run(move || service.get_scoped_room_memory(&conversation, &participant, &query, limit)).await
+    }
+
+    pub async fn record_room_exchange_async(
+        &self, conversation: &str, participant: &str, context: &str, reply: &str,
+    ) -> Result<()> {
+        let (conversation, participant, context, reply) = (conversation.to_owned(), participant.to_owned(), context.to_owned(), reply.to_owned());
+        let service = self.clone();
+        blocking::run(move || service.record_scoped_room_exchange(&conversation, &participant, &context, &reply)).await
+    }
+
+    pub async fn record_proactive_reply_async(&self, ja_text: &str, zh_text: &str) -> Result<()> {
+        let (ja_text, zh_text) = (ja_text.to_owned(), zh_text.to_owned());
+        let service = self.clone();
+        blocking::run(move || service.record_proactive_reply(&ja_text, &zh_text)).await
     }
 
     pub fn repo(&self) -> &dyn MemoryRepo {
@@ -457,7 +504,9 @@ impl Capability for MemoryService {
                 .or_else(|| input.payload.get("query"))
                 .and_then(Value::as_str)
                 .ok_or_else(|| crate::AppError::Parse("Missing 'text' in payload".into()))?;
-            let entries = self.repo.query_lore_entries(text)?;
+            let text = text.to_owned();
+            let repo = self.repo.clone();
+            let entries = blocking::run(move || repo.query_lore_entries(&text)).await?;
             Ok(CapabilityOutput {
                 payload: serde_json::json!({ "entries": entries }),
                 artifacts: Vec::new(),
@@ -695,6 +744,7 @@ mod tests {
                 "さっきの話".into(),
                 "我记得你刚才说的内容。".into(),
             )
+            .await
             .expect("raw exchange persistence");
 
         let turns = repo

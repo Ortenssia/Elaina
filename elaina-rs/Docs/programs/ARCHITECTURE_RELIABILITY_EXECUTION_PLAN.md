@@ -455,3 +455,38 @@ The other task repaired the continuity boundary, so that gate now reports zero
 known debt and no new violations. No other task's implementation is committed
 in this batch. Startup sync remains pending the integrated desktop build.
 Commit: `feat(memory): recover failed consolidation jobs without restarting`.
+
+
+### Blocking-memory isolation detail (before editing)
+
+Keep the synchronous repository contract for synchronous consumers, and isolate
+async memory entry points on bounded Tokio blocking workers. Share a four-slot
+admission limit with a five-second queue deadline; retain each permit until its
+blocking closure actually exits even if its caller is cancelled. Context building,
+lore indexing, maintenance, capability search, dialogue persistence and scoped
+room reads/writes use this boundary. Network awaits within mixed context work
+use the current runtime handle; no block_in_place/current-thread assumption.
+Preserve the other task's dynamic provider construction, and stage only this
+change's transformations. Test an actual PostgreSQL lock under a single-thread
+async runtime plus cancellation/backpressure behavior, then rebuild core.
+
+
+### Update 11: bounded asynchronous memory entry points
+
+Changed: context construction (including synchronous database/cache reads), lore
+indexing, maintenance and world-book capability search run off the async executor.
+Dialogue persistence and scoped-room memory use awaited blocking adapters. Shared
+cache/worker state survives cheap service snapshots. Four admitted workers and a
+five-second queue deadline bound contention; cancelled callers retain worker slots
+until the actual work completes. The synchronous repository API remains available
+to synchronous callers; this does not claim every legacy runtime DB path is async.
+
+Verified: rebuilt Windows core test executable; memory suite passed 40 tests with
+two explicitly environment/performance-dependent cases ignored. A real exclusive
+PostgreSQL world-book lock held for 350 ms did not stall the current-thread Tokio
+heartbeat. A cancelled blocking task retained its single fixture slot, rejected
+queued work at its deadline, and released the slot after exit. Existing context,
+raw persistence, worker recovery and cache tests passed. Core boundary gate passed.
+An unused test import warning was removed. Other task's provider edits are retained
+in the working tree and excluded from this commit. Startup sync pending desktop.
+Commit: `fix(memory): isolate blocking work with bounded async admission`.

@@ -320,7 +320,7 @@ impl DialogueService {
             user_prompt.to_string(),
             reply.ja_text.clone(),
             reply.zh_text.clone(),
-        )?;
+        ).await?;
 
         Ok(reply)
     }
@@ -388,7 +388,7 @@ impl DialogueService {
                     user_prompt.to_string(),
                     ja.clone(),
                     zh.clone(),
-                )?;
+                ).await?;
                 let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
                     display_zh: zh.clone(),
                     display_ja: ja.clone(),
@@ -499,7 +499,7 @@ impl DialogueService {
                 user_prompt.to_string(),
                 ja.clone(),
                 zh.clone(),
-            )?;
+            ).await?;
 
             let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
                 display_zh: zh.clone(),
@@ -624,7 +624,7 @@ impl DialogueService {
                 user_prompt.to_string(),
                 ja.clone(),
                 zh.clone(),
-            )?;
+            ).await?;
 
             let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
                 display_zh: zh.clone(),
@@ -735,7 +735,7 @@ impl DialogueService {
                 user_prompt.to_string(),
                 ja.clone(),
                 zh.clone(),
-            )?;
+            ).await?;
 
             let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
                 display_zh: zh.clone(),
@@ -1292,16 +1292,16 @@ impl DialogueService {
                         | crate::service::dialogue::turn_policy::DialogueTurnOrigin::IdleGreeting
                         | crate::service::dialogue::turn_policy::DialogueTurnOrigin::LifeIntent
                 ) {
-                    self.memory_service.record_proactive_reply(
+                    self.memory_service.record_proactive_reply_async(
                         &final_reply.ja_text,
                         &final_reply.zh_text,
-                    )?;
+                    ).await?;
                 } else {
                     self.memory_service.consolidate_async(
                         user_prompt.to_string(),
                         final_reply.ja_text.clone(),
                         final_reply.zh_text.clone(),
-                    )?;
+                    ).await?;
                 }
             }
             return Ok(());
@@ -1345,12 +1345,12 @@ impl DialogueService {
                 });
         let room_context = custom_agent_room_context(messages);
         let scoped_memory = if let Some((conversation, participant)) = room_scope {
-            self.memory_service.get_scoped_room_memory(
+            self.memory_service.scoped_room_memory_async(
                 conversation,
                 participant,
                 &room_context,
                 16,
-            )?
+            ).await?
         } else {
             Vec::new()
         };
@@ -1387,12 +1387,12 @@ impl DialogueService {
         };
         let reply = extract_custom_agent_reply(&res);
         if let Some((conversation, participant)) = room_scope {
-            self.memory_service.record_scoped_room_exchange(
+            self.memory_service.record_room_exchange_async(
                 conversation,
                 participant,
                 &room_context,
                 &reply,
-            )?;
+            ).await?;
         }
         Ok(reply)
     }
