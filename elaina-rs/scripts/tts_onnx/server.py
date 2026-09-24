@@ -7,9 +7,10 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from runtime import OnnxVoice
+from runtime_mode import MODES
 
 
-def create_app(engine):
+def create_app(engine, mode=None, *, candidate_mode=False):
     from fastapi import FastAPI, HTTPException, Query
     from fastapi.responses import Response
     from scipy.io import wavfile
@@ -21,7 +22,7 @@ def create_app(engine):
     from style_bert_vits2.tts_model import TTSModel
 
     startup_started = time.perf_counter()
-    voice = OnnxVoice(engine)
+    voice = OnnxVoice(engine, mode, candidate_mode=candidate_mode)
     lock = threading.Lock()
     app = FastAPI(title="Elaina ONNX voice runtime")
     catalog = []
@@ -86,6 +87,8 @@ def create_app(engine):
                 "providers": voice.bert.get_providers(), "active_model": voice.active_identity,
                 "active_profile": voice.active_profile,
                 "session_profile": voice.session_profile,
+                "requested_mode": voice.requested_mode, "mode": voice.active_mode,
+                "mode_reason": voice.mode_reason,
                 "acoustic_load_seconds": round(acoustic_load_seconds, 3),
                 "first_inference_seconds": round(warmup_seconds, 3),
                 "startup_seconds": round(startup_seconds, 3),
@@ -149,11 +152,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine-root", type=Path, required=True)
     parser.add_argument("--port", type=int, default=5000)
+    parser.add_argument("--mode", choices=MODES)
+    parser.add_argument("--candidate-mode", action="store_true",
+                        help="Validate performance mode before publishing its acceptance marker")
     args = parser.parse_args()
+    if args.candidate_mode and args.mode != "performance":
+        parser.error("--candidate-mode requires --mode performance")
     from runtime import configure
     configure(args.engine_root)
     import uvicorn
-    uvicorn.run(create_app(args.engine_root), host="127.0.0.1", port=args.port,
+    uvicorn.run(create_app(args.engine_root, args.mode, candidate_mode=args.candidate_mode), host="127.0.0.1", port=args.port,
                 log_level="info", access_log=False)
 
 

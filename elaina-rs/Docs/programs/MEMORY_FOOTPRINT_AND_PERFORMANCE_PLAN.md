@@ -9,6 +9,115 @@
 
 ## Model Runtime Performance Follow-up (2026-09-24)
 
+### Balanced And Throughput Modes (2026-09-24)
+
+Status: implemented and locally accepted. Balanced remains the saved default;
+performance is available explicitly on the next voice-service start. The user
+accepts slower cold loading and requests two modes to distinguish memory use
+from runtime speed.
+
+Scope and compatibility:
+- Preserve the validated spatial FP32 route as balanced mode. Benchmark a separate
+  throughput candidate with more expensive convolution selection, larger
+  workspaces with measured memory use, and reusable arenas. Enable it only after repeatable warm improvements
+  and waveform/HTTP checks; do not conflate a longer startup with runtime benefit.
+- Add an explicit, portable mode configuration at the owning voice-runtime surface
+  after selecting a winner. Keep existing low-memory lifecycle, model identity,
+  API/voice controls and full-precision quality. Preserve balanced rollback.
+- Do not change the user's unrelated E5/config/diary/character work or stop existing
+  processes. Use the clean worktree and isolated pronunciation dictionary if needed.
+
+Verification plan:
+1. Measure the current production spatial profile and candidate session options in
+   fresh processes, recording cold/first/warm time, resident/private memory and
+   deterministic waveform agreement. Confirm the selected candidate in both orders.
+2. Add focused mode-selection/configuration tests and actual CUDA HTTP acceptance.
+   Rebuild Debug and verify the repository Startup hash/sync when functional code
+   changes. Preserve a running app rather than interrupting it for a shell probe.
+3. Update this record with measurements, rejected options, verification/Startup
+   status, remaining limits and commit name before committing the scoped change.
+
+Risks: performance mode may retain more RAM/VRAM and interfere with other GPU work.
+No unbounded shape cache, precision reduction or TensorRT installation is enabled
+without its own evidence. Unsupported model/provider combinations retain balanced
+mode or report an explicit error. Original assets and all prior profile markers
+remain available for rollback.
+
+Implementation and acceptance results:
+- Added an engine-owned `onnx-runtime/runtime-settings.json` and a validated
+  selector command. CLI overrides environment, which overrides the saved mode;
+  no configuration defaults to balanced. Settings writes preserve other keys
+  and use atomic replacement. Invalid documents fail explicitly.
+- Balanced retains DEFAULT convolution, limited workspace and per-call arena
+  reclamation. Performance uses HEURISTIC convolution, larger cuDNN workspace
+  and retained acoustic CPU/GPU arenas. BERT policy, FP32, TF32-disabled status,
+  voice controls and application idle shutdown remain unchanged. Session unload
+  still releases its arenas. No permanent service keepalive was introduced.
+- A separate acceptance marker binds the spatial model/weights hashes, model
+  identity, ORT version and policy. Missing/incompatible evidence selects balanced
+  and exposes the reason in health/log output. Explicit candidate mode is confined
+  to a test process; accepting a policy does not change the selected mode.
+- Tried EXHAUSTIVE, HEURISTIC, arena retention and their combination. The selected
+  HEURISTIC plus retention policy improved all three lengths. Its final production
+  sessions, not experiment session interception, were confirmed in both orders.
+- New acceptance requires two independent process pairs, >=5% lower warm medians
+  at all three lengths, fifteen matching deterministic waveforms per pair, real
+  CUDA HTTP acceptance and finite resident/private-commit measurements. Increased
+  memory is recorded as the explicit performance tradeoff; prior balanced-profile
+  memory gates remain unchanged.
+
+Production measurements: RTX 4070 Laptop, ORT 1.23.2, thirteen rounds per fresh
+process, three Japanese texts (17/51/92 characters), round zero excluded from
+warm medians. Existing concurrent system/GPU activity was not stopped.
+
+| Metric | Balanced | Performance | Change |
+|---|---:|---:|---:|
+| Warm short, pair 1 / reverse | 0.3623 / 0.4689 s | 0.2901 / 0.3371 s | 19.9–28.1% lower |
+| Warm middle, pair 1 / reverse | 0.5808 / 0.6867 s | 0.3840 / 0.4295 s | 33.9–37.5% lower |
+| Warm long, pair 1 / reverse | 0.9590 / 0.9770 s | 0.6883 / 0.6854 s | 28.2–29.9% lower |
+| Peak working set, pair 1 / reverse | 1055.57 / 1057.83 MiB | 1167.05 / 1157.04 MiB | 99.21–111.48 MiB higher |
+| Peak private commit, pair 1 / reverse | 4815.41 / 4827.48 MiB | 4901.83 / 4910.09 MiB | 82.61–86.42 MiB higher |
+| Cold model/runtime load, pair 1 / reverse | 11.235 / 11.736 s | 12.368 / 11.972 s | 0.24–1.13 s slower before marker hashing |
+
+- All 78 deterministic waveform pairs matched sample rates and frame counts;
+  minimum SNR was 95.45 dB. Evidence is under
+  `Data/Runtime/tts_latency/modes_production_{before,after,before_reverse,after_reverse}`,
+  including JSON timings, both comparisons and generated WAVs.
+- Real CUDA HTTP smoke passed for the candidate, accepted performance, and saved
+  balanced default. Health showed the intended mode and spatial profile; accepted
+  modes had no fallback reason. WAVs were mono 44.1 kHz; invalid voice requests
+  returned 422; no PyTorch import occurred. Evidence directories are
+  `modes_http_candidate`, `modes_http_accepted`, and `modes_http_default`.
+- Verification: `python -B -m unittest discover -s scripts/tts_onnx -p 'test_*.py'`
+  passed 13 tests, including actual ORT dynamic I/O binding, options preservation,
+  saved-mode precedence/rollback, CLI refusal/acceptance, changed-asset fallback
+  and performance acceptance failures. `npm --prefix Web run check:release-gate`,
+  eight local Markdown link targets and `git diff --check` passed.
+- Debug build: `cargo build -p elaina-tauri` passed after incorporating the newly
+  committed diary fix (`fcbf301`) into the isolated worktree. Uncommitted E5,
+  configuration and character changes in the main checkout were not included.
+- Startup sync: copied the resulting Debug executable to repository
+  `Startup/elaina-tauri-debug.exe`; source/deployed SHA-256 matched
+  `F5DB136D4FBF2C5AE6951B663FD3826397A20C451F631BC3DC200830589A543E`.
+  The exact deployed artifact ran hidden with `--dev-mode --low-memory-sleep`,
+  completed bootstrap and stayed alive for 30 seconds. Only the probe and its
+  owned descendants were stopped. This verifies the shell lifecycle; the separate
+  real HTTP tests verify voice behavior. No Release or OS-login Startup changes.
+- Problems encountered: the first CLI test cleared Windows' process environment
+  and prevented Python random-source initialization. It now isolates only the
+  mode variable; all tests pass. Shared Cargo output caused a build-lock wait.
+  The shell's low-memory probe logged the expected disabled-TTS prewarm warning;
+  it is not evidence of synthesis and was not used as the voice acceptance gate.
+- Remaining limits: these are warm local voice measurements, not remote dialogue
+  inference gains. Dedicated VRAM peaks, listening acceptance, long-session memory
+  growth and every allowed text length remain unmeasured. Performance has no fixed
+  workspace cap and can compete with other GPU workloads. Hardware, driver and
+  cuDNN changes require manual revalidation; only ORT/policy/model assets are
+  automatically matched. There is no settings UI mode toggle in this update.
+- Commit: `perf(tts): add validated balanced and performance runtime modes`.
+
+### Earlier Spatial FP32 Optimization (2026-09-24)
+
 Status: implemented, validated and locally accepted; an already running voice
 service loads the new adapter/profile on its next restart.
 

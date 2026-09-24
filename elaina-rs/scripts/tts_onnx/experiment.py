@@ -11,6 +11,7 @@ import psutil
 from scipy.io import wavfile
 
 from runtime import LATENCY_PROFILES, OnnxVoice, configure
+from runtime_mode import MODES
 
 TEXTS = [
     "こんにちは。今日はいい天気ですね。",
@@ -37,10 +38,14 @@ def main():
     parser.add_argument("--bert", type=Path)
     parser.add_argument("--acoustic", type=Path)
     parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--mode", choices=MODES, default="balanced")
+    parser.add_argument("--candidate-mode", action="store_true")
     parser.add_argument("--profile", action="store_true")
     parser.add_argument("--stochastic", action="store_true")
     parser.add_argument("--no-acoustic-arena", action="store_true",
                         help="Disable CPU arena and upstream per-call GPU arena shrinkage")
+    parser.add_argument("--retain-arena", action="store_true",
+                        help="Keep acoustic CPU/GPU arenas between calls in this experiment")
     parser.add_argument("--conv-algorithm", choices=("DEFAULT", "HEURISTIC", "EXHAUSTIVE"), default="DEFAULT")
     parser.add_argument("--workspace", choices=("0", "1"), default="0")
     parser.add_argument("--pad-nc1d", action="store_true")
@@ -49,10 +54,12 @@ def main():
     parser.add_argument("--production-profile", choices=("baseline", *LATENCY_PROFILES),
                         help="Use the actual service configuration without session interception")
     args = parser.parse_args()
+    if args.candidate_mode and (args.mode != "performance" or not args.production_profile):
+        parser.error("--candidate-mode requires --mode performance and --production-profile")
     args.output.mkdir(parents=True, exist_ok=True)
     # The experiment's explicit overrides must remain independent of production selection.
     os.environ["ELAINA_ONNX_PROFILE"] = args.production_profile or "baseline"
-    if args.production_profile and (args.bert or args.acoustic or args.profile or args.no_spinning):
+    if args.production_profile and (args.bert or args.acoustic or args.profile or args.no_spinning or args.retain_arena):
         parser.error("Production mode cannot override graphs or enable experiment profiling")
     configure(args.engine_root)
     import onnxruntime as ort
@@ -93,6 +100,8 @@ def main():
 
         def run_with_iobinding(self, *call_args, **call_kwargs):
             started = time.perf_counter()
+            if self.component == "acoustic" and args.retain_arena:
+                call_kwargs["run_options"] = ort.RunOptions()
             result = super().run_with_iobinding(*call_args, **call_kwargs)
             timings[self.component] = timings.get(self.component, 0) + time.perf_counter() - started
             return result
@@ -100,7 +109,7 @@ def main():
     if not args.production_profile:
         ort.InferenceSession = CandidateSession
     started = time.perf_counter()
-    voice = OnnxVoice(args.engine_root)
+    voice = OnnxVoice(args.engine_root, args.mode, candidate_mode=args.candidate_mode)
     model = voice.load("Elaina/Elaina_e100_s41000")
     load_seconds = time.perf_counter() - started
     records = []
@@ -126,6 +135,8 @@ def main():
                            for key, value in vars(args).items()},
               "load_seconds": load_seconds, "runs": records, "profiles": profiles,
               "active_profile": voice.active_profile, "session_profile": voice.session_profile,
+              "mode": voice.active_mode, "mode_reason": voice.mode_reason,
+              "acoustic_provider_options": model.onnx_session.get_provider_options(),
               "bert_threads": voice.bert.get_session_options().intra_op_num_threads,
               "acoustic_threads": model.onnx_session.get_session_options().intra_op_num_threads,
               "acoustic_spinning": model.onnx_session.get_session_options().get_session_config_entry(

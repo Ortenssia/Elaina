@@ -4,8 +4,8 @@ This adapter runs the existing Japanese Style-Bert-VITS2 exports on CUDA without
 importing PyTorch. Original weights, precision (FP32), voice controls and the
 original Python environment are retained. No renderer or clothing settings change.
 Model weights are externalized into ONNX data files to avoid embedding their
-large protobuf payloads in the inference process. CUDA convolution workspace is
-bounded with the DEFAULT algorithm and `cudnn_conv_use_max_workspace=0`.
+large protobuf payloads in the inference process. The default balanced mode uses
+the DEFAULT convolution algorithm and `cudnn_conv_use_max_workspace=0`.
 
 The current validated model is `Elaina/Elaina_e100_s41000`. The adapter exposes
 `/health`, `/models/info` and the application's GET/POST `/voice` query contract.
@@ -142,9 +142,11 @@ benchmark process and never enable candidates automatically.
 
 `convert_candidate.py` also supports experimental FP16, extracted-decoder FP16,
 and dynamic INT8 MatMul candidates. The extracted decoder isolates FP16 casts
-from duration/flow computations. Full-model conversion, INT8, TF32 and larger
-workspaces were not selected: they failed accuracy/execution checks, used more
-memory, or did not show a dependable speed advantage. In the measured CUDA
+from duration/flow computations. Full-model conversion, INT8 and TF32 were not
+selected: they failed accuracy/execution checks or did not show a dependable
+speed advantage. Larger workspaces were excluded from the balanced route because
+they increased memory; the separately measured performance mode below permits
+that tradeoff. In the measured CUDA
 runtime, dynamic INT8 MatMul ran on CPU; a smaller graph was not faster.
 These results apply to this model/provider, not all GPU quantization methods.
 
@@ -188,7 +190,7 @@ pointwise acceptance criteria are unchanged. Synthesis and cold initialization
 are separate metrics; a warm speedup does not establish faster startup.
 The spatial profile also lets idle ORT workers sleep instead of spinning; the
 pointwise profile retains its previous thread policy. Both retain two intra-op
-threads, the original arena reclamation and bounded CUDA workspace.
+threads. Balanced mode retains the original arena reclamation and workspace limit.
 
 Only acceptance writes `onnx-runtime/spatial-validated.json`. With `auto`, complete
 and validated spatial assets take priority; missing or invalid spatial evidence
@@ -198,3 +200,67 @@ endpoint reports the selected profile. For rollback set
 (original ONNX), or rename only the spatial marker and restart. The explicit
 `spatial-fp32` override permits candidate HTTP testing before acceptance.
 No global CUDA settings, model weights, voice controls or live routes are changed.
+
+## Balanced and performance modes
+
+Modes control runtime resource use independently of the validated graph profile.
+Both keep FP32 and disable TF32; neither changes the model weights, speech controls
+or application idle shutdown. They take effect on the next voice-service start.
+
+| Mode | Acoustic runtime policy | Intended use |
+|---|---|---|
+| `balanced` (default) | DEFAULT convolution, limited workspace, upstream per-call arena reclamation | Lower memory use alongside other workloads |
+| `performance` | HEURISTIC convolution, larger cuDNN workspace, reuse acoustic CPU/GPU arenas until session unload | Lower warm synthesis latency with more memory available |
+
+Select persistently from the repository root using the variables in Prepare:
+
+```powershell
+& $onnxPython -B "$scripts/set_runtime_mode.py" performance --engine-root $engine
+# Return to the default policy:
+& $onnxPython -B "$scripts/set_runtime_mode.py" balanced --engine-root $engine
+```
+
+The selector validates availability before saving
+`<engine>/onnx-runtime/runtime-settings.json`, preserving unrelated keys. Its
+initial content is `{"mode":"balanced"}`. Priority is explicit server `--mode`,
+then `ELAINA_ONNX_MODE`, then this file, then balanced. There is no Settings UI
+toggle yet. An already running service must be restarted through its owner.
+Malformed settings fail explicitly; missing or incompatible performance evidence
+falls back to balanced and reports the reason through `/health` and the log.
+Health also reports requested and active modes.
+
+Performance requires a locally accepted spatial profile and a separate
+`performance-validated.json`, binding model identity, graph/weight hashes,
+ORT version and policy. Changing those invalidates the mode. Revalidate after
+GPU, driver or cuDNN changes as well; the marker does not fingerprint hardware.
+Removing only this marker disables performance without removing any graph.
+
+To validate on another machine, use fresh processes with `experiment.py
+--production-profile spatial-fp32 --mode balanced` and `--mode performance
+--candidate-mode`, at least five rounds and separate output directories. Repeat
+in reverse order, then compare each pair with `compare_experiments.py`.
+`--candidate-mode` bypasses mode acceptance only for this explicit test process;
+it never saves or enables the mode. Verify every command's exit status.
+
+```powershell
+& $onnxPython -B "$scripts/smoke_http.py" --engine-root $engine --output "$evidence/modes-http" --profile auto --mode performance --candidate-mode
+& $onnxPython -B "$scripts/accept_performance.py" --engine-root $engine --comparison "$evidence/modes-after/comparison.json" --confirmation "$evidence/modes-after-reverse/comparison.json" --http-smoke "$evidence/modes-http/http-smoke.json"
+& $onnxPython -B "$scripts/test_runtime_mode.py"
+```
+
+Acceptance requires at least 5% lower warm medians for all three text lengths in
+both process pairs, fifteen matching deterministic waveforms per pair, finite
+resident/commit measurements and real CUDA HTTP acceptance. Higher memory is
+recorded, not rejected as it is for a balanced graph optimization. Acceptance
+makes performance available; it does not change the saved mode.
+
+On the measured RTX 4070 Laptop, thirteen rounds per process in both orders gave
+20–28% lower short, 34–37% lower middle and 28–30% lower long warm medians than
+balanced. Peak resident system RAM increased by 99–111 MiB; peak private commit
+increased by 83–86 MiB. These counters are not dedicated VRAM measurements.
+All 78 deterministic comparisons matched frames/sample rates with SNR >=95.45 dB.
+Cold model loading was 0.24–1.13 seconds slower, before acceptance hash checks.
+These measurements cover 17/51/92-character Japanese samples, not every request
+length or concurrent GPU workload. Larger workspaces have no fixed mode-wide
+memory cap; retain balanced when memory availability matters. Numerical parity
+does not replace listening acceptance.

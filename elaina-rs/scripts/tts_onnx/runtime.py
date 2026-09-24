@@ -3,6 +3,7 @@ import os
 import json
 import sys
 from pathlib import Path
+from runtime_mode import PERFORMANCE_POLICY, requested_mode, select_mode
 
 _dll_directories = []
 LATENCY_PROFILES = {
@@ -118,9 +119,26 @@ def require_cuda(session):
         raise RuntimeError("ONNX CUDA initialization failed; CPU-only fallback is disabled")
 
 
+def acoustic_session(graph, options, providers, retain_arena=False):
+    import onnxruntime as ort
+
+    class RetainedArenaSession(ort.InferenceSession):
+        def run_with_iobinding(self, iobinding, run_options=None):
+            options = run_options if run_options is not None else ort.RunOptions()
+            # Override only reclamation. Preserve logging, cancellation and any
+            # other upstream run options; session destruction still frees memory.
+            options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "")
+            return super().run_with_iobinding(iobinding, options)
+
+    session_type = RetainedArenaSession if retain_arena else ort.InferenceSession
+    return session_type(str(graph), sess_options=options, providers=providers)
+
+
 class OnnxVoice:
-    def __init__(self, engine):
+    def __init__(self, engine, mode=None, *, candidate_mode=False):
         self.engine = configure(engine)
+        self.requested_mode = requested_mode(self.engine, mode)
+        self.candidate_mode = candidate_mode
         self.providers = cuda_providers()
         from style_bert_vits2.constants import Languages
         from style_bert_vits2.nlp import onnx_bert_models
@@ -165,6 +183,8 @@ class OnnxVoice:
         self.active_model = None
         self.active_identity = None
         self.active_profile = None
+        self.active_mode = None
+        self.mode_reason = None
 
     def load(self, identity):
         if self.active_identity == identity:
@@ -177,6 +197,12 @@ class OnnxVoice:
         graph, profile = acoustic_graph(self.engine, identity)
         if not graph.is_file():
             raise ValueError(f"ONNX export not found for {identity}; prepare its export or select the PyTorch runtime")
+        import onnxruntime as ort
+        active_mode, reason = select_mode(self.engine, self.requested_mode, identity, profile,
+                                         graph, ort.__version__, candidate=self.candidate_mode)
+        performance = active_mode == "performance"
+        providers = [(name, dict(settings, **PERFORMANCE_POLICY["provider_options"]) if performance
+                      else dict(settings)) for name, settings in self.providers]
         # Load at most one acoustic checkpoint. Switching must not retain old
         # weights while allocating the next model.
         if self.active_model is not None:
@@ -184,21 +210,25 @@ class OnnxVoice:
             self.active_model = None
             self.active_identity = None
             self.active_profile = None
+            self.active_mode = None
+            self.mode_reason = None
         assets = self.engine / "model_assets" / parts[0]
         model = TTSModel(graph, assets / "config.json", assets / "style_vectors.npy",
-                         device="cuda", onnx_providers=self.providers)
+                         device="cuda", onnx_providers=providers)
         if profile in LATENCY_PROFILES:
-            import onnxruntime as ort
             options = optimized_session_options(profile)
-            # Retain upstream CPU/GPU arena reclamation and bounded CUDA workspace.
-            model.onnx_session = ort.InferenceSession(str(graph), sess_options=options,
-                                                     providers=self.providers)
+            model.onnx_session = acoustic_session(graph, options, providers,
+                retain_arena=performance and PERFORMANCE_POLICY["retain_acoustic_arena"])
         else:
             model.load()
         require_cuda(model.onnx_session)
         self.active_model = model
         self.active_identity = identity
         self.active_profile = profile
+        self.active_mode = active_mode
+        self.mode_reason = reason
+        if reason:
+            print(f"ONNX runtime mode: {reason}", flush=True)
         return model
 
     def infer(self, identity, text, **kwargs):

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import psutil
 from runtime import PROFILE_CHOICES
+from runtime_mode import MODES
 
 
 def main():
@@ -23,7 +24,11 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--profile", choices=PROFILE_CHOICES)
     parser.add_argument("--text", default="こんにちは。音声の確認をしています。")
+    parser.add_argument("--mode", choices=MODES)
+    parser.add_argument("--candidate-mode", action="store_true")
     args = parser.parse_args()
+    if args.candidate_mode and args.mode != "performance":
+        parser.error("--candidate-mode requires --mode performance")
     args.output.mkdir(parents=True, exist_ok=True)
     with socket.socket() as available:
         available.bind(("127.0.0.1", 0))
@@ -33,10 +38,13 @@ def main():
     env = dict(os.environ, PYTHONUTF8="1", PYTHONUNBUFFERED="1")
     if args.profile:
         env["ELAINA_ONNX_PROFILE"] = args.profile
+    mode_args = ["--mode", args.mode] if args.mode else []
+    if args.candidate_mode:
+        mode_args.append("--candidate-mode")
     with (args.output / "server.log").open("wb") as log:
         process = subprocess.Popen(
             [sys.executable, "-B", str(Path(__file__).with_name("server.py")),
-             "--engine-root", str(args.engine_root.resolve()), "--port", str(port)],
+             "--engine-root", str(args.engine_root.resolve()), "--port", str(port), *mode_args],
             stdout=log, stderr=log, env=env,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
