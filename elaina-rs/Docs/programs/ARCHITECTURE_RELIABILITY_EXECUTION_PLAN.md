@@ -105,3 +105,37 @@ fixtures used the disposable local PostgreSQL instance, with isolated schemas.
 Startup sync: final desktop build pending. No real external tool action or paid
 model call was performed. Error content remains untrusted data.
 Commit: `fix(agent): preserve tool failures and correlate audited dispatch`.
+
+### Memory execution detail (planned before update 4)
+
+Use an additive PostgreSQL queue referencing the two raw dialogue rows. Enqueue
+both turns and the job in one transaction. Process the oldest unfinished job
+first with a lease and fencing attempt, a bounded provider call, backoff and
+retained failed jobs. Startup resumes pending work and retries retained failures.
+Apply facts, mood, a bounded intimacy delta and milestone in one transaction;
+consume the job in that transaction so duplicate/stale workers cannot apply it.
+Memory deletion cancels queued/in-flight derivation to prevent deleted facts
+being recreated. Health diagnostics expose pending/failed counts. No external
+queue service, global in-memory task fanout or provider network call in a DB
+transaction. Keep database operations off the worker's async executor where
+possible; the wider synchronous repository API remains a follow-up boundary.
+
+### Update 3: PostgreSQL recovery
+
+Changed: the bounded pool reserves replacement slots, reconnects outside its
+mutex, discards broken clients (including the backend-termination notification
+race) and preserves capacity across failed reconnects. Closed pools reject new
+checkouts. Handshake cancellation is bounded to 5 seconds. Default server limits
+are 30 seconds per statement and 5 seconds waiting for a database lock; explicit
+connection options can override these defaults. No failed statement is replayed.
+
+Verified: Windows core debug rebuild and all 6 PostgreSQL executable tests passed
+against the disposable PostgreSQL 18 server. Tests terminate three test backends,
+exercise failed and restored reconnects, cancel a sleeping query, reuse its
+connection, and bound a deliberately stalled handshake. A failed first run found
+the termination notification race and drove the reusable-client marker fix.
+Startup sync: final desktop build pending.
+Remaining limits: server statement limits do not bound a blackholed network's
+response-delivery time; synchronous repository calls remain a wider performance
+boundary. No user database was restarted or changed by these tests.
+Commit: `fix(database): recover broken PostgreSQL connections and bound statements`.

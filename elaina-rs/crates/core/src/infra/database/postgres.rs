@@ -21,7 +21,9 @@ const PRODUCTION_POOL_SIZE: usize = 2;
 const TEST_POOL_SIZE: usize = 4;
 
 struct PgPoolInner {
-    available: Mutex<Vec<Client>>,
+    // An empty slot reserves capacity for a replacement after a broken connection.
+    available: Mutex<Vec<Option<Client>>>,
+    config: Config,
     ready: Condvar,
     closing: AtomicBool,
 }
@@ -35,11 +37,12 @@ impl PgPool {
     fn new(config: &Config, size: usize) -> Result<Self> {
         let mut clients = Vec::with_capacity(size);
         for _ in 0..size {
-            clients.push(start_client_driver(config.clone())?);
+            clients.push(Some(start_client_driver(config.clone())?));
         }
         Ok(Self {
             inner: Arc::new(PgPoolInner {
                 available: Mutex::new(clients),
+                config: config.clone(),
                 ready: Condvar::new(),
                 closing: AtomicBool::new(false),
             }),
@@ -54,14 +57,37 @@ impl PgPool {
             .lock()
             .map_err(|_| AppError::Database("PostgreSQL pool lock poisoned".into()))?;
         loop {
-            if let Some(client) = available.pop() {
-                return Ok(PgConnection {
-                    client: Some(client),
-                    pool: self.inner.clone(),
-                });
-            }
             if self.inner.closing.load(Ordering::Acquire) {
                 return Err(AppError::Database("PostgreSQL pool is closed".into()));
+            }
+            if let Some(slot) = available.pop() {
+                // Network work must never hold the pool mutex. Reserve the slot
+                // even when reconnecting fails, so future checkouts can recover.
+                drop(available);
+                let client = match slot.filter(|client| !client.is_closed()) {
+                    Some(client) => Ok(client),
+                    None => start_client_driver(self.inner.config.clone()),
+                };
+                let client = match client {
+                    Ok(client) => client,
+                    Err(error) => {
+                        if let Ok(mut available) = self.inner.available.lock() {
+                            if !self.inner.closing.load(Ordering::Acquire) {
+                                available.push(None);
+                                self.inner.ready.notify_one();
+                            }
+                        }
+                        return Err(error);
+                    }
+                };
+                if self.inner.closing.load(Ordering::Acquire) {
+                    return Err(AppError::Database("PostgreSQL pool is closed".into()));
+                }
+                return Ok(PgConnection {
+                    client: Some(client),
+                    reusable: AtomicBool::new(true),
+                    pool: self.inner.clone(),
+                });
             }
             let now = Instant::now();
             if now >= deadline {
@@ -92,7 +118,14 @@ impl PgPool {
     }
 }
 
-fn start_client_driver(config: Config) -> Result<Client> {
+fn start_client_driver(mut config: Config) -> Result<Client> {
+    // User options remain last so deployments can deliberately tune these limits.
+    let options = format!(
+        "-c statement_timeout=30000 -c lock_timeout=5000 {}",
+        config.get_options().unwrap_or("")
+    );
+    config.options(options);
+    config.connect_timeout(CONNECTION_TIMEOUT);
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("elaina-postgres-driver".into())
@@ -109,14 +142,21 @@ fn start_client_driver(config: Config) -> Result<Client> {
                     return;
                 }
             };
-            match runtime.block_on(config.connect(NoTls)) {
-                Ok((client, connection)) => {
+            match runtime.block_on(async {
+                tokio::time::timeout(CONNECTION_TIMEOUT, config.connect(NoTls)).await
+            }) {
+                Ok(Ok((client, connection))) => {
                     if sender.send(Ok(client)).is_ok() {
                         let _ = runtime.block_on(connection);
                     }
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     let _ = sender.send(Err(AppError::from(error)));
+                }
+                Err(_) => {
+                    let _ = sender.send(Err(AppError::Database(
+                        "PostgreSQL connection handshake timed out".into(),
+                    )));
                 }
             }
         })
@@ -128,12 +168,32 @@ fn start_client_driver(config: Config) -> Result<Client> {
     })?
 }
 
+fn track_result<T>(
+    reusable: &AtomicBool,
+    result: std::result::Result<T, tokio_postgres::Error>,
+) -> Result<T> {
+    if let Err(error) = &result {
+        // A backend termination can arrive before Client::is_closed() observes
+        // driver shutdown. Never return that client to the pool in this window.
+        let connection_failed = error.is_closed()
+            || error.as_db_error().map_or(true, |error| {
+                let code = error.code().code();
+                code.starts_with("08") || matches!(code, "57P01" | "57P02" | "57P03")
+            });
+        if connection_failed {
+            reusable.store(false, Ordering::Release);
+        }
+    }
+    result.map_err(AppError::from)
+}
+
 pub trait PgExecutor {
     fn execute(&mut self, query: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64>;
 }
 
 pub struct PgConnection {
     client: Option<Client>,
+    reusable: AtomicBool,
     pool: Arc<PgPoolInner>,
 }
 
@@ -142,20 +202,19 @@ impl PgConnection {
         self.client.as_ref().expect("PostgreSQL client checked out")
     }
 
-    fn client_mut(&mut self) -> &mut Client {
-        self.client.as_mut().expect("PostgreSQL client checked out")
-    }
-
     pub fn batch_execute(&mut self, query: &str) -> Result<()> {
-        Ok(block_on(self.client().batch_execute(query))?)
+        track_result(&self.reusable, block_on(self.client().batch_execute(query)))
     }
 
     pub fn query(&mut self, query: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>> {
-        Ok(block_on(self.client().query(query, params))?)
+        track_result(&self.reusable, block_on(self.client().query(query, params)))
     }
 
     pub fn query_one(&mut self, query: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Row> {
-        Ok(block_on(self.client().query_one(query, params))?)
+        track_result(
+            &self.reusable,
+            block_on(self.client().query_one(query, params)),
+        )
     }
 
     pub fn query_opt(
@@ -163,19 +222,34 @@ impl PgConnection {
         query: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>> {
-        Ok(block_on(self.client().query_opt(query, params))?)
+        track_result(
+            &self.reusable,
+            block_on(self.client().query_opt(query, params)),
+        )
     }
 
     pub fn transaction(&mut self) -> Result<PgTransaction<'_>> {
         Ok(PgTransaction {
-            inner: Some(block_on(self.client_mut().transaction())?),
+            inner: Some(track_result(
+                &self.reusable,
+                block_on(
+                    self.client
+                        .as_mut()
+                        .expect("PostgreSQL client checked out")
+                        .transaction(),
+                ),
+            )?),
+            reusable: &self.reusable,
         })
     }
 }
 
 impl PgExecutor for PgConnection {
     fn execute(&mut self, query: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64> {
-        Ok(block_on(self.client().execute(query, params))?)
+        track_result(
+            &self.reusable,
+            block_on(self.client().execute(query, params)),
+        )
     }
 }
 
@@ -189,14 +263,20 @@ impl Drop for PgConnection {
             return;
         }
         if let Ok(mut available) = self.pool.available.lock() {
-            available.push(client);
-            self.pool.ready.notify_one();
+            if !self.pool.closing.load(Ordering::Acquire) {
+                available.push(
+                    (self.reusable.load(Ordering::Acquire) && !client.is_closed())
+                        .then_some(client),
+                );
+                self.pool.ready.notify_one();
+            }
         }
     }
 }
 
 pub struct PgTransaction<'a> {
     inner: Option<tokio_postgres::Transaction<'a>>,
+    reusable: &'a AtomicBool,
 }
 
 impl PgTransaction<'_> {
@@ -205,11 +285,17 @@ impl PgTransaction<'_> {
     }
 
     pub fn batch_execute(&mut self, query: &str) -> Result<()> {
-        Ok(block_on(self.transaction().batch_execute(query))?)
+        track_result(
+            &self.reusable,
+            block_on(self.transaction().batch_execute(query)),
+        )
     }
 
     pub fn query(&mut self, query: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>> {
-        Ok(block_on(self.transaction().query(query, params))?)
+        track_result(
+            &self.reusable,
+            block_on(self.transaction().query(query, params)),
+        )
     }
 
     pub fn query_opt(
@@ -217,18 +303,24 @@ impl PgTransaction<'_> {
         query: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>> {
-        Ok(block_on(self.transaction().query_opt(query, params))?)
+        track_result(
+            &self.reusable,
+            block_on(self.transaction().query_opt(query, params)),
+        )
     }
 
     pub fn commit(mut self) -> Result<()> {
         let transaction = self.inner.take().expect("PostgreSQL transaction active");
-        Ok(block_on(transaction.commit())?)
+        track_result(self.reusable, block_on(transaction.commit()))
     }
 }
 
 impl PgExecutor for PgTransaction<'_> {
     fn execute(&mut self, query: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64> {
-        Ok(block_on(self.transaction().execute(query, params))?)
+        track_result(
+            &self.reusable,
+            block_on(self.transaction().execute(query, params)),
+        )
     }
 }
 
@@ -400,6 +492,73 @@ mod tests {
     #[test]
     fn production_pool_keeps_the_idle_connection_budget_small() {
         assert_eq!(PRODUCTION_POOL_SIZE, 2);
+    }
+
+    #[test]
+    fn terminated_connections_are_replaced_without_losing_pool_capacity() {
+        let config = parse_config(&std::env::var("ELAINA_DATABASE_URL").unwrap()).unwrap();
+        let mut pool = PgPool::new(&config, 1).unwrap();
+        let admin = PgPool::new(&config, 1).unwrap();
+        for _ in 0..3 {
+            let mut connection = pool.get().unwrap();
+            let pid: i32 = connection
+                .query_one("SELECT pg_backend_pid()", &[])
+                .unwrap()
+                .get(0);
+            admin
+                .get()
+                .unwrap()
+                .query_one("SELECT pg_terminate_backend($1)", &[&pid])
+                .unwrap();
+            assert!(connection.query_one("SELECT 1", &[]).is_err());
+            drop(connection);
+            assert_eq!(pool.inner.available.lock().unwrap().len(), 1);
+            pool.get().unwrap().query_one("SELECT 1", &[]).unwrap();
+        }
+        // A failed replacement must leave a slot that a later checkout can use.
+        {
+            let inner = Arc::get_mut(&mut pool.inner).unwrap();
+            *inner.available.get_mut().unwrap() = vec![None];
+            inner.config.port(1);
+        }
+        assert!(pool.get().is_err());
+        assert_eq!(pool.inner.available.lock().unwrap().len(), 1);
+        Arc::get_mut(&mut pool.inner).unwrap().config = config;
+        pool.get().unwrap().query_one("SELECT 1", &[]).unwrap();
+        pool.close();
+        assert!(pool.get().is_err());
+        admin.close();
+    }
+
+    #[test]
+    fn statement_timeout_cancels_query_and_connection_remains_usable() {
+        let mut config = parse_config(&std::env::var("ELAINA_DATABASE_URL").unwrap()).unwrap();
+        config.options("-c statement_timeout=50");
+        let pool = PgPool::new(&config, 1).unwrap();
+        let mut connection = pool.get().unwrap();
+        let started = Instant::now();
+        assert!(connection.query_one("SELECT pg_sleep(2)", &[]).is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        connection.query_one("SELECT 1", &[]).unwrap();
+        drop(connection);
+        pool.close();
+    }
+
+    #[test]
+    fn stalled_handshake_is_bounded() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            std::thread::sleep(CONNECTION_TIMEOUT + Duration::from_millis(200));
+        });
+        let mut config = Config::new();
+        config.host("127.0.0.1").port(port).user("fixture");
+        let started = Instant::now();
+        assert!(start_client_driver(config).is_err());
+        assert!(started.elapsed() < CONNECTION_TIMEOUT + Duration::from_secs(1));
+        server.join().unwrap();
     }
 
     #[tokio::test]
