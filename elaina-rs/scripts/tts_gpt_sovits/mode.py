@@ -24,7 +24,7 @@ def identity(root, config=None):
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
         hashes[name] = digest.hexdigest()
-    for name in ("decoder.py", "graph_decoder.py", "runtime.py", "server.py", "mode.py"):
+    for name in ("decoder.py", "graph_decoder.py", "runtime.py", "cleanup.py", "server.py", "mode.py"):
         hashes["adapter:" + name] = hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
     return {"schema": 1, "torch": version("torch"), "capacity": GRAPH_CAPACITY,
             "device": config["device"], "is_half": config["is_half"], "files": hashes}

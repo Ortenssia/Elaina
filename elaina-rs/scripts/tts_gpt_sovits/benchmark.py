@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import hashlib
 import json
 import os
@@ -28,7 +29,7 @@ def main():
     parser.add_argument("--threads", type=int)
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--speed", type=float, default=1.0)
-    parser.add_argument("--profile", choices=("baseline", "speaker-cache", "compare", "compiled", "compare-compiled", "graph", "compare-graph"), default="baseline")
+    parser.add_argument("--profile", choices=("baseline", "speaker-cache", "compare", "compiled", "compare-compiled", "graph", "compare-graph", "graph-cleanup", "compare-cleanup", "compare-all"), default="baseline")
     parser.add_argument("--reverse", action="store_true")
     args = parser.parse_args()
     if args.rounds < 2 or (args.threads is not None and args.threads < 1):
@@ -67,7 +68,7 @@ def main():
         from decoder import compile_decoder
         compiled_decode = compile_decoder(transformer)
     graph_transformer = None
-    if "graph" in args.profile:
+    if "graph" in args.profile or args.profile in ("compare-cleanup", "compare-all"):
         from graph_decoder import GraphTransformer
         graph_transformer = GraphTransformer(transformer)
     stages = {}
@@ -92,12 +93,21 @@ def main():
     baseline_speaker_timed = pipeline.sv_model.compute_embedding3
     timed(pipeline.vits_model, "decode", "vits")
     timed(pipeline.t2s_model.model, "infer_panel_naive_batched", "semantic")
+    timed(gc, "collect", "gc")
+    timed(torch.cuda, "empty_cache", "allocator")
+    from cleanup import RequestCleanup
+    cleanup = RequestCleanup(pipeline.empty_cache, torch.cuda.empty_cache)
+    pipeline.empty_cache = cleanup
     timed(pipeline, "empty_cache", "cleanup")
     process = psutil.Process()
     records = []
     jobs = []
     for round_index in range(args.rounds):
-        if args.profile.startswith("compare"):
+        if args.profile == "compare-cleanup":
+            profiles = ["graph", "graph-cleanup"]
+        elif args.profile == "compare-all":
+            profiles = ["baseline", "graph", "graph-cleanup"]
+        elif args.profile.startswith("compare"):
             candidate = args.profile.removeprefix("compare-") if "-" in args.profile else "speaker-cache"
             profiles = ["baseline", candidate]
         else:
@@ -108,19 +118,25 @@ def main():
             jobs.extend((round_index, name, text, profile) for profile in profiles)
     for round_index, name, text, profile in jobs:
         transformer.decode_next_token = compiled_decode if profile == "compiled" else baseline_decode
-        pipeline.t2s_model.model.t2s_transformer = graph_transformer if profile == "graph" else transformer
+        pipeline.t2s_model.model.t2s_transformer = graph_transformer if profile.startswith("graph") else transformer
         pipeline.sv_model.compute_embedding3 = (
             baseline_speaker_timed if profile == "baseline" else cached_speaker_timed
         )
         stages.clear()
         torch.cuda.reset_peak_memory_stats()
         begin = time.perf_counter()
-        chunks = list(pipeline.run({
+        generated = pipeline.run({
             "text": text, "text_lang": "ja", "ref_audio_path": str(reference),
             "prompt_text": prompt, "prompt_lang": "ja", "text_split_method": "cut5",
             "batch_size": 1, "parallel_infer": False, "sample_steps": 32,
             "speed_factor": args.speed, "streaming_mode": False, "seed": args.seed,
-        }))
+        })
+        # Keep the candidate's full-collection cadence independent from the
+        # comparison profile, which deliberately performs its own full GC.
+        saved_cadence = cleanup.pending, cleanup.last_full
+        chunks = list(cleanup.wrap(generated, lambda: profile == "graph-cleanup", pipeline.configs.sampling_rate))
+        if profile != "graph-cleanup":
+            cleanup.pending, cleanup.last_full = saved_cadence
         torch.cuda.synchronize()
         elapsed = time.perf_counter() - begin
         sample_rate = chunks[0][0]
@@ -139,6 +155,8 @@ def main():
             "private_mib": getattr(memory, "private", memory.vms) / 2**20,
             "cuda_peak_mib": torch.cuda.max_memory_allocated() / 2**20,
             "cuda_reserved_mib": torch.cuda.memory_reserved() / 2**20,
+            "cuda_allocated_mib": torch.cuda.memory_allocated() / 2**20,
+            "full_collections": cleanup.full_count, "young_collections": cleanup.young_count,
         })
         (output / "results.json").write_text(json.dumps({
             "profile": args.profile, "threads": torch.get_num_threads(),

@@ -253,6 +253,7 @@ pub(super) fn gpt_sovits_command(
         "mode.py",
         "decoder.py",
         "graph_decoder.py",
+        "cleanup.py",
     ]
     .iter()
     .all(|name| adapter.with_file_name(name).is_file());
@@ -406,7 +407,13 @@ mod tests {
             gpt_sovits_command(&root, &engine, "auto", original.clone()).unwrap(),
             original
         );
-        for name in ["runtime.py", "mode.py", "decoder.py", "graph_decoder.py"] {
+        for name in [
+            "runtime.py",
+            "mode.py",
+            "decoder.py",
+            "graph_decoder.py",
+            "cleanup.py",
+        ] {
             std::fs::write(adapter.with_file_name(name), b"fixture").unwrap();
         }
         let args = gpt_sovits_command(&root, &engine, "auto", original.clone()).unwrap();

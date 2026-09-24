@@ -9,6 +9,7 @@ import sys
 
 from runtime import install_speaker_cache
 from mode import MODES, status
+from cleanup import RequestCleanup
 
 
 def main():
@@ -52,11 +53,16 @@ def main():
     original_run = pipeline_module.TTS.run
 
     def run(pipeline, inputs):
+        if not hasattr(pipeline, "_elaina_cleanup"):
+            pipeline._elaina_cleanup = RequestCleanup(pipeline.empty_cache, torch.cuda.empty_cache)
+            pipeline.empty_cache = pipeline._elaina_cleanup
+        cleanup = pipeline._elaina_cleanup
         model = pipeline.t2s_model.model
         original = model.t2s_transformer
         state = (id(model), id(pipeline.vits_model), str(pipeline.configs.device), pipeline.configs.is_half,
                  pipeline.configs.t2s_weights_path, pipeline.configs.vits_weights_path)
         if requested == "performance" and getattr(pipeline, "_elaina_graph_model_state", None) != state:
+            cleanup.full()
             pipeline._elaina_graph_model_state = state
             if isinstance(original, GraphTransformer):
                 original = original.original
@@ -77,7 +83,13 @@ def main():
             else:
                 health.update(mode="balanced", mode_reason="Model/device has no matching CUDA graph validation")
         try:
-            yield from original_run(pipeline, inputs)
+            def eligible():
+                current = model.t2s_transformer
+                return (health["mode"] == "performance" and isinstance(current, GraphTransformer)
+                        and current.active and not current.failure and not inputs.get("streaming_mode")
+                        and not inputs.get("return_fragment") and not pipeline.stop_flag)
+
+            yield from cleanup.wrap(original_run(pipeline, inputs), eligible, pipeline.configs.sampling_rate)
         finally:
             current = getattr(getattr(pipeline.t2s_model, "model", None), "t2s_transformer", None)
             if isinstance(current, GraphTransformer) and current.failure:

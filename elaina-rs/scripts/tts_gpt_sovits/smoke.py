@@ -31,7 +31,10 @@ def main():
     parser.add_argument("--candidate-graph", action="store_true")
     parser.add_argument("--expect-mode", choices=("balanced", "performance"))
     parser.add_argument("--alternate-gpt-weights", help="Exercise invalidation and recovery in this test-owned server")
+    parser.add_argument("--repeat", type=int, default=1, help="Repeat the six-case sequence to exercise cleanup boundaries")
     args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("Repeat must be positive")
     import numpy as np
     import psutil
     import soundfile as sf
@@ -80,7 +83,7 @@ def main():
             for index, (alternate, speed, seed) in enumerate([
                 (False, 1.0, 1234), (False, 1.0, 1234), (False, 1.0, 1234),
                 (True, 1.05, 42), (False, 1.0, 1234), (False, 1.0, 1234),
-            ]):
+            ] * args.repeat):
                 reference = args.alternate_reference if alternate else args.reference
                 prompt = args.alternate_prompt if alternate else args.prompt
                 payload = {
@@ -113,6 +116,19 @@ def main():
                 raise AssertionError("Invalid request was accepted")
             except HTTPError as error:
                 assert error.code in (400, 422)
+            # An accepted request with a missing reference reaches TTS.run,
+            # unlike parameter validation. Verify cleanup and subsequent reuse.
+            bad_payload = dict(payload, ref_audio_path=str(output / "missing-reference.wav"))
+            try:
+                urlopen(Request(base_url + "/tts", json.dumps(bad_payload).encode(),
+                                {"Content-Type": "application/json"}), timeout=30)
+                raise AssertionError("Missing reference was accepted")
+            except HTTPError as error:
+                assert error.code == 400
+            with urlopen(request, timeout=180) as response:
+                pcm, rate = sf.read(io.BytesIO(response.read()), dtype="int16")
+            assert rate == records[-1]["sample_rate"]
+            assert hashlib.sha256(pcm.tobytes()).hexdigest() == records[-1]["pcm_sha256"]
             health = None
             if not args.original:
                 with urlopen(base_url + "/health", timeout=5) as response:
@@ -140,6 +156,7 @@ def main():
                 "identity": identity(root),
                 "reloads": reloads,
                 "records": records, "invalid_request_rejected": True,
+                "inference_error_recovered": True,
             }, indent=2), encoding="utf-8")
         finally:
             if process.poll() is None:

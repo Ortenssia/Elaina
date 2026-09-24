@@ -9,6 +9,136 @@
 
 ## Model Runtime Performance Follow-up (2026-09-24)
 
+### GPT-SoVITS Request Cleanup Follow-up (2026-09-25)
+
+Status: implemented and locally accepted; Debug deployment verified. The
+pre-edit plan compares against the already accelerated CUDA graph mode, not only
+the original engine. Existing saved mode preferences remain unchanged.
+
+Scope: remove repeated full Python heap scans from successful non-streaming
+performance-mode requests. Previous graph measurements spend 250-272 ms per
+request in cleanup. Keep automatic Python GC enabled and release unused CUDA
+allocator blocks on every request. Bound deferred full collections by request
+count and elapsed time; balanced, streaming, errors, model changes and unsupported
+paths retain full cleanup. Do not change tensor math, sampling or audio settings.
+
+Affected surfaces: project-owned GPT adapter, cleanup policy, source identity,
+benchmark/acceptance and HTTP probes, and the service's adapter-file manifest if
+a new runtime module is required. Paths derive from configured roots; Python GC
+is portable and CUDA-specific cleanup remains the upstream compatibility path.
+
+Implementation: measure GC versus allocator costs; add a per-pipeline bounded
+policy with deterministic boundary tests; compare previous graph and candidate
+using alternating short/middle/long requests in two fresh processes. Verify
+exact PCM, repeated full-collection boundaries, error/cancel/model-reload
+fallback, and separate-process memory stability across sustained requests.
+
+Verification: focused Python tests, current-identity original/candidate HTTP
+parity, affected Rust tests and workspace check when Rust changes, Debug build,
+and background-only Startup lifecycle smoke. Revalidate the local acceptance
+marker using new evidence before exposing the changed performance mode.
+
+Startup sync plan: deploy the verified Debug executable to repository-root
+Startup, preserving saved modes and all unrelated working-tree changes.
+
+Rollback/follow-up risks: deferred GC can retain cyclic host objects longer;
+bound the interval and measure RSS/private bytes. Preserve per-request CUDA
+cache release. Retain the original-runtime rollback and balanced mode. Record
+both median and collection-boundary latency; do not hide periodic full-GC cost.
+Commit name: `perf(tts): amortize bounded GPT-SoVITS request cleanup`.
+
+Interim measurement issue: the second three-profile run had substantial GPU
+clock/latency drift (an observed sample was 780 MHz, 56 C). Its long-text ratio of
+warm medians regressed 1.55%, despite most adjacent pairs improving. Keep that
+evidence. Add two fresh, longer direct old-graph/new-cleanup comparisons without
+the much slower original profile between requests. Require the same >=5%
+incremental median improvement in both focused runs; use the three-profile runs
+for original-engine acceptance and PCM parity. Do not change power settings or
+stop other workloads to manufacture a result.
+
+Implementation and sustained-memory evidence:
+- A per-pipeline cleanup wrapper keeps full GC for balanced, streaming,
+  cancellation, invalid/error output, graph fallback and model transitions.
+  Successful non-streaming performance requests collect generation zero and
+  release unused CUDA allocator blocks. A full scan still runs every 16 requests
+  or at the next cleanup after 30 seconds; automatic GC stays enabled. There is
+  no timer thread and no extra idle worker. API next/close semantics explicitly
+  close the upstream generator while its request context remains active.
+- Fresh old-graph and candidate processes each completed 72 requests, with exact
+  PCM/sample-rate/frame agreement. The candidate crossed four explicit full-GC
+  boundaries. Peak RSS increased 1.77 MiB and private bytes 2.61 MiB; allocated
+  and reserved CUDA peaks at request boundaries were unchanged. Late versus
+  early sustained-window RSS growth was 0.08 MiB, private bytes -0.16 MiB and
+  reserved CUDA growth zero. This bounds the measured workload, not every
+  possible input or an indefinitely long run.
+- Evidence: `Data/Runtime/tts_latency/gpt_cleanup_sustained_graph` and
+  `gpt_cleanup_sustained_graph-cleanup`. Peak allocated CUDA memory during
+  synthesis was also unchanged, not just the request-boundary measurements.
+
+Final focused warm latency comparison, two fresh processes with eleven rounds
+each (round zero excluded), alternating order. Neutral / seed 1234 / speed 1.0
+and reverse-order Gentle / seed 42 / speed 1.05:
+
+| Text | Previous graph, run 1 / 2 | With bounded cleanup, run 1 / 2 | Additional reduction |
+|---|---:|---:|---:|
+| Short | 0.6772 / 0.6838 s | 0.4130 / 0.4315 s | 39.0% / 36.9% |
+| Middle | 1.0985 / 1.1247 s | 0.8506 / 0.8990 s | 22.6% / 20.1% |
+| Long | 1.9837 / 2.0755 s | 1.7283 / 1.8175 s | 12.9% / 12.4% |
+
+All 60 focused warm PCM pairs match exactly. Periodic full collections remain in
+the timings and cost 249-283 ms in these focused runs; this change improves
+typical latency, not every request's tail. Evidence: `gpt_cleanup_focused`,
+`gpt_cleanup_focused_reverse`, and `gpt_cleanup_comparison.json` under the same
+runtime evidence directory. Twenty-one Python tests passed, including the real
+upstream CUDA decoder, actual old-generation cycle collection at the bound,
+generator close/cancel/error handling, timer bounds, and acceptance rejection
+for waveform/speed/memory regressions.
+
+Final verification and deployment:
+- Original and candidate API processes each synthesized 18 requests, including
+  reference/speed/seed changes and full-collection boundaries. All 18 PCM pairs
+  matched exactly. Invalid parameters and a missing reference were rejected;
+  the following valid request reproduced the expected waveform. A separate API
+  run loaded the saved performance setting, changed to unvalidated GPT e15
+  (balanced fallback), and restored e20 (performance recovery). These test-owned
+  servers and the persisted selector fixture used copied inference configuration.
+- Local acceptance now requires two original-engine comparisons, two separate
+  direct incremental comparisons (>=5% lower warm medians at every length),
+  64+ sustained requests crossing four full collections, bounded host/CUDA
+  memory, exact PCM and current-source HTTP recovery evidence. The cleanup
+  source participates in the runtime fingerprint and adapter-file manifest.
+  Inference/cleanup hashes bind all benchmarks; current API glue is separately
+  bound by HTTP evidence. Existing original-runtime and balanced rollback work.
+- Commands: `python -B -m unittest discover -s elaina-rs/scripts/tts_gpt_sovits
+  -p 'test_*.py' -v` with the installed engine environment; `cargo test -p
+  elaina-core --lib infra::providers::local_tts` (40 passed, one manual fixture
+  ignored), then the ignored real-selector test explicitly (one passed);
+  `cargo check --workspace`; `cargo build -p elaina-tauri`. All passed. Rust
+  tests used `ELAINA_ROOT` for existing assets and the disposable selector root.
+  No frontend code changed; the previously verified current frontend dist was
+  retained. Generated schema line-ending-only differences were reverted.
+- Debug executable copied to repository `Startup/elaina-tauri-debug.exe`:
+  44,911,616 bytes, SHA256
+  `C02B07A0C3DBF2D713EAE929F92CB665AC0A81E46F71861A880A041E9A166ABD`.
+  Its hidden `--dev-mode --low-memory-sleep` run completed bootstrap and entered
+  low-memory sleep, observed for 86.3 seconds. Only the owned process tree was
+  stopped. This lifecycle test deliberately disables TTS; actual synthesis is
+  evidenced by the API tests above, not by process liveness. The smoke collector
+  initially rejected a seven-digit .NET timestamp; parsing was corrected and
+  ownership verified before stopping the same process.
+- Evidence under `Data/Runtime/tts_latency`: `gpt_cleanup_http_original`,
+  `gpt_cleanup_http_candidate`, `gpt_cleanup_http_saved`, `gpt_cleanup_accept.log`,
+  test/check/build/selector logs, and `gpt_cleanup_startup_result.json`.
+  Engine inference-config SHA256 remains
+  `B7C182F2C61AB41E5298DBE2EAF2387DEF7D8F7D2A71351DAFFBE0F0E66AB33F`.
+
+Remaining limits: these are local warm medians for the installed v2ProPlus
+weights/GPU/runtime. Periodic full-GC latency remains; unrelated workload and
+GPU-clock changes affect total latency, as the retained initial trial shows.
+The sustained-memory run does not establish unlimited-duration stability. No
+foreground visual or subjective listening claim is made. Audio sampling,
+weights, precision and inference math were not changed in this follow-up.
+
 ### GPT-SoVITS Warm Runtime Optimization (2026-09-25)
 
 Status: implemented and locally accepted. Balanced remains the saved default;
