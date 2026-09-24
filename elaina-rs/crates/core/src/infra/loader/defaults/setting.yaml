@@ -1,0 +1,120 @@
+# =============================================================================
+# Elaina Desktop Companion — Runtime Configuration
+# =============================================================================
+# Generated on first run. Edit via the setup wizard (recommended) or directly.
+# API keys use ${ENV_VAR} syntax — resolved from environment or .env file.
+#
+# Minimal .env file (copy .env.example):
+#   MAINMODELAPI_BASE_URL="https://api.deepseek.com"
+#   MAINMODELAPI_API_KEY="sk-your-key-here"
+#   MULTIMODELAPI_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
+#   MULTIMODELAPI_API_KEY="sk-your-key-here"
+# =============================================================================
+
+companion:
+  alarm_sound: 小自恋的得意之声.wav
+  always_on_top: true
+  display_primary_language: zh        # Main bubble text language (zh/ja/en)
+  display_subtitle_enabled: true      # Show subtitle in bubble
+  display_subtitle_language: ja       # Subtitle language (zh/ja/en)
+  display_emotion_decoration: true    # Allow emoji/kaomoji in bubble
+  emotion_decoration_style: natural   # restrained/natural/lively
+  interaction_language: zh
+  interactive_mode: false
+  mic_mode: quick
+  roast:
+    intervalMinutes: 5
+    length: medium
+    style: sarcastic
+  session_id: default
+  skin: ""
+  tts_cross_engine_fallback: true     # Fallback to backup TTS engine on failure
+  tts_speech_language: ja
+  tts_provider_language_preferences: {}
+  response_display_mode: instant
+  voice_thoughts: false
+  window_size: 850x650
+  linux_window_mode: desktop_overlay
+  dialogue:
+    expansionBias: balanced
+    speechLookahead: 2
+  prewarm_tts: false
+  tts_idle_unload_minutes: 10  # Stop an idle voice engine after N minutes; 0 keeps it resident
+
+roleplay:
+  director:
+    pace: natural
+    initiative: natural
+    narration: light
+    perspective: second_person
+    allowUserActions: false
+  voiceEnabled: true
+  maxBeats: 4
+  worldBookMaxEntries: 6
+  worldBookMaxChars: 1800
+  styleExampleMax: 2
+  speechLookahead: 2
+  cardImportEnabled: true
+
+traveler:
+  name: 旅行者
+  persona: ""
+
+runtime:
+  memory:
+    contextWindowTokens: 8192
+    # Semantic lore retrieval is opt-in. Configure both fields only when the
+    # selected provider exposes an OpenAI-compatible /embeddings endpoint.
+    embeddingProvider: null
+    embeddingModel: text-embedding-3-small
+    factsRatio: 0.15
+    loreRatio: 0.25
+    maxLoreChars: 3500
+    maxLoreEntries: 16
+    minDialogueTokens: 500
+    relevantHistoryRatio: 0.3
+    reservedOutputTokens: 1200
+    systemPromptTokens: 1200
+
+  models:
+    reason_primary:
+      provider: MainmodelAPI
+      model: deepseek-v4-flash
+      thinking_mode: disabled
+      # Enable only after this provider's streamed tool deltas pass acceptance.
+      streaming_tools: false
+    reason_backup:
+      provider: MainmodelAPI
+      model: deepseek-v4-pro
+      thinking_mode: disabled
+      streaming_tools: false
+    vision_primary:
+      provider: MultimodelAPI
+      model: qwen3.7-max-2026-06-08
+    asr_primary:
+      provider: MultimodelAPI
+      model: qwen3-asr-flash
+    tts_primary:
+      provider: Style-Bert-VITS2-JPEXTRA
+      model: Elaina/Elaina_e100_s41000
+    # tts_backup (optional): model used when cross-engine fallback engages.
+    # Leave unset or model empty to use engine defaults.
+    # tts_backup:
+    #   provider: GPT-SoVITS-V2ProPlus
+    #   model: Elaina_GPT.ckpt | Elaina_SoVITS.pth
+
+  providers:
+    MainmodelAPI:
+      base_url: ${MAINMODELAPI_BASE_URL}
+      api_key: ${MAINMODELAPI_API_KEY}
+      max_tokens: 3000
+      temperature: 0.5
+      timeout_seconds: 60
+
+    MultimodelAPI:
+      base_url: ${MULTIMODELAPI_BASE_URL}
+      api_key: ${MULTIMODELAPI_API_KEY}
+      max_tokens: 3000
+      temperature: 0.2
+      timeout_seconds: 45
+

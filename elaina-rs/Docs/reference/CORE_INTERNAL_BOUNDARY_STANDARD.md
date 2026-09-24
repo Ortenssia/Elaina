@@ -1,5 +1,90 @@
 # Core Internal Boundary Standard
 
+## Structure and Configuration Refactoring (2026-09-24)
+
+### Plan
+
+Scope: improve project-owned configuration and speech/provider boundaries, then
+consolidate remaining repeated configuration/routing definitions where the same
+behavior has multiple owners. Preserve existing product behavior and public JSON
+contracts unless a documented configuration bug requires correction. Vendor engine
+sources and unrelated ongoing E5/character edits are outside the implementation.
+
+Implementation batches (commit each completed batch before continuing):
+
+1. Configuration ownership: use one settings document codec for native/VFS saves,
+   move the first-run YAML template out of Rust business code, and share scoped
+   skin updates. Verify configuration values survive load/save instead of silently
+   reverting to code defaults; preserve unrelated document sections during scoped
+   changes.
+2. Speech/provider ownership: move reusable provider implementation out of the
+   service layer, remove infra-to-service calls, and resolve transport addresses
+   and request limits from configuration. Keep local-engine defaults in one owner
+   and isolate endpoint-specific caches/weight transitions. Trace activation,
+   discovery, synthesis, and prewarm so each uses the same resolved connection.
+3. Consolidation: remove duplicated route/configuration decisions found across
+   the touched frontend/runtime paths and add focused boundary enforcement for
+   the final ownership rules. Keep model/voice-specific semantic constants named
+   locally rather than turning every literal into a user setting.
+
+Affected surfaces: core loader, speech service, provider adapters, neutral provider
+contracts where needed, runtime settings/activation wiring, and relevant frontend
+configuration adapters and regression gates. Existing stable command IDs and
+capability IDs remain unchanged.
+
+Path/OS compatibility: keep project-root/VFS path resolution, inject connection
+settings instead of machine-specific paths or loopback URLs in request code, and
+use portable temporary fixtures. Default endpoints remain backward compatible.
+
+Verification per batch: `cargo check --workspace`, focused executable Rust tests,
+changed-file formatting checks, and applicable Web core-boundary/protocol/release
+gates. Build the Windows debug Tauri binary for functional changes; if frontend
+code changes, rebuild Web assets first. Run all-target Clippy for the completed
+refactor and retain existing unrelated warnings without blanket allowances.
+
+Real-run plan: use temporary native/VFS settings and loopback HTTP servers with
+non-default ports; test configuration round trips, scoped updates, source/cache
+isolation, and failure behavior without live providers or foreground automation.
+Run existing speech/catalog regressions against the rebuilt test executable.
+
+Startup sync plan: copy each accepted debug build to the main repository's
+`Startup/elaina-tauri-debug.exe` and compare SHA-256. Do not change release or OS
+login Startup deployment.
+
+Rollback/follow-up risks: keep batches independently revertible and preserve the
+main checkout's existing working changes. Defaults and config compatibility need
+explicit tests; moving network code must not alter speech cancellation, WAV
+validation, voice identity, or weight-transition serialization. This is a bounded
+structural refactor of shared hotspots, not a claim that every legacy module or
+third-party engine is fully normalized.
+
+### Results
+
+Batch 1 — configuration document ownership:
+
+- Changed: extracted the private settings codec to `infra/loader/config/document.rs`
+  and first-run defaults to `infra/loader/defaults/setting.yaml`. Native and VFS
+  saves share the same encoder; scoped skin updates share one YAML transformation.
+  `runtime.agent_runtime` and top-level `lumos` now survive load/save. Legacy
+  top-level `agent_runtime` is accepted, with the runtime section taking precedence.
+- Verified: Windows debug Tauri build, `cargo check --workspace`, all 31 focused
+  config tests, targeted formatting, and Web core-boundary/protocol/release gates
+  passed. Four new tests cover actual native/VFS round trips, escaped/scoped skin
+  updates, invalid documents, backend errors, and configuration precedence.
+- Real-run result: the rebuilt test executable wrote and reopened temporary
+  settings through both storage adapters; non-default execution limits and Lumos
+  settings survived unchanged. No live settings file was modified. Logs:
+  `%TEMP%/elaina-structure-config-{build,tests,check}.log`.
+- Startup sync: deployed debug binary is 44,571,648 bytes; source/deployment SHA-256
+  `B0B57C69DAED79219138E4F2581F7BB5DC2F5515B0496C488F06B8356BEC354B` matches.
+- Problems/risks: YAML scoped edits preserve data but serializer formatting may
+  replace comments/quoting. Full saves retain the existing typed-document contract;
+  unknown extension fields are guaranteed only for scoped updates. Frontend assets
+  are unchanged. Combined uncommitted E5 work is not part of this build.
+- Commit: `refactor(config): centralize settings codec and preserve runtime policy`.
+
+Batches 2 and 3 remain in progress.
+
 This document is the next-stage standard after the top-level `crates/core` cleanup.
 
 The root module layout is now stable. New work should focus on keeping each internal folder honest: domain code describes the model, engine code advances agent behavior, service code exposes application abilities, runtime code hosts the process, and infra code connects external resources.

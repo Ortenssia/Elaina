@@ -5,6 +5,10 @@ use std::path::Path;
 use crate::infra::loader::env::env_expand;
 use crate::Result;
 
+mod document;
+
+const SETTING_FILE_NAME: &str = "setting.yaml";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderConfig {
     #[serde(default)]
@@ -617,60 +621,6 @@ fn default_memory_max_entries() -> usize {
     1000
 }
 
-#[derive(Debug, Deserialize, Default)]
-struct ConfigFile {
-    #[serde(default)]
-    runtime: RuntimeSection,
-    #[serde(default)]
-    companion: CompanionConfig,
-    #[serde(default)]
-    roleplay: RpConfig,
-    #[serde(default)]
-    reason_primary: Option<ModelRoute>,
-    #[serde(default)]
-    reason_backup: Option<ModelRoute>,
-    #[serde(default)]
-    vision_primary: Option<ModelRoute>,
-    #[serde(default)]
-    asr_primary: Option<ModelRoute>,
-    #[serde(default)]
-    tts_primary: Option<ModelRoute>,
-    #[serde(default)]
-    tts_backup: Option<ModelRoute>,
-    #[serde(default)]
-    providers: HashMap<String, ProviderConfig>,
-    #[serde(default)]
-    traveler: TravelerConfig,
-    #[serde(default)]
-    memory: Option<MemoryConfig>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct RuntimeSection {
-    #[serde(default)]
-    models: RuntimeModels,
-    #[serde(default)]
-    providers: HashMap<String, ProviderConfig>,
-    #[serde(default)]
-    memory: Option<MemoryConfig>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct RuntimeModels {
-    #[serde(default)]
-    reason_primary: Option<ModelRoute>,
-    #[serde(default)]
-    reason_backup: Option<ModelRoute>,
-    #[serde(default)]
-    vision_primary: Option<ModelRoute>,
-    #[serde(default)]
-    asr_primary: Option<ModelRoute>,
-    #[serde(default)]
-    tts_primary: Option<ModelRoute>,
-    #[serde(default)]
-    tts_backup: Option<ModelRoute>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MemoryConfig {
@@ -734,79 +684,16 @@ impl RuntimeConfig {
     }
 }
 
-impl ConfigFile {
-    fn into_runtime_config(self) -> Result<RuntimeConfig> {
-        let models = self.runtime.models;
-        let providers = if self.runtime.providers.is_empty() {
-            self.providers
-        } else {
-            self.runtime.providers
-        };
-        let memory = self.runtime.memory.or(self.memory).unwrap_or_default();
-
-        Ok(RuntimeConfig {
-            reason_primary: route_or_err(
-                models.reason_primary.or(self.reason_primary),
-                "reason_primary",
-            )?,
-            reason_backup: route_or_err(
-                models.reason_backup.or(self.reason_backup),
-                "reason_backup",
-            )?,
-            vision_primary: route_or_err(
-                models.vision_primary.or(self.vision_primary),
-                "vision_primary",
-            )?,
-            asr_primary: route_or_err(models.asr_primary.or(self.asr_primary), "asr_primary")?,
-            tts_primary: route_or_err(models.tts_primary.or(self.tts_primary), "tts_primary")?,
-            tts_backup: models.tts_backup.or(self.tts_backup),
-            providers,
-            companion: self.companion,
-            roleplay: self.roleplay,
-            traveler: self.traveler,
-            memory,
-            lumos: LumosConfig::default(),
-            agent_runtime: AgentRuntimeConfig::default(),
-        })
-    }
-}
-
-fn route_or_err(route: Option<ModelRoute>, name: &str) -> Result<ModelRoute> {
-    route.ok_or_else(|| crate::AppError::Config(format!("Missing model route: {name}")))
-}
-
 /// Load RuntimeConfig from the single authoritative `Config/setting.yaml`.
 pub fn load_runtime_config(config_dir: &Path) -> Result<RuntimeConfig> {
-    let setting_path = config_dir.join("setting.yaml");
+    let setting_path = config_dir.join(SETTING_FILE_NAME);
     if !setting_path.exists() {
         return Err(crate::AppError::Config(
             "Config/setting.yaml does not exist".into(),
         ));
     }
     let content = std::fs::read_to_string(setting_path)?;
-    let document: serde_yaml::Value = serde_yaml::from_str(&content)?;
-    reject_stale_companion_rp(&document)?;
-    let raw: ConfigFile = serde_yaml::from_value(document)?;
-    let mut config = raw.into_runtime_config()?;
-    config.resolve();
-    Ok(config)
-}
-
-fn reject_stale_companion_rp(document: &serde_yaml::Value) -> Result<()> {
-    let Some(companion) = document
-        .as_mapping()
-        .and_then(|root| root.get(&serde_yaml::Value::String("companion".into())))
-        .and_then(serde_yaml::Value::as_mapping)
-    else {
-        return Ok(());
-    };
-    if companion.contains_key(&serde_yaml::Value::String("rp".into())) {
-        return Err(crate::AppError::Config(
-            "setting.yaml no longer accepts companion.rp; move that section to top-level roleplay"
-                .into(),
-        ));
-    }
-    Ok(())
+    document::decode(&content)
 }
 
 /// Serialize every in-process read-modify-write transaction for setting.yaml.
@@ -822,25 +709,12 @@ pub fn runtime_config_write_lock() -> &'static tokio::sync::Mutex<()> {
 
 /// Save RuntimeConfig to `Config/setting.yaml`
 pub fn save_runtime_config(config: &RuntimeConfig) -> crate::Result<()> {
-    let doc = serde_json::json!({
-        "runtime": {
-            "providers": config.providers,
-            "models": {
-                "reason_primary": config.reason_primary,
-                "reason_backup": config.reason_backup,
-                "vision_primary": config.vision_primary,
-                "asr_primary": config.asr_primary,
-                "tts_primary": config.tts_primary,
-                "tts_backup": config.tts_backup,
-            },
-            "memory": config.memory,
-        },
-        "companion": config.companion,
-        "roleplay": config.roleplay,
-        "traveler": config.traveler,
-    });
-    let yaml = serde_yaml::to_string(&doc).map_err(|e| crate::AppError::Config(e.to_string()))?;
-    let setting_path = crate::infra::loader::paths::get_config_dir().join("setting.yaml");
+    let setting_path = crate::infra::loader::paths::get_config_dir().join(SETTING_FILE_NAME);
+    save_runtime_config_to(config, &setting_path)
+}
+
+fn save_runtime_config_to(config: &RuntimeConfig, setting_path: &Path) -> Result<()> {
+    let yaml = document::encode(config)?;
     if let Some(parent) = setting_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -850,142 +724,18 @@ pub fn save_runtime_config(config: &RuntimeConfig) -> crate::Result<()> {
 
 /// Default setting.yaml content generated on first run.
 /// All API keys reference environment variables so the user only needs a `.env` file.
-pub const DEFAULT_SETTING_YAML: &str = r##"# =============================================================================
-# Elaina Desktop Companion — Runtime Configuration
-# =============================================================================
-# Generated on first run. Edit via the setup wizard (recommended) or directly.
-# API keys use ${ENV_VAR} syntax — resolved from environment or .env file.
-#
-# Minimal .env file (copy .env.example):
-#   MAINMODELAPI_BASE_URL="https://api.deepseek.com"
-#   MAINMODELAPI_API_KEY="sk-your-key-here"
-#   MULTIMODELAPI_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
-#   MULTIMODELAPI_API_KEY="sk-your-key-here"
-# =============================================================================
-
-companion:
-  alarm_sound: 小自恋的得意之声.wav
-  always_on_top: true
-  display_primary_language: zh        # Main bubble text language (zh/ja/en)
-  display_subtitle_enabled: true      # Show subtitle in bubble
-  display_subtitle_language: ja       # Subtitle language (zh/ja/en)
-  display_emotion_decoration: true    # Allow emoji/kaomoji in bubble
-  emotion_decoration_style: natural   # restrained/natural/lively
-  interaction_language: zh
-  interactive_mode: false
-  mic_mode: quick
-  roast:
-    intervalMinutes: 5
-    length: medium
-    style: sarcastic
-  session_id: default
-  skin: ""
-  tts_cross_engine_fallback: true     # Fallback to backup TTS engine on failure
-  tts_speech_language: ja
-  tts_provider_language_preferences: {}
-  response_display_mode: instant
-  voice_thoughts: false
-  window_size: 850x650
-  linux_window_mode: desktop_overlay
-  dialogue:
-    expansionBias: balanced
-    speechLookahead: 2
-  prewarm_tts: false
-  tts_idle_unload_minutes: 10  # Stop an idle voice engine after N minutes; 0 keeps it resident
-
-roleplay:
-  director:
-    pace: natural
-    initiative: natural
-    narration: light
-    perspective: second_person
-    allowUserActions: false
-  voiceEnabled: true
-  maxBeats: 4
-  worldBookMaxEntries: 6
-  worldBookMaxChars: 1800
-  styleExampleMax: 2
-  speechLookahead: 2
-  cardImportEnabled: true
-
-traveler:
-  name: 旅行者
-  persona: ""
-
-runtime:
-  memory:
-    contextWindowTokens: 8192
-    # Semantic lore retrieval is opt-in. Configure both fields only when the
-    # selected provider exposes an OpenAI-compatible /embeddings endpoint.
-    embeddingProvider: null
-    embeddingModel: text-embedding-3-small
-    factsRatio: 0.15
-    loreRatio: 0.25
-    maxLoreChars: 3500
-    maxLoreEntries: 16
-    minDialogueTokens: 500
-    relevantHistoryRatio: 0.3
-    reservedOutputTokens: 1200
-    systemPromptTokens: 1200
-
-  models:
-    reason_primary:
-      provider: MainmodelAPI
-      model: deepseek-v4-flash
-      thinking_mode: disabled
-      # Enable only after this provider's streamed tool deltas pass acceptance.
-      streaming_tools: false
-    reason_backup:
-      provider: MainmodelAPI
-      model: deepseek-v4-pro
-      thinking_mode: disabled
-      streaming_tools: false
-    vision_primary:
-      provider: MultimodelAPI
-      model: qwen3.7-max-2026-06-08
-    asr_primary:
-      provider: MultimodelAPI
-      model: qwen3-asr-flash
-    tts_primary:
-      provider: Style-Bert-VITS2-JPEXTRA
-      model: Elaina/Elaina_e100_s41000
-    # tts_backup (optional): model used when cross-engine fallback engages.
-    # Leave unset or model empty to use engine defaults.
-    # tts_backup:
-    #   provider: GPT-SoVITS-V2ProPlus
-    #   model: Elaina_GPT.ckpt | Elaina_SoVITS.pth
-
-  providers:
-    MainmodelAPI:
-      base_url: ${MAINMODELAPI_BASE_URL}
-      api_key: ${MAINMODELAPI_API_KEY}
-      max_tokens: 3000
-      temperature: 0.5
-      timeout_seconds: 60
-
-    MultimodelAPI:
-      base_url: ${MULTIMODELAPI_BASE_URL}
-      api_key: ${MULTIMODELAPI_API_KEY}
-      max_tokens: 3000
-      temperature: 0.2
-      timeout_seconds: 45
-
-"##;
+pub const DEFAULT_SETTING_YAML: &str = include_str!("defaults/setting.yaml");
 
 /// Update companion skin in settings yaml directly
 pub fn update_skin_in_settings(skin_path: &str) -> crate::Result<()> {
-    let setting_path = crate::infra::loader::paths::get_config_dir().join("setting.yaml");
+    let setting_path = crate::infra::loader::paths::get_config_dir().join(SETTING_FILE_NAME);
+    update_skin_in_file(&setting_path, skin_path)
+}
+
+fn update_skin_in_file(setting_path: &Path, skin_path: &str) -> Result<()> {
     if setting_path.exists() {
         let content = std::fs::read_to_string(&setting_path)?;
-        let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
-        for line in &mut lines {
-            if line.trim().starts_with("skin:") {
-                let indent = line.len() - line.trim_start().len();
-                *line = format!("{}skin: \"{}\"", " ".repeat(indent), skin_path);
-                break;
-            }
-        }
-        std::fs::write(&setting_path, lines.join("\n"))?;
+        std::fs::write(setting_path, document::with_skin(&content, skin_path)?)?;
     }
     Ok(())
 }
@@ -996,26 +746,9 @@ pub async fn save_runtime_config_vfs(
     config: &RuntimeConfig,
 ) -> crate::Result<()> {
     use crate::infra::vfs::VfsNode;
-    let doc = serde_json::json!({
-        "runtime": {
-            "providers": config.providers,
-            "models": {
-                "reason_primary": config.reason_primary,
-                "reason_backup": config.reason_backup,
-                "vision_primary": config.vision_primary,
-                "asr_primary": config.asr_primary,
-                "tts_primary": config.tts_primary,
-                "tts_backup": config.tts_backup,
-            },
-            "memory": config.memory,
-        },
-        "companion": config.companion,
-        "roleplay": config.roleplay,
-        "traveler": config.traveler,
-    });
-    let yaml = serde_yaml::to_string(&doc).map_err(|e| crate::AppError::Config(e.to_string()))?;
+    let yaml = document::encode(config)?;
     vfs.write(
-        &crate::infra::vfs::VfsPath::new("/sys/setting.yaml"),
+        &crate::infra::vfs::VfsPath::new("/sys").join(SETTING_FILE_NAME),
         yaml.as_bytes(),
     )
     .await?;
@@ -1028,25 +761,138 @@ pub async fn update_skin_in_settings_vfs(
     skin_path: &str,
 ) -> crate::Result<()> {
     use crate::infra::vfs::VfsNode;
-    let vfs_path = crate::infra::vfs::VfsPath::new("/sys/setting.yaml");
-    if vfs.exists(&vfs_path).await.unwrap_or(false) {
+    let vfs_path = crate::infra::vfs::VfsPath::new("/sys").join(SETTING_FILE_NAME);
+    if vfs.exists(&vfs_path).await? {
         let content = vfs.read_to_string(&vfs_path).await?;
-        let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
-        for line in &mut lines {
-            if line.trim().starts_with("skin:") {
-                let indent = line.len() - line.trim_start().len();
-                *line = format!("{}skin: \"{}\"", " ".repeat(indent), skin_path);
-                break;
-            }
-        }
-        vfs.write(&vfs_path, lines.join("\n").as_bytes()).await?;
+        vfs.write(
+            &vfs_path,
+            document::with_skin(&content, skin_path)?.as_bytes(),
+        )
+        .await?;
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::document::reject_stale_companion_rp;
     use super::*;
+
+    struct SettingsFixture(std::path::PathBuf);
+
+    impl SettingsFixture {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(crate::interface::new_protocol_id("settings-codec")))
+        }
+
+        fn vfs(&self) -> crate::infra::vfs::VfsMount {
+            let vfs = crate::infra::vfs::VfsMount::new();
+            vfs.mount(
+                "/sys",
+                std::sync::Arc::new(crate::infra::vfs::LocalFsBackend::new(self.0.join("vfs"))),
+            );
+            vfs
+        }
+    }
+
+    impl Drop for SettingsFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn settings_roundtrip_preserves_policy_values_in_native_and_vfs() {
+        let fixture = SettingsFixture::new();
+        let mut config = RuntimeConfig::default();
+        config.agent_runtime.max_iterations = 17;
+        config.agent_runtime.execution.command_timeout_secs = 73;
+        config.agent_runtime.memory.max_entries = 321;
+        config.lumos.custom_time_enabled = true;
+        config.lumos.custom_hour = Some(22);
+        config.lumos.timezone_offset_minutes = Some(480);
+        config.companion.skin = "Clothing/quoted \"skin\".psd".into();
+        let native = fixture.0.join("native");
+        save_runtime_config_to(&config, &native.join(SETTING_FILE_NAME)).unwrap();
+        save_runtime_config_vfs(&fixture.vfs(), &config)
+            .await
+            .unwrap();
+        for directory in [&native, &fixture.0.join("vfs")] {
+            let loaded = load_runtime_config(directory).unwrap();
+            assert_eq!(
+                serde_json::to_value(loaded).unwrap(),
+                serde_json::to_value(&config).unwrap()
+            );
+        }
+        assert_eq!(
+            std::fs::read(native.join(SETTING_FILE_NAME)).unwrap(),
+            std::fs::read(fixture.0.join("vfs").join(SETTING_FILE_NAME)).unwrap(),
+        );
+    }
+
+    #[tokio::test]
+    async fn skin_updates_are_scoped_escaped_and_equivalent_on_both_backends() {
+        use crate::infra::vfs::{VfsNode, VfsPath};
+        let fixture = SettingsFixture::new();
+        let vfs = fixture.vfs();
+        let content = "other:\n  skin: keep-me\ncompanion:\n  skin: old\n  extension: preserved\n";
+        let path = VfsPath::new("/sys").join(SETTING_FILE_NAME);
+        vfs.write(&path, content.as_bytes()).await.unwrap();
+        let native = fixture.0.join("native.yaml");
+        std::fs::write(&native, content).unwrap();
+        let skin = "Clothing/quoted \"skin\"\\衣装.psd";
+        update_skin_in_file(&native, skin).unwrap();
+        update_skin_in_settings_vfs(&vfs, skin).await.unwrap();
+        let saved = vfs.read_to_string(&path).await.unwrap();
+        assert_eq!(std::fs::read_to_string(native).unwrap(), saved);
+        let saved: serde_yaml::Value = serde_yaml::from_str(&saved).unwrap();
+        assert_eq!(saved["companion"]["skin"].as_str(), Some(skin));
+        assert_eq!(saved["other"]["skin"].as_str(), Some("keep-me"));
+        assert_eq!(saved["companion"]["extension"].as_str(), Some("preserved"));
+        assert_eq!(
+            document::with_skin("other: value\n", skin).unwrap(),
+            document::with_skin("other: value\ncompanion: {}\n", skin).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_skin_documents_are_not_written_and_vfs_errors_propagate() {
+        use crate::infra::vfs::{VfsNode, VfsPath};
+        let fixture = SettingsFixture::new();
+        let vfs = fixture.vfs();
+        let path = VfsPath::new("/sys").join(SETTING_FILE_NAME);
+        for content in ["companion: invalid\n", "[invalid, root]\n"] {
+            vfs.write(&path, content.as_bytes()).await.unwrap();
+            assert!(update_skin_in_settings_vfs(&vfs, "new").await.is_err());
+            assert_eq!(vfs.read_to_string(&path).await.unwrap(), content);
+        }
+        assert!(
+            update_skin_in_settings_vfs(&crate::infra::vfs::VfsMount::new(), "new")
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn agent_policy_loads_legacy_values_but_prefers_runtime_section() {
+        let mut yaml: serde_yaml::Value = serde_yaml::from_str(DEFAULT_SETTING_YAML).unwrap();
+        yaml["agent_runtime"] = serde_yaml::from_str("max_iterations: 21\n").unwrap();
+        assert_eq!(
+            document::decode(&serde_yaml::to_string(&yaml).unwrap())
+                .unwrap()
+                .agent_runtime
+                .max_iterations,
+            21
+        );
+        yaml["runtime"]["agent_runtime"] = serde_yaml::from_str("max_iterations: 7\n").unwrap();
+        assert_eq!(
+            document::decode(&serde_yaml::to_string(&yaml).unwrap())
+                .unwrap()
+                .agent_runtime
+                .max_iterations,
+            7
+        );
+    }
 
     #[test]
     fn test_env_expand_url() {
