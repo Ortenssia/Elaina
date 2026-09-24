@@ -1,6 +1,7 @@
 # Architecture Reliability Execution Plan
 
-Status: active, authorized implementation on main (2026-09-25).
+Status: implementation batches complete on main; integrated desktop acceptance
+and Startup deployment pending the concurrent continuity work (2026-09-25).
 
 ## Scope and ownership
 
@@ -239,3 +240,56 @@ Linux/macOS Tauri, voice output, installer completeness and a backup/restore dri
 are not certified by these fixtures. The backup instructions are operational
 requirements, not a claim that a user database backup was taken.
 Commit: `fix(launch): resolve portable roots and clarify deployment requirements`.
+
+
+### Update 7: frontend view loading
+
+Changed: settings and the dialogue platform load through React.lazy with a shared
+Suspense loading state. The main companion window keeps its existing loading path.
+
+Verified: TypeScript and all frontend gates except core-boundaries passed. The
+remaining settings ownership, model-catalog executable regressions and media
+routing gates were run separately after the full build stopped at that gate.
+Windows `cargo check --workspace --locked --offline` passed after the concurrent
+continuity commit. Vite built the frontend into a separate temporary output
+folder, leaving the deployable Web/dist untouched. Compared with the review's
+753.93 kB / 220.22 kB gzip main entry, the new main entry is 472.13 kB / 150.17 kB
+gzip (about 37% / 32% smaller). Deferred settings and platform modules are
+199.77 kB / 48.31 kB gzip and 82.32 kB / 23.67 kB gzip, respectively. This reduces
+initial entry bytes; it does not claim reduced aggregate bytes across all views.
+
+Real-run result: Windows Edge headless, isolated temporary profiles and local HTTP
+fixtures exercised the emitted production modules. Recorded JavaScript requests:
+main = index only; settings = index + SettingsPanel; platform = index +
+DialoguePlatform. All three executable request assertions passed. The fixture
+rejects real Tauri IPC and provider calls, so this proves deferred module loading,
+not populated settings behavior, backend integration, visual or audible quality.
+Initial harness failures came from a port-property typo and differing Windows
+temporary-directory roots; both were corrected before the passing run.
+
+Problems: the full npm build still stops at core-boundaries: the concurrent
+continuity service imports concrete runtime::AppRuntime, and four life-test
+filesystem calls moved away from their exact test-only baseline lines. The user
+confirmed the other task is still modifying this feature. Its source files and
+the boundary gate were not changed to bypass this failure. Vite also retains
+existing mixed static/dynamic-import warnings for commandBus and webviewWindow.
+Startup sync: not performed; no integrated Windows Tauri debug build was accepted.
+Commit: `perf(web): defer settings and dialogue platform modules`.
+
+## Final integration handoff
+
+The seven implementation batches above are committed independently on main.
+Focused executable evidence is recorded per batch. The disposable PostgreSQL
+server used for the tests was stopped; no user database was used or deployed.
+Unrelated edits, including the other task's continuation changes, remain outside
+these commits.
+
+Pending: after the continuity owner completes its changes and resolves the
+boundary gate, run the complete Web build, Windows Tauri debug build, appropriate
+background artifact lifecycle verification, and repository Startup executable
+copy/hash check. The plan remains active until those integration and deployment
+steps pass. Do not deploy the temporary diagnostic frontend output or describe
+this state as a fully verified desktop release. Native Linux/macOS packaging,
+real model/voice acceptance, full-request token accounting, transport-level SQL
+deadlines and a database backup/restore drill remain the follow-up limits stated
+above.

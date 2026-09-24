@@ -1,8 +1,6 @@
 import React, { useEffect, useCallback, useRef, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import CompanionStage from "./UI/CompanionStage";
-import DialoguePlatform from "./UI/DialoguePlatform";
-import SettingsPanel from "./UI/SettingsPanel";
 import LoadingScreen from "./UI/LoadingScreen";
 import WindowControls from "./UI/WindowControls";
 import { installAudioGestureUnlock, type AudioStopReason } from "./Service/audio";
@@ -42,6 +40,9 @@ import {
   shouldAddCapabilityBubble,
 } from "./Service/capabilityBubbleLifecycle";
 import { normalizeEmotionDecorationStyle, normalizeMascotRenderScale } from "./Service/tts";
+
+const DialoguePlatform = React.lazy(() => import("./UI/DialoguePlatform"));
+const SettingsPanel = React.lazy(() => import("./UI/SettingsPanel"));
 
 const BUILD_MARK = "rs-ui-2026-08-09-web-canvas";
 
@@ -854,7 +855,15 @@ export default function App() {
       break;
   }
 
-  return content;
+  return (
+    <React.Suspense fallback={
+      <div role="status" className="flex h-full items-center justify-center text-sm text-slate-400">
+        正在加载…
+      </div>
+    }>
+      {content}
+    </React.Suspense>
+  );
 }
 
 function AppErrorFallback({ error }: { error: Error }) {
