@@ -11,10 +11,11 @@ import type { MouthSignal } from "../Service/mouthSignal";
 
 const CLOSED_MOUTH_SIGNAL: MouthSignal = Object.freeze({ read: () => 0 });
 
-interface MascotCanvasProps {
+export interface MascotCanvasProps {
   mouthSignal?: MouthSignal;
   mood?: string; // e.g. "Normal", "Happy", "Teasing", "Sulking", "Angry", "Proud", "Sad", "Depressed"
   motionGroup?: string; // "Idle", "Tap", "Flick"
+  motionRevision?: number;
   renderScale?: number;
   onDialogueTrigger?: (text: string) => void;
   onPartClick?: (partName: string) => void;
@@ -32,7 +33,7 @@ const BODY_KEYWORDS = [
   "脖", "颈", "衣", "裙", "腿", "脚", "鞋", "手", "身体"
 ];
 
-export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood = "Normal", motionGroup = "Idle", renderScale = 2, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
+export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood = "Normal", motionGroup = "Idle", motionRevision = 0, renderScale = 2, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [layout, setLayout] = useState<MascotLayout | null>(null);
@@ -41,7 +42,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
   const [error, setError] = useState<string | null>(null);
   const [hitZones, setHitZones] = useState<HitZoneDescriptor[]>([]);
 
-  const { updateMotion, isMouseOverMascotRef } = useMascotMotion(mouthSignal, mood, motionGroup);
+  const { updateMotion, isMouseOverMascotRef } = useMascotMotion(mouthSignal, mood, motionGroup, motionRevision);
 
   // Ref to track drawn coordinates of each layer for hit testing
   const renderedLayersRef = useRef<RenderedLayer[]>([]);

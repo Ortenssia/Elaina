@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "id": "casual-psd-sample",
+  "modelName": "私服",
+  "outfitPath": "Characters/Elaina/Clothing/私服",
+  "cacheName": "私服_cache_v3",
+  "bounds": [474, -3, 389, 1228],
+  "headPivot": [654, 209],
+  "bodyPivot": [640, 624],
+  "faceBounds": [579, 66, 129, 137],
+  "mouthBounds": [644, 175, 14, 9],
+  "eyes": {
+    "right": { "bounds": [592, 136, 38, 25], "closedBounds": [594, 148, 34, 7], "angle": 0.13 },
+    "left": { "bounds": [653, 119, 43, 26], "closedBounds": [655, 133, 39, 7], "angle": -0.14 }
+  },
+  "bindings": {
+    "back hair": "hairBack", "neckwear": "body", "footwear": "fixed",
+    "legwear": "fixed", "neck": "neck", "bottomwear": "body",
+    "handwear-r": "body", "topwear": "body", "eyebrow-l": "browLeft",
+    "handwear-l": "body", "eyebrow-r": "browRight", "ears-r": "head",
+    "ears-l": "head", "face": "head", "nose": "head", "mouth": "mouth",
+    "eyewhite-r": "eyeRight", "eyewhite-l": "eyeLeft",
+    "irides-r": "irisRight", "eyelash-r": "lashRight",
+    "irides-l": "irisLeft", "eyelash-l": "lashLeft", "front hair": "hairFront"
+  },
+  "faceSprites": ["eye-closed-right", "eye-closed-left", "mouth-small", "mouth-medium", "mouth-open", "mouth-smile"]
+}

@@ -15,6 +15,7 @@ export default defineConfig(async () => ({
     rollupOptions: {
       input: {
         index: resolve(webRoot, "index.html"),
+        mascotPreview: resolve(webRoot, "mascot-preview.html"),
       },
     },
   },

@@ -4,6 +4,11 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "predev": "node scripts/prepare-mascot-sample.mjs",
+    "prebuild": "node scripts/prepare-mascot-sample.mjs",
+    "prepare:mascot-sample": "node scripts/prepare-mascot-sample.mjs",
+    "check:mascot-sample": "node scripts/check-mascot-sample.mjs",
+    "smoke:mascot-sample": "node scripts/smoke-mascot-sample.mjs",
     "dev": "vite",
     "build": "tsc && npm run check:protocol && npm run check:window-shell && npm run check:render-sync && npm run check:speech-lifecycle && npm run check:rp-presentation && npm run check:mouth-signal && npm run check:release-gate && npm run check:linux-compat && npm run check:core-boundaries && npm run check:settings-boundary && npm run check:model-catalog && npm run check:media-routing && vite build",
     "check:protocol": "node scripts/check-protocol-boundary.mjs",
@@ -31,6 +36,7 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
+    "pixi.js": "8.21.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
@@ -41,6 +47,7 @@
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^4.6.0",
     "knip": "^6.16.1",
+    "playwright": "1.63.0",
     "tailwindcss": "^4.3.0",
     "typescript": "~5.8.3",
     "vite": "^7.0.4"

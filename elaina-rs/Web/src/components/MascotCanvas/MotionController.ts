@@ -41,7 +41,7 @@ export function expressionPoseForMood(mood: string): ExpressionPose {
   return EXPRESSION_POSES[mood] ?? NORMAL_POSE;
 }
 
-export function useMascotMotion(mouthSignal: MouthSignal, mood: string, motionGroup: string) {
+export function useMascotMotion(mouthSignal: MouthSignal, mood: string, motionGroup: string, motionRevision = 0) {
   const tiltRef = useRef({ x: 0, y: 0 });
   const targetTiltRef = useRef({ x: 0, y: 0 });
   const gazeRef = useRef({ x: 0, y: 0 });
@@ -95,7 +95,7 @@ export function useMascotMotion(mouthSignal: MouthSignal, mood: string, motionGr
     } else {
       motionDurationRef.current = 0.95;
     }
-  }, [motionGroup]);
+  }, [motionGroup, motionRevision]);
 
   const updateMotion = useCallback(() => {
     const now = Date.now() / 1000;
