@@ -170,3 +170,29 @@ html, body, #root {
 .animate-fadeInUp {
   animation: fadeInUp 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
 }
+
+/* Settings controls share the purple/gold surface instead of OS white chrome. */
+.elaina-settings { color-scheme: dark; }
+.elaina-settings input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+.elaina-settings input[type="number"]::-webkit-inner-spin-button,
+.elaina-settings input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.elaina-settings select:not([multiple]) {
+  appearance: none;
+  padding-right: 2rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m2 2 4 4 4-4' fill='none' stroke='%23f8d87a' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right .75rem center;
+}
+.elaina-settings option, .elaina-settings optgroup {
+  background-color: var(--elaina-bg-surface);
+  color: var(--elaina-text-main);
+}
+.elaina-settings input[type="checkbox"], .elaina-settings input[type="radio"] {
+  accent-color: var(--elaina-gold);
+}
+@media (forced-colors: active) {
+  .elaina-settings select:not([multiple]) { appearance: auto; background-image: none; }
+}

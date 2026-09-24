@@ -10,6 +10,7 @@ import { mergeMainSettingsDraft, normalizeRuntimeConfig, type TtsProviderMatrixE
 import { useAppearanceSettings } from "./settings/appearanceSettings";
 import { useCodingAgentSettings } from "./settings/codingAgentSettings";
 import { useLumosSettings } from "./settings/lumosSettings";
+import { budgetErrors } from "./settings/budgetSettings";
 import { useMemorySettings } from "./settings/memorySettings";
 import { useModelSettings, MODEL_PRESETS } from "./settings/modelSettings";
 import { useProviderSettings } from "./settings/providerSettings";
@@ -73,6 +74,7 @@ export const useSettingsController = ({
   });
 
   const memory = useMemorySettings({
+    setRuntimeConfig,
     setCharacterState,
     setLoreEntries,
     setMemoryCounts,
@@ -207,6 +209,12 @@ export const useSettingsController = ({
 
   const saveRuntimeConfig = async () => {
     if (!runtimeConfig) return;
+    const errors = budgetErrors(runtimeConfig);
+    if (errors.length) {
+      setSettingsTab("preferences");
+      showSystemNotice(`预算设置未保存：${errors[0]}`, 5000);
+      return;
+    }
     let wardrobeCommitted = false;
     try {
       let config = normalizeRuntimeConfig(runtimeConfig);

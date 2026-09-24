@@ -1,4 +1,6 @@
 import React from "react";
+import { budgetErrors } from "../../Service/settings/budgetSettings";
+import { SettingsBudgetPanel } from "./SettingsBudgetPanel";
 import { ModelRouteSelect } from "./ModelRouteSelect";
 import { VoiceRuntimeModeSettings } from "./VoiceRuntimeModeSettings";
 import type { VoiceRuntimeModeSection } from "../../Service/settings/settingsSectionTypes";
@@ -15,6 +17,7 @@ import {
   ttsProviderLookupKeys,
   ttsServiceIdForProvider,
   type RuntimeConfig,
+  type MemoryConfig,
   type ModelRoute,
   type ProviderConfig,
   type CompanionConfig,
@@ -47,6 +50,8 @@ interface SettingsTabGeneralProps {
   onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
   onRouteModelGroups: (key: RouteKey) => ModelChoiceGroup[];
   onRouteModelOptions: (key: RouteKey) => string[];
+  onUpdateMemoryBudget: (patch: Partial<MemoryConfig>) => void;
+  onUpdateAgentLimit: (limit: number) => void;
   onUpdateProvider: (name: string, patch: Partial<ProviderConfig>) => void;
   onAddProvider: (name: string) => void;
   onDeleteProvider: (name: string) => void;
@@ -606,6 +611,8 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   onUpdateRoute,
   onRouteModelGroups,
   onRouteModelOptions,
+  onUpdateMemoryBudget,
+  onUpdateAgentLimit,
   onUpdateProvider,
   onAddProvider,
   onDeleteProvider,
@@ -620,6 +627,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   ttsActivationState,
   navigationProps,
 }) => {
+  const [preferenceView, setPreferenceView] = React.useState<"budgets" | "interaction" | "window">("budgets");
   const [showAddProviderForm, setShowAddProviderForm] = React.useState(false);
   const [newProviderName, setNewProviderName] = React.useState("");
   const [ttsDraft, setTtsDraft] = React.useState<ModelRoute>({
@@ -795,46 +803,6 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                       title="API Key；本地服务可填占位值"
                     />
                   </label>
-                  <label>
-                    <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-text-muted)]">
-                      超时秒数
-                    </span>
-                    <input
-                      type="number"
-                      value={provider.timeout_seconds}
-                      onChange={(e) => onUpdateProvider(name, { timeout_seconds: Number(e.target.value) })}
-                      className={modelInputClass}
-                      placeholder="秒"
-                      title="请求超时秒数"
-                    />
-                  </label>
-                  <label>
-                    <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-text-muted)]">
-                      最大输出
-                    </span>
-                    <input
-                      type="number"
-                      value={provider.max_tokens}
-                      onChange={(e) => onUpdateProvider(name, { max_tokens: Number(e.target.value) })}
-                      className={modelInputClass}
-                      placeholder="max tokens"
-                      title="模型最大输出 token 数"
-                    />
-                  </label>
-                  <label>
-                    <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-text-muted)]">
-                      温度
-                    </span>
-                    <input
-                      type="number"
-                      step="0.05"
-                      value={provider.temperature}
-                      onChange={(e) => onUpdateProvider(name, { temperature: Number(e.target.value) })}
-                      className={modelInputClass}
-                      placeholder="0.0-1.0"
-                      title="采样温度，越高越发散"
-                    />
-                  </label>
                 </div>
 
                 <div className="mt-2.5 flex gap-2">
@@ -879,7 +847,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
             );
           })}
           <div className="rounded-lg border border-[var(--elaina-border-glass)]/60 bg-[var(--elaina-bg-deep)]/15 px-3 py-2 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
-            Base URL 是兼容 OpenAI 的接口根地址；API Key 是对应服务密钥；超时秒数控制等待多久；最大输出控制回复长度上限；温度越高，回复越随机。
+            Base URL 是兼容 OpenAI 的接口根地址；API Key 是对应服务密钥。输出上限、等待时间和采样温度统一在「星仪调律 → 对话与资源预算」调整。
           </div>
 
           <details className="text-xs text-[var(--elaina-text-muted)]">
@@ -1053,14 +1021,36 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
 
       {settingsTab === "preferences" && runtimeConfig && (
         <div className="flex flex-col gap-3 text-xs">
+          <div className="grid grid-cols-3 gap-2" role="group" aria-label="星仪调律分区">
+            {([
+              ["budgets", "对话预算"], ["interaction", "语言与回应"], ["window", "窗口与界面"],
+            ] as const).map(([view, label]) => (
+              <button key={view} type="button" aria-pressed={preferenceView === view}
+                onClick={() => setPreferenceView(view)}
+                className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors ${preferenceView === view
+                  ? "border-[var(--elaina-gold)]/50 bg-[var(--elaina-gold)]/10 text-[var(--elaina-gold)]"
+                  : "border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 text-[var(--elaina-text-muted)] hover:bg-white/5"}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          {preferenceView !== "budgets" && budgetErrors(runtimeConfig).length > 0 && (
+            <button type="button" onClick={() => setPreferenceView("budgets")}
+              className="rounded-xl border border-rose-400/30 bg-rose-950/25 p-3 text-left text-rose-200">
+              预算设置有误，点击返回修正后再保存。
+            </button>
+          )}
+          {preferenceView === "budgets" && <SettingsBudgetPanel config={runtimeConfig} onUpdateMemory={onUpdateMemoryBudget}
+            onUpdateProvider={onUpdateProvider} onUpdateAgentLimit={onUpdateAgentLimit} />}
+          {preferenceView === "interaction" && <>
           <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5 flex flex-col gap-3">
             <div className="text-xs font-bold text-[var(--elaina-text-main)] border-b border-[var(--elaina-border-glass)] pb-2">输入与回应</div>
             <div className="grid grid-cols-[minmax(80px,auto)_1fr] gap-2.5 items-center">
               <div className="text-[var(--elaina-text-muted)]">麦克风模式</div>
               <select value={runtimeConfig.companion.mic_mode} onChange={(e) => onUpdateCompanion({ mic_mode: e.target.value })} className={modelInputClass}>
-                <option value="quick">quick</option>
-                <option value="push_to_talk">push_to_talk</option>
-                <option value="continuous">continuous</option>
+                <option value="quick">快捷输入</option>
+                <option value="push_to_talk">按住说话</option>
+                <option value="continuous">持续聆听</option>
               </select>
               <div className="text-[var(--elaina-text-muted)]">显示模式</div>
               <select
@@ -1069,7 +1059,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 className={modelInputClass}
               >
                 <option value="instant">立刻显示气泡</option>
-                <option value="voice_sync">声音启动时 reveal 气泡</option>
+                <option value="voice_sync">语音开始时显示气泡</option>
               </select>
               <div className="text-[var(--elaina-text-muted)]">交互语言</div>
               <select value={runtimeConfig.companion.interaction_language} onChange={(e) => onUpdateCompanion({ interaction_language: e.target.value })} className={modelInputClass} title="控制气泡优先显示中文、日语或中日双语">
@@ -1140,11 +1130,11 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
             </div>
           </div>
 
+          </>}
+          {preferenceView === "window" && <>
           <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5 flex flex-col gap-3">
             <div className="text-xs font-bold text-[var(--elaina-text-main)] border-b border-[var(--elaina-border-glass)] pb-2">本地运行</div>
             <div className="grid grid-cols-[minmax(80px,auto)_1fr] gap-2.5 items-center">
-              <div className="text-[var(--elaina-text-muted)]">闹钟铃声</div>
-              <input value={runtimeConfig.companion.alarm_sound} onChange={(e) => onUpdateCompanion({ alarm_sound: e.target.value })} className={modelInputClass} placeholder="例如 小自恋的得意之声.wav" title="闹钟/提醒使用的音效文件名" />
               <div className="text-[var(--elaina-text-muted)]">会话 ID</div>
               <input value={runtimeConfig.companion.session_id} onChange={(e) => onUpdateCompanion({ session_id: e.target.value })} className={modelInputClass} placeholder="例如 default" title="记忆会话 ID，不同 ID 会分开保存对话上下文" />
               <div className="text-[var(--elaina-text-muted)]">看板娘清晰度</div>
@@ -1186,6 +1176,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
             </div>
           </div>
           <NavigationEditor navigationProps={navigationProps} />
+          </>}
         </div>
       )}
     </>

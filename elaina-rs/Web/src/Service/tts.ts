@@ -169,7 +169,9 @@ export interface CompanionConfig {
   };
 }
 
-interface MemoryConfig {
+export interface MemoryConfig {
+  /** Absent/null lets the provider enforce its real context capacity. */
+  requestContextWindowTokens?: number | null;
   contextWindowTokens: number;
   reservedOutputTokens: number;
   systemPromptTokens: number;
@@ -200,6 +202,7 @@ export interface RuntimeConfig {
   roleplay: RpConfig;
   traveler: TravelerConfig;
   memory?: MemoryConfig;
+  agent_runtime?: { max_iterations: number; [key: string]: unknown };
 }
 
 export interface TtsServiceStatus {

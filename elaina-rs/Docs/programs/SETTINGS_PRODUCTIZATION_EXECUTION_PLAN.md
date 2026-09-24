@@ -2885,3 +2885,87 @@ For every PR or local change set:
 - Do not split files solely because of line count.
 - Do not remove advanced capabilities; contain them.
 - Do not replace Settings with a marketing/hero page.
+
+
+## Adjustable Conversation Budgets and Preference Controls (2026-09-25)
+
+### Scope and implementation plan
+
+- Put memory selection, optional whole-request context ceiling, reserved output,
+  provider output limits, and agent tool-call ceiling in Star Tuning preferences.
+  Preserve the opt-out default for the whole-request estimate ceiling; never
+  reuse the 8192-token memory selection envelope as a model capacity.
+- Expose advanced memory allocation and lore limits with explicit units and
+  inline consistency validation, backed by validation before config persistence.
+  Keep embedding configuration and other runtime domains intact on edits.
+- Use the existing runtime draft and global Save action. Reloading saved values
+  must preserve both explicit caps and an absent cap. Keep provider-specific
+  sampling and timeout controls alongside their output budget in preferences.
+- Move reminder audio filename editing to Lumos / Voice. Preserve audio files
+  and current selection. Unify number and select control rendering with the
+  purple/gold settings surface, including keyboard and accessible labels.
+- Affected owners: frontend config types, memory settings hook, SettingsPanel,
+  General and Lumos views, shared controls/styles, backend settings validation.
+  Work on main; preserve concurrent provider/TTS changes and stage owned hunks.
+
+### Verification and compatibility
+
+- Run config validation and request-budget regression tests with native Cargo.
+- Run the complete Web build and ownership gates; exercise actual React controls
+  in a hidden browser for edit, save/reload, unset-cap and invalid-input cases.
+  Inspect a headless screenshot and computed styles without desktop interaction.
+- Build the Windows debug Tauri artifact after Web assets, run native reliability
+  smoke against disposable PostgreSQL/local mock HTTP, deploy to repository
+  Startup and verify the exact deployed artifact. No OS autostart changes.
+- Keep browser-native keyboard behavior and portable CSS fallbacks. Native visual
+  verification targets Windows WebView/Chromium; Linux/macOS are not run here.
+- Rollback: revert only this scoped change; existing saved budget keys remain
+  compatible. Explicit limits below a real prompt can still reject requests,
+  so explain that estimates and the model provider's actual limits differ.
+
+### Results
+
+Completed on main. Star Tuning now has three subviews: conversation budgets,
+language/response, and windows/interface. Reminder filename editing lives in
+Lumos / Voice and Reminders; existing sound files and selection are preserved.
+Memory, full-request, provider response and agent tool-call controls use the
+existing draft/Save path, with frontend and backend consistency checks.
+
+Verification results:
+
+- `cargo test -p elaina-core budget --lib --locked --offline -- --test-threads=1`:
+  30 passed, including ordinary Talk with the canonical persona, eighteen tools,
+  an unknown compatible model alias, and streaming/non-streaming local HTTP.
+- `npm --prefix Web run build`: passed TypeScript, all configured boundary and
+  behavior gates, and Vite. The initial boundary failure was fixed by moving the
+  canonical Talk test to the dialogue layer without weakening gate policy.
+- `node Web/scripts/check-settings-budgets.mjs`: passed in hidden Windows Edge
+  with actual React components, settings controller, hooks and command bus.
+  Two successful mock persistence cycles covered edits/readback, explicit then
+  disabled request cap, rejection of blank/impossible values, independent
+  provider values, preserved embedding/sandbox/audio settings, and subview
+  navigation. Production CSS and the screenshot confirmed purple/gold numeric
+  increment/decrement controls, no white spinner, and dark themed selects.
+- `cargo build -p elaina-tauri --locked --offline`: passed after the final Web
+  build. Both frozen debug artifact and deployed Startup artifact passed native
+  `--reliability-smoke` with six embedded assets, governed settings read, local
+  mock HTTP, isolated PostgreSQL persistence and full Dialogue orchestration.
+- Startup sync: `Startup/elaina-tauri-debug.exe` matches the tested artifact,
+  SHA-256 `4e208dad38d1bb2353de3c48f78496156a457be5e66cb15b50dffeb03d43068c`.
+  No live user configuration, audio assets, or OS login Startup was changed.
+
+Problems and remaining limits: the old disposable PostgreSQL fixture was missing
+an internal directory, so acceptance used a newly initialized isolated fixture.
+The existing Vite mixed-import warnings remain nonblocking. Browser interaction
+used mock configuration persistence; backend config round-trip/validation and
+native artifact orchestration were separately exercised. Real paid providers,
+foreground desktop interaction and native Linux/macOS rendering were not run.
+The integrated executable includes concurrent work present in the shared tree;
+only this task's owned changes are staged. An explicitly undersized whole-request
+ceiling can still block a prompt; default remains disabled and editable.
+Commit name: `feat(settings): centralize conversation budgets and theme controls`.
+
+Verification follow-up: the full Web gate exposed an existing regression test
+under infra/providers importing the dialogue service. Move the canonical Talk
+HTTP fixture to the dialogue test owner and keep its strict-cap assertion through
+the public client API; do not relax the architecture gate.

@@ -258,6 +258,8 @@ function renderTabContent(
           onUpdateRoute={models.updateRoute}
           onRouteModelGroups={models.routeModelGroups}
           onRouteModelOptions={models.routeModelOptions}
+          onUpdateMemoryBudget={memory.updateBudget}
+          onUpdateAgentLimit={memory.updateAgentLimit}
           onUpdateProvider={providers.updateProvider}
           onUpdateCompanion={lumos.updateCompanion}
           onAddProvider={providers.addProvider}
@@ -370,7 +372,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
 
   return (
     <div
-      className="w-full h-full bg-[linear-gradient(135deg,rgba(20,13,33,0.88),rgba(32,20,48,0.76)_52%,rgba(15,10,28,0.86))] backdrop-blur-2xl border border-[var(--elaina-border-glass)] p-5 shadow-[0_12px_40px_rgba(0,0,0,0.65)] flex flex-col gap-4 relative text-[var(--elaina-text-main)] font-serif rounded-2xl overflow-hidden"
+      className="elaina-settings w-full h-full bg-[linear-gradient(135deg,rgba(20,13,33,0.88),rgba(32,20,48,0.76)_52%,rgba(15,10,28,0.86))] backdrop-blur-2xl border border-[var(--elaina-border-glass)] p-5 shadow-[0_12px_40px_rgba(0,0,0,0.65)] flex flex-col gap-4 relative text-[var(--elaina-text-main)] font-serif rounded-2xl overflow-hidden"
       onMouseDown={(event) => event.stopPropagation()}
     >
       <h3

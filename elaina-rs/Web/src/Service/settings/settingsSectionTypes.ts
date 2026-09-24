@@ -34,6 +34,7 @@ import type { RouteKey } from "../settingsTypes";
 import type { ModelChoiceGroup } from "./modelRoutePolicy";
 import type {
   CompanionConfig,
+  MemoryConfig,
   ModelRoute,
   ProviderConfig,
   ProactiveTopicResearchMode,
@@ -107,6 +108,8 @@ export interface VoiceRuntimeModeSection {
 // ── Memory Section ──────────────────────────────────────────────────
 
 export interface SettingsMemorySection {
+  updateBudget: (patch: Partial<MemoryConfig>) => void;
+  updateAgentLimit: (limit: number) => void;
   clearScopes: ClearMemoryPayload;
   newLore: import("../settingsTypes").NewLoreDraft;
   memoryProfile: MemoryProfile | null;

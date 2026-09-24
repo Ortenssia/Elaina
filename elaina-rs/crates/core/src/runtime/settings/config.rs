@@ -344,6 +344,9 @@ impl super::super::AppRuntime {
                         Err(error) => return Some(Err(error)),
                     };
                     let config = merge_main_settings_for_write(config, &current);
+                    if let Err(error) = config.validate_budgets() {
+                        return Some(Err(error));
+                    }
                     if let Err(error) = save_runtime_config_vfs(&self.vfs_mount, &config).await {
                         return Some(Err(error));
                     }

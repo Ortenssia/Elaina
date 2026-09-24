@@ -6,6 +6,7 @@ use crate::infra::loader::env::env_expand;
 use crate::Result;
 
 mod atomic;
+mod budgets;
 mod document;
 
 const SETTING_FILE_NAME: &str = "setting.yaml";

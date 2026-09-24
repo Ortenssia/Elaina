@@ -54,7 +54,7 @@ const views: { id: LumosView; label: string; hint: string }[] = [
   { id: "mind", label: "心智与生命", hint: "环境、意图与内心" },
   { id: "dialogue", label: "日常交谈", hint: "语义长度与主动互动" },
   { id: "identity", label: "角色关系", hint: "旅行者档案与表达" },
-  { id: "voice", label: "声音状态", hint: "关系状态与语音诊断" },
+  { id: "voice", label: "声音与提醒", hint: "提醒音效与语音状态" },
 ];
 
 export function SettingsTabLumosHub(props: SettingsTabLumosHubProps) {
@@ -169,6 +169,14 @@ export function SettingsTabLumosHub(props: SettingsTabLumosHubProps) {
       ) : null}
 
       {view === "voice" ? (
+        <div className="flex flex-col gap-4">
+          <section className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-4">
+            <label htmlFor="reminder-sound" className="mb-2 block text-xs font-bold text-[var(--elaina-gold)]">闹钟与提醒音效</label>
+            <input id="reminder-sound" value={runtimeConfig.companion.alarm_sound}
+              onChange={(event) => props.onUpdateCompanion({ alarm_sound: event.target.value })}
+              className={inputClass} aria-describedby="reminder-sound-hint" placeholder="音效文件名" />
+            <p id="reminder-sound-hint" className="mt-2 text-[11px] leading-relaxed text-[var(--elaina-text-muted)]">填写已有的提醒音效文件名，保存后用于闹钟与提醒。角色说话的语音引擎在「魔力回路」选择。</p>
+          </section>
         <StatusTab
           levelDesc={props.levelDesc}
           currentMood={props.currentMood}
@@ -178,6 +186,7 @@ export function SettingsTabLumosHub(props: SettingsTabLumosHubProps) {
           onRefreshTtsServices={props.onRefreshTtsServices}
           onForceMood={props.onForceMood}
         />
+        </div>
       ) : null}
     </div>
   );

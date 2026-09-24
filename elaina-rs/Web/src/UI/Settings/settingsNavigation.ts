@@ -39,10 +39,10 @@ export const TAB_DEFINITIONS: Record<SettingsTab, TabDefinition> = {
   preferences: {
     key: "preferences",
     label: "星仪调律",
-    hint: "语言、窗口与交互设备",
+    hint: "对话预算、语言与窗口",
     sigil: "☽",
     title: "星仪调律",
-    subtitle: "管理界面语言、输入输出、窗口行为与本地运行偏好。",
+    subtitle: "统一调节对话与记忆预算、模型回应参数、语言和窗口偏好。",
     visibility: "default",
   },
   wardrobe: {

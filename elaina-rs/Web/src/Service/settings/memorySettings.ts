@@ -3,6 +3,7 @@ import {
   commandBus,
   type MemoryProfile,
 } from "../commandBus";
+import type { MemoryConfig } from "../tts";
 import type { ClearScopes, NewLoreDraft } from "../settingsTypes";
 import type { SettingsRuntimeController } from "./settingsControllerTypes";
 
@@ -28,6 +29,7 @@ const createEmptyLoreDraft = (): NewLoreDraft => ({
 });
 
 interface UseMemorySettingsParams {
+  setRuntimeConfig: SettingsRuntimeController["setRuntimeConfig"];
   setCharacterState: SettingsRuntimeController["setCharacterState"];
   setLoreEntries: SettingsRuntimeController["setLoreEntries"];
   setMemoryCounts: SettingsRuntimeController["setMemoryCounts"];
@@ -37,6 +39,7 @@ interface UseMemorySettingsParams {
 }
 
 export function useMemorySettings({
+  setRuntimeConfig,
   setCharacterState,
   setLoreEntries,
   setMemoryCounts,
@@ -105,7 +108,18 @@ export function useMemorySettings({
     await refreshLoreEntries();
   };
 
+  const updateBudget = (patch: Partial<MemoryConfig>) => {
+    setRuntimeConfig((current) => current?.memory
+      ? { ...current, memory: { ...current.memory, ...patch } } : current);
+  };
+  const updateAgentLimit = (max_iterations: number) => {
+    setRuntimeConfig((current) => current?.agent_runtime
+      ? { ...current, agent_runtime: { ...current.agent_runtime, max_iterations } } : current);
+  };
+
   return {
+    updateBudget,
+    updateAgentLimit,
     clearScopes,
     newLore,
     memoryProfile,
