@@ -46,6 +46,8 @@ pub struct TtsServiceSpec {
     pub id: &'static str,
     pub label: &'static str,
     pub port: u16,
+    pub request_timeout_secs: u64,
+    pub port_argument: Option<&'static str>,
     pub working_dir_rel: &'static str, // Relative to project root
     pub env_type: PythonEnv,
     pub script: &'static str,
@@ -59,6 +61,8 @@ pub const TTS_SERVICES: &[TtsServiceSpec] = &[
         id: "style-bert-vits2-jpextra",
         label: "Style-Bert-VITS2-JPEXTRA",
         port: 5000,
+        request_timeout_secs: 60,
+        port_argument: None, // Bundled Torch server reads its port from config.yml.
         working_dir_rel: "Voice/Engines/Style-Bert-VITS2",
         env_type: PythonEnv::LocalVenv {
             relative_dir: "venv",
@@ -83,12 +87,14 @@ pub const TTS_SERVICES: &[TtsServiceSpec] = &[
         id: "gpt-sovits-v2proplus",
         label: "GPT-SoVITS-V2ProPlus",
         port: 9880,
+        request_timeout_secs: 180,
+        port_argument: Some("-p"),
         working_dir_rel: "Voice/Engines/GPT-SoVITS",
         env_type: PythonEnv::SharedConda {
             env_name: "GPTSoVITS",
         },
         script: "api_v2.py",
-        args: &["-p", "9880", "-c", "GPT_SoVITS/configs/tts_infer.yaml"],
+        args: &["-c", "GPT_SoVITS/configs/tts_infer.yaml"],
         env_vars: &[],
         python_path_vars: &[
             "Voice/Engines/GPT-SoVITS",
@@ -96,6 +102,27 @@ pub const TTS_SERVICES: &[TtsServiceSpec] = &[
         ],
     },
 ];
+
+impl TtsServiceSpec {
+    pub fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    pub fn connection(&self) -> crate::Result<super::connection::TtsConnection> {
+        super::connection::TtsConnection::new(
+            &self.base_url(),
+            std::time::Duration::from_secs(self.request_timeout_secs),
+        )
+    }
+}
+
+pub fn service_spec(provider: &str) -> crate::Result<&'static TtsServiceSpec> {
+    let id = super::identity::normalize_tts_provider(provider)?;
+    TTS_SERVICES
+        .iter()
+        .find(|spec| spec.id == id)
+        .ok_or_else(|| crate::AppError::Config(format!("Unknown TTS service: {provider}")))
+}
 
 pub fn is_port_online(port: u16) -> bool {
     use std::net::{SocketAddr, TcpStream};
@@ -189,7 +216,7 @@ mod tests {
     }
 }
 
-fn get_python_executable(
+pub fn get_python_executable(
     env: &PythonEnv,
     engine_dir: &std::path::Path,
     project_root: &std::path::Path,
@@ -348,6 +375,9 @@ pub fn get_manifest(
     for arg in spec.args {
         args.push(arg.to_string());
     }
+    if let Some(flag) = spec.port_argument {
+        args.extend([flag.to_string(), spec.port.to_string()]);
+    }
     if spec.id == "style-bert-vits2-jpextra" {
         let mode = std::env::var("ELAINA_STYLE_BERT_RUNTIME").unwrap_or_else(|_| "auto".into());
         if let Some((onnx_python, onnx_args)) =
@@ -355,6 +385,7 @@ pub fn get_manifest(
         {
             python_path = onnx_python;
             args = onnx_args;
+            args.extend(["--port".to_string(), spec.port.to_string()]);
             tracing::info!("Using validated ONNX CUDA voice runtime (FP32)");
         }
     }
@@ -367,7 +398,7 @@ pub fn get_manifest(
         args,
         cwd: engine_dir,
         env,
-        health_check_url: Some(format!("http://127.0.0.1:{}", spec.port)),
+        health_check_url: Some(spec.base_url()),
         expected_port: Some(spec.port),
         restart: crate::infra::supervisor::RestartPolicy::OnFailure,
         log_path: Some(

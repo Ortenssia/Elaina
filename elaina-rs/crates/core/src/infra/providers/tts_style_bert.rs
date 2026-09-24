@@ -53,17 +53,9 @@ impl Provider for TtsStyleBert {
 impl TtsProvider for TtsStyleBert {
     fn synthesize<'a>(&'a self, ctx: TtsSynthesisContext<'a>) -> BoxFuture<'a, Result<Vec<u8>>> {
         Box::pin(async move {
-            crate::service::speech::tts_providers::synthesize_style_bert(
-                ctx.text,
-                ctx.mood,
-                ctx.voice_descriptor,
-                ctx.model_identity,
-                ctx.cancellation_flag.as_ref(),
-                ctx.speed,
-                ctx.style_weight,
-                ctx.style_bert_tuning,
-            )
-            .await
+            let connection =
+                super::local_tts::service::service_spec(ctx.provider_id)?.connection()?;
+            super::local_tts::style_bert::synthesize_style_bert(&connection, ctx).await
         })
     }
 

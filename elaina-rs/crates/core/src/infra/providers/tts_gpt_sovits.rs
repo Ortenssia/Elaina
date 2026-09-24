@@ -53,16 +53,9 @@ impl Provider for TtsGptSovits {
 impl TtsProvider for TtsGptSovits {
     fn synthesize<'a>(&'a self, ctx: TtsSynthesisContext<'a>) -> BoxFuture<'a, Result<Vec<u8>>> {
         Box::pin(async move {
-            crate::service::speech::tts_providers::synthesize_gpt_sovits(
-                ctx.text,
-                ctx.provider_id,
-                ctx.ref_audio_path,
-                ctx.model_identity,
-                ctx.language,
-                ctx.cancellation_flag.as_ref(),
-                ctx.speed,
-            )
-            .await
+            let connection =
+                super::local_tts::service::service_spec(ctx.provider_id)?.connection()?;
+            super::local_tts::gpt_sovits::synthesize_gpt_sovits(&connection, ctx).await
         })
     }
 

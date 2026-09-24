@@ -2,17 +2,17 @@
 mod soak_tests {
     use std::sync::Arc;
 
+    use crate::infra::audio::wav::looks_like_audio;
     use crate::infra::database::postgres_activity::PostgresActivityRepository;
     use crate::infra::database::postgres_memory::PostgresMemoryRepository;
     use crate::infra::loader::bootstrap::bootstrap;
     use crate::infra::loader::config::RuntimeConfig;
+    use crate::infra::providers::local_tts::style_bert::synthesize_style_bert;
     use crate::infra::vfs::VfsMount;
     use crate::interface::bus::EventBus;
     use crate::interface::command::{AppCommand, CommandHandler, CommandKind};
     use crate::interface::new_protocol_id;
     use crate::runtime::AppRuntime;
-    use crate::service::speech::tts_providers::synthesize_style_bert;
-    use crate::service::speech::tts_wav::looks_like_audio;
 
     #[tokio::test]
     #[ignore]
@@ -55,15 +55,26 @@ mod soak_tests {
     #[tokio::test]
     #[ignore]
     async fn soak_tts_style_bert_happy_falls_back_to_neutral() {
+        let connection =
+            crate::infra::providers::local_tts::service::service_spec("style-bert-vits2-jpextra")
+                .unwrap()
+                .connection()
+                .unwrap();
         let audio = synthesize_style_bert(
-            "これはハッピーな音声合成のフォールバック確認です。",
-            "Happy",
-            None,
-            "default",
-            None,
-            None,
-            None,
-            None,
+            &connection,
+            crate::interface::provider::TtsSynthesisContext {
+                text: "これはハッピーな音声合成のフォールバック確認です。",
+                mood: "Happy",
+                language: "ja",
+                provider_id: "style-bert-vits2-jpextra",
+                model_identity: "default",
+                ref_audio_path: std::path::Path::new(""),
+                voice_descriptor: None,
+                cancellation_flag: None,
+                speed: None,
+                style_weight: None,
+                style_bert_tuning: None,
+            },
         )
         .await
         .expect("Style-Bert Happy fallback should synthesize through Neutral");

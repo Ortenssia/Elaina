@@ -4,16 +4,18 @@ use std::time::Duration;
 use serde::Serialize;
 use tokio::time::sleep;
 
+use crate::infra::audio::wav::{looks_like_audio, parse_wav_layout};
 use crate::infra::loader::config::{
     load_runtime_config, runtime_config_write_lock, save_runtime_config, RuntimeConfig,
 };
 use crate::infra::loader::paths::get_config_dir;
+use crate::infra::providers::local_tts::service::{is_port_online, TtsServiceSpec, TTS_SERVICES};
+use crate::infra::providers::local_tts::{
+    assets::resolve_ref_audio, identity::normalize_tts_provider,
+};
 use crate::interface::bus::EventBus;
 use crate::interface::event_types::{AppEvent, MultimodalEvent};
 use crate::interface::ObjectRegistry;
-use crate::service::speech::tts_providers::{normalize_tts_provider, resolve_ref_audio};
-use crate::service::speech::tts_service_manager::{is_port_online, TtsServiceSpec, TTS_SERVICES};
-use crate::service::speech::tts_wav::{looks_like_audio, parse_wav_layout};
 use crate::Result;
 
 pub struct ActivationContext {

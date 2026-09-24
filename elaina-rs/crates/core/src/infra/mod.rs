@@ -1,4 +1,5 @@
 pub mod agent_profile_store;
+pub mod audio;
 pub mod coding_agent;
 pub mod database;
 pub mod life_persistence;

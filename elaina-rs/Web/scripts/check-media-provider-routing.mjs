@@ -8,9 +8,16 @@ const read = (...parts) => readFileSync(join(workspaceRoot, ...parts), "utf8");
 
 const activeFiles = [
   ["elaina-rs", "crates", "core", "src", "infra", "loader", "config.rs"],
+  ["elaina-rs", "crates", "core", "src", "infra", "loader", "defaults", "setting.yaml"],
   ["elaina-rs", "crates", "core", "src", "service", "speech", "asr.rs"],
   ["elaina-rs", "crates", "core", "src", "service", "speech", "tts.rs"],
-  ["elaina-rs", "crates", "core", "src", "service", "speech", "tts_providers.rs"],
+  ["elaina-rs", "crates", "core", "src", "infra", "providers", "local_tts", "assets.rs"],
+  ["elaina-rs", "crates", "core", "src", "infra", "providers", "local_tts", "identity.rs"],
+  ["elaina-rs", "crates", "core", "src", "infra", "providers", "local_tts", "text.rs"],
+  ["elaina-rs", "crates", "core", "src", "infra", "providers", "local_tts", "style_bert.rs"],
+  ["elaina-rs", "crates", "core", "src", "infra", "providers", "local_tts", "gpt_sovits.rs"],
+  ["elaina-rs", "crates", "core", "src", "infra", "providers", "local_tts", "connection.rs"],
+  ["elaina-rs", "crates", "core", "src", "infra", "providers", "local_tts", "service.rs"],
   ["elaina-rs", "Web", "src", "Service", "settings", "modelSettings.ts"],
   ["elaina-rs", "Web", "src", "Service", "tts.ts"],
   [".env.example"],
@@ -73,15 +80,11 @@ if (/isVisionCapableModel\s*=\s*\(model: string\)/.test(modelSettings)) {
   throw new Error("vision capability must not be inferred from raw model-name prefixes in the UI");
 }
 
-const embeddedConfig = read(
-  "elaina-rs",
-  "crates",
-  "core",
-  "src",
-  "infra",
-  "loader",
-  "config.rs",
-);
+const configLoader = read("elaina-rs", "crates", "core", "src", "infra", "loader", "config.rs");
+if (!configLoader.includes('include_str!("defaults/setting.yaml")')) {
+  throw new Error("settings loader must use the reviewed default settings document");
+}
+const embeddedConfig = read("elaina-rs", "crates", "core", "src", "infra", "loader", "defaults", "setting.yaml");
 if (
   !/vision_primary:[\s\S]*?provider:\s*MultimodelAPI[\s\S]*?model:\s*qwen3\.7-max-2026-06-08/.test(
     embeddedConfig,

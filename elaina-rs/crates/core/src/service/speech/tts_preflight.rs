@@ -1,5 +1,7 @@
-use super::tts_service_manager::{PythonEnv, TtsServiceSpec, TTS_SERVICES};
 use crate::infra::loader::paths::get_project_root;
+use crate::infra::providers::local_tts::service::{
+    get_python_executable, TtsServiceSpec, TTS_SERVICES,
+};
 use crate::interface::platform::CapabilitySupportStatus;
 
 pub fn check_tts_engines_preflight() -> CapabilitySupportStatus {
@@ -48,29 +50,7 @@ fn check_single_engine(spec: &TtsServiceSpec) -> Result<(), String> {
         return Err("Engine directory not found".into());
     }
 
-    // Resolve python path
-    let python_path = match &spec.env_type {
-        PythonEnv::LocalVenv { relative_dir } => {
-            #[cfg(target_os = "windows")]
-            {
-                engine_dir.join(format!("{}/Scripts/python.exe", relative_dir))
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                engine_dir.join(format!("{}/bin/python", relative_dir))
-            }
-        }
-        PythonEnv::SharedConda { env_name } => {
-            #[cfg(target_os = "windows")]
-            {
-                root.join(format!(".conda/envs/{}/python.exe", env_name))
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                root.join(format!(".conda/envs/{}/bin/python", env_name))
-            }
-        }
-    };
+    let python_path = get_python_executable(&spec.env_type, &engine_dir, &root);
 
     if !python_path.exists() {
         return Err(format!(

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
-use super::tts_service_manager::TTS_SERVICES;
+use crate::infra::providers::local_tts::service::TTS_SERVICES;
 
 /// The session gate separates synthesis/startup from activation and explicit
 /// release. Provider gates let the reaper reclaim B while A is still speaking.

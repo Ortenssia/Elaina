@@ -611,7 +611,7 @@ impl MultimodalEngine {
                                             match result {
                                                 Ok(path) if !path.is_empty() => {
                                                     let duration_ms =
-                                                        crate::service::speech::tts_wav::wav_duration_ms(
+                                                        TtsService::audio_duration_ms(
                                                             std::path::Path::new(&path),
                                                         )
                                                         .unwrap_or(1);
@@ -1575,8 +1575,7 @@ fn spawn_stream_segment(
         match result {
             Ok(path) if !path.is_empty() => {
                 let duration_ms =
-                    crate::service::speech::tts_wav::wav_duration_ms(std::path::Path::new(&path))
-                        .unwrap_or(1);
+                    TtsService::audio_duration_ms(std::path::Path::new(&path)).unwrap_or(1);
                 let _ = completion_tx.send(SpeechCompletion::StreamSegmentReady {
                     speech_id,
                     turn_id,

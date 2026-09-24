@@ -1,0 +1,12 @@
+//! Managed local speech engines: provider transport and supporting adapters.
+
+pub mod assets;
+pub mod connection;
+pub mod gpt_sovits;
+pub mod identity;
+pub mod service;
+pub mod style_bert;
+pub mod text;
+
+#[cfg(test)]
+mod tests;

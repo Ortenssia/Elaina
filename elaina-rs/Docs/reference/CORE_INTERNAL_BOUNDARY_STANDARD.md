@@ -83,7 +83,49 @@ Batch 1 — configuration document ownership:
   are unchanged. Combined uncommitted E5 work is not part of this build.
 - Commit: `refactor(config): centralize settings codec and preserve runtime policy`.
 
-Batches 2 and 3 remain in progress.
+Batch 2 completed:
+
+- Split the speech provider monolith into infra-owned transport, identity, text,
+  assets, and managed-process adapters. Moved WAV parsing/I/O into `infra/audio`;
+  playback scheduling reads duration through the speech facade. Removed both
+  infra-to-service provider calls and protected the boundary with a tested gate.
+- Reused `TtsSynthesisContext` instead of forwarding positional synthesis options.
+  Typed connections share pooled HTTP clients with profile-owned request timeouts;
+  fallback, prewarm, health checks and GPT/ONNX port arguments use service profiles.
+  Preflight and process launch share Python executable resolution.
+- Capability caches and GPT transitions now use endpoint identity. Weight updates
+  obey request timeouts, encode query values, and invalidate old cache entries
+  before partial transitions. API diagnostics truncate on Unicode boundaries.
+- Verification: `cargo check -p elaina-core --tests`, `cargo check --workspace`,
+  `cargo build -p elaina-tauri`, core-boundary gate/self-test, media-routing,
+  protocol and release gates passed. Executable tests: local providers 38 passed,
+  speech services 54 passed / 1 pre-existing ignored, WAV 14 passed.
+- Real-run evidence: temporary loopback servers exercised non-default ports,
+  endpoint-isolated caches, cross-alias serialization, encoded Japanese weight
+  names, request timeout, and retry after partial activation failure. Logs:
+  `%TEMP%/elaina-structure-{speech*,audio-tests}.log`.
+- All-target workspace Clippy completed successfully with existing workspace
+  warnings (core lib 121; core tests 167 including duplicates; Tauri 8). Final
+  consolidation will remove touched-code warnings where practical.
+- Startup sync: debug binary 44,585,984 bytes; source/deployment SHA-256
+  `C2CF95FEF88F4906903BEC8B818BE0168B71AD055051B021CE9D2B85CB2D9BC7` matches.
+- Problems/risks: media gate initially inspected the old embedded YAML location;
+  updated it to inspect the new template and assert loader wiring. Torch
+  Style-Bert still reads the bundled engine's `config.yml` port (no CLI override);
+  its profile retains the existing default. Real engine startup/audio quality was
+  not exercised; no vendor settings or models were changed. Uncommitted E5 work
+  remains excluded from the debug artifact.
+- Commit: `refactor(speech): separate local TTS adapters and connection policy`.
+
+Batch 3 remains in progress.
+
+Batch 2 implementation refinement: keep the existing managed-local-engine product
+contract. Service profiles will own default ports and HTTP request timeouts; typed
+connections will be passed into transport adapters and can use non-default
+endpoints in executable tests. Process launch, discovery, prewarm, and synthesis
+will derive their default addresses from those profiles. Do not add an unrelated
+remote-engine lifecycle feature or a second global settings loader. User-tunable
+runtime execution policies use the existing settings route repaired in batch 1.
 
 This document is the next-stage standard after the top-level `crates/core` cleanup.
 

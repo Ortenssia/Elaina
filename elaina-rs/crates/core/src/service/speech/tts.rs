@@ -7,11 +7,13 @@ use futures::future::BoxFuture;
 use serde_json::{json, Value};
 
 use super::tts_preflight::{validate_voice_text, VoiceTextValidationResult};
-use super::tts_providers::{normalize_tts_provider, resolve_ref_audio};
+use crate::infra::providers::local_tts::{
+    assets::resolve_ref_audio, identity::normalize_tts_provider,
+};
 
-use super::tts_service_manager::{get_manifest, is_port_online, TTS_SERVICES};
 use super::tts_usage::TtsRuntimeUsage;
-use super::tts_wav::looks_like_audio;
+use crate::infra::audio::wav::looks_like_audio;
+use crate::infra::providers::local_tts::service::{get_manifest, is_port_online, TTS_SERVICES};
 
 use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::loader::outfit_profile::OutfitProfile;
@@ -137,6 +139,11 @@ pub struct TtsResourceRelease {
 }
 
 impl TtsService {
+    /// Read persisted speech duration for playback scheduling.
+    pub fn audio_duration_ms(path: &std::path::Path) -> crate::Result<u32> {
+        crate::infra::audio::wav::wav_duration_ms(path)
+    }
+
     /// Configured idle-unload window in minutes. Falls back to the default when
     /// the configuration cannot be read.
     fn idle_unload_minutes(&self) -> u64 {
@@ -562,7 +569,7 @@ impl TtsService {
         let cache_hash = fnv1a_64(cache_seed.as_bytes());
         let cache_key = format!("elaina_rs_{:016x}.{ext}", cache_hash);
         let cache_path = self.cache_dir.join(&cache_key);
-        let cache_hit = super::tts_wav::is_valid_cached_wav(&cache_path);
+        let cache_hit = crate::infra::audio::wav::is_valid_cached_wav(&cache_path);
 
         // Always log every synthesis request (before cache check)
         {
@@ -668,11 +675,10 @@ impl TtsService {
                         return Err(primary_err);
                     }
 
-                    let fallback_port = if fallback_provider == "style-bert-vits2-jpextra" {
-                        5000
-                    } else {
-                        9880
-                    };
+                    let fallback_port = crate::infra::providers::local_tts::service::service_spec(
+                        fallback_provider,
+                    )?
+                    .port;
 
                     let _fallback_usage = self.usage.acquire_provider(fallback_provider).await?;
                     if !is_port_online(fallback_port) {
@@ -775,7 +781,7 @@ impl TtsService {
             )));
         }
         if ext == "wav" {
-            if let Err(e) = super::tts_wav::parse_wav_layout(&bytes) {
+            if let Err(e) = crate::infra::audio::wav::parse_wav_layout(&bytes) {
                 return Err(crate::AppError::Api(format!(
                     "TTS provider {effective_provider} returned invalid WAV payload: {e}"
                 )));
@@ -985,17 +991,19 @@ impl TtsService {
             .await
             .map_err(|e| e.to_string())?;
         self.start_tts_service_unleased(provider).await?;
-        let port = if provider == "style-bert-vits2-jpextra" {
-            5000
-        } else {
-            9880
-        };
+        let spec = crate::infra::providers::local_tts::service::service_spec(provider)
+            .map_err(|error| error.to_string())?;
+        let connection = spec.connection().map_err(|error| error.to_string())?;
+        let port = spec.port;
         for _ in 0..60 {
             if is_port_online(port) {
                 if provider == "style-bert-vits2-jpextra" {
-                    super::tts_providers::prewarm_style_bert(&config.tts_primary.model)
-                        .await
-                        .map_err(|error| error.to_string())?;
+                    crate::infra::providers::local_tts::style_bert::prewarm_style_bert(
+                        &connection,
+                        &config.tts_primary.model,
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
                 }
                 let language = match config.companion.tts_speech_language.as_str() {
                     "zh" => "zh",
@@ -1164,7 +1172,7 @@ fn preflight_voice_text_for_synthesis(text: &str, voice_language: &str) -> Resul
 }
 
 pub fn is_speakable_text(text: &str) -> bool {
-    super::tts_providers::is_speakable_text(text)
+    crate::infra::providers::local_tts::text::is_speakable_text(text)
 }
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
@@ -1393,7 +1401,6 @@ mod memory_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::super::tts_providers::{is_speakable_text, normalize_tts_provider};
     use super::effective_skin_from_reader;
     use super::fnv1a_64;
     use super::preflight_voice_text_for_synthesis;
@@ -1403,6 +1410,9 @@ mod tests {
         ensure_tts_enabled, idle_unload_window, prewarm_supervisor_action, PrewarmSupervisorAction,
     };
     use crate::infra::loader::outfit_profile::{OutfitProfile, OutfitVoiceProfile};
+    use crate::infra::providers::local_tts::{
+        identity::normalize_tts_provider, text::is_speakable_text,
+    };
     use crate::infra::supervisor::{ExternalServiceStatus, ProcessStatus};
     use std::cell::Cell;
     use std::time::Duration;

@@ -19,6 +19,14 @@ const engineInfraPattern = String.raw`\bcrate::infra\b(?!::life_persistence(?:\b
 
 const RULES = [
   {
+    id: "infra-provider-concrete-layer",
+    name: "infra/providers references service/runtime/engine",
+    target: "infra/providers",
+    pattern: crateReferencePattern("service|runtime|engine"),
+    multiline: true,
+    pcre2: true,
+  },
+  {
     id: "interface-concrete-layer",
     name: "interface references concrete layers",
     target: "interface",
@@ -390,6 +398,7 @@ pub fn production(_: crate::infra::ProductionViolation) {}
     write("domain/task.rs", "pub struct Task;\n");
     write("engine/mod.rs", "pub struct Engine;\n");
     write("service/mod.rs", "pub struct Service;\n");
+    write("infra/providers/mod.rs", "pub struct Provider;\n");
     const allowedTest = [{
       ruleId: "interface-concrete-layer",
       path: "interface/fixture.rs",
@@ -433,6 +442,12 @@ pub fn production(_: crate::infra::ProductionViolation) {}
       testOnly: [],
     });
     assert(stale.unexpected.length === 0 && stale.staleDebt[0]?.missing === 1, "stale debt was not detected");
+
+    write("infra/providers/mod.rs", "use crate::service::speech::TtsService;\n");
+    const providerRule = RULES.find((rule) => rule.id === "infra-provider-concrete-layer");
+    const reversed = evaluate({ root, rules: [providerRule], knownDebt: [], testOnly: [] });
+    assert(reversed.unexpected.length === 1, "provider reverse dependency was not detected");
+    write("infra/providers/mod.rs", "pub struct Provider;\n");
 
     const clean = evaluate({
       root,
