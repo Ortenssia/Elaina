@@ -214,3 +214,28 @@ the provider's exact tokenizer or the entire assembled system/tool prompt.
 Retrieval candidate indexing/capping and whole-turn latency need quality/load
 baselines; the cache result alone is not an end-to-end speedup claim.
 Commit: `perf(memory): enforce budgets and batch persistent embedding lookups`.
+
+### Update 6: launcher and deployment clarity
+
+Changed: Unix launcher derives resource paths from its own location/ELAINA_ROOT,
+uses the correct absolute voice interpreter path, loads the connector environment
+from the Rust workspace, normalizes CRLF/quotes, exports the mobile port and
+forwards client arguments. Debug artifacts are preferred. A non-mutating --check
+reports missing resources, database configuration and native binaries. The retired
+Python workshop entry fails with current build instructions; root Python metadata
+no longer installs the obsolete desktop stack or points tests at removed Tool/debug.
+README now states required external resources, database backup/upgrade boundaries,
+the locked Vite Node requirement and actual platform verification limits.
+
+Verified: six executable Python/bash fixtures passed under WSL, including a real
+mock-interpreter invocation from a root containing spaces. No app or model was
+started. Shell syntax, Python TOML parsing, Linux compatibility and release gates
+passed. The legacy build entry exits 2 with actionable commands.
+Startup sync: not applicable to these interpreted entrypoints; final desktop
+artifact deployment is pending.
+Remaining limits: --check verifies paths/configuration presence, not connectivity;
+the Unix launcher retains its legacy optional voice prestart behavior. Native
+Linux/macOS Tauri, voice output, installer completeness and a backup/restore drill
+are not certified by these fixtures. The backup instructions are operational
+requirements, not a claim that a user database backup was taken.
+Commit: `fix(launch): resolve portable roots and clarify deployment requirements`.

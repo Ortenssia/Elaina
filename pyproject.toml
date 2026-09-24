@@ -1,22 +1,8 @@
-[project]
-name = "elaina-local-runtime"
-version = "0.1.0"
-description = "Local runtime for Elaina character agent"
-requires-python = ">=3.11"
-dependencies = [
-  "pyyaml>=6.0",
-  "requests>=2.32",
-  "live2d-py>=0.6",
-  "PySide6>=6.5",
-  "pyopengl>=3.1",
-  "pillow>=10.0",
-  "sounddevice>=0.4",
-  "webrtcvad-wheels>=2.0",
-  "numpy>=1.24",
-]
-
+# Python supports PSD and provider tooling; this repository is not a Python app package.
+# Install requirements-psd.txt or the chosen provider environment; run its targeted tests.
 [tool.pytest.ini_options]
-testpaths = ["Tool/debug"]
+testpaths = ["elaina-rs/scripts"]
+norecursedirs = [".conda", "Voice", "Models", "node_modules", "target"]
 cache_dir = "Tool/build/cache/pytest"
 
 [tool.ruff]

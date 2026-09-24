@@ -99,8 +99,8 @@ All communication goes through a **versioned object protocol**: `AppCommand` →
 
 ### Prerequisites / 环境要求
 
-- [Rust](https://rustup.rs) 1.80+
-- [Node.js](https://nodejs.org) 20+
+- [Rust](https://rustup.rs) toolchain compatible with `elaina-rs/Cargo.lock`
+- [Node.js](https://nodejs.org) 20.19+ (20.x) or 22.12+, as required by the locked Vite toolchain
 - Native PostgreSQL 18 with a local application database
 - API keys for at least one LLM provider (DeepSeek, DashScope, or any OpenAI-compatible endpoint)
 
@@ -153,16 +153,46 @@ npm install
 cd ..
 ```
 
+### Deployment boundaries / 部署边界
+
+The desktop executable currently depends on a resource root containing
+`Characters/Elaina` (including Persona and World/Canon), `Config`, writable `Data`,
+and a configured local PostgreSQL database. Optional voice engines, model weights
+and their Python environments are provisioned separately. Set `ELAINA_ROOT` when
+launching outside the repository. The current installer resource list does not
+bundle this complete runtime, models or PostgreSQL.
+
+目前可执行文件仍依赖项目资源目录和 PostgreSQL；它不是复制单个文件即可使用的独立安装包。
+Windows 是已验证的桌面平台，Linux/macOS 原生打包、图形和语音验收仍待完成。
+Unix 可先运行 `bash elaina-rs/start_elaina.sh --check` 检查路径和数据库配置是否存在；
+这个检查不会启动客户端或语音服务，也不代替数据库连接检查。
+
+Database schema upgrades run transactionally at bootstrap. Before upgrading,
+stop the app and back up PostgreSQL with `pg_dump --format=custom` using the
+configured database connection, plus `.env`, `Config`, `Characters` and `Data`.
+Validate restores in a separate empty database before replacing a working
+installation; copying `Data` alone does not back up relational memory. Retain the
+previous executable and database backup for rollback. Failed memory derivation
+jobs remain in health diagnostics; correct the provider configuration and restart
+to retry them. Pending raw conversation remains readable.
+
+The retired `python build.py` workshop entry now reports the Rust build commands.
+Python dependencies belong to `requirements-psd.txt` and each selected provider's
+own environment; the root `pyproject.toml` is tooling configuration.
+
 ### 4. Launch / 启动
 
 ```bash
 # Development / 开发模式
 cargo tauri dev
 
-# Release build / 发布构建
+# Routine debug build / 日常调试构建
 npm --prefix Web run build
-cargo build --release
-# 二进制文件位于 target/release/elaina-tauri.exe
+cargo build -p elaina-tauri
+# Windows: target/debug/elaina-tauri.exe -> ../Startup/elaina-tauri-debug.exe
+
+# Explicit release preparation only / 仅用于明确的发布准备
+# cargo build -p elaina-tauri --release
 ```
 
 The first run opens the **Setup Wizard** (6 steps: models, voice, character, scheduler, complete). After that, Elaina appears on your desktop.
@@ -179,13 +209,9 @@ Large assets are excluded from Git. Provide them separately:
 
 | Asset / 资源 | Location / 位置 | Description / 说明 |
 |---|---|---|
-| Live2D model | `Characters/Elaina/` | `.model3.json`, `.physics3.json`, 贴图, motions |
+| Character art and clothing | `Characters/Elaina/Clothing/` | Selected skin PSD, textures and manifest resources |
 | Voice reference | `Characters/Elaina/Voice/ref/` | TTS 声音克隆参考音频 `.wav` |
 | TTS engines | `Voice/Engines/` | Style-Bert-VITS2, GPT-SoVITS, CosyVoice |
-
-A sample character scaffold is at `Characters/_template/`.
-
-角色模板位于 `Characters/_template/`。
 
 ---
 
@@ -194,7 +220,7 @@ A sample character scaffold is at `Characters/_template/`.
 ```bash
 # Rust backend / 后端
 cargo check --workspace
-cargo test -p elaina-core        # 279 passed, 6 ignored
+cargo test -p elaina-core --lib  # use a disposable PostgreSQL database for fixtures
 cargo test --workspace
 
 # Frontend / 前端

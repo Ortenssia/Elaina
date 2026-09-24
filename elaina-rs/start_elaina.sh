@@ -4,23 +4,43 @@ echo "======================================================="
 echo "  Elaina - Starting Voice Server and Client...         "
 echo "======================================================="
 
-# 1. Parse command line arguments for TTS service overrides
+# Resolve resources independently of the caller's working directory.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+ELAINA_ROOT="${ELAINA_ROOT:-$(dirname -- "$SCRIPT_DIR")}"
+cd -- "$ELAINA_ROOT" || exit 2
+export ELAINA_ROOT="$(pwd -P)"
 SELECTED_TTS=""
-# Keep arguments array intact for client/tauri if needed, but parse what we need
-for arg in "$@"; do
-    if [[ "$arg" == "--tts="* ]]; then
-        SELECTED_TTS="${arg#*=}"
-    fi
+CHECK_ONLY=0
+CLIENT_ARGS=()
+while (( $# > 0 )); do
+    case "$1" in
+        --tts|-t)
+            if (( $# < 2 )); then echo "[Error] --tts requires a provider name." >&2; exit 2; fi
+            SELECTED_TTS="$2"; shift 2 ;;
+        --tts=*) SELECTED_TTS="${1#*=}"; shift ;;
+        --check) CHECK_ONLY=1; shift ;;
+        *) CLIENT_ARGS+=("$1"); shift ;;
+    esac
 done
-# Check if preceding arg was --tts or -t
-ARG_INDEX=1
-for arg in "$@"; do
-    if [[ "$arg" == "--tts" || "$arg" == "-t" ]]; then
-        NEXT_INDEX=$((ARG_INDEX + 1))
-        SELECTED_TTS="${!NEXT_INDEX}"
-    fi
-    ARG_INDEX=$((ARG_INDEX + 1))
-done
+
+if [[ ! -d "$ELAINA_ROOT/Characters/Elaina" ]]; then
+    echo "[Error] Character resources missing under ELAINA_ROOT: $ELAINA_ROOT" >&2
+    exit 2
+fi
+if [[ -z "${ELAINA_DATABASE_URL:-}" ]] && { [[ ! -f "$ELAINA_ROOT/.env" ]] || ! awk '/^[[:space:]]*ELAINA_DATABASE_URL[[:space:]]*=/ { v=substr($0,index($0,"=")+1); gsub(/[[:space:]\047\042]/,"",v); if(length(v)>0) found=1 } END { exit !found }' "$ELAINA_ROOT/.env"; }; then
+    echo "[Error] Set ELAINA_DATABASE_URL in the project .env or environment before launching." >&2
+    exit 2
+fi
+if (( CHECK_ONLY )); then
+    for binary in "$ELAINA_ROOT/Startup/elaina-tauri-debug" "$SCRIPT_DIR/target/debug/elaina-tauri" "$SCRIPT_DIR/target/release/elaina-tauri"; do
+        if [[ -x "$binary" ]]; then
+            echo "[Check] Launch paths and database configuration found. Connectivity is checked by the app."
+            exit 0
+        fi
+    done
+    echo "[Error] Native client missing. Build Web assets, then cargo build -p elaina-tauri in $SCRIPT_DIR." >&2
+    exit 2
+fi
 
 # 2. If not specified via arguments, check environment variable ELAINA_DEFAULT_TTS
 if [ -z "$SELECTED_TTS" ]; then
@@ -77,9 +97,9 @@ elif [ "$TTS_ID" = "gpt-sovits-v2proplus" ]; then
     GS_DIR="Voice/Engines/GPT-SoVITS"
     if [ -d "$GS_DIR" ]; then
         echo "[Start] Starting GPT-SoVITS V2ProPlus Voice Server in background..."
-        PYTHON_PATH=".conda/envs/GPTSoVITS/bin/python"
+        PYTHON_PATH="$ELAINA_ROOT/.conda/envs/GPTSoVITS/bin/python"
         if [ -f "$PYTHON_PATH" ]; then
-            (cd "$GS_DIR" && PYTHONPATH=".:GPT_SoVITS:$PYTHONPATH" "../../$PYTHON_PATH" api_v2.py -p 9880 -c GPT_SoVITS/configs/tts_infer.yaml) > /dev/null 2>&1 &
+            (cd "$GS_DIR" && PYTHONPATH=".:GPT_SoVITS:$PYTHONPATH" "$PYTHON_PATH" api_v2.py -p 9880 -c GPT_SoVITS/configs/tts_infer.yaml) > /dev/null 2>&1 &
         else
             echo "[Error] Conda Python env 'GPTSoVITS' not found at $PYTHON_PATH"
         fi
@@ -91,9 +111,9 @@ elif [ "$TTS_ID" = "gpt-sovits-v4" ]; then
     GS_DIR="Voice/Engines/GPT-SoVITS"
     if [ -d "$GS_DIR" ]; then
         echo "[Start] Starting GPT-SoVITS V4 Voice Server in background..."
-        PYTHON_PATH=".conda/envs/GPTSoVITS/bin/python"
+        PYTHON_PATH="$ELAINA_ROOT/.conda/envs/GPTSoVITS/bin/python"
         if [ -f "$PYTHON_PATH" ]; then
-            (cd "$GS_DIR" && PYTHONPATH=".:GPT_SoVITS:$PYTHONPATH" "../../$PYTHON_PATH" api_v2.py -p 9881 -c GPT_SoVITS/configs/tts_infer_v4.yaml) > /dev/null 2>&1 &
+            (cd "$GS_DIR" && PYTHONPATH=".:GPT_SoVITS:$PYTHONPATH" "$PYTHON_PATH" api_v2.py -p 9881 -c GPT_SoVITS/configs/tts_infer_v4.yaml) > /dev/null 2>&1 &
         else
             echo "[Error] Conda Python env 'GPTSoVITS' not found at $PYTHON_PATH"
         fi
@@ -106,15 +126,19 @@ else
 fi
 
 # 2. Load mobile relay config from the social connector .env
-SOCIAL_CONNECTOR_ENV="social-connector/.env"
-ELAINA_MOBILE_HTTP_PORT="11451"
+SOCIAL_CONNECTOR_ENV="$SCRIPT_DIR/social-connector/.env"
+ELAINA_MOBILE_HTTP_PORT="${ELAINA_MOBILE_HTTP_PORT:-11451}"
 
 if [ -f "$SOCIAL_CONNECTOR_ENV" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
         if [[ ! "$line" =~ ^# ]] && [[ "$line" =~ = ]]; then
             var_name=$(echo "$line" | cut -d'=' -f1)
             var_val=$(echo "$line" | cut -d'=' -f2-)
-            export "$var_name=$var_val"
+            if [[ "$var_name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+                if [[ "$var_val" == \"*\" || "$var_val" == \'*\' ]]; then var_val="${var_val:1:${#var_val}-2}"; fi
+                export "$var_name=$var_val"
+            fi
         fi
     done < "$SOCIAL_CONNECTOR_ENV"
 fi
@@ -127,26 +151,27 @@ if [ -n "$ELAINA_RUNTIME_URL" ]; then
     fi
 fi
 
+export ELAINA_MOBILE_HTTP_PORT
+
 if [ -z "$ELAINA_MOBILE_AUTH_TOKEN" ]; then
     echo "[Warn] ELAINA_MOBILE_AUTH_TOKEN is empty; mobile relay will not start."
 else
     echo "[Start] Mobile relay configured on 127.0.0.1:$ELAINA_MOBILE_HTTP_PORT"
 fi
 
-# 3. Start Tauri client
-if [ -f "target/release/elaina-tauri" ]; then
-    echo "[Start] Launching packaged Elaina Tauri Client..."
-    ./target/release/elaina-tauri
-elif [ -f "target/release/elaina" ]; then
-    echo "[Start] Launching packaged Elaina Client..."
-    ./target/release/elaina
-else
-    echo "[Start] Release binary not found. Launching via cargo tauri dev..."
-    if command -v cargo-tauri >/dev/null 2>&1; then
-        cargo tauri dev
-    elif command -v npx >/dev/null 2>&1; then
-        npx tauri dev
-    else
-        cargo run -p elaina-tauri --bin elaina-tauri
+# Start a built native client with the runtime root retained. Development runs
+# use the Rust workspace, while the backend still resolves data via ELAINA_ROOT.
+for binary in "$ELAINA_ROOT/Startup/elaina-tauri-debug" "$SCRIPT_DIR/target/debug/elaina-tauri" "$SCRIPT_DIR/target/release/elaina-tauri"; do
+    if [[ -x "$binary" ]]; then
+        "$binary" "${CLIENT_ARGS[@]}"
+        exit $?
     fi
+done
+cd -- "$SCRIPT_DIR" || exit 2
+if command -v cargo-tauri >/dev/null 2>&1; then
+    cargo tauri dev -- "${CLIENT_ARGS[@]}"
+elif command -v npx >/dev/null 2>&1; then
+    npx tauri dev -- "${CLIENT_ARGS[@]}"
+else
+    cargo run -p elaina-tauri --bin elaina-tauri -- "${CLIENT_ARGS[@]}"
 fi
