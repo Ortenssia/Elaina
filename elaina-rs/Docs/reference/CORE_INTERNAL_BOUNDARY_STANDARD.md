@@ -736,6 +736,121 @@ verified debug artifact excludes the unrelated uncommitted memory changes.
 
 Commit: `fix(speech): validate and unify WAV chunk assembly`.
 
+## Model Catalog Quality Review (Round 2, 2026-09-24)
+
+Scope: Harden model-catalog refresh and persistence against oversized or
+partially invalid inventories, and repair the existing HTTP test fixtures that
+block default Clippy. Keep ownership in `infra/providers/model_catalog.rs`.
+
+Affected surfaces: Internal HTTP response parsing, atomic catalog persistence,
+and local HTTP/file regression fixtures. Preserve public DTOs, schema version,
+source identity, empty-inventory semantics, and capability inference.
+
+Path/OS compatibility check: Use runtime-selected catalog paths, portable Rust
+I/O, loopback ports selected by the OS, bounded async reads, and temporary files.
+Reuse the clean isolated worktree from round 1 because the original checkout's
+uncommitted local-E5 implementation remains unable to compile.
+
+Implementation steps:
+1. Reproduce oversized persisted writes and malformed successful refreshes.
+2. Reject persisted payloads above the existing reader limit before replacing
+   the file; propagate durability errors without publishing an in-memory draft.
+3. Bound HTTP response bytes, validate the entire advertised inventory, and
+   reject invalid IDs or excessive model counts before replacing known data.
+4. Consolidate HTTP fixture request reads with bounded complete-header handling
+   and check response writes, removing the two `unused_io_amount` errors.
+5. Add focused regressions for failed refresh preservation, valid empty lists,
+   exact limits, fragmented HTTP input, and persisted rollback/reopen behavior.
+
+Verification: Focused model-catalog executable tests; `cargo check --workspace`;
+default `cargo clippy --workspace --all-targets` without lint exceptions;
+`check:model-catalog`, `check:core-boundaries`, formatting and diff checks;
+debug Tauri build. Execute all Cargo commands from the Rust workspace so its
+bounded build-cache configuration applies.
+
+Real-run plan: Run the rebuilt catalog test executable against loopback HTTP
+servers and disposable on-disk catalogs. Assert old models, status, timestamps,
+and persisted contents after rejected refreshes; reopen the catalog after a
+rejected oversized write. No external provider or live database is needed.
+
+Startup sync plan: Copy a verified debug Tauri executable into the original
+repository-root `Startup/elaina-tauri-debug.exe` and compare SHA-256. Keep the
+release artifact and unrelated uncommitted source changes intact.
+
+Rollback/follow-up risks: Providers returning partly malformed inventories will
+now report a refresh failure and retain old data. This deliberately avoids
+publishing a partial inventory as complete. Existing unrelated warnings and
+database-dependent tests remain separate from this focused pass.
+
+### Round 2 Findings and Result
+
+Changed:
+- P2: Catalog writes could exceed the existing 4 MiB reader limit, leaving a
+  file that failed to reopen on restart. Reject the serialized draft before
+  creating/replacing the temporary file, and propagate `sync_all` errors.
+  Failed persistence does not publish the in-memory draft.
+- P2: HTTP 200 responses containing blank IDs or a mixture of valid/invalid
+  entries could be published as an empty or partial inventory. Parse every
+  entry fallibly and preserve the previous models and successful-fetch
+  timestamp when refresh reports failure. Valid empty arrays still clear the
+  advertised inventory.
+- P2: HTTP response bodies had no byte limit, and lists beyond 2,000 entries
+  were silently truncated later. Enforce the existing 4 MiB/2,000 limits
+  before publishing; bound both known-length and chunked HTTP responses.
+- P2: HTTP test fixtures assumed one socket read was a complete request and
+  two reads failed default Clippy. Share bounded complete-header reading,
+  detect EOF, and check ordinary fixture response writes. No lint exception
+  or repository-wide warning suppression was introduced.
+- Added five regression tests covering actual loopback HTTP, exact size/count
+  boundaries, malformed inventories, disk rollback/reopen, fragmented request
+  headers, and premature EOF.
+
+Verified:
+- Before the production fix: 22 catalog tests passed and four new regression
+  tests failed, confirming each reproduced failure rather than a hypothetical
+  concern.
+- `cargo test -p elaina-core --lib infra::providers::model_catalog::tests --
+  --test-threads=1`: 26 passed, zero failed (Windows x64, 1.75 seconds).
+- `cargo check --workspace`: passed.
+- `cargo build -p elaina-tauri`: debug build passed; reused the unchanged
+  frontend distribution from round 1.
+- Default `cargo clippy --workspace --all-targets`: passed without an allow
+  flag; no diagnostics in `model_catalog.rs`. Unrelated existing warnings
+  remain (122 core-library warnings and additional test/shell warnings).
+- `npm --prefix Web run check:model-catalog`: passed executable UI regressions
+  for source isolation, selection, optional routes, media guards/races,
+  refresh, persistence payloads, and rendering.
+- `npm --prefix Web run check:core-boundaries`: passed with zero boundary debt.
+- File-scoped `rustfmt --check` and `git diff --check`: passed.
+
+Real-run result: The catalog test executable verified HTTP response handling
+and disposable disk catalogs without a provider account or live database.
+The final post-build run passed all 26 tests in 1.77 seconds. Only local
+loopback requests and disposable catalog files were used.
+
+Startup sync result: Deployed the verified 44,498,432-byte debug executable to
+the original repository's `Startup/elaina-tauri-debug.exe`; source and deployed
+SHA-256 matched:
+`985FF468AD5D7989579FDCCB20B67E3599F0FE87EA2AFF76C92CF672D0D23137`.
+The release executable was left intact. This artifact includes the committed
+round 1 and round 2 changes, excluding unrelated uncommitted memory work.
+
+Problems encountered: The original checkout still contains the unchanged,
+uncommitted local-E5 compilation blocker recorded in round 1, so verification
+used an isolated checkout of the committed code. One test rebuild took about
+14 minutes; the executed test scenarios themselves completed in under two
+seconds. No source or test bypass was used to address the delay.
+
+Remaining risks/follow-up: Providers returning malformed/oversized inventories
+now surface a refresh failure and retain prior data. Real provider endpoints
+and other operating systems were not exercised. Default Clippy no longer has
+the two test I/O errors, but broad warning debt and unused frontend exports
+remain. A separate retry-policy review should address `needs_refresh` using
+the last successful `fetched_at` timestamp for failure cooldown; this round
+keeps the persisted DTO and refresh scheduling policy unchanged.
+
+Commit: `fix(models): reject incomplete and oversized catalog updates`.
+
 ## Review Checklist For Core Changes
 
 Before a core organization change is called complete:

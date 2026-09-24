@@ -483,6 +483,12 @@ impl ModelCatalogStore {
         let payload = serde_json::to_vec_pretty(snapshot).map_err(|error| {
             AppError::Config(format!("Failed to encode model catalog: {error}"))
         })?;
+        // Never publish a file that open() would reject on the next startup.
+        if payload.len() as u64 > MAX_CATALOG_BYTES {
+            return Err(AppError::Config(
+                "Model catalog exceeds the 4 MiB limit".into(),
+            ));
+        }
         let temp = path.with_extension("json.tmp");
         {
             let mut file = std::fs::File::create(&temp).map_err(|error| {
@@ -494,7 +500,9 @@ impl ModelCatalogStore {
             file.write_all(&payload).map_err(|error| {
                 AppError::Config(format!("Failed to write model catalog temp file: {error}"))
             })?;
-            file.sync_all().ok();
+            file.sync_all().map_err(|error| {
+                AppError::Config(format!("Failed to sync model catalog temp file: {error}"))
+            })?;
         }
         std::fs::rename(&temp, path).map_err(|error| {
             AppError::Config(format!(
@@ -609,7 +617,7 @@ pub async fn fetch_provider_models(base_url: &str, api_key: &str) -> Result<Vec<
         request = request.header("Authorization", format!("Bearer {}", api_key.trim()));
     }
 
-    let response = request
+    let mut response = request
         .send()
         .await
         .map_err(|error| AppError::Other(format!("Failed to send request: {error}")))?;
@@ -626,22 +634,26 @@ pub async fn fetch_provider_models(base_url: &str, api_key: &str) -> Result<Vec<
             }
         )));
     }
-    let data: Value = response
-        .json()
-        .await
+    if response
+        .content_length()
+        .is_some_and(|size| size > MAX_CATALOG_BYTES)
+    {
+        return Err(AppError::Other("模型列表响应超过 4 MiB 上限".into()));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        AppError::Other(format!("Failed to read model catalog response: {error}"))
+    })? {
+        // Also enforce the limit when Content-Length is absent or inaccurate.
+        if chunk.len() > MAX_CATALOG_BYTES as usize - body.len() {
+            return Err(AppError::Other("模型列表响应超过 4 MiB 上限".into()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let data: Value = serde_json::from_slice(&body)
         .map_err(|error| AppError::Other(format!("Failed to parse JSON: {error}")))?;
 
-    let models = parse_models_payload(&data);
-    let empty_list = data
-        .get("data")
-        .and_then(Value::as_array)
-        .or_else(|| data.as_array())
-        .is_some_and(|items| items.is_empty());
-    if models.is_empty() && !empty_list {
-        return Err(AppError::Other(
-            "接口未返回有效的模型列表，请检查 Base URL 和服务协议".to_string(),
-        ));
-    }
+    let models = parse_models_payload(&data)?;
     if data.get("has_more").and_then(Value::as_bool) == Some(true) {
         return Err(AppError::Other(
             "接口只返回了部分模型，当前尚不支持此分页协议".into(),
@@ -650,33 +662,37 @@ pub async fn fetch_provider_models(base_url: &str, api_key: &str) -> Result<Vec<
     Ok(models)
 }
 
-fn parse_models_payload(data: &Value) -> Vec<DiscoveredModel> {
-    let mut models = Vec::new();
-    if let Some(array) = data.get("data").and_then(Value::as_array) {
-        for item in array {
-            if let Some(model) = discovered_from_value(item) {
-                models.push(model);
-            }
+fn parse_models_payload(data: &Value) -> Result<Vec<DiscoveredModel>> {
+    if let Some(array) = data
+        .get("data")
+        .and_then(Value::as_array)
+        .or_else(|| data.as_array())
+    {
+        if array.len() > MAX_MODELS_PER_PROVIDER {
+            return Err(AppError::Other(format!(
+                "模型列表超过 {MAX_MODELS_PER_PROVIDER} 项上限，无法保存完整目录"
+            )));
         }
-    } else if let Some(array) = data.as_array() {
-        for item in array {
-            if let Some(id) = item.as_str() {
-                models.push(DiscoveredModel::new(id));
-            } else if let Some(model) = discovered_from_value(item) {
-                models.push(model);
-            }
-        }
+        // A partial parse is not a successful inventory: it would erase models
+        // missing from that subset when apply_live replaces the old list.
+        array.iter().map(discovered_from_value).collect()
     } else if data.get("id").is_some() {
-        if let Some(model) = discovered_from_value(data) {
-            models.push(model);
-        }
+        Ok(vec![discovered_from_value(data)?])
+    } else {
+        Err(AppError::Other(
+            "接口未返回有效的模型列表，请检查 Base URL 和服务协议".into(),
+        ))
     }
-    models
 }
 
-fn discovered_from_value(item: &Value) -> Option<DiscoveredModel> {
-    let id = item.get("id").and_then(Value::as_str)?;
-    Some(DiscoveredModel {
+fn discovered_from_value(item: &Value) -> Result<DiscoveredModel> {
+    let id = item
+        .as_str()
+        .or_else(|| item.get("id").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| AppError::Other("模型列表包含无效条目：模型 ID 必须是非空字符串".into()))?;
+    Ok(DiscoveredModel {
         id: id.to_string(),
         declared_capabilities: declared_capabilities(item),
     })
@@ -874,6 +890,215 @@ fn parse_rfc3339(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+
+    async fn read_http_request(socket: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Vec<u8>> {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            loop {
+                let read = socket.read(&mut buffer).await?;
+                if read == 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "incomplete HTTP request",
+                    ));
+                }
+                request.extend_from_slice(&buffer[..read]);
+                if request.len() > 16 * 1024 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "HTTP test request exceeds header limit",
+                    ));
+                }
+                if request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                    return Ok(request);
+                }
+            }
+        })
+        .await
+        .map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "HTTP test request timed out")
+        })?
+    }
+
+    struct CatalogFile(PathBuf);
+
+    impl CatalogFile {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!(
+                "{}.json",
+                crate::interface::new_protocol_id("catalog-quality")
+            )))
+        }
+    }
+
+    impl Drop for CatalogFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(self.0.with_extension("json.tmp"));
+        }
+    }
+
+    async fn serve_inventory(
+        body: Vec<u8>,
+        chunked: bool,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await.unwrap();
+            assert!(request.starts_with(b"GET /models HTTP/1.1\r\n"));
+            let framing = if chunked {
+                "Transfer-Encoding: chunked".to_string()
+            } else {
+                format!("Content-Length: {}", body.len())
+            };
+            socket
+                .write_all(
+                    format!("HTTP/1.1 200 OK\r\n{framing}\r\nConnection: close\r\n\r\n").as_bytes(),
+                )
+                .await
+                .unwrap();
+            // Oversized responses may be rejected without draining the body.
+            for part in body.chunks(16 * 1024) {
+                if chunked
+                    && socket
+                        .write_all(format!("{:x}\r\n", part.len()).as_bytes())
+                        .await
+                        .is_err()
+                {
+                    return;
+                }
+                if socket.write_all(part).await.is_err() {
+                    return;
+                }
+                if chunked && socket.write_all(b"\r\n").await.is_err() {
+                    return;
+                }
+            }
+            if chunked {
+                let _ = socket.write_all(b"0\r\n\r\n").await;
+            }
+        });
+        (endpoint, server)
+    }
+
+    #[test]
+    fn oversized_write_preserves_readable_catalog_and_memory_snapshot() {
+        let file = CatalogFile::new();
+        let catalog = ModelCatalogStore::open(&file.0).unwrap();
+        catalog.upsert_manual("P", "known").unwrap();
+        let before = catalog.snapshot();
+        let bytes = std::fs::read(&file.0).unwrap();
+        assert!(catalog
+            .upsert_manual("P", &"x".repeat(MAX_CATALOG_BYTES as usize))
+            .is_err());
+        assert_eq!(catalog.snapshot(), before);
+        assert_eq!(std::fs::read(&file.0).unwrap(), bytes);
+        assert_eq!(ModelCatalogStore::open(&file.0).unwrap().snapshot(), before);
+        assert!(!file.0.with_extension("json.tmp").exists());
+    }
+
+    #[tokio::test]
+    async fn invalid_http_inventory_preserves_last_good_disk_and_memory_models() {
+        for body in [
+            serde_json::json!({"data": [{"id": " \t "}]}),
+            serde_json::json!({"data": [{"id": "new"}, {}]}),
+            serde_json::json!(["new", null]),
+        ] {
+            let (endpoint, server) =
+                serve_inventory(serde_json::to_vec(&body).unwrap(), false).await;
+            let file = CatalogFile::new();
+            let catalog = ModelCatalogStore::open(&file.0).unwrap();
+            let before = catalog
+                .merge_live("P", &endpoint, vec![DiscoveredModel::new("known")])
+                .unwrap();
+            let after = catalog.refresh("P", &endpoint, "").await.unwrap();
+            server.await.unwrap();
+            assert_eq!(after.status, CatalogStatus::Stale, "payload: {body}");
+            assert_eq!(after.models, before.models);
+            assert_eq!(after.fetched_at, before.fetched_at);
+            assert!(after.last_error.is_some());
+            let reopened = ModelCatalogStore::open(&file.0)
+                .unwrap()
+                .provider("P")
+                .unwrap();
+            assert_eq!(reopened.status, CatalogStatus::Stale);
+            assert_eq!(reopened.models, before.models);
+        }
+    }
+
+    #[tokio::test]
+    async fn http_body_size_limit_covers_content_length_and_chunked_responses() {
+        for chunked in [false, true] {
+            for size in [MAX_CATALOG_BYTES as usize, MAX_CATALOG_BYTES as usize + 1] {
+                let mut body = br#"{"data":[{"id":"bounded"}]}"#.to_vec();
+                body.resize(size, b' ');
+                let (endpoint, server) = serve_inventory(body, chunked).await;
+                let result = fetch_provider_models(&endpoint, "").await;
+                server.await.unwrap();
+                if size == MAX_CATALOG_BYTES as usize {
+                    assert_eq!(result.unwrap(), vec![DiscoveredModel::new("bounded")]);
+                } else {
+                    assert!(
+                        result.is_err(),
+                        "oversized body accepted; chunked={chunked}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn excessive_http_model_count_preserves_last_good_inventory() {
+        for count in [MAX_MODELS_PER_PROVIDER, MAX_MODELS_PER_PROVIDER + 1] {
+            let rows = (0..count)
+                .map(|index| serde_json::json!({"id": format!("m-{index}")}))
+                .collect::<Vec<_>>();
+            let (endpoint, server) = serve_inventory(
+                serde_json::to_vec(&serde_json::json!({"data": rows})).unwrap(),
+                false,
+            )
+            .await;
+            let catalog = store();
+            let before = catalog
+                .merge_live("P", &endpoint, vec![DiscoveredModel::new("known")])
+                .unwrap();
+            let after = catalog.refresh("P", &endpoint, "").await.unwrap();
+            server.await.unwrap();
+            if count == MAX_MODELS_PER_PROVIDER {
+                assert_eq!(after.status, CatalogStatus::Ok);
+                assert_eq!(after.models.len(), count);
+            } else {
+                assert_eq!(after.status, CatalogStatus::Stale);
+                assert_eq!(after.models, before.models);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn http_request_fixture_handles_fragmented_headers_and_premature_eof() {
+        let (mut client, mut server) = tokio::io::duplex(8);
+        let reader = tokio::spawn(async move { read_http_request(&mut server).await.unwrap() });
+        for part in [
+            b"GET /models HTTP/1.1\r".as_slice(),
+            b"\nHost: localhost\r\n",
+            b"\r",
+            b"\n",
+        ] {
+            client.write_all(part).await.unwrap();
+        }
+        assert_eq!(
+            reader.await.unwrap(),
+            b"GET /models HTTP/1.1\r\nHost: localhost\r\n\r\n"
+        );
+        let error = read_http_request(&mut b"GET /models HTTP/1.1\r\n".as_slice())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
 
     #[test]
     fn switching_source_discards_all_previous_models_and_failure_fallback() {
@@ -970,7 +1195,6 @@ mod tests {
 
     #[tokio::test]
     async fn late_response_cannot_overwrite_new_source_or_restore_deleted_provider() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let catalog = std::sync::Arc::new(store());
         for delete in [false, true] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -979,8 +1203,7 @@ mod tests {
             let (release_tx, release_rx) = tokio::sync::oneshot::channel();
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let mut buffer = [0; 2048];
-                socket.read(&mut buffer).await.unwrap();
+                read_http_request(&mut socket).await.unwrap();
                 started_tx.send(()).unwrap();
                 release_rx.await.unwrap();
                 let body = r#"{"data":[{"id":"obsolete"}]}"#;
@@ -1229,18 +1452,18 @@ mod tests {
     #[test]
     fn payload_parser_accepts_openai_and_plain_shapes() {
         let openai = serde_json::json!({ "data": [{ "id": "a" }, { "id": "b" }] });
-        assert_eq!(parse_models_payload(&openai).len(), 2);
+        assert_eq!(parse_models_payload(&openai).unwrap().len(), 2);
 
         let plain = serde_json::json!(["a", "b"]);
-        assert_eq!(parse_models_payload(&plain).len(), 2);
+        assert_eq!(parse_models_payload(&plain).unwrap().len(), 2);
 
         let single = serde_json::json!({ "id": "a" });
-        assert_eq!(parse_models_payload(&single).len(), 1);
+        assert_eq!(parse_models_payload(&single).unwrap().len(), 1);
 
         let declared = serde_json::json!({
             "data": [{ "id": "m", "modalities": ["vision", "text"] }]
         });
-        let parsed = parse_models_payload(&declared);
+        let parsed = parse_models_payload(&declared).unwrap();
         assert!(parsed[0]
             .declared_capabilities
             .contains(&CAP_VISION.to_string()));
@@ -1251,22 +1474,19 @@ mod tests {
     /// knowing anything about it in advance.
     #[tokio::test]
     async fn live_refresh_reaches_catalog_through_http() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buffer = vec![0u8; 2048];
-            let _ = socket.read(&mut buffer).await;
+            read_http_request(&mut socket).await.unwrap();
             let body = r#"{"data":[{"id":"qwen4-vl-max-2030-01-01"},{"id":"deepseek-v5-flash"}]}"#;
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
                 body
             );
-            let _ = socket.write_all(response.as_bytes()).await;
-            let _ = socket.flush().await;
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
         });
 
         let base_url = format!("http://127.0.0.1:{}/v1", addr.port());
@@ -1308,13 +1528,11 @@ mod tests {
 
     #[tokio::test]
     async fn successful_empty_http_inventory_clears_advertised_models() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buffer = [0; 2048];
-            socket.read(&mut buffer).await.unwrap();
+            read_http_request(&mut socket).await.unwrap();
             let body = r#"{"data":[]}"#;
             socket
                 .write_all(
@@ -1339,18 +1557,15 @@ mod tests {
 
     #[tokio::test]
     async fn http_error_is_reported_not_swallowed() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buffer = vec![0u8; 2048];
-            let _ = socket.read(&mut buffer).await;
+            read_http_request(&mut socket).await.unwrap();
             let response =
                 "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            let _ = socket.write_all(response.as_bytes()).await;
-            let _ = socket.flush().await;
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
         });
 
         let base_url = format!("http://127.0.0.1:{}/v1", addr.port());
