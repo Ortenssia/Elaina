@@ -122,7 +122,7 @@ fn media_reserve(message: &Value) -> Result<usize> {
 
 pub(super) fn enforce(
     body: &mut Value,
-    context: u32,
+    context: Option<u32>,
     reserved_output: u32,
 ) -> Result<BudgetReport> {
     if payload_size(body) > MAX_REQUEST_BYTES {
@@ -164,7 +164,15 @@ pub(super) fn enforce(
     let fixed = count(&rest) + ENVELOPE_RESERVE;
     let costs = messages
         .iter()
-        .map(|m| Ok(count(m) + 16 + media_reserve(m)?))
+        .map(|m| {
+            Ok(count(m)
+                + 16
+                + if context.is_some() {
+                    media_reserve(m)?
+                } else {
+                    0
+                })
+        })
         .collect::<Result<Vec<_>>>()?;
     let mut input = fixed + costs.iter().sum::<usize>();
     let last_user = messages.iter().rposition(|m| m["role"] == "user");
@@ -172,7 +180,9 @@ pub(super) fn enforce(
     let mut removed = 0;
     if let Some(last_user) = last_user {
         let mut start = 0;
-        while start < last_user && input.saturating_add(output) > context as usize {
+        while start < last_user
+            && context.is_some_and(|limit| input.saturating_add(output) > limit as usize)
+        {
             let end = ((start + 1)..=last_user)
                 .find(|&i| messages[i]["role"] == "user")
                 .unwrap_or(last_user);
@@ -191,10 +201,10 @@ pub(super) fn enforce(
             start = end;
         }
     }
-    if input.saturating_add(output) > context as usize {
+    if context.is_some_and(|limit| input.saturating_add(output) > limit as usize) {
         return Err(error(
             "context_budget_exceeded",
-            "当前问题、系统提示和工具信息超过上下文预算，请缩短输入或调整上下文上限",
+            "完整请求超过显式配置的请求上限，请检查请求预算设置（含系统提示和工具信息）",
             json!({
                 "input_tokens":input,"reserved_output_tokens":output,"context_window_tokens":context,"counting":counting
             }),

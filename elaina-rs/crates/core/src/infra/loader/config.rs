@@ -625,7 +625,13 @@ fn default_memory_max_entries() -> usize {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MemoryConfig {
+    /// Recall-selection envelope; this is not the selected model's capacity.
     pub context_window_tokens: u32,
+    /// Optional operator-specified ceiling for the complete provider request.
+    /// Absent means the provider enforces its actual model limit; estimates alone
+    /// must not reject ordinary Talk for unknown compatible model aliases.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_context_window_tokens: Option<u32>,
     pub reserved_output_tokens: u32,
     pub system_prompt_tokens: u32,
     pub facts_ratio: f64,
@@ -645,6 +651,7 @@ impl Default for MemoryConfig {
     fn default() -> Self {
         Self {
             context_window_tokens: 8192,
+            request_context_window_tokens: None,
             reserved_output_tokens: 1200,
             system_prompt_tokens: 1200,
             facts_ratio: 0.15,

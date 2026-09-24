@@ -554,3 +554,65 @@ Commit: `fix(memory): preserve older topic recall and measure local scale`.
 
 Final batch regressions: three query-term-related tests passed, including the
 additional short Chinese place-name case, and all 131 dialogue tests passed.
+
+
+### Integrated desktop acceptance detail (before editing)
+
+Add a debug-only --reliability-smoke entry before the normal single-instance
+guard. It runs the native Tauri event loop with no configured windows/tray,
+verifies embedded index/bundle assets, executes the same isolated local memory
+and dialogue fixture plus a governed settings-read command, and exits with a
+structured result. It cannot reuse the live application root or paid providers.
+This checks the exact linked executable and event-loop lifecycle without claiming
+normal-window visual/audio quality or full live bootstrap acceptance.
+Run complete Web gates, cargo check --workspace and a debug Tauri build; keep
+concurrent owners' edits. Normalize the lockfile for already-committed Tauri chrono
+dependency without upgrading package versions. Run the built artifact, copy it
+into repository Startup, verify SHA-256 and run that copied artifact too. Do not
+stop unrelated processes or deploy into OS login Startup.
+
+
+### Urgent Talk-budget regression correction (before editing)
+
+User reproduced an ordinary Talk failure on deepseek-flash. The screenshot shows
+a 15,351-character system prompt and 18 tools; the local preflight incorrectly
+reused memory.contextWindowTokens=8192 as the entire provider request ceiling.
+Unknown-model UTF-8 byte accounting then magnified Chinese text. Provider output
+max_tokens=3000 further reduced the assumed space. The earlier short-prompt tests
+did not cover the real Talk prompt/tool envelope. This was an introduced regression.
+
+Separate the existing memory-selection budget from an optional explicit full
+request ceiling, memory.requestContextWindowTokens. Default the latter to absent;
+do not infer a provider limit from a model alias or from the recall budget. Continue
+full-request estimation/size bounds/tool-integrity checks, but trim/reject against
+a token ceiling only when one is explicitly configured. Preserve old settings and
+provider keys, prompt instructions, current input and tools. Existing strict-budget
+API fixtures retain explicit limits. Unconfigured media must not acquire new local
+rejections from an uncalibrated estimate. Add actual canonical persona/prompt and
+18-tool streaming/non-streaming local HTTP regressions using the deepseek-flash
+route, proving requests reach the fixture unchanged. Rebuild/debug-deploy only
+after the regression passes; no paid-provider request or user-process termination.
+
+
+### Update 13: restore ordinary Talk by separating request admission
+
+Changed: memory.contextWindowTokens retains recall-selection semantics (8192 in
+the user's config). Optional memory.requestContextWindowTokens controls complete
+request admission independently and defaults to absent. Without an explicit
+ceiling, byte/token estimates are diagnostic and do not trim/reject ordinary
+Talk or previously accepted media. The 16 MiB local payload cap and tool-pair
+integrity checks remain. Explicit ceilings retain full-body/output accounting,
+complete-history trimming and early oversize errors. No provider capacity is
+inferred from the deepseek-flash alias. The existing 3000-token output setting
+and all user configuration were left intact.
+
+Verified: all 17 provider tests passed on Windows. The new production-shaped
+regression builds the canonical character persona and Talk prompt, adds 18 tool
+schemas and a short Chinese message, then captures both ordinary and streaming
+HTTP requests using the deepseek-flash route. Both reach the loopback server with
+prompt, input and tools intact; the test also proves that the previous 8192 hard
+ceiling rejects the same body. Explicit strict limits still reject before HTTP.
+This corrects the introduced regression; earlier short-fixture acceptance did not
+prove real Talk compatibility. No paid model call was made. Native rebuild and
+Startup synchronization follow in the integration result.
+Commit: `fix(providers): separate recall budget from explicit request limits`.

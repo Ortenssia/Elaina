@@ -17,7 +17,7 @@ pub struct OpenAiCompatClient {
     api_key: String,
     max_tokens: u32,
     temperature: f64,
-    context_window_tokens: u32,
+    context_window_tokens: Option<u32>,
     reserved_output_tokens: u32,
 }
 
@@ -39,14 +39,22 @@ impl OpenAiCompatClient {
             api_key,
             max_tokens,
             temperature,
-            context_window_tokens: 8192,
+            context_window_tokens: None,
             reserved_output_tokens: 0,
         }
     }
 
     pub fn with_context_budget(
-        mut self,
+        self,
         context_window_tokens: u32,
+        reserved_output_tokens: u32,
+    ) -> Self {
+        self.with_request_context_budget(Some(context_window_tokens), reserved_output_tokens)
+    }
+
+    pub fn with_request_context_budget(
+        mut self,
+        context_window_tokens: Option<u32>,
         reserved_output_tokens: u32,
     ) -> Self {
         self.context_window_tokens = context_window_tokens;
@@ -70,7 +78,7 @@ impl OpenAiCompatClient {
                 reserved_output_tokens = report.output,
                 removed_messages = report.removed,
                 counting = report.counting,
-                context_window_tokens = context,
+                context_window_tokens = ?context,
                 "LLM request budget checked"
             );
             Ok(body)
