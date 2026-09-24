@@ -1,3 +1,5 @@
+use chrono::{NaiveDateTime, Utc};
+
 use crate::domain::memory::models::MemoryContext;
 use crate::domain::memory::scheduler::{WorkingMemoryBudget, WorkingMemoryScheduler};
 use crate::infra::database::MemoryRepo;
@@ -7,6 +9,9 @@ use crate::interface::LoreEntry;
 use crate::service::memory::local_e5::LocalE5Embedder;
 use crate::service::memory::semantic_retriever::SemanticMemoryRetriever;
 use crate::Result;
+
+const ACTIVE_CONVERSATION_GAP_MINUTES: i64 = 60;
+const ACTIVE_CONVERSATION_TURNS: usize = 6;
 
 pub struct LoreBudget {
     pub max_chars: usize,
@@ -140,9 +145,11 @@ async fn build_memory_context_inner(
     budget: LoreBudget,
     cached_lore: Option<Vec<LoreEntry>>,
 ) -> Result<MemoryContext> {
-    let short_term_history = repo.get_recent_dialogue_turns(12, session_id)?;
+    let stored_history = repo.get_recent_dialogue_turns(12, session_id)?;
+    let last_interaction_at = stored_history.last().map(|turn| turn.timestamp);
+    let short_term_history = select_active_recent_turns(stored_history, Utc::now().naive_utc());
 
-    let relevant_history = if !user_query.trim().is_empty() {
+    let relevant_history = if refers_to_prior_dialogue(user_query) {
         let mut results = repo.search_dialogue_history(user_query, 4, session_id)?;
         let st_turns: std::collections::HashSet<String> = short_term_history
             .iter()
@@ -268,11 +275,74 @@ async fn build_memory_context_inner(
 
     Ok(MemoryContext {
         short_term_history,
+        last_interaction_at,
         user_facts,
         character_states,
         relevant_history,
         lore_entries,
     })
+}
+
+fn select_active_recent_turns(
+    turns: Vec<crate::interface::DialogueTurn>,
+    now: NaiveDateTime,
+) -> Vec<crate::interface::DialogueTurn> {
+    let Some(latest) = turns.last() else {
+        return Vec::new();
+    };
+    let age = now.signed_duration_since(latest.timestamp).num_minutes();
+    if !(0..=ACTIVE_CONVERSATION_GAP_MINUTES).contains(&age) {
+        return Vec::new();
+    }
+    let mut start = turns.len() - 1;
+    while start > 0 && turns.len() - start < ACTIVE_CONVERSATION_TURNS {
+        let gap = turns[start]
+            .timestamp
+            .signed_duration_since(turns[start - 1].timestamp)
+            .num_minutes();
+        if !(0..=ACTIVE_CONVERSATION_GAP_MINUTES).contains(&gap) {
+            break;
+        }
+        start -= 1;
+    }
+    turns[start..].to_vec()
+}
+
+fn refers_to_prior_dialogue(query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    [
+        "刚才",
+        "之前",
+        "以前",
+        "上次",
+        "上回",
+        "昨天",
+        "前天",
+        "记得",
+        "说过",
+        "提过",
+        "提到过",
+        "聊过",
+        "谈过",
+        "接着",
+        "继续",
+        "那件事",
+        "那个话题",
+        "下午说",
+        "下午提",
+        "今天下午那",
+        "earlier",
+        "previous",
+        "remember",
+        "last time",
+        "yesterday",
+        "さっき",
+        "昨日",
+        "覚えて",
+        "続き",
+    ]
+    .iter()
+    .any(|marker| query.contains(marker))
 }
 
 fn dialogue_turn_identity(turn: &crate::interface::DialogueTurn) -> String {
@@ -312,13 +382,28 @@ fn rank_user_facts_for_query(
             .then_with(|| b.updated_at.cmp(&a.updated_at))
     });
 
-    let has_relevant = scored.first().is_some_and(|(_, score)| *score > 0.0);
     scored
         .into_iter()
-        .filter(|(_, score)| !has_relevant || *score > 0.0)
-        .take(if has_relevant { 12 } else { 2 })
+        .filter(|(fact, score)| {
+            *score >= 0.10
+                && meaningful_fact_overlap(
+                    &query,
+                    &format!("{} {}", fact.key.replace('_', " "), fact.value).to_lowercase(),
+                )
+        })
+        .take(12)
         .map(|(fact, _)| fact)
         .collect()
+}
+
+fn meaningful_fact_overlap(query: &str, candidate: &str) -> bool {
+    let chars = query
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && !ch.is_ascii_punctuation())
+        .collect::<Vec<_>>();
+    chars
+        .windows(2)
+        .any(|pair| candidate.contains(&format!("{}{}", pair[0], pair[1])))
 }
 
 fn is_general_memory_query(query: &str) -> bool {
@@ -504,6 +589,7 @@ fn select_lore_within_budget(entries: &[LoreEntry], budget: &LoreBudget) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infra::database::postgres::PgExecutor;
     use crate::infra::database::postgres_memory::PostgresMemoryRepository;
     use crate::infra::database::MemoryRepo;
     use crate::infra::loader::canonical_world_book::load_canonical_world_book;
@@ -659,7 +745,7 @@ mod tests {
     }
 
     #[test]
-    fn unrelated_fact_fallback_is_small_and_confidence_ordered() {
+    fn unrelated_facts_do_not_leak_into_a_new_topic() {
         let facts = vec![
             fact("user_alpha", "甲", 0.4),
             fact("user_beta", "乙", 0.9),
@@ -668,9 +754,80 @@ mod tests {
 
         let selected = rank_user_facts_for_query(facts, "解释一下量子隧穿");
 
+        assert!(selected.is_empty());
+    }
+
+    #[test]
+    fn afternoon_topic_expires_but_cross_midnight_continuity_survives() {
+        let timestamp = |day, hour, minute| {
+            chrono::NaiveDate::from_ymd_opt(2026, 9, day)
+                .unwrap()
+                .and_hms_opt(hour, minute, 0)
+                .unwrap()
+        };
+        let turn = |text: &str, at| crate::interface::DialogueTurn {
+            sender: "user".into(),
+            zh_text: text.into(),
+            ja_text: String::new(),
+            timestamp: at,
+            mood_state: String::new(),
+        };
+        let afternoon = turn("下午喝了苏打水", timestamp(24, 15, 0));
+        let evening = turn("晚上继续聊书", timestamp(24, 23, 50));
+        let midnight = turn("然后呢", timestamp(25, 0, 10));
+        let selected = select_active_recent_turns(
+            vec![afternoon.clone(), evening, midnight],
+            timestamp(25, 0, 11),
+        );
         assert_eq!(selected.len(), 2);
-        assert_eq!(selected[0].key, "user_beta");
-        assert_eq!(selected[1].key, "user_gamma");
+        assert!(!selected.iter().any(|item| item.zh_text.contains("苏打水")));
+        assert!(select_active_recent_turns(vec![afternoon], timestamp(25, 0, 11)).is_empty());
+        assert!(refers_to_prior_dialogue("下午提到的苏打水呢？"));
+        assert!(!refers_to_prior_dialogue("今晚有什么新想法？"));
+    }
+
+    #[tokio::test]
+    async fn old_dialogue_is_recalled_only_when_the_user_asks_for_it() {
+        let repo = PostgresMemoryRepository::new_for_tests().expect("isolated repository");
+        repo.add_dialogue_turn("user", "下午喝了苏打水", "", "Normal", "default")
+            .unwrap();
+        repo.add_dialogue_turn("elaina", "苏打水味道如何？", "", "Normal", "default")
+            .unwrap();
+        repo.upsert_user_fact("user_drink", "喜欢苏打水", 0.9)
+            .unwrap();
+        let old = (Utc::now() - chrono::Duration::hours(8)).to_rfc3339();
+        repo.database()
+            .connection()
+            .unwrap()
+            .execute("UPDATE dialogue_history SET timestamp=$1", &[&old])
+            .unwrap();
+
+        let build = |query: &'static str| {
+            build_memory_context_with_budget(
+                &repo,
+                None,
+                None,
+                "",
+                query,
+                "default",
+                "",
+                &[],
+                LoreBudget::default(),
+                Some(Vec::new()),
+            )
+        };
+        let fresh = build("今晚有什么新想法？").await.unwrap();
+        assert!(fresh.short_term_history.is_empty());
+        assert!(fresh.relevant_history.is_empty());
+        assert!(fresh.user_facts.is_empty());
+        assert!(fresh.last_interaction_at.is_some());
+
+        let recalled = build("下午提到的苏打水呢？").await.unwrap();
+        assert!(recalled.short_term_history.is_empty());
+        assert!(recalled
+            .relevant_history
+            .iter()
+            .any(|turn| turn.zh_text.contains("苏打水")));
     }
 
     #[tokio::test]

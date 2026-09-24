@@ -1,3 +1,4 @@
+use chrono::NaiveDateTime;
 use std::collections::HashMap;
 
 use crate::interface::{CharacterState, DialogueTurn, LoreEntry, UserFact};
@@ -6,6 +7,8 @@ use crate::interface::{CharacterState, DialogueTurn, LoreEntry, UserFact};
 #[derive(Debug, Clone, Default)]
 pub struct MemoryContext {
     pub short_term_history: Vec<DialogueTurn>,
+    /// Most recent stored exchange, even when its topic is too old for the prompt.
+    pub last_interaction_at: Option<NaiveDateTime>,
     pub user_facts: Vec<UserFact>,
     pub character_states: HashMap<String, CharacterState>,
     pub relevant_history: Vec<DialogueTurn>,
