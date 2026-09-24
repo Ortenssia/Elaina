@@ -29,40 +29,17 @@ export const MODEL_PRESETS = TTS_MODEL_PRESETS;
 // never hide a model from a route, so a brand new upstream model cannot become
 // unreachable just because its name is unfamiliar.
 
-export const CAPABILITY_VISION = "capability.vision_analysis";
-export const CAPABILITY_ASR = "capability.speech_recognition";
-export const CAPABILITY_TEXT = "capability.text_generation";
+interface RouteCapability {
+  id: string;
+  label: string;
+}
 
-export const isVisionCapableModel = (capabilities: readonly string[]) =>
-  capabilities.includes(CAPABILITY_VISION);
-
-export const isAsrCapableModel = (capabilities: readonly string[]) =>
-  capabilities.includes(CAPABILITY_ASR);
-
-export const isTextCapableModel = (capabilities: readonly string[]) =>
-  capabilities.includes(CAPABILITY_TEXT);
-
-export const CAPABILITY_BY_ROUTE: Partial<Record<RouteKey, string>> = {
-  reason_primary: CAPABILITY_TEXT,
-  reason_backup: CAPABILITY_TEXT,
-  vision_primary: CAPABILITY_VISION,
-  asr_primary: CAPABILITY_ASR,
-};
-
-const CAPABILITY_PREDICATE_BY_ROUTE: Partial<
-  Record<RouteKey, (capabilities: readonly string[]) => boolean>
-> = {
-  reason_primary: isTextCapableModel,
-  reason_backup: isTextCapableModel,
-  vision_primary: isVisionCapableModel,
-  asr_primary: isAsrCapableModel,
-};
-
-const ROUTE_CAPABILITY_LABEL: Partial<Record<RouteKey, string>> = {
-  reason_primary: "文本生成",
-  reason_backup: "文本生成",
-  vision_primary: "视觉理解",
-  asr_primary: "语音听写",
+const TEXT_CAPABILITY: RouteCapability = { id: "capability.text_generation", label: "文本生成" };
+export const CAPABILITY_BY_ROUTE: Partial<Record<RouteKey, RouteCapability>> = {
+  reason_primary: TEXT_CAPABILITY,
+  reason_backup: TEXT_CAPABILITY,
+  vision_primary: { id: "capability.vision_analysis", label: "视觉理解" },
+  asr_primary: { id: "capability.speech_recognition", label: "语音听写" },
 };
 
 interface UseModelSettingsParams {
@@ -153,16 +130,15 @@ export function useModelSettings({
    */
   const routeModelWarnings = (key: RouteKey): Record<string, string> => {
     const required = CAPABILITY_BY_ROUTE[key];
-    const predicate = CAPABILITY_PREDICATE_BY_ROUTE[key];
-    if (!required || !predicate || !runtimeConfig) return {};
+    if (!required || !runtimeConfig) return {};
     const provider = runtimeConfig[key]?.provider;
     const entry = provider ? catalogEntryFor(provider) : undefined;
     if (!entry) return runtimeConfig[key].model
       ? { [runtimeConfig[key].model]: "尚未验证当前接口的模型列表，请刷新后确认模型" } : {};
-    const label = ROUTE_CAPABILITY_LABEL[key] ?? "该能力";
+    const label = required.label;
     const warnings: Record<string, string> = {};
     for (const model of entry.models) {
-      if (!predicate(model.capabilities)) {
+      if (!model.capabilities.includes(required.id)) {
         warnings[model.id] = `可能不支持${label}`;
       }
     }
@@ -175,13 +151,12 @@ export function useModelSettings({
 
   const routeCapabilityMatches = (key: RouteKey, provider: string, modelId: string): boolean => {
     const required = CAPABILITY_BY_ROUTE[key];
-    const predicate = CAPABILITY_PREDICATE_BY_ROUTE[key];
-    if (!required || !predicate) return true;
+    if (!required) return true;
     const entry = catalogEntryFor(provider);
     if (!entry) return true;
     const model = entry.models.find((candidate) => candidate.id === modelId);
     if (!model) return true;
-    return predicate(model.capabilities);
+    return model.capabilities.includes(required.id);
   };
 
   const updateRoute = (key: RouteKey, patch: Partial<ModelRoute>) => {
@@ -298,10 +273,10 @@ export function useModelSettings({
       if (current?.provider === provider && current.model) options.push(current.model);
       return { provider, models: [...new Set(options)].map((id) => ({ id })) };
     }
-    const predicate = CAPABILITY_PREDICATE_BY_ROUTE[key];
+    const required = CAPABILITY_BY_ROUTE[key];
     const models = (catalogEntryFor(provider)?.models ?? []).map((model) => ({
       id: model.id,
-      warning: predicate && !predicate(model.capabilities) ? `可能不支持${ROUTE_CAPABILITY_LABEL[key]}` : undefined,
+      warning: required && !model.capabilities.includes(required.id) ? `可能不支持${required.label}` : undefined,
     }));
     models.sort((a, b) => Number(Boolean(a.warning)) - Number(Boolean(b.warning)));
     return { provider, models };

@@ -131,91 +131,6 @@ pub fn is_port_online(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(450)).is_ok()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{get_python_executable, style_bert_onnx_command, PythonEnv, TTS_SERVICES};
-
-    #[test]
-    fn style_bert_uses_single_process_pyopenjtalk_startup() {
-        let style_bert = TTS_SERVICES
-            .iter()
-            .find(|spec| spec.id == "style-bert-vits2-jpextra")
-            .expect("Style-Bert service spec");
-
-        assert!(style_bert
-            .env_vars
-            .contains(&("DISABLE_PYOPENJTALK_WORKER", "true")));
-    }
-
-    #[test]
-    fn onnx_requires_validation_and_complete_artifacts_with_explicit_rollback() {
-        let root = std::env::temp_dir().join(format!(
-            "elaina-onnx-route-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let engine = root.join("voice engine");
-        assert!(style_bert_onnx_command(&root, &engine, "auto")
-            .unwrap()
-            .is_none());
-        assert!(style_bert_onnx_command(&root, &engine, "onnx").is_err());
-        assert!(style_bert_onnx_command(&root, &engine, "typo").is_err());
-        let runtime = engine.join("onnx-runtime");
-        let python = get_python_executable(
-            &PythonEnv::LocalVenv {
-                relative_dir: "venv-onnx",
-            },
-            &engine,
-            &root,
-        );
-        for path in [
-            python.clone(),
-            root.join("elaina-rs/scripts/tts_onnx/server.py"),
-            runtime.join("assets.json"),
-            runtime.join("bert/model_fp16.onnx"),
-            runtime.join("bert/model_fp16.onnx.data"),
-            runtime.join("models/Elaina/Elaina_e100_s41000.onnx"),
-            runtime.join("models/Elaina/Elaina_e100_s41000.onnx.data"),
-        ] {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, b"fixture").unwrap();
-        }
-        std::fs::create_dir_all(runtime.join("dictionary")).unwrap();
-        std::fs::write(runtime.join("validated.json"), b"{}").unwrap();
-        assert!(style_bert_onnx_command(&root, &engine, "auto")
-            .unwrap()
-            .is_none());
-        std::fs::write(
-            runtime.join("validated.json"),
-            br#"{"schema":1,"runtime":"onnx-cuda","peak_ram_verified":true,"validated_model":"Elaina/Elaina_e100_s41000"}"#,
-        )
-        .unwrap();
-        let (selected, args) = style_bert_onnx_command(&root, &engine, "auto")
-            .unwrap()
-            .unwrap();
-        assert_eq!(selected, python);
-        assert_eq!(args[0], "-B");
-        assert_eq!(args[3], engine.to_string_lossy());
-        assert!(style_bert_onnx_command(&root, &engine, "torch")
-            .unwrap()
-            .is_none());
-        let acoustic_data = runtime.join("models/Elaina/Elaina_e100_s41000.onnx.data");
-        std::fs::remove_file(&acoustic_data).unwrap();
-        assert!(style_bert_onnx_command(&root, &engine, "auto")
-            .unwrap()
-            .is_none());
-        std::fs::write(acoustic_data, b"fixture").unwrap();
-        std::fs::remove_file(runtime.join("bert/model_fp16.onnx.data")).unwrap();
-        assert!(style_bert_onnx_command(&root, &engine, "auto")
-            .unwrap()
-            .is_none());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-}
-
 pub fn get_python_executable(
     env: &PythonEnv,
     engine_dir: &std::path::Path,
@@ -409,4 +324,89 @@ pub fn get_manifest(
                 .join(format!("{}.log", spec.id)),
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{get_python_executable, style_bert_onnx_command, PythonEnv, TTS_SERVICES};
+
+    #[test]
+    fn style_bert_uses_single_process_pyopenjtalk_startup() {
+        let style_bert = TTS_SERVICES
+            .iter()
+            .find(|spec| spec.id == "style-bert-vits2-jpextra")
+            .expect("Style-Bert service spec");
+
+        assert!(style_bert
+            .env_vars
+            .contains(&("DISABLE_PYOPENJTALK_WORKER", "true")));
+    }
+
+    #[test]
+    fn onnx_requires_validation_and_complete_artifacts_with_explicit_rollback() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina-onnx-route-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = root.join("voice engine");
+        assert!(style_bert_onnx_command(&root, &engine, "auto")
+            .unwrap()
+            .is_none());
+        assert!(style_bert_onnx_command(&root, &engine, "onnx").is_err());
+        assert!(style_bert_onnx_command(&root, &engine, "typo").is_err());
+        let runtime = engine.join("onnx-runtime");
+        let python = get_python_executable(
+            &PythonEnv::LocalVenv {
+                relative_dir: "venv-onnx",
+            },
+            &engine,
+            &root,
+        );
+        for path in [
+            python.clone(),
+            root.join("elaina-rs/scripts/tts_onnx/server.py"),
+            runtime.join("assets.json"),
+            runtime.join("bert/model_fp16.onnx"),
+            runtime.join("bert/model_fp16.onnx.data"),
+            runtime.join("models/Elaina/Elaina_e100_s41000.onnx"),
+            runtime.join("models/Elaina/Elaina_e100_s41000.onnx.data"),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        std::fs::create_dir_all(runtime.join("dictionary")).unwrap();
+        std::fs::write(runtime.join("validated.json"), b"{}").unwrap();
+        assert!(style_bert_onnx_command(&root, &engine, "auto")
+            .unwrap()
+            .is_none());
+        std::fs::write(
+            runtime.join("validated.json"),
+            br#"{"schema":1,"runtime":"onnx-cuda","peak_ram_verified":true,"validated_model":"Elaina/Elaina_e100_s41000"}"#,
+        )
+        .unwrap();
+        let (selected, args) = style_bert_onnx_command(&root, &engine, "auto")
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected, python);
+        assert_eq!(args[0], "-B");
+        assert_eq!(args[3], engine.to_string_lossy());
+        assert!(style_bert_onnx_command(&root, &engine, "torch")
+            .unwrap()
+            .is_none());
+        let acoustic_data = runtime.join("models/Elaina/Elaina_e100_s41000.onnx.data");
+        std::fs::remove_file(&acoustic_data).unwrap();
+        assert!(style_bert_onnx_command(&root, &engine, "auto")
+            .unwrap()
+            .is_none());
+        std::fs::write(acoustic_data, b"fixture").unwrap();
+        std::fs::remove_file(runtime.join("bert/model_fp16.onnx.data")).unwrap();
+        assert!(style_bert_onnx_command(&root, &engine, "auto")
+            .unwrap()
+            .is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

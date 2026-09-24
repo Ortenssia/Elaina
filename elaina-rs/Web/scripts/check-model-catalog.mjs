@@ -284,3 +284,90 @@ assert.equal(renderMedia().micActive, false);
 assert.equal(renderMedia().cameraOpen, false);
 assert.ok(mediaCalls.every((call) => typeof call !== "string"), "disabling active media must not send it to any model");
 console.log("Magic Circuit executable regressions passed: source isolation, grouped selection, optional routes, media guards/races, refresh, persistence payloads and rendering.");
+
+
+// Provider mutations must keep every persisted route, including optional backup
+// speech, consistent without mutating the previous settings snapshot.
+const providerEvents = [];
+const providerLoad = loader({ "../commandBus": { commandBus: {
+  renameProviderModels: async (from, to) => providerEvents.push(["rename", from, to]),
+  removeProviderModels: async (name) => providerEvents.push(["remove", name]),
+} } });
+const { useProviderSettings } = providerLoad("src/Service/settings/providerSettings.ts");
+for (const backup of [undefined, null, { provider: "Old", model: "voice", thinking_mode: "disabled" }]) {
+  const original = {
+    providers: { Old: oldConnection, Other: newConnection },
+    reason_primary: { provider: "Old", model: "reason" },
+    reason_backup: { provider: "Other", model: "backup" },
+    vision_primary: { provider: "", model: "" },
+    asr_primary: { provider: "Old", model: "listen" },
+    tts_primary: { provider: "Old", model: "speak" },
+    ...(backup === undefined ? {} : { tts_backup: backup }),
+  };
+  let settings = original;
+  const providerModel = () => useProviderSettings({
+    runtimeConfig: settings,
+    setRuntimeConfig: (update) => { settings = update(settings); },
+    showSystemNotice: (message) => assert.fail(message),
+    onCatalogChanged: async () => {}, confirmAction: async () => true,
+  });
+  providerModel().renameProvider("Old", "New");
+  assert.equal(settings.providers.New, oldConnection);
+  assert.equal(settings.providers.Old, undefined);
+  for (const key of ["reason_primary", "asr_primary", "tts_primary"]) {
+    assert.equal(settings[key].provider, "New");
+    assert.equal(original[key].provider, "Old");
+  }
+  assert.equal(settings.reason_backup, original.reason_backup);
+  assert.deepEqual(settings.tts_backup, backup ? { ...backup, provider: "New" } : backup);
+  await providerModel().deleteProvider("New");
+  for (const key of ["reason_primary", "asr_primary", "tts_primary"]) {
+    assert.equal(settings[key].provider, "");
+    assert.equal(settings[key].model, original[key].model);
+  }
+  assert.deepEqual(settings.tts_backup, backup ? { ...backup, provider: "" } : backup);
+  assert.equal(original.tts_backup, backup);
+  assert.equal(settings.reason_backup, original.reason_backup);
+}
+await tick();
+assert.deepEqual(providerEvents, Array.from({ length: 3 }, () => [["rename", "Old", "New"], ["remove", "New"]]).flat());
+
+// Arbitrary model names are classified solely by the backend capability list.
+const capabilityHarness = hookHarness();
+const capabilityEntry = {
+  ...newEntry,
+  models: [
+    { id: "arbitrary-a", capabilities: ["capability.text_generation"] },
+    { id: "arbitrary-b", capabilities: ["capability.vision_analysis"] },
+    { id: "arbitrary-c", capabilities: ["capability.speech_recognition"] },
+  ],
+};
+const capabilityLoad = loader({ react: capabilityHarness.api, "../commandBus": { commandBus: {
+  getModelCatalog: async () => ({ version: 1, providers: { Test: capabilityEntry } }),
+} } });
+const capabilitySettings = capabilityLoad("src/Service/settings/modelSettings.ts").useModelSettings;
+const capabilityConfig = {
+  providers: { Test: newConnection }, companion: {},
+  ...Object.fromEntries(["reason_primary", "reason_backup", "vision_primary", "asr_primary", "tts_primary"].map((key) => [key, { provider: "Test", model: "" }])),
+};
+const capabilityRender = () => capabilityHarness.render(() => capabilitySettings({
+  runtimeConfig: capabilityConfig, registeredProviders: [], setRuntimeConfig: () => {}, showSystemNotice: (message) => assert.fail(message),
+}));
+for (let i = 0; i < 50 && !capabilityRender().catalogEntryFor("Test"); i++) await tick();
+assert.ok(capabilityRender().catalogEntryFor("Test"));
+for (const [route, matching, label] of [
+  ["reason_primary", "arbitrary-a", "文本生成"], ["reason_backup", "arbitrary-a", "文本生成"],
+  ["vision_primary", "arbitrary-b", "视觉理解"], ["asr_primary", "arbitrary-c", "语音听写"],
+]) {
+  const current = capabilityRender();
+  const group = current.routeModelGroups(route).find((entry) => entry.provider === "Test");
+  assert.equal(group.models[0].id, matching);
+  assert.equal(group.models[0].warning, undefined);
+  assert.equal(current.routeModelOptions(route)[0], matching);
+  const warnings = current.routeModelWarnings(route);
+  assert.equal(warnings[matching], undefined);
+  for (const candidate of capabilityEntry.models.filter((entry) => entry.id !== matching)) {
+    assert.equal(warnings[candidate.id], `可能不支持${label}`);
+  }
+}
+console.log("provider rebinding and shared capability policy checks passed");

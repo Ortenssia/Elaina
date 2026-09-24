@@ -490,7 +490,7 @@ if (!files.packageJson.includes('"smoke:tts-provider"')) {
 }
 for (const behavior of [
   "cancelled_speech_emits_exactly_one_terminal_event",
-  "concurrent_weight_pairs_are_serialized_per_provider",
+  "concurrent_weight_pairs_are_serialized_per_endpoint",
   "cancelled_cache_publication_never_exposes_final_or_temporary_file",
   "legacy_tts_mode_is_ignored_and_not_written_back",
 ]) {

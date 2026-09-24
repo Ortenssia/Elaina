@@ -47,8 +47,8 @@ const modelSettings = read(
 if (modelSettings.includes("MODEL_PRESET_ALIASES") || modelSettings.includes("seedProviderPresets(")) {
   throw new Error("Settings must discover cloud models from the configured endpoint, never from provider-name presets");
 }
-if (!modelSettings.includes("isVisionCapableModel") || !modelSettings.includes("isAsrCapableModel")) {
-  throw new Error("vision and ASR model routes must use capability-specific predicates");
+if (!modelSettings.includes("model.capabilities.includes(required.id)")) {
+  throw new Error("model routes must use backend capabilities and the shared route metadata");
 }
 if (
   !modelSettings.includes("capability.vision_analysis") ||
@@ -76,9 +76,7 @@ for (const marker of ["CAPABILITY_RULES", "capability.vision_analysis", "capabil
     throw new Error(`model catalog must own capability classification (missing ${marker})`);
   }
 }
-if (/isVisionCapableModel\s*=\s*\(model: string\)/.test(modelSettings)) {
-  throw new Error("vision capability must not be inferred from raw model-name prefixes in the UI");
-}
+
 
 const configLoader = read("elaina-rs", "crates", "core", "src", "infra", "loader", "config.rs");
 if (!configLoader.includes('include_str!("defaults/setting.yaml")')) {

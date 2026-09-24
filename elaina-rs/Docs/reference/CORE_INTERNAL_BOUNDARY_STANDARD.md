@@ -117,7 +117,58 @@ Batch 2 completed:
   remains excluded from the debug artifact.
 - Commit: `refactor(speech): separate local TTS adapters and connection policy`.
 
-Batch 3 remains in progress.
+Batch 3 implementation plan: derive tab/route union types from canonical key
+lists, share provider route rebinding (including optional TTS backup), and reduce
+capability routing to one metadata owner. Exercise provider rename/delete with
+null/absent backup routes and capability warnings through the existing executable
+frontend harness. Remove touched-code Clippy findings without broad formatting.
+Rebuild Web and debug, run the full frontend build gates and focused Rust suites,
+then update this record, synchronize Startup, and commit.
+
+Batch 3 completed:
+
+- Tab and primary route types now derive from their canonical key lists. Provider
+  rename/delete share one immutable rebinding function that also handles optional
+  `tts_backup`; absent/null backups and unrelated routes retain their shape.
+- Collapsed three parallel capability maps into one route metadata table used by
+  model ordering and warnings. Backend capability lists remain authoritative.
+- Extended the executable frontend harness for rename/delete and arbitrary model
+  names across all capability routes. Updated the moved Rust test selector and
+  scoped the speech matrix to library tests. Removed four touched-code Clippy
+  findings without suppressing lints or changing unrelated files.
+- Verification: full `npm run build` (TypeScript, every configured Web gate and
+  production Vite assets), `cargo build -p elaina-tauri`, `cargo check --workspace`,
+  and `cargo clippy --workspace --all-targets` passed. Focused Rust executable
+  suites: settings 31, local providers 38, catalog 35, WAV 14, speech 54 passed
+  (172 total; one existing speech test ignored). Engine cancellation/terminal
+  event test also passed while running the extended speech matrix.
+- Real-run evidence: frontend production modules exercised provider mutations,
+  optional backups, immutable settings snapshots and capability ordering/warnings.
+  Rust tests exercised temporary settings and local HTTP fixture servers. Logs:
+  `%TEMP%/elaina-structure-final-*.log`, `%TEMP%/elaina-structure-web-build.log`.
+- Problems resolved: Node's direct TypeScript harness requires explicit `.ts`
+  runtime imports; corrected the new policy import and reran the full Web build.
+- Remaining verification limits: the extended TTS matrix stops at
+  `dialogue_interrupt_records_relationship_once_and_creates_one_cue` because
+  `ELAINA_DATABASE_URL` is not configured for PostgreSQL repository tests, before
+  exercising application behavior. This unrelated fixture was not changed and no
+  live database was used. Matrix log: `%TEMP%/elaina-structure-tts-matrix.log`.
+  Clippy remains warning-bearing (core lib 118, core tests 163 including duplicates,
+  Tauri 8); Vite retains mixed-import and bundle-size warnings. Actual voice engine
+  startup/audio quality and the combined uncommitted E5 work remain unverified.
+- Startup sync: final source/deployment SHA-256
+  `8CCD226D7695F4F7CD962121762A923313953337B90A4745572AFB6731CCB5ED` matches.
+  Rebuilt Web assets were synchronized to the main checkout; index SHA-256
+  `EDD5782E19C3AE20F73D1835B858620871F1DFB1E2A06884B9EA71986478C7A3` matches.
+- Final gate alignment: the release gate's matrix membership assertion still used
+  the old per-provider test name after the test moved to endpoint ownership.
+  Updated the exact selector to the renamed executable test; the release gate
+  passed on rerun. Production code/assets are unchanged by this correction.
+- Commit: `refactor(settings): consolidate route metadata and provider rebinding`.
+
+All three planned implementation batches are complete. This is a bounded cleanup
+of shared configuration/speech/settings ownership, not a claim that every legacy
+module or vendor engine has been normalized.
 
 Batch 2 implementation refinement: keep the existing managed-local-engine product
 contract. Service profiles will own default ports and HTTP request timeouts; typed

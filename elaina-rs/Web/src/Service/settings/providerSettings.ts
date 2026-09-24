@@ -1,9 +1,7 @@
 import { commandBus } from "../commandBus";
-import type { RouteKey } from "../settingsTypes";
+import { rebindProviderRoutes } from "./modelRoutePolicy";
 import type { ProviderConfig, RuntimeConfig } from "../tts";
 import type { NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
-
-const routeKeys: RouteKey[] = ["reason_primary", "reason_backup", "vision_primary", "asr_primary", "tts_primary"];
 
 interface UseProviderSettingsParams {
   runtimeConfig: RuntimeConfig | null;
@@ -66,13 +64,7 @@ export function useProviderSettings({
       const nextProviders = { ...current.providers };
       delete nextProviders[name];
 
-      const nextConfig = { ...current, providers: nextProviders };
-      for (const routeKey of routeKeys) {
-        if (nextConfig[routeKey]?.provider === name) {
-          nextConfig[routeKey] = { ...nextConfig[routeKey], provider: "" };
-        }
-      }
-      return nextConfig;
+      return rebindProviderRoutes({ ...current, providers: nextProviders }, name, "");
     });
     // Keep the persisted model catalog aligned with the provider list, so a
     // re-created provider does not inherit a stale model list.
@@ -94,13 +86,7 @@ export function useProviderSettings({
       delete nextProviders[oldName];
       nextProviders[newName] = config;
 
-      const nextConfig = { ...current, providers: nextProviders };
-      for (const routeKey of routeKeys) {
-        if (nextConfig[routeKey]?.provider === oldName) {
-          nextConfig[routeKey] = { ...nextConfig[routeKey], provider: newName };
-        }
-      }
-      return nextConfig;
+      return rebindProviderRoutes({ ...current, providers: nextProviders }, oldName, newName);
     });
     void commandBus.renameProviderModels(oldName, newName).then(onCatalogChanged).catch((err) => {
       showSystemNotice(`迁移 ${oldName} 的模型列表失败：${err}`, 5000);

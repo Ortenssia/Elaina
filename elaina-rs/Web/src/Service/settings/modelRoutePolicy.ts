@@ -1,3 +1,6 @@
+import { MODEL_ROUTE_KEYS } from "../settingsTypes.ts";
+import type { RuntimeConfig } from "../tts";
+
 export interface ProviderScopedModelRoute {
   provider: string;
   model?: string;
@@ -29,6 +32,24 @@ export const patchProviderScopedModelRoute = <T extends ProviderScopedModelRoute
   const suppliesStreamingTools = Object.prototype.hasOwnProperty.call(patch, "streaming_tools");
   if ((providerChanged || modelChanged) && !suppliesStreamingTools) {
     delete next.streaming_tools;
+  }
+  return next;
+};
+
+// Backup speech is optional in persisted settings and has no primary route UI.
+const PROVIDER_ROUTE_KEYS = [...MODEL_ROUTE_KEYS, "tts_backup"] as const;
+
+export const rebindProviderRoutes = (
+  current: RuntimeConfig,
+  oldProvider: string,
+  newProvider: string,
+): RuntimeConfig => {
+  const next = { ...current };
+  for (const key of PROVIDER_ROUTE_KEYS) {
+    const route = current[key];
+    if (route?.provider === oldProvider) {
+      next[key] = { ...route, provider: newProvider };
+    }
   }
   return next;
 };

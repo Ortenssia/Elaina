@@ -26,7 +26,7 @@ const rustBehaviorTests = [
   "latin_heavy_japanese_candidate_still_requires_rewrite",
   "rewritten_text_is_skipped_after_second_validation_failure",
   "standalone_synthesis_preflight_uses_shared_language_validator",
-  "concurrent_weight_pairs_are_serialized_per_provider",
+  "concurrent_weight_pairs_are_serialized_per_endpoint",
   "cancelled_cache_publication_never_exposes_final_or_temporary_file",
   "successful_cache_publication_atomically_exposes_complete_file",
   "legacy_tts_mode_is_ignored_and_not_written_back",
@@ -41,7 +41,7 @@ const rustBehaviorTests = [
 ];
 
 for (const testName of rustBehaviorTests) {
-  run("cargo", ["test", "-p", "elaina-core", testName], repoRoot);
+  run("cargo", ["test", "-p", "elaina-core", "--lib", testName], repoRoot);
 }
 run("node", ["scripts/check-speech-playback-lifecycle.mjs"], webRoot);
 

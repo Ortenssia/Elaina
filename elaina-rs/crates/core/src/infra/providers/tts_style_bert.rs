@@ -11,6 +11,12 @@ pub struct TtsStyleBert {
     descriptor: ProviderDescriptor,
 }
 
+impl Default for TtsStyleBert {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TtsStyleBert {
     pub fn new() -> Self {
         let descriptor = ProviderDescriptor {

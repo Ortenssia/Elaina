@@ -110,12 +110,12 @@ fn route_or_err(route: Option<ModelRoute>, name: &str) -> Result<ModelRoute> {
 pub(super) fn reject_stale_companion_rp(document: &serde_yaml::Value) -> Result<()> {
     let Some(companion) = document
         .as_mapping()
-        .and_then(|root| root.get(&serde_yaml::Value::String("companion".into())))
+        .and_then(|root| root.get(serde_yaml::Value::String("companion".into())))
         .and_then(serde_yaml::Value::as_mapping)
     else {
         return Ok(());
     };
-    if companion.contains_key(&serde_yaml::Value::String("rp".into())) {
+    if companion.contains_key(serde_yaml::Value::String("rp".into())) {
         return Err(crate::AppError::Config(
             "setting.yaml no longer accepts companion.rp; move that section to top-level roleplay"
                 .into(),
