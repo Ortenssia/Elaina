@@ -152,3 +152,49 @@ Relevant primary documentation: [ORT quantization](https://onnxruntime.ai/docs/p
 [FP16/mixed precision](https://onnxruntime.ai/docs/performance/model-optimizations/float16.html),
 [CUDA convolution options](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html),
 and [session threading](https://onnxruntime.ai/docs/performance/tune-performance/threading.html).
+
+## Spatial FP32 latency profile
+
+`spatial-fp32` builds on the pointwise graph and expands selected ungrouped,
+stride-one spatial convolutions into Pad/Slice/Concat/MatMul/Add operations.
+Weights remain FP32. Conversion arguments exclude the waveform decoder and
+optionally limit input channels, avoiding large temporary windows at audio resolution.
+The current candidate replaces 62 convolutions in the configured JP-Extra voice;
+this selection is specific to that model and must be measured for other voices.
+
+Prepare a separate graph; do not replace the pointwise or original exports:
+
+```powershell
+& $onnxPython -B "$scripts/convert_candidate.py" "$engine/onnx-runtime/pointwise/models/Elaina/Elaina_e100_s41000.onnx" "$engine/onnx-runtime/spatial/models/Elaina/Elaina_e100_s41000.onnx" --mode fp32-spatial --exclude-prefix /dec/
+& $onnxPython -B "$scripts/test_latency.py"
+```
+
+Benchmark the actual service configuration with `experiment.py`, using separate
+output directories and `--production-profile pointwise-fp32` versus
+`--production-profile spatial-fp32`. Use at least five rounds per process; repeat
+in reverse order. Run `compare_experiments.py` for each pair and inspect every
+command's exit status. Profiling and session interception are separate experiments,
+not production timing evidence.
+
+```powershell
+& $onnxPython -B "$scripts/smoke_http.py" --engine-root $engine --output "$evidence/spatial-http" --profile spatial-fp32
+& $onnxPython -B "$scripts/accept_latency.py" --engine-root $engine --profile spatial-fp32 --comparison "$evidence/spatial-after/comparison.json" --confirmation "$evidence/spatial-after-reverse/comparison.json" --http-smoke "$evidence/spatial-http/http-smoke.json"
+```
+
+Spatial acceptance requires matching deterministic waveforms in both independent
+process pairs, at least 10% faster short/middle warm medians, and long latency and
+resident/committed peaks within 2% of the pointwise reference. The existing
+pointwise acceptance criteria are unchanged. Synthesis and cold initialization
+are separate metrics; a warm speedup does not establish faster startup.
+The spatial profile also lets idle ORT workers sleep instead of spinning; the
+pointwise profile retains its previous thread policy. Both retain two intra-op
+threads, the original arena reclamation and bounded CUDA workspace.
+
+Only acceptance writes `onnx-runtime/spatial-validated.json`. With `auto`, complete
+and validated spatial assets take priority; missing or invalid spatial evidence
+falls back to the validated pointwise graph, then the original graph. The health
+endpoint reports the selected profile. For rollback set
+`ELAINA_ONNX_PROFILE=pointwise-fp32` (previous optimization) or `baseline`
+(original ONNX), or rename only the spatial marker and restart. The explicit
+`spatial-fp32` override permits candidate HTTP testing before acceptance.
+No global CUDA settings, model weights, voice controls or live routes are changed.

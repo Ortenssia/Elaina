@@ -7,6 +7,148 @@
 > tested runtime policy. Memory measurement and option-cost work remain open.
 > Cleanup evidence: [Documentation Governance](./DOCUMENTATION_GOVERNANCE_PLAN.md#update-record-retired-documentation-and-configuration-2026-09-24).
 
+## Model Runtime Performance Follow-up (2026-09-24)
+
+Status: implemented, validated and locally accepted; an already running voice
+service loads the new adapter/profile on its next restart.
+
+Scope and evidence:
+- Profile the currently validated local ONNX voice, separating cold imports/load,
+  text processing, GPU inference, first synthesis and warm synthesis. The dialogue
+  model is a remote provider; do not claim its server inference can be accelerated
+  by local GPU changes. Provider clients already persist from bootstrap.
+- Optimize only measured overhead with a bounded project-owned adapter/tooling
+  change. Preserve model weights, synthesis controls, dictionary behavior and
+  language/voice contracts. Keep original engines and explicit rollback available.
+- Preserve the user's unrelated local E5 work and character-template deletions
+  by implementing in an isolated clean worktree. Do not change live route settings.
+
+Affected surfaces and compatibility:
+- Project-owned `scripts/tts_onnx` runtime, measurements/tests and this record.
+  No vendored engine edits, model downloads, global environment or dependency
+  changes. Derive all paths from explicit engine/output arguments.
+- Validate against the installed Windows CUDA runtime. Preserve existing explicit
+  CUDA requirements and report unsupported or unvalidated platforms accurately.
+
+Verification and real-run plan:
+1. Profile current production inference; select a candidate only after identifying
+   material overhead. Run fresh-process paired measurements in both orders.
+2. Compare deterministic waveforms/sample rates/frame counts, first/warm timings
+   and resident/committed peaks. Reject changes with no dependable benefit.
+3. Run focused behavioral tests and real CUDA HTTP smoke without audio playback.
+   Rebuild Debug, sync/hash the repository Startup artifact and run a hidden
+   lifecycle smoke. Record evidence and limitations before committing.
+
+Risks/rollback: concurrent GPU activity and file caches affect measurements;
+profiling overhead is not a clean timing baseline. Numerical parity does not
+establish listening acceptance. Revert this scoped commit to restore the previous
+adapter; original graphs and the existing baseline/torch routes remain available.
+
+Candidate refinement before implementation:
+- Profiling attributes 11.53 of 12.04 synthesis seconds to ORT runs (10.35 acoustic,
+  1.18 BERT across fifteen utterances). Host preprocessing is not the main target.
+- Single-thread and non-spinning experiments have small/mixed gains. Bounded
+  HEURISTIC convolution increases peak resident RAM by approximately 12%, so it
+  is rejected. Test a separate FP32 graph using padded/sliced input windows and
+  MatMul for eligible constant, ungrouped 1D convolutions. Preserve the original
+  graph and require dynamic-shape mathematical tests plus real waveform/memory
+  checks; this candidate must not become selected merely because it executes.
+- The full spatial rewrite regressed medium/long latency and private commit;
+  exclude the waveform decoder by a conversion argument. The remaining 62
+  convolutions passed 36 deterministic waveform comparisons in forward/reverse
+  trials. Short/middle warm latency improves consistently; long latency is near
+  unchanged. Integrate a separately gated `spatial-fp32` profile, preserving
+  pointwise rollback and its original acceptance criteria. Its acceptance must
+  require >=10% lower short/middle medians, no >2% long-latency or memory increase,
+  fifteen matching waveforms in each of two independent process comparisons,
+  and real CUDA HTTP validation. Cold loading may cost an extra second; report
+  this tradeoff explicitly and make no universal long-text speed claim.
+- Production confirmation exposed long-text variation with 62 rewrites and lost
+  much of the short/middle benefit when expansion was restricted to <=256 input
+  channels (32 rewrites). Neither was enabled. The final candidate combines the
+  62-rewrite graph with sleeping idle ORT workers, and uses thirteen rounds per
+  fresh production process in both orders. Acceptance thresholds remain unchanged;
+  the previous pointwise marker and graph remain the default until acceptance.
+
+Implementation and results:
+- Added a parameterized offline spatial-convolution converter with prefix and
+  input-width filters. Selected 62 non-decoder rewrites over the already validated
+  pointwise graph. No quantization, TF32, voice controls or original assets changed.
+- Added a shared profile registry for runtime/measurement/acceptance tooling.
+  `spatial-fp32` disables idle worker spinning while keeping two intra-op threads,
+  bounded CUDA workspace and existing arena reclamation. A separate marker gates
+  auto selection; absent/invalid evidence or missing assets retain pointwise,
+  then baseline. Both explicit rollback modes remain available.
+- `accept_latency.py` requires independent confirmation for the new profile and
+  retains the prior pointwise gate. It accepted both final process pairs and real
+  HTTP evidence, recording graph/weight hashes in `spatial-validated.json`.
+
+Final production-path measurements (Windows RTX 4070 Laptop, other GPU activity
+preserved; thirteen rounds of three lengths per fresh process, round zero excluded
+from warm medians):
+
+| Metric | Pointwise FP32 | Spatial FP32 | Change |
+|---|---:|---:|---:|
+| Warm 17-character median, pair 1 | 0.5072 s | 0.3559 s | 29.8% lower |
+| Warm 51-character median, pair 1 | 0.6749 s | 0.5897 s | 12.6% lower |
+| Warm 92-character median, pair 1 | 0.9659 s | 0.9407 s | 2.6% lower |
+| Warm 17-character median, reverse pair | 0.4759 s | 0.3266 s | 31.4% lower |
+| Warm 51-character median, reverse pair | 0.6612 s | 0.5419 s | 18.0% lower |
+| Warm 92-character median, reverse pair | 0.9210 s | 0.8927 s | 3.1% lower |
+| Peak working set, pair 1 / reverse | 1075.78 / 1074.84 MiB | 1055.34 / 1056.62 MiB | 18.22-20.44 MiB lower |
+| Peak private commit, pair 1 / reverse | 4804.46 / 4817.14 MiB | 4815.82 / 4822.42 MiB | 5.28-11.36 MiB higher (<0.3%) |
+| Cold model/runtime load, pair 1 / reverse | 9.50 / 8.42 s | 11.19 / 10.26 s | 1.69-1.84 s slower |
+
+- All 78 deterministic waveform comparisons matched sample rates and frame counts;
+  minimum correlation 0.9999999995 and SNR 90.13 dB. First synthesis was
+  1.038/0.997 s before and 1.206/1.001 s after. This is a warm synthesis gain,
+  particularly for short speech, not a startup or remote dialogue-model speedup.
+- Final evidence: `Data/Runtime/tts_latency/sep24_nospin_before`,
+  `sep24_nospin_after`, `sep24_nospin_before_reverse`, and
+  `sep24_nospin_after_reverse`, each with `result.json` and WAVs. Both candidate
+  directories contain `comparison.json`. The graph SHA-256 is
+  `D0F484EC7035549A874B194E2D786AAA9E19FACE64D0B31A648B340BB96D8479`;
+  weights SHA-256 is
+  `98EF5A729BD0A792A95B89EBC7CD521D59EDCEDA26DC416281DA3FF8977D4805`.
+
+Verification and deployment:
+- `test_latency.py`: 8 behavioral tests passed, including 24 dynamic convolution
+  comparisons, padding/dilation/bias, shared/overridable weights, exclusions,
+  acceptance regression rejection and automatic fallback. All 14 Python files
+  parsed; changed Markdown local links and `git diff --check` passed.
+- Explicit spatial HTTP smoke passed with real CUDA, valid 44.1 kHz mono WAV,
+  repeated synthesis and invalid-parameter rejection; no torch import. Evidence:
+  `sep24_http_spatial/http-smoke.json` (0.360/0.344 s requests; functional evidence,
+  not a paired HTTP speed claim).
+- An existing application instance became active during final verification. A subsequent
+  auto-mode smoke hit the upstream shared pronunciation-dictionary file lock.
+  Retried successfully with an isolated dictionary copy in a temporary engine
+  view, junctions to the same package/model assets, and the unchanged HTTP harness.
+  Health confirmed both automatic acoustic and BERT session selection were
+  `spatial-fp32`, CUDA-first, no torch. Evidence:
+  `sep24_http_auto_isolated/http-smoke.json`; the temporary root is recorded in
+  `sep24_isolated_engine_path.txt`. No running user process was stopped.
+- `cargo build -p elaina-tauri` passed (Debug, 16.61 s). The repository Startup
+  executable is already byte-identical to the build: 44,584,960 bytes, SHA-256
+  `4A46C7CD015A08FF8C7690750FF8FB0E5BCA1CF1AC534DCD35CDCCAA1D6C8AD7`.
+  Copying was blocked by the user's running process, but no replacement is needed
+  because only Python inference/tooling changed. The hidden duplicate shell probe
+  exited normally at the single-instance guard; a fresh 30-second shell lifecycle
+  was therefore not verified. Real provider execution above verifies the changed
+  functional path. Startup evidence: `sep24_startup/result.json`.
+- Existing local E5/character edits remain outside this commit. No live routing
+  settings, release binary, OS-login Startup, dependencies or global CUDA settings
+  were changed. The running service picks up the new Python adapter at restart.
+
+Remaining limits: longer texts and other GPUs/voices need their own measurements;
+concurrent GPU load affects timings. Cold start is modestly slower and private
+commit slightly higher, despite lower resident peak. Listening quality is not
+verified by silent numerical tests. The upstream shared dictionary prevents two
+non-isolated voice servers from starting concurrently on Windows; this existing
+limitation was not changed as part of inference optimization.
+
+Commit name: `perf(tts): accelerate short speech with validated FP32 spatial graphs`.
+
 ## ONNX Synthesis Latency And Precision Work (2026-09-21)
 
 Status: implemented and verified; user requests lower synthesis time and experiments

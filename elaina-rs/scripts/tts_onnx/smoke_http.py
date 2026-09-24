@@ -14,13 +14,14 @@ import wave
 from pathlib import Path
 
 import psutil
+from runtime import PROFILE_CHOICES
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--profile", choices=("auto", "baseline", "pointwise-fp32"))
+    parser.add_argument("--profile", choices=PROFILE_CHOICES)
     parser.add_argument("--text", default="こんにちは。音声の確認をしています。")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)

@@ -10,7 +10,7 @@ import numpy as np
 import psutil
 from scipy.io import wavfile
 
-from runtime import OnnxVoice, configure
+from runtime import LATENCY_PROFILES, OnnxVoice, configure
 
 TEXTS = [
     "こんにちは。今日はいい天気ですね。",
@@ -31,6 +31,8 @@ def main():
     parser.add_argument("--engine-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument("--no-spinning", action="store_true",
+                        help="Let idle ORT workers sleep instead of competing with CUDA dispatch")
     parser.add_argument("--optimization", choices=("disable", "basic", "extended", "all"), default="disable")
     parser.add_argument("--bert", type=Path)
     parser.add_argument("--acoustic", type=Path)
@@ -44,13 +46,13 @@ def main():
     parser.add_argument("--pad-nc1d", action="store_true")
     parser.add_argument("--tf32", action="store_true")
     parser.add_argument("--acoustic-only-tuning", action="store_true")
-    parser.add_argument("--production-profile", choices=("baseline", "pointwise-fp32"),
+    parser.add_argument("--production-profile", choices=("baseline", *LATENCY_PROFILES),
                         help="Use the actual service configuration without session interception")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     # The experiment's explicit overrides must remain independent of production selection.
     os.environ["ELAINA_ONNX_PROFILE"] = args.production_profile or "baseline"
-    if args.production_profile and (args.bert or args.acoustic or args.profile):
+    if args.production_profile and (args.bert or args.acoustic or args.profile or args.no_spinning):
         parser.error("Production mode cannot override graphs or enable experiment profiling")
     configure(args.engine_root)
     import onnxruntime as ort
@@ -71,6 +73,8 @@ def main():
             if self.component == "acoustic" or not args.acoustic_only_tuning:
                 options.intra_op_num_threads = args.threads
                 options.graph_optimization_level = levels[args.optimization]
+                if args.no_spinning:
+                    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
             if self.component == "acoustic" and args.no_acoustic_arena:
                 options.enable_cpu_mem_arena = False
             providers = [(name, dict(settings,
@@ -124,6 +128,8 @@ def main():
               "active_profile": voice.active_profile, "session_profile": voice.session_profile,
               "bert_threads": voice.bert.get_session_options().intra_op_num_threads,
               "acoustic_threads": model.onnx_session.get_session_options().intra_op_num_threads,
+              "acoustic_spinning": model.onnx_session.get_session_options().get_session_config_entry(
+                  "session.intra_op.allow_spinning") if voice.active_profile == "spatial-fp32" else None,
               "torch_imported": "torch" in sys.modules, **usage()}
     (args.output / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     assert not report["torch_imported"]

@@ -51,6 +51,72 @@ def convert_pointwise(model):
     return model
 
 
+def convert_spatial(model, exclude_prefixes=(), max_input_channels=None):
+    """Expand constant ungrouped 1D convolutions into FP32 windows and MatMul."""
+    import numpy as np
+    weights = {value.name: value for value in model.graph.initializer}
+    overridable = {value.name for value in model.graph.input}
+    nodes, added, count = [], [], 0
+    for node in model.graph.node:
+        attrs = {attr.name: onnx.helper.get_attribute_value(attr) for attr in node.attribute}
+        weight = weights.get(node.input[1]) if node.op_type == "Conv" and not node.domain else None
+        eligible = (weight is not None and len(weight.dims) == 3
+                    and weight.data_type == onnx.TensorProto.FLOAT
+                    and not node.name.startswith(tuple(exclude_prefixes))
+                    and (max_input_channels is None or weight.dims[1] <= max_input_channels)
+                    and weight.dims[-1] > 1 and weight.name not in overridable
+                    and attrs.get("group", 1) == 1 and attrs.get("strides", [1]) == [1]
+                    and attrs.get("auto_pad", b"NOTSET") in (b"NOTSET", b"VALID")
+                    and (len(node.input) < 3 or (node.input[2] in weights and node.input[2] not in overridable)))
+        if not eligible:
+            nodes.append(node)
+            continue
+        prefix = f"elaina_spatial_{count}"
+        def constant(suffix, value):
+            name = prefix + suffix
+            added.append(onnx.numpy_helper.from_array(np.asarray(value), name))
+            return name
+        def operation(kind, inputs, suffix):
+            name = prefix + suffix
+            nodes.append(onnx.helper.make_node(kind, inputs, [name], name=name))
+            return name
+        pads = attrs.get("pads", [0, 0])
+        source = node.input[0]
+        if any(pads):
+            source = operation("Pad", [source, constant("_pads", np.array(
+                [0, 0, pads[0], 0, 0, pads[1]], dtype=np.int64))], "_padded")
+        kernel = weight.dims[-1]
+        dilation = attrs.get("dilations", [1])[0]
+        axis = constant("_axis", np.array([2], dtype=np.int64))
+        windows = []
+        for index in range(kernel):
+            start = constant(f"_start{index}", np.array([index * dilation], dtype=np.int64))
+            end = constant(f"_end{index}", np.array(
+                [-(kernel - 1 - index) * dilation if index < kernel - 1 else np.iinfo(np.int64).max],
+                dtype=np.int64))
+            windows.append(operation("Slice", [source, start, end, axis], f"_window{index}"))
+        stacked = prefix + "_windows"
+        nodes.append(onnx.helper.make_node("Concat", windows, [stacked], axis=1, name=stacked))
+        matrix = onnx.numpy_helper.to_array(weight).transpose(0, 2, 1).reshape(weight.dims[0], -1).copy()
+        matrix_name = constant("_weight", matrix)
+        output = node.output[0] if len(node.input) < 3 else prefix + "_matmul"
+        nodes.append(onnx.helper.make_node("MatMul", [matrix_name, stacked], [output], name=prefix + "_MatMul"))
+        if len(node.input) >= 3:
+            bias = constant("_bias", onnx.numpy_helper.to_array(weights[node.input[2]]).reshape(-1, 1))
+            nodes.append(onnx.helper.make_node("Add", [output, bias], list(node.output), name=prefix + "_Add"))
+        count += 1
+    if not count:
+        raise ValueError("No eligible spatial convolutions")
+    del model.graph.node[:]
+    model.graph.node.extend(nodes)
+    used = {name for node in nodes for name in node.input} | {v.name for v in model.graph.output}
+    retained = [value for value in model.graph.initializer if value.name in used]
+    del model.graph.initializer[:]
+    model.graph.initializer.extend(retained + added)
+    print(json.dumps({"spatial_convolutions_replaced": count}), flush=True)
+    return model
+
+
 def convert_decoder(model):
     """Convert an extracted decoder, avoiding FP16 round trips outside it."""
     from onnxruntime.transformers.float16 import convert_float_to_float16
@@ -99,8 +165,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--mode", choices=("fp16", "fp16-decoder", "fp32-matmul", "int8"), required=True)
+    parser.add_argument("--mode", choices=("fp16", "fp16-decoder", "fp32-matmul", "fp32-spatial", "int8"), required=True)
+    parser.add_argument("--exclude-prefix", action="append", default=[],
+                        help="Skip node-name prefixes in fp32-spatial mode; repeatable")
+    parser.add_argument("--max-input-channels", type=int,
+                        help="Bound the expanded input width in fp32-spatial mode")
     args = parser.parse_args()
+    if (args.exclude_prefix or args.max_input_channels is not None) and args.mode != "fp32-spatial":
+        parser.error("Spatial filters require fp32-spatial mode")
+    if args.max_input_channels is not None and args.max_input_channels < 1:
+        parser.error("--max-input-channels must be positive")
     if args.destination.exists() or args.destination.with_name(args.destination.name + ".data").exists():
         raise FileExistsError(args.destination)
     args.destination.parent.mkdir(parents=True, exist_ok=True)
@@ -125,6 +199,8 @@ def main():
             model = convert_decoder(model)
         elif args.mode == "fp32-matmul":
             model = convert_pointwise(model)
+        elif args.mode == "fp32-spatial":
+            model = convert_spatial(model, args.exclude_prefix, args.max_input_channels)
         else:
             model = convert_float_to_float16(model, keep_io_types=True)
         # Conversion can append I/O casts after their consumers (acoustic graph).
@@ -134,6 +210,8 @@ def main():
                         size_threshold=1024)
     onnx.checker.check_model(str(args.destination))
     record = {"source_sha256": digest(args.source), "mode": args.mode,
+              "exclude_prefixes": args.exclude_prefix,
+              "max_input_channels": args.max_input_channels,
               "destination": str(args.destination.resolve())}
     args.destination.with_suffix(".json").write_text(json.dumps(record, indent=2))
     print(json.dumps(record), flush=True)

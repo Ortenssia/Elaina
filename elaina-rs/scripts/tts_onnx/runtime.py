@@ -5,11 +5,17 @@ import sys
 from pathlib import Path
 
 _dll_directories = []
+LATENCY_PROFILES = {
+    "spatial-fp32": ("spatial", "spatial-validated.json"),
+    "pointwise-fp32": ("pointwise", "latency-validated.json"),
+}
+PROFILE_CHOICES = ("auto", "baseline", *LATENCY_PROFILES)
 
 
-def latency_record(engine):
+def latency_record(engine, profile="pointwise-fp32"):
     try:
-        record = json.loads((Path(engine) / "onnx-runtime/latency-validated.json").read_text(encoding="utf-8"))
+        marker = LATENCY_PROFILES[profile][1]
+        record = json.loads((Path(engine) / "onnx-runtime" / marker).read_text(encoding="utf-8"))
         identity = record.get("validated_model") if isinstance(record, dict) else None
         parts = identity.split("/") if isinstance(identity, str) else []
         if len(parts) != 2 or any(p in ("", ".", "..") or "\\" in p or ":" in p for p in parts):
@@ -19,12 +25,14 @@ def latency_record(engine):
         return {}
 
 
-def optimized_session_options():
+def optimized_session_options(profile="pointwise-fp32"):
     import onnxruntime as ort
     options = ort.SessionOptions()
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     options.intra_op_num_threads = 2
     options.log_severity_level = 3
+    if profile == "spatial-fp32":
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return options
 
 
@@ -34,23 +42,25 @@ def acoustic_graph(engine, identity, mode=None):
     if len(parts) != 2 or any(p in ("", ".", "..") or "\\" in p or ":" in p for p in parts):
         raise ValueError("Expected a model identity in directory/checkpoint form")
     mode = mode if mode is not None else os.environ.get("ELAINA_ONNX_PROFILE", "auto")
-    if mode not in ("auto", "baseline", "pointwise-fp32"):
-        raise ValueError("ELAINA_ONNX_PROFILE must be auto, baseline, or pointwise-fp32")
+    if mode not in PROFILE_CHOICES:
+        raise ValueError("ELAINA_ONNX_PROFILE must be one of " + ", ".join(PROFILE_CHOICES))
     root = Path(engine) / "onnx-runtime"
     baseline = root / "models" / (identity + ".onnx")
-    optimized = root / "pointwise/models" / (identity + ".onnx")
-    ready = optimized.is_file() and optimized.with_name(optimized.name + ".data").is_file()
-    if mode == "auto":
-        record = latency_record(engine)
-        approved = (record.get("schema") == 1 and record.get("profile") == "pointwise-fp32"
+    if mode == "baseline":
+        return baseline, mode
+    profiles = LATENCY_PROFILES if mode == "auto" else (mode,)
+    for profile in profiles:
+        optimized = root / LATENCY_PROFILES[profile][0] / "models" / (identity + ".onnx")
+        ready = optimized.is_file() and optimized.with_name(optimized.name + ".data").is_file()
+        record = latency_record(engine, profile)
+        approved = (record.get("schema") == 1 and record.get("profile") == profile
                     and record.get("latency_verified") is True
                     and record.get("waveform_verified") is True
                     and record.get("validated_model") == identity)
-        mode = "pointwise-fp32" if approved and ready else "baseline"
-    if mode == "pointwise-fp32":
-        if not ready:
-            raise RuntimeError("Pointwise FP32 graph/data missing; prepare the candidate or select baseline")
-        return optimized, mode
+        if ready and (approved or mode != "auto"):
+            return optimized, profile
+        if mode != "auto":
+            raise RuntimeError(f"{profile} graph/data missing; prepare the candidate or select baseline")
     return baseline, "baseline"
 
 
@@ -121,12 +131,18 @@ class OnnxVoice:
             Languages.JP, str(self.engine / "bert/deberta-v2-large-japanese-char-wwm")
         )
         mode = os.environ.get("ELAINA_ONNX_PROFILE", "auto")
-        identity = latency_record(self.engine).get("validated_model", "__unvalidated__/__unvalidated__")
-        if not isinstance(identity, str) or len(identity.split("/")) != 2:
-            identity = "__unvalidated__/__unvalidated__"
-        self.session_profile = ("pointwise-fp32" if mode == "pointwise-fp32"
-                                else acoustic_graph(self.engine, identity, mode)[1])
-        if self.session_profile == "pointwise-fp32":
+        if mode not in PROFILE_CHOICES:
+            raise ValueError("ELAINA_ONNX_PROFILE must be one of " + ", ".join(PROFILE_CHOICES))
+        self.session_profile = "baseline" if mode == "auto" else mode
+        if mode == "auto":
+            for profile in LATENCY_PROFILES:
+                identity = latency_record(self.engine, profile).get("validated_model")
+                if identity:
+                    selected = acoustic_graph(self.engine, identity, mode)[1]
+                    if selected != "baseline":
+                        self.session_profile = selected
+                        break
+        if self.session_profile in LATENCY_PROFILES:
             import onnxruntime as ort
             # The bundled upstream API does not accept SessionOptions. Register
             # the prepared session in its existing language cache so all feature
@@ -135,7 +151,7 @@ class OnnxVoice:
             cache = getattr(onnx_bert_models, "__loaded_models", None)
             if not isinstance(cache, dict) or Languages.JP in cache:
                 raise RuntimeError("Incompatible or already initialized upstream BERT cache; select baseline")
-            options = optimized_session_options()
+            options = optimized_session_options(self.session_profile)
             options.enable_cpu_mem_arena = False
             cache[Languages.JP] = ort.InferenceSession(
                 str(self.engine / "onnx-runtime/bert/model_fp16.onnx"),
@@ -171,9 +187,9 @@ class OnnxVoice:
         assets = self.engine / "model_assets" / parts[0]
         model = TTSModel(graph, assets / "config.json", assets / "style_vectors.npy",
                          device="cuda", onnx_providers=self.providers)
-        if profile == "pointwise-fp32":
+        if profile in LATENCY_PROFILES:
             import onnxruntime as ort
-            options = optimized_session_options()
+            options = optimized_session_options(profile)
             # Retain upstream CPU/GPU arena reclamation and bounded CUDA workspace.
             model.onnx_session = ort.InferenceSession(str(graph), sess_options=options,
                                                      providers=self.providers)
