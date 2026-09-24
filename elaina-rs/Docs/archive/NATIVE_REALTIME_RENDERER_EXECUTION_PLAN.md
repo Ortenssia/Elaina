@@ -1,5 +1,8 @@
 # Cross-Platform Native Realtime Renderer Execution Plan
 
+> Archived on 2026-09-24. This record preserves past implementation evidence;
+> use [current engineering guidance](../README.md) for active work.
+
 > **Archived on 2026-06-15.** Superseded by `web_canvas` as the single active
 > renderer path. The native_wgpu backend was shelved after a line-by-line
 > comparison showed it offered no perceptible visual gain over the Web Canvas
@@ -13,19 +16,16 @@
 > edits persisted to config but did not drive the running native window), so the
 > native path never reached a usable integrated state.
 >
-> The native crates (`render-protocol`, `render-bundle`, `renderer`,
-> `renderer-app`), the `native-renderer` cargo feature, the `CUTOVER_ACCEPTED`
-> gate, and all Web-side native gating remain in-tree unchanged. They are kept
-> as a verified technical exploration (transparent wgpu windowing, sprite
-> pipeline, supervised restart) behind `#[cfg(feature = "native-renderer")]` and
-> the runtime `companion.renderer_backend` config gate. To reactivate: set
-> `renderer_backend: native_wgpu` and rebuild the renderer binary. See the
-> archival result record at the end of this document.
+> **Retired on 2026-08-09.** The native crates, Cargo feature, supervisor,
+> protocol/layout adapters and runtime selector were removed in
+> [Obsolete Generation Retirement](./OBSOLETE_GENERATION_RETIREMENT_PLAN.md).
+> Web Canvas is the only supported renderer. Historical reactivation commands
+> below no longer apply; restoring the experiment requires Git history.
 >
 > The historical Slice/Wave records below are preserved as-is and remain
 > accurate evidence of what was implemented.
 
-**Status**: Active implementation. The native realtime production path (transparent window,
+**Historical status (2026-06-15)**: Active implementation. The native realtime production path (transparent window,
 GPU sprite compositor, versioned protocol routing, supervised restart with snapshot replay,
 renderer-local hit testing/input/drag, native bubble rasterization, segmented WAV playback,
 procedural motion, and the incremental speech runtime) is implemented and verified by

@@ -52,6 +52,18 @@ release truth.
 - [WARDROBE_HOT_SWITCH_AND_PREVIEW_FIX_PLAN.md](./WARDROBE_HOT_SWITCH_AND_PREVIEW_FIX_PLAN.md)
 - [WARDROBE_SWITCH_FIX_AND_DEPENDENCY_BOOTSTRAP_PLAN.md](./WARDROBE_SWITCH_FIX_AND_DEPENDENCY_BOOTSTRAP_PLAN.md)
 
+## Retired Implementations And Completed Cleanup
+
+- [Native renderer experiment](./NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md)
+- [Obsolete generation retirement](./OBSOLETE_GENERATION_RETIREMENT_PLAN.md)
+- [Legacy chat runner removal](./LEGACY_CHAT_RUNNER_REMOVAL_PLAN.md)
+- [SQLite dialogue retrieval optimization](./SQLITE_DIALOGUE_RETRIEVAL_PERFORMANCE_PLAN.md)
+- [Active workspace default members](./ACTIVE_WORKSPACE_DEFAULT_MEMBERS_PLAN.md)
+- [Core service boundary closure](./CORE_SERVICE_BOUNDARY_CLOSURE_PLAN.md)
+- [TTS provider contract ownership](./CORE_TTS_PROVIDER_CONTRACT_OWNERSHIP_PLAN.md)
+- [Windows Startup stray-copy cleanup](./WINDOWS_STARTUP_STRAY_COPY_CLEANUP_PLAN.md)
+- [Legacy Conda environment recovery snapshot](./LEGACY_CONDA_ENVIRONMENT_RECOVERY.md)
+
 ## Archive Rules
 
 - Do not use archived plans as current requirements without reopening them in

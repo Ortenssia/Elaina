@@ -15,6 +15,116 @@ Keep the engineering documentation usable as a daily work guide:
 - no top-level document unless it is an entry point, status file, or release
   checklist.
 
+## Update Record: Retired Documentation And Configuration (2026-09-24)
+
+Status: complete.
+
+Scope and evidence:
+
+- Remove the unconsumed legacy `Config/app.yaml`, `Config/modes.yaml`, and
+  `Config/routing.yaml`. Tracked-source searches find no application readers;
+  the memory-performance plan already identifies routing/degradation as dead
+  configuration. Preserve local `Config/setting.yaml`, `.env`, dialogue prompts,
+  character assets, engine settings, and ongoing E5 work.
+- Remove the empty legacy `Web/tailwind.config.js` only after confirming the
+  maintained Vite/CSS entry points do not load it; compare built CSS with the
+  existing artifact. Keep active Python tooling configuration in `pyproject.toml`.
+- Move completed/retired renderer, Python-runner, SQLite, workspace-selection,
+  service-boundary, TTS-contract and Windows-startup records into `archive/`.
+  Preserve evidence, rebase relative links, and update inbound references.
+- Archive the obsolete root Conda recovery snapshot. Provide current configuration
+  ownership guidance and point readers to maintained engine setup/dependency
+  entry points without reviving the deleted Python app or unused voice engines.
+- Remove retired programs from the active status index and explicitly distinguish
+  historical baseline results from current scoped verification.
+
+Affected surfaces: tracked legacy configuration, Web build configuration, root
+and workspace documentation, documentation indexes and this planning record.
+No command/schema/runtime setting or persisted user-data migration is intended.
+Paths remain repository-relative; no new platform-specific runtime paths.
+
+Verification: repository-local Markdown target/link audit before and after moves;
+retired-path/config-reader searches; `git diff --check`; planning guard; full
+`npm --prefix Web run build`; CSS artifact comparison; current config-loader
+executable tests and Debug build in the isolated clean checkout. Run the release
+and configuration gates, then synchronize the accepted Debug artifact to the
+repository-root Startup directory if rebuilt. Never use the OS login Startup.
+
+Real-run method: executable loader regressions use temporary settings/VFS fixtures;
+frontend gates execute production policy modules. No live settings, providers,
+database, environments or models will be modified.
+
+Rollback/risk: recover retired files through Git history; archived plans are
+historical evidence, not current operating instructions. External scripts outside
+this repository might still refer to unused files and require explicit migration.
+Keep active plans with unfinished product work. Document all observed verification
+limits and commit the completed cleanup before starting unrelated work.
+
+Implementation refinement: the release gate currently requires the obsolete
+literal `417 passed, 7 ignored` in the active README. Replace that count assertion
+with a contract requiring the maintained test command and a link to the status
+page's verification records. Keep historical test results in the dated status
+section. Validate the gate with positive and negative fixture cases before the
+full frontend rebuild. This avoids forcing future docs to repeat stale totals.
+
+Results:
+
+- Deleted the three unconsumed runtime YAML files and empty legacy Tailwind
+  configuration. No application reader or build import refers to those paths.
+  Active local settings, environment secrets, dialogue prompts and Python tooling
+  configuration were retained.
+- Archived nine historical records (eight completed/retired program records plus
+  the obsolete Conda recovery snapshot), with archive banners and updated inbound
+  links. Corrected the native renderer reactivation claim and removed its row from
+  the active-program list. Kept open memory/performance work in `programs/` and
+  recorded the unused degradation configuration's retirement explicitly.
+- Added `Config/README.md` and linked it from maintained entry points. Corrected
+  active TTS engine names, the stale V7 proposal-only status and undated test totals.
+- The release gate now requires a maintained test command linked to verification
+  records instead of requiring a frozen test count. One positive and three negative
+  executable fixture cases passed against the actual gate assertion.
+
+Verification and real-run results:
+
+- Markdown target audit: 129 maintained/history/config documents and 218 local
+  links, zero missing targets after archive/rebase. The baseline had 128 documents
+  and 182 local links, also with zero missing targets. Archived source-code paths
+  in historical prose remain evidence of the old tree, not current API links.
+- Retired configuration-reader scan: zero code references across maintained
+  tracked Rust/TypeScript/Python/JS/shell/JSON/TOML files. Active YAML settings and
+  dialogue prompts retain their existing loaders.
+- Full `npm --prefix Web run build`: passed, including release, configuration,
+  model-catalog, speech and dependency-boundary gates. CSS SHA-256 before/after:
+  `9A7DE566D598591A5AC2A42EE0BA9A2DACE55B9AE60B3AEB4BD66E09E0AE1D0C`.
+  Output CSS and frontend asset names are unchanged after removing the unused file.
+- `cargo test -p elaina-core --lib infra::loader::config -- --test-threads=1`:
+  31 passed, covering temporary native/VFS settings, scoped updates and policy
+  round trips. `cargo build -p elaina-tauri`: Debug passed.
+- `git diff --check`, release gate and staged planning guard: passed.
+- Logs: `%TEMP%/elaina-doc-config-cleanup-{web,config-tests,build}.log`.
+
+Problems and limits:
+
+- The first Web build exposed the stale release assertion requiring the old
+  `417 passed, 7 ignored` text. Updated its contract and reran the full build.
+- Vite retains existing mixed-import and bundle-size warnings. No live engine,
+  production database, visual/audio acceptance or E5 integration was exercised;
+  this change does not alter application Rust/TypeScript behavior.
+- External scripts outside the tracked repository are not covered by the reader
+  scan; Git history retains deleted configuration if an external consumer needs
+  migration. Historical absolute paths in archived recovery notes are explicitly
+  marked non-operational.
+
+Startup sync:
+
+- Debug only, 44,584,960 bytes. Source and repository Startup SHA-256 match:
+  `4A46C7CD015A08FF8C7690750FF8FB0E5BCA1CF1AC534DCD35CDCCAA1D6C8AD7`.
+- Frontend CSS/JS assets are unchanged. No OS login Startup directory was touched.
+  The isolated build excludes the user's pre-existing uncommitted E5 changes.
+
+Commit: `chore(docs): archive retired plans and remove unused configuration`.
+
+
 ## Update Record: Background-Silent Functional Verification
 
 Status: complete.

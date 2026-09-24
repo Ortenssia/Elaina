@@ -50,13 +50,18 @@ Run commands from `elaina-rs/` unless noted otherwise.
 
 ```bash
 cargo check --workspace
-cargo test -p elaina-core        # 417 passed, 7 ignored
+cargo test -p elaina-core        # Repository tests require ELAINA_DATABASE_URL
 cargo test --workspace
 npm --prefix Web run check:protocol
 npm --prefix Web run check:window-shell
 npm --prefix Web run check:release-gate
 npm --prefix Web run build
 ```
+
+Test counts depend on the checkout and configured services. Consult the
+[verification records](Docs/OBJECT_ARCHITECTURE_STATUS.md#verification-records)
+for dated scope, results and limitations rather than treating old totals as a
+current acceptance result.
 
 The release gate intentionally checks both code and documentation markers. When
 changing architecture, protocol, readiness, Lumos, Linux compatibility, or

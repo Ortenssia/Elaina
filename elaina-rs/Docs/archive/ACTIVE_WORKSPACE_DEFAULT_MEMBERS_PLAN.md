@@ -1,5 +1,10 @@
 # Active Workspace Default Members Plan
 
+> Archived on 2026-09-24. This record preserves past implementation evidence;
+> use [current engineering guidance](../README.md) for active work.
+> The four native-renderer crates described below were subsequently removed;
+> the maintained workspace now contains only Core and Tauri.
+
 Status: complete
 
 ## Scope

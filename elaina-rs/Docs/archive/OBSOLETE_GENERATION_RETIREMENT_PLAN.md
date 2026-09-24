@@ -1,5 +1,8 @@
 # Obsolete Generation Retirement Plan
 
+> Archived on 2026-09-24. This record preserves past implementation evidence;
+> use [current engineering guidance](../README.md) for active work.
+
 Date: 2026-08-09
 
 Status: **Complete**.

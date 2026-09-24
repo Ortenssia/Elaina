@@ -8,9 +8,16 @@ This page records current release-relevant truth. Historical version-by-version
 notes are preserved in
 [OBJECT_ARCHITECTURE_STATUS_HISTORY.md](./archive/OBJECT_ARCHITECTURE_STATUS_HISTORY.md).
 
-## Verified Baseline
+## Verification Records
 
-Latest full project-health verification: 2026-06-15.
+The full-project snapshots below are historical, beginning on 2026-06-15; their
+counts and artifact hashes do not describe the current checkout. Recent scoped
+configuration, provider and settings verification is recorded in
+[Structure and Configuration Refactoring](./reference/CORE_INTERNAL_BOUNDARY_STANDARD.md#structure-and-configuration-refactoring-2026-09-24).
+Documentation/configuration retirement is recorded in
+[Documentation Governance](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md#update-record-retired-documentation-and-configuration-2026-09-24).
+
+### Historical Full-Project Baselines (2026-06-15 and V6.1)
 
 - `npm run build`: passed, including protocol, window-shell, speech lifecycle,
   release, Linux compatibility, and core-boundary gates.
@@ -76,15 +83,15 @@ Latest full project-health verification: 2026-06-15.
   productization, pairing/event transport, and external social-channel smoke.
 - **[V7 Agent Runtime](./programs/V7_AGENT_RUNTIME_PLAN.md)** — parallel platform
   track for unified agent loop, new capabilities (execute_command, execute_code,
-  write_file, agent_memory), task planning, and sub-agent delegation. Proposed,
-  not yet implemented.
+  write_file, agent_memory), task planning, and sub-agent delegation. The shared
+  agent runtime is active; the plan records implementation and follow-on work.
 
 ### Speech And Multimodal
 
 - The active TTS contract uses explicit provider/model identity, activation
   probes, synthesis validation, turn correlation, and late-result rejection.
 - Current supported product engines are tracked by their formal IDs:
-  `Style-Bert-VITS2-JPEXTRA`, `GPT-SoVITS-V2ProPlus`, and `GPT-SoVITS-V4`.
+  `Style-Bert-VITS2-JPEXTRA` and `GPT-SoVITS-V2ProPlus`.
 - TTS desktop acceptance remains open where native UI interaction or live
   provider availability was blocked.
 - ASR uses explicit transcript fields and routes completed transcription
@@ -111,10 +118,9 @@ Latest full project-health verification: 2026-06-15.
 | [GPT_SOVITS_SPEECH_GENERATION_PIPELINE_REPAIR_PLAN.md](./programs/GPT_SOVITS_SPEECH_GENERATION_PIPELINE_REPAIR_PLAN.md) | Complete remaining multilingual GPT-SoVITS phases. |
 | [MOBILE_APP_CONTROL_PLANE_PLAN.md](./programs/MOBILE_APP_CONTROL_PLANE_PLAN.md) | Build pairing, event transport, and a dedicated mobile client. |
 | [MOVE_INTIMACY_MOOD_TO_COMPANION_TAB_PLAN.md](./programs/MOVE_INTIMACY_MOOD_TO_COMPANION_TAB_PLAN.md) | Pending UI relocation. |
-| [MEMORY_FOOTPRINT_AND_PERFORMANCE_PLAN.md](./programs/MEMORY_FOOTPRINT_AND_PERFORMANCE_PLAN.md) | Reduce the default resident footprint and implement or remove the declared degradation policy. |
+| [MEMORY_FOOTPRINT_AND_PERFORMANCE_PLAN.md](./programs/MEMORY_FOOTPRINT_AND_PERFORMANCE_PLAN.md) | Reduce the default resident footprint and finish measured resource/cost controls; unused legacy degradation configuration has been removed. |
 | [MODEL_CATALOG_SYNC_PLAN.md](./programs/MODEL_CATALOG_SYNC_PLAN.md) | One persisted provider model catalog shared by the Providers and Models surfaces. |
 | [PSD_EXPRESSION_ANIMATION_PLAN.md](./programs/PSD_EXPRESSION_ANIMATION_PLAN.md) | Improve expression and idle animation for the active PSD-based Web Canvas renderer. |
-| [NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md](./programs/NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md) | **Retired on 2026-08-09.** The archived experiment remains as historical evidence, but its four crates, native process supervisor, protocol/layout adapters, feature gates, scripts, and runtime selector have been removed. Web Canvas is the sole renderer. Restoration now requires Git history rather than a configuration switch. |
 | [SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./programs/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) | Continue settings information architecture and product polish. |
 | [SOCIAL_ACCOUNT_AGENT_PLAN.md](./programs/SOCIAL_ACCOUNT_AGENT_PLAN.md) | Complete external QQ/social credential smoke and productization. |
 | [TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md](./programs/TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md) | Own the still-open end-to-end TTS acceptance matrix. |
@@ -131,6 +137,10 @@ Latest full project-health verification: 2026-06-15.
 - Linux packaged artifact and launch verification remain incomplete.
 
 ## Historical Records
+
+- [Native renderer experiment](./archive/NATIVE_REALTIME_RENDERER_EXECUTION_PLAN.md)
+  and [generation retirement](./archive/OBSOLETE_GENERATION_RETIREMENT_PLAN.md)
+  preserve the shelved work and its removal; Web Canvas is the sole renderer.
 
 - [OBJECT_ARCHITECTURE_STATUS_HISTORY.md](./archive/OBJECT_ARCHITECTURE_STATUS_HISTORY.md)
   preserves the previous long-form status chronology.

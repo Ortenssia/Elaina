@@ -1,5 +1,8 @@
 # Windows Startup Stray Copy Cleanup Plan
 
+> Archived on 2026-09-24. This record preserves past implementation evidence;
+> use [current engineering guidance](../README.md) for active work.
+
 ## Status
 
 Completed on 2026-06-13.

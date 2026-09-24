@@ -1,5 +1,12 @@
 # Conda & Python 虚拟环境恢复文档
 
+> Archived on 2026-09-24. This record preserves past implementation evidence;
+> use [current engineering guidance](../README.md) for active work.
+> The Python application and several listed engines have been retired.
+> The absolute paths, package counts and freeze-file locations below are a
+> historical snapshot, not recovery commands for the current installation.
+> See [current configuration ownership](../../../Config/README.md).
+
 > 本文档用于在备份前删除 `.conda/` 和 `Voice/Engines/*/venv/` 后，原样恢复所有 Python 环境。
 > 生成日期: 2026-06-04
 

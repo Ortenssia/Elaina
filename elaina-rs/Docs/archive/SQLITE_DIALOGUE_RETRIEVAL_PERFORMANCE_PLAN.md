@@ -1,5 +1,9 @@
 # SQLite Dialogue Retrieval Performance Plan
 
+> Archived on 2026-09-24. This record preserves past implementation evidence;
+> use [current engineering guidance](../README.md) for active work.
+> SQLite dialogue persistence has been replaced by native PostgreSQL.
+
 Status: complete
 
 ## Scope

@@ -1,5 +1,12 @@
 # Memory Footprint And Performance Mode Plan
 
+> Configuration retirement update (2026-09-24): the unconsumed
+> `Config/routing.yaml` degradation declaration has been removed. Its thresholds
+> never controlled the current runtime. Earlier observations and Phase 3 options
+> below are historical; future adaptive degradation requires a new implemented,
+> tested runtime policy. Memory measurement and option-cost work remain open.
+> Cleanup evidence: [Documentation Governance](./DOCUMENTATION_GOVERNANCE_PLAN.md#update-record-retired-documentation-and-configuration-2026-09-24).
+
 ## ONNX Synthesis Latency And Precision Work (2026-09-21)
 
 Status: implemented and verified; user requests lower synthesis time and experiments

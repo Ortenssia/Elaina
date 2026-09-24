@@ -142,6 +142,9 @@ On first launch the app auto-generates `Config/setting.yaml` with `${ENV_VAR}` r
 
 首次启动时自动生成 `Config/setting.yaml`（使用 `${ENV_VAR}` 引用 `.env`），无需手动编辑配置文件。
 
+See [configuration ownership](Config/README.md) for active settings, prompt templates
+and engine configuration. 各类配置的维护位置见[配置目录说明](Config/README.md)。
+
 ### 3. Install Frontend / 安装前端依赖
 
 ```bash

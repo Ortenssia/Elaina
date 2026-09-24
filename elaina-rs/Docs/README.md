@@ -16,6 +16,7 @@ This directory is organized to keep daily engineering guidance small:
 | [OBJECT_ARCHITECTURE_STATUS.md](./OBJECT_ARCHITECTURE_STATUS.md) | Current version, verified gates, completed transitions, and release-relevant status. |
 | [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md) | Release preparation checklist. |
 | [archive/](./archive/) | Historical plans, release evidence, and obsolete migration notes. |
+| [Configuration ownership](../../Config/README.md) | Active local settings, versioned defaults, prompt templates, and engine configuration. |
 
 The authoritative active-program list is maintained in
 [OBJECT_ARCHITECTURE_STATUS.md#active-programs](./OBJECT_ARCHITECTURE_STATUS.md#active-programs).

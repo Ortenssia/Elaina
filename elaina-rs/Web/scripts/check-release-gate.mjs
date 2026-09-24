@@ -244,8 +244,12 @@ if (!files.roadmapDoc.includes("object-architecture-v4.4.0")) {
   violations.push("v4 roadmap must track object-architecture-v4.4.0");
 }
 
-if (!files.readme.includes("417 passed, 7 ignored") || !files.statusDoc.includes("417 passed, 7 ignored")) {
-  violations.push("release docs must record the current elaina-core test count (417 passed, 7 ignored)");
+if (
+  !files.readme.includes("cargo test -p elaina-core") ||
+  !files.readme.includes("Docs/OBJECT_ARCHITECTURE_STATUS.md#verification-records") ||
+  !files.statusDoc.includes("## Verification Records")
+) {
+  violations.push("release docs must link the maintained test command to dated verification records");
 }
 
 if (!files.readme.includes("linux_compatibility") || !files.statusDoc.includes("linux_compatibility")) {

@@ -25,7 +25,7 @@ after official release.
 Documents read:
 - `Docs/ENGINEERING_GUIDE.md` — plan-before-implement, portable paths, small commits
 - `Docs/reference/BACKEND_PROTOCOL.md` — protocol command flow
-- `docs/recovery-conda-venv.md` — conda environment structure, pip freeze backup
+- [legacy Conda recovery snapshot](./LEGACY_CONDA_ENVIRONMENT_RECOVERY.md) — conda environment structure, pip freeze backup
 - `crates/tauri/tauri.conf.json` — bundle configuration, asset protocol scope
 
 ## Scope
