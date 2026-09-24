@@ -99,9 +99,9 @@ export interface VoiceRuntimeModeSection {
   status: VoiceRuntimeModeStatus | null;
   busy: boolean;
   error: string | null;
-  refresh: () => Promise<void>;
-  save: (mode: VoiceRuntimeMode) => Promise<void>;
-  restart: () => Promise<void>;
+  refresh: (service: string) => Promise<void>;
+  save: (mode: VoiceRuntimeMode, service: string) => Promise<void>;
+  restart: (service: string) => Promise<void>;
 }
 
 // ── Memory Section ──────────────────────────────────────────────────

@@ -6,6 +6,7 @@ export const LOCAL_TTS_PROVIDERS = [
 export type VoiceRuntimeMode = "balanced" | "performance";
 
 export interface VoiceRuntimeModeStatus {
+  service: string;
   available: boolean;
   unavailable_reason: string | null;
   policy: {

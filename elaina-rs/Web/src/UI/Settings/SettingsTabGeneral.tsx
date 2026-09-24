@@ -13,6 +13,7 @@ import {
   normalizeTtsProvider,
   normalizeMascotRenderScale,
   ttsProviderLookupKeys,
+  ttsServiceIdForProvider,
   type RuntimeConfig,
   type ModelRoute,
   type ProviderConfig,
@@ -1035,8 +1036,9 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                       );
                     })}
                     {group.routes.some(([key]) => key === "tts_primary")
-                      && normalizeTtsProvider(ttsDraft.provider) === "Style-Bert-VITS2-JPEXTRA"
-                      && <VoiceRuntimeModeSettings settings={voiceRuntimeMode} serviceBusy={ttsServiceBusy} />}
+                      && (normalizeTtsProvider(ttsDraft.provider) === "Style-Bert-VITS2-JPEXTRA" || isGptSovitsProvider(ttsDraft.provider))
+                      && <VoiceRuntimeModeSettings settings={voiceRuntimeMode} serviceBusy={ttsServiceBusy}
+                        service={ttsServiceIdForProvider(ttsDraft.provider)} />}
                   </div>
                 </section>
               ))}

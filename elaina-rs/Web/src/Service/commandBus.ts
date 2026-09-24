@@ -1716,11 +1716,11 @@ export const commandBus = {
   getTtsServiceStatus: () =>
     dispatchProtocolPayload<TtsServiceStatus[]>("service.tts", "speech_service_status", {}),
 
-  getVoiceRuntimeMode: () =>
-    dispatchProtocolPayload<VoiceRuntimeModeStatus>("service.tts", "speech_runtime_mode_read", {}),
+  getVoiceRuntimeMode: (service = "style-bert-vits2-jpextra") =>
+    dispatchProtocolPayload<VoiceRuntimeModeStatus>("service.tts", "speech_runtime_mode_read", { service }),
 
-  setVoiceRuntimeMode: (mode: VoiceRuntimeMode) =>
-    dispatchProtocolPayload<VoiceRuntimeModeStatus>("service.tts", "speech_runtime_mode_set", { mode }),
+  setVoiceRuntimeMode: (mode: VoiceRuntimeMode, service = "style-bert-vits2-jpextra") =>
+    dispatchProtocolPayload<VoiceRuntimeModeStatus>("service.tts", "speech_runtime_mode_set", { mode, service }),
 
   getTtsProviderMatrix: () =>
     dispatchProtocolPayload<TtsProviderMatrixEntry[]>("service.tts", "speech_provider_matrix", {}),

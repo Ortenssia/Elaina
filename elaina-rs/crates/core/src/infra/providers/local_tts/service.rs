@@ -233,6 +233,49 @@ pub(super) fn style_bert_onnx_command(
     )))
 }
 
+/// Project-owned adapter; the bundled API remains the portable fallback.
+pub(super) fn gpt_sovits_command(
+    project_root: &std::path::Path,
+    engine_dir: &std::path::Path,
+    mode: &str,
+    upstream_args: Vec<String>,
+) -> std::result::Result<Vec<String>, String> {
+    if mode == "original" {
+        return Ok(upstream_args);
+    }
+    if !matches!(mode, "auto" | "cached") {
+        return Err("ELAINA_GPT_SOVITS_RUNTIME must be auto, cached, or original".into());
+    }
+    let adapter = project_root.join("elaina-rs/scripts/tts_gpt_sovits/server.py");
+    let ready = [
+        "server.py",
+        "runtime.py",
+        "mode.py",
+        "decoder.py",
+        "graph_decoder.py",
+    ]
+    .iter()
+    .all(|name| adapter.with_file_name(name).is_file());
+    if !ready {
+        return if mode == "auto" {
+            Ok(upstream_args)
+        } else {
+            Err(
+                "GPT-SoVITS speaker-cache adapter is missing; select original or restore scripts"
+                    .into(),
+            )
+        };
+    }
+    let mut args = vec![
+        "-B".into(),
+        adapter.to_string_lossy().into_owned(),
+        "--engine-root".into(),
+        engine_dir.to_string_lossy().into_owned(),
+    ];
+    args.extend(upstream_args.into_iter().skip(1));
+    Ok(args)
+}
+
 pub fn get_manifest(
     spec: &TtsServiceSpec,
 ) -> std::result::Result<crate::infra::supervisor::ExternalServiceManifest, String> {
@@ -303,6 +346,9 @@ pub fn get_manifest(
             args.extend(["--port".to_string(), spec.port.to_string()]);
             tracing::info!("Using validated ONNX CUDA voice runtime (FP32)");
         }
+    } else if spec.id == "gpt-sovits-v2proplus" {
+        let mode = std::env::var("ELAINA_GPT_SOVITS_RUNTIME").unwrap_or_else(|_| "auto".into());
+        args = gpt_sovits_command(&project_root, &engine_dir, &mode, args)?;
     }
 
     Ok(crate::infra::supervisor::ExternalServiceManifest {
@@ -328,7 +374,58 @@ pub fn get_manifest(
 
 #[cfg(test)]
 mod tests {
-    use super::{get_python_executable, style_bert_onnx_command, PythonEnv, TTS_SERVICES};
+    use super::{
+        get_python_executable, gpt_sovits_command, style_bert_onnx_command, PythonEnv, TTS_SERVICES,
+    };
+
+    #[test]
+    fn gpt_adapter_preserves_api_arguments_and_original_fallback() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina-gpt-adapter-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = root.join("voice engine");
+        let original: Vec<String> = ["api_v2.py", "-c", "config path.yaml", "-p", "19880"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            gpt_sovits_command(&root, &engine, "auto", original.clone()).unwrap(),
+            original
+        );
+        assert!(gpt_sovits_command(&root, &engine, "cached", original.clone()).is_err());
+        assert!(gpt_sovits_command(&root, &engine, "typo", original.clone()).is_err());
+        let adapter = root.join("elaina-rs/scripts/tts_gpt_sovits/server.py");
+        std::fs::create_dir_all(adapter.parent().unwrap()).unwrap();
+        std::fs::write(&adapter, b"fixture").unwrap();
+        assert_eq!(
+            gpt_sovits_command(&root, &engine, "auto", original.clone()).unwrap(),
+            original
+        );
+        for name in ["runtime.py", "mode.py", "decoder.py", "graph_decoder.py"] {
+            std::fs::write(adapter.with_file_name(name), b"fixture").unwrap();
+        }
+        let args = gpt_sovits_command(&root, &engine, "auto", original.clone()).unwrap();
+        assert_eq!(
+            &args[..4],
+            &[
+                "-B",
+                &adapter.to_string_lossy(),
+                "--engine-root",
+                &engine.to_string_lossy()
+            ]
+        );
+        assert_eq!(args[4..], original[1..]);
+        assert_eq!(
+            gpt_sovits_command(&root, &engine, "original", original.clone()).unwrap(),
+            original
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn style_bert_uses_single_process_pyopenjtalk_startup() {

@@ -967,17 +967,22 @@ impl TtsService {
 
     pub async fn voice_runtime_mode(
         &self,
+        service: &str,
         mode: Option<VoiceRuntimeMode>,
     ) -> Result<VoiceRuntimeModeStatus> {
         // Serialize settings writes with engine activation, but do not interrupt
         // synthesis. The separate restart command uses the speech usage gate.
         let _settings = self.activation_lock.lock().await;
-        let mut status =
-            runtime_mode::settings(&crate::infra::loader::paths::get_project_root(), mode).await?;
+        let mut status = runtime_mode::settings(
+            &crate::infra::loader::paths::get_project_root(),
+            service,
+            mode,
+        )
+        .await?;
         status.restart_available = self.is_enabled()
             && self
                 .supervisor
-                .status(STYLE_BERT_SERVICE)
+                .status(&status.service)
                 .ok()
                 .and_then(|service| service.pid)
                 .is_some();
@@ -1293,7 +1298,10 @@ impl CommandHandler for TtsService {
                     serde_json::to_value(self.get_tts_service_status())?
                 }
                 CommandKind::SpeechRuntimeModeRead => {
-                    serde_json::to_value(self.voice_runtime_mode(None).await?)?
+                    let service = command.payload["service"]
+                        .as_str()
+                        .unwrap_or(STYLE_BERT_SERVICE);
+                    serde_json::to_value(self.voice_runtime_mode(service, None).await?)?
                 }
                 CommandKind::SpeechRuntimeModeSet => {
                     let mode =
@@ -1303,7 +1311,10 @@ impl CommandHandler for TtsService {
                                     "mode must be balanced or performance".into(),
                                 )
                             })?;
-                    serde_json::to_value(self.voice_runtime_mode(Some(mode)).await?)?
+                    let service = command.payload["service"]
+                        .as_str()
+                        .unwrap_or(STYLE_BERT_SERVICE);
+                    serde_json::to_value(self.voice_runtime_mode(service, Some(mode)).await?)?
                 }
                 CommandKind::SpeechProviderMatrix => {
                     serde_json::to_value(self.get_tts_provider_matrix().await)?

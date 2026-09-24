@@ -9,6 +9,166 @@
 
 ## Model Runtime Performance Follow-up (2026-09-24)
 
+### GPT-SoVITS Warm Runtime Optimization (2026-09-25)
+
+Status: implemented and locally accepted. Balanced remains the saved default;
+validated CUDA graph performance mode is selectable for GPT-SoVITS in application settings.
+
+User follow-up: peripheral caching is insufficient; continue into the dominant
+autoregressive decoder before completing this update. Investigate compiled
+execution of its existing operations first (the upstream scripted-class decorator
+still returns a Python class, and converting its instance fails on an inferred
+`num_heads: Tensor` type). Candidate code must remain project-owned, retain
+weights/operator order/sampling, support original fallback and be tested for
+dynamic sequence lengths and model reload/device/precision changes. Compare
+semantic-token/PCM equality as well as warm end-to-end speed. CUDA graphs/static
+KV storage are alternatives only if simpler compiled dispatch is insufficient;
+any substantial memory tradeoff still requires the two-mode settings contract.
+
+Scope: measure the installed v2ProPlus CUDA pipeline with its existing weights,
+precision, reference audio, sampling and speed. Optimize repeated inference work
+only after comparing warm latency and deterministic outputs. Candidate surfaces
+are reference-speaker feature reuse, CPU dispatch/thread overhead and request
+cleanup. Keep adapters and reproducible probes in project-owned scripts; preserve
+the vendored engine and unrelated E5/character/configuration changes. If an option
+requires significant retained memory, expose it through application settings in
+the existing two-mode contract rather than silently changing that tradeoff.
+
+Compatibility and rollback: derive paths from engine/project roots and arguments.
+Limit adaptations to supported upstream interfaces; preserve the original API
+route as an explicit rollback. Invalidate cached data when its tensor/model/device
+or precision changes; bound retained entries. Do not alter training or sampling.
+
+Verification plan: isolated copied inference configuration, short/middle/long
+Japanese requests, stage timings, fresh-process/reverse-order warm comparisons,
+PCM agreement and memory measurements. Add focused cache/adapter tests and actual
+HTTP synthesis using a test-owned port/process. Run affected Rust tests/checks,
+Debug build and background-silent executable verification, then sync repository
+Startup. Do not stop existing services or claim audible quality from WAV checks.
+
+Preliminary speaker-cache implementation and measurements:
+- Added a project-owned GPT-SoVITS API adapter. It reuses deterministic speaker
+  embeddings only in eval/no-grad execution. Weak audio references and an eight-entry
+  LRU limit prevent retired audio from accumulating. Input mutation/layout,
+  all model parameters/buffers, model identity and precision participate in
+  invalidation. Returned tensors cannot modify the stored result. Versionless
+  inference tensors and unsupported interfaces retain original computation.
+- The service manifest selects the adapter when its files are present. Explicit
+  `ELAINA_GPT_SOVITS_RUNTIME=original` restores the bundled API; `auto` falls back
+  when scripts are missing and `cached` reports missing scripts. Existing config,
+  bind/port arguments, supervision and idle shutdown are preserved.
+- The initial candidate retained only the small bounded feature cache. The final
+  implementation adds the bounded CUDA graph mode described below. Full-GC
+  scheduling and the existing PyTorch thread policy remain unchanged; a one-thread
+  experiment did not establish a runtime benefit.
+- RTX 4070 Laptop, Torch 2.7.1+cu118, existing CUDA/FP16 v2ProPlus e20/e12 weights,
+  Japanese reference, seed 1234, unchanged sampling and speed. Two processes ran
+  seven/nine rounds; round zero was excluded. First process alternated profile
+  blocks, second interleaved each text in alternating/reversed profile order.
+  Other system activity was preserved. These are local measurements, not a
+  universal throughput guarantee.
+
+| Warm median | Original, trial 1 / 2 | Cached, trial 1 / 2 | Reduction |
+|---|---:|---:|---:|
+| Short | 1.3101 / 1.2226 s | 1.1925 / 1.1229 s | 9.0% / 8.2% |
+| Middle | 2.6478 / 2.6336 s | 2.6313 / 2.4781 s | 0.6% / 5.9% |
+| Long | 5.0250 / 5.0543 s | 4.8150 / 4.5756 s | 4.2% / 9.5% |
+
+- Speaker work alone decreased about 90%: short 99-103 ms to 9-10 ms,
+  middle 159-164 ms to 14-16 ms, long 312-316 ms to 27-29 ms. Sequential semantic
+  token generation remains the dominant cost. The middle-text end-to-end gain
+  was weak in trial one; do not report a stable large speedup.
+- All 42 warm PCM pairs were byte-identical with equal sample rates/frame counts.
+  Peak CUDA allocated memory during warm requests decreased about 80 MiB because
+  speaker-network activations were skipped; this is not total driver VRAM usage.
+  Process RSS was essentially equal within each interleaved trial (about
+  1815 / 1827 MiB). Evidence: `Data/Runtime/tts_latency/gpt_paired`,
+  `gpt_paired_reverse`, and `gpt_comparison.json`.
+- Five real-tensor Python tests passed: exact reuse/result isolation, input and
+  model mutation, LRU/lifetime, grad/training bypass and versionless tensor bypass.
+  Whole-workspace `cargo fmt --check` reports pre-existing unrelated formatting;
+  the edited Rust file passes its own rustfmt check. No unrelated formatting was
+  applied.
+
+Final CUDA graph implementation and acceptance:
+- Performance mode preallocates one single-batch KV buffer with 1024 positions
+  and replays the existing decoder operator sequence as a CUDA graph. It avoids
+  repeated KV concatenation and per-operator Python/GPU dispatch. It preserves
+  weights, existing FP16 precision, sampling, speed and request format. The graph
+  first compares its actual output with the original decoder before use.
+- Batches, unsupported shapes and capacity overflow use the original decoder.
+  Capture/self-check failures release the graph and report balanced fallback.
+  Model reload/device/precision changes rebuild or disable the adapter. A real
+  HTTP test changed GPT e20 to unvalidated e15 (balanced) and restored e20
+  (performance), verifying that state is not retained across incompatible models.
+- A local acceptance marker binds model/upstream source hashes, adapter sources,
+  Torch version, CUDA device and capacity. Acceptance requires two paired runs,
+  at least four warm rounds at each length, exact PCM agreement, >=20% lower
+  median latency at every length, bounded RSS increase and real HTTP parity.
+  Tensor-math identity is checked against benchmarks; the complete current API
+  and mode-policy identity is checked against HTTP evidence. Adapter Python files
+  use LF so checkout line endings do not invalidate source fingerprints.
+- `gpt-runtime/runtime-settings.json` stores the engine's mode independently from
+  Style-Bert. The existing settings card now follows either selected voice engine
+  under Magic Circuit / speech synthesis. Read/save/restart commands carry the
+  service ID; omitted IDs retain the old Style-Bert contract. Latest-request
+  handling and service-tagged results prevent stale state after A/B/A switches.
+  `ELAINA_GPT_SOVITS_MODE` is an explicit startup override; original-runtime
+  rollback remains available. No model/provider preference was changed.
+
+Final warm medians, two fresh interleaved runs of seven rounds each, round zero
+excluded. Run 1 used Neutral / seed 1234 / speed 1.0; the reverse-order run used
+Gentle / seed 42 / speed 1.05. Other system activity remained running.
+
+| Text | Original, run 1 / 2 | Performance, run 1 / 2 | Reduction |
+|---|---:|---:|---:|
+| Short | 1.3396 / 1.3940 s | 0.7230 / 0.7032 s | 46.0% / 49.6% |
+| Middle | 2.9151 / 3.0075 s | 1.2145 / 1.1752 s | 58.3% / 60.9% |
+| Long | 5.9065 / 5.8977 s | 2.2101 / 2.1431 s | 62.6% / 63.7% |
+
+- All 36 final warm waveform pairs and six original/API graph pairs were
+  byte-identical PCM with matching frames/sample rates. Evidence directories:
+  `gpt_graph_final`, `gpt_graph_final_reverse`, `gpt_http_original_verified`,
+  `gpt_http_graph_verified`, and `gpt_http_saved_performance` under
+  `Data/Runtime/tts_latency`. The last test used a saved performance setting in a
+  disposable engine fixture, without a mode override or validation bypass.
+- Separate fresh-process memory probes (`gpt_memory_speaker-cache`,
+  `gpt_memory_graph`, `gpt_memory_comparison.json`) measured balanced vs performance:
+  CUDA reserved 1452 -> 1528 MiB (+76); peak CUDA allocated 1416.93 -> 1473.06 MiB;
+  peak RSS 1817.03 -> 1827.89 MiB (+10.86); private commit 4771.60 -> 4882.76 MiB.
+  These are process/allocator measurements, not total driver VRAM. Cold graph
+  creation is deliberately outside the warm latency claim.
+- Twelve Python tests passed across real tensors, mode policy and installed
+  upstream CUDA decoder comparisons, including dynamic lengths, reset, overflow,
+  batch fallback and injected capture failure. Forty local-TTS Rust tests passed;
+  the manual real-selector fixture test also passed, persisting performance and
+  balanced through the actual backend subprocess. The first asset-dependent Rust
+  run lacked ignored character assets in the isolated worktree; rerunning with
+  `ELAINA_ROOT` pointing to the project assets passed all forty.
+- Frontend TypeScript/build and all gates passed. The model-catalog executable
+  harness additionally checks per-engine save/restart, A/B/A completion order and
+  stale-status rendering. Workspace check and Debug Tauri build passed. Existing
+  Vite bundle/import warnings remain; no foreground UI or listening assessment
+  was performed. Initial HTTP verification caught a qualified-module mismatch in
+  the adapter hook; it was fixed and the production route was rerun successfully.
+- Concurrent E5 commit `6af05f5` was incorporated before the final Debug build.
+  User template deletions were preserved; engine inference-config SHA256 remained
+  `B7C182F2C61AB41E5298DBE2EAF2387DEF7D8F7D2A71351DAFFBE0F0E66AB33F`.
+- Repository Startup synchronized from `target/settings-mode/debug/elaina-tauri.exe`:
+  44,911,616 bytes, SHA256
+  `1F418CCC1F9D7C3EE8726BDD5276C7B2BE3C0EB55AB61481B1E7A8C046EF52BB`.
+  The exact deployed artifact completed bootstrap and entered low-memory sleep
+  during a 32.6-second hidden `--dev-mode --low-memory-sleep` observation. Only the
+  test-owned process tree was stopped. Its expected disabled-TTS warning is not
+  voice inference evidence; the owned HTTP tests above provide that evidence.
+
+Remaining limits: results cover the installed GPU/runtime and v2ProPlus e20/e12
+weights. Other combinations require validation; graph capacity overflow and
+larger batches preserve correctness through original decoding. Balanced is still
+the user's saved default. Audible quality and pixel layout are unverified.
+
+Commit name: `perf(tts): accelerate GPT-SoVITS with validated CUDA graphs`.
+
 ### Balanced And Throughput Modes (2026-09-24)
 
 Status: implemented and locally accepted. Balanced remains the saved default;

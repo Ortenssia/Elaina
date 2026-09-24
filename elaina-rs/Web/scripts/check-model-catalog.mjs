@@ -371,3 +371,49 @@ for (const [route, matching, label] of [
   }
 }
 console.log("provider rebinding and shared capability policy checks passed");
+
+// Voice runtime settings must follow the selected engine, including A/B/A races.
+const modeHarness = hookHarness();
+const styleService = "style-bert-vits2-jpextra";
+const gptService = "gpt-sovits-v2proplus";
+const modeReads = { [styleService]: deferred(), [gptService]: deferred() };
+const modeCalls = [];
+const modeStatus = (service, mode = "balanced") => ({
+  service, available: true, unavailable_reason: null, online: true,
+  policy: { saved_mode: mode, requested_mode: mode, effective_mode: mode,
+    performance_available: true, reason: null, override_mode: null },
+  running_mode: mode, running_reason: null, restart_required: false, restart_available: true,
+});
+const modeBus = {
+  getVoiceRuntimeMode(service) { modeCalls.push(["read", service]); return modeReads[service].promise; },
+  async setVoiceRuntimeMode(mode, service) { modeCalls.push(["save", service, mode]); return modeStatus(service, mode); },
+  async restartTtsService(service) { modeCalls.push(["restart", service]); },
+};
+const { useVoiceRuntimeModeSettings } = loader({ react: modeHarness.api, "../commandBus": { commandBus: modeBus } })(
+  "src/Service/settings/voiceRuntimeModeSettings.ts",
+);
+const renderModeHook = () => modeHarness.render(() => useVoiceRuntimeModeSettings(() => {}));
+const modeActions = renderModeHook();
+const readStyle = modeActions.refresh(styleService);
+const readGpt = modeActions.refresh(gptService);
+const readStyleAgain = modeActions.refresh(styleService);
+await tick();
+assert.deepEqual(modeCalls, [["read", styleService], ["read", gptService]]);
+modeReads[styleService].resolve(modeStatus(styleService));
+await Promise.all([readStyle, readStyleAgain]);
+modeReads[gptService].resolve(modeStatus(gptService));
+await readGpt;
+assert.equal(renderModeHook().status.service, styleService);
+assert.equal(renderModeHook().busy, false);
+await modeActions.save("performance", gptService);
+assert.deepEqual(modeCalls.at(-1), ["save", gptService, "performance"]);
+modeBus.getVoiceRuntimeMode = async (service) => modeStatus(service, "performance");
+await modeActions.restart(gptService);
+assert.deepEqual(modeCalls.at(-1), ["restart", gptService]);
+const { VoiceRuntimeModeSettings } = pure("src/UI/Settings/VoiceRuntimeModeSettings.tsx");
+const renderMode = (service, status) => renderToStaticMarkup(React.createElement(VoiceRuntimeModeSettings, {
+  service, serviceBusy: false, settings: { ...renderModeHook(), status },
+}));
+assert.match(renderMode(gptService, modeStatus(gptService, "performance")), /已保存：性能/);
+assert.doesNotMatch(renderMode(gptService, modeStatus(styleService, "performance")), /已保存：性能/);
+console.log("Voice runtime modes passed: per-engine save/restart, A/B/A completion order, stale status isolation.");

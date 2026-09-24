@@ -4,13 +4,15 @@ import type { VoiceRuntimeMode } from "../../Service/tts";
 
 const modeLabels: Record<VoiceRuntimeMode, string> = { balanced: "均衡", performance: "性能" };
 
-export function VoiceRuntimeModeSettings({ settings, serviceBusy }: {
+export function VoiceRuntimeModeSettings({ settings, serviceBusy, service = "style-bert-vits2-jpextra" }: {
   settings: VoiceRuntimeModeSection;
   serviceBusy: boolean;
+  service?: string;
 }) {
-  const { status, busy, error, refresh, save, restart } = settings;
+  const { busy, error, refresh, save, restart } = settings;
+  const status = settings.status?.service === service ? settings.status : null;
   const group = useId();
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { void refresh(service); }, [refresh, service]);
   const policy = status?.policy;
   const disabled = busy || serviceBusy || !status?.available || !policy || !!policy.override_mode;
 
@@ -19,7 +21,7 @@ export function VoiceRuntimeModeSettings({ settings, serviceBusy }: {
       className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/30 p-3">
       <div className="flex items-center justify-between gap-3">
         <h4 className="text-xs font-bold text-[var(--elaina-text-main)]">语音运行模式</h4>
-        <button type="button" disabled={busy || serviceBusy} onClick={() => void refresh()}
+        <button type="button" disabled={busy || serviceBusy} onClick={() => void refresh(service)}
           className="text-xs text-[var(--elaina-gold)] disabled:opacity-40">{busy ? "处理中…" : "刷新状态"}</button>
       </div>
       <p className="mt-1 text-[11px] text-[var(--elaina-text-muted)]">
@@ -31,7 +33,7 @@ export function VoiceRuntimeModeSettings({ settings, serviceBusy }: {
           <label key={mode} className="flex items-start gap-2 rounded-lg border border-[var(--elaina-border-glass)] p-2.5 text-xs text-[var(--elaina-text-main)] has-[:disabled]:opacity-50">
             <input type="radio" name={group} value={mode} checked={policy?.saved_mode === mode}
               disabled={mode === "performance" && !policy?.performance_available}
-              onChange={() => void save(mode)} className="mt-0.5 accent-[var(--elaina-gold)]" />
+              onChange={() => void save(mode, service)} className="mt-0.5 accent-[var(--elaina-gold)]" />
             <span><span className="font-semibold">{modeLabels[mode]}{mode === "balanced" ? "（默认）" : ""}</span>
               <span className="mt-1 block text-[var(--elaina-text-muted)]">
                 {mode === "balanced" ? "减少计算缓存占用，适合同时运行其他应用。" : "复用计算缓存，合成更快，但会占用更多内存和显存。"}
@@ -53,7 +55,7 @@ export function VoiceRuntimeModeSettings({ settings, serviceBusy }: {
           {status?.running_reason && <p>当前服务已回退到均衡模式，请刷新验证状态后重启。</p>}
           <p>选择后自动保存，正在播放的语音不受影响；下次启动语音服务时生效。</p>
           {status?.restart_required && (status.restart_available
-            ? <button type="button" disabled={busy || serviceBusy} onClick={() => void restart()}
+            ? <button type="button" disabled={busy || serviceBusy} onClick={() => void restart(service)}
                 className="mt-1 rounded-lg border border-[var(--elaina-gold)]/30 px-3 py-1.5 text-[var(--elaina-gold)] disabled:opacity-40">重启语音服务并应用</button>
             : <p>需要通过语音服务原来的启动方式重启，才能应用已保存的模式。</p>)}
         </>}
