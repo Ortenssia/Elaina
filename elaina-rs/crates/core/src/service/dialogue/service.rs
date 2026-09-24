@@ -27,7 +27,7 @@ use crate::service::dialogue::companion_stream::{
     CompanionBeat, CompanionBeatStreamParser, CompanionStreamOutput,
 };
 use crate::service::dialogue::prompt_builder::{
-    build_dialogue_prompt, build_dialogue_prompt_with_rp,
+    build_dialogue_prompt, build_dialogue_prompt_with_rp, context_source_trace,
 };
 use crate::service::dialogue::rp::{
     prepare_rp_context, RpBeatStreamParser, RpStreamItem, RpStreamOutput,
@@ -64,6 +64,7 @@ pub struct DialogueService {
     speech_streaming_enabled: AtomicBool,
     discovery_memory:
         std::sync::RwLock<Option<Arc<crate::infra::database::agent_memory::AgentMemoryStore>>>,
+    offline_travel_bridge: Option<crate::domain::life::state::OfflineTravelBridge>,
 }
 
 impl DialogueService {
@@ -105,11 +106,20 @@ impl DialogueService {
             speech_stream_sink: std::sync::RwLock::new(None),
             speech_streaming_enabled: AtomicBool::new(true),
             discovery_memory: std::sync::RwLock::new(None),
+            offline_travel_bridge: None,
         }
     }
 
     pub fn with_rp_store(mut self, store: Arc<JsonRpSessionStore>) -> Self {
         self.rp_store = store;
+        self
+    }
+
+    pub fn with_offline_travel_bridge(
+        mut self,
+        bridge: Option<crate::domain::life::state::OfflineTravelBridge>,
+    ) -> Self {
+        self.offline_travel_bridge = bridge;
         self
     }
 
@@ -780,11 +790,24 @@ impl DialogueService {
                 None
             };
             let memory_started = std::time::Instant::now();
-            let mem_ctx = if is_roleplay_surface {
+            let mut mem_ctx = if is_roleplay_surface {
                 crate::domain::memory::models::MemoryContext::default()
             } else {
                 self.memory_service.get_memory_context(user_prompt).await?
             };
+            if !is_roleplay_surface {
+                // The bridge eases the first conversations after a restart;
+                // it must not become another stale topic carried indefinitely.
+                mem_ctx.offline_travel_bridge = self.offline_travel_bridge.clone().filter(|bridge| {
+                    let age = chrono::Utc::now().signed_duration_since(bridge.resumed_at);
+                    age >= chrono::Duration::zero() && age <= chrono::Duration::hours(12)
+                });
+            }
+            tracing::debug!(
+                turn_id = ?event_bus.correlation_id(),
+                sources = %context_source_trace(&mem_ctx),
+                "Dialogue context itemization"
+            );
             tracing::info!(
                 turn_id = ?event_bus.correlation_id(),
                 phase = "memory_context",

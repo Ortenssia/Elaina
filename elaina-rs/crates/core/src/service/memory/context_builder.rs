@@ -276,6 +276,7 @@ async fn build_memory_context_inner(
     Ok(MemoryContext {
         short_term_history,
         last_interaction_at,
+        offline_travel_bridge: None,
         user_facts,
         character_states,
         relevant_history,

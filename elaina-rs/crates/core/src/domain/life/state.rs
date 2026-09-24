@@ -18,6 +18,59 @@ pub struct LifeEventRecord {
     pub effect: String,
 }
 
+/// A fictional travel continuation for time that passed while the runtime was
+/// absent. This is narrative interpolation, not an observed event log.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OfflineTravelBridge {
+    pub last_observed_at: DateTime<Utc>,
+    pub resumed_at: DateTime<Utc>,
+    pub scene: OfflineTravelScene,
+    #[serde(default)]
+    pub friend_thread: Option<OfflineFriendThread>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OfflineFriendThread {
+    SayaLetter,
+    SayaEncounter,
+    FranReply,
+}
+
+impl OfflineFriendThread {
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::SayaLetter => "沙耶寄来一封热情的信，信纸边角还画了小小的星星；伊蕾娜读完后笑着把它收进旅行包",
+            Self::SayaEncounter => {
+                "伊蕾娜与沙耶在路上短暂重逢，沙耶兴冲冲地聊起近况，两人道别后又各自继续旅程；地点尚未设定"
+            }
+            Self::FranReply => {
+                "芙兰老师回了一封措辞简短的信，叮嘱伊蕾娜别逞强；伊蕾娜把它夹在旅行日记里"
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OfflineTravelScene {
+    RoadsidePause,
+    EveningStop,
+    MorningDeparture,
+    LongJourney,
+}
+
+impl OfflineTravelScene {
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::RoadsidePause => "沿途停步片刻，记下路上的小见闻，然后继续赶路",
+            Self::EveningStop => "天色暗下来后结束一段旅程，找地方歇脚并整理旅行笔记",
+            Self::MorningDeparture => "休息过后重新启程，留意下一段路的方向",
+            Self::LongJourney => "几日间辗转在路上，时而赶路、时而休息；具体地点与际遇尚未记录",
+        }
+    }
+}
+
 /// The complete internal state of the character at a point in time.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LifeState {
@@ -29,6 +82,8 @@ pub struct LifeState {
     pub last_tick_at: DateTime<Utc>,
     pub tick_count: u64,
     pub last_interaction_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub offline_travel_bridge: Option<OfflineTravelBridge>,
     #[serde(default)]
     pub last_emotion_event: Option<LifeEventRecord>,
     #[serde(default)]
@@ -65,6 +120,7 @@ impl Default for LifeState {
             last_tick_at: Utc::now(),
             tick_count: 0,
             last_interaction_at: None,
+            offline_travel_bridge: None,
             last_emotion_event: None,
             internal_monologue: InternalMonologue::default(),
             relationship: RelationshipModel::default(),

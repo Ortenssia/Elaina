@@ -130,6 +130,11 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         activity_store,
     ));
     let shared_config = runtime.config.clone();
+    let offline_travel_bridge = runtime
+        .lumos
+        .read()
+        .ok()
+        .and_then(|engine| engine.state.offline_travel_bridge.clone());
     // Ensure the default agent profile exists on first boot.
     if let Err(error) = runtime.agent_profile_store.ensure_default_profile() {
         tracing::warn!("Failed to create default agent profile: {error}");
@@ -152,6 +157,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
             clients.clone(),
         )
         .with_rp_store(runtime.rp_session_store.clone())
+        .with_offline_travel_bridge(offline_travel_bridge)
         .with_capability_governance(
             registry.clone(),
             runtime.agent_profile_store.clone(),

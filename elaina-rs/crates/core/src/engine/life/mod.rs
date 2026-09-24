@@ -6,7 +6,7 @@
 //   External events (dialogue, tasks, observations) perturb the state.
 //   Persistence is delegated to infra::life_persistence.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Local, Timelike, Utc};
 use std::path::{Path, PathBuf};
 
 use crate::domain::life::emotion::{standard_emotion_events, EmotionEvent, EmotionEventKind};
@@ -25,7 +25,8 @@ use crate::domain::life::rules::{
     monologue_for_emotion_event, need_value, rhythm_weighted_dominant_need, voice_tone_for_mood,
 };
 use crate::domain::life::state::{
-    InterruptionCue, LifeConfig, LifeEventRecord, LifeState, RecentInterruption,
+    InterruptionCue, LifeConfig, LifeEventRecord, LifeState, OfflineFriendThread,
+    OfflineTravelBridge, OfflineTravelScene, RecentInterruption,
 };
 use crate::domain::life::time_awareness::{TimeContext, TimePhase};
 use crate::infra::life_persistence;
@@ -44,9 +45,14 @@ pub struct LumosEngine {
 impl LumosEngine {
     /// Create a new LumosEngine, restoring state from disk if available.
     pub fn new(world_dir: &Path, config: LifeConfig) -> Self {
+        Self::new_at(world_dir, config, Utc::now())
+    }
+
+    fn new_at(world_dir: &Path, config: LifeConfig, now: DateTime<Utc>) -> Self {
         let life_dir = world_dir.join("Life");
         let state_path = life_dir.join("life_state.json");
         let loaded = life_persistence::load_life_state(&state_path);
+        let had_saved_state = loaded.state.is_some();
         let mut state = loaded.state.unwrap_or_default();
         state.internal_monologue.enforce_capacity();
         state.relationship.normalize_after_load();
@@ -65,12 +71,100 @@ impl LumosEngine {
             need_satisfactions,
             expired_intents: Vec::new(),
         };
-        if recovered_tasks > 0 {
+        let resumed_from_gap = had_saved_state && engine.reconcile_unobserved_time(now);
+        if recovered_tasks > 0 || resumed_from_gap {
             if let Err(error) = engine.persist_state() {
-                tracing::warn!("Failed to persist recovered Lumos task state: {error}");
+                tracing::warn!("Failed to persist restored Lumos state: {error}");
             }
         }
         engine
+    }
+
+    /// Advance only broad rhythms through a process absence. No missed ticks,
+    /// diary entries, intents, or private thoughts are replayed as observations.
+    fn reconcile_unobserved_time(&mut self, now: DateTime<Utc>) -> bool {
+        const MIN_GAP_MINUTES: i64 = 5;
+        const MAX_ENERGY_RECONCILE_HOURS: i64 = 12;
+
+        let observed_at = self
+            .state
+            .last_interaction_at
+            .map(|interaction| interaction.max(self.state.last_tick_at))
+            .unwrap_or(self.state.last_tick_at);
+        let gap = now.signed_duration_since(observed_at);
+        if gap.num_minutes() < MIN_GAP_MINUTES {
+            return false;
+        }
+
+        let from_phase = TimePhase::from_hour(observed_at.with_timezone(&Local).hour());
+        let minutes_since_interaction = self
+            .state
+            .last_interaction_at
+            .map(|last| now.signed_duration_since(last).num_minutes().max(0));
+        self.state.time_context = TimeContext::from_utc_local(now, minutes_since_interaction);
+        let to_phase = self.state.time_context.phase;
+
+        if self.config.enabled {
+            let mut emotion_config = self.config.emotion.clone();
+            emotion_config.baseline_valence = self
+                .state
+                .time_context
+                .rhythm_profile()
+                .emotion_baseline_valence;
+            emotion_config.baseline_arousal = self
+                .state
+                .time_context
+                .rhythm_profile()
+                .emotion_baseline_arousal;
+            self.state
+                .emotion
+                .decay(&emotion_config, gap.num_seconds() as f64);
+
+            // Very long absences settle toward an ordinary travel-day energy
+            // level before a bounded day/night catch-up, rather than draining
+            // across days as if the app had been awake and active throughout.
+            if gap.num_hours() > MAX_ENERGY_RECONCILE_HOURS {
+                self.state.energy.level = (self.state.energy.level + 0.65) / 2.0;
+            }
+            let mut cursor = observed_at.max(now - Duration::hours(MAX_ENERGY_RECONCILE_HOURS));
+            while cursor < now {
+                let next = (cursor + Duration::minutes(30)).min(now);
+                let local_hour = cursor.with_timezone(&Local).hour() as u8;
+                self.state.energy.update(
+                    &self.config.energy,
+                    next.signed_duration_since(cursor).num_seconds() as f64,
+                    local_hour,
+                );
+                cursor = next;
+            }
+        }
+
+        let scene = if gap.num_hours() >= 48 {
+            OfflineTravelScene::LongJourney
+        } else {
+            match (from_phase, to_phase) {
+                (_, TimePhase::Night) if from_phase != TimePhase::Night => {
+                    OfflineTravelScene::EveningStop
+                }
+                (TimePhase::Night, TimePhase::Morning | TimePhase::Afternoon) => {
+                    OfflineTravelScene::MorningDeparture
+                }
+                _ => OfflineTravelScene::RoadsidePause,
+            }
+        };
+        self.state.offline_travel_bridge = Some(OfflineTravelBridge {
+            last_observed_at: observed_at,
+            resumed_at: now,
+            scene,
+            friend_thread: choose_offline_friend_thread(observed_at, now),
+        });
+        self.state.last_tick_at = now;
+        tracing::info!(
+            gap_minutes = gap.num_minutes(),
+            scene = ?scene,
+            "Elaina travel continuity reconciled after unobserved runtime gap"
+        );
+        true
     }
 
     pub fn persist_state(&mut self) -> Result<(), String> {
@@ -812,10 +906,26 @@ impl LumosEngine {
     }
 }
 
+fn choose_offline_friend_thread(
+    observed_at: DateTime<Utc>,
+    resumed_at: DateTime<Utc>,
+) -> Option<OfflineFriendThread> {
+    if resumed_at.signed_duration_since(observed_at).num_hours() < 6 {
+        return None;
+    }
+    // A sparse, stable choice keeps the same resumed story across reloads.
+    match (observed_at.timestamp() / 3600 + resumed_at.timestamp() / 3600).rem_euclid(12) {
+        0 => Some(OfflineFriendThread::SayaLetter),
+        1 => Some(OfflineFriendThread::SayaEncounter),
+        2 => Some(OfflineFriendThread::FranReply),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration;
+    use chrono::{Duration, TimeZone};
 
     fn test_world_dir(label: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
@@ -825,6 +935,67 @@ mod tests {
         ));
         std::fs::create_dir_all(&path).expect("create test dir");
         path
+    }
+
+    #[test]
+    fn restart_bridges_afternoon_to_midnight_without_replaying_unseen_events() {
+        let world_dir = test_world_dir("offline_bridge");
+        let local_resume = Local.with_ymd_and_hms(2026, 9, 25, 0, 10, 0).unwrap();
+        let resumed_at = local_resume.with_timezone(&Utc);
+        let observed_at = (local_resume - Duration::hours(9)).with_timezone(&Utc);
+        let mut saved = LifeState::default();
+        saved.last_tick_at = observed_at;
+        saved.last_interaction_at = Some(observed_at);
+        saved.tick_count = 42;
+        saved.emotion.arousal = 0.9;
+        saved.energy.level = 0.8;
+        life_persistence::save_life_state(&saved, &world_dir.join("Life").join("life_state.json"))
+            .unwrap();
+
+        let resumed = LumosEngine::new_at(&world_dir, LifeConfig::default(), resumed_at);
+        let bridge = resumed.state.offline_travel_bridge.as_ref().unwrap();
+        assert_eq!(bridge.last_observed_at, observed_at);
+        assert_eq!(bridge.resumed_at, resumed_at);
+        assert_eq!(bridge.scene, OfflineTravelScene::EveningStop);
+        assert_eq!(resumed.state.time_context.phase, TimePhase::Night);
+        assert_eq!(resumed.state.tick_count, 42);
+        assert_eq!(resumed.state.last_tick_at, resumed_at);
+        assert!(resumed.state.emotion.arousal < 0.9);
+        assert_ne!(resumed.state.energy.level, 0.8);
+        assert!(resumed.state.internal_monologue.entries.is_empty());
+        assert!(resumed.state.intents.active.is_empty());
+        let persisted =
+            life_persistence::load_life_state(&world_dir.join("Life").join("life_state.json"));
+        assert_eq!(
+            persisted.state.unwrap().offline_travel_bridge,
+            Some(bridge.clone())
+        );
+    }
+
+    #[test]
+    fn first_boot_has_no_invented_travel_and_legacy_state_loads() {
+        let world_dir = test_world_dir("first_boot_bridge");
+        let engine = LumosEngine::new_at(&world_dir, LifeConfig::default(), Utc::now());
+        assert!(engine.state.offline_travel_bridge.is_none());
+
+        let mut old_json = serde_json::to_value(LifeState::default()).unwrap();
+        old_json
+            .as_object_mut()
+            .unwrap()
+            .remove("offline_travel_bridge");
+        let old_state: LifeState = serde_json::from_value(old_json).unwrap();
+        assert!(old_state.offline_travel_bridge.is_none());
+    }
+
+    #[test]
+    fn friend_thread_is_sparse_and_requires_a_real_gap() {
+        let observed = Utc.with_ymd_and_hms(2026, 9, 24, 0, 0, 0).unwrap();
+        assert!(choose_offline_friend_thread(observed, observed + Duration::hours(2)).is_none());
+        let choices = (6..18)
+            .map(|hour| choose_offline_friend_thread(observed, observed + Duration::hours(hour)))
+            .collect::<Vec<_>>();
+        assert!(choices.iter().any(Option::is_some));
+        assert!(choices.iter().filter(|choice| choice.is_none()).count() >= 8);
     }
 
     #[test]
