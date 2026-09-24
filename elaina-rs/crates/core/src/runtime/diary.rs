@@ -125,7 +125,7 @@ const DIARY_HTML_TEMPLATE: &str = r##"<!DOCTYPE html>
   <div class="narration-player">
     <p>🎙️ 魔女の語り</p>
     <audio controls preload="metadata">
-      <source src="assets/Day{N}/narration.mp3" type="audio/mpeg">
+      <source src="assets/Day{N}/narration.wav" type="audio/wav">
     </audio>
   </div>
   <footer class="diary-footer">
@@ -457,7 +457,7 @@ impl AppRuntime {
     }
 
     /// Synthesize TTS narration for the diary content.
-    /// Parses annotated spans, calls TTS per segment, concatenates to MP3.
+    /// Parses annotated spans, calls TTS per segment, and concatenates valid WAVs.
     async fn synthesize_diary_narration(
         &self,
         html_content: &str,
@@ -477,7 +477,7 @@ impl AppRuntime {
         for (i, seg) in segments.iter().enumerate() {
             let params = serde_json::json!({
                 "speed": seg.speed,
-                "voice_language": lang,
+                "language": lang,
             });
 
             let result = self
@@ -504,8 +504,8 @@ impl AppRuntime {
             ));
         }
 
-        let output = assets_dir.join("narration.mp3");
-        concatenate_wav_files(&wav_paths, 0.4, &output)?;
+        let output = assets_dir.join("narration.wav");
+        concatenate_wav_files(&wav_paths, 400, &output)?;
         Ok(output)
     }
 
@@ -516,46 +516,51 @@ impl AppRuntime {
         mood: &str,
         params: Option<serde_json::Value>,
     ) -> Result<String> {
-        // Build a TtsService-like call via the existing capability dispatch
+        // Await asset synthesis, without starting interactive speech playback.
         let command = crate::interface::AppCommand::new(
             crate::interface::new_protocol_id("cmd_diary_tts"),
             "runtime.elaina",
-            "runtime.elaina",
-            crate::interface::CommandKind::Custom("speech_synthesize".into()),
+            "service.tts",
+            crate::interface::CommandKind::SpeechSynthesize,
         )
         .with_payload({
             let mut p = serde_json::json!({
                 "text": text,
                 "mood": mood,
-                "session_id": "diary",
-                "surface_mode": "companion",
-                "standalone": true,
             });
             if let Some(ref params) = params {
                 if let Some(speed) = params.get("speed") {
                     p["speed"] = speed.clone();
                 }
-                if let Some(lang) = params.get("voice_language") {
-                    p["voice_language"] = lang.clone();
+                if let Some(lang) = params.get("language") {
+                    p["language"] = lang.clone();
                 }
             }
             p
         });
 
         let result = self.dispatch(command).await?;
-        if result.ok {
-            if let Some(wav) = result.payload.get("wav_path").and_then(|v| v.as_str()) {
-                return Ok(wav.to_string());
-            }
-            Ok(String::new())
-        } else {
-            Err(crate::AppError::Other(
+        if !result.ok {
+            return Err(crate::AppError::Other(
                 result
                     .error
                     .map(|e| e.message)
                     .unwrap_or_else(|| "TTS synthesis failed".into()),
-            ))
+            ));
         }
+        if result.status != crate::interface::OperationStatus::Finished {
+            return Err(crate::AppError::Other(
+                "Diary TTS did not finish synthesis".into(),
+            ));
+        }
+        let wav = result
+            .payload
+            .get("wav_path")
+            .and_then(serde_json::Value::as_str)
+            .filter(|path| !path.trim().is_empty())
+            .ok_or_else(|| crate::AppError::Other("Diary TTS returned no audio path".into()))?;
+        crate::infra::audio::wav::parse_wav_layout(&std::fs::read(wav)?)?;
+        Ok(wav.to_string())
     }
 }
 
@@ -583,37 +588,31 @@ fn parse_annotated_spans(html: &str) -> Vec<NarratedSegment> {
     segments
 }
 
-/// Concatenate WAV files by copying them sequentially, recording their paths
-/// in a manifest. A future iteration will add proper PCM concatenation with
-/// silence gaps and MP3 encoding.
+/// Join complete, compatible WAV segments with silence only between segments.
 fn concatenate_wav_files(
     wav_paths: &[std::path::PathBuf],
-    _silence_secs: f64,
+    silence_ms: u32,
     output: &std::path::Path,
 ) -> Result<()> {
-    // For now: if only one segment, copy directly. Otherwise, write a simple manifest.
-    if wav_paths.len() == 1 {
-        std::fs::copy(&wav_paths[0], output)?;
-    } else {
-        // Write narration manifest: list of WAV paths in order
-        let manifest_path = output.with_extension("json");
-        let segments: Vec<String> = wav_paths.iter().map(|p| p.display().to_string()).collect();
-        let manifest = serde_json::json!({
-            "version": "elaina.diary.narration.v1",
-            "segments": segments,
-            "silence_gap_seconds": _silence_secs,
-        });
-        std::fs::write(
-            &manifest_path,
-            serde_json::to_string_pretty(&manifest).unwrap_or_default(),
-        )?;
-        // Copy first WAV as placeholder output for the audio element
-        if let Some(first) = wav_paths.first() {
-            std::fs::copy(first, output)?;
-        }
+    if wav_paths.is_empty() {
+        return Err(crate::AppError::Other(
+            "No diary audio segments to join".into(),
+        ));
     }
+    let chunks = wav_paths
+        .iter()
+        .map(std::fs::read)
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut pauses = vec![silence_ms; chunks.len()];
+    *pauses.last_mut().unwrap() = 0;
+    let wav = crate::infra::audio::wav::combine_wav_chunks_with_pauses(&chunks, &pauses)?;
+    std::fs::write(output, wav)?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "diary_narration_tests.rs"]
+mod narration_tests;
 
 fn diary_day_number() -> u32 {
     let diary_dir = crate::infra::loader::paths::get_elaina_world_dir()

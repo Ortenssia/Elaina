@@ -227,3 +227,170 @@ Completed.
 ### Commit
 
 - `fix(diary): defer startup generation`
+
+## 2026-09-24 Diary Narration Dispatch And Audio Repair
+
+### Status
+
+Completed. The reported narration segments failed before synthesis because
+the diary constructed a reserved built-in wire name as a custom command.
+
+### Scope
+
+- Dispatch the typed speech command to `service.tts` through runtime
+  authorization, bridge its handler to the existing synchronous capability,
+  and require a finished result with
+  a real, nonempty audio path.
+- Preserve mood, language, and segment speed when invoking synthesis.
+- Replace the first-segment placeholder with the existing validated WAV
+  concatenation utility, including pauses between segments, and reference a
+  WAV file with the correct MIME type in newly generated diary HTML.
+- Cover dispatch, output validation, segment ordering, partial/all failure,
+  and audio artifact integrity through background executable regression tests.
+- Preserve unrelated working-tree changes, including ongoing LocalE5 work.
+
+### Affected Surfaces
+
+- `crates/core/src/runtime/diary.rs` and its narration regression tests.
+- `crates/core/src/service/speech/tts.rs` and its existing offline service tests.
+- This planning and result record.
+
+### Path And OS Compatibility
+
+- Keep assets under runtime-derived diary paths and use platform-neutral Rust
+  filesystem and WAV helpers. Do not add external encoders or shell commands.
+- Existing diary HTML and historical audio artifacts are not rewritten.
+- Retain reserved-name validation, runtime authorization, and capability
+  admission; no security rules are relaxed.
+
+### Implementation Steps
+
+1. Correct the command kind and service target; let its command handler await
+   the existing capability execution. Reject missing,
+   empty, unfinished, or invalid audio results.
+2. Forward the speech service's language field and honor explicit segment
+   speed without changing ordinary speech defaults.
+3. Merge all successful WAV segments with the shared format validator and
+   update the new-diary template to `narration.wav` / `audio/wav`.
+4. Execute focused runtime/audio/service tests, workspace checks, applicable
+   release gates, and a debug desktop build.
+5. Sync the verified debug executable to repository `Startup`, verify hashes,
+   record results and limitations, and commit only this repair.
+
+### Verification
+
+- `cargo test -p elaina-core --lib runtime::diary -- --test-threads=1`
+- `cargo test -p elaina-core --lib infra::audio::wav -- --test-threads=1`
+- Focused speech-service and reserved-command security tests.
+- `cargo check --workspace`
+- `npm --prefix elaina-rs/Web run check:release-gate`
+- `cargo build -p elaina-tauri`
+- Scoped Rust formatting, planning-record check, and `git diff --check`.
+
+### Real-Run Plan
+
+- Exercise the actual runtime dispatch and diary file-generation path with a
+  deterministic registered speech handler and temporary WAV fixtures. Also
+  exercise the real TTS service handler using offline cache entries.
+- Assert decoded output samples, pause lengths, result status/error handling,
+  and admitted security context without desktop interaction or audible output.
+- Report live model quality as unverified unless a configured provider smoke
+  can be run independently and safely; fixture output is not voice-quality
+  evidence.
+
+### Startup Sync Plan
+
+- After the debug desktop build and regression checks pass, copy the built
+  executable to repository `Startup/elaina-tauri-debug.exe` and compare SHA-256.
+- Preserve the release artifact. If the destination is locked by a running
+  user process, record the blocker rather than terminating that process.
+
+### Rollback And Follow-Up Risks
+
+- Revert this repair's commit to restore the prior code. Historical failed
+  diary tasks/audio are not automatically regenerated.
+- Different WAV formats cannot be merged without resampling; report a clear
+  error instead of publishing a partial or falsely named audio file.
+- Unrelated LocalE5 edits previously blocked compilation and may still affect
+  verification; do not revert or stage that work.
+
+### Results
+
+Changed:
+
+- Diary requests now use `CommandKind::SpeechSynthesize` and `service.tts`
+  through `AppRuntime::dispatch`. The service awaits its existing capability
+  execution and returns `Finished` with `wav_path`; it does not start
+  interactive playback.
+- Missing, blank, unfinished, unreadable, and malformed audio results fail the
+  segment instead of being accepted as empty paths. Existing partial-failure
+  behavior remains: successful segments are preserved; all failures return an
+  error and do not publish audio.
+- Diary requests use the service's `language` field. Explicit numeric speeds
+  from 0.5 through 2.0 override outfit defaults, participate in cache identity,
+  and reach primary/fallback adapters, which retain their existing speed limits.
+- Valid compatible WAVs are joined using the shared assembler with a 400 ms
+  pause between segments and no trailing pause. New HTML references
+  `narration.wav` with `audio/wav`; the old first-segment/false-MP3 placeholder
+  has been removed.
+
+Verified on Windows:
+
+- `cargo build -p elaina-tauri --offline`: passed.
+- `cargo test -p elaina-core --lib runtime::diary --offline -- --test-threads=1`:
+  9 passed, including 5 new executable diary regression scenarios.
+- `cargo test -p elaina-core --lib service::speech::tts:: --offline -- --test-threads=1`:
+  31 passed; 1 disposable-child entry remains ignored in the normal listing
+  and is invoked by the existing lifecycle tests.
+- `cargo test -p elaina-core --lib infra::audio::wav --offline -- --test-threads=1`:
+  14 passed.
+- `cargo test -p elaina-core --lib reserved --offline -- --test-threads=1`:
+  9 passed, including reserved custom-name rejection at the command and
+  authorization boundaries.
+- `cargo check --workspace --offline`: passed.
+- `npm --prefix elaina-rs/Web run check:release-gate`: passed.
+- Scoped `rustfmt --edition 2021 --check` and `git diff --check`: passed.
+- `node elaina-rs/scripts/check-planning-record.mjs` with only this repair
+  staged: passed.
+
+Real-run result:
+
+- Ran the rebuilt core test executable through real runtime admission,
+  service dispatch, temporary-file validation, and diary audio publication.
+  Used isolated PostgreSQL schemas with automatic cleanup, without changing
+  production diary rows or artifacts.
+- Decoded merged sample values verified both segments, their order, the exact
+  400 ms inter-segment silence, and absence of trailing silence. Single-segment
+  recovery after a failed provider request retained the original audio bytes.
+- The real TTS service command handler returned completed cached audio for
+  both registered engines at distinct speeds, with an explicit language
+  override. Invalid speed and disabled-service rejection passed. No model
+  process was launched by these new tests and no audio was played.
+
+Startup sync result:
+
+- Synced the built debug executable to repository
+  `Startup/elaina-tauri-debug.exe`; build and deployment SHA-256 matched:
+  `B3F35566CB09A73AC4DA78A42192186D5829DD6536DD93EDB56931AA02394D66`.
+- The release executable was not replaced. No user process was stopped.
+
+Problems encountered:
+
+- CodeGraph tools were not available in this session; focused local source
+  inspection was used instead.
+- The earlier LocalE5 compile blocker was already resolved in the concurrent
+  working tree when verification ran. No LocalE5 or other unrelated files were
+  edited or included in this repair.
+- Git reported line-ending normalization notices only.
+
+Remaining risks/follow-up:
+
+- Fresh live-model inference, perceived voice quality, and diary-player UI
+  presentation were not tested. Offline executable evidence covers the repaired
+  command/output contract and audio assembly, not those behaviors.
+- Historical failed narration tasks and old HTML/audio are unchanged; they
+  are not automatically regenerated by this repair.
+- Mixed WAV formats are explicitly rejected; automatic resampling is outside
+  this repair.
+
+Commit: `fix(diary): repair governed narration synthesis and WAV output`.

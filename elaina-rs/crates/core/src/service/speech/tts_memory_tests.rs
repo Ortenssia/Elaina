@@ -76,10 +76,14 @@ impl Fixture {
     }
 
     fn cached_path(&self, provider: &str) -> PathBuf {
+        self.cached_path_with_speed(provider, 1.0)
+    }
+
+    fn cached_path_with_speed(&self, provider: &str, speed: f64) -> PathBuf {
         // Fixture for the existing on-disk cache identity, not a new cache
         // format. Calling the real synthesize entry point verifies ordering.
         let seed = format!(
-            "{provider}|fixture|ja|{TEXT}|Normal|{}|1.0000|1.20|0.20|0.60|0.80",
+            "{provider}|fixture|ja|{TEXT}|Normal|{}|{speed:.4}|1.20|0.20|0.60|0.80",
             self.root.join("reference.wav").display(),
         );
         self.root
@@ -124,6 +128,69 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+#[tokio::test]
+async fn speech_command_finishes_with_cached_audio_and_segment_parameters() {
+    let fixture = Fixture::new();
+    for spec in TTS_SERVICES {
+        for speed in [0.85, 1.15] {
+            let path = fixture.cached_path_with_speed(spec.id, speed);
+            std::fs::write(&path, wav()).unwrap();
+            // The explicit request language must override the configured value.
+            fixture
+                .service
+                .config
+                .write()
+                .unwrap()
+                .companion
+                .tts_speech_language = "en".into();
+            let command = AppCommand::new(
+                "cmd_diary_tts_fixture",
+                "runtime.elaina",
+                "service.tts",
+                CommandKind::SpeechSynthesize,
+            )
+            .with_payload(json!({
+                "text": TEXT, "mood": "Normal", "language": "ja", "speed": speed,
+                "provider": spec.id,
+            }));
+            let result = fixture.service.handle_command(command).await.unwrap();
+            assert!(result.ok);
+            assert_eq!(result.status, crate::interface::OperationStatus::Finished);
+            assert_eq!(
+                PathBuf::from(result.payload["wav_path"].as_str().unwrap()),
+                path
+            );
+            assert!(fixture.service.supervisor.list_statuses().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn speech_command_rejects_invalid_speed_and_disabled_service() {
+    let fixture = Fixture::new();
+    for speed in [json!(0), json!(2.1), json!("fast"), Value::Null] {
+        let command = AppCommand::new(
+            "cmd_diary_invalid_speed",
+            "runtime.elaina",
+            "service.tts",
+            CommandKind::SpeechSynthesize,
+        )
+        .with_payload(json!({"text": TEXT, "speed": speed}));
+        let error = fixture.service.handle_command(command).await.unwrap_err();
+        assert!(error.to_string().contains("TTS speed must be"));
+    }
+    fixture.service.set_enabled(false);
+    let command = AppCommand::new(
+        "cmd_diary_disabled",
+        "runtime.elaina",
+        "service.tts",
+        CommandKind::SpeechSynthesize,
+    )
+    .with_payload(json!({"text": TEXT}));
+    assert!(fixture.service.handle_command(command).await.is_err());
+    assert!(fixture.service.supervisor.list_statuses().is_empty());
 }
 
 #[tokio::test]

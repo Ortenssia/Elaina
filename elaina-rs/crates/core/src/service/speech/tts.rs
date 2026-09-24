@@ -205,7 +205,9 @@ impl TtsService {
                     "required": ["text"],
                     "properties": {
                         "text": { "type": "string" },
-                        "mood": { "type": "string" }
+                        "mood": { "type": "string" },
+                        "language": { "type": "string" },
+                        "speed": { "type": "number", "minimum": 0.5, "maximum": 2.0 }
                     }
                 }),
                 output_schema: json!({
@@ -379,6 +381,20 @@ impl TtsService {
         cancellation_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<String> {
         ensure_tts_enabled(self.is_enabled())?;
+        let requested_speed = params
+            .as_ref()
+            .and_then(|params| params.get("speed"))
+            .map(|speed| {
+                speed
+                    .as_f64()
+                    .filter(|speed| speed.is_finite() && (0.5..=2.0).contains(speed))
+                    .ok_or_else(|| {
+                        crate::AppError::Parse(
+                            "TTS speed must be a number between 0.5 and 2.0".into(),
+                        )
+                    })
+            })
+            .transpose()?;
         if cancellation_flag
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
@@ -508,6 +524,8 @@ impl TtsService {
             )
         };
 
+        let synthesis_speed = requested_speed.or(outfit_speed);
+
         // Resolve ref_audio using effective_mood (which may include outfit default)
         let effective_ref_mood = effective_mood.as_str();
         let ref_audio = if let Some(ref desc) = self.voice_desc {
@@ -559,7 +577,7 @@ impl TtsService {
             clean,
             effective_mood,
             ref_audio.to_string_lossy(),
-            outfit_speed.unwrap_or(1.0),
+            synthesis_speed.unwrap_or(1.0),
             outfit_style_weight.unwrap_or(1.2),
             cache_tuning.rhythm_variation,
             cache_tuning.voice_variation,
@@ -629,7 +647,7 @@ impl TtsService {
                     ref_audio_path: &ref_audio,
                     voice_descriptor: self.voice_desc.as_ref(),
                     cancellation_flag: cancellation_flag.clone(),
-                    speed: outfit_speed,
+                    speed: synthesis_speed,
                     style_weight: outfit_style_weight,
                     style_bert_tuning: effective_style_bert_tuning,
                 };
@@ -726,7 +744,7 @@ impl TtsService {
                                     ref_audio_path: &ref_audio,
                                     voice_descriptor: self.voice_desc.as_ref(),
                                     cancellation_flag: cancellation_flag.clone(),
-                                    speed: outfit_speed,
+                                    speed: synthesis_speed,
                                     style_weight: outfit_style_weight,
                                     style_bert_tuning: effective_style_bert_tuning,
                                 };
@@ -1239,6 +1257,17 @@ impl CommandHandler for TtsService {
     fn handle_command<'a>(&'a self, command: AppCommand) -> BoxFuture<'a, Result<CommandResult>> {
         Box::pin(async move {
             let payload = match command.kind {
+                CommandKind::SpeechSynthesize => {
+                    self.execute(CapabilityInput {
+                        payload: command.payload.clone(),
+                        context: json!({
+                            "command_id": command.id,
+                            "source": command.source,
+                        }),
+                    })
+                    .await?
+                    .payload
+                }
                 CommandKind::SpeechServiceStatus => {
                     serde_json::to_value(self.get_tts_service_status())?
                 }
