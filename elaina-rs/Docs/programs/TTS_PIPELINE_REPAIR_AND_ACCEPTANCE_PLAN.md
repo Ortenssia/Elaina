@@ -6000,3 +6000,122 @@ Startup sync:
 Commit:
 
 - `fix(tts): prewarm ONNX voice before serving requests`
+
+### Step 42: Enforce Exclusive Engine Switching
+
+Status: Complete.
+
+Scope:
+
+- A cross-provider activation must stop the previously listening voice engine
+  and confirm its port is closed before starting or probing the new engine.
+- A service listening outside this application's process supervisor must block
+  the switch with an actionable error instead of leaving both engines active.
+- Rollback must restart the old service only when it was online before the
+  attempt and is actually offline after the failure. If a newly started target
+  cannot be stopped and confirmed offline, rollback must not restart the old
+  engine alongside it.
+
+Affected surfaces:
+
+- Core TTS activation transaction and its focused regression tests. No UI,
+  command payload, or persisted configuration contract changes.
+
+Path/OS compatibility check:
+
+- Use the existing cross-platform supervisor and TCP listener check. Do not
+  identify or terminate arbitrary external processes by OS-specific PID lookup.
+
+Implementation steps:
+
+1. Make the previous-service stop and closed-port check a prerequisite for
+   starting the target engine. Fail fast when the old listener is not owned by
+   the current supervisor.
+2. Preserve the underlying failure in backend logs and use actual port state
+   during rollback so a still-running old service is never duplicated. Confirm
+   a newly started target's port closes before restoring the old service.
+3. Add a focused test for an unmanaged live listener and a bounded listener
+   closure test, then exercise a real managed Style-Bert to GPT-SoVITS switch.
+
+Verification:
+
+- Run focused Rust tests, `cargo check --workspace`, and a Debug Tauri build.
+- Verify the real cross-engine activation with the provider smoke executable;
+  preserve the user's configuration by backing it up and restoring it after
+  the run. Confirm a non-audio listener blocks target startup.
+
+Real-run plan:
+
+- Use background-silent executable probes and inspect process/port state and
+  structured logs. No foreground desktop automation is required.
+
+Startup sync plan:
+
+- Copy the verified Debug Tauri executable to the repository `Startup`
+  directory and compare SHA-256 hashes. Leave the release executable alone.
+
+Rollback/follow-up risks:
+
+- Independently launched voice services cannot be safely killed by the app;
+  users must close those services before switching. This is an explicit
+  failure instead of starting a second engine alongside them.
+
+Result:
+
+- Cross-provider activation now rejects a target already listening alongside
+  the old engine. If the previous listener is outside the current supervisor,
+  activation fails with an actionable error. Otherwise the old process is
+  stopped and its port must close before the target starts. A still-open old
+  port aborts the switch rather than issuing a warning and proceeding.
+- Rollback consults the old port's actual state and restarts the previously
+  online service only if it is offline, avoiding duplicate old-engine starts.
+  It also confirms a newly started target's port has closed before restoring
+  the old service; a target still listening leaves rollback failed rather
+  than running both engines.
+  The original activation error is logged before rollback; no frontend phase
+  or status wording changed.
+
+Verified:
+
+- `cargo test -p elaina-core service::speech::tts_activation::tests --lib`:
+  3 passed, including an unmanaged TCP listener and a listener-closure gate.
+- `cargo check --workspace`, `cargo build -p elaina-tauri`, and
+  `cargo build -p elaina-core --bin tts_provider_smoke`: passed. The touched
+  Rust file passed `rustfmt --check`; `git diff --check` passed.
+- Windows final real-run: `tts_provider_smoke` prewarmed Style-Bert, then
+  logged the 5000 port closed at 01:10:48.674960 UTC before starting
+  GPT-SoVITS at 01:10:48.675090 UTC. The selected Elaina weight pair produced
+  Chinese WAV audio with `fallback_used=false`; the command exited with code 0.
+  The test service was stopped, both provider ports were offline, and the user's
+  configuration SHA-256 was restored unchanged.
+
+Real-run result:
+
+- The exact copied Startup Debug executable launched hidden, completed
+  bootstrap, and prewarmed Style-Bert. Its verified test PID and child process
+  tree were stopped; ports 5000 and 9880 were offline afterward.
+
+Startup sync result:
+
+- Debug `target/debug/elaina-tauri.exe` was copied to
+  `Startup/elaina-tauri-debug.exe`; both SHA-256 hashes are
+  `2D22228C43127D633210108E5F358FC6DFE84A5383340B50685671BB58D062A1`.
+  The release executable was unchanged.
+
+Problems encountered:
+
+- Workspace-wide `cargo fmt --all --check` reports pre-existing formatting in
+  unrelated Rust files. Only the touched file was formatted and checked.
+- The original screenshot's failed activation had no retained terminal error,
+  so its unique historical trigger remains unproven.
+
+Remaining risks/follow-up:
+
+- A manually started old voice service cannot be safely terminated by this
+  supervisor. The switch now stops with a clear error until that service is
+  closed, preserving the one-engine-at-a-time invariant.
+- The target-stop rollback gate was not triggered with a deliberately failing
+  real GPU engine. The shared port-closure check was covered by a focused TCP
+  test, and the normal cross-engine switch was verified end to end.
+
+Commit: `fix(tts): require old engine shutdown before switch`.

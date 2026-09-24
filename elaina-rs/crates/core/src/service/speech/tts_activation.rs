@@ -158,10 +158,16 @@ pub async fn run_activation_transaction(
         .iter()
         .find(|spec| spec.id == previous.provider);
     let previous_was_online = previous_spec.is_some_and(|spec| is_port_online(spec.port));
-    let mut previous_stopped = false;
     let mut target_started = false;
 
     let activation_result = async {
+        if provider != previous.provider && previous_was_online && target_was_online {
+            return Err(crate::AppError::Other(format!(
+                "Both the previous TTS engine '{}' and target '{}' are already listening; stop the target service before switching engines",
+                previous.provider, provider
+            )));
+        }
+
         if provider != previous.provider && previous_was_online {
             emit_state(
                 &ctx.event_bus,
@@ -176,19 +182,19 @@ pub async fn run_activation_transaction(
                 None,
                 None,
             );
-            ctx.supervisor.stop(&previous.provider).await?;
-            if let Some(spec) = previous_spec {
-                if let Err(_) = wait_for_port_state(spec.port, false, Duration::from_secs(20)).await
-                {
-                    tracing::warn!(
-                        "Previous TTS service port {} did not go offline in time; \
-                         proceeding with engine switch (process was already killed, \
-                         port may be in TIME_WAIT state)",
-                        spec.port
-                    );
-                }
-            }
-            previous_stopped = true;
+            let spec = service_spec(&previous.provider)?;
+            stop_previous_service_for_switch(
+                &ctx.supervisor,
+                spec.id,
+                spec.port,
+                Duration::from_secs(20),
+            )
+            .await?;
+            tracing::info!(
+                previous_provider = %previous.provider,
+                previous_port = spec.port,
+                "Previous TTS engine stopped and port closed"
+            );
         }
 
         emit_state(
@@ -206,6 +212,7 @@ pub async fn run_activation_transaction(
         );
 
         if !target_was_online {
+            tracing::info!(target_provider = %provider, "Starting target TTS engine");
             ctx.supervisor.start(target_spec.id).await?;
             target_started = true;
         }
@@ -256,12 +263,18 @@ pub async fn run_activation_transaction(
     .await;
 
     if let Err(error) = activation_result {
+        tracing::error!(
+            previous_provider = %previous.provider,
+            target_provider = %provider,
+            error = %error,
+            "TTS engine activation failed before rollback"
+        );
         let rollback_status = rollback(
             &ctx,
             &operation_id,
             &previous,
             previous_spec,
-            previous_stopped,
+            previous_was_online,
             &provider,
             target_spec,
             target_started,
@@ -403,7 +416,7 @@ async fn rollback(
     operation_id: &str,
     previous: &PreviousRoute,
     previous_spec: Option<&TtsServiceSpec>,
-    previous_stopped: bool,
+    previous_was_online: bool,
     target_provider: &str,
     target_spec: &TtsServiceSpec,
     target_started: bool,
@@ -423,17 +436,33 @@ async fn rollback(
     );
 
     if target_started && target_provider != previous.provider {
-        let _ = ctx.supervisor.stop(target_spec.id).await;
+        let stop_result = ctx.supervisor.stop(target_spec.id).await;
+        let offline_result =
+            wait_for_port_state(target_spec.port, false, Duration::from_secs(20)).await;
+        if let Err(error) = offline_result {
+            tracing::error!(
+                target_provider,
+                target_port = target_spec.port,
+                stop_error = ?stop_result.err(),
+                offline_error = %error,
+                "Failed to stop target TTS engine before restoring previous engine"
+            );
+            return "failed_stop_target_before_restore".to_string();
+        }
+        if let Err(error) = stop_result {
+            tracing::warn!(target_provider, error = %error, "Target TTS engine stopped despite supervisor stop error");
+        }
     }
 
-    if previous_stopped {
+    if previous_was_online {
         let Some(spec) = previous_spec else {
             return "failed_previous_service_missing".to_string();
         };
-        if ctx.supervisor.start(spec.id).await.is_err()
-            || wait_for_port_state(spec.port, true, Duration::from_secs(45))
-                .await
-                .is_err()
+        if !is_port_online(spec.port)
+            && (ctx.supervisor.start(spec.id).await.is_err()
+                || wait_for_port_state(spec.port, true, Duration::from_secs(45))
+                    .await
+                    .is_err())
         {
             return "failed_restart_previous".to_string();
         }
@@ -454,6 +483,27 @@ async fn rollback(
     }
 
     "restored_previous".to_string()
+}
+
+async fn stop_previous_service_for_switch(
+    supervisor: &crate::infra::supervisor::ExternalProcessSupervisor,
+    provider: &str,
+    port: u16,
+    timeout: Duration,
+) -> Result<()> {
+    let status = supervisor.status(provider)?;
+    if status.pid.is_none() && is_port_online(port) {
+        return Err(crate::AppError::Other(format!(
+            "Previous TTS engine '{provider}' is listening on port {port} but is not managed by this application; close it before switching engines"
+        )));
+    }
+
+    supervisor.stop(provider).await?;
+    wait_for_port_state(port, false, timeout).await.map_err(|_| {
+        crate::AppError::Other(format!(
+            "Previous TTS engine '{provider}' is still listening on port {port} after stop; the new engine was not started"
+        ))
+    })
 }
 
 async fn wait_for_port_state(port: u16, expected_online: bool, timeout: Duration) -> Result<()> {
@@ -500,8 +550,19 @@ fn emit_state(
 
 #[cfg(test)]
 mod tests {
-    use super::apply_tts_activation_to_latest_config;
+    use super::{
+        apply_tts_activation_to_latest_config, stop_previous_service_for_switch,
+        wait_for_port_state,
+    };
     use crate::infra::loader::config::RuntimeConfig;
+    use crate::infra::supervisor::{
+        ExternalProcessSupervisor, ExternalServiceManifest, RestartPolicy,
+    };
+    use crate::interface::bus::EventBus;
+    use std::collections::HashMap;
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::time::Duration;
 
     #[test]
     fn tts_activation_changes_only_latest_voice_fields() {
@@ -523,5 +584,57 @@ mod tests {
         assert_eq!(updated.tts_primary.provider, "style-bert-vits2-jpextra");
         assert_eq!(updated.tts_primary.model, "Elaina");
         assert_eq!(updated.companion.tts_speech_language, "ja");
+    }
+
+    #[tokio::test]
+    async fn unmanaged_previous_listener_blocks_engine_switch() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (event_bus, _events) = EventBus::new(8);
+        let supervisor = ExternalProcessSupervisor::new(event_bus);
+        supervisor
+            .register(ExternalServiceManifest {
+                id: "previous-engine".into(),
+                kind: "tts".into(),
+                label: "Previous engine".into(),
+                command: "unused".into(),
+                args: Vec::new(),
+                cwd: PathBuf::from("."),
+                env: HashMap::new(),
+                health_check_url: None,
+                expected_port: Some(port),
+                restart: RestartPolicy::Never,
+                log_path: None,
+            })
+            .unwrap();
+
+        let error = stop_previous_service_for_switch(
+            &supervisor,
+            "previous-engine",
+            port,
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("not managed by this application"));
+        assert!(listener.local_addr().is_ok());
+        assert!(supervisor.status("previous-engine").unwrap().pid.is_none());
+    }
+
+    #[tokio::test]
+    async fn previous_port_must_close_before_switch() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let error = wait_for_port_state(port, false, Duration::from_millis(25))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("did not become offline"));
+
+        drop(listener);
+        wait_for_port_state(port, false, Duration::from_secs(1))
+            .await
+            .unwrap();
     }
 }
