@@ -617,6 +617,125 @@ Avoid documenting temporary compatibility paths as if they are permanent. If a c
 - what removes it
 - which validation gate proves it is safe to delete
 
+## Speech WAV Quality Review (2026-09-24)
+
+Scope: Review-driven hardening of WAV parsing and TTS chunk assembly. Keep
+the change inside the speech service and preserve provider pause schedules.
+
+Affected surfaces: `service/speech/tts_wav.rs`, its regression tests, and
+existing speech-service executable tests. No protocol, settings, dependency,
+or persistence schema changes.
+
+Path/OS compatibility check: Use byte-oriented Rust parsing and checked
+integer conversions on both 32-bit and 64-bit platforms. Tests use generated
+audio and temporary directories, with no real provider, audio playback, or
+foreground desktop interaction.
+
+Implementation steps:
+1. Reproduce malformed WAV acceptance, incompatible format merging, and
+   fixed-pause arithmetic overflow with focused regression tests.
+2. Validate RIFF bounds, format/frame metadata, and compatible sample formats.
+   Reuse format validation for disk-cache headers without loading waveforms.
+3. Consolidate fixed and scheduled pause assembly behind one checked path;
+   preserve the historical single-chunk and trailing-pause semantics.
+4. Verify valid PCM/float data, format mismatches, padding, and error paths.
+
+Verification: Run focused WAV tests, serial speech-service tests,
+`cargo check --workspace`, `cargo clippy --workspace --all-targets`,
+`cargo build -p elaina-tauri`, and the core-boundary gate. Record existing
+warnings separately from new findings.
+
+Real-run plan: Run the rebuilt speech test executable against generated WAVs
+and the existing offline cache/lifecycle fixtures. Verify sample bytes, pause
+durations, malformed-input rejection, and supervised fixture lifecycle.
+
+Startup sync plan: Sync a successful verified debug Tauri executable into the
+repository-root `Startup/elaina-tauri-debug.exe`; do not replace the release
+artifact. Use the isolated worktree because the main worktree contains
+uncommitted memory work that currently fails compilation.
+
+Rollback/follow-up risks: Revert this isolated change if a provider relies on
+malformed WAV headers. Actual provider sound quality and non-Windows execution
+remain outside this offline verification. Initial review also found 15 unused
+frontend value exports and four unused type exports; defer those to a separate
+frontend change.
+
+Format references: [RIFF chunk boundaries and padding](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-)
+and [WAVEFORMATEX frame metadata](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatex).
+
+### Review Findings and Result
+
+Changed:
+- P2: Equal frame sizes previously allowed incompatible channel counts,
+  integer/float encodings, and extensible speaker layouts to be merged.
+  Compare validated format metadata before joining audio.
+- P2: Missing format chunks, invalid frame metadata, out-of-bounds RIFF data,
+  and partial frames could reach playback/duration paths. Validate those inputs
+  and reuse bounded format-header validation for disk-cache entries.
+- P2: Fixed-pause assembly used unchecked arithmetic and allocated a separate
+  silence buffer. Both entry points now use the checked assembler and reject
+  oversized RIFF output before allocation, retaining the original pause policy.
+- P2: Unsigned 8-bit silence used the wrong sample value and odd data chunks
+  lacked padding. Correct silence and padding, and refresh an existing `fact`
+  sample count after assembly.
+- Added 12 regression tests (14 WAV tests in total), including PCM/float,
+  extensible formats, cache files, every truncation of a sample payload,
+  unknown chunks, single-chunk validation, and fixed/scheduled pause behavior.
+
+Verified:
+- Before the production fix, the first 10 WAV tests produced six failures,
+  including a caught integer-overflow panic. Afterward, those tests passed.
+- `cargo test -p elaina-core --lib service::speech:: -- --test-threads=1`:
+  101 passed, zero failed, one intentionally ignored subprocess fixture.
+  `ELAINA_ROOT` pointed to the original checkout for existing character assets;
+  cache writes and supervised processes used disposable fixtures.
+- `cargo check --workspace`: passed on Windows x64.
+- `cargo build -p elaina-tauri`: passed (debug); the existing unchanged
+  frontend distribution was copied into the isolated worktree for embedding.
+- `npm --prefix Web run check:core-boundaries`: passed, zero boundary debt.
+- Default `cargo clippy --workspace --all-targets` remains blocked by two
+  pre-existing `unused_io_amount` errors in model-catalog tests
+  (`model_catalog.rs:983,1317`). A command-only rerun with
+  `-- -A clippy::unused_io_amount` passed; no diagnostics remain in
+  `tts_wav.rs`. No repository lint rule was weakened. Existing warnings in
+  other modules remain.
+- `rustfmt --edition 2021 --check crates/core/src/service/speech/tts_wav.rs`
+  and `git diff --check`: passed.
+
+Real-run result: Speech-service executable tests verified offline cache hits,
+corrupt-cache rejection, repeated unload/wake cycles, active-provider
+protection, and generated waveform contents. The final post-build run passed
+101 tests with zero failures and one subprocess fixture intentionally ignored,
+in 19.10 seconds. No live synthesis, playback, or foreground app control ran.
+
+Startup sync result: Copied the verified 44,481,024-byte debug executable into
+the original repository's `Startup/elaina-tauri-debug.exe`. Source and deployed
+SHA-256 matched:
+`E6FEB5E22BD5DF5057BEBC8D5020DCAF33999247CEA35AAA5189A226E71B317C`.
+The release executable was not rebuilt or replaced.
+
+Problems encountered:
+- The original checkout's uncommitted `local_e5.rs` fails compilation because
+  a diagnostic formats a result containing `Worker`, which lacks `Debug`.
+  This review preserved that work and built from the committed baseline in
+  an isolated worktree instead.
+- The isolated worktree lacks ignored character assets. Two existing speech
+  tests initially failed, then passed with the original resource root.
+- The broader `check:tts-regression` matrix passed its first two behavior
+  cases, then stopped at a runtime repository test requiring
+  `ELAINA_DATABASE_URL`. No live database was provisioned or changed.
+- One intermediate extended-format regression exposed an invalid channel
+  mask accepted by the first implementation; that validation is now covered.
+
+Remaining risks/follow-up: This is a focused speech-quality pass, not a clean
+bill of health for the entire repository. Address the local-E5 compilation
+blocker, model-catalog test I/O lint errors, existing Clippy debt, and 19 unused
+frontend exports separately. Live-provider sound quality, compressed WAV
+formats, and execution on other operating systems were not verified. The
+verified debug artifact excludes the unrelated uncommitted memory changes.
+
+Commit: `fix(speech): validate and unify WAV chunk assembly`.
+
 ## Review Checklist For Core Changes
 
 Before a core organization change is called complete:
