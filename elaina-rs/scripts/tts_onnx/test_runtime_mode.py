@@ -15,6 +15,7 @@ import onnxruntime as ort
 
 from accept_performance import validate
 from runtime import acoustic_session
+from set_runtime_mode import mode_status
 from runtime_mode import (PERFORMANCE_MARKER, PERFORMANCE_POLICY, SETTINGS_FILE,
                           digest, requested_mode, save_mode, select_mode)
 
@@ -30,6 +31,7 @@ class RuntimeModeTests(unittest.TestCase):
         self.environment.start()
         self.addCleanup(self.environment.stop)
         os.environ.pop("ELAINA_ONNX_MODE", None)
+        os.environ.pop("ELAINA_ONNX_PROFILE", None)
 
     def test_persistence_precedence_and_preserving_unrelated_settings(self):
         self.assertEqual(requested_mode(self.engine), "balanced")
@@ -90,7 +92,7 @@ class RuntimeModeTests(unittest.TestCase):
     def test_cli_refuses_unvalidated_mode_then_saves_validated_mode_and_rollback(self):
         path = save_mode(self.engine, "balanced")
         command = [sys.executable, "-B", str(Path(__file__).with_name("set_runtime_mode.py")),
-                   "performance", "--engine-root", str(self.engine)]
+                   "performance", "--engine-root", str(self.engine), "--json"]
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("has not passed local acceptance", result.stderr)
@@ -112,6 +114,27 @@ class RuntimeModeTests(unittest.TestCase):
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(path.read_text())["mode"], mode)
+            status = json.loads(result.stdout)
+            self.assertEqual(status["saved_mode"], mode)
+            self.assertEqual(status["effective_mode"], mode)
+            self.assertTrue(status["performance_available"])
+        save_mode(self.engine, "performance")
+        os.environ["ELAINA_ONNX_MODE"] = "balanced"
+        before = path.read_bytes()
+        status = mode_status(self.engine)
+        self.assertEqual(status["saved_mode"], "performance")
+        self.assertEqual(status["requested_mode"], "balanced")
+        self.assertEqual(status["override_mode"], "balanced")
+        self.assertEqual(path.read_bytes(), before)
+        del os.environ["ELAINA_ONNX_MODE"]
+        os.environ["ELAINA_ONNX_PROFILE"] = "baseline"
+        self.assertFalse(mode_status(self.engine)["performance_available"])
+        del os.environ["ELAINA_ONNX_PROFILE"]
+        weights.write_bytes(b"changed")
+        status = mode_status(self.engine)
+        self.assertFalse(status["performance_available"])
+        self.assertEqual(status["effective_mode"], "balanced")
+        self.assertEqual(path.read_bytes(), before)
 
     def test_retained_session_preserves_run_options_and_dynamic_iobinding_output(self):
         graph = onnx.helper.make_graph([onnx.helper.make_node("Mul", ["x", "x"], ["y"])], "arena",

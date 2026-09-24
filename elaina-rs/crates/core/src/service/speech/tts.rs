@@ -8,7 +8,9 @@ use serde_json::{json, Value};
 
 use super::tts_preflight::{validate_voice_text, VoiceTextValidationResult};
 use crate::infra::providers::local_tts::{
-    assets::resolve_ref_audio, identity::normalize_tts_provider,
+    assets::resolve_ref_audio,
+    identity::normalize_tts_provider,
+    runtime_mode::{self, VoiceRuntimeMode, VoiceRuntimeModeStatus, STYLE_BERT_SERVICE},
 };
 
 use super::tts_usage::TtsRuntimeUsage;
@@ -963,6 +965,25 @@ impl TtsService {
             .collect()
     }
 
+    pub async fn voice_runtime_mode(
+        &self,
+        mode: Option<VoiceRuntimeMode>,
+    ) -> Result<VoiceRuntimeModeStatus> {
+        // Serialize settings writes with engine activation, but do not interrupt
+        // synthesis. The separate restart command uses the speech usage gate.
+        let _settings = self.activation_lock.lock().await;
+        let mut status =
+            runtime_mode::settings(&crate::infra::loader::paths::get_project_root(), mode).await?;
+        status.restart_available = self.is_enabled()
+            && self
+                .supervisor
+                .status(STYLE_BERT_SERVICE)
+                .ok()
+                .and_then(|service| service.pid)
+                .is_some();
+        Ok(status)
+    }
+
     pub async fn start_tts_service(&self, service: &str) -> std::result::Result<(), String> {
         let _session = self.usage.gate.clone().read_owned().await;
         let _provider = self
@@ -1270,6 +1291,19 @@ impl CommandHandler for TtsService {
                 }
                 CommandKind::SpeechServiceStatus => {
                     serde_json::to_value(self.get_tts_service_status())?
+                }
+                CommandKind::SpeechRuntimeModeRead => {
+                    serde_json::to_value(self.voice_runtime_mode(None).await?)?
+                }
+                CommandKind::SpeechRuntimeModeSet => {
+                    let mode =
+                        serde_json::from_value::<VoiceRuntimeMode>(command.payload["mode"].clone())
+                            .map_err(|_| {
+                                crate::AppError::Parse(
+                                    "mode must be balanced or performance".into(),
+                                )
+                            })?;
+                    serde_json::to_value(self.voice_runtime_mode(Some(mode)).await?)?
                 }
                 CommandKind::SpeechProviderMatrix => {
                     serde_json::to_value(self.get_tts_provider_matrix().await)?

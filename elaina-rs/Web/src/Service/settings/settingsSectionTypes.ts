@@ -29,6 +29,7 @@ import type {
   V3ReleaseGateSnapshot,
 } from "../commandBus";
 import type { TtsServiceStatus, TtsModelCatalogEntry, TtsActivationState } from "../tts";
+import type { VoiceRuntimeMode, VoiceRuntimeModeStatus } from "../tts";
 import type { RouteKey } from "../settingsTypes";
 import type { ModelChoiceGroup } from "./modelRoutePolicy";
 import type {
@@ -79,6 +80,7 @@ export interface SettingsProvidersSection {
 // ── TTS Section ─────────────────────────────────────────────────────
 
 export interface SettingsTtsSection {
+  runtimeMode: VoiceRuntimeModeSection;
   serviceLogTail: ServiceLogTail | null;
   activationState: TtsActivationState | null;
   refreshTtsServiceStatus: () => Promise<TtsServiceStatus[]>;
@@ -91,6 +93,15 @@ export interface SettingsTtsSection {
   ensureCurrentTtsServiceReady: () => Promise<TtsServiceStatus | null>;
   selectTtsProvider: (provider: string) => Promise<void>;
   activateTtsProvider: (provider: string, model: string, language: string) => Promise<void>;
+}
+
+export interface VoiceRuntimeModeSection {
+  status: VoiceRuntimeModeStatus | null;
+  busy: boolean;
+  error: string | null;
+  refresh: () => Promise<void>;
+  save: (mode: VoiceRuntimeMode) => Promise<void>;
+  restart: () => Promise<void>;
 }
 
 // ── Memory Section ──────────────────────────────────────────────────

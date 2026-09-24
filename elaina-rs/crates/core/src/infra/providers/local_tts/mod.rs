@@ -4,6 +4,7 @@ pub mod assets;
 pub mod connection;
 pub mod gpt_sovits;
 pub mod identity;
+pub mod runtime_mode;
 pub mod service;
 pub mod style_bert;
 pub mod text;

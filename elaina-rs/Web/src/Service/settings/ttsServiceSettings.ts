@@ -15,6 +15,7 @@ import {
   type TtsModelCatalogEntry,
 } from "../tts";
 import type { SettingsRuntimeController, NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
+import { useVoiceRuntimeModeSettings } from "./voiceRuntimeModeSettings";
 
 interface UseTtsServiceSettingsParams {
   runtimeConfig: RuntimeConfig | null;
@@ -31,6 +32,7 @@ export function useTtsServiceSettings({
   setTtsServiceBusy,
   showSystemNotice,
 }: UseTtsServiceSettingsParams) {
+  const runtimeMode = useVoiceRuntimeModeSettings(showSystemNotice);
   const [serviceLogTail, setServiceLogTail] = useState<ServiceLogTail | null>(null);
   const [activationState, setActivationState] = useState<TtsActivationState | null>(null);
   const activationClearTimerRef = useRef<number | null>(null);
@@ -333,6 +335,7 @@ export function useTtsServiceSettings({
   };
 
   return {
+    runtimeMode,
     serviceLogTail,
     setServiceLogTail,
     activationState,

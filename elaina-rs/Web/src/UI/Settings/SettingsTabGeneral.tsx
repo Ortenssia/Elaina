@@ -1,5 +1,7 @@
 import React from "react";
 import { ModelRouteSelect } from "./ModelRouteSelect";
+import { VoiceRuntimeModeSettings } from "./VoiceRuntimeModeSettings";
+import type { VoiceRuntimeModeSection } from "../../Service/settings/settingsSectionTypes";
 import { isModelRouteEnabled, type ModelChoiceGroup } from "../../Service/settings/modelRoutePolicy";
 import {
   INTERACTION_LANGUAGE_OPTIONS,
@@ -30,6 +32,8 @@ import type {
 } from "../../Service/commandBus";
 
 interface SettingsTabGeneralProps {
+  voiceRuntimeMode: VoiceRuntimeModeSection;
+  ttsServiceBusy: boolean;
   tab: SettingsTab;
   runtimeConfig: RuntimeConfig | null;
   registeredProviders: ProviderDescriptor[];
@@ -588,6 +592,8 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
 };
 
 export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
+  voiceRuntimeMode,
+  ttsServiceBusy,
   tab: settingsTab,
   runtimeConfig,
   registeredProviders,
@@ -1028,6 +1034,9 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                         />
                       );
                     })}
+                    {group.routes.some(([key]) => key === "tts_primary")
+                      && normalizeTtsProvider(ttsDraft.provider) === "Style-Bert-VITS2-JPEXTRA"
+                      && <VoiceRuntimeModeSettings settings={voiceRuntimeMode} serviceBusy={ttsServiceBusy} />}
                   </div>
                 </section>
               ))}

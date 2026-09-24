@@ -3,6 +3,26 @@ export const LOCAL_TTS_PROVIDERS = [
   "Style-Bert-VITS2-JPEXTRA",
 ];
 
+export type VoiceRuntimeMode = "balanced" | "performance";
+
+export interface VoiceRuntimeModeStatus {
+  available: boolean;
+  unavailable_reason: string | null;
+  policy: {
+    saved_mode: VoiceRuntimeMode;
+    requested_mode: VoiceRuntimeMode;
+    effective_mode: VoiceRuntimeMode;
+    performance_available: boolean;
+    reason: string | null;
+    override_mode: VoiceRuntimeMode | null;
+  } | null;
+  running_mode: VoiceRuntimeMode | null;
+  running_reason: string | null;
+  online: boolean;
+  restart_required: boolean;
+  restart_available: boolean;
+}
+
 export const TTS_MODEL_PRESETS: Record<string, string[]> = {
   "GPT-SoVITS-V2ProPlus": [],
   "Style-Bert-VITS2-JPEXTRA": ["Elaina/Elaina_e100_s41000", "default"],

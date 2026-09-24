@@ -162,7 +162,7 @@ pub fn get_python_executable(
 
 /// An isolated runtime is opt-in through local validation evidence. An
 /// environment override provides rollback without touching model/config files.
-fn style_bert_onnx_command(
+pub(super) fn style_bert_onnx_command(
     project_root: &std::path::Path,
     engine_dir: &std::path::Path,
     mode: &str,

@@ -212,7 +212,15 @@ or application idle shutdown. They take effect on the next voice-service start.
 | `balanced` (default) | DEFAULT convolution, limited workspace, upstream per-call arena reclamation | Lower memory use alongside other workloads |
 | `performance` | HEURISTIC convolution, larger cuDNN workspace, reuse acoustic CPU/GPU arenas until session unload | Lower warm synthesis latency with more memory available |
 
-Select persistently from the repository root using the variables in Prepare:
+In the application, open **Settings > 魔力回路 > 语音合成 > 语音运行模式** with
+Style-Bert selected. Choosing Balanced or Performance saves immediately. The
+control shows the saved mode separately from the running mode. When an
+application-managed service needs a restart, use **重启语音服务并应用**; saving
+alone does not interrupt speech. Externally managed services must be restarted
+by their owner. Unvalidated performance mode and environment overrides are
+shown explicitly, with unavailable choices disabled.
+
+For command-line selection from the repository root, use the variables in Prepare:
 
 ```powershell
 & $onnxPython -B "$scripts/set_runtime_mode.py" performance --engine-root $engine
@@ -223,11 +231,17 @@ Select persistently from the repository root using the variables in Prepare:
 The selector validates availability before saving
 `<engine>/onnx-runtime/runtime-settings.json`, preserving unrelated keys. Its
 initial content is `{"mode":"balanced"}`. Priority is explicit server `--mode`,
-then `ELAINA_ONNX_MODE`, then this file, then balanced. There is no Settings UI
-toggle yet. An already running service must be restarted through its owner.
+then `ELAINA_ONNX_MODE`, then this file, then balanced. Application Settings uses
+the same selector and validation, without adding a duplicate `setting.yaml` field.
+An already running service must be restarted through its owner.
 Malformed settings fail explicitly; missing or incompatible performance evidence
 falls back to balanced and reports the reason through `/health` and the log.
 Health also reports requested and active modes.
+
+`set_runtime_mode.py --engine-root <engine> --json` reads the saved and next-start
+policy without loading a model; adding a positional mode saves it and returns the
+updated status. The application combines this with live health and supervisor
+ownership. A pending mode is not reported as already running.
 
 Performance requires a locally accepted spatial profile and a separate
 `performance-validated.json`, binding model identity, graph/weight hashes,

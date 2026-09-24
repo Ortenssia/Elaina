@@ -9,6 +9,83 @@ use std::sync::RwLock;
 
 const TEXT: &str = "これはキャッシュの確認です。";
 
+#[tokio::test]
+async fn voice_runtime_mode_rejects_invalid_command_payload() {
+    let fixture = Fixture::new();
+    let kind: CommandKind = serde_json::from_str("\"speech_runtime_mode_set\"").unwrap();
+    assert_eq!(kind, CommandKind::SpeechRuntimeModeSet);
+    for mode in [json!("fast"), Value::Null, json!({"command": "ignored"})] {
+        let command = AppCommand::new("mode-test", "test", "service.tts", kind.clone())
+            .with_payload(json!({"mode": mode}));
+        assert!(matches!(
+            fixture.service.handle_command(command).await,
+            Err(crate::AppError::Parse(_))
+        ));
+    }
+}
+
+/// Uses a disposable prepared-engine root, never the user's mode file or service.
+#[tokio::test]
+#[ignore = "Requires ELAINA_ROOT pointing to a prepared mode-settings-fixture"]
+async fn voice_runtime_mode_command_fixture() {
+    let root = crate::infra::loader::paths::get_project_root();
+    assert!(
+        root.join("mode-settings-fixture").is_file(),
+        "Refuse to change a non-fixture engine"
+    );
+    let fixture = Fixture::new();
+    let read = || {
+        AppCommand::new(
+            "read-mode",
+            "test",
+            "service.tts",
+            CommandKind::SpeechRuntimeModeRead,
+        )
+    };
+    let status = fixture
+        .service
+        .handle_command(read())
+        .await
+        .unwrap()
+        .payload;
+    assert_eq!(status["available"], true);
+    assert_eq!(status["policy"]["performance_available"], true);
+    // Fixture has no managed process; an externally online engine is never restartable.
+    assert_eq!(status["restart_available"], false);
+    for mode in ["performance", "balanced"] {
+        let command = AppCommand::new(
+            "save-mode",
+            "test",
+            "service.tts",
+            CommandKind::SpeechRuntimeModeSet,
+        )
+        .with_payload(json!({"mode": mode}));
+        let saved = fixture
+            .service
+            .handle_command(command)
+            .await
+            .unwrap()
+            .payload;
+        assert_eq!(saved["policy"]["saved_mode"], mode);
+        assert_eq!(saved["policy"]["effective_mode"], mode);
+        let refreshed = fixture
+            .service
+            .handle_command(read())
+            .await
+            .unwrap()
+            .payload;
+        assert_eq!(refreshed["policy"]["saved_mode"], mode);
+        let settings: Value = serde_json::from_slice(
+            &std::fs::read(
+                root.join("Voice/Engines/Style-Bert-VITS2/onnx-runtime/runtime-settings.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(settings["fixture"], "preserved");
+    }
+}
+
 struct Fixture {
     root: PathBuf,
     service: TtsService,

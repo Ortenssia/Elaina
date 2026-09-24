@@ -249,6 +249,8 @@ function renderTabContent(
           registeredCapabilities={registeredCapabilities}
           ttsProviderMatrix={ttsProviderMatrix || []}
           ttsActivationState={tts.activationState}
+          voiceRuntimeMode={tts.runtimeMode}
+          ttsServiceBusy={Boolean(ttsServiceBusy)}
           catalog={models.catalog}
           catalogLoading={models.catalogLoading}
           syncingState={models.syncingState}

@@ -1,5 +1,89 @@
 # Settings Productization Execution Plan
 
+## Voice Runtime Mode Settings (2026-09-24)
+
+Status: implemented and verified; available after launching the updated application.
+
+Scope: expose the accepted balanced/performance voice modes in the existing
+Settings `models` tab (default title: "魔力回路") > Speech synthesis. Keep the engine-owned runtime-settings.json as the
+single persisted authority, reusing Python validation instead of copying the
+CUDA policy into Rust or application setting.yaml. Preserve the balanced default.
+
+Affected surfaces: the speech service command protocol, a portable local-engine
+adapter, the TTS settings section/hook and a focused UI control, Python mode
+selector/status reporting, and the existing voice setup guide. Unrelated local
+E5/configuration/character work remains outside this isolated worktree change.
+
+Implementation:
+1. Add typed read/save commands through service.tts. Run the existing engine
+   selector in a hidden, timeout-bounded child process and preserve its local
+   validation/atomic write semantics. Show unsupported/unprepared engines clearly.
+2. Add a two-mode control with resource tradeoffs, loading/error/busy feedback,
+   saved versus running state, and an explicit service-restart action when needed.
+   Saving must not interrupt speech or stop externally owned services. Environment
+   overrides and unavailable performance validation must not look like success.
+3. Reuse existing supervised restart/usage locking. Do not create a second setting
+   in the global configuration, duplicate CUDA policy, or add foreground probes.
+
+Verification: focused Python persistence/status tests; Rust command/adapter tests
+including actual helper execution; frontend build and its protocol/settings gates;
+workspace check; Debug build. Execute the settings command path against the real
+local runtime without changing the user's final mode, verify real CUDA HTTP state,
+sync/hash the repository Startup executable, and run a hidden lifecycle probe when
+no user app owns the instance. Record limitations instead of claiming visual QA.
+
+Compatibility/rollback: derive engine/interpreter/script paths from project root
+and existing service specifications, hide Windows child windows behind cfg, and
+retain explicit unsupported status on unprepared installations. Restore balanced
+through the same Settings control. Update this record with results and commit name.
+
+Results:
+- Added `speech_runtime_mode_read` / `speech_runtime_mode_set` to the existing
+  `service.tts` command boundary. The typed adapter invokes the same Python
+  validation/persistence helper with JSON output, a bounded timeout and no visible
+  child window. CUDA policy remains owned by Python; no global settings schema
+  or credentials were changed. Mode saves serialize with provider activation.
+- Added a focused mode section under the existing Style-Bert synthesis card.
+  Selection saves immediately, with busy/error feedback and separate saved/live
+  labels. Missing validation and environment overrides disable unavailable choices.
+  Restart is explicit, uses the existing speech lease and supervisor path, and
+  waits for the live mode to report readiness. Externally owned processes have no
+  restart action; saving alone does not start/stop them or interrupt speech.
+- `set_runtime_mode.py --json` reports persisted, requested and effective modes
+  without loading a model. Its availability check honors profile overrides and
+  changed-asset validation; the UI does not duplicate that logic.
+- Verification passed: 13 Python tests; two ordinary Rust mode tests; the
+  explicitly invoked prepared-fixture command test; nine rendered UI states;
+  `cargo check --workspace`; and `npm --prefix Web run build` including all
+  protocol, settings, lifecycle and release gates. `git diff --check` passed.
+  The prepared command test sent real service read/save commands for performance
+  and balanced, reread persistence, preserved an unrelated JSON key and verified
+  that an unowned online service is not offered for restart.
+- Actual CUDA HTTP smoke read performance from the fixture's saved configuration
+  with no `--mode` override. Health reported performance/spatial-fp32, no fallback
+  reason and no PyTorch; 44.1 kHz mono WAV output and invalid-request rejection
+  passed. The fixture was restored to balanced. The user's actual mode remained
+  balanced and no existing application/service was interrupted for acceptance.
+- Evidence: `Data/Runtime/tts_latency/settings_{python_tests,rust_tests,
+  rust_final_tests,workspace_check,web_build,debug_build_final}.log`,
+  `settings_http_performance/http-smoke.json`, the disposable fixture identified
+  by `settings_fixture_root.txt`, and `settings_startup_lifecycle.json`.
+- Debug build passed using `target/settings-mode` because a user app was running
+  from the ordinary Debug directory. Deployed to repository
+  `Startup/elaina-tauri-debug.exe`; source/deployed SHA-256 both equal
+  `1DEE7FD2D6AA80647E286AECCD14509C74B36E1C10299B82635BCB148A631F86`.
+  After the user's earlier process had exited independently, the exact Startup
+  artifact ran hidden with `--dev-mode --low-memory-sleep`, completed bootstrap
+  and stayed alive for 30 seconds. Only the probe and its descendants were stopped.
+  No Release build or OS-login Startup deployment was performed.
+- Limits/problems: the low-memory lifecycle probe intentionally disables speech;
+  provider behavior is proven by the separate real command/HTTP tests. Rendering
+  checks are background markup checks, not foreground visual or listening QA.
+  The existing frontend bundle-size warning remains. Hardware/driver validation
+  limits of performance mode remain unchanged. Initial navigation wording was
+  corrected to the existing tab title; no new "model configuration" tab was added.
+- Commit: `feat(settings): expose validated voice runtime modes`.
+
 ## Purpose
 
 This document defines the execution route for turning the current Settings
