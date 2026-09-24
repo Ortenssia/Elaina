@@ -7,6 +7,8 @@ use serde_json::{json, Value};
 use crate::infra::providers::openai_stream::{ChatStreamEvent, OpenAiSseDecoder};
 use crate::Result;
 
+mod request_budget;
+
 /// OpenAI-compatible HTTP client. All AI models accessed via the same API surface.
 #[derive(Clone)]
 pub struct OpenAiCompatClient {
@@ -15,6 +17,8 @@ pub struct OpenAiCompatClient {
     api_key: String,
     max_tokens: u32,
     temperature: f64,
+    context_window_tokens: u32,
+    reserved_output_tokens: u32,
 }
 
 impl OpenAiCompatClient {
@@ -35,7 +39,44 @@ impl OpenAiCompatClient {
             api_key,
             max_tokens,
             temperature,
+            context_window_tokens: 8192,
+            reserved_output_tokens: 0,
         }
+    }
+
+    pub fn with_context_budget(
+        mut self,
+        context_window_tokens: u32,
+        reserved_output_tokens: u32,
+    ) -> Self {
+        self.context_window_tokens = context_window_tokens;
+        self.reserved_output_tokens = reserved_output_tokens;
+        self
+    }
+
+    async fn prepare_chat_body(&self, mut body: Value) -> Result<Value> {
+        static COUNTING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let permit = COUNTING
+            .acquire()
+            .await
+            .map_err(|error| crate::AppError::Other(error.to_string()))?;
+        let context = self.context_window_tokens;
+        let reserved = self.reserved_output_tokens;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let report = request_budget::enforce(&mut body, context, reserved)?;
+            tracing::debug!(
+                input_tokens = report.input,
+                reserved_output_tokens = report.output,
+                removed_messages = report.removed,
+                counting = report.counting,
+                context_window_tokens = context,
+                "LLM request budget checked"
+            );
+            Ok(body)
+        })
+        .await
+        .map_err(|error| crate::AppError::Other(error.to_string()))?
     }
 
     fn endpoint(&self) -> String {
@@ -99,6 +140,7 @@ impl OpenAiCompatClient {
             "temperature": self.temperature,
         });
         apply_thinking_mode(&mut body, thinking_mode);
+        let body = self.prepare_chat_body(body).await?;
         let resp = self
             .client
             .post(self.endpoint())
@@ -180,6 +222,7 @@ impl OpenAiCompatClient {
         }
         apply_thinking_mode(&mut body, thinking_mode);
 
+        let body = self.prepare_chat_body(body).await?;
         let resp = self
             .client
             .post(self.endpoint())
@@ -258,6 +301,7 @@ impl OpenAiCompatClient {
         }
         apply_thinking_mode(&mut body, thinking_mode);
 
+        let body = self.prepare_chat_body(body).await?;
         let resp = self
             .client
             .post(self.endpoint())
@@ -349,6 +393,7 @@ impl OpenAiCompatClient {
             "temperature": 0.2,
         });
 
+        let body = self.prepare_chat_body(body).await?;
         let resp = self
             .client
             .post(self.endpoint())

@@ -385,3 +385,35 @@ Startup sync: deferred to the integrated debug desktop build.
 Remaining: move blocking memory work off async executor threads in a subsequent
 batch after the overlapping task's MemoryService edits stabilize.
 Commit: `fix(database): enforce client response deadlines and discard timed-out sockets`.
+
+
+### Update 9: complete provider request budgets
+
+Changed: one preflight covers chat, tool-agent, SSE and vision request bodies.
+It counts system/developer/user/tool messages, tool schemas, tool choice and
+output reservation against the configured context_window_tokens. Old complete
+conversation groups may be removed; current user input, instructions and tool
+call/result pairs are retained. Invalid tool history and irreducible oversize
+return structured errors before HTTP. Counting runs on at most two blocking
+workers; payload size is capped and large fields use byte accounting to avoid
+pathological tokenization cost. Provider construction receives the existing
+memory context/output settings, including the concurrent dynamic-client path.
+
+Verified: Windows core debug build passed; 15 provider executable tests passed,
+including captured HTTP after truncation and zero accepted connections for
+oversized chat/agent/stream requests. Existing agent suite passed 96 tests,
+with four explicitly live-provider tests ignored. No paid provider was called.
+The pinned tiktoken-rs 0.12.0 official packages were fetched through verified TLS
+and checked against registry SHA-256 after Windows Cargo TLS retries failed.
+Unrelated dependency versions were preserved.
+
+Counting limits: recognized models use their BPE text encoder with JSON/envelope
+allowances; unknown models and very large fields use labeled conservative UTF-8
+byte counts. This is a request admission budget, not a claim of exact provider
+billing/template counts. Inline image bytes and an image reservation are counted;
+remote image URLs/unsupported media fail explicitly. Large vision requests may
+require configuring an appropriate context limit. No new claim of live vision
+quality or cross-provider multimodal-token equality is made.
+Reference: https://docs.rs/tiktoken-rs/0.12.0/tiktoken_rs/
+Startup sync: pending integrated desktop acceptance.
+Commit: `fix(providers): enforce complete request context budgets before sending`.

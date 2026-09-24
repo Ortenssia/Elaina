@@ -17,7 +17,7 @@ pub fn build_clients(config: &RuntimeConfig) -> HashMap<String, OpenAiCompatClie
                     p.timeout_seconds,
                     p.max_tokens,
                     p.temperature,
-                ),
+                ).with_context_budget(config.memory.context_window_tokens, config.memory.reserved_output_tokens),
             )
         })
         .collect()
