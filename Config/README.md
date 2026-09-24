@@ -31,3 +31,12 @@ The optional ONNX workflow has its own
 [setup and validation guide](../elaina-rs/scripts/tts_onnx/README.md).
 The root `pyproject.toml` remains for maintained Python tooling; it does not
 install or start the removed Python companion application.
+
+The default memory route uses local `intfloat/multilingual-e5-small` embeddings
+for semantic world-book retrieval. Install Python packages `torch`,
+`transformers`, and `huggingface_hub`, then run
+`python Tool/embedding/install_e5.py` from the repository root. Model files are
+stored in ignored `Data/Models/Embeddings/multilingual-e5-small`. Set
+`ELAINA_EMBEDDING_PYTHON` to a Python executable when the default `python`
+command does not have these packages. Model loading happens in the background;
+keyword world-book lookup remains available if the model is absent.

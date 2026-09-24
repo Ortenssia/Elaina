@@ -63,10 +63,10 @@ traveler:
 runtime:
   memory:
     contextWindowTokens: 8192
-    # Semantic lore retrieval is opt-in. Configure both fields only when the
-    # selected provider exposes an OpenAI-compatible /embeddings endpoint.
-    embeddingProvider: null
-    embeddingModel: text-embedding-3-small
+    # The local E5 route retrieves relevant world-book lore without an API key.
+    # A named remote provider may still be used if it exposes /embeddings.
+    embeddingProvider: local_e5_small
+    embeddingModel: intfloat/multilingual-e5-small
     factsRatio: 0.15
     loreRatio: 0.25
     maxLoreChars: 3500

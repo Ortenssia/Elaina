@@ -6,6 +6,7 @@
 
 pub mod consolidator;
 pub mod context_builder;
+pub mod local_e5;
 pub mod lore_builder;
 pub mod maintenance;
 pub mod profile_builder;
@@ -37,6 +38,7 @@ static EMBEDDING_CONFIG_WARNING: Once = Once::new();
 
 pub use context_builder::LoreBudget;
 
+use local_e5::{LocalE5Embedder, LOCAL_E5_MODEL, LOCAL_E5_PROVIDER};
 use semantic_retriever::SemanticMemoryRetriever;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -51,7 +53,8 @@ pub struct MemoryService {
     repo: Arc<dyn MemoryRepo>,
     clients: HashMap<String, OpenAiCompatClient>,
     config: Arc<RwLock<RuntimeConfig>>,
-    retriever: SemanticMemoryRetriever,
+    retriever: Arc<SemanticMemoryRetriever>,
+    local_e5: LocalE5Embedder,
     /// Cached world-book snapshot with the time it was read, refreshed after
     /// [`LORE_CACHE_TTL`]. Avoids a full lore table scan on every turn.
     lore_cache: RwLock<Option<(Instant, Vec<LoreEntry>)>>,
@@ -105,7 +108,8 @@ impl MemoryService {
             repo,
             clients,
             config,
-            retriever: SemanticMemoryRetriever::new(),
+            retriever: Arc::new(SemanticMemoryRetriever::new()),
+            local_e5: LocalE5Embedder::new(),
             lore_cache: RwLock::new(None),
         }
     }
@@ -115,6 +119,61 @@ impl MemoryService {
             .read()
             .map(|config| config.clone())
             .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+    }
+
+    /// Begin loading the configured local embedding model during bootstrap.
+    /// The background worker cannot delay UI startup or a Talk turn.
+    pub fn warm_local_embeddings(&self) {
+        let config = self.current_config();
+        let model = std::env::var("ELAINA_EMBEDDING_MODEL")
+            .unwrap_or_else(|_| config.memory.embedding_model.clone());
+        if config.memory.effective_embedding_provider() == Some(LOCAL_E5_PROVIDER)
+            && model == LOCAL_E5_MODEL
+            && self.local_e5.begin_indexing()
+        {
+            self.local_e5.is_ready();
+            let local = self.local_e5.clone();
+            let repo = self.repo.clone();
+            let retriever = self.retriever.clone();
+            tokio::spawn(async move {
+                for _ in 0..480 {
+                    if local.is_ready() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                if !local.is_ready() {
+                    tracing::warn!("Local E5 lore indexing skipped because the model did not load");
+                    return;
+                }
+                let entries = match repo.get_all_lore_entries() {
+                    Ok(entries) => entries
+                        .into_iter()
+                        .filter(|entry| entry.is_active)
+                        .collect::<Vec<_>>(),
+                    Err(error) => {
+                        tracing::warn!(%error, "Local E5 lore indexing could not read world-book entries");
+                        return;
+                    }
+                };
+                if let Err(error) = retriever
+                    .rank_lore_entries_local(
+                        repo.as_ref(),
+                        &local,
+                        &model,
+                        "旅途与魔法",
+                        &entries,
+                        0,
+                    )
+                    .await
+                {
+                    tracing::warn!(%error, "Local E5 lore indexing failed; keyword retrieval remains active");
+                    return;
+                }
+                local.mark_index_ready();
+                tracing::info!(entries = entries.len(), "Local E5 lore index is ready");
+            });
+        }
     }
 
     /// Release only reconstructible process-local caches. Durable dialogue,
@@ -179,9 +238,18 @@ impl MemoryService {
         let config = self.current_config();
         let embedding_model = std::env::var("ELAINA_EMBEDDING_MODEL")
             .unwrap_or_else(|_| config.memory.embedding_model.clone());
-        let client =
-            resolve_embedding_client(&config.memory, &self.clients, embedding_model.as_str());
-        if config.memory.effective_embedding_provider().is_some() && client.is_none() {
+        let use_local = config.memory.effective_embedding_provider() == Some(LOCAL_E5_PROVIDER)
+            && embedding_model == LOCAL_E5_MODEL;
+        if use_local {
+            self.warm_local_embeddings();
+        }
+        let client = if use_local {
+            None
+        } else {
+            resolve_embedding_client(&config.memory, &self.clients, embedding_model.as_str())
+        };
+        if config.memory.effective_embedding_provider().is_some() && client.is_none() && !use_local
+        {
             EMBEDDING_CONFIG_WARNING.call_once(|| {
                 tracing::warn!(
                     embedding_provider = ?config.memory.effective_embedding_provider(),
@@ -197,8 +265,13 @@ impl MemoryService {
         };
         context_builder::build_memory_context(
             self.repo.as_ref(),
-            Some(&self.retriever),
+            Some(self.retriever.as_ref()),
             client,
+            if use_local {
+                Some(&self.local_e5)
+            } else {
+                None
+            },
             &embedding_model,
             user_query,
             &config.companion.session_id,
@@ -448,7 +521,8 @@ mod tests {
             OpenAiCompatClient::new("https://example.invalid".into(), "test".into(), 1, 32, 0.0),
         );
 
-        let default_memory = MemoryConfig::default();
+        let mut default_memory = MemoryConfig::default();
+        default_memory.embedding_provider = None;
         assert!(resolve_embedding_client(&default_memory, &clients, "text-embedding-v4").is_none());
 
         let mut configured = MemoryConfig::default();
@@ -488,6 +562,54 @@ mod tests {
             .lore_entries
             .iter()
             .any(|entry| entry.key == "灰之魔女"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires provisioned local E5 weights and PostgreSQL"]
+    async fn local_e5_retrieves_paraphrased_lore_without_keywords() {
+        let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
+        for (key, value) in [
+            ("尼可的冒险", "伊蕾娜从小憧憬尼可的冒险，努力通过魔女考试。"),
+            ("数据库连接池", "数据库连接池需要设置超时。"),
+        ] {
+            repo.add_lore_entry(
+                key,
+                value,
+                true,
+                "test",
+                "",
+                100,
+                "in_context",
+                0,
+                "global",
+                "substring",
+                false,
+            )
+            .unwrap();
+        }
+        let service = MemoryService::new(repo, HashMap::new(), RuntimeConfig::default());
+        let query = "她为什么成为魔女？";
+        let first = service.get_memory_context(query).await.unwrap();
+        assert!(first.lore_entries.is_empty());
+        for _ in 0..120 {
+            if service.local_e5.is_index_ready() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        assert!(
+            service.local_e5.is_index_ready(),
+            "local E5 lore index did not load"
+        );
+        let context = service.get_memory_context(query).await.unwrap();
+        assert!(context
+            .lore_entries
+            .iter()
+            .any(|entry| entry.key == "尼可的冒险"));
+        assert!(!context
+            .lore_entries
+            .iter()
+            .any(|entry| entry.key == "数据库连接池"));
     }
 
     #[tokio::test]

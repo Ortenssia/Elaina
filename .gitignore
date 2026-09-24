@@ -50,6 +50,7 @@ new_clothing_layers.json
 /logs/
 Data/Logs/
 Data/Runtime/
+Data/Models/
 Config/elaina_memory.db
 Config/agent_memory.db
 

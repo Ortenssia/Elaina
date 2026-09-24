@@ -652,8 +652,8 @@ impl Default for MemoryConfig {
             min_dialogue_tokens: 500,
             max_lore_chars: 3500,
             max_lore_entries: 16,
-            embedding_provider: None,
-            embedding_model: "text-embedding-3-small".into(),
+            embedding_provider: Some("local_e5_small".into()),
+            embedding_model: "intfloat/multilingual-e5-small".into(),
         }
     }
 }

@@ -4,6 +4,7 @@ use crate::infra::database::MemoryRepo;
 use crate::infra::loader::config::MemoryConfig;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::LoreEntry;
+use crate::service::memory::local_e5::LocalE5Embedder;
 use crate::service::memory::semantic_retriever::SemanticMemoryRetriever;
 use crate::Result;
 
@@ -34,6 +35,7 @@ pub async fn build_memory_context(
     repo: &dyn MemoryRepo,
     retriever: Option<&SemanticMemoryRetriever>,
     client: Option<&OpenAiCompatClient>,
+    local_e5: Option<&LocalE5Embedder>,
     embedding_model: &str,
     user_query: &str,
     session_id: &str,
@@ -47,6 +49,7 @@ pub async fn build_memory_context(
         repo,
         retriever,
         client,
+        local_e5,
         embedding_model,
         user_query,
         session_id,
@@ -64,6 +67,7 @@ pub async fn build_memory_context_with_keywords(
     repo: &dyn MemoryRepo,
     retriever: Option<&SemanticMemoryRetriever>,
     client: Option<&OpenAiCompatClient>,
+    local_e5: Option<&LocalE5Embedder>,
     embedding_model: &str,
     user_query: &str,
     session_id: &str,
@@ -78,6 +82,7 @@ pub async fn build_memory_context_with_keywords(
         repo,
         retriever,
         client,
+        local_e5,
         embedding_model,
         user_query,
         session_id,
@@ -108,6 +113,7 @@ pub async fn build_memory_context_with_budget(
         repo,
         retriever,
         client,
+        None,
         embedding_model,
         user_query,
         session_id,
@@ -124,6 +130,7 @@ async fn build_memory_context_inner(
     repo: &dyn MemoryRepo,
     retriever: Option<&SemanticMemoryRetriever>,
     client: Option<&OpenAiCompatClient>,
+    local_e5: Option<&LocalE5Embedder>,
     embedding_model: &str,
     user_query: &str,
     session_id: &str,
@@ -199,7 +206,22 @@ async fn build_memory_context_inner(
         }
 
         // Rank active lore entries semantically.
-        let semantic_matches = if let (Some(ret), Some(cli)) = (retriever, client) {
+        let semantic_matches = if let (Some(ret), Some(local)) = (retriever, local_e5) {
+            if local.is_index_ready() {
+                ret.rank_lore_entries_local(
+                    repo,
+                    local,
+                    embedding_model,
+                    user_query,
+                    &all_active_in_scope,
+                    budget.max_entries,
+                )
+                .await
+                .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        } else if let (Some(ret), Some(cli)) = (retriever, client) {
             ret.rank_lore_entries(
                 repo,
                 cli,
