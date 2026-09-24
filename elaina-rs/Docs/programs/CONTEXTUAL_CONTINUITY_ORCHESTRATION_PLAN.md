@@ -192,6 +192,12 @@ by the background smoke alone.
 - The shared workspace has a concurrent provider dependency change. Windows
   Cargo initially failed to download its new crates via Schannel; missing
   archives were fetched from the official crate host and SHA-256 checked
-  against Cargo.lock. The final artifact must be rebuilt from the completed
-  commit before Startup sync. Visual layout and click ergonomics remain
+  against Cargo.lock. The final artifact was rebuilt from commit `2fde9d0`
+  with that commit's frontend bundle and synced to repository-root
+  `Startup/elaina-tauri-debug.exe`. Both executable SHA-256 values are
+  `03fe6040be328ed6858593f199ea785a7c0f1b6abb2add0a032cf45bd0aaea61`.
+  A fresh hidden run of this exact artifact organized and persisted a two-beat
+  story for a 421-minute gap before `Bootstrap complete`; story planning took
+  about 6.6 seconds. The process exited after about 20 seconds in the
+  stripped-down verification root. Visual layout and click ergonomics remain
   unverified by background evidence.
