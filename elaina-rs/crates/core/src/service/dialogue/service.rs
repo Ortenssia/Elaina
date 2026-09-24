@@ -437,8 +437,9 @@ impl DialogueService {
                 profile,
                 "change_avatar_skin".to_string(),
                 parsed_args,
+                event_bus.correlation_id(),
             )
-            .await;
+            .await?;
 
             let (zh, ja) = if let Ok(parsed_res) =
                 serde_json::from_str::<serde_json::Value>(&execution_result)
@@ -569,8 +570,9 @@ impl DialogueService {
                 Some(profile),
                 "set_system_volume".to_string(),
                 parsed_args,
+                event_bus.correlation_id(),
             )
-            .await;
+            .await?;
 
             tracing::info!(
                 "Deterministic volume routing executed: target_vol={}, result={}",
@@ -932,18 +934,20 @@ impl DialogueService {
             let tool_schemas = governed_tool_schemas_for_turn(&narrowed_tools, user_prompt);
 
             // Shared tool-dispatch closure for the unified AgentRuntime loop.
-            let dispatch = move |name: &str, args: &str| -> BoxFuture<'static, String> {
+            let tool_correlation_id = turn_id.clone();
+            let dispatch = move |name: &str, args: &str| -> BoxFuture<'static, Result<String>> {
                 let reg = registry_ref.clone();
                 let rt = runtime_ref.clone();
                 let profile = captured_profile.clone();
+                let correlation_id = tool_correlation_id.clone();
                 let n = name.to_string();
                 let a = args.to_string();
                 Box::pin(async move {
                     let parsed_args: serde_json::Value =
-                        serde_json::from_str(&a).unwrap_or(serde_json::Value::Null);
+                        serde_json::from_str(&a)?;
 
-                    dispatch_dialogue_tool_call(reg, rt, profile, n, parsed_args).await
-                }) as BoxFuture<'static, String>
+                    dispatch_dialogue_tool_call(reg, rt, profile, n, parsed_args, Some(correlation_id)).await
+                }) as BoxFuture<'static, Result<String>>
             };
 
             let mut parser = if let Some(context) = rp_context.as_ref() {
@@ -1827,28 +1831,26 @@ async fn dispatch_dialogue_tool_call(
     profile: Option<AgentProfile>,
     tool_name: String,
     parsed_args: serde_json::Value,
-) -> String {
+    correlation_id: Option<String>,
+) -> Result<String> {
     let Some(registry) = registry else {
-        return "Error executing tool: capability registry is not attached; runtime-governed tool execution is required".to_string();
+        return Err(crate::AppError::Other("Error executing tool: capability registry is not attached; runtime-governed tool execution is required".into()));
     };
     let Some(profile) = profile else {
-        return "Error executing tool: no active agent profile; refusing unaudited tool execution"
-            .to_string();
+        return Err(crate::AppError::Other("Error executing tool: no active agent profile; refusing unaudited tool execution".into()));
     };
     let Some(weak_runtime) = runtime else {
-        return "Error executing tool: AppRuntime is not attached; refusing unaudited tool execution"
-            .to_string();
+        return Err(crate::AppError::Other("Error executing tool: AppRuntime is not attached; refusing unaudited tool execution".into()));
     };
     let Some(runtime) = weak_runtime.upgrade() else {
-        return "Error executing tool: AppRuntime is unavailable; refusing unaudited tool execution"
-            .to_string();
+        return Err(crate::AppError::Other("Error executing tool: AppRuntime is unavailable; refusing unaudited tool execution".into()));
     };
 
     let context = crate::service::agent::tool_adapter::AgentToolExecutionContext {
         profile,
-        correlation_id: None,
+        correlation_id,
     };
-    match crate::service::agent::tool_adapter::dispatch_capability(
+    crate::service::agent::tool_adapter::dispatch_capability(
         runtime.as_ref(),
         &registry,
         &context,
@@ -1856,10 +1858,6 @@ async fn dispatch_dialogue_tool_call(
         parsed_args,
     )
     .await
-    {
-        Ok(result) => result,
-        Err(error) => format!("Error executing tool: {error}"),
-    }
 }
 
 fn emit_semantic_events(
@@ -3097,8 +3095,9 @@ mod tests {
             Some(sample_agent_profile()),
             "web_search".into(),
             json!({"query": "Elaina"}),
+            Some("turn-test".into()),
         )
-        .await;
+        .await.unwrap_err().to_string();
 
         assert!(result.contains("capability registry is not attached"));
         assert!(result.contains("runtime-governed tool execution is required"));
@@ -3112,8 +3111,9 @@ mod tests {
             None,
             "web_search".into(),
             json!({"query": "Elaina"}),
+            Some("turn-test".into()),
         )
-        .await;
+        .await.unwrap_err().to_string();
 
         assert!(result.contains("no active agent profile"));
         assert!(result.contains("refusing unaudited tool execution"));
@@ -3161,8 +3161,9 @@ mod tests {
             Some(sample_agent_profile()),
             "web_search".into(),
             json!({"query": "Elaina"}),
+            Some("turn-test".into()),
         )
-        .await;
+        .await.unwrap_err().to_string();
 
         assert!(result.contains("AppRuntime is unavailable"));
         assert!(result.contains("refusing unaudited tool execution"));

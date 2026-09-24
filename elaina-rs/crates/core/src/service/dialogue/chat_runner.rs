@@ -117,6 +117,15 @@ pub fn tool_result_succeeded(name: &str, tool_result: &str) -> bool {
     if tool_result.trim().is_empty() {
         return false;
     }
+    if tool_result.trim_start().to_ascii_lowercase().starts_with("error executing tool:") {
+        return false;
+    }
+    if let Ok(payload) = serde_json::from_str::<Value>(tool_result) {
+        if payload.get("success").and_then(Value::as_bool) == Some(false)
+            || payload.get("ok").and_then(Value::as_bool) == Some(false) {
+            return false;
+        }
+    }
     if !tool_name_matches(name, "web_search") {
         return true;
     }
@@ -143,7 +152,7 @@ pub async fn run_agent_loop(
     system_prompt: &str,
     messages: &mut Vec<Value>,
     tools: Option<&[Value]>,
-    dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
+    dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, Result<String>> + Send + Sync),
     model_route: Option<&str>,
     max_tool_calls: Option<u32>,
     required_first_tool: Option<&str>,
@@ -186,7 +195,7 @@ pub async fn run_agent_streaming_loop(
     system_prompt: &str,
     messages: &mut Vec<Value>,
     tools: Option<&[Value]>,
-    dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
+    dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, Result<String>> + Send + Sync),
     model_route: Option<&str>,
     max_tool_calls: Option<u32>,
     required_first_tool: Option<&str>,
@@ -242,7 +251,14 @@ mod tests {
         }
     }
 
-    fn unused_dispatch(_name: &str, _args: &str) -> BoxFuture<'static, String> {
+    #[test]
+    fn explicit_failure_payloads_do_not_count_as_success() {
+        assert!(!tool_result_succeeded("change_avatar_skin", r#"{"success":false,"error":"missing asset"}"#));
+        assert!(!tool_result_succeeded("read_web_page", "Error executing tool: grant required"));
+        assert!(tool_result_succeeded("read_web_page", "An article mentioning Error executing tool: in its body"));
+    }
+
+    fn unused_dispatch(_name: &str, _args: &str) -> BoxFuture<'static, Result<String>> {
         Box::pin(async { panic!("empty-tool planning must not dispatch a tool") })
     }
 

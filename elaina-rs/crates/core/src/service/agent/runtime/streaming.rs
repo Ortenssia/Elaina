@@ -284,7 +284,7 @@ impl AgentRuntime {
         system_prompt: &str,
         messages: &mut Vec<Value>,
         tools: Option<&[Value]>,
-        dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, String> + Send + Sync),
+        dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, Result<String>> + Send + Sync),
         model_route: Option<&str>,
         on_content: &mut (dyn FnMut(&str) -> Result<()> + Send),
         is_cancelled: &(dyn Fn() -> bool + Send + Sync),
@@ -686,8 +686,8 @@ mod tests {
                 assert_eq!(name, "web_search");
                 assert_eq!(arguments, "{\"q\":\"Elaina\"}");
                 counter.fetch_add(1, Ordering::SeqCst);
-                "search result".to_string()
-            }) as BoxFuture<'static, String>
+                Ok("search result".to_string())
+            }) as BoxFuture<'static, Result<String>>
         };
         let mut visible = String::new();
         let mut runtime = AgentRuntime::new(10, None, None, &[]);

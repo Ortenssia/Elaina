@@ -86,3 +86,22 @@ Startup sync: deferred to the final desktop debug build (core-library build only
 Remaining risks: remote VFS backends retain their own write semantics; sudden
 power loss and external concurrent editors were not simulated.
 Commit: `fix(config): preserve existing settings and publish atomic updates`.
+
+### Update 2: agent execution outcomes
+
+Changed: both agent loops use typed dispatch results and emit an untrusted JSON
+result envelope with explicit success/error fields. Failed authorization,
+malformed arguments, failed command results and explicit failure payloads do not
+count as success. Dialogue correlation IDs reach audited capability dispatch;
+deterministic wardrobe/volume routes also propagate dispatch errors.
+
+Verified: Windows executable agent suite passed 92 tests (4 live-provider tests
+remain intentionally ignored), chat-runner suite passed 17, and missing runtime,
+profile and registry fixtures passed 3. The shared batch executor explicitly
+checks a denied call followed by a successful call, including budget accounting
+and result envelopes. SSE fixtures cover the streaming dispatch path. Database
+fixtures used the disposable local PostgreSQL instance, with isolated schemas.
+`cargo build -p elaina-core --lib --locked --offline` passed.
+Startup sync: final desktop build pending. No real external tool action or paid
+model call was performed. Error content remains untrusted data.
+Commit: `fix(agent): preserve tool failures and correlate audited dispatch`.
