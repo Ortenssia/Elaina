@@ -590,6 +590,20 @@ export interface LumosTaskQueueItem {
   created_at: string;
 }
 
+export interface OfflineTravelStory {
+  premise: string;
+  beats: string[];
+  lingering_thought: string;
+  based_on_chat_at?: string | null;
+}
+
+export interface OfflineTravelBridgeSnapshot {
+  last_observed_at: string;
+  resumed_at: string;
+  scene: string;
+  story?: OfflineTravelStory | null;
+}
+
 export interface LifeStateSnapshot {
   version: string;
   persistence: {
@@ -609,6 +623,7 @@ export interface LifeStateSnapshot {
   tick_count: number;
   last_tick_at: string;
   last_interaction_at?: string | null;
+  offline_travel_bridge?: OfflineTravelBridgeSnapshot | null;
   needs: {
     curiosity: number;
     expression: number;

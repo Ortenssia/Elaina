@@ -30,6 +30,56 @@ pub type ManagedAppState = Mutex<AppState>;
 
 const ELAINA_TRAY_ID: &str = "elaina-tray";
 
+async fn organize_startup_offline_story(context: &Arc<AppContext>) {
+    let bridge = context
+        .offline_travel_bridge
+        .read()
+        .ok()
+        .and_then(|value| value.clone());
+    let Some(bridge) = bridge else { return };
+    let state = context
+        .runtime
+        .lumos
+        .read()
+        .ok()
+        .map(|engine| engine.state.clone());
+    let Some(state) = state else { return };
+    let Some(story) = context
+        .continuity_planner
+        .plan_offline_story(&bridge, &state)
+        .await
+    else {
+        return;
+    };
+    let updated = {
+        let Ok(mut engine) = context.runtime.lumos.write() else {
+            return;
+        };
+        let Some(current) = engine.state.offline_travel_bridge.as_mut() else {
+            return;
+        };
+        if current.resumed_at != bridge.resumed_at
+            || current.last_observed_at != bridge.last_observed_at
+            || current.story.is_some()
+        {
+            return;
+        }
+        current.story = Some(story);
+        if let Err(error) = engine.persist_state() {
+            if let Some(current) = engine.state.offline_travel_bridge.as_mut() {
+                current.story = None;
+            }
+            tracing::warn!("Could not persist offline story: {error}");
+            return;
+        }
+        engine.state.offline_travel_bridge.clone()
+    };
+    if let Ok(mut shared) = context.offline_travel_bridge.write() {
+        *shared = updated;
+    }
+    tracing::info!("Contextual offline travel story organized");
+}
+
 fn low_memory_sleep_requested() -> bool {
     std::env::args_os().any(|argument| argument == std::ffi::OsStr::new("--low-memory-sleep"))
 }
@@ -794,6 +844,20 @@ pub fn run() {
                     match bootstrap(bootstrap_bus).await {
                         Ok(ctx) => {
                             let ctx = Arc::new(ctx);
+                            let wait_for_story = ctx
+                                .offline_travel_bridge
+                                .read()
+                                .ok()
+                                .and_then(|bridge| {
+                                    bridge.as_ref().map(
+                                        elaina_core::service::agent::continuity::story_requires_loading_barrier,
+                                    )
+                                })
+                                .unwrap_or(false);
+                            if wait_for_story {
+                                tracing::info!("Organizing long offline journey during loading");
+                                organize_startup_offline_story(&ctx).await;
+                            }
                             if low_memory_sleep_requested() {
                                 ctx.dialogue_service.set_speech_streaming_enabled(false);
                                 ctx.tts_service.set_enabled(false);
@@ -808,16 +872,14 @@ pub fn run() {
                             }
                             tracing::info!("Bootstrap complete");
 
-                            // The process absence is inferred in the background;
-                            // no provider latency is placed on the visible boot.
-                            tauri::async_runtime::spawn({
-                                let planner = ctx.continuity_planner.clone();
-                                let runtime = ctx.runtime.clone();
-                                let bridge = ctx.offline_travel_bridge.clone();
-                                async move {
-                                    planner.organize_offline_story(&runtime, &bridge).await;
-                                }
-                            });
+                            if !wait_for_story {
+                                tauri::async_runtime::spawn({
+                                    let context = ctx.clone();
+                                    async move {
+                                        organize_startup_offline_story(&context).await;
+                                    }
+                                });
+                            }
 
                             // Start mobile HTTP command relay if configured.
                             mobile_server::start_mobile_server_if_configured(

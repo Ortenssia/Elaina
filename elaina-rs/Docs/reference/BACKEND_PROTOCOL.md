@@ -348,6 +348,14 @@ Current important `settings_read` scopes:
 | `coding_agent_session` | One coding-agent session snapshot by `id`, including status, adapter, worktree metadata, log tail, terminal cause, and approval state when available. |
 | `model_catalog` | Persisted provider model catalog: per provider host, refresh status, `fetched_at`, `last_error`, and the model list with source, capability list, and capability confidence. |
 
+The `life_state` read includes an optional `offline_travel_bridge` with
+`last_observed_at`, `resumed_at`, `scene`, and an optional `story` outline
+(`premise`, ordered `beats`, `lingering_thought`). It is a fictional inference
+for an unobserved interval, not a record of executed work. A six-hour-or-longer
+bridge is planned before the desktop bootstrap reports ready, with a bounded
+timeout and a time-only fallback. This field is read-only; UI dismissal does
+not alter LifeState.
+
 Life OS settings scopes are read-only today. State changes come from runtime events and existing command paths:
 
 - dialogue interactions call LumosEngine feedback helpers.

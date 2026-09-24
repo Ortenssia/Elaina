@@ -17,6 +17,8 @@ interface UseShellPanelsBindingParams {
   setLoadingVisible: (visible: boolean) => void;
   showPlatform: boolean;
   showWelcomeBubble: (opening: Opening) => void;
+  suppressWelcomeBubble?: boolean;
+  onLoadingComplete?: () => void;
 }
 
 export const useShellPanelsBinding = ({
@@ -27,6 +29,8 @@ export const useShellPanelsBinding = ({
   setLoadingVisible,
   showPlatform,
   showWelcomeBubble,
+  suppressWelcomeBubble = false,
+  onLoadingComplete,
 }: UseShellPanelsBindingParams) => {
   const loadingModel: LoadingScreenModel = {
     steps: loadingSteps,
@@ -36,9 +40,12 @@ export const useShellPanelsBinding = ({
   const loadingActions: LoadingScreenActions = {
     onAnimationEnd: (opening) => {
       setLoadingVisible(false);
-      window.setTimeout(() => {
-        showWelcomeBubble(opening);
-      }, 250);
+      onLoadingComplete?.();
+      if (!suppressWelcomeBubble) {
+        window.setTimeout(() => {
+          showWelcomeBubble(opening);
+        }, 250);
+      }
     },
   };
 

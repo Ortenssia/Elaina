@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { commandBus, type RuntimeStatus } from "./commandBus";
+import { commandBus, type OfflineTravelBridgeSnapshot, type RuntimeStatus } from "./commandBus";
+import { selectStartupJourney } from "./offlineJourney";
 import { normalizeRuntimeConfig, ttsServiceIdForProvider, type RuntimeConfig, type TtsServiceStatus } from "./tts";
 
 export interface BootstrapStep {
@@ -21,6 +22,7 @@ interface RuntimeBootstrapActions {
 
 const initialBootstrapSteps = (): BootstrapStep[] => [
   { id: "backend", label: "后台引擎连接", sublabel: "连接 Rust 核心服务", status: "loading" },
+  { id: "journey", label: "旅途手记整理", sublabel: "回想这段时间的旅程", status: "loading" },
   { id: "config", label: "运行配置加载", sublabel: "读取 setting.yaml", status: "pending" },
   { id: "tts", label: "语音引擎就绪", sublabel: "Style-Bert-VITS2 / TTS", status: "pending" },
   { id: "persona", label: "角色人格唤醒", sublabel: "初始化伊蕾娜人格模块", status: "pending" },
@@ -32,6 +34,7 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
   const [loadingVisible, setLoadingVisible] = useState(true);
   const [launchMode, setLaunchMode] = useState<"prod" | "dev">("prod");
   const [loadingSteps, setLoadingSteps] = useState<BootstrapStep[]>(initialBootstrapSteps);
+  const [offlineJourney, setOfflineJourney] = useState<OfflineTravelBridgeSnapshot | null>(null);
 
   const updateLoadingStep = (id: string, patch: Partial<BootstrapStep>) => {
     setLoadingSteps((prev) => prev.map((step) => (step.id === id ? { ...step, ...patch } : step)));
@@ -60,7 +63,7 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
 
       // Retry getStatus with backoff — in release builds the Rust backend may
       // still be bootstrapping when the frontend first loads.
-      const bootstrapMaxRetries = 12;
+      const bootstrapMaxRetries = 30;
       const bootstrapRetryDelayMs = 1500;
       let statusResult: RuntimeStatus | null = null;
       let lastErr: unknown = null;
@@ -90,12 +93,26 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
         // screen does not remain stuck on pending steps.
         const errLabel = shortError(lastErr);
         safeUpdateLoadingStep("backend", { status: "error", sublabel: errLabel });
+        safeUpdateLoadingStep("journey", { status: "error", sublabel: "后台未就绪" });
         safeUpdateLoadingStep("config", { status: "error", sublabel: "跳过（后台连接失败）" });
         safeUpdateLoadingStep("tts", { status: "error", sublabel: "跳过（后台连接失败）" });
         safeUpdateLoadingStep("persona", { status: "error", sublabel: "跳过（后台连接失败）" });
         actions.setStatusText("error");
         actions.showSystemNotice(`后台初始化失败：${String(lastErr)}`, 9000);
         return;
+      }
+
+      try {
+        const life = await commandBus.getLifeState();
+        if (disposed) return;
+        const journey = selectStartupJourney(life.offline_travel_bridge);
+        setOfflineJourney(journey);
+        safeUpdateLoadingStep("journey", {
+          status: "done",
+          sublabel: journey ? "旅途片段已整理，可以翻阅" : "旅途时间已衔接",
+        });
+      } catch (err) {
+        safeUpdateLoadingStep("journey", { status: "error", sublabel: shortError(err) });
       }
 
       safeUpdateLoadingStep("config", { status: "loading" });
@@ -172,6 +189,7 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
     launchMode,
     loadingSteps,
     loadingVisible,
+    offlineJourney,
     setLoadingVisible,
   };
 };

@@ -2,6 +2,7 @@ import React, { useEffect, useCallback, useRef, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import CompanionStage from "./UI/CompanionStage";
 import LoadingScreen from "./UI/LoadingScreen";
+import OfflineJourneyCard from "./UI/OfflineJourneyCard";
 import WindowControls from "./UI/WindowControls";
 import { installAudioGestureUnlock, type AudioStopReason } from "./Service/audio";
 import { useSettingsController } from "./Service/useSettingsController";
@@ -51,6 +52,7 @@ function MainWindow() {
   const runtime = useRuntimeSnapshot();
   const [skinRenderRevision, setSkinRenderRevision] = useState(0);
   const [companionCaptureSuppressed, setCompanionCaptureSuppressed] = useState(false);
+  const [journeyOpen, setJourneyOpen] = useState(false);
   const {
     intimacy,
     runtimeConfig,
@@ -350,7 +352,7 @@ function MainWindow() {
     submitUserPrompt,
   } = companionChat;
 
-  const { launchMode, loadingSteps, loadingVisible, setLoadingVisible } = useRuntimeBootstrap({
+  const { launchMode, loadingSteps, loadingVisible, offlineJourney, setLoadingVisible } = useRuntimeBootstrap({
     setCharacterState,
     setLevelDesc,
     setMascotMood,
@@ -521,6 +523,10 @@ function MainWindow() {
     setLoadingVisible,
     showPlatform,
     showWelcomeBubble: companionInteractions.showWelcomeBubble,
+    suppressWelcomeBubble: offlineJourney !== null,
+    onLoadingComplete: () => {
+      if (offlineJourney) setJourneyOpen(true);
+    },
   });
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -568,6 +574,18 @@ function MainWindow() {
         model={companionStage.model}
         refs={companionStage.refs}
       />
+      {offlineJourney && !loadingVisible && !showWizard && !showSettings && !showPlatform && (
+        <OfflineJourneyCard
+          bridge={offlineJourney}
+          open={journeyOpen}
+          onClose={() => setJourneyOpen(false)}
+          onOpen={() => setJourneyOpen(true)}
+          onAsk={(scene) => submitUserPrompt(
+            `你愿意聊聊旅途手记里的这一幕吗：「${scene.slice(0, 100)}」`,
+            { turnContext: { origin: "direct" } },
+          )}
+        />
+      )}
       <WindowControls onQuit={windowShell.quitApp} />
     </div>
   );

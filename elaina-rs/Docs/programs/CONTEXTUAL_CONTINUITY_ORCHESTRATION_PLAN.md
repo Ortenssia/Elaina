@@ -112,3 +112,86 @@ allowed time window. The output is presented as an inference, not an observed
 event, and malformed or contradictory output leaves only the time bridge.
 Web research remains dependent on the configured provider and existing site
 adapters; no public web result is claimed by the hidden startup smoke.
+
+## Interactive startup journey update — plan (2026-09-25)
+
+### Scope and behavior
+
+For an unobserved interval of at least six hours, finish the bounded story
+planner before the runtime reports bootstrap readiness. Keep shorter-gap
+planning asynchronous. A provider timeout or rejected outline must finish the
+loading phase with a time-only bridge, never trap the loading screen. Show a
+long-gap outline as an optional, interactive journey card after loading: the
+user can move among its beats, dismiss it, reopen it, and ask Elaina about the
+selected scene through an explicit dialogue action. Present the story as a
+possibility rather than an observed fact.
+
+### Affected surfaces
+
+- Core LifeState read snapshot and frontend DTO for the current offline bridge.
+- Tauri startup barrier and frontend runtime-bootstrap wait/step labeling.
+- Main-window journey card, its session-local visibility, and welcome-bubble
+  coordination. Do not make browser/UI state the durable story source.
+- Protocol and Life OS reference text for the added read-only snapshot field.
+
+### Path and OS compatibility
+
+Use the existing LifeState persistence and `settings_read` transport. No new
+file paths or platform APIs are required; the Tauri barrier uses the same
+cross-platform async planner. Keep the UI inside the current WebView window.
+
+### Implementation steps
+
+1. Add a pure long-gap readiness predicate and expose the existing bridge in
+   the LifeState snapshot without changing persisted JSON shape.
+2. Await only qualifying long-gap story planning before publishing the app
+   context. Retain the 20-second model timeout and a clean no-story fallback.
+   Increase frontend status retry coverage and add a visible journey step.
+3. Fetch the snapshot during frontend loading, then offer a dismissible,
+   reopenable beat card. Only a user click sends a question about a selected
+   beat. Suppress the automatic opening bubble while the card is first shown.
+4. Update the read contract and verify short-gap/long-gap/no-provider paths.
+
+### Verification and real-run plan
+
+Run frontend build and focused UI logic tests, `cargo check --workspace
+--offline`, focused core tests, and a Windows Tauri debug build. Start the
+exact executable hidden from the project root, observe bootstrap logs and a
+LifeState snapshot. Use deterministic tests for the six-hour boundary and
+frontend card navigation; provider failure must reach ready state.
+
+### Startup sync and rollback risk
+
+Sync the verified debug executable to repository-root `Startup` and compare
+SHA-256. The loading barrier can add up to 20 seconds for long gaps; the UI
+retry window must exceed that. A failed model yields no card, and an old or
+short bridge must not reopen one. Interactive visual quality cannot be proven
+by the background smoke alone.
+
+### Implementation and verification result
+
+- The six-hour predicate gates a bounded story plan before Tauri publishes
+  `app_context`; shorter gaps retain asynchronous planning. The planner only
+  returns a domain outline. Tauri persists it and publishes the shared bridge
+  after a successful save, preserving the service/runtime boundary.
+- `life_state` now exposes the current offline bridge. The frontend waits for
+  backend readiness, reads the bridge during loading, and presents a long-gap
+  story in a navigable card with explicit question, close, and reopen actions.
+  The usual welcome bubble is suppressed while the card first opens.
+- Frontend build and its protocol/architecture/release gates passed. The
+  standalone startup-selection check passed; focused core continuity tests
+  passed (4). `cargo check --workspace --offline` passed before an unrelated
+  dependency update changed the shared Cargo lock. A clean isolated checkout
+  with this change passed focused core tests and Windows Tauri debug build.
+- The first isolated-root smoke could not bootstrap because the test root
+  lacked `.env`. After supplying its local configuration, a hidden run of the
+  exact debug executable reconciled a 420-minute gap, persisted a two-beat
+  outline, logged `Contextual offline travel story organized`, and then logged
+  `Bootstrap complete` in that order. The isolated root lacked optional E5,
+  outfit, and voice assets, so those degraded; they did not prevent planning.
+- The shared workspace has a concurrent provider dependency change. Windows
+  Cargo initially failed to download its new crates via Schannel; missing
+  archives were fetched from the official crate host and SHA-256 checked
+  against Cargo.lock. The final artifact must be rebuilt from the completed
+  commit before Startup sync. Visual layout and click ergonomics remain
+  unverified by background evidence.

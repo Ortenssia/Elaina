@@ -7,13 +7,12 @@ use std::time::Duration as StdDuration;
 use chrono::{DateTime, Duration, Local, Timelike, Utc};
 use serde_json::{json, Value};
 
-use crate::domain::life::state::{OfflineStory, OfflineTravelBridge};
+use crate::domain::life::state::{LifeState, OfflineStory, OfflineTravelBridge};
 use crate::infra::database::agent_memory::AgentMemoryStore;
 use crate::infra::database::MemoryRepo;
 use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::DialogueTurn;
-use crate::runtime::AppRuntime;
 
 const PROFILE_ID: &str = "agent.elaina.default";
 const DISCOVERY_NAMESPACE: &str = "autonomous_discovery";
@@ -56,6 +55,16 @@ pub struct ContinuityPlanner {
     memory: Arc<AgentMemoryStore>,
     config: Arc<RwLock<RuntimeConfig>>,
     clients: HashMap<String, OpenAiCompatClient>,
+}
+
+/// A substantial absence merits a completed outline before the main window
+/// becomes ready. Brief pauses may still be organized after bootstrap.
+pub fn story_requires_loading_barrier(bridge: &OfflineTravelBridge) -> bool {
+    bridge.story.is_none()
+        && bridge
+            .resumed_at
+            .signed_duration_since(bridge.last_observed_at)
+            >= Duration::hours(6)
 }
 
 impl ContinuityPlanner {
@@ -162,16 +171,16 @@ impl ContinuityPlanner {
         parse_idle_decision(&raw, age)
     }
 
-    /// Organize one fictional episode after boot, without delaying startup.
-    pub async fn organize_offline_story(
+    /// Infer an outline from dated state. The caller owns persistence and the
+    /// loading barrier; this service does not mutate the runtime.
+    pub async fn plan_offline_story(
         &self,
-        runtime: &Arc<AppRuntime>,
-        shared_bridge: &Arc<RwLock<Option<OfflineTravelBridge>>>,
-    ) {
-        let bridge = shared_bridge.read().ok().and_then(|item| item.clone());
-        let Some(bridge) = bridge.filter(|item| item.story.is_none()) else {
-            return;
-        };
+        bridge: &OfflineTravelBridge,
+        state: &LifeState,
+    ) -> Option<OfflineStory> {
+        if bridge.story.is_some() {
+            return None;
+        }
         let elapsed_minutes = bridge
             .resumed_at
             .signed_duration_since(bridge.last_observed_at)
@@ -182,16 +191,16 @@ impl ContinuityPlanner {
                 elapsed_minutes,
                 "Short offline interval needs no invented story"
             );
-            return;
+            return None;
         }
         let Some((client, model, session_id)) = self.route() else {
-            return;
+            return None;
         };
         let turns = match self.repo.get_recent_dialogue_turns(8, &session_id) {
             Ok(turns) => turns,
             Err(error) => {
                 tracing::warn!("Offline story context unavailable: {error}");
-                return;
+                return None;
             }
         };
         let relevant: Vec<_> = turns
@@ -204,10 +213,6 @@ impl ContinuityPlanner {
                 age >= Duration::zero() && age <= Duration::hours(12)
             })
             .collect();
-        let state = match runtime.lumos.read() {
-            Ok(engine) => engine.state.clone(),
-            Err(_) => return,
-        };
         let input = json!({
             "last_observed_at_utc": bridge.last_observed_at,
             "resumed_at_utc": bridge.resumed_at,
@@ -230,36 +235,20 @@ impl ContinuityPlanner {
         .await;
         let Ok(Ok(raw)) = response else {
             tracing::warn!("Offline story planner degraded; retaining time-only bridge");
-            return;
+            return None;
         };
         let last_chat_at = relevant
             .last()
             .map(|turn| DateTime::<Utc>::from_naive_utc_and_offset(turn.timestamp, Utc));
         let Some(story) = parse_offline_story(&raw, last_chat_at, max_beats) else {
             tracing::warn!("Offline story planner returned invalid outline");
-            return;
+            return None;
         };
         if !story_fits_interval(&story, &bridge) {
             tracing::warn!("Offline story planner contradicted the local time interval");
-            return;
+            return None;
         }
-        if let Ok(mut engine) = runtime.lumos.write() {
-            if let Some(current) = engine.state.offline_travel_bridge.as_mut() {
-                if current.resumed_at != bridge.resumed_at || current.story.is_some() {
-                    return;
-                }
-                current.story = Some(story);
-                let updated = current.clone();
-                if let Err(error) = engine.persist_state() {
-                    tracing::warn!("Could not persist offline story: {error}");
-                    return;
-                }
-                if let Ok(mut shared) = shared_bridge.write() {
-                    *shared = Some(updated);
-                }
-                tracing::info!("Contextual offline travel story organized");
-            }
-        }
+        Some(story)
     }
 }
 
@@ -455,5 +444,28 @@ mod tests {
             ..bridge
         };
         assert!(!story_fits_interval(&story, &night_bridge));
+    }
+
+    #[test]
+    fn long_gap_requires_loading_barrier_until_story_is_ready() {
+        let resumed_at = Utc.with_ymd_and_hms(2026, 9, 25, 8, 0, 0).unwrap();
+        let mut bridge = OfflineTravelBridge {
+            last_observed_at: resumed_at - Duration::hours(6),
+            resumed_at,
+            scene: crate::domain::life::state::OfflineTravelScene::RoadsidePause,
+            friend_thread: None,
+            story: None,
+        };
+        assert!(story_requires_loading_barrier(&bridge));
+        bridge.last_observed_at = resumed_at - Duration::hours(5);
+        assert!(!story_requires_loading_barrier(&bridge));
+        bridge.last_observed_at = resumed_at - Duration::hours(6);
+        bridge.story = Some(OfflineStory {
+            premise: "启程".into(),
+            beats: vec!["施展小魔法".into()],
+            lingering_thought: "继续旅行".into(),
+            based_on_chat_at: None,
+        });
+        assert!(!story_requires_loading_barrier(&bridge));
     }
 }

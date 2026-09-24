@@ -523,6 +523,7 @@ impl LumosEngine {
             "tick_count": self.state.tick_count,
             "last_tick_at": self.state.last_tick_at.to_rfc3339(),
             "last_interaction_at": self.state.last_interaction_at.map(|t| t.to_rfc3339()),
+            "offline_travel_bridge": self.state.offline_travel_bridge,
             "needs": {
                 "curiosity": self.state.needs.curiosity,
                 "expression": self.state.needs.expression,

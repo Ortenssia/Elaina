@@ -179,6 +179,13 @@ All reads go through `runtime.elaina` using `settings_read`:
 { "scope": "life_state" }
 ```
 
+The snapshot exposes the optional `offline_travel_bridge`. For gaps of at
+least six hours, the bounded fictional story planner finishes during desktop
+loading before the first ready snapshot is published. A failed or invalid
+outline leaves the time bridge without a story; the frontend may present a
+valid outline as an optional interactive journey, and a user-initiated question
+enters the ordinary dialogue path.
+
 ```json
 { "scope": "internal_monologue", "limit": 20, "kind": "reflection" }
 ```
