@@ -40,6 +40,9 @@ pub struct AppContext {
     pub memory_service: Arc<MemoryService>,
     pub autonomous_discovery_service:
         Arc<crate::service::agent::autonomous_discovery::AutonomousDiscoveryService>,
+    pub continuity_planner: Arc<crate::service::agent::continuity::ContinuityPlanner>,
+    pub offline_travel_bridge:
+        Arc<std::sync::RwLock<Option<crate::domain::life::state::OfflineTravelBridge>>>,
     pub tts_service: Arc<TtsService>,
     pub asr_service: Arc<AsrService>,
     pub vision_service: Arc<VisionService>,
@@ -130,11 +133,13 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         activity_store,
     ));
     let shared_config = runtime.config.clone();
-    let offline_travel_bridge = runtime
-        .lumos
-        .read()
-        .ok()
-        .and_then(|engine| engine.state.offline_travel_bridge.clone());
+    let offline_travel_bridge = Arc::new(std::sync::RwLock::new(
+        runtime
+            .lumos
+            .read()
+            .ok()
+            .and_then(|engine| engine.state.offline_travel_bridge.clone()),
+    ));
     // Ensure the default agent profile exists on first boot.
     if let Err(error) = runtime.agent_profile_store.ensure_default_profile() {
         tracing::warn!("Failed to create default agent profile: {error}");
@@ -158,7 +163,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
             clients.clone(),
         )
         .with_rp_store(runtime.rp_session_store.clone())
-        .with_offline_travel_bridge(offline_travel_bridge)
+        .with_offline_travel_bridge(offline_travel_bridge.clone())
         .with_capability_governance(
             registry.clone(),
             runtime.agent_profile_store.clone(),
@@ -214,7 +219,10 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         config.companion.skin.clone(),
         move || runtime_clone_for_renderer.get_active_character_id(),
     ));
-    let vision_service = Arc::new(VisionService::new_shared(clients, shared_config.clone()));
+    let vision_service = Arc::new(VisionService::new_shared(
+        clients.clone(),
+        shared_config.clone(),
+    ));
     let desktop_capture = Arc::new(DesktopCaptureCapability::new());
     let camera_capture = Arc::new(CameraCaptureCapability::new());
     registry.register_object(runtime.clone() as Arc<dyn AppObject>)?;
@@ -317,6 +325,12 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     );
     registry.register_capability(agent_memory)?;
     dialogue_service.attach_discovery_memory(agent_memory_store.clone());
+    let continuity_planner = Arc::new(crate::service::agent::continuity::ContinuityPlanner::new(
+        repo.clone() as Arc<dyn MemoryRepo>,
+        agent_memory_store.clone(),
+        shared_config.clone(),
+        clients.clone(),
+    ));
     let autonomous_discovery_service = Arc::new(
         crate::service::agent::autonomous_discovery::AutonomousDiscoveryService::new(
             repo.clone() as Arc<dyn MemoryRepo>,
@@ -535,6 +549,8 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         dialogue_service,
         memory_service,
         autonomous_discovery_service,
+        continuity_planner,
+        offline_travel_bridge,
         tts_service,
         asr_service,
         vision_service,

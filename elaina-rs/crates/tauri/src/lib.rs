@@ -245,20 +245,66 @@ fn start_scheduler_loop(context: Arc<AppContext>, app_handle: tauri::AppHandle) 
                 .ok()
                 .map(|state| state.last_user_activity_at.elapsed().as_secs() / 60)
                 .unwrap_or(0);
-
-            if let Err(error) = runtime
-                .tick_scheduler_from_system("idle", Some(idle_minutes as i64))
-                .await
-            {
-                tracing::warn!("Idle scheduler tick failed: {error}");
-            }
-
             let sleeping = app_handle
                 .state::<ManagedAppState>()
                 .lock()
                 .map(|state| state.low_memory_sleeping)
                 .unwrap_or(false);
-            if sleeping && low_memory_discovery_ready(&runtime) {
+
+            let idle_due = runtime
+                .scheduler
+                .due_jobs(
+                    elaina_core::infra::scheduler::SchedulerTick::Idle,
+                    chrono::Utc::now(),
+                    Some(idle_minutes as i64),
+                )
+                .iter()
+                .any(|job| job.id == "idle_proactive_greeting");
+            let companion_mode = runtime
+                .proactive_mode
+                .read()
+                .map(|mode| *mode == elaina_core::service::proactive_os::ProactiveModeId::Companion)
+                .unwrap_or(false);
+            let decision = if idle_due
+                && companion_mode
+                && !sleeping
+                && runtime.queued_life_intent_for_wake().is_none()
+            {
+                let last_user_interaction_at = runtime
+                    .lumos
+                    .read()
+                    .ok()
+                    .and_then(|engine| engine.state.last_interaction_at);
+                context
+                    .continuity_planner
+                    .decide_idle(
+                        idle_minutes as i64,
+                        chrono::Utc::now(),
+                        last_user_interaction_at,
+                    )
+                    .await
+            } else {
+                elaina_core::service::agent::continuity::IdleDecision::silent()
+            };
+            let current_idle_minutes = app_handle
+                .state::<ManagedAppState>()
+                .lock()
+                .ok()
+                .map(|state| state.last_user_activity_at.elapsed().as_secs() / 60)
+                .unwrap_or(0);
+            let decision = if current_idle_minutes >= 30 {
+                decision
+            } else {
+                elaina_core::service::agent::continuity::IdleDecision::silent()
+            };
+            if let Err(error) = runtime
+                .tick_idle_scheduler_with_decision(current_idle_minutes as i64, &decision)
+                .await
+            {
+                tracing::warn!("Idle scheduler tick failed: {error}");
+            }
+
+            if (sleeping || idle_minutes >= 30) && low_memory_discovery_ready(&runtime) {
                 match context
                     .autonomous_discovery_service
                     .discover_if_due()
@@ -761,6 +807,17 @@ pub fn run() {
                                 s.app_context = Some(ctx.clone());
                             }
                             tracing::info!("Bootstrap complete");
+
+                            // The process absence is inferred in the background;
+                            // no provider latency is placed on the visible boot.
+                            tauri::async_runtime::spawn({
+                                let planner = ctx.continuity_planner.clone();
+                                let runtime = ctx.runtime.clone();
+                                let bridge = ctx.offline_travel_bridge.clone();
+                                async move {
+                                    planner.organize_offline_story(&runtime, &bridge).await;
+                                }
+                            });
 
                             // Start mobile HTTP command relay if configured.
                             mobile_server::start_mobile_server_if_configured(

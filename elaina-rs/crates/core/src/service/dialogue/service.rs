@@ -64,7 +64,8 @@ pub struct DialogueService {
     speech_streaming_enabled: AtomicBool,
     discovery_memory:
         std::sync::RwLock<Option<Arc<crate::infra::database::agent_memory::AgentMemoryStore>>>,
-    offline_travel_bridge: Option<crate::domain::life::state::OfflineTravelBridge>,
+    offline_travel_bridge:
+        Arc<RwLock<Option<crate::domain::life::state::OfflineTravelBridge>>>,
 }
 
 impl DialogueService {
@@ -106,7 +107,7 @@ impl DialogueService {
             speech_stream_sink: std::sync::RwLock::new(None),
             speech_streaming_enabled: AtomicBool::new(true),
             discovery_memory: std::sync::RwLock::new(None),
-            offline_travel_bridge: None,
+            offline_travel_bridge: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -117,7 +118,7 @@ impl DialogueService {
 
     pub fn with_offline_travel_bridge(
         mut self,
-        bridge: Option<crate::domain::life::state::OfflineTravelBridge>,
+        bridge: Arc<RwLock<Option<crate::domain::life::state::OfflineTravelBridge>>>,
     ) -> Self {
         self.offline_travel_bridge = bridge;
         self
@@ -798,10 +799,15 @@ impl DialogueService {
             if !is_roleplay_surface {
                 // The bridge eases the first conversations after a restart;
                 // it must not become another stale topic carried indefinitely.
-                mem_ctx.offline_travel_bridge = self.offline_travel_bridge.clone().filter(|bridge| {
-                    let age = chrono::Utc::now().signed_duration_since(bridge.resumed_at);
-                    age >= chrono::Duration::zero() && age <= chrono::Duration::hours(12)
-                });
+                mem_ctx.offline_travel_bridge = self
+                    .offline_travel_bridge
+                    .read()
+                    .ok()
+                    .and_then(|item| item.clone())
+                    .filter(|bridge| {
+                        let age = chrono::Utc::now().signed_duration_since(bridge.resumed_at);
+                        age >= chrono::Duration::zero() && age <= chrono::Duration::hours(12)
+                    });
             }
             tracing::debug!(
                 turn_id = ?event_bus.correlation_id(),
@@ -1280,11 +1286,23 @@ impl DialogueService {
             );
 
             if !is_roleplay_surface {
-                self.memory_service.consolidate_async(
-                    user_prompt.to_string(),
-                    final_reply.ja_text.clone(),
-                    final_reply.zh_text.clone(),
-                )?;
+                if matches!(
+                    turn_context.origin,
+                    crate::service::dialogue::turn_policy::DialogueTurnOrigin::IdleReflection
+                        | crate::service::dialogue::turn_policy::DialogueTurnOrigin::IdleGreeting
+                        | crate::service::dialogue::turn_policy::DialogueTurnOrigin::LifeIntent
+                ) {
+                    self.memory_service.record_proactive_reply(
+                        &final_reply.ja_text,
+                        &final_reply.zh_text,
+                    )?;
+                } else {
+                    self.memory_service.consolidate_async(
+                        user_prompt.to_string(),
+                        final_reply.ja_text.clone(),
+                        final_reply.zh_text.clone(),
+                    )?;
+                }
             }
             return Ok(());
         }

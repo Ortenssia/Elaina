@@ -25,8 +25,8 @@ use crate::domain::life::rules::{
     monologue_for_emotion_event, need_value, rhythm_weighted_dominant_need, voice_tone_for_mood,
 };
 use crate::domain::life::state::{
-    InterruptionCue, LifeConfig, LifeEventRecord, LifeState, OfflineFriendThread,
-    OfflineTravelBridge, OfflineTravelScene, RecentInterruption,
+    InterruptionCue, LifeConfig, LifeEventRecord, LifeState, OfflineTravelBridge,
+    OfflineTravelScene, RecentInterruption,
 };
 use crate::domain::life::time_awareness::{TimeContext, TimePhase};
 use crate::infra::life_persistence;
@@ -156,7 +156,8 @@ impl LumosEngine {
             last_observed_at: observed_at,
             resumed_at: now,
             scene,
-            friend_thread: choose_offline_friend_thread(observed_at, now),
+            friend_thread: None,
+            story: None,
         });
         self.state.last_tick_at = now;
         tracing::info!(
@@ -906,22 +907,6 @@ impl LumosEngine {
     }
 }
 
-fn choose_offline_friend_thread(
-    observed_at: DateTime<Utc>,
-    resumed_at: DateTime<Utc>,
-) -> Option<OfflineFriendThread> {
-    if resumed_at.signed_duration_since(observed_at).num_hours() < 6 {
-        return None;
-    }
-    // A sparse, stable choice keeps the same resumed story across reloads.
-    match (observed_at.timestamp() / 3600 + resumed_at.timestamp() / 3600).rem_euclid(12) {
-        0 => Some(OfflineFriendThread::SayaLetter),
-        1 => Some(OfflineFriendThread::SayaEncounter),
-        2 => Some(OfflineFriendThread::FranReply),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -988,14 +973,17 @@ mod tests {
     }
 
     #[test]
-    fn friend_thread_is_sparse_and_requires_a_real_gap() {
-        let observed = Utc.with_ymd_and_hms(2026, 9, 24, 0, 0, 0).unwrap();
-        assert!(choose_offline_friend_thread(observed, observed + Duration::hours(2)).is_none());
-        let choices = (6..18)
-            .map(|hour| choose_offline_friend_thread(observed, observed + Duration::hours(hour)))
-            .collect::<Vec<_>>();
-        assert!(choices.iter().any(Option::is_some));
-        assert!(choices.iter().filter(|choice| choice.is_none()).count() >= 8);
+    fn unobserved_gap_does_not_randomly_assign_a_friend_event() {
+        let world_dir = test_world_dir("offline_no_random_friend");
+        let now = Utc.with_ymd_and_hms(2026, 9, 25, 0, 0, 0).unwrap();
+        let mut saved = LifeState::default();
+        saved.last_tick_at = now - Duration::hours(9);
+        life_persistence::save_life_state(&saved, &world_dir.join("Life").join("life_state.json"))
+            .unwrap();
+        let resumed = LumosEngine::new_at(&world_dir, LifeConfig::default(), now);
+        let bridge = resumed.state.offline_travel_bridge.unwrap();
+        assert!(bridge.friend_thread.is_none());
+        assert!(bridge.story.is_none());
     }
 
     #[test]

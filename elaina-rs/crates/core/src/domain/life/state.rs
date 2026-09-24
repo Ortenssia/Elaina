@@ -27,6 +27,19 @@ pub struct OfflineTravelBridge {
     pub scene: OfflineTravelScene,
     #[serde(default)]
     pub friend_thread: Option<OfflineFriendThread>,
+    #[serde(default)]
+    pub story: Option<OfflineStory>,
+}
+
+/// A bounded, model-inferred outline of possible travel during an unobserved
+/// interval. It is fictional continuity, never a log of executed actions.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OfflineStory {
+    pub premise: String,
+    pub beats: Vec<String>,
+    pub lingering_thought: String,
+    #[serde(default)]
+    pub based_on_chat_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

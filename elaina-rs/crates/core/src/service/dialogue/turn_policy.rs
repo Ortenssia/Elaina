@@ -33,6 +33,8 @@ pub enum DialogueTurnOrigin {
     TimedRoast,
     /// An idle proactive greeting turn. Never uses web research.
     IdleGreeting,
+    /// A context-planned idle follow-up or topic; tools remain per-turn narrowed.
+    IdleReflection,
     /// A LifeIntent-driven proactive topic turn. Eligible for bounded
     /// proactive web research when the user has enabled it.
     LifeIntent,
@@ -46,6 +48,7 @@ impl DialogueTurnOrigin {
             DialogueTurnOrigin::Direct => "direct",
             DialogueTurnOrigin::TimedRoast => "timed_roast",
             DialogueTurnOrigin::IdleGreeting => "idle_greeting",
+            DialogueTurnOrigin::IdleReflection => "idle_reflection",
             DialogueTurnOrigin::LifeIntent => "life_intent",
             DialogueTurnOrigin::Vision => "vision",
         }
@@ -57,6 +60,7 @@ impl DialogueTurnOrigin {
         match value {
             "timed_roast" => DialogueTurnOrigin::TimedRoast,
             "idle_greeting" => DialogueTurnOrigin::IdleGreeting,
+            "idle_reflection" => DialogueTurnOrigin::IdleReflection,
             "life_intent" => DialogueTurnOrigin::LifeIntent,
             "vision" => DialogueTurnOrigin::Vision,
             _ => DialogueTurnOrigin::Direct,
@@ -376,6 +380,7 @@ mod tests {
             DialogueTurnOrigin::Direct,
             DialogueTurnOrigin::TimedRoast,
             DialogueTurnOrigin::IdleGreeting,
+            DialogueTurnOrigin::IdleReflection,
             DialogueTurnOrigin::LifeIntent,
             DialogueTurnOrigin::Vision,
         ] {

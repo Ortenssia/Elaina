@@ -154,6 +154,16 @@ impl SchedulerStore {
         Some(job.clone())
     }
 
+    /// Record a considered idle opportunity without creating a fake task.
+    pub fn mark_skipped(&self, id: &str) -> Option<SchedulerJob> {
+        let mut jobs = self.jobs.write().ok()?;
+        let job = jobs.iter_mut().find(|job| job.id == id)?;
+        let now = Utc::now();
+        job.last_run_at = Some(now);
+        job.updated_at = now;
+        Some(job.clone())
+    }
+
     pub fn due_jobs(
         &self,
         tick: SchedulerTick,
@@ -497,6 +507,19 @@ mod tests {
         assert_eq!(job.last_task_id.as_deref(), Some("task_1"));
         assert_eq!(job.last_plan_id.as_deref(), Some("plan_1"));
         assert!(job.last_run_at.is_some());
+    }
+
+    #[test]
+    fn silent_idle_decision_records_cooldown_without_fabricating_work() {
+        let store = SchedulerStore::with_defaults();
+        let job = store.mark_skipped("idle_proactive_greeting").unwrap();
+        assert!(job.last_run_at.is_some());
+        assert!(job.last_task_id.is_none());
+        assert!(job.last_plan_id.is_none());
+        assert!(!store
+            .due_jobs(SchedulerTick::Idle, Utc::now(), Some(90))
+            .iter()
+            .any(|candidate| candidate.id == "idle_proactive_greeting"));
     }
 
     #[test]

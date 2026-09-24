@@ -1,6 +1,7 @@
 pub mod agent_memory;
 pub mod autonomous_discovery;
 pub mod capabilities;
+pub mod continuity;
 pub mod exec;
 pub mod file_ops;
 pub mod runtime;

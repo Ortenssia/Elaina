@@ -271,6 +271,27 @@ impl AppRuntime {
         self.tick_scheduler(&command).await
     }
 
+    pub async fn tick_idle_scheduler_with_decision(
+        &self,
+        idle_minutes: i64,
+        decision: &crate::service::agent::continuity::IdleDecision,
+    ) -> Result<serde_json::Value> {
+        let command = AppCommand::new(
+            new_protocol_id("cmd_sched"),
+            "system.scheduler",
+            "runtime.elaina",
+            CommandKind::SettingsWrite,
+        )
+        .with_payload(serde_json::json!({
+            "action": "tick_scheduler",
+            "tick": "idle",
+            "idle_minutes": idle_minutes,
+            "idle_decision": decision.as_payload(),
+        }))
+        .with_correlation(new_protocol_id("sched"));
+        self.tick_scheduler(&command).await
+    }
+
     /// Tick the Lumos engine. Called from the system scheduler loop alongside scheduler ticks.
     pub fn tick_lumos(self: &Arc<Self>) {
         self.tick_lumos_with_diary_generation(true);

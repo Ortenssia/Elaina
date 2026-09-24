@@ -178,6 +178,14 @@ impl super::AppRuntime {
 
         for job in due_jobs {
             let job_id = job.id.clone();
+            if job_id == "idle_proactive_greeting" {
+                if !idle_decision_allows_enqueue(&command.payload) {
+                    self.scheduler.mark_skipped(&job_id);
+                    self.persist_scheduler_state()?;
+                    tracing::info!(idle_minutes, "Idle dialogue decision: remain silent");
+                    continue;
+                }
+            }
             let environment_allows = environment_policy
                 .as_ref()
                 .map(|policy| {
@@ -529,8 +537,16 @@ impl super::AppRuntime {
         let Some(context) = self.idle_greeting_context(command) else {
             return steps;
         };
+        let decision = command
+            .payload
+            .get("idle_decision")
+            .unwrap_or(&serde_json::Value::Null);
+        let action = decision["action"].as_str().unwrap_or("silent");
+        let topic = decision["prompt"].as_str().unwrap_or("");
         let text = format!(
-            "系统检测到一段空闲时间。请以当前角色身份发起一句轻量、不过度打扰的问候。时间节律：{}；缺席提示：{}；季节提示：{}。若是夜间请更短更轻；若已离开多日，请更温暖地承接回归。",
+            "伊蕾娜已私下决定{}。话题线索：{}。请结合近期对话和当前时间，以自然的角色口吻只说必要的一两句；若是追问，接住未完的话而不要重复旧话题；若是新话题，表达自己真正的想法。时间节律：{}；缺席提示：{}；季节提示：{}。",
+            if action == "follow_up" { "温和追问" } else { "开启新话题" },
+            topic,
             context["rhythm_label"].as_str().unwrap_or("unknown rhythm"),
             context["absence_guidance"].as_str().unwrap_or("no absence guidance"),
             context["season_hint"].as_str().unwrap_or("no season hint"),
@@ -538,7 +554,16 @@ impl super::AppRuntime {
         for step in &mut steps {
             if step.id == "proactive_greeting" {
                 step.payload["text"] = serde_json::Value::String(text.clone());
+                step.payload["origin"] = serde_json::Value::String("proactive".into());
                 step.payload["time_context"] = context.clone();
+                let config = self.current_runtime_config();
+                let tool_policy =
+                    idle_turn_policy(action, &config.companion.proactive_topic_research);
+                step.payload["turn_context"] = serde_json::json!({
+                    "origin": "idle_reflection",
+                    "proactive_kind": if action == "new_topic" { "explore_interest" } else { "check_on_user" },
+                    "tool_policy": tool_policy,
+                });
             }
         }
         steps
@@ -574,6 +599,30 @@ impl super::AppRuntime {
             "greeting_style": rhythm.greeting_style,
             "proactive_weight": rhythm.proactive_weight,
         }))
+    }
+}
+
+fn idle_decision_allows_enqueue(payload: &serde_json::Value) -> bool {
+    let action = payload
+        .pointer("/idle_decision/action")
+        .and_then(serde_json::Value::as_str);
+    let prompt = payload
+        .pointer("/idle_decision/prompt")
+        .and_then(serde_json::Value::as_str);
+    matches!(action, Some("follow_up" | "new_topic"))
+        && prompt.is_some_and(|text| !text.trim().is_empty() && text.chars().count() <= 100)
+}
+
+fn idle_turn_policy(
+    action: &str,
+    config: &crate::infra::loader::config::ProactiveTopicResearchConfig,
+) -> crate::service::dialogue::turn_policy::DialogueTurnToolPolicy {
+    use crate::service::dialogue::turn_policy::DialogueTurnToolPolicy;
+    if action == "new_topic" {
+        DialogueTurnToolPolicy::for_proactive_research(config)
+            .unwrap_or_else(DialogueTurnToolPolicy::no_tools)
+    } else {
+        DialogueTurnToolPolicy::no_tools()
     }
 }
 
@@ -673,4 +722,38 @@ fn life_intent_action_steps(
     });
 
     steps
+}
+
+#[cfg(test)]
+mod continuity_tests {
+    use super::*;
+
+    #[test]
+    fn idle_silence_or_missing_prompt_never_enqueues_speech() {
+        assert!(!idle_decision_allows_enqueue(&serde_json::json!({})));
+        assert!(!idle_decision_allows_enqueue(&serde_json::json!({
+            "idle_decision": { "action": "silent", "prompt": "" }
+        })));
+        assert!(!idle_decision_allows_enqueue(&serde_json::json!({
+            "idle_decision": { "action": "new_topic", "prompt": "" }
+        })));
+        assert!(idle_decision_allows_enqueue(&serde_json::json!({
+            "idle_decision": { "action": "follow_up", "prompt": "继续聊刚才的问题" }
+        })));
+    }
+
+    #[test]
+    fn only_new_topic_can_receive_configured_web_tools() {
+        let config = crate::infra::loader::config::ProactiveTopicResearchConfig {
+            mode: "search_and_read".into(),
+            max_tool_calls: 2,
+        };
+        assert_eq!(idle_turn_policy("follow_up", &config).max_tool_calls, 0);
+        let policy = idle_turn_policy("new_topic", &config);
+        assert_eq!(policy.max_tool_calls, 2);
+        assert_eq!(
+            policy.allowed_capabilities,
+            vec!["capability.web_search", "capability.read_web_page"]
+        );
+    }
 }
