@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import MascotSurface from "../components/MascotSurface";
+import MascotCanvas from "../components/MascotCanvas";
 import CameraPreview from "./CameraPreview";
 import CapabilityBubbleContainer from "./CapabilityBubbleContainer";
 import type { CapabilityBubbleData } from "./CapabilityBubble";
@@ -35,7 +35,6 @@ export interface CompanionStageModel {
   mediaBusy: boolean;
   micActive: boolean;
   motionGroup: string;
-  motionRevision: number;
   mouthSignal: MouthSignal;
   showSettings: boolean;
   statusText: string;
@@ -414,7 +413,6 @@ export default function CompanionStage(props: CompanionStageProps) {
     mediaBusy,
     micActive,
     motionGroup,
-    motionRevision,
     mouthSignal,
     showSettings,
     statusText,
@@ -629,14 +627,11 @@ export default function CompanionStage(props: CompanionStageProps) {
           label="看板娘"
         >
           <div className="relative w-full h-full">
-            <MascotSurface
+            <MascotCanvas
               key={`${currentSkinPath}:${skinRenderRevision}`}
               mouthSignal={mouthSignal}
               mood={mascotMood}
               motionGroup={motionGroup}
-              motionRevision={motionRevision}
-              skinPath={currentSkinPath}
-              state={model.hasActiveAudio ? "speaking" : micActive ? "listening" : submissionLocked ? "thinking" : "idle"}
               renderScale={mascotRenderScale}
               onDialogueTrigger={onMascotDialogue}
               onHoverChange={onMascotHoverChange}

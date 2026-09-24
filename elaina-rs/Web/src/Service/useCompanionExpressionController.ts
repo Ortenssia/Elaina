@@ -1,11 +1,8 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
 
 export const useCompanionExpressionController = () => {
   const [mascotMood, setMascotMood] = useState("Normal");
-  const [motion, setMotion] = useState({ name: "Idle", revision: 0 });
-  const setMotionGroup = useCallback((name: string) => {
-    setMotion(current => ({ name, revision: current.revision + 1 }));
-  }, []);
+  const [motionGroup, setMotionGroup] = useState("Idle");
 
   const applyExpressionChange = (change: {
     mood?: string;
@@ -20,8 +17,7 @@ export const useCompanionExpressionController = () => {
   return {
     mascotMood,
     setMascotMood,
-    motionGroup: motion.name,
-    motionRevision: motion.revision,
+    motionGroup,
     setMotionGroup,
     applyExpressionChange,
   };

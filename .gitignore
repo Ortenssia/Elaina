@@ -15,7 +15,6 @@ htmlcov/
 
 # ── Node / Web ───────────────────────────────────────────────────
 **/node_modules/
-/elaina-rs/Web/public/mascot-sample/
 
 # ── Claude Code ──────────────────────────────────────────────────
 .claude/

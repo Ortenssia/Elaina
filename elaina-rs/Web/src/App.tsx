@@ -199,7 +199,6 @@ function MainWindow() {
   const {
     mascotMood,
     motionGroup,
-    motionRevision,
     setMascotMood,
     setMotionGroup,
   } = expression;
@@ -474,7 +473,6 @@ function MainWindow() {
     mediaBusy,
     micActive,
     motionGroup,
-    motionRevision,
     mouthSignal,
     isFullScreenOverlay: showSettings || showPlatform || loadingVisible,
     showSettings: settingsWindowOpen,

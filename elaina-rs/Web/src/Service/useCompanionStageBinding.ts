@@ -33,7 +33,6 @@ interface UseCompanionStageBindingParams {
   mediaBusy: boolean;
   micActive: boolean;
   motionGroup: string;
-  motionRevision: number;
   mouthSignal: MouthSignal;
   isFullScreenOverlay: boolean;
   showSettings: boolean;
@@ -89,7 +88,6 @@ export const useCompanionStageBinding = ({
   mediaBusy,
   micActive,
   motionGroup,
-  motionRevision,
   mouthSignal,
   isFullScreenOverlay,
   showSettings,
@@ -151,7 +149,6 @@ export const useCompanionStageBinding = ({
     mediaBusy,
     micActive,
     motionGroup,
-    motionRevision,
     mouthSignal,
     showSettings,
     statusText,
