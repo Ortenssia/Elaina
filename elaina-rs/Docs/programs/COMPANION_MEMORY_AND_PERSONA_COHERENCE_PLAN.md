@@ -1,5 +1,70 @@
 # Companion Memory And Persona Coherence Plan
 
+## 2026-09-24 Follow-up: Natural Daily Talk
+
+Scope: Remove the per-turn semantic category and numeric Chinese-character/beat
+targets that make ordinary companion replies formulaic. Respect an explicit
+request for brevity or detail while leaving answer length and conversational
+shape to the model. This follow-up does not change roleplay or Stardust world
+books.
+
+Affected surfaces: `service/dialogue/companion.rs`, the companion branch of
+`service/dialogue/prompt_contract.rs`, companion diagnostics in
+`service/dialogue/service.rs`, and focused prompt/parser tests.
+
+Path/OS compatibility check: No paths, persisted schemas, platform APIs, or
+frontend protocol fields change. The existing NDJSON speech and display fields,
+sequence, final-beat, and tool-truthfulness boundaries remain authoritative.
+
+Implementation steps: Replace keyword-based intent/length quotas with optional
+brevity/detail guidance; use a generous safety cap for ordinary spoken beats
+and a smaller cap only for explicit brevity. Keep continuation handling in the
+existing recent-dialogue context. Update diagnostics and focused tests.
+
+Verification: Run focused Rust dialogue tests, `cargo check --workspace`, and
+build the debug Tauri executable. Exercise the compiled prompt/beat path with
+an executable test covering a short comfort utterance, a continuation, and an
+explicitly concise request. Verify the built executable through a bounded,
+background-silent startup lifecycle smoke.
+
+Real-run plan: Launch only the newly built debug artifact hidden from the
+repository root, collect process/lifecycle evidence, and stop that process.
+Provider-dependent conversational quality remains subject to later live
+acceptance.
+
+Startup sync plan: After the Windows debug Tauri build and executable checks,
+sync that exact artifact to repository-root `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks: More flexible length can lead to overly terse or
+long answers with some providers; retain parser bounds and inspect real
+dialogue traces before tuning any softer style guidance. Existing unrelated
+uncommitted PSD/UI work must remain untouched.
+
+Result (2026-09-24):
+
+- Changed: Removed keyword-derived reply categories, target character ranges,
+  and target beat counts from daily Companion prompts. The existing user
+  brevity/detail cues and durable expansion preference now supply only soft
+  pacing guidance. Ordinary replies may finish after one beat; the six-beat
+  parser safety cap, NDJSON shape, speech fields, and tool authority remain.
+- Verified: Four focused pacing tests, seven prompt-contract tests, and all
+  128 dialogue-module tests passed. `cargo check --workspace`,
+  `cargo build -p elaina-tauri`, focused `rustfmt --check`, and scoped
+  `git diff --check` passed on Windows. A repository-wide format check found
+  pre-existing differences outside the changed files, so only the touched
+  Rust files were formatted.
+- Real-run result: The exact debug executable was launched hidden from the
+  repository root for 12 seconds. It remained running and logged PostgreSQL
+  authority ready, canonical World Book synchronization, DialogueEngine actor
+  started, and Bootstrap complete. The verification process was then stopped.
+- Startup sync result: The verified debug executable was copied to
+  `Startup/elaina-tauri-debug.exe`; source and target SHA-256 hashes matched.
+- Problems encountered: No failure in the scoped build or runtime smoke.
+- Remaining risks/follow-up: Live provider prose quality and audible pacing
+  were not assessed by the background-silent checks. Existing unrelated UI
+  and PSD changes remain outside this update.
+- Commit: `fix(dialogue): let daily Talk answer naturally`.
+
 ## Status
 
 Completed — 2026-08-15.

@@ -283,14 +283,10 @@ impl DialogueService {
         let output = parser.finish()?;
         let actual_zh_chars = output.spoken_zh().chars().count();
         tracing::info!(
-            companion_intent = reply_plan.intent.label(),
-            target_beats = reply_plan.target_beats,
-            target_min_zh_chars = reply_plan.min_zh_chars,
-            target_max_zh_chars = reply_plan.max_zh_chars,
+            companion_pacing = reply_plan.pacing.label(),
+            max_beats = reply_plan.max_beats(),
             actual_zh_chars,
-            under_target = actual_zh_chars < reply_plan.min_zh_chars,
-            over_target = actual_zh_chars > reply_plan.max_zh_chars,
-            "Companion semantic reply plan completed"
+            "Companion reply pacing completed"
         );
         let mut reply = companion_output_to_reply(
             &output,
@@ -1184,14 +1180,10 @@ impl DialogueService {
                 let actual_zh_chars = companion.spoken_zh().chars().count();
                 tracing::info!(
                     turn_id = %turn_id,
-                    companion_intent = plan.intent.label(),
-                    target_beats = plan.target_beats,
-                    target_min_zh_chars = plan.min_zh_chars,
-                    target_max_zh_chars = plan.max_zh_chars,
+                    companion_pacing = plan.pacing.label(),
+                    max_beats = plan.max_beats(),
                     actual_zh_chars,
-                    under_target = actual_zh_chars < plan.min_zh_chars,
-                    over_target = actual_zh_chars > plan.max_zh_chars,
-                    "Companion semantic reply plan completed"
+                    "Companion reply pacing completed"
                 );
             }
             match (&mut output, rp_context.as_ref()) {

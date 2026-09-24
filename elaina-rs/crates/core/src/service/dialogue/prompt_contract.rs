@@ -38,7 +38,7 @@ impl DialoguePromptContract {
 2. spokenZh 只写角色真正说出口的简体中文台词，不得含旁白、环境描写、动作说明、舞台指令、导演说明或日语主导文本。
 3. speechLanguage 必须固定为 "{voice_language}"；speech 必须是与 spokenZh 语义一致、纯净可朗读的{voice_name}，不得含 Markdown、emoji、括号旁白或动作。
 4. emotion 只能是 Normal, Happy, Teasing, Sulking, Angry, Proud；motion 只能是安全的小写英文角色动作 ID。
-5. pauseAfterMs 为 0..1500。先输出首个短而完整的 spoken beat，再继续组织后续内容；不要把整段回答塞进一个超长 beat。
+5. pauseAfterMs 为 0..1500。先输出首个完整的 spoken beat；如果已经答完，它可以是唯一的 beat。需要继续时再逐段输出，不要把长回答塞进一个超长 beat。
 6. 当前表面没有 narrationZh、scene_delta、分支、角色卡或导演字段；不得输出 RP 对象，也不得切换到 RP 表面。
 
 {turn_plan}"#,
@@ -200,6 +200,17 @@ mod tests {
         assert!(!text.contains("narrationZh\":"));
         assert!(!text.contains("scene_delta\":"));
         assert!(!text.contains("elaina.rp-beat.v1"));
+    }
+
+    #[test]
+    fn ordinary_companion_contract_allows_a_single_natural_reply() {
+        let plan = plan_companion_reply("我今天有点累", "balanced");
+        let text = DialoguePromptContract::for_companion(&plan, "ja").response_contract;
+        assert!(text.contains("它可以是唯一的 beat"));
+        assert!(text.contains("最多 6 个 beat"));
+        assert!(!text.contains("语义类别"));
+        assert!(!text.contains("总中文台词通常为"));
+        assert!(!text.contains("目标约"));
     }
 
     #[test]
