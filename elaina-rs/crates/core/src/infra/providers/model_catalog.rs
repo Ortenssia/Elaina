@@ -88,6 +88,9 @@ pub struct CatalogProvider {
     pub status: CatalogStatus,
     #[serde(default)]
     pub fetched_at: Option<String>,
+    /// Latest failed refresh completion, independent of the last good inventory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failed_at: Option<String>,
     #[serde(default)]
     pub last_error: Option<String>,
     #[serde(default)]
@@ -103,6 +106,7 @@ impl CatalogProvider {
             refresh_token: String::new(),
             status: CatalogStatus::Never,
             fetched_at: None,
+            last_failed_at: None,
             last_error: None,
             models: Vec::new(),
         }
@@ -118,9 +122,28 @@ impl CatalogProvider {
             refresh_token: String::new(),
             status: CatalogStatus::Error,
             fetched_at: None,
+            last_failed_at: None,
             last_error: Some(format!("{provider} 的模型目录不可用")),
             models: Vec::new(),
         }
+    }
+
+    fn needs_refresh_at(&self, now: chrono::DateTime<chrono::Utc>, ttl_secs: i64) -> bool {
+        let (timestamp, interval) = match self.status {
+            CatalogStatus::Never => return true,
+            CatalogStatus::Ok => (self.fetched_at.as_deref(), ttl_secs),
+            CatalogStatus::Error | CatalogStatus::Stale => {
+                (self.last_failed_at.as_deref(), FAILED_REFRESH_RETRY_SECS)
+            }
+        };
+        let Some(last_refresh) = timestamp.and_then(parse_rfc3339) else {
+            // Legacy failures have no failure timestamp. Retry once to establish
+            // a cooldown instead of using the unrelated last successful fetch.
+            return true;
+        };
+        // Recover from clock rollback or a malformed future timestamp rather
+        // than suspending refreshes until the clock catches up.
+        now < last_refresh || now.signed_duration_since(last_refresh).num_seconds() >= interval
     }
 }
 
@@ -438,19 +461,7 @@ impl ModelCatalogStore {
         let Some(entry) = snapshot.providers.get(provider) else {
             return true;
         };
-        let Some(fetched_at) = entry.fetched_at.as_deref() else {
-            return true;
-        };
-        let Some(fetched) = parse_rfc3339(fetched_at) else {
-            return true;
-        };
-        let age = chrono::Utc::now()
-            .signed_duration_since(fetched)
-            .num_seconds();
-        if entry.status == CatalogStatus::Error || entry.status == CatalogStatus::Stale {
-            return age >= FAILED_REFRESH_RETRY_SECS;
-        }
-        age >= ttl_secs
+        entry.needs_refresh_at(chrono::Utc::now(), ttl_secs)
     }
 
     fn mutate<T>(&self, apply: impl FnOnce(&mut ModelCatalogSnapshot) -> Result<T>) -> Result<T> {
@@ -590,6 +601,7 @@ fn apply_live(entry: &mut CatalogProvider, models: Vec<DiscoveredModel>) {
     entry.models.sort_by(|a, b| a.id.cmp(&b.id));
     entry.status = CatalogStatus::Ok;
     entry.fetched_at = Some(now);
+    entry.last_failed_at = None;
     entry.last_error = None;
 }
 
@@ -599,6 +611,7 @@ fn apply_failure(entry: &mut CatalogProvider, error: String) {
     } else {
         CatalogStatus::Stale
     };
+    entry.last_failed_at = Some(now_rfc3339());
     entry.last_error = Some(error);
 }
 
@@ -1220,13 +1233,11 @@ mod tests {
                     .await
                     .unwrap();
             }
+            let current = catalog.snapshot();
             release_tx.send(()).unwrap();
             assert!(pending.await.unwrap().is_err());
             server.await.unwrap();
-            assert!(catalog
-                .provider("P")
-                .map(|p| p.models.is_empty())
-                .unwrap_or(true));
+            assert_eq!(catalog.snapshot(), current);
         }
     }
 
@@ -1265,6 +1276,18 @@ mod tests {
             )
             .unwrap();
 
+        let old_success = (chrono::Utc::now() - chrono::Duration::days(2)).to_rfc3339();
+        catalog
+            .mutate(|snapshot| {
+                snapshot
+                    .providers
+                    .get_mut("MainmodelAPI")
+                    .unwrap()
+                    .fetched_at = Some(old_success.clone());
+                Ok(())
+            })
+            .unwrap();
+
         let entry = catalog
             .record_failure(
                 "MainmodelAPI",
@@ -1277,6 +1300,8 @@ mod tests {
         assert_eq!(entry.models.len(), 1);
         assert_eq!(entry.models[0].id, "deepseek-v4-flash");
         assert_eq!(entry.last_error.as_deref(), Some("401 unauthorized"));
+        assert_eq!(entry.fetched_at.as_deref(), Some(old_success.as_str()));
+        assert!(!catalog.needs_refresh("MainmodelAPI", DEFAULT_REFRESH_TTL_SECS));
     }
 
     #[test]
@@ -1291,6 +1316,22 @@ mod tests {
             .unwrap();
         assert_eq!(entry.status, CatalogStatus::Error);
         assert!(entry.models.is_empty());
+        assert!(entry.fetched_at.is_none());
+        assert!(!catalog.needs_refresh("CustomAPI", DEFAULT_REFRESH_TTL_SECS));
+    }
+
+    #[test]
+    fn failed_refresh_cooldown_survives_restart() {
+        let file = CatalogFile::new();
+        {
+            let catalog = ModelCatalogStore::open(&file.0).unwrap();
+            catalog
+                .record_failure("P", "https://example.com", "connection refused")
+                .unwrap();
+        }
+        let reopened = ModelCatalogStore::open(&file.0).unwrap();
+        assert_eq!(reopened.provider("P").unwrap().status, CatalogStatus::Error);
+        assert!(!reopened.needs_refresh("P", DEFAULT_REFRESH_TTL_SECS));
     }
 
     #[test]
@@ -1406,12 +1447,186 @@ mod tests {
 
     #[test]
     fn stale_entry_becomes_due_after_retry_window() {
+        let failed_at = parse_rfc3339("2026-09-24T01:02:03.123Z").unwrap();
+        let mut entry = CatalogProvider::empty("example.com");
+        entry.last_failed_at = Some(failed_at.to_rfc3339());
+        for status in [CatalogStatus::Error, CatalogStatus::Stale] {
+            entry.status = status;
+            for fetched_at in [
+                None,
+                Some(failed_at.to_rfc3339()),
+                Some((failed_at - chrono::Duration::days(2)).to_rfc3339()),
+            ] {
+                entry.fetched_at = fetched_at;
+                for (elapsed_ms, due) in [(0, false), (599_999, false), (600_000, true)] {
+                    assert_eq!(
+                        entry.needs_refresh_at(
+                            failed_at + chrono::Duration::milliseconds(elapsed_ms),
+                            DEFAULT_REFRESH_TTL_SECS,
+                        ),
+                        due,
+                        "{status:?}, fetched_at={:?}, elapsed_ms={elapsed_ms}",
+                        entry.fetched_at,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn successful_refresh_clears_failure_and_restores_success_ttl() {
         let catalog = store();
         catalog
+            .record_failure("P", "https://example.com", "offline")
+            .unwrap();
+        let entry = catalog
             .merge_live("P", "https://example.com", vec![DiscoveredModel::new("m")])
             .unwrap();
+        assert!(entry.last_failed_at.is_none());
+        assert!(entry.last_error.is_none());
         assert!(!catalog.needs_refresh("P", DEFAULT_REFRESH_TTL_SECS));
         assert!(catalog.needs_refresh("Missing", DEFAULT_REFRESH_TTL_SECS));
+        let fetched_at = parse_rfc3339(entry.fetched_at.as_deref().unwrap()).unwrap();
+        for (elapsed, due) in [
+            (FAILED_REFRESH_RETRY_SECS, false),
+            (DEFAULT_REFRESH_TTL_SECS - 1, false),
+            (DEFAULT_REFRESH_TTL_SECS, true),
+        ] {
+            assert_eq!(
+                entry.needs_refresh_at(
+                    fetched_at + chrono::Duration::seconds(elapsed),
+                    DEFAULT_REFRESH_TTL_SECS,
+                ),
+                due,
+            );
+        }
+    }
+
+    #[test]
+    fn latest_failure_restarts_cooldown_and_source_changes_clear_it() {
+        let catalog = store();
+        let endpoint = "https://example.com";
+        catalog.record_failure("P", endpoint, "offline").unwrap();
+        catalog
+            .mutate(|snapshot| {
+                snapshot.providers.get_mut("P").unwrap().last_failed_at =
+                    Some("2000-01-01T00:00:00Z".into());
+                Ok(())
+            })
+            .unwrap();
+        assert!(catalog.needs_refresh("P", DEFAULT_REFRESH_TTL_SECS));
+        let retried = catalog
+            .record_failure("P", endpoint, "still offline")
+            .unwrap();
+        assert!(!catalog.needs_refresh("P", DEFAULT_REFRESH_TTL_SECS));
+        catalog.upsert_manual("P", "manual").unwrap();
+        catalog.rename_provider("P", "Renamed").unwrap();
+        assert!(catalog.needs_refresh("P", DEFAULT_REFRESH_TTL_SECS));
+        assert!(!catalog.needs_refresh("Renamed", DEFAULT_REFRESH_TTL_SECS));
+        assert_eq!(
+            catalog.provider("Renamed").unwrap().last_failed_at,
+            retried.last_failed_at,
+        );
+        let changed = catalog
+            .upsert_manual_for_source("Renamed", "new-account", endpoint, "different-key")
+            .unwrap();
+        assert!(changed.last_failed_at.is_none());
+        assert!(catalog.needs_refresh("Renamed", DEFAULT_REFRESH_TTL_SECS));
+    }
+
+    #[test]
+    fn legacy_failed_catalog_can_retry_then_persists_cooldown() {
+        let file = CatalogFile::new();
+        // Version-1 files written before failure timestamps remain readable.
+        let legacy = serde_json::json!({
+            "version": 1,
+            "providers": {"P": {
+                "host": "example.com", "endpoint": "https://example.com",
+                "source_id": catalog_source_id("https://example.com", ""),
+                "status": "stale", "fetched_at": now_rfc3339(),
+                "last_error": "offline", "models": []
+            }}
+        });
+        std::fs::write(&file.0, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let catalog = ModelCatalogStore::open(&file.0).unwrap();
+        let before = catalog.provider("P").unwrap();
+        assert!(before.last_failed_at.is_none());
+        assert!(catalog.needs_refresh("P", DEFAULT_REFRESH_TTL_SECS));
+        let failed = catalog
+            .record_failure("P", "https://example.com", "offline")
+            .unwrap();
+        assert_eq!(failed.fetched_at, before.fetched_at);
+        assert!(failed.last_failed_at.is_some());
+        drop(catalog);
+        let reopened = ModelCatalogStore::open(&file.0).unwrap();
+        assert_eq!(reopened.provider("P").unwrap(), failed);
+        assert!(!reopened.needs_refresh("P", DEFAULT_REFRESH_TTL_SECS));
+    }
+
+    #[test]
+    fn missing_invalid_or_future_timestamps_allow_refresh() {
+        let now = parse_rfc3339("2026-09-24T01:02:03Z").unwrap();
+        let mut entry = CatalogProvider::empty("example.com");
+        for status in [
+            CatalogStatus::Never,
+            CatalogStatus::Ok,
+            CatalogStatus::Error,
+            CatalogStatus::Stale,
+        ] {
+            entry.status = status;
+            for timestamp in [
+                None,
+                Some("invalid".into()),
+                Some((now + chrono::Duration::milliseconds(1)).to_rfc3339()),
+            ] {
+                entry.fetched_at = timestamp.clone();
+                entry.last_failed_at = timestamp;
+                assert!(entry.needs_refresh_at(now, DEFAULT_REFRESH_TTL_SECS));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_http_refresh_bypasses_cooldown_and_persists_recovery() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for (status, body) in [
+                ("503 Service Unavailable", "offline"),
+                ("200 OK", r#"{"data":[{"id":"recovered"}]}"#),
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                read_http_request(&mut socket).await.unwrap();
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len(),
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let file = CatalogFile::new();
+        let catalog = ModelCatalogStore::open(&file.0).unwrap();
+        let failure = catalog.refresh("P", &endpoint, "key").await.unwrap();
+        assert_eq!(failure.status, CatalogStatus::Error);
+        assert!(failure.fetched_at.is_none());
+        assert!(failure.last_failed_at.is_some());
+        assert!(!catalog.needs_refresh("P", DEFAULT_REFRESH_TTL_SECS));
+        drop(catalog);
+        let reopened = ModelCatalogStore::open(&file.0).unwrap();
+        assert!(!reopened.needs_refresh("P", DEFAULT_REFRESH_TTL_SECS));
+        let recovered = reopened.refresh("P", &endpoint, "key").await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), server)
+            .await
+            .expect("explicit refresh must issue the second HTTP request")
+            .unwrap();
+        assert_eq!(recovered.status, CatalogStatus::Ok);
+        assert_eq!(recovered.models[0].id, "recovered");
+        assert!(recovered.fetched_at.is_some());
+        assert!(recovered.last_failed_at.is_none());
+        assert!(recovered.last_error.is_none());
+        let saved = ModelCatalogStore::open(&file.0).unwrap();
+        assert!(saved.provider("P").unwrap().last_failed_at.is_none());
+        assert!(!saved.needs_refresh("P", DEFAULT_REFRESH_TTL_SECS));
     }
 
     #[test]

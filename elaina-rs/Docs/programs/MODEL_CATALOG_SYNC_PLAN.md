@@ -378,3 +378,109 @@ Remaining risks/follow-up:
 Commit:
 - `fe19ebc` feat(settings): share one persisted provider model catalog.
 ```
+
+## Quality Review Round 3: Failure Retry Timing (2026-09-24)
+
+This program is reopened for the failure cooldown defect found during the second
+quality review. Implementation and verification use an isolated checkout of the
+completed second-round commit; unrelated local E5 and character changes stay in
+the main checkout.
+
+### Plan
+
+- Scope: make the ten-minute background retry floor start at the most recent
+  failed refresh, including a first failure and a failure after old cached data.
+  Preserve the last successful `fetched_at`, inventory, and explicit user refresh.
+- Affected surfaces: the core model catalog store, its persisted provider record,
+  and deterministic timing/persistence/HTTP tests. Runtime target selection already
+  checks source identity before freshness, so a changed connection remains due.
+- Compatibility: add an optional `last_failed_at` timestamp to version-1 provider
+  records with a serde default. It is also an additive optional field in catalog
+  JSON responses; existing clients use the existing status, error, and successful
+  fetch fields. Old records without this field remain readable and failed entries
+  are immediately eligible for one retry. Success and source changes clear the
+  timestamp; rename retains it. Invalid or future timestamps permit recovery.
+- Path/OS compatibility: no new paths, dependencies, platform assumptions, or
+  secrets in persisted records; use the existing portable store and temp fixtures.
+- Implementation steps: reproduce the missing cooldown, persist failure time in
+  the same atomic mutation as the failure state, isolate the clock-dependent
+  freshness decision, then test exact boundaries and lifecycle behavior.
+- Verification: focused model-catalog Rust tests; `cargo check --workspace`;
+  `cargo clippy --workspace --all-targets`; focused `rustfmt --check`;
+  `check:model-catalog`, `check:core-boundaries`, `check:protocol`, and
+  `check:release-gate` under `Web`.
+- Real-run plan: build the Windows debug Tauri executable, then run the executable
+  catalog tests against temporary persisted files and loopback HTTP servers.
+  Use injected timestamps for the ten-minute and 24-hour boundaries, without
+  waiting in real time or changing live provider state.
+- Startup sync plan: copy the verified debug executable to the main repository's
+  `Startup/elaina-tauri-debug.exe` and compare SHA-256 hashes. Release is unchanged.
+- Rollback/follow-up risks: revert this completed commit to roll back; old readers
+  ignore the additional timestamp. This change does not introduce periodic retry
+  scheduling or coalesce concurrent explicit refresh requests. Live-provider and
+  foreground presentation quality are outside the background timing checks.
+
+### Results
+
+Changed:
+- Persist `last_failed_at` atomically with failure status and error. Background
+  eligibility uses this timestamp for `error`/`stale`, and uses `fetched_at` only
+  for successful inventories. Missing, invalid, and future timestamps permit
+  recovery; a new failure starts a new cooldown.
+- Successful refresh and connection replacement clear the failure timestamp;
+  manual edits and rename preserve it. Explicit HTTP refresh bypasses background
+  cooldown as before. Superseded responses cannot change the current record.
+- Added six regression tests and strengthened existing failure, race, and timing
+  assertions. The clock-dependent decision is now independently testable without
+  sleeping or changing the system clock.
+
+Verified:
+- Before the production fix, the focused suite had 24 passes and three expected
+  failures: first failure, failure with an old successful inventory, and reopen
+  after failure. All three incorrectly remained immediately due for refresh.
+- `cargo build -p elaina-tauri`: Windows debug build passed.
+- After the build, `cargo test -p elaina-core --lib
+  infra::providers::model_catalog::tests -- --test-threads=1`: 32 passed, zero
+  failures, in 2.56 seconds. Includes exact 599.999/600-second boundaries, the
+  24-hour success TTL, legacy-file migration, repeated failure, rename, credential
+  change, clock anomalies, disk reopen, and explicit recovery over loopback HTTP.
+- `cargo check --workspace` and `cargo clippy --workspace --all-targets
+  --message-format=short`: passed without lint allowances. Clippy retains existing
+  warnings (122 core-library, 168 core-test including duplicates, eight shell
+  warnings); no warning references the changed model catalog file.
+- `rustfmt --edition 2021 --check
+  crates/core/src/infra/providers/model_catalog.rs` and `git diff --check`: passed.
+- `npm --prefix Web run check:model-catalog`, `check:core-boundaries`,
+  `check:protocol`, and `check:release-gate`: all passed.
+
+Real-run result:
+- The rebuilt Windows test executable exercised actual temporary catalog writes,
+  close/reopen persistence, and a local HTTP 503 followed immediately by HTTP 200.
+  A restarted store retained the cooldown, while an explicit refresh recovered
+  and persisted the successful inventory with the failure timestamp cleared.
+- Evidence logs are `%TEMP%/elaina-catalog-round3-{baseline,build,tests,check,clippy}.log`.
+  No live provider requests, database access, or foreground UI interaction were
+  used. Frontend code and assets did not change.
+
+Startup sync result:
+- Copied the verified debug build to the main repository's
+  `Startup/elaina-tauri-debug.exe` (44,502,016 bytes).
+- Source and deployed SHA-256 both equal
+  `7056E7400D1FF64BD802C61C1C2FDA55798A20C4E22F5EC33AC47B84240E18FE`.
+- Release deployment was not changed.
+
+Problems encountered:
+- No new build or gate failures after the fix. Existing workspace-wide Clippy
+  warning debt remains outside this bounded timing fix.
+- Validation used an isolated checkout based on completed round 2. The main
+  checkout's unrelated local E5 and character edits were preserved and were not
+  included in this build; the combined uncommitted worktree was not rebuilt.
+
+Remaining risks/follow-up:
+- Cooldown controls background eligibility; it does not create a periodic retry
+  scheduler or suppress concurrent explicit requests.
+- Old failed records without a timestamp deliberately permit one immediate retry.
+  Live-provider behavior and foreground UI presentation remain unverified.
+
+Commit:
+- `fix(models): persist failed refresh cooldown`
