@@ -139,18 +139,20 @@ impl WorkingMemoryScheduler {
 
     /// Trims a MemoryContext to fit within the dynamically calculated token budgets.
     pub fn schedule(&self, mut context: MemoryContext) -> MemoryContext {
-        // 1. Facts scheduling (confidence first, recency as tie-breaker).
-        context.user_facts.sort_by(|a, b| {
-            b.confidence
-                .partial_cmp(&a.confidence)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
-        });
+        // Preserve the retrieval layer's relevance order. Ratios are soft
+        // allocations within a hard shared envelope, never independent quotas.
+        let available = self
+            .max_total_tokens
+            .saturating_sub(self.system_prompt_tokens);
+        let dialogue_reserve = self.min_dialogue_tokens.min(available);
+        let facts_budget = self
+            .facts_budget
+            .min(available.saturating_sub(dialogue_reserve));
         let mut selected_facts = Vec::new();
         let mut facts_tokens_used = 0;
         for fact in context.user_facts {
             let tok = TokenEstimator::fact_tokens(&fact);
-            if facts_tokens_used + tok <= self.facts_budget {
+            if facts_tokens_used + tok <= facts_budget {
                 selected_facts.push(fact);
                 facts_tokens_used += tok;
             }
@@ -158,11 +160,14 @@ impl WorkingMemoryScheduler {
         context.user_facts = selected_facts;
 
         // 2. Lore scheduling. Ranking is prepared upstream by the retriever/context builder.
+        let lore_budget = self
+            .lore_budget
+            .min(available.saturating_sub(facts_tokens_used + dialogue_reserve));
         let mut selected_lore = Vec::new();
         let mut lore_tokens_used = 0;
         for lore in context.lore_entries {
             let tok = TokenEstimator::lore_tokens(&lore);
-            if lore_tokens_used + tok <= self.lore_budget {
+            if lore_tokens_used + tok <= lore_budget {
                 selected_lore.push(lore);
                 lore_tokens_used += tok;
             }
@@ -171,16 +176,10 @@ impl WorkingMemoryScheduler {
 
         // 3. Short term history & Relevant history scheduling
         // Budget for dialogue is the remaining tokens.
-        let used_so_far = self.system_prompt_tokens + facts_tokens_used + lore_tokens_used;
-        let dialogue_budget = if self.max_total_tokens > used_so_far {
-            self.max_total_tokens - used_so_far
-        } else {
-            self.min_dialogue_tokens
-        };
-
-        let relevant_budget =
-            (dialogue_budget as f64 * self.relevant_history_ratio).round() as usize;
-        let short_term_budget = dialogue_budget - relevant_budget;
+        let dialogue_budget = available.saturating_sub(facts_tokens_used + lore_tokens_used);
+        let relevant_budget = ((dialogue_budget as f64 * self.relevant_history_ratio).round()
+            as usize)
+            .min(dialogue_budget);
 
         // Trim relevant history
         let mut selected_relevant = Vec::new();
@@ -195,14 +194,14 @@ impl WorkingMemoryScheduler {
         context.relevant_history = selected_relevant;
 
         // Trim short term history (keeping the most recent turns, i.e., elements at the end)
+        let short_term_budget = dialogue_budget.saturating_sub(relevant_tokens_used);
         let mut short_term_tokens_used = 0;
 
         // Traverse backwards from the most recent turns
         let mut turns_to_keep = Vec::new();
         for turn in context.short_term_history.iter().rev() {
             let tok = TokenEstimator::turn_tokens(turn);
-            // We always try to keep at least the last 2 turns to maintain flow
-            if short_term_tokens_used + tok <= short_term_budget || turns_to_keep.len() < 2 {
+            if short_term_tokens_used + tok <= short_term_budget {
                 turns_to_keep.push(turn.clone());
                 short_term_tokens_used += tok;
             } else {
@@ -224,6 +223,89 @@ mod tests {
     fn test_token_estimation_heuristic() {
         assert_eq!(TokenEstimator::estimate_tokens("hello"), 2); // hello (5 chars) -> (5*1.3)/4 = 1.625 -> 2 tokens
         assert_eq!(TokenEstimator::estimate_tokens("魔女伊蕾娜"), 8); // 5 CJK -> 5 * 1.5 = 7.5 -> 8 tokens
+    }
+
+    #[test]
+    fn oversized_turns_and_overlapping_allocations_cannot_exceed_budget() {
+        for total in [0, 64, 500, 1000, 3000] {
+            let scheduler = WorkingMemoryScheduler::from_budget(WorkingMemoryBudget {
+                max_total_tokens: total,
+                system_prompt_tokens: 800,
+                facts_ratio: 0.6,
+                lore_ratio: 0.6,
+                relevant_history_ratio: 0.8,
+                min_dialogue_tokens: 500,
+            });
+            let timestamp = chrono::Utc::now().naive_utc();
+            let mut input = MemoryContext::default();
+            input.user_facts = (0..100)
+                .map(|i| UserFact {
+                    key: format!("user_{i}"),
+                    value: "fact".repeat(20),
+                    confidence: 0.9,
+                    updated_at: timestamp,
+                })
+                .collect();
+            input.lore_entries = (0..100)
+                .map(|i| LoreEntry {
+                    key: format!("lore_{i}"),
+                    value: "lore".repeat(20),
+                    is_active: true,
+                    source: "fixture".into(),
+                    secondary_keys: String::new(),
+                    priority: 100,
+                    insertion_position: "in_context".into(),
+                    scan_depth: 5,
+                    scope: "global".into(),
+                    match_mode: "substring".into(),
+                    case_sensitive: false,
+                })
+                .collect();
+            input.short_term_history = vec![
+                DialogueTurn {
+                    sender: "user".into(),
+                    zh_text: "超长对话".repeat(5000),
+                    ja_text: String::new(),
+                    timestamp,
+                    mood_state: "Normal".into()
+                };
+                2
+            ];
+            input.relevant_history = input.short_term_history.clone();
+            let output = scheduler.schedule(input);
+            let used = output
+                .user_facts
+                .iter()
+                .map(TokenEstimator::fact_tokens)
+                .sum::<usize>()
+                + output
+                    .lore_entries
+                    .iter()
+                    .map(TokenEstimator::lore_tokens)
+                    .sum::<usize>()
+                + output
+                    .short_term_history
+                    .iter()
+                    .chain(&output.relevant_history)
+                    .map(TokenEstimator::turn_tokens)
+                    .sum::<usize>();
+            assert!(used + scheduler.system_prompt_tokens <= total);
+        }
+    }
+
+    #[test]
+    fn retrieval_relevance_order_survives_scheduling() {
+        let mut input = MemoryContext::default();
+        for (key, confidence) in [("user_relevant", 0.3), ("user_unrelated", 0.99)] {
+            input.user_facts.push(UserFact {
+                key: key.into(),
+                value: "value".into(),
+                confidence,
+                updated_at: chrono::Utc::now().naive_utc(),
+            });
+        }
+        let output = WorkingMemoryScheduler::default().schedule(input);
+        assert_eq!(output.user_facts[0].key, "user_relevant");
     }
 
     #[test]

@@ -122,6 +122,55 @@ impl SemanticMemoryRetriever {
         Ok(emb)
     }
 
+    fn cached_embeddings(
+        &self,
+        repo: &dyn MemoryRepo,
+        namespace: &str,
+        texts: &[String],
+        dimensions: Option<usize>,
+    ) -> Vec<Option<Vec<f32>>> {
+        let started = std::time::Instant::now();
+        let valid = |embedding: &Vec<f32>| {
+            !embedding.is_empty() && dimensions.map_or(true, |dim| embedding.len() == dim)
+        };
+        let mut resolved = vec![None; texts.len()];
+        let mut pending = Vec::new();
+        for (index, text) in texts.iter().enumerate() {
+            let hash = stable_text_hash(text);
+            if let Some(embedding) = self.cache_get(&format!("{namespace}:{hash}")).filter(valid) {
+                resolved[index] = Some(embedding);
+            } else {
+                pending.push((index, hash));
+            }
+        }
+        let hashes: Vec<String> = pending
+            .iter()
+            .map(|(_, hash)| hash.clone())
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        let stored = repo
+            .get_cached_embeddings(namespace, &hashes)
+            .unwrap_or_default();
+        let mut database_hits = 0;
+        for (index, hash) in &pending {
+            if let Some(embedding) = stored.get(hash).filter(|embedding| valid(embedding)) {
+                self.cache_put(format!("{namespace}:{hash}"), embedding.clone());
+                resolved[*index] = Some(embedding.clone());
+                database_hits += 1;
+            }
+        }
+        tracing::debug!(
+            inputs = texts.len(),
+            memory_hits = texts.len() - pending.len(),
+            database_hits,
+            database_batches = hashes.len().div_ceil(256),
+            elapsed_ms = started.elapsed().as_millis(),
+            "Embedding cache lookup"
+        );
+        resolved
+    }
+
     /// Resolve embeddings for many texts, aligned with the input order. Cached
     /// hits (in-memory or DB) are served without a network call; all remaining
     /// misses are fetched in ONE batch request instead of serially.
@@ -133,27 +182,12 @@ impl SemanticMemoryRetriever {
         namespace: &str,
         texts: &[String],
     ) -> Result<Vec<Vec<f32>>> {
-        let mut resolved: Vec<Option<Vec<f32>>> = vec![None; texts.len()];
-        let mut missing: Vec<usize> = Vec::new();
-
-        for (index, text) in texts.iter().enumerate() {
-            let text_hash = stable_text_hash(text);
-            let cache_key = format!("{namespace}:{text_hash}");
-            if let Some(emb) = self.cache_get(&cache_key) {
-                if !emb.is_empty() {
-                    resolved[index] = Some(emb);
-                    continue;
-                }
-            }
-            if let Ok(Some(emb)) = repo.get_cached_embedding(namespace, &text_hash) {
-                if !emb.is_empty() {
-                    self.cache_put(cache_key, emb.clone());
-                    resolved[index] = Some(emb);
-                    continue;
-                }
-            }
-            missing.push(index);
-        }
+        let mut resolved = self.cached_embeddings(repo, namespace, texts, None);
+        let missing: Vec<usize> = resolved
+            .iter()
+            .enumerate()
+            .filter_map(|(index, value)| value.is_none().then_some(index))
+            .collect();
 
         if !missing.is_empty() {
             let missing_texts: Vec<&str> = missing.iter().map(|&i| texts[i].as_str()).collect();
@@ -235,27 +269,12 @@ impl SemanticMemoryRetriever {
         }
         let namespace = local_e5_namespace(model);
         let texts = local_e5_input_texts(query, entries);
-        let mut resolved: Vec<Option<Vec<f32>>> = vec![None; texts.len()];
-        let mut missing = Vec::new();
-        for (index, text) in texts.iter().enumerate() {
-            let hash = stable_text_hash(text);
-            let key = format!("{namespace}:{hash}");
-            if let Some(embedding) = self
-                .cache_get(&key)
-                .filter(|embedding| embedding.len() == 384)
-            {
-                resolved[index] = Some(embedding);
-            } else if let Ok(Some(embedding)) = repo.get_cached_embedding(&namespace, &hash) {
-                if embedding.len() == 384 {
-                    self.cache_put(key, embedding.clone());
-                    resolved[index] = Some(embedding);
-                } else {
-                    missing.push(index);
-                }
-            } else {
-                missing.push(index);
-            }
-        }
+        let mut resolved = self.cached_embeddings(repo, &namespace, &texts, Some(384));
+        let missing: Vec<usize> = resolved
+            .iter()
+            .enumerate()
+            .filter_map(|(index, value)| value.is_none().then_some(index))
+            .collect();
         if !missing.is_empty() {
             let missing_texts: Vec<String> =
                 missing.iter().map(|&index| texts[index].clone()).collect();
@@ -390,6 +409,82 @@ mod tests {
         );
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].entry.key, "relevant");
+    }
+
+    #[test]
+    fn batched_cache_preserves_order_duplicates_namespaces_and_dimension_validation() {
+        use crate::infra::database::postgres_memory::PostgresMemoryRepository;
+        let repo = PostgresMemoryRepository::new_for_tests().unwrap();
+        let texts: Vec<String> = ["first", "wrong dimension", "other namespace", "first"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        repo.insert_cached_embedding(
+            "fixture",
+            &stable_text_hash(&texts[0]),
+            &texts[0],
+            &vec![1.0; 384],
+        )
+        .unwrap();
+        repo.insert_cached_embedding("fixture", &stable_text_hash(&texts[1]), &texts[1], &[2.0])
+            .unwrap();
+        repo.insert_cached_embedding(
+            "other",
+            &stable_text_hash(&texts[2]),
+            &texts[2],
+            &vec![3.0; 384],
+        )
+        .unwrap();
+        let retriever = SemanticMemoryRetriever::new();
+        let result = retriever.cached_embeddings(&repo, "fixture", &texts, Some(384));
+        assert_eq!(result[0], Some(vec![1.0; 384]));
+        assert!(result[1].is_none());
+        assert!(result[2].is_none());
+        assert_eq!(result[3], result[0]);
+        assert_eq!(
+            retriever.cached_embeddings(&repo, "fixture", &texts, Some(384)),
+            result
+        );
+    }
+
+    #[test]
+    #[ignore = "explicit disposable-database cache timing comparison"]
+    fn compare_single_and_batched_cache_lookup() {
+        use crate::infra::database::postgres::PgExecutor;
+        use crate::infra::database::postgres_memory::PostgresMemoryRepository;
+        let repo = PostgresMemoryRepository::new_for_tests().unwrap();
+        let hashes: Vec<String> = (0..512).map(|i| format!("fixture-{i}")).collect();
+        let vector = vec![0.5_f32; 384];
+        let mut conn = repo.database().connection().unwrap();
+        let mut tx = conn.transaction().unwrap();
+        for hash in &hashes {
+            tx.execute("INSERT INTO embedding_cache(namespace,text_hash,text,embedding,dim) VALUES('benchmark',$1,'fixture',$2,384)", &[hash, &vector]).unwrap();
+        }
+        tx.commit().unwrap();
+        drop(conn);
+        let started = std::time::Instant::now();
+        for _ in 0..3 {
+            for hash in &hashes {
+                assert_eq!(
+                    repo.get_cached_embedding("benchmark", hash).unwrap(),
+                    Some(vector.clone())
+                );
+            }
+        }
+        let single = started.elapsed();
+        let started = std::time::Instant::now();
+        for _ in 0..3 {
+            let result = repo.get_cached_embeddings("benchmark", &hashes).unwrap();
+            assert_eq!(result.len(), hashes.len());
+            for hash in &hashes {
+                assert_eq!(&result[hash], &vector);
+            }
+        }
+        eprintln!(
+            "CACHE_BENCHMARK vectors=512 dimensions=384 rounds=3 single_ms={:.2} batch_ms={:.2}",
+            single.as_secs_f64() * 1000.0 / 3.0,
+            started.elapsed().as_secs_f64() * 1000.0 / 3.0
+        );
     }
 
     #[test]

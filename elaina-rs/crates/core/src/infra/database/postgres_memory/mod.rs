@@ -686,6 +686,25 @@ impl MemoryRepo for PostgresMemoryRepository {
         Ok(affected)
     }
 
+    fn get_cached_embeddings(
+        &self,
+        namespace: &str,
+        text_hashes: &[String],
+    ) -> Result<HashMap<String, Vec<f32>>> {
+        if text_hashes.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut conn = self.database.connection()?;
+        let mut embeddings = HashMap::new();
+        for chunk in text_hashes.chunks(256) {
+            let hashes = chunk.to_vec();
+            for row in conn.query("SELECT text_hash,embedding FROM embedding_cache WHERE namespace=$1 AND text_hash=ANY($2)", &[&namespace, &hashes])? {
+                embeddings.insert(row.get(0), row.get(1));
+            }
+        }
+        Ok(embeddings)
+    }
+
     fn get_cached_embedding(&self, namespace: &str, text_hash: &str) -> Result<Option<Vec<f32>>> {
         let mut conn = self.database.connection()?;
         Ok(conn

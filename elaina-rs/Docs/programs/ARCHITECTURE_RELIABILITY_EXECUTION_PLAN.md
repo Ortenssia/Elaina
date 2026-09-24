@@ -190,3 +190,27 @@ restart before later derivation resumes; raw dialogue remains available. The
 lease/restart tests simulate process loss by reconstructing services and expiring
 leases; they do not kill a live user application.
 Commit: `fix(memory): persist ordered consolidation and apply updates atomically`.
+
+### Update 5: memory budgets and cache lookup cost
+
+Changed: fact relevance order survives scheduling; facts/lore share a capped
+allocation with a bounded dialogue reservation. Oversized recent turns no longer
+bypass the estimated memory budget. Unused relevant-history allocation can be
+reused by recent dialogue. Local E5 and remote retrieval now share namespace-
+aware batched persistent-cache resolution, with dimension checks and 256-hash
+query batches. Debug metrics report cache hits, batch count and lookup time.
+
+Verified: Windows core debug build and 73 memory-related executable tests passed;
+two explicit acceptance/benchmark tests were initially ignored. Then the isolated
+cache benchmark was run explicitly and passed: 512 vectors x 384 dimensions,
+3 rounds, mean single-row lookup 428.11 ms, mean batched lookup 84.87 ms (about
+80% less elapsed time in this local fixture; 512 SQL lookups become 2). Equality,
+input order, duplicates, namespace isolation and invalid dimensions are checked.
+Oversized CJK turns and overlapping budgets were exercised at 0/64/500/1000/3000
+estimated-token limits. No provider request was made by the benchmark.
+Startup sync: final desktop build pending.
+Remaining limits: this bounds scheduled memory using a heuristic estimator, not
+the provider's exact tokenizer or the entire assembled system/tool prompt.
+Retrieval candidate indexing/capping and whole-turn latency need quality/load
+baselines; the cache result alone is not an end-to-end speedup claim.
+Commit: `perf(memory): enforce budgets and batch persistent embedding lookups`.

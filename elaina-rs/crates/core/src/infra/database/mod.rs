@@ -195,6 +195,11 @@ pub trait MemoryRepo: SecurityLedger + TaskLedger + SocialAccountLedger {
     ) -> Result<HashMap<String, i64>>;
 
     // ── Embedding cache ──────────────────────────────────────────
+    fn get_cached_embeddings(
+        &self,
+        namespace: &str,
+        text_hashes: &[String],
+    ) -> Result<HashMap<String, Vec<f32>>>;
     fn get_cached_embedding(&self, namespace: &str, text_hash: &str) -> Result<Option<Vec<f32>>>;
     fn insert_cached_embedding(
         &self,
