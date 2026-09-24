@@ -1,6 +1,7 @@
 //! PostgreSQL implementation of the character memory and operational ledgers.
 
 mod consolidation;
+mod query_terms;
 
 use crate::interface::memory_types::{
     MemoryConsolidationJob, MemoryConsolidationResult, MemoryDelta,
@@ -285,7 +286,7 @@ impl MemoryRepo for PostgresMemoryRepository {
             return Ok(Vec::new());
         }
         let candidate_limit = limit.saturating_mul(64).clamp(128, 512) as i64;
-        let like = format!("%{}%", escape_like_pattern(&clean));
+        let patterns = query_terms::patterns(&clean);
         let mut conn = self.database.connection()?;
         let mut turns: Vec<(i64, DialogueTurn)> = conn
             .query(
@@ -299,10 +300,15 @@ impl MemoryRepo for PostgresMemoryRepository {
         let keyword = conn.query(
             "SELECT id,sender,zh_text,ja_text,timestamp,mood_state
              FROM dialogue_history WHERE session_id=$1
-             AND (zh_text ILIKE $2 ESCAPE '\\' OR ja_text ILIKE $2 ESCAPE '\\')
+             AND (zh_text ILIKE ANY($2::text[]) OR ja_text ILIKE ANY($2::text[]))
              ORDER BY greatest(similarity(zh_text,$3),similarity(ja_text,$3)) DESC,id DESC
              LIMIT $4",
-            &[&session_id, &like, &clean, &((limit * 2) as i64)],
+            &[
+                &session_id,
+                &patterns,
+                &clean,
+                &(limit.saturating_mul(4).clamp(4, 64) as i64),
+            ],
         )?;
         let keyword_turns: Vec<(i64, DialogueTurn)> =
             keyword.into_iter().map(dialogue_from_row_with_id).collect();

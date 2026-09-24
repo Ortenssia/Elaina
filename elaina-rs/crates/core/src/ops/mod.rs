@@ -2,6 +2,7 @@ pub mod diagnostics;
 pub mod lumos_acceptance;
 pub mod lumos_release;
 pub mod release_gate;
+pub mod reliability;
 pub mod v3_release;
 pub mod v4_release;
 

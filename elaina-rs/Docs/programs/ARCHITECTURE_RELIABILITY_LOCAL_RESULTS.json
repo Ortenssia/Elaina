@@ -1,0 +1,170 @@
+{
+  "embedding": "disabled (keyword retrieval)",
+  "http_requests": 1138,
+  "platform": "windows",
+  "profile": "debug",
+  "provider": "loopback deterministic fixture",
+  "scales": [
+    {
+      "old_recall": true,
+      "retrieval_ms": {
+        "max": 59.74,
+        "n": 20,
+        "p50": 50.13,
+        "p95": 59.033
+      },
+      "seed_rows": 1000,
+      "session_isolation": true,
+      "turn_ms": {
+        "max": 99.7049,
+        "n": 20,
+        "p50": 74.10419999999999,
+        "p95": 96.251
+      }
+    },
+    {
+      "old_recall": true,
+      "retrieval_ms": {
+        "max": 67.2399,
+        "n": 20,
+        "p50": 58.9765,
+        "p95": 66.7047
+      },
+      "seed_rows": 10000,
+      "session_isolation": true,
+      "turn_ms": {
+        "max": 110.8887,
+        "n": 20,
+        "p50": 78.0157,
+        "p95": 94.8206
+      }
+    },
+    {
+      "old_recall": true,
+      "retrieval_ms": {
+        "max": 243.195,
+        "n": 20,
+        "p50": 181.4904,
+        "p95": 211.49380000000002
+      },
+      "seed_rows": 100000,
+      "session_isolation": true,
+      "turn_ms": {
+        "max": 226.378,
+        "n": 20,
+        "p50": 207.6506,
+        "p95": 223.5205
+      }
+    }
+  ],
+  "scope": "local core orchestration; excludes GUI, audio, real-provider and 24-hour acceptance",
+  "sustained": {
+    "elapsed_seconds": 129.8553377,
+    "final_memory": {
+      "private_bytes": 44920832,
+      "rss_bytes": 61423616,
+      "supported": true
+    },
+    "queue": {
+      "counts": {
+        "failed": 0,
+        "pending": 0,
+        "skipped": 0
+      },
+      "jobs": []
+    },
+    "raw_rows": 101048,
+    "samples": [
+      {
+        "memory": {
+          "private_bytes": 44412928,
+          "rss_bytes": 61378560,
+          "supported": true
+        },
+        "turn": 0
+      },
+      {
+        "memory": {
+          "private_bytes": 44412928,
+          "rss_bytes": 61239296,
+          "supported": true
+        },
+        "turn": 50
+      },
+      {
+        "memory": {
+          "private_bytes": 44417024,
+          "rss_bytes": 61083648,
+          "supported": true
+        },
+        "turn": 100
+      },
+      {
+        "memory": {
+          "private_bytes": 44961792,
+          "rss_bytes": 61636608,
+          "supported": true
+        },
+        "turn": 150
+      },
+      {
+        "memory": {
+          "private_bytes": 44961792,
+          "rss_bytes": 61534208,
+          "supported": true
+        },
+        "turn": 200
+      },
+      {
+        "memory": {
+          "private_bytes": 44969984,
+          "rss_bytes": 61874176,
+          "supported": true
+        },
+        "turn": 250
+      },
+      {
+        "memory": {
+          "private_bytes": 44969984,
+          "rss_bytes": 61771776,
+          "supported": true
+        },
+        "turn": 300
+      },
+      {
+        "memory": {
+          "private_bytes": 44969984,
+          "rss_bytes": 61976576,
+          "supported": true
+        },
+        "turn": 350
+      },
+      {
+        "memory": {
+          "private_bytes": 44974080,
+          "rss_bytes": 61730816,
+          "supported": true
+        },
+        "turn": 400
+      },
+      {
+        "memory": {
+          "private_bytes": 44974080,
+          "rss_bytes": 61808640,
+          "supported": true
+        },
+        "turn": 450
+      },
+      {
+        "memory": {
+          "private_bytes": 44920832,
+          "rss_bytes": 61423616,
+          "supported": true
+        },
+        "turn": 500
+      }
+    ],
+    "turns": 500
+  },
+  "observed_date": "2026-09-25"
+}

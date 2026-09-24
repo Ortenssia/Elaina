@@ -490,3 +490,67 @@ raw persistence, worker recovery and cache tests passed. Core boundary gate pass
 An unused test import warning was removed. Other task's provider edits are retained
 in the working tree and excluded from this commit. Startup sync pending desktop.
 Commit: `fix(memory): isolate blocking work with bounded async admission`.
+
+
+### Local scale and sustained-run detail (before editing)
+
+Add an explicit diagnostic executable using temporary configuration, an
+automatically removed PostgreSQL schema and a loopback HTTP model fixture. Measure
+retrieval and complete DialogueService reply orchestration (prompt construction,
+request budgeting, HTTP, response parsing and raw persistence) at 1k/10k/100k
+history rows. Assert old targeted recall and session isolation. Warm the tokenizer
+and clients, record p50/p95 over 20 turns per scale, then run 500 further turns
+and sample current-process memory and queue drain. The synthetic model has no
+paid network calls or audio. Windows memory counters have an explicit platform
+adapter; unsupported measurements are null, not zero. This bounded local run
+does not certify 24-hour stability, external provider latency or perceptual quality.
+Keep the fixture executable reproducible and store aggregate results here.
+
+
+Scale fixture finding (before corrective edit): the first 1k-row run failed the
+old-recall assertion. Current SQL requires the entire natural query as a substring
+while TF-IDF only sees the latest bounded candidates. Thus an older named topic
+outside that window is lost when surrounded by recall phrasing. Add bounded
+indexed candidate probes for lexical words and CJK trigrams, retaining literal
+escaping, full-query scoring, session predicates and adjacent exchange assembly.
+Keep at most 16 probe patterns and 64 extra candidates. Cover old English/CJK
+topics beyond the recent window and matching text in another session. Re-run the
+unchanged quality assertion and scale fixture; do not weaken it to make timings pass.
+
+
+### Update 12: scale acceptance and older-topic recall
+
+Changed: added `cargo run -p elaina-core --bin reliability_bench --locked --offline`
+with disposable ELAINA_DATABASE_URL, temporary settings, loopback model and owned
+auto-drop schemas. Natural questions now add bounded lexical/CJK candidate probes
+to the indexed full-phrase path before full-query ranking. Complete exchanges and
+session isolation are retained. Short Chinese named subjects support common recall
+framing; two-character probes may require a scan and do not promise constant time.
+
+Observed on Windows debug, 20 measured turns after three warmups per history size:
+
+| Seed history rows | Retrieval p50 / p95 ms | Complete turn p50 / p95 ms |
+| --- | --- | --- |
+| 1,000 | 50.13 / 59.03 | 74.10 / 96.25 |
+| 10,000 | 58.98 / 66.70 | 78.02 / 94.82 |
+| 100,000 | 181.49 / 211.49 | 207.65 / 223.52 |
+
+All three old-recall/session-isolation assertions passed. Another 500 complete
+turns at 100k history took 129.86 seconds; final raw count was exactly 101,048.
+All derivation jobs drained (zero pending/failed). Warm process private bytes rose
+from 44,412,928 to 44,920,832 (+0.48 MiB), with sampled peak 44,974,080; final RSS
+was 61,423,616 bytes. These are core-process measurements, excluding WebView, model
+weights and PostgreSQL server memory. No paid provider, microphone or desktop
+window was used. Two-minute synthetic stability is not 24-hour/live-provider
+acceptance; 100k retrieval remains measurably slower than 1k.
+Raw aggregate evidence: [ARCHITECTURE_RELIABILITY_LOCAL_RESULTS.json](./ARCHITECTURE_RELIABILITY_LOCAL_RESULTS.json).
+
+The initial fixture failed old recall and exposed the corrected whole-query
+candidate bug. Nineteen database regressions then passed. An initial compile
+missed the PgExecutor trait import; fixed before measured runs. Fixture dates
+were corrected to RFC3339 before final measurement. Final focused regressions
+are recorded with integration below. Startup sync pending the desktop artifact.
+Commit: `fix(memory): preserve older topic recall and measure local scale`.
+
+Final batch regressions: three query-term-related tests passed, including the
+additional short Chinese place-name case, and all 131 dialogue tests passed.
