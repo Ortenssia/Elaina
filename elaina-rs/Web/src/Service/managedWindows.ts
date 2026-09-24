@@ -1,4 +1,4 @@
-const MANAGED_WINDOW_IDS = ["settings", "platform"] as const;
+const MANAGED_WINDOW_IDS = ["settings", "platform", "provider_setup"] as const;
 
 export type ManagedWindowId = (typeof MANAGED_WINDOW_IDS)[number];
 export type AppWindowTarget = ManagedWindowId | "main" | "unknown";
@@ -29,6 +29,19 @@ export const MANAGED_WINDOWS: Record<ManagedWindowId, ManagedWindowDescriptor> =
     height: 780,
     min_width: 960,
     min_height: 680,
+    transparent: true,
+    decorations: false,
+    resizable: true,
+    always_on_top: false,
+  },
+  provider_setup: {
+    id: "provider_setup",
+    title: "Elaina · 新增供应商",
+    url: "index.html?window=provider_setup",
+    width: 560,
+    height: 730,
+    min_width: 480,
+    min_height: 560,
     transparent: true,
     decorations: false,
     resizable: true,

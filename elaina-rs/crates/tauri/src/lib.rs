@@ -15,6 +15,8 @@ use tokio::sync::broadcast;
 mod commands;
 #[cfg(target_os = "windows")]
 mod audio_identity;
+#[cfg(all(debug_assertions, target_os = "windows"))]
+mod settings_window_smoke;
 mod memory_release;
 pub mod mobile_server;
 pub mod window_manager;
@@ -1201,4 +1203,9 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .build(app)?;
 
     Ok(())
+}
+
+#[cfg(all(debug_assertions, target_os = "windows"))]
+pub fn run_settings_window_smoke() -> i32 {
+    settings_window_smoke::run()
 }

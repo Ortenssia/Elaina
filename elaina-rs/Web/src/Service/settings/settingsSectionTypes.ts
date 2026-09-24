@@ -73,7 +73,7 @@ export interface SettingsModelsSection {
 
 export interface SettingsProvidersSection {
   updateProvider: (name: string, patch: Partial<ProviderConfig>) => void;
-  addProvider: (name: string) => void;
+  addProvider: () => void;
   deleteProvider: (name: string) => void;
   renameProvider: (oldName: string, newName: string) => void;
 }

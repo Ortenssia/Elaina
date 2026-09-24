@@ -1,0 +1,134 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { SettingsNumberField } from "./SettingsNumberField";
+import { settingsInput } from "./SettingsComponents";
+import { listenProviderSetup, sendProviderSetup, providerDraftError, newProviderConfig,
+  providerSetupEvents as events, type ProviderSetupContext, type ProviderSetupResult,
+  type ProviderSubmission } from "../../Service/settings/providerSetupProtocol";
+
+export default function ProviderSetupWindow() {
+  const [session] = useState(() => crypto.randomUUID());
+  const [context, setContext] = useState<ProviderSetupContext | null>(null);
+  const [name, setName] = useState("");
+  const [config, setConfig] = useState(newProviderConfig);
+  const [showKey, setShowKey] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [added, setAdded] = useState(false);
+  const [error, setError] = useState("");
+  const pending = useRef<ProviderSubmission | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+
+  const close = async () => {
+    try { await getCurrentWebviewWindow().destroy(); }
+    catch { setError("无法关闭窗口，请重试返回。"); }
+  };
+  const connect = async () => {
+    setError("");
+    try { await sendProviderSetup("settings", events.ready, { session }); }
+    catch { setError("无法连接设定书，请确认设定书仍然打开。"); }
+  };
+
+  useEffect(() => {
+    let disposed = false;
+    const cleanups: (() => void)[] = [];
+    const readyTimer = window.setTimeout(() => {
+      if (!disposed) setError("尚未连接到设定书，请重试连接。");
+    }, 8000);
+    void (async () => {
+      const onContext = await listenProviderSetup<ProviderSetupContext>("provider_setup", events.context, (value) => {
+        if (disposed || value.session !== session) return;
+        window.clearTimeout(readyTimer);
+        setContext(value); setError("");
+      });
+      if (disposed) { onContext(); return; }
+      cleanups.push(onContext);
+      const onResult = await listenProviderSetup<ProviderSetupResult>("provider_setup", events.result, (value) => {
+        if (disposed || value.request !== pending.current?.request) return;
+        window.clearTimeout(timer.current);
+        setBusy(false);
+        if (!value.retryable) pending.current = null;
+        if (value.error) { setError(value.error); return; }
+        setAdded(true);
+        void close();
+      });
+      if (disposed) { onResult(); return; }
+      cleanups.push(onResult);
+      await connect();
+    })().catch(() => { if (!disposed) setError("无法建立窗口连接，请关闭后重新打开。"); });
+    return () => {
+      disposed = true;
+      window.clearTimeout(readyTimer); window.clearTimeout(timer.current);
+      cleanups.forEach((stop) => stop());
+    };
+  }, [session]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); void close(); } };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (added) { await close(); return; }
+    if (!context || busy) return;
+    if (!pending.current) {
+      const issue = providerDraftError(name, config, context);
+      if (issue) { setError(issue); return; }
+      pending.current = { session, request: crypto.randomUUID(), name: name.trim(), config };
+    }
+    setError(""); setBusy(true);
+    // A timed-out acknowledgement retries the same ID; it never adds twice.
+    timer.current = window.setTimeout(() => {
+      setBusy(false); setError("设定书尚未确认，可点击重试确认；已填写的配置会保留。");
+    }, 8000);
+    try { await sendProviderSetup("settings", events.submit, pending.current); }
+    catch { window.clearTimeout(timer.current); setBusy(false); setError("发送失败，请重试确认。"); }
+  };
+
+  return (
+    <main className="elaina-settings flex h-screen flex-col overflow-hidden rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)] text-[var(--elaina-text-main)] shadow-2xl">
+      <header className="flex shrink-0 items-center justify-between border-b border-[var(--elaina-border-glass)] bg-gradient-to-r from-purple-400/10 to-amber-200/5 px-6 py-4"
+        onMouseDown={(event) => {
+          if (event.button === 0 && !(event.target as HTMLElement).closest("button")) void getCurrentWebviewWindow().startDragging().catch(() => {});
+        }}>
+        <div><div className="text-[10px] tracking-[0.2em] text-[var(--elaina-gold)]">ELAINA · 设定书</div>
+          <h1 className="mt-1 text-lg font-semibold">新增供应商</h1></div>
+        <button type="button" aria-label="关闭供应商配置" onClick={() => void close()} className="rounded-lg px-3 py-2 text-xl text-[var(--elaina-text-muted)] hover:bg-white/10">×</button>
+      </header>
+      <form onSubmit={submit} noValidate className="flex min-h-0 flex-1 flex-col">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-6">
+          <p className="text-xs leading-relaxed text-[var(--elaina-text-muted)]">填写支持 OpenAI 兼容接口的连接信息，添加后即可在模型列表中选择。</p>
+          <fieldset disabled={busy || !!pending.current || added} className="space-y-4 disabled:opacity-70">
+            <div><label htmlFor="provider-name" className="mb-2 block text-xs font-semibold">供应商名称</label>
+              <input id="provider-name" className={settingsInput} value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：我的模型服务" autoFocus autoComplete="off" /></div>
+            <div><label htmlFor="provider-url" className="mb-2 block text-xs font-semibold">接口地址</label>
+              <input id="provider-url" className={settingsInput} type="url" value={config.base_url} onChange={(e) => setConfig({ ...config, base_url: e.target.value })} placeholder="https://api.example.com/v1" spellCheck={false} autoComplete="off" />
+              <p className="mt-1.5 text-[10px] text-[var(--elaina-text-muted)]">填写服务商提供的 Base URL，本地服务也可使用 HTTP 地址。</p></div>
+            <div><label htmlFor="provider-key" className="mb-2 block text-xs font-semibold">API 密钥 <span className="font-normal text-[var(--elaina-text-muted)]">· 可选</span></label>
+              <div className="flex gap-2"><input id="provider-key" className={settingsInput} type={showKey ? "text" : "password"} value={config.api_key} onChange={(e) => setConfig({ ...config, api_key: e.target.value })} placeholder="无需认证的本地服务可留空" autoComplete="new-password" spellCheck={false} />
+                <button type="button" aria-label={showKey ? "隐藏密钥" : "显示密钥"} onClick={() => setShowKey(!showKey)} className="shrink-0 rounded-lg border border-[var(--elaina-border-glass)] px-3 text-xs text-[var(--elaina-gold)] hover:bg-white/5">{showKey ? "隐藏" : "显示"}</button></div></div>
+            <details className="rounded-xl border border-[var(--elaina-border-glass)] bg-white/[0.025] p-4">
+              <summary className="cursor-pointer text-xs font-semibold text-[var(--elaina-gold)]">请求参数 <span className="ml-2 font-normal text-[var(--elaina-text-muted)]">可保留默认值</span></summary>
+              <div className="mt-4 space-y-4">
+                <SettingsNumberField label="最大输出" unit="tokens" value={config.max_tokens} min={1} onChange={(value) => setConfig({ ...config, max_tokens: value })} />
+                <SettingsNumberField label="等待时间" unit="秒" value={config.timeout_seconds} min={1} onChange={(value) => setConfig({ ...config, timeout_seconds: value })} />
+                <SettingsNumberField label="采样温度" value={config.temperature} max={2} step={0.05} onChange={(value) => setConfig({ ...config, temperature: value })} />
+                <p className="text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">添加后可在“星仪调律 → 对话预算”中统一调整。</p>
+              </div>
+            </details>
+          </fieldset>
+          {error && <p role="alert" className="rounded-lg border border-rose-300/20 bg-rose-500/10 px-3 py-2 text-xs leading-relaxed text-rose-200">{error}</p>}
+          {!context && <button type="button" onClick={() => void connect()} className="text-xs text-[var(--elaina-gold)] underline">重试连接设定书</button>}
+        </div>
+        <footer className="shrink-0 border-t border-[var(--elaina-border-glass)] bg-white/[0.025] px-6 py-4">
+          <p className="mb-3 text-[10px] text-[var(--elaina-text-muted)]">确认添加后自动保存；后续修改也会自动保存。</p>
+          <div className="flex justify-end gap-3">
+            <button type="button" onClick={() => void close()} className="rounded-lg border border-[var(--elaina-border-glass)] px-4 py-2 text-xs hover:bg-white/5">{pending.current || added ? "返回设定书" : "取消"}</button>
+            <button type="submit" disabled={!context || busy} className="rounded-lg bg-[var(--elaina-primary)] px-4 py-2 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-40">{added ? "返回设定书" : busy ? "正在添加…" : pending.current ? "重试确认" : "添加并保存"}</button>
+          </div>
+        </footer>
+      </form>
+    </main>
+  );
+}

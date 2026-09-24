@@ -3027,3 +3027,112 @@ Settings may cache or prioritize HWND branding. Linux/macOS retain native app
 identity; no native rendering checks were run there. Shared-tree integration
 includes concurrent work; the commit contains only this task's changes.
 Commit name: `fix(desktop): identify Elaina audio in the Windows volume mixer`.
+
+
+## Independent Provider Setup Window (2026-09-25)
+
+### Plan
+
+Scope: replace the name-only inline provider creation strip with a dedicated
+native child of Settings. Reuse the purple/gold settings theme and number fields.
+The child collects name, HTTP(S) endpoint, masked API key and optional request
+parameters. Confirm adds a complete provider and waits for automatic persistence before closing. Cancel/Escape
+or closing the child discards its isolated form without mutating configuration.
+
+Affected surfaces: managed window registry/router, Tauri capability and parent
+relationship, provider section/controller and a focused setup form/bridge. No
+new backend persistence action or changes to provider routing/hot reload.
+
+Implementation: register listeners before opening; exchange context and submitted
+drafts through targeted in-memory Tauri events with request/acknowledgement IDs.
+Keep keys out of window URLs, logs and browser storage. Parent validates against
+its latest draft, merges only the new provider, acknowledges success before the
+child closes, and rejects duplicates/invalid URL/budget values. A missing parent
+or event failure stays visible and preserves input. Repeated open focuses the
+existing child. Parent teardown closes the child. Use Tauri's portable parent
+adapter; do not change companion layer policy or initialize companion services in
+the child.
+
+Verification: build Web and all existing gates; run a headless executable React
+workflow with the real child form, parent bridge and settings persistence path.
+Exercise success/readback, cancel, duplicate/invalid values, delayed handshakes,
+repeated submit/open and preservation of unrelated unsaved drafts. Build debug
+Tauri and run silent exact-artifact smoke, sync the verified executable to the
+repository Startup directory and rerun. Keep foreground windows untouched.
+
+Rollback/follow-up: revert the child and autosave controller/UI together. Settings
+changes are persisted automatically after validation. Native Linux/macOS layout and foreground interaction remain unverified. Preserve shared
+main edits from the parallel task and stage only owned changes.
+
+### User-directed scope update: automatic saving
+
+The user explicitly requests removing the bottom Save button and persisting
+edits automatically. Add a debounced, serialized settings writer with visible
+pending/saving/saved/invalid/error status, retry and close-time flush. Do not
+save initial hydration, invalid numeric drafts or incomplete new providers.
+Merge only fields changed since the last acknowledged baseline onto fresh
+runtime settings; never replace newer typed input with a stale save response.
+Keep the existing governed backend settings write path and runtime publication.
+New provider acknowledgement waits for persistence; failed/retried submission
+must neither close the child nor duplicate the provider. Existing model routes,
+credentials, budgets, behavior and window settings use the same writer. Skin
+selection must also commit immediately now its old Save entry point disappears;
+keep other explicit create/delete operations and outfit profile editor local.
+Extend tests for debounce, in-flight edits, failure/retry, validation, close
+flush, hydration and preservation of external/unrelated changes. Runtime hot
+reload still follows each subsystem's existing support (not every local service
+can be restarted transparently).
+
+### Results
+
+Implemented: a native Settings-owned provider window (560x730, resizable,
+480x560 minimum) with masked credentials, optional request parameters, validation,
+acknowledged persistence, targeted events and idempotent retries. The old inline
+name strip and bottom manual Save are removed. Valid runtime settings edits use
+a 500 ms debounced serialized writer; the footer exposes progress, invalid drafts
+and retry. Closing flushes the latest draft and pending skin commits; a failed
+flush requires correction/retry or explicit discard before closing. Skin selection
+uses the existing governed set_skin command and commits automatically.
+
+Verified on Windows in background:
+- Full Web build and all protocol/window/boundary/model/media gates passed.
+- Settings autosave executable gate: initial hydration writes zero times,
+  rapid edits coalesce, concurrent writes never exceed one, edits during a write
+  survive, failures retry, invalid/capped drafts stay local, external untouched
+  values and RP ownership survive, deletes and close-time flush work. Skin
+  selection ordering and failed-close status passed separately in the same gate.
+- Headless React provider workflow: 4 durable mock writes, 6 open requests,
+  4 closes; real form, parent bridge and command bus exercised. Cancel/Escape,
+  duplicate names, malformed URLs, numeric validation, masked keys, repeated
+  opens, write failures, edits in flight and lost acknowledgement retries passed
+  under React StrictMode. Production stylesheet screenshot inspected silently.
+- Existing budget controls/controller flush/readback regression passed, including
+  optional request cap and preservation of unrelated agent/audio settings.
+- cargo check --workspace and final debug cargo build (locked/offline) passed.
+- Frozen and deployed artifacts each passed reliability, settings-window and
+  audio-identity smoke. The native provider fixture verified a real hidden HWND
+  owner relationship, production routed form submission, key masking and
+  acknowledged closure without production bootstrap or config writes. Reliability
+  verified eight embedded assets, isolated PostgreSQL persistence and mock HTTP
+  dialogue orchestration. Audio metadata remained Elaina with unchanged volume
+  and foreign sessions.
+- Repository Startup debug SHA-256:
+  `4290db41efc61b753722bc691ceadd6a94154cc318c9b429d094930380c777f3`.
+
+Problems: the first native fixture incorrectly equated document.title with the
+native window title; an explicit fixture-only event now verifies DOM masking.
+The acceptance runner rejected that failure through its structured report. Vite
+mixed-import warnings remain nonblocking. No user configuration was mutated by
+tests; the disposable PostgreSQL fixture is stopped after acceptance.
+
+Remaining limits: provider persistence uses mock transport in browser tests,
+with the existing real persistence path separately covered by native reliability.
+No paid-provider calls or foreground interaction was performed; Linux/macOS native
+window rendering is unverified. Automatic persistence uses current subsystem hot
+reload support; local engine lifecycle controls still apply where required.
+Dedicated create/delete operations and the outfit-profile editor keep their own
+transaction controls. A simultaneous external change to the same field still
+uses last-writer behavior. The verified integrated binary includes concurrent
+workspace changes; this commit stages owned edits only. Two prior manual-save
+help strings were superseded by the user's explicit automatic-save request.
+Commit name: `feat(settings): autosave edits and add a provider child window`.

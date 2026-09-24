@@ -63,7 +63,7 @@ function Fixture(){
  onSyncProvider={noOp} onSyncAllProviders={noOp} onCommitManualModel={noOp} catalogEntryFor={ctl.models.catalogEntryFor}
  getTtsCatalogEntry={ctl.models.getTtsCatalogEntry} onActivateTtsProvider={noOp} ttsActivationState={null}
  voiceRuntimeMode={ctl.tts.runtimeMode} ttsServiceBusy={false} navigationProps={nav}/>
- <button id="save" onClick={ctl.saveRuntimeConfig}>铭刻设定</button>
+ <button id="flush" onClick={()=>void ctl.autoSave.flush(config)}>测试关闭前刷新</button>
  <button id="reload" onClick={()=>setRuntimeConfig(structuredClone(saved))}>重新读取</button></main>;
 }
 createRoot(document.getElementById('root')).render(<Fixture/>);
@@ -79,9 +79,9 @@ const click=(id)=>document.getElementById(id).click();
  for(const e of document.querySelectorAll('details'))e.open=true;
  for(const[label,value]of [['记忆选取总预算','16384'],['输出预留','2400'],['系统提示词预留','1800'],['事实分配比例','40'],['世界书分配比例','30'],['相关历史分配比例','50'],['历史对话最低预留','750'],['世界书字符上限','6000'],['世界书条目上限','24'],['MainmodelAPI 最大输出','4096'],['MainmodelAPI 等待时间','90'],['单轮工具调用上限','24']])await input(label,value);
  document.querySelector('[aria-label="增加MainmodelAPI 采样温度"]').click();await wait(()=>draft.providers.MainmodelAPI.temperature===0.55);
- cap().click();await wait(()=>field('完整请求上限'));click('save');await wait(()=>notices.some(n=>n.includes('未保存')));assert(writes===0,'blank cap persisted');
- await input('完整请求上限','1000');click('save');await new Promise(r=>setTimeout(r,30));assert(writes===0,'impossible cap persisted');
- await input('完整请求上限','65536');click('save');await wait(()=>writes===1);click('reload');await wait(()=>draft.memory.requestContextWindowTokens===65536);
+ cap().click();await wait(()=>field('完整请求上限'));click('flush');await wait(()=>ctl.autoSave.state.phase==='invalid');assert(writes===0,'blank cap persisted');
+ await input('完整请求上限','1000');click('flush');await new Promise(r=>setTimeout(r,30));assert(writes===0,'impossible cap persisted');
+ await input('完整请求上限','65536');click('flush');await wait(()=>writes===1);click('reload');await wait(()=>draft.memory.requestContextWindowTokens===65536);
  assert(saved.memory.contextWindowTokens===16384&&saved.memory.factsRatio===0.4&&saved.memory.loreRatio===0.3&&saved.memory.relevantHistoryRatio===0.5,'memory not saved');
  assert(saved.memory.maxLoreChars===6000&&saved.memory.maxLoreEntries===24&&saved.memory.minDialogueTokens===750,'lore/history not saved');
  assert(saved.memory.embeddingProvider==='keep'&&saved.memory.embeddingModel==='keep-model','embedding overwritten');
@@ -89,9 +89,9 @@ const click=(id)=>document.getElementById(id).click();
  assert(saved.providers.Backup.max_tokens===2000,'other provider overwritten');
  assert(saved.agent_runtime.max_iterations===24&&saved.agent_runtime.sandbox_dirs[0]==='keep'&&saved.agent_runtime.memory.max_entries===789,'agent overwritten');
  assert(saved.companion.alarm_sound==='existing.wav','sound overwritten');
- cap().click();await wait(()=>!field('完整请求上限'));click('save');await wait(()=>writes===2);assert(!('requestContextWindowTokens'in saved.memory),'cap not cleared');
+ cap().click();await wait(()=>!field('完整请求上限'));click('flush');await wait(()=>writes===2);assert(!('requestContextWindowTokens'in saved.memory),'cap not cleared');
  click('reload');await wait(()=>!cap().checked);
- await input('MainmodelAPI 最大输出','');click('save');await new Promise(r=>setTimeout(r,30));assert(writes===2,'empty output persisted');
+ await input('MainmodelAPI 最大输出','');click('flush');await new Promise(r=>setTimeout(r,30));assert(writes===2,'empty output persisted');
  click('reload');await wait(()=>field('MainmodelAPI 最大输出').value==='4096');
  assert(getComputedStyle(field('MainmodelAPI 采样温度')).appearance==='textfield','native number chrome');
  assert(getComputedStyle(document.querySelector('[aria-label="增加MainmodelAPI 采样温度"]')).width==='32px','production control styles missing');
@@ -100,7 +100,7 @@ const click=(id)=>document.getElementById(id).click();
  Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='对话预算').click();await wait(()=>field('MainmodelAPI 采样温度'));
  for(const e of document.querySelectorAll('details'))e.open=false;
  field('MainmodelAPI 采样温度').scrollIntoView({block:'center'});
- const p=document.createElement('pre');p.id='evidence';p.textContent=JSON.stringify({passed:true,writes,checks:['real settings controller Save/readback','unset and explicit caps','invalid and blank inputs','memory ratios and lore','provider parameters','agent and audio preservation','themed number/select chrome']});document.body.append(p);
+ const p=document.createElement('pre');p.id='evidence';p.textContent=JSON.stringify({passed:true,writes,checks:['real settings controller flush/readback','unset and explicit caps','invalid and blank inputs','memory ratios and lore','provider parameters','agent and audio preservation','themed number/select chrome']});document.body.append(p);
 })().catch(e=>{const p=document.createElement('pre');p.id='evidence';p.textContent=JSON.stringify({passed:false,error:String(e),notices});document.body.append(p);});
 `);
 let server;

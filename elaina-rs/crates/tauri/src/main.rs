@@ -106,6 +106,10 @@ mod reliability_smoke;
 
 fn main() {
     #[cfg(all(debug_assertions, target_os = "windows"))]
+    if std::env::args().any(|arg| arg == "--settings-window-smoke") {
+        std::process::exit(elaina_tauri::run_settings_window_smoke());
+    }
+    #[cfg(all(debug_assertions, target_os = "windows"))]
     if std::env::args_os().any(|argument| argument == "--audio-identity-smoke") {
         std::process::exit(elaina_tauri::run_audio_identity_smoke());
     }

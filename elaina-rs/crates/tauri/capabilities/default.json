@@ -1,7 +1,7 @@
 {
   "identifier": "default",
   "description": "Default capabilities for the main window",
-  "windows": ["main", "settings", "platform"],
+  "windows": ["main", "settings", "platform", "provider_setup"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

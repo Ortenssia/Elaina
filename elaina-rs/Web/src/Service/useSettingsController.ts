@@ -6,11 +6,11 @@ import {
   type ProviderDescriptor,
 } from "./commandBus";
 import type { SettingsTab } from "./settingsTypes";
-import { mergeMainSettingsDraft, normalizeRuntimeConfig, type TtsProviderMatrixEntry } from "./tts";
+import { normalizeRuntimeConfig, type TtsProviderMatrixEntry } from "./tts";
 import { useAppearanceSettings } from "./settings/appearanceSettings";
 import { useCodingAgentSettings } from "./settings/codingAgentSettings";
 import { useLumosSettings } from "./settings/lumosSettings";
-import { budgetErrors } from "./settings/budgetSettings";
+import { useSettingsAutosave } from "./settings/useSettingsAutosave";
 import { useMemorySettings } from "./settings/memorySettings";
 import { useModelSettings, MODEL_PRESETS } from "./settings/modelSettings";
 import { useProviderSettings } from "./settings/providerSettings";
@@ -48,6 +48,8 @@ export const useSettingsController = ({
   const [ttsProviderMatrix, setTtsProviderMatrix] = useState<TtsProviderMatrixEntry[]>([]);
   const loadedSettingsSlicesRef = useRef<Record<string, boolean>>({});
 
+  const autoSave = useSettingsAutosave(runtimeConfig, showSettings);
+
   // ── Domain hooks ──────────────────────────────────────────────────
 
   const models = useModelSettings({
@@ -62,6 +64,7 @@ export const useSettingsController = ({
     setRuntimeConfig,
     showSystemNotice,
     onCatalogChanged: models.loadCatalog,
+    persistProvider: autoSave.flush,
     confirmAction,
   });
 
@@ -205,45 +208,6 @@ export const useSettingsController = ({
     }
   };
 
-  // ── Save orchestration ────────────────────────────────────────────
-
-  const saveRuntimeConfig = async () => {
-    if (!runtimeConfig) return;
-    const errors = budgetErrors(runtimeConfig);
-    if (errors.length) {
-      setSettingsTab("preferences");
-      showSystemNotice(`预算设置未保存：${errors[0]}`, 5000);
-      return;
-    }
-    let wardrobeCommitted = false;
-    try {
-      let config = normalizeRuntimeConfig(runtimeConfig);
-      if (appearance.hasWardrobePreview) {
-        const committedSkin = await appearance.commitWardrobePreview();
-        wardrobeCommitted = true;
-        config = {
-          ...config,
-          companion: {
-            ...config.companion,
-            skin: committedSkin,
-          },
-        };
-      }
-      const latest = await commandBus.getRuntimeConfig();
-      config = mergeMainSettingsDraft(config, latest);
-      await commandBus.saveRuntimeConfig(config);
-      setRuntimeConfig(await commandBus.getRuntimeConfig());
-      showSystemNotice("设置已经写入 setting.yaml，部分模型/服务改动重启后会完全生效。", 5000);
-    } catch (err) {
-      showSystemNotice(
-        wardrobeCommitted
-          ? "装扮已保存，但其他设置保存失败: " + err
-          : "保存设置失败: " + err,
-        5000,
-      );
-    }
-  };
-
   // ── Effects ───────────────────────────────────────────────────────
 
   useEffect(() => {
@@ -361,7 +325,7 @@ export const useSettingsController = ({
     // Controller-level orchestration
     refreshAll,
     refreshSchedulerCrossDomain,
-    saveRuntimeConfig,
+    autoSave,
     handleForceLifeTick,
     handleResetLifeState,
 

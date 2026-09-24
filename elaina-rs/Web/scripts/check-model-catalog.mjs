@@ -289,7 +289,7 @@ console.log("Magic Circuit executable regressions passed: source isolation, grou
 // Provider mutations must keep every persisted route, including optional backup
 // speech, consistent without mutating the previous settings snapshot.
 const providerEvents = [];
-const providerLoad = loader({ "../commandBus": { commandBus: {
+const providerLoad = loader({ "./useProviderSetup": { useProviderSetup: () => async () => {} }, "../commandBus": { commandBus: {
   renameProviderModels: async (from, to) => providerEvents.push(["rename", from, to]),
   removeProviderModels: async (name) => providerEvents.push(["remove", name]),
 } } });

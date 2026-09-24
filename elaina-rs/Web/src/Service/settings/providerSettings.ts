@@ -1,3 +1,4 @@
+import { useProviderSetup } from "./useProviderSetup";
 import { commandBus } from "../commandBus";
 import { rebindProviderRoutes } from "./modelRoutePolicy";
 import type { ProviderConfig, RuntimeConfig } from "../tts";
@@ -8,6 +9,7 @@ interface UseProviderSettingsParams {
   setRuntimeConfig: RuntimeConfigSetter;
   showSystemNotice: NoticeFn;
   onCatalogChanged: () => Promise<void>;
+  persistProvider: (next: RuntimeConfig) => Promise<boolean>;
   confirmAction: (message: string, options?: { confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
 
@@ -17,6 +19,7 @@ export function useProviderSettings({
   showSystemNotice,
   onCatalogChanged,
   confirmAction,
+  persistProvider,
 }: UseProviderSettingsParams) {
   const updateProvider = (name: string, patch: Partial<ProviderConfig>) => {
     setRuntimeConfig((current) =>
@@ -32,29 +35,7 @@ export function useProviderSettings({
     );
   };
 
-  const addProvider = (name: string) => {
-    if (!name.trim()) return;
-    if (runtimeConfig?.providers[name]) {
-      showSystemNotice("该提供商名称已存在！", 3000);
-      return;
-    }
-    setRuntimeConfig((current) => {
-      if (!current) return current;
-      return {
-        ...current,
-        providers: {
-          ...current.providers,
-          [name]: {
-            base_url: "",
-            api_key: "",
-            timeout_seconds: 30,
-            max_tokens: 2048,
-            temperature: 0.7,
-          },
-        },
-      };
-    });
-  };
+  const addProvider = useProviderSetup(runtimeConfig, setRuntimeConfig, showSystemNotice, persistProvider);
 
   const deleteProvider = async (name: string) => {
     const approved = await confirmAction(`确定要删除提供商「${name}」吗？相关的路由绑定也会被清除。`, { confirmLabel: "删除", danger: true });

@@ -17,6 +17,7 @@ const hub = read("src/UI/Settings/SettingsTabLumosHub.tsx");
 const companion = read("src/UI/Settings/SettingsTabCompanion.tsx");
 const roleplay = read("src/UI/RoleplayChapterSettings.tsx");
 const controller = read("src/Service/useSettingsController.ts");
+const autosave = read("src/Service/settings/settingsAutosave.ts");
 const runtimeTypes = read("src/Service/tts.ts");
 const commandBus = read("src/Service/commandBus.ts");
 
@@ -58,8 +59,8 @@ if (
   fail("RP settings still use an unsafe whole-runtime write");
 }
 if (
-  !controller.includes("const latest = await commandBus.getRuntimeConfig()")
-  || !controller.includes("mergeMainSettingsDraft(config, latest)")
+  !autosave.includes("const latest = await this.io.read()")
+  || !autosave.includes("mergeMainSettingsDraft(changed, latest)")
   || !runtimeTypes.includes("roleplay: normalizeRoleplayConfig(latest.roleplay)")
 ) {
   fail("main Settings can overwrite a newer RP-owned config snapshot");

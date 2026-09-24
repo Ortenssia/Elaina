@@ -67,8 +67,10 @@ export const useSettingsPanelBinding = ({
     onClose: handleClose,
     onSetSettingsTab: settings.setSettingsTab,
     onSetSelectedSkinPath,
-    onSaveRuntimeConfig: settings.saveRuntimeConfig,
-    onQuitApp: () => {
+    autoSaveState: settings.autoSave.state,
+    onRetryAutoSave: () => { void settings.autoSave.flush(); },
+    onQuitApp: async () => {
+      if (!await settings.appearance.flushWardrobeChanges() || !await settings.autoSave.flush()) return;
       import("./commandBus").then(({ commandBus }) => commandBus.quitApp());
     },
     onRefreshAll: settings.refreshAll,

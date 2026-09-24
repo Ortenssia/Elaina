@@ -1,3 +1,4 @@
+import type { SettingsSaveState } from "../Service/settings/settingsAutosave";
 import { useState } from "react";
 import type {
   RuntimeConfig,
@@ -100,7 +101,8 @@ export interface SettingsControllerActions {
   onClose: () => void;
   onSetSettingsTab: (tab: SettingsTab) => void;
   onSetSelectedSkinPath: (path: string) => void;
-  onSaveRuntimeConfig: () => void;
+  autoSaveState: SettingsSaveState;
+  onRetryAutoSave: () => void;
   onQuitApp?: () => void;
   onRefreshAll: () => Promise<void>;
   onForceLifeTick: () => Promise<void>;
@@ -502,15 +504,12 @@ export default function SettingsPanel(props: SettingsPanelProps) {
       ) : null}
 
       <div className="relative z-20 flex border-t border-[var(--elaina-border-glass)] pt-4 mt-auto justify-between gap-3" data-no-drag>
-        <button
-          type="button"
-          onClick={actions.onSaveRuntimeConfig}
-          disabled={!runtimeConfig}
-          className="px-6 py-2 text-sm font-bold text-white bg-emerald-600/90 hover:bg-emerald-500 hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:hover:scale-100 rounded-xl transition-all duration-300 shadow-[0_4px_12px_rgba(5,150,105,0.3)] hover:shadow-[0_0_16px_rgba(16,185,129,0.5)] tracking-wider"
-        >
-          铭刻设定
-          <span className="ml-2 text-xs opacity-75">保存</span>
-        </button>
+        <div className="min-w-0 self-center text-xs" role="status" aria-live="polite">
+          <span className={actions.autoSaveState.phase === "error" || actions.autoSaveState.phase === "invalid" ? "text-rose-200" : "text-[var(--elaina-text-muted)]"}>
+            {actions.autoSaveState.message}
+          </span>
+          {actions.autoSaveState.phase === "error" && <button type="button" onClick={actions.onRetryAutoSave} className="ml-3 text-[var(--elaina-gold)] underline">重试</button>}
+        </div>
         <div className="flex gap-2">
           {!platformCompatibility?.tray_online && actions.onQuitApp && (
             <button

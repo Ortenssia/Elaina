@@ -100,7 +100,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
 
   const handleSkinSelect = (path: string) => {
     onSetSelectedSkinPath(path);
-    // Trigger preview immediately on selection — no separate switch button
+    // Apply and persist immediately on selection.
     if (path !== currentSkinPath) {
       onSetSkin(path);
     }
@@ -439,7 +439,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
       )}
 
       <div className="text-[10px] text-[var(--elaina-text-muted)] bg-[var(--elaina-bg-deep)]/30 border border-[var(--elaina-border-glass)] p-3 rounded-xl leading-relaxed">
-        💡 选择装扮后立即预览。保存设置后将确认此装扮。PSD 更新后可手动更新所选装扮缓存；关闭窗口或按 Escape 可还原为上次保存的装扮。服装设定中的角色场景与语音参数独立于装扮选择，保存后即时生效。
+        💡 选择装扮后自动保存并应用。PSD 更新后可手动更新所选装扮缓存。服装设定中的角色场景与语音参数独立于装扮选择，保存后即时生效。
       </div>
     </div>
   );

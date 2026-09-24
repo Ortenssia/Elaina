@@ -77,33 +77,37 @@ export function useAppearanceSettings({
     }
   };
 
-  // Preview a skin on selection — immediate visual feedback, no persistence
+  const skinSaveQueue = useRef<Promise<void>>(Promise.resolve());
+  const skinSaved = useRef(true);
+  // Serialize selections: each confirmed selection persists through the existing
+  // governed skin command, independently of the settings debounce.
   const previewSkin = async (skinPath: string) => {
     if (!skinPath) return;
-    try {
-      setWardrobeStatus("previewing");
-      setWardrobeStatusText("预览中...");
-      const result = await commandBus.wardrobePreviewSkin(
-        skinPath,
-        wardrobePreviewToken ?? undefined,
-        wardrobePreviewRevision ?? undefined,
-      );
-      const payload = result.payload as Record<string, unknown> | undefined;
-      if (!payload || typeof payload.preview_token !== "string" || typeof payload.baseline_revision !== "number") {
-        throw new Error("后端未返回有效的装扮预览会话");
+    skinSaved.current = false;
+    setWardrobeStatus("saving");
+    setWardrobeStatusText("自动保存中...");
+    skinSaveQueue.current = skinSaveQueue.current.catch(() => {}).then(async () => {
+      try {
+        await commandBus.setSkin(skinPath);
+        setCurrentSkinPath(skinPath);
+        setSelectedSkinPath(skinPath);
+        setRuntimeConfig((current) => current ? { ...current, companion: { ...current.companion, skin: skinPath } } : current);
+        setHasWardrobePreview(false);
+        setWardrobePreviewToken(null);
+        setWardrobePreviewRevision(null);
+        setWardrobeStatus("committed");
+        setWardrobeStatusText("已自动保存");
+        skinSaved.current = true;
+      } catch {
+        skinSaved.current = false;
+        setWardrobeStatus("error");
+        setWardrobeStatusText("装扮保存失败，请重新选择重试。");
+        showSystemNotice("装扮保存失败，请重新选择重试。", 5000);
       }
-      // The backend emits SkinChanged { is_preview: true } which updates the canvas.
-      setWardrobePreviewToken(payload.preview_token);
-      setWardrobePreviewRevision(payload.baseline_revision);
-      setHasWardrobePreview(true);
-      setWardrobeStatus("previewing");
-      setWardrobeStatusText("尚未保存");
-    } catch (err) {
-      setWardrobeStatus("error");
-      setWardrobeStatusText("预览失败: " + err);
-      showSystemNotice("装扮预览失败: " + err, 5000);
-    }
+    });
+    await skinSaveQueue.current;
   };
+  const flushWardrobeChanges = async () => { await skinSaveQueue.current; return skinSaved.current; };
 
   // Commit the current preview to durable storage
   const commitWardrobePreview = async () => {
@@ -360,6 +364,7 @@ export function useAppearanceSettings({
     setActiveCharacterId,
     forceMood,
     previewSkin,
+    flushWardrobeChanges,
     commitWardrobePreview,
     cancelWardrobePreview,
     refreshSkinCache,

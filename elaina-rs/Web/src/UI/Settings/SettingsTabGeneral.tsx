@@ -53,7 +53,7 @@ interface SettingsTabGeneralProps {
   onUpdateMemoryBudget: (patch: Partial<MemoryConfig>) => void;
   onUpdateAgentLimit: (limit: number) => void;
   onUpdateProvider: (name: string, patch: Partial<ProviderConfig>) => void;
-  onAddProvider: (name: string) => void;
+  onAddProvider: () => void;
   onDeleteProvider: (name: string) => void;
   onRenameProvider: (oldName: string, newName: string) => void;
   onSyncProvider: (name: string) => void;
@@ -628,8 +628,6 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   navigationProps,
 }) => {
   const [preferenceView, setPreferenceView] = React.useState<"budgets" | "interaction" | "window">("budgets");
-  const [showAddProviderForm, setShowAddProviderForm] = React.useState(false);
-  const [newProviderName, setNewProviderName] = React.useState("");
   const [ttsDraft, setTtsDraft] = React.useState<ModelRoute>({
     provider: runtimeConfig?.tts_primary.provider ?? "Style-Bert-VITS2-JPEXTRA",
     model: runtimeConfig?.tts_primary.model ?? "default",
@@ -690,62 +688,15 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
           <div className="flex flex-wrap justify-between items-center gap-2 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 px-3.5 py-2.5">
             <div>
               <div className="text-sm font-bold text-[var(--elaina-text-main)]">1 · 连接与模型列表</div>
-              <div className="mt-0.5 text-[10px] text-[var(--elaina-text-muted)]">刷新使用当前填写的地址和密钥。修改后请点击页面底部“保存”；连接改动重启应用后用于对话。</div>
+              <div className="mt-0.5 text-[10px] text-[var(--elaina-text-muted)]">修改后自动保存。刷新使用当前地址和密钥，下一次对话会使用已保存的连接。</div>
             </div>
-            {!showAddProviderForm && (
-              <button
-                onClick={() => {
-                  setNewProviderName("");
-                  setShowAddProviderForm(true);
-                }}
-                className="px-3 py-1.5 text-xs font-bold text-white bg-[var(--elaina-primary)]/80 hover:bg-[var(--elaina-primary)] rounded-lg transition-all"
-              >
-                添加提供商
-              </button>
-            )}
-            {showAddProviderForm && (
-              <div className="flex items-center gap-2">
-                <input
-                  value={newProviderName}
-                  onChange={(e) => setNewProviderName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && newProviderName.trim()) {
-                      onAddProvider(newProviderName.trim());
-                      setShowAddProviderForm(false);
-                      setNewProviderName("");
-                    } else if (e.key === "Escape") {
-                      setShowAddProviderForm(false);
-                      setNewProviderName("");
-                    }
-                  }}
-                  placeholder="例如 CustomAPI"
-                  autoFocus
-                  className="px-3 py-1.5 text-xs rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] w-40 focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50"
-                />
-                <button
-                  onClick={() => {
-                    if (newProviderName.trim()) {
-                      onAddProvider(newProviderName.trim());
-                      setShowAddProviderForm(false);
-                      setNewProviderName("");
-                    }
-                  }}
-                  disabled={!newProviderName.trim()}
-                  className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-600/80 hover:bg-emerald-500 disabled:opacity-50 rounded-lg transition-all"
-                >
-                  确认
-                </button>
-                <button
-                  onClick={() => {
-                    setShowAddProviderForm(false);
-                    setNewProviderName("");
-                  }}
-                  className="px-3 py-1.5 text-xs font-bold text-[var(--elaina-text-muted)] bg-white/5 hover:bg-white/10 rounded-lg transition-all"
-                >
-                  取消
-                </button>
-              </div>
-            )}
+            <button
+              onClick={onAddProvider}
+              disabled={!runtimeConfig}
+              className="px-3 py-1.5 text-xs font-bold text-white bg-[var(--elaina-primary)]/80 hover:bg-[var(--elaina-primary)] disabled:opacity-40 rounded-lg transition-all"
+            >
+              添加提供商 ↗
+            </button>
           </div>
 
           {runtimeConfig &&
@@ -1037,7 +988,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
           {preferenceView !== "budgets" && budgetErrors(runtimeConfig).length > 0 && (
             <button type="button" onClick={() => setPreferenceView("budgets")}
               className="rounded-xl border border-rose-400/30 bg-rose-950/25 p-3 text-left text-rose-200">
-              预算设置有误，点击返回修正后再保存。
+              预算设置有误，点击返回修正后将自动保存。
             </button>
           )}
           {preferenceView === "budgets" && <SettingsBudgetPanel config={runtimeConfig} onUpdateMemory={onUpdateMemoryBudget}

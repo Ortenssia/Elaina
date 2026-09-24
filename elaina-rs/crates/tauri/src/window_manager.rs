@@ -56,6 +56,14 @@ impl WindowManager {
     }
 
     pub fn open_window(&self, descriptor: WindowDescriptor) -> Result<()> {
+        self.open_window_visible(descriptor, true)
+    }
+
+    pub(crate) fn open_window_visible(
+        &self,
+        descriptor: WindowDescriptor,
+        visible: bool,
+    ) -> Result<()> {
         let mut managed = self.managed_windows.lock().unwrap();
         let is_browser = descriptor.is_elaina_browser_window();
 
@@ -95,6 +103,8 @@ impl WindowManager {
         let mut builder = WebviewWindowBuilder::new(&self.app_handle, &descriptor.id, url)
             .initialization_script(&init_script)
             .title(&descriptor.title)
+            .visible(visible)
+            .focused(visible)
             .inner_size(descriptor.width, descriptor.height)
             .resizable(descriptor.resizable)
             .transparent(descriptor.transparent)
@@ -102,6 +112,15 @@ impl WindowManager {
             .always_on_top(descriptor.always_on_top)
             .center()
             .shadow(true);
+
+        // A transient/owned Settings child on all three desktop platforms.
+        if descriptor.id == "provider_setup" {
+            let parent = self
+                .app_handle
+                .get_webview_window("settings")
+                .ok_or("Open Settings before configuring a provider")?;
+            builder = builder.parent(&parent).map_err(|e| e.to_string())?;
+        }
 
         if let (Some(min_width), Some(min_height)) = (descriptor.min_width, descriptor.min_height) {
             builder = builder.min_inner_size(min_width, min_height);
@@ -128,6 +147,11 @@ impl WindowManager {
         let window_id = descriptor.id.clone();
         window.on_window_event(move |event| {
             if matches!(event, WindowEvent::Destroyed) {
+                if window_id == "settings" {
+                    if let Some(child) = app_handle.get_webview_window("provider_setup") {
+                        let _ = child.destroy();
+                    }
+                }
                 let _ = app_handle.emit_to(
                     "main",
                     "managed-window-closed",

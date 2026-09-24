@@ -43,6 +43,7 @@ import {
 import { normalizeEmotionDecorationStyle, normalizeMascotRenderScale } from "./Service/tts";
 
 const DialoguePlatform = React.lazy(() => import("./UI/DialoguePlatform"));
+const ProviderSetupWindow = React.lazy(() => import("./UI/Settings/ProviderSetupWindow"));
 const SettingsPanel = React.lazy(() => import("./UI/SettingsPanel"));
 
 const BUILD_MARK = "rs-ui-2026-08-09-web-canvas";
@@ -629,6 +630,12 @@ function SettingsWindow() {
     if (closingRef.current) return;
     closingRef.current = true;
     try {
+      const skinSaved = await settingsController.appearance.flushWardrobeChanges();
+      const configSaved = await settingsController.autoSave.flush();
+      if (!skinSaved || !configSaved) {
+        const discard = await confirmAction("仍有未保存的修改。是否放弃这些修改并关闭？", { confirmLabel: "放弃并关闭", danger: true });
+        if (!discard) { closingRef.current = false; return; }
+      }
       try {
         await settingsController.appearance.cancelWardrobePreview();
       } catch (err) {
@@ -643,7 +650,7 @@ function SettingsWindow() {
       console.error("Settings: failed to destroy managed window:", err);
       showSettingsNotice(`无法合上设定书: ${err}`, 5000);
     }
-  }, [settingsController.appearance, showSettingsNotice]);
+  }, [settingsController.appearance, settingsController.autoSave, confirmAction, showSettingsNotice]);
 
   // Stable ref so effects never need to re-register on callback change.
   const closeSettingsRef = React.useRef(closeSettings);
@@ -860,6 +867,9 @@ export default function App() {
   switch (windowTarget) {
     case "settings":
       content = <AppErrorBoundary><SettingsWindow /></AppErrorBoundary>;
+      break;
+    case "provider_setup":
+      content = <AppErrorBoundary><ProviderSetupWindow /></AppErrorBoundary>;
       break;
     case "platform":
       content = <AppErrorBoundary><PlatformWindow /></AppErrorBoundary>;

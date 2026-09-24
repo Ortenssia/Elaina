@@ -1,0 +1,24 @@
+import { useEffect, useRef, useState } from "react";
+import { commandBus } from "../commandBus";
+import type { RuntimeConfig } from "../tts";
+import { SettingsAutosave, type SettingsSaveState } from "./settingsAutosave";
+
+export function useSettingsAutosave(config: RuntimeConfig | null, enabled: boolean) {
+  const [state, setState] = useState<SettingsSaveState>({ phase: "loading", message: "正在读取设置…" });
+  const latest = useRef(config);
+  latest.current = config;
+  const writer = useRef<SettingsAutosave | null>(null);
+  if (!writer.current) writer.current = new SettingsAutosave({
+    read: commandBus.getRuntimeConfig, write: commandBus.saveRuntimeConfig, status: setState,
+  });
+  useEffect(() => {
+    if (config) writer.current!.observe(config, enabled);
+  }, [config, enabled]);
+  useEffect(() => () => writer.current!.cancelTimer(), []);
+  const flush = async (next?: RuntimeConfig) => {
+    const current = next ?? latest.current;
+    if (current) writer.current!.observe(current, false);
+    return writer.current!.flush();
+  };
+  return { state, flush };
+}
