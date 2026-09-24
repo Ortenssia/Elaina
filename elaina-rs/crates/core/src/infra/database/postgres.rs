@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use futures::executor::block_on;
+use futures::future::{AbortHandle, Abortable};
+
+mod deadline;
+use deadline::{bounded_wait, operation_timeout};
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Config, NoTls, Row};
 
@@ -22,7 +25,8 @@ const TEST_POOL_SIZE: usize = 4;
 
 struct PgPoolInner {
     // An empty slot reserves capacity for a replacement after a broken connection.
-    available: Mutex<Vec<Option<Client>>>,
+    available: Mutex<Vec<Option<PgClient>>>,
+    operation_timeout: Duration,
     config: Config,
     ready: Condvar,
     closing: AtomicBool,
@@ -35,6 +39,7 @@ struct PgPool {
 
 impl PgPool {
     fn new(config: &Config, size: usize) -> Result<Self> {
+        let operation_timeout = operation_timeout()?;
         let mut clients = Vec::with_capacity(size);
         for _ in 0..size {
             clients.push(Some(start_client_driver(config.clone())?));
@@ -42,6 +47,7 @@ impl PgPool {
         Ok(Self {
             inner: Arc::new(PgPoolInner {
                 available: Mutex::new(clients),
+                operation_timeout,
                 config: config.clone(),
                 ready: Condvar::new(),
                 closing: AtomicBool::new(false),
@@ -118,7 +124,24 @@ impl PgPool {
     }
 }
 
-fn start_client_driver(mut config: Config) -> Result<Client> {
+struct PgClient {
+    inner: Client,
+    abort: AbortHandle,
+}
+
+impl PgClient {
+    fn is_closed(&self) -> bool {
+        self.inner.is_closed()
+    }
+}
+
+impl Drop for PgClient {
+    fn drop(&mut self) {
+        self.abort.abort();
+    }
+}
+
+fn start_client_driver(mut config: Config) -> Result<PgClient> {
     // User options remain last so deployments can deliberately tune these limits.
     let options = format!(
         "-c statement_timeout=30000 -c lock_timeout=5000 {}",
@@ -146,8 +169,15 @@ fn start_client_driver(mut config: Config) -> Result<Client> {
                 tokio::time::timeout(CONNECTION_TIMEOUT, config.connect(NoTls)).await
             }) {
                 Ok(Ok((client, connection))) => {
-                    if sender.send(Ok(client)).is_ok() {
-                        let _ = runtime.block_on(connection);
+                    let (abort, registration) = AbortHandle::new_pair();
+                    if sender
+                        .send(Ok(PgClient {
+                            inner: client,
+                            abort,
+                        }))
+                        .is_ok()
+                    {
+                        let _ = runtime.block_on(Abortable::new(connection, registration));
                     }
                 }
                 Ok(Err(error)) => {
@@ -192,29 +222,46 @@ pub trait PgExecutor {
 }
 
 pub struct PgConnection {
-    client: Option<Client>,
+    client: Option<PgClient>,
     reusable: AtomicBool,
     pool: Arc<PgPoolInner>,
 }
 
 impl PgConnection {
     fn client(&self) -> &Client {
-        self.client.as_ref().expect("PostgreSQL client checked out")
+        &self
+            .client
+            .as_ref()
+            .expect("PostgreSQL client checked out")
+            .inner
+    }
+
+    fn wait<T>(
+        &self,
+        future: impl std::future::Future<Output = std::result::Result<T, tokio_postgres::Error>>,
+    ) -> Result<T> {
+        bounded_wait(
+            self.pool.operation_timeout,
+            &self.reusable,
+            &self
+                .client
+                .as_ref()
+                .expect("PostgreSQL client checked out")
+                .abort,
+            future,
+        )
     }
 
     pub fn batch_execute(&mut self, query: &str) -> Result<()> {
-        track_result(&self.reusable, block_on(self.client().batch_execute(query)))
+        self.wait(self.client().batch_execute(query))
     }
 
     pub fn query(&mut self, query: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>> {
-        track_result(&self.reusable, block_on(self.client().query(query, params)))
+        self.wait(self.client().query(query, params))
     }
 
     pub fn query_one(&mut self, query: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Row> {
-        track_result(
-            &self.reusable,
-            block_on(self.client().query_one(query, params)),
-        )
+        self.wait(self.client().query_one(query, params))
     }
 
     pub fn query_opt(
@@ -222,34 +269,29 @@ impl PgConnection {
         query: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>> {
-        track_result(
-            &self.reusable,
-            block_on(self.client().query_opt(query, params)),
-        )
+        self.wait(self.client().query_opt(query, params))
     }
 
     pub fn transaction(&mut self) -> Result<PgTransaction<'_>> {
+        let client = self.client.as_mut().expect("PostgreSQL client checked out");
+        let inner = bounded_wait(
+            self.pool.operation_timeout,
+            &self.reusable,
+            &client.abort,
+            client.inner.transaction(),
+        )?;
         Ok(PgTransaction {
-            inner: Some(track_result(
-                &self.reusable,
-                block_on(
-                    self.client
-                        .as_mut()
-                        .expect("PostgreSQL client checked out")
-                        .transaction(),
-                ),
-            )?),
+            inner: Some(inner),
             reusable: &self.reusable,
+            abort: &client.abort,
+            timeout: self.pool.operation_timeout,
         })
     }
 }
 
 impl PgExecutor for PgConnection {
     fn execute(&mut self, query: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64> {
-        track_result(
-            &self.reusable,
-            block_on(self.client().execute(query, params)),
-        )
+        self.wait(self.client().execute(query, params))
     }
 }
 
@@ -277,6 +319,8 @@ impl Drop for PgConnection {
 pub struct PgTransaction<'a> {
     inner: Option<tokio_postgres::Transaction<'a>>,
     reusable: &'a AtomicBool,
+    abort: &'a AbortHandle,
+    timeout: Duration,
 }
 
 impl PgTransaction<'_> {
@@ -284,18 +328,19 @@ impl PgTransaction<'_> {
         self.inner.as_ref().expect("PostgreSQL transaction active")
     }
 
+    fn wait<T>(
+        &self,
+        future: impl std::future::Future<Output = std::result::Result<T, tokio_postgres::Error>>,
+    ) -> Result<T> {
+        bounded_wait(self.timeout, self.reusable, self.abort, future)
+    }
+
     pub fn batch_execute(&mut self, query: &str) -> Result<()> {
-        track_result(
-            &self.reusable,
-            block_on(self.transaction().batch_execute(query)),
-        )
+        self.wait(self.transaction().batch_execute(query))
     }
 
     pub fn query(&mut self, query: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>> {
-        track_result(
-            &self.reusable,
-            block_on(self.transaction().query(query, params)),
-        )
+        self.wait(self.transaction().query(query, params))
     }
 
     pub fn query_opt(
@@ -303,24 +348,18 @@ impl PgTransaction<'_> {
         query: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>> {
-        track_result(
-            &self.reusable,
-            block_on(self.transaction().query_opt(query, params)),
-        )
+        self.wait(self.transaction().query_opt(query, params))
     }
 
     pub fn commit(mut self) -> Result<()> {
         let transaction = self.inner.take().expect("PostgreSQL transaction active");
-        track_result(self.reusable, block_on(transaction.commit()))
+        self.wait(transaction.commit())
     }
 }
 
 impl PgExecutor for PgTransaction<'_> {
     fn execute(&mut self, query: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64> {
-        track_result(
-            &self.reusable,
-            block_on(self.transaction().execute(query, params)),
-        )
+        self.wait(self.transaction().execute(query, params))
     }
 }
 
@@ -550,6 +589,131 @@ mod tests {
         connection.query_one("SELECT 1", &[]).unwrap();
         drop(connection);
         pool.close();
+    }
+
+    #[test]
+    fn client_timeout_discards_connection_and_fences_transaction() {
+        let mut config = parse_config(&std::env::var("ELAINA_DATABASE_URL").unwrap()).unwrap();
+        config.options("-c statement_timeout=0");
+        let mut pool = PgPool::new(&config, 1).unwrap();
+        Arc::get_mut(&mut pool.inner).unwrap().operation_timeout = Duration::from_millis(100);
+        let mut connection = pool.get().unwrap();
+        let old_pid: i32 = connection
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        let started = Instant::now();
+        let error = connection.batch_execute("SELECT pg_sleep(2)").unwrap_err();
+        assert!(error.to_string().contains("client response timed out"));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(connection.query_one("SELECT 1", &[]).is_err());
+        drop(connection);
+        let mut replacement = pool.get().unwrap();
+        let new_pid: i32 = replacement
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        assert_ne!(old_pid, new_pid);
+        let mut transaction = replacement.transaction().unwrap();
+        assert!(transaction.batch_execute("SELECT pg_sleep(2)").is_err());
+        assert!(transaction.commit().is_err());
+        drop(replacement);
+        pool.get().unwrap().query_one("SELECT 1", &[]).unwrap();
+        pool.close();
+    }
+
+    #[test]
+    fn blackholed_server_response_has_a_client_deadline() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        let config = parse_config(&std::env::var("ELAINA_DATABASE_URL").unwrap()).unwrap();
+        let upstream_port = config.get_ports()[0];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let swallow = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let dropped_response = Arc::new(AtomicBool::new(false));
+        let flags = (swallow.clone(), stopped.clone(), dropped_response.clone());
+        let proxy = std::thread::spawn(move || {
+            let (downstream, _) = listener.accept().unwrap();
+            let upstream = TcpStream::connect(("127.0.0.1", upstream_port)).unwrap();
+            let mut request_in = downstream.try_clone().unwrap();
+            let mut request_out = upstream.try_clone().unwrap();
+            let stop = flags.1.clone();
+            request_in
+                .set_read_timeout(Some(Duration::from_millis(20)))
+                .unwrap();
+            let request = std::thread::spawn(move || {
+                let mut bytes = [0u8; 8192];
+                while !stop.load(Ordering::Acquire) {
+                    match request_in.read(&mut bytes) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if request_out.write_all(&bytes[..n]).is_err() {
+                                break;
+                            }
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) => {}
+                        Err(_) => break,
+                    }
+                }
+            });
+            let mut upstream = upstream;
+            let mut downstream = downstream;
+            upstream
+                .set_read_timeout(Some(Duration::from_millis(20)))
+                .unwrap();
+            let mut bytes = [0u8; 8192];
+            while !flags.1.load(Ordering::Acquire) {
+                match upstream.read(&mut bytes) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if flags.0.load(Ordering::Acquire) {
+                            flags.2.store(true, Ordering::Release);
+                        } else if downstream.write_all(&bytes[..n]).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(_) => break,
+                }
+            }
+            flags.1.store(true, Ordering::Release);
+            request.join().unwrap();
+        });
+        let mut proxy_config = Config::new();
+        proxy_config
+            .host("127.0.0.1")
+            .port(port)
+            .user(config.get_user().unwrap())
+            .dbname(config.get_dbname().unwrap_or("postgres"));
+        if let Some(password) = config.get_password() {
+            proxy_config.password(password);
+        }
+        let mut pool = PgPool::new(&proxy_config, 1).unwrap();
+        Arc::get_mut(&mut pool.inner).unwrap().operation_timeout = Duration::from_millis(200);
+        let mut connection = pool.get().unwrap();
+        swallow.store(true, Ordering::Release);
+        let started = Instant::now();
+        let result = connection.query_one("SELECT 42", &[]);
+        stopped.store(true, Ordering::Release);
+        drop(connection);
+        pool.close();
+        proxy.join().unwrap();
+        assert!(dropped_response.load(Ordering::Acquire));
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("client response timed out"));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

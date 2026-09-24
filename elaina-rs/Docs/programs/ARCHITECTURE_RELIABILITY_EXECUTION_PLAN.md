@@ -1,7 +1,8 @@
 # Architecture Reliability Execution Plan
 
-Status: implementation batches complete on main; integrated desktop acceptance
-and Startup deployment pending the concurrent continuity work (2026-09-25).
+Status: active follow-up implementation on main (2026-09-25); user authorized
+remaining items 1-5 and explicitly deferred cross-platform and live-provider
+acceptance (items 6-7).
 
 ## Scope and ownership
 
@@ -293,3 +294,94 @@ this state as a fully verified desktop release. Native Linux/macOS packaging,
 real model/voice acceptance, full-request token accounting, transport-level SQL
 deadlines and a database backup/restore drill remain the follow-up limits stated
 above.
+
+
+## Follow-up execution: remaining items 1-5
+
+Scope: close integrated build/deployment, operational memory-job recovery,
+complete LLM-request budgeting, client-side database deadlines and async call
+boundaries, and reproducible local performance/scale evidence. Cross-platform
+packaging and live model/voice/foreground acceptance are deferred by the user.
+Work on main, preserving unrelated changes and the continuity task's ownership.
+
+Implementation sequence:
+1. Add bounded database operation/pool-wait deadlines and move blocking memory
+   retrieval out of async executor threads. Expired operations invalidate their
+   connection and report failure; never replay writes or claim rollback certainty.
+2. Expose safe memory-job inspection/retry/disposition with durable states and
+   stale-worker fencing. Preserve chronological application and all raw dialogue;
+   ensure a failed job can be resolved without restarting the application.
+3. Enforce a complete request budget at the common provider request boundary,
+   including system/messages/tools and output reservation. Preserve current user
+   input and tool-call/result integrity; remove optional oldest history first and
+   reject irreducible oversized requests before network I/O. Use an accurate
+   supported tokenizer where available and an explicit conservative fallback for
+   other models, never pretend arbitrary providers share one exact tokenizer.
+4. Measure local turn orchestration/retrieval latency and process-memory growth
+   with deterministic provider fixtures and increasing stored-history sizes.
+   Preserve retrieval-quality cases and record p50/p95, scale and limitations.
+5. Resolve the remaining architecture boundary failures once continuity ownership
+   permits a safe integration change; run the complete Web and debug desktop
+   builds, background artifact checks, and repository Startup copy/hash check.
+
+Affected surfaces: database adapter, memory repository/service and operation
+facade, provider request preparation, targeted diagnostics/tests, continuity
+integration seam and boundary-test baseline if still needed. Existing public
+payloads remain compatible; new operational actions must retain authorization.
+Compatibility: portable clocks, temporary roots and loopback fixtures; no fixed
+production paths or OS-only behavior without explicit adapters.
+Verification: focused executable failure/recovery tests on disposable PostgreSQL,
+local HTTP request-capture fixtures, deterministic performance/scale harness,
+workspace checks, full frontend gates, debug binary and background lifecycle.
+Per batch: rebuild affected code, record results here, commit only owned changes.
+Rollback/risk: additive persistence only; preserve failed jobs and raw dialogue;
+budget exhaustion must be visible, not silent loss of mandatory instructions;
+local fixture timings do not certify paid-provider or audio quality. Integration
+must not overwrite ongoing edits from another task. Startup deployment remains
+pending until the current sources and frontend pass together.
+
+
+### Request-budget implementation detail (before editing)
+
+Keep the configured MemoryConfig.context_window_tokens as the request ceiling.
+The provider adapter must budget after constructing each chat/agent/stream/vision
+body, including tools, tool choice, all messages and output reservation. A pinned
+tiktoken-rs dependency provides model-specific BPE text counts for recognized
+models; unknown encodings use a labeled conservative UTF-8 byte estimate. Add
+explicit envelope overhead/safety allowance; neither method claims the provider's
+private multimodal/chat template is exactly reproduced. Image data must have a
+bounded, documented accounting rule, and unsupported media must fail explicitly.
+Evict only complete oldest conversation groups before the latest user turn.
+Never remove system/developer instructions, the current user request, or only one
+side of a tool-call/result exchange. Irreducible oversize is a typed preflight
+error and performs no HTTP request. Streaming and non-streaming share this path.
+Verify local captured requests, low-budget rejection/no network, CJK/tool payloads,
+current-turn retention, output reservation, recognized tokenizer and fallback.
+Keep counting off async executor threads, cap input bytes before serialization,
+and avoid repeatedly tokenizing the entire history while dropping one message.
+
+
+### Update 8: database client response deadlines
+
+Changed: all query/execute/batch/transaction-start/commit operations now share a
+client-side response deadline, independent of server statement cancellation.
+Default 35 seconds, configurable via ELAINA_DATABASE_OPERATION_TIMEOUT_MS
+(100..=300000). One process-wide timer runtime avoids a thread per query. A timed
+out connection is marked unusable, its socket driver is aborted, and the pool
+retains a replacement slot. Further commands/commit on that checkout fail. Pool
+checkout and handshake retain their existing five-second limits. Writes are not
+replayed; timeout errors explicitly state that the write outcome may be unknown.
+
+Verified: Windows core debug library build passed. All nine PostgreSQL adapter
+executable tests passed on Windows with
+an isolated PostgreSQL 18 server. The new loopback proxy completes connection
+startup, then discards server responses; the client returns within its 200 ms
+fixture deadline despite a live peer. Other tests cover stalled future/handshake,
+transaction timeout fencing, connection replacement and server cancellation.
+An initial proxy fixture appended a second port to Config; corrected by building
+an explicit proxy configuration before the passing run. Concurrent provider
+refactoring briefly prevented crate compilation and was corrected by its owner.
+Startup sync: deferred to the integrated debug desktop build.
+Remaining: move blocking memory work off async executor threads in a subsequent
+batch after the overlapping task's MemoryService edits stabilize.
+Commit: `fix(database): enforce client response deadlines and discard timed-out sockets`.
