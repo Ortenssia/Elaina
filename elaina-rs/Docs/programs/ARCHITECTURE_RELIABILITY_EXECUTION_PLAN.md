@@ -417,3 +417,41 @@ quality or cross-provider multimodal-token equality is made.
 Reference: https://docs.rs/tiktoken-rs/0.12.0/tiktoken_rs/
 Startup sync: pending integrated desktop acceptance.
 Commit: `fix(providers): enforce complete request context budgets before sending`.
+
+
+### Online memory recovery detail (before editing)
+
+Add migration 0003 with a durable skipped disposition and operator reason/time.
+Keep original dialogue rows and failed-job error information. List jobs through
+an existing authenticated settings-read scope; retry/skip through settings-write
+admission and audit. Retry is allowed only for a failed active job, resets attempts
+and invalidates its lease. Skip is also failed-only, records the reason, and
+excludes that job from the ordered queue; a skipped old job cannot be retried
+later because applying it out of chronology would overwrite newer state. Users
+see pending/failed/skipped counts, errors, retry and explicit skip controls in
+memory settings. The existing worker observes changes without process restart.
+Use transaction/advisory locks and fencing on all operator transitions; test
+stale-worker rejection, preserved raw rows, repeated/invalid actions, skip then
+next-job progress, and retry with the same running service. Do not change the
+other task's dynamic provider implementation or continuity planning code.
+
+
+### Update 10: online memory-job recovery
+
+Changed: additive migration 0003 retains skipped jobs with operator, reason and
+time. Authenticated settings commands inspect, retry or skip failed work in the
+running process. Queue claims exclude skipped work; stale leases cannot apply
+results after an operator decision. Raw dialogue is never deleted. Memory settings
+show counts, errors, retry and a confirmed skip action with periodic refresh.
+
+Verified: 17 repository/consolidation tests passed on disposable PostgreSQL 18,
+including migration, FIFO, stale-worker fencing, retry, durable skip and raw-row
+preservation. The runtime command test passed for same-process recovery and
+mobile write denial with audit evidence. An isolated Edge headless fixture ran
+the actual panel/hook/command facade: retry submitted the correct action, cancel
+submitted none, and confirmed skip submitted the correct action and refreshed.
+The complete Web build passed all gates and TypeScript; main JS is 477.26 kB.
+The other task repaired the continuity boundary, so that gate now reports zero
+known debt and no new violations. No other task's implementation is committed
+in this batch. Startup sync remains pending the integrated desktop build.
+Commit: `feat(memory): recover failed consolidation jobs without restarting`.

@@ -56,6 +56,7 @@ impl PostgresMemoryRepository {
             "SELECT j.id,j.attempts,j.available_at<=clock_timestamp(),u.zh_text,a.ja_text,a.zh_text,j.failed
              FROM memory_consolidation_jobs j JOIN dialogue_history u ON u.id=j.user_turn_id
              JOIN dialogue_history a ON a.id=j.assistant_turn_id
+             WHERE j.disposition=''
              ORDER BY j.id LIMIT 1 FOR UPDATE OF j",
             &[],
         )?
@@ -96,7 +97,7 @@ impl PostgresMemoryRepository {
         lock(&mut tx)?;
         let delay = (5_i32 * 2_i32.pow(job.attempt.clamp(0, 5) as u32)).min(300);
         let error: String = error.chars().take(512).collect();
-        tx.execute("UPDATE memory_consolidation_jobs SET failed=(attempts>=5),last_error=$3,available_at=clock_timestamp()+($4::integer * interval '1 second') WHERE id=$1 AND attempts=$2 AND lease_token=$5", &[&job.id, &job.attempt, &error, &delay, &job.lease_token])?;
+        tx.execute("UPDATE memory_consolidation_jobs SET failed=(attempts>=5),last_error=$3,available_at=clock_timestamp()+($4::integer * interval '1 second') WHERE id=$1 AND attempts=$2 AND lease_token=$5 AND disposition=''", &[&job.id, &job.attempt, &error, &delay, &job.lease_token])?;
         tx.commit()
     }
 
@@ -104,7 +105,55 @@ impl PostgresMemoryRepository {
         let mut conn = self.database.connection()?;
         let mut tx = conn.transaction()?;
         lock(&mut tx)?;
-        tx.execute("UPDATE memory_consolidation_jobs SET failed=FALSE,attempts=0,available_at=clock_timestamp() WHERE failed", &[])?;
+        tx.execute("UPDATE memory_consolidation_jobs SET failed=FALSE,attempts=0,lease_token='',available_at=clock_timestamp() WHERE failed AND disposition=''", &[])?;
+        tx.commit()
+    }
+
+    pub(super) fn consolidation_status(&self, limit: usize) -> Result<serde_json::Value> {
+        let mut conn = self.database.connection()?;
+        let counts = conn.query_one("SELECT count(*) FILTER (WHERE NOT failed AND disposition=''), count(*) FILTER (WHERE failed AND disposition=''), count(*) FILTER (WHERE disposition='skipped') FROM memory_consolidation_jobs", &[])?;
+        let rows = conn.query("SELECT id,attempts,failed,disposition,last_error,available_at::text,resolution_reason,resolved_by,resolved_at::text FROM memory_consolidation_jobs ORDER BY CASE WHEN disposition='skipped' THEN 2 WHEN failed THEN 0 ELSE 1 END,id LIMIT $1", &[&(limit.clamp(1,100) as i64)])?;
+        let jobs: Vec<_> = rows.into_iter().map(|row| serde_json::json!({
+            "id":row.get::<_,i64>(0), "attempts":row.get::<_,i32>(1),
+            "status": if row.get::<_,String>(3)=="skipped" { "skipped" } else if row.get::<_,bool>(2) { "failed" } else { "pending" },
+            "last_error":row.get::<_,String>(4), "available_at":row.get::<_,String>(5),
+            "resolution_reason":row.get::<_,String>(6), "resolved_by":row.get::<_,String>(7),
+            "resolved_at":row.get::<_,Option<String>>(8),
+        })).collect();
+        Ok(
+            serde_json::json!({"counts":{"pending":counts.get::<_,i64>(0),"failed":counts.get::<_,i64>(1),"skipped":counts.get::<_,i64>(2)},"jobs":jobs}),
+        )
+    }
+
+    pub(super) fn resolve_consolidation(
+        &self,
+        id: i64,
+        skip: bool,
+        reason: &str,
+        actor: &str,
+    ) -> Result<()> {
+        let reason = reason.trim();
+        if id <= 0 || reason.is_empty() || reason.chars().count() > 512 || actor.trim().is_empty() {
+            return Err(crate::AppError::Parse(
+                "Memory job resolution requires a valid id, actor and 1-512 character reason"
+                    .into(),
+            ));
+        }
+        let mut conn = self.database.connection()?;
+        let mut tx = conn.transaction()?;
+        lock(&mut tx)?;
+        let changed = if skip {
+            tx.execute("UPDATE memory_consolidation_jobs SET disposition='skipped',resolution_reason=$2,resolved_by=$3,resolved_at=clock_timestamp(),lease_token='' WHERE id=$1 AND failed AND disposition=''", &[&id,&reason,&actor])?
+        } else {
+            tx.execute("UPDATE memory_consolidation_jobs SET failed=FALSE,attempts=0,lease_token='',available_at=clock_timestamp(),resolution_reason=$2,resolved_by=$3,resolved_at=clock_timestamp() WHERE id=$1 AND failed AND disposition=''", &[&id,&reason,&actor])?
+        };
+        if changed != 1 {
+            return Err(crate::AppError::Conflict {
+                code: "memory_job_not_failed".into(),
+                message: "任务状态已改变，或已跳过；请刷新后再操作".into(),
+                details: serde_json::json!({"job_id":id}),
+            });
+        }
         tx.commit()
     }
 
@@ -117,7 +166,7 @@ impl PostgresMemoryRepository {
         let mut tx = conn.transaction()?;
         lock(&mut tx)?;
         if let Some(job) = job {
-            if tx.query_opt("SELECT 1 FROM memory_consolidation_jobs WHERE id=$1 AND attempts=$2 AND lease_token=$3 AND NOT failed AND available_at>clock_timestamp() FOR UPDATE", &[&job.id, &job.attempt, &job.lease_token])?.is_none() {
+            if tx.query_opt("SELECT 1 FROM memory_consolidation_jobs WHERE id=$1 AND attempts=$2 AND lease_token=$3 AND NOT failed AND disposition='' AND available_at>clock_timestamp() FOR UPDATE", &[&job.id, &job.attempt, &job.lease_token])?.is_none() {
                 return Ok(None);
             }
         }
@@ -189,16 +238,125 @@ mod tests {
         }
     }
 
+    fn fail_head(repo: &PostgresMemoryRepository) -> MemoryConsolidationJob {
+        let job = repo.claim_memory_consolidation().unwrap().unwrap();
+        repo.database.connection().unwrap().execute("UPDATE memory_consolidation_jobs SET failed=TRUE,last_error='fixture provider unavailable' WHERE id=$1", &[&job.id]).unwrap();
+        job
+    }
+
+    #[test]
+    fn online_retry_fences_old_worker_and_preserves_raw_dialogue() {
+        let repo = PostgresMemoryRepository::new_for_tests().unwrap();
+        repo.record_memory_exchange("first", "", "reply", "recovery", true)
+            .unwrap();
+        let stale = fail_head(&repo);
+        let status = repo.memory_consolidation_status(50).unwrap();
+        assert_eq!(status["counts"]["failed"], 1);
+        assert_eq!(
+            status["jobs"][0]["last_error"],
+            "fixture provider unavailable"
+        );
+        repo.resolve_memory_consolidation(
+            stale.id,
+            false,
+            "Provider configuration corrected",
+            "ui.frontend",
+        )
+        .unwrap();
+        assert!(repo
+            .resolve_memory_consolidation(stale.id, false, "duplicate", "ui.frontend")
+            .is_err());
+        assert!(repo
+            .apply_memory_delta(Some(&stale), &delta())
+            .unwrap()
+            .is_none());
+        let fresh = repo.claim_memory_consolidation().unwrap().unwrap();
+        assert_eq!(fresh.id, stale.id);
+        assert_ne!(fresh.lease_token, stale.lease_token);
+        assert!(repo
+            .apply_memory_delta(Some(&fresh), &delta())
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            repo.get_recent_dialogue_turns(10, "recovery")
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            repo.memory_consolidation_status(50).unwrap()["counts"]["pending"],
+            0
+        );
+    }
+
+    #[test]
+    fn skipping_failed_head_is_durable_and_unblocks_next_job() {
+        let repo = PostgresMemoryRepository::new_for_tests().unwrap();
+        for user in ["first", "second"] {
+            repo.record_memory_exchange(user, "", "reply", "recovery", true)
+                .unwrap();
+        }
+        let stale = fail_head(&repo);
+        assert!(repo.claim_memory_consolidation().unwrap().is_none());
+        assert!(repo
+            .resolve_memory_consolidation(stale.id, true, "", "ui.frontend")
+            .is_err());
+        repo.resolve_memory_consolidation(
+            stale.id,
+            true,
+            "Keep original text; do not derive this exchange",
+            "ui.frontend",
+        )
+        .unwrap();
+        repo.retry_failed_memory_consolidations().unwrap();
+        repo.fail_memory_consolidation(&stale, "late error")
+            .unwrap();
+        assert!(repo
+            .apply_memory_delta(Some(&stale), &delta())
+            .unwrap()
+            .is_none());
+        assert!(repo
+            .resolve_memory_consolidation(
+                stale.id,
+                false,
+                "Cannot replay old history",
+                "ui.frontend"
+            )
+            .is_err());
+        let next = repo.claim_memory_consolidation().unwrap().unwrap();
+        assert_eq!(next.user_input, "second");
+        assert!(repo
+            .resolve_memory_consolidation(next.id, true, "Not failed", "ui.frontend")
+            .is_err());
+        repo.apply_memory_delta(Some(&next), &MemoryDelta::default())
+            .unwrap();
+        let status = repo.memory_consolidation_status(50).unwrap();
+        assert_eq!(status["counts"]["skipped"], 1);
+        assert_eq!(status["counts"]["failed"], 0);
+        assert_eq!(status["jobs"][0]["resolved_by"], "ui.frontend");
+        assert_eq!(status["jobs"][0]["status"], "skipped");
+        assert_eq!(
+            repo.get_recent_dialogue_turns(10, "recovery")
+                .unwrap()
+                .len(),
+            4
+        );
+        assert_eq!(
+            repo.persistence_health().unwrap()["memory_consolidation"]["skipped"],
+            1
+        );
+    }
+
     #[test]
     fn additive_queue_migration_preserves_existing_dialogue() {
         let repo = PostgresMemoryRepository::new_for_tests().unwrap();
         repo.add_dialogue_turn("user", "existing", "", "Normal", "upgrade")
             .unwrap();
-        repo.database.connection().unwrap().batch_execute("DROP TABLE memory_consolidation_jobs; DELETE FROM schema_migrations WHERE id='0002_memory_consolidation'").unwrap();
+        repo.database.connection().unwrap().batch_execute("DROP TABLE memory_consolidation_jobs; DELETE FROM schema_migrations WHERE id IN ('0002_memory_consolidation','0003_memory_job_disposition')").unwrap();
         repo.database.migrate().unwrap();
         assert_eq!(
             repo.database.health_snapshot().unwrap()["migration_count"],
-            2
+            3
         );
         assert_eq!(
             repo.get_recent_dialogue_turns(10, "upgrade").unwrap()[0].zh_text,

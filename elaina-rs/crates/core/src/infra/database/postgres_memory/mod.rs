@@ -213,6 +213,19 @@ impl MemoryRepo for PostgresMemoryRepository {
     fn retry_failed_memory_consolidations(&self) -> Result<()> {
         self.retry_failed_consolidations()
     }
+    fn memory_consolidation_status(&self, limit: usize) -> Result<serde_json::Value> {
+        self.consolidation_status(limit)
+    }
+    fn resolve_memory_consolidation(
+        &self,
+        id: i64,
+        skip: bool,
+        reason: &str,
+        actor: &str,
+    ) -> Result<()> {
+        self.resolve_consolidation(id, skip, reason, actor)
+    }
+
     fn apply_memory_delta(
         &self,
         job: Option<&MemoryConsolidationJob>,

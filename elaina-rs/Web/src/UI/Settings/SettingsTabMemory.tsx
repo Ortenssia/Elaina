@@ -1,4 +1,5 @@
 import React from "react";
+import { MemoryJobsPanel } from "./MemoryJobsPanel";
 import type { ClearScopes, NewLoreDraft } from "../../Service/settingsTypes";
 
 interface LoreEntry {
@@ -51,6 +52,7 @@ export const SettingsTabMemory: React.FC<SettingsTabMemoryProps> = ({
 }) => {
   return (
     <div className="flex flex-col gap-3 text-xs text-[var(--elaina-text-main)]">
+      <MemoryJobsPanel />
       {/* Memory counts */}
       <div className="bg-[var(--elaina-bg-deep)]/25 border border-[var(--elaina-border-glass)] p-3 rounded-xl text-[10px] text-[var(--elaina-text-muted)] flex flex-col gap-1.5">
         <div className="flex justify-between">

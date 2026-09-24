@@ -1,3 +1,17 @@
+export interface MemoryJobsSnapshot {
+  counts: { pending: number; failed: number; skipped: number };
+  jobs: Array<{
+    id: number;
+    attempts: number;
+    status: "pending" | "failed" | "skipped";
+    last_error: string;
+    available_at: string;
+    resolution_reason: string;
+    resolved_by: string;
+    resolved_at: string | null;
+  }>;
+}
+
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
 import type { ProviderConfig, RpConfig, RpDirectorSettings, RpMode, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
@@ -1646,6 +1660,16 @@ export const commandBus = {
     dispatchProtocolPayload<number>("runtime.elaina", "state_update", {
       action: "record_companion_interaction",
       interaction,
+    }),
+
+  getMemoryJobs: () =>
+    dispatchProtocolPayload<MemoryJobsSnapshot>("runtime.elaina", "settings_read", { scope: "memory_jobs" }),
+
+  resolveMemoryJob: (jobId: number, action: "retry" | "skip", reason: string) =>
+    dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", {
+      action: action === "retry" ? "retry_memory_job" : "skip_memory_job",
+      job_id: jobId,
+      reason,
     }),
 
   getMemoryInfo: () =>

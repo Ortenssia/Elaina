@@ -99,6 +99,15 @@ pub trait MemoryRepo: SecurityLedger + TaskLedger + SocialAccountLedger {
     fn claim_memory_consolidation(&self) -> Result<Option<MemoryConsolidationJob>>;
     fn fail_memory_consolidation(&self, job: &MemoryConsolidationJob, error: &str) -> Result<()>;
     fn retry_failed_memory_consolidations(&self) -> Result<()>;
+    fn memory_consolidation_status(&self, limit: usize) -> Result<serde_json::Value>;
+    /// Operate on failed active jobs only. Skipped historical jobs are terminal.
+    fn resolve_memory_consolidation(
+        &self,
+        id: i64,
+        skip: bool,
+        reason: &str,
+        actor: &str,
+    ) -> Result<()>;
     /// None means the job was already consumed, cancelled or superseded.
     fn apply_memory_delta(
         &self,

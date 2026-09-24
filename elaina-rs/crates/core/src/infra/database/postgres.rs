@@ -444,9 +444,9 @@ impl PostgresDatabase {
                     (SELECT count(*)::bigint FROM schema_migrations)",
             &[],
         )?;
-        let jobs = conn.query_one("SELECT count(*) FILTER (WHERE NOT failed), count(*) FILTER (WHERE failed) FROM memory_consolidation_jobs", &[])?;
+        let jobs = conn.query_one("SELECT count(*) FILTER (WHERE NOT failed AND disposition=''), count(*) FILTER (WHERE failed AND disposition=''), count(*) FILTER (WHERE disposition='skipped') FROM memory_consolidation_jobs", &[])?;
         Ok(serde_json::json!({
-            "memory_consolidation": {"pending": jobs.get::<_, i64>(0), "failed": jobs.get::<_, i64>(1)},
+            "memory_consolidation": {"pending": jobs.get::<_, i64>(0), "failed": jobs.get::<_, i64>(1), "skipped": jobs.get::<_, i64>(2)},
             "database": row.get::<_, String>(0),
             "user": row.get::<_, String>(1),
             "server_version": row.get::<_, String>(2),
@@ -481,6 +481,10 @@ impl PostgresDatabase {
             (
                 "0002_memory_consolidation",
                 include_str!("../../../migrations/postgres/0002_memory_consolidation.sql"),
+            ),
+            (
+                "0003_memory_job_disposition",
+                include_str!("../../../migrations/postgres/0003_memory_job_disposition.sql"),
             ),
         ];
         for (id, sql) in migrations {
@@ -736,6 +740,6 @@ mod tests {
     #[tokio::test]
     async fn repository_connection_is_safe_inside_a_tokio_runtime() {
         let database = PostgresDatabase::isolated_from_env().expect("isolated database");
-        assert_eq!(database.health_snapshot().unwrap()["migration_count"], 2);
+        assert_eq!(database.health_snapshot().unwrap()["migration_count"], 3);
     }
 }
