@@ -3348,3 +3348,119 @@ Final artifact acceptance and Startup sync:
 - Startup deployment completed with no retained previous executable. Restart
   Elaina to load the rebuilt UI and code. The temporary PostgreSQL fixture was
   stopped after acceptance; application persistence was not changed.
+
+## In-app Style-Bert weight export (2026-09-25)
+
+Status: completed and verified.
+Commit: `feat(settings): export local voice weights to ONNX`.
+
+Scope: add a model-specific local conversion action beneath the Style-Bert weight
+selector. Convert installed safetensors to the existing FP32 ONNX runtime layout,
+with background progress, cancellation, failure diagnostics and retry. Successful
+conversion refreshes available weights without changing the active voice route.
+GPT-SoVITS has no matching adapter and must not offer this action.
+
+Affected surfaces: offline export worker, local export job/process owner, runtime
+settings job commands/status and object events, model catalog refresh, Style-Bert
+HTTP catalog reload, and settings controller/UI. Reuse the bundled upstream
+exporter and current runtime prerequisites; do not install packages, download
+models, alter original checkpoints, replace existing exports, change precision,
+or rewrite shared BERT/runtime validation assets as part of a weight conversion.
+
+Implementation: validate a catalog identity against installed files, reject paths
+outside the engine, serialize exports and launch a hidden owned process. Copy
+source/metadata into an isolated staging directory, run export/check/inference
+validation there, externalize weights and publish only a complete graph/data pair.
+Retain logs and source hash; abort/cancellation must not publish partial files.
+Closing settings leaves runtime-owned work running; status is queryable when it
+reopens. App shutdown terminates the owned exporter. Expose phase progress rather
+than invented percentages. Refresh the running ONNX catalog lazily so a new export
+is usable without stopping the current engine.
+
+Path/OS compatibility: resolve engine/script/work paths from the project root;
+use platform interpreter/process helpers, CPU export and offline dependencies.
+Missing environments report an actionable error. No shell interpolation of
+model names or arbitrary executable input. Validate containment including symlinks.
+
+Verification: Python path/publication/failure tests and one real e350 conversion
+with structural and finite-audio inference validation; Rust job lifecycle,
+serialization/cancel/error tests; executable React progress/cancel/retry/catalog
+refresh tests; protocol/boundary gates, Web build, workspace check and debug build.
+Run hidden exact-artifact acceptance, deploy repository Startup and recheck hash.
+Do not play generated validation audio or silently switch the user's voice.
+
+Risks: export can be CPU/RAM/disk intensive and take minutes. Keep original weights
+and existing exports intact. Generated weights require separate waveform/quality
+acceptance for any quality claim; structural/synthesis checks do not prove audible
+parity. Keep concurrent TTS lifecycle and other task changes under their ownership.
+
+Implementation refinement: the Windows venv launcher starts a separate Python
+worker, so killing only the launcher does not stop conversion. Give each export
+a named Windows Job Object with kill-on-close, have the actual worker join before
+loading models, and retain the job handle in the runtime task. Cancellation,
+timeout, task destruction and process exit must terminate the worker tree. Add
+the already-cached windows-sys dependency for that narrow platform integration.
+Retain the verified upstream graph optimization; expose its long-running phase
+explicitly. Verify cancellation with the real venv redirector and a descendant.
+
+Documentation: record the new settings scope/actions/job-event contract in the
+backend protocol reference and document single-weight export in the ONNX adapter
+README, including cancellation, runtime prerequisites and validation limits.
+
+Verification results so far:
+
+- Exported the actual installed `Elaina/Elaina_e350_s118424` checkpoint using the
+  original Windows venv, retaining upstream FP32 optimization. Graph checker and
+  CPU synthesis passed (68,608 samples). The published source SHA-256 is
+  `0656f6d5fbc0e6e34761ec0f3cb08eb4bd08d0d727a416c01d30f1f272534d60` and
+  matches the untouched original safetensors.
+- A separate fresh isolated ONNX CUDA process loaded the published graph and
+  synthesized 116,736 samples at 44,100 Hz, without importing Torch. It selected
+  the baseline profile; e100 optimization/performance acceptance was not applied
+  to this new checkpoint. Evidence: local `elaina-export-voice-check.json`.
+- Four Python publication/path/catalog tests passed on both Linux and the Windows
+  original venv. They cover interrupted publication recovery, rollback,
+  overwrite refusal, and append-only live catalog discovery.
+- Windows Rust local-TTS suite: 47 passed, 1 existing disposable GPT runtime-mode
+  fixture test ignored. Tests include serial jobs, stale cancellation IDs, failed
+  worker retry, one terminal per job, real venv worker plus descendant termination
+  on cancellation and owner drop, and conversion-aware inventory validation.
+- PostgreSQL-backed settings protocol test passed: idle snapshot, source guards,
+  invalid identity and stale cancellation rejection leave no running job.
+- Executable headless React/protocol regression passed: phase updates, duplicate
+  start prevention, late ACK protection, close/reopen continuity, object/string
+  event envelopes, cancellation, error logs, retry and catalog refresh. Existing
+  TTS category/nested-weight selection regression also passed.
+- Web production build and all its protocol/platform/settings/catalog/boundary
+  gates passed; `cargo check --workspace --locked --offline` passed.
+
+Problems encountered: upstream graph simplification took more than ten minutes;
+keep the supported optimization and show its distinct phase rather than a fake
+percentage. Windows venv redirectors required owning the actual interpreter
+through a Job Object; the real-process regression confirms tree cleanup. Adding
+the new panel exposed the catalog test loader parsing every source as TSX;
+passing each source filename to TypeScript fixed this and the gate now passes.
+
+Remaining limits: audible quality/parity and Linux end-to-end export are not
+claimed. Conversion requires the existing original venv and prepared shared
+ONNX runtime; it does not repair/install those dependencies. GPT weights have no
+conversion adapter. Interrupted staging is reclaimed on the next export.
+
+Final artifact acceptance and Startup sync:
+
+- `cargo build -p elaina-tauri --locked --offline` passed after the Web build.
+- The frozen built executable and deployed repository
+  `Startup/elaina-tauri-debug.exe` each passed `--reliability-smoke`,
+  `--settings-window-smoke`, and `--audio-identity-smoke` in hidden background
+  execution. Both embedded 8 Web assets and shared SHA-256
+  `0a9f71d9361bfda6a3c04ae01a814350e90913d410750c5048a24175eb7b686d`.
+  Exact-artifact probes covered reliability, the native settings provider window
+  and silent audio identity; export interaction itself is covered by the headless
+  React/protocol test and actual worker/CUDA runs described above.
+- Startup deployment completed without a retained previous executable. Restart
+  Elaina to load the new controls. Conversion output stays local, outside Git.
+- The integration build includes the other task's existing client reload and
+  TTS lifecycle work. This commit stages only the weight conversion work and its
+  planning/docs, leaving those concurrent changes in place under their owner.
+- The temporary PostgreSQL test fixture was stopped after acceptance; application
+  persistence was not changed.

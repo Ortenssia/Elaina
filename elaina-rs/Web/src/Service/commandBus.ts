@@ -1,3 +1,4 @@
+import type { TtsExportStatus } from "./tts";
 export interface MemoryJobsSnapshot {
   counts: { pending: number; failed: number; skipped: number };
   jobs: Array<{
@@ -2316,6 +2317,10 @@ export const commandBus = {
       "settings_read",
       { scope: "hit_zones" },
     ),
+
+  getTtsExport: () => dispatchProtocolPayload<TtsExportStatus | null>("runtime.elaina", "settings_read", { scope: "tts_export" }),
+  startTtsExport: (model: string) => dispatchProtocolPayload<TtsExportStatus>("runtime.elaina", "settings_write", { action: "start_tts_export", model }),
+  cancelTtsExport: (job_id: string) => dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", { action: "cancel_tts_export", job_id }),
 
   getTtsModels: () =>
     dispatchProtocolPayload<TtsModelCatalogEntry[]>(

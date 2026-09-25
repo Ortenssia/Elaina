@@ -44,6 +44,41 @@ hashes. Generated environments, graphs, audio and evidence remain local.
 
 ## Validate before enabling
 
+### Convert an additional installed weight
+
+In settings, select Style-Bert-VITS2 under the voice route and use **Convert to
+ONNX** below its weight selector. Choose an installed safetensors checkpoint and
+start conversion. The existing original venv and prepared shared ONNX environment
+are required; this action does not install dependencies or download assets.
+
+The runtime owns the background task, exposes phase progress and logs, and allows
+cancellation/retry. Closing settings leaves it running; exiting Elaina stops it.
+CPU graph optimization can take more than ten minutes, with a 30-minute job limit.
+Windows owns the actual worker and descendants through a kill-on-close Job Object;
+other platforms use the direct child interpreter with the pronunciation worker
+disabled. Windows is exercised end to end; Linux export is not yet validated.
+
+The worker stages a copy, calls the bundled FP32 exporter, checks the graph and
+finite nonzero CPU synthesis, then publishes a complete graph/data pair under
+`onnx-runtime/models`. Original weights and existing exports are preserved. A
+source-hash receipt accompanies each export. Failed/cancelled staging is reclaimed
+by the next export under an exclusive process lock. The HTTP catalog discovers
+completed exports without renumbering current model IDs. Select the new weight
+and use **Start and apply** to activate it; conversion does not change the route.
+
+For a manual export from the repository root:
+
+```powershell
+& $originalPython -u -B "$scripts/export_model.py" --engine-root $engine --model 'Elaina/Elaina_e350_s118424'
+```
+
+This is single-weight format conversion, not waveform-parity or performance
+acceptance. It does not update shared BERT assets or validation/profile markers.
+Additional weights use the baseline graph until separately validated for an
+optimized profile. The full acceptance procedure below remains applicable.
+
+### Runtime and waveform acceptance
+
 Use separate fresh processes for baseline and candidate. Run without `python -O`
 so the verification assertions remain active. These commands save WAVs and never
 play audio. PowerShell 7 writes the JSON log lines as UTF-8.

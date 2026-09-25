@@ -36,6 +36,7 @@ export type TtsModelCatalogEntry =
       models: string[];
       runtime?: "onnx" | "torch" | "unavailable";
       unavailable_models?: string[];
+      convertible_models?: string[];
       unavailable_reason?: string | null;
       supported_languages: string[];
       is_ready: boolean;
@@ -505,4 +506,14 @@ interface TtsProviderRuntimeStatus {
 export interface TtsProviderMatrixEntry {
   capability: TtsProviderCapability;
   status: TtsProviderRuntimeStatus;
+}
+
+export interface TtsExportStatus {
+  id: string;
+  model: string;
+  status: "running" | "finished" | "failed" | "cancelled";
+  phase: string;
+  message: string;
+  log_path: string;
+  log_tail: string;
 }

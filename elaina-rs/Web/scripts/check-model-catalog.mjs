@@ -19,6 +19,7 @@ function loader(overrides = {}) {
     const module = { exports: {} };
     cache.set(path, module);
     const output = ts.transpileModule(readFileSync(path, "utf8"), {
+      fileName: path,
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
     }).outputText;
     new Function("require", "module", "exports", output)((id) => {

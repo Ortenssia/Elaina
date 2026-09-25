@@ -8,6 +8,7 @@ from urllib.parse import unquote
 
 from runtime import OnnxVoice
 from runtime_mode import MODES
+from model_catalog import refresh_catalog
 
 
 def create_app(engine, mode=None, *, candidate_mode=False):
@@ -26,13 +27,7 @@ def create_app(engine, mode=None, *, candidate_mode=False):
     lock = threading.Lock()
     app = FastAPI(title="Elaina ONNX voice runtime")
     catalog = []
-    graph_root = voice.engine / "onnx-runtime/models"
-    for graph in sorted(graph_root.glob("*/*.onnx")):
-        identity = graph.relative_to(graph_root).with_suffix("").as_posix()
-        assets = voice.engine / "model_assets" / graph.parent.name
-        model = TTSModel(graph, assets / "config.json", assets / "style_vectors.npy",
-                         device="cuda", onnx_providers=voice.providers)
-        catalog.append((identity, model))
+    refresh_catalog(catalog, voice.engine, voice.providers, TTSModel)
     if not catalog:
         raise RuntimeError("No prepared ONNX voice exports; run prepare_assets.py")
 
@@ -98,11 +93,13 @@ def create_app(engine, mode=None, *, candidate_mode=False):
 
     @app.get("/models/info")
     def models_info():
-        return {str(index): {"config_path": str(model.config_path),
-                            "model_path": str(model.model_path), "device": "cuda",
-                            "spk2id": model.spk2id, "id2spk": model.id2spk,
-                            "style2id": model.style2id}
-                for index, (_, model) in enumerate(catalog)}
+        with lock:
+            refresh_catalog(catalog, voice.engine, voice.providers, TTSModel)
+            return {str(index): {"config_path": str(model.config_path),
+                                "model_path": str(model.model_path), "device": "cuda",
+                                "spk2id": model.spk2id, "id2spk": model.id2spk,
+                                "style2id": model.style2id}
+                    for index, (_, model) in enumerate(catalog)}
 
     @app.api_route("/voice", methods=["GET", "POST"])
     def synthesize(
@@ -117,7 +114,9 @@ def create_app(engine, mode=None, *, candidate_mode=False):
         style: str = DEFAULT_STYLE, style_weight: float = DEFAULT_STYLE_WEIGHT,
         reference_audio_path: str = None,
     ):
-        identity, metadata = resolve(model_name, model_id)
+        with lock:
+            refresh_catalog(catalog, voice.engine, voice.providers, TTSModel)
+            identity, metadata = resolve(model_name, model_id)
         if language != "JP":
             reject("JP-Extra model only supports JP", "language")
         if reference_audio_path:

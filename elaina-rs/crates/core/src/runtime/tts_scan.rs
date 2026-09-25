@@ -10,6 +10,7 @@ pub enum TtsModelCatalogEntry {
         models: Vec<String>,
         runtime: String,
         unavailable_models: Vec<String>,
+        convertible_models: Vec<String>,
         unavailable_reason: Option<String>,
         supported_languages: Vec<String>,
         is_ready: bool,
@@ -32,15 +33,22 @@ impl super::AppRuntime {
         let root = get_project_root();
 
         // 1. Style-Bert-VITS2-JPEXTRA
-        let (runtime, models, unavailable_models, unavailable_reason) =
+        let (runtime, models, unavailable_models, convertible_models, unavailable_reason) =
             match crate::infra::providers::local_tts::style_bert_catalog::inventory(&root) {
                 Ok(catalog) => (
                     catalog.runtime.to_string(),
                     catalog.models,
                     catalog.unavailable_models,
+                    catalog.convertible_models,
                     None,
                 ),
-                Err(error) => ("unavailable".to_string(), vec![], vec![], Some(error)),
+                Err(error) => (
+                    "unavailable".to_string(),
+                    vec![],
+                    vec![],
+                    vec![],
+                    Some(error),
+                ),
             };
         entries.push(TtsModelCatalogEntry::StyleBert {
             provider: "style-bert-vits2-jpextra".to_string(),
@@ -48,6 +56,7 @@ impl super::AppRuntime {
             models,
             runtime,
             unavailable_models,
+            convertible_models,
             unavailable_reason,
             supported_languages: vec!["ja".to_string()],
         });

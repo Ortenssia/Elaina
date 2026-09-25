@@ -347,6 +347,25 @@ Current important `settings_read` scopes:
 | `coding_agent_sessions` | Coding-agent session list snapshot with optional `limit` and `include_archived`. |
 | `coding_agent_session` | One coding-agent session snapshot by `id`, including status, adapter, worktree metadata, log tail, terminal cause, and approval state when available. |
 | `model_catalog` | Persisted provider model catalog: per provider host, refresh status, `fetched_at`, `last_error`, and the model list with source, capability list, and capability confidence. |
+| `tts_models` | Local voice inventory; Style-Bert includes selectable `models`, backend `runtime`, `unavailable_models`, and safetensors-only `convertible_models`. |
+| `tts_export` | Current runtime-owned weight export or `null`; includes job `id`, `model`, `status`, `phase`, `message`, `log_path`, and an 8 KiB `log_tail`. |
+
+Local weight export uses `settings_write` actions `start_tts_export { model }`
+and `cancel_tts_export { job_id }`, restricted to source `ui.frontend`. The start
+command returns its job immediately; it does not keep the settings request open.
+Only one export runs at a time. A model identity is an installed
+`directory/checkpoint` safetensors weight, never an arbitrary file or executable.
+
+Job progress uses `ObjectEvent` with source `runtime.elaina`, target `ui.frontend`,
+kind `state_changed`, schema `elaina.tts.export` version `1.0`, and payload `job`.
+Correlation is the job ID; causation is the start command ID. Events progress
+through `started`, `delta`, then one `finished`, `failed`, or `cancelled` terminal.
+The job's own `status` is `running` until the process exits and publication is
+checked, even if its final progress phase says `finished`. Settings close/reopen
+does not cancel the job; app shutdown does. Completion refreshes inventory without
+changing the active voice route. A cancellation received after a complete publish
+reports `finished`. Job snapshots last for the runtime lifetime; log files and
+complete exports survive restart.
 
 The `life_state` read includes an optional `offline_travel_bridge` with
 `last_observed_at`, `resumed_at`, `scene`, and an optional `story` outline

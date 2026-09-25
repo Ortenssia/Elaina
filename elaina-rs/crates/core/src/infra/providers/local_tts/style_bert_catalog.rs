@@ -5,6 +5,7 @@ pub struct StyleBertInventory {
     pub runtime: &'static str,
     pub models: Vec<String>,
     pub unavailable_models: Vec<String>,
+    pub convertible_models: Vec<String>,
 }
 
 pub fn inventory(root: &Path) -> Result<StyleBertInventory, String> {
@@ -50,11 +51,13 @@ fn scan_weights(engine: &Path, onnx: bool) -> StyleBertInventory {
         models
     };
     let torch_models = scan(&assets, false);
-    let models = if onnx {
-        scan(&engine.join("onnx-runtime/models"), true)
-    } else {
-        torch_models.clone()
-    };
+    let exported = scan(&engine.join("onnx-runtime/models"), true);
+    let convertible_models = torch_models
+        .iter()
+        .filter(|m| !exported.contains(m) && assets.join(format!("{m}.safetensors")).is_file())
+        .cloned()
+        .collect();
+    let models = if onnx { exported } else { torch_models.clone() };
     let unavailable_models = if onnx {
         torch_models
             .into_iter()
@@ -67,6 +70,7 @@ fn scan_weights(engine: &Path, onnx: bool) -> StyleBertInventory {
         runtime: if onnx { "onnx" } else { "torch" },
         models,
         unavailable_models,
+        convertible_models,
     }
 }
 
@@ -122,6 +126,7 @@ mod tests {
         let onnx = scan_weights(&root, true);
         assert_eq!(onnx.models, ["Elaina/ready"]);
         assert_eq!(onnx.unavailable_models, ["Elaina/unexported"]);
+        assert_eq!(onnx.convertible_models, ["Elaina/unexported"]);
         assert!(onnx.validate_model("Elaina/ready").is_ok());
         assert!(onnx
             .validate_model("Elaina/unexported")
@@ -131,6 +136,13 @@ mod tests {
         let torch = scan_weights(&root, false);
         assert_eq!(torch.models, ["Elaina/ready", "Elaina/unexported"]);
         assert!(torch.validate_model("Elaina/unexported").is_ok());
+        assert_eq!(torch.convertible_models, ["Elaina/unexported"]);
+        write("onnx-runtime/models/Elaina/unexported.onnx");
+        write("onnx-runtime/models/Elaina/unexported.onnx.data");
+        assert!(scan_weights(&root, true).convertible_models.is_empty());
+        assert!(scan_weights(&root, true)
+            .validate_model("Elaina/unexported")
+            .is_ok());
         std::fs::remove_file(root.join("model_assets/Elaina/config.json")).unwrap();
         assert!(scan_weights(&root, true).models.is_empty());
         std::fs::remove_dir_all(root).unwrap();

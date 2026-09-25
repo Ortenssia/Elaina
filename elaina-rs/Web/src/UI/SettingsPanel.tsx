@@ -272,6 +272,7 @@ function renderTabContent(
           onCommitManualModel={models.commitManualModel}
           catalogEntryFor={models.catalogEntryFor}
           getTtsCatalogEntry={models.getTtsCatalogEntry}
+          onTtsCatalogChange={models.mergeTtsCatalog}
           onActivateTtsProvider={tts.activateTtsProvider}
           navigationProps={navigationProps}
         />

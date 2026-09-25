@@ -1,4 +1,5 @@
 import React from "react";
+import { TtsExportPanel } from "./TtsExportPanel";
 import { ProviderApiField } from "./ProviderApiField";
 import { providerApiInfo } from "../../Service/settings/providerApiTypes";
 import { budgetErrors } from "../../Service/settings/budgetSettings";
@@ -66,6 +67,7 @@ interface SettingsTabGeneralProps {
   getTtsCatalogEntry: (provider: string) => import("../../Service/tts").TtsModelCatalogEntry | undefined;
   onActivateTtsProvider: (provider: string, model: string, language: string) => void;
   ttsActivationState: TtsActivationState | null;
+  onTtsCatalogChange?: (entries: TtsModelCatalogEntry[]) => void;
   navigationProps: ReturnType<typeof useNavigationConfig>;
 }
 
@@ -270,6 +272,7 @@ interface RouteCardProps {
   onVoiceLanguageChange?: (language: string) => void;
   isActiveTtsRoute?: boolean;
   ttsCatalogEntry?: TtsModelCatalogEntry;
+  onTtsCatalogChange?: (entries: TtsModelCatalogEntry[]) => void;
 }
 
 const LANGUAGE_LABELS: Record<string, string> = {
@@ -295,6 +298,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
   onVoiceLanguageChange,
   isActiveTtsRoute = false,
   ttsCatalogEntry,
+  onTtsCatalogChange,
 }) => {
   const activationBusy = Boolean(
     ttsActivationState && !TERMINAL_ACTIVATION_PHASES.has(ttsActivationState.phase),
@@ -369,6 +373,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
           {!weightAvailable && <span className="mt-1 block text-[10px] text-amber-200">{styleCatalog?.unavailable_reason || "请先选择当前后端可用的权重，再启动并应用。"}</span>}
           {styleCatalog?.runtime === "onnx" && Boolean(styleCatalog.unavailable_models?.length) && <span className="mt-1 block text-[10px] text-[var(--elaina-text-muted)]">灰色权重尚未导出为 ONNX，当前后端无法加载。</span>}
         </label>}
+        {styleCatalog && <TtsExportPanel catalog={styleCatalog} selectedModel={route.model} onCatalogChange={onTtsCatalogChange} />}
         {routeKey === "tts_primary" && providerCap && (
           <label className="col-span-full min-w-0 mt-1 block">
             <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
@@ -645,6 +650,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   onActivateTtsProvider,
   ttsActivationState,
   navigationProps,
+  onTtsCatalogChange,
 }) => {
   const [preferenceView, setPreferenceView] = React.useState<"budgets" | "interaction" | "window">("budgets");
   const [ttsDraft, setTtsDraft] = React.useState<ModelRoute>({
@@ -962,6 +968,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                           route={route}
                           modelGroups={onRouteModelGroups(key)}
                           ttsCatalogEntry={catalogEntry}
+                          onTtsCatalogChange={onTtsCatalogChange}
                           syncing={syncingAll || Object.values(syncingState).some(Boolean)}
                           onSync={onSyncAllProviders}
                           onUpdateRoute={key === "tts_primary" ? updateTtsDraft : onUpdateRoute}

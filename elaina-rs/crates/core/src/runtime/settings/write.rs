@@ -21,6 +21,10 @@ impl super::super::AppRuntime {
             validate_mobile_settings_write_action(action)?;
         }
 
+        if matches!(action, "start_tts_export" | "cancel_tts_export") {
+            return self.dispatch_tts_export(action, command);
+        }
+
         // Delegate to domain scope files in priority order.
         if let Some(result) = self.dispatch_activity_write(action, command).await {
             return result;

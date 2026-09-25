@@ -14,6 +14,10 @@ impl super::super::AppRuntime {
     ) -> Result<serde_json::Value> {
         let scope = payload_str(command, "scope")?;
 
+        if scope == "tts_export" {
+            return serde_json::to_value(self.tts_exports.snapshot()).map_err(AppError::from);
+        }
+
         // Delegate to domain scope files in priority order.
         if let Some(result) = self.dispatch_platform_compatibility_read(scope, command) {
             return result;

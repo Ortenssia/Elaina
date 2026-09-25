@@ -1,6 +1,8 @@
 //! Managed local speech engines: provider transport and supporting adapters.
 
 pub mod assets;
+pub mod export_job;
+mod export_process;
 pub mod connection;
 pub mod gpt_sovits;
 pub mod identity;
