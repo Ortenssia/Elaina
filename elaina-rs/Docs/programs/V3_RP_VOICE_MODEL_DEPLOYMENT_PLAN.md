@@ -1,5 +1,51 @@
 # V3-RP Final Voice Deployment
 
+## Follow-up: Comma and question-mark format audit
+
+Status: Complete (2026-09-26). The user confirms the main ellipsis artifact
+is gone, but reports remaining issues at commas and question marks.
+
+Scope: evidence-only comparison of character forms and punctuation behavior
+using the same deployed model and deterministic settings. Compare Japanese,
+full-width and ASCII commas, and full-width/ASCII question marks. Record actual
+normalized text, phones, tones, word-to-phone alignment and WAV equivalence.
+Then provide separate comma-removal and question-to-period/removal variants of
+the exact fourth beat to isolate acoustic effects without changing the model.
+
+Affected surfaces: this record and local listening/evidence artifacts only.
+Do not remove ordinary punctuation from production dialogue based solely on
+vocabulary membership or waveform checks. Preserve the accepted ellipsis fix.
+Use root-derived paths; Windows ONNX execution with portable artifact scripts.
+
+Verification: execute the deployed frontend and synthesizer, compare deterministic
+WAVs byte for byte, check finite nonempty output, and retain all original audio.
+Startup sync: not applicable to this evidence-only follow-up; prior verified
+Debug deployment remains current. Risk: punctuation removal changes semantics
+and prosody; subjective comparison is needed before any further production fix.
+
+Commit name: `docs(tts): record comma and question-mark audio comparison`.
+
+Results: the deployed RP frontend produced identical normalized text, phones,
+tones and word-to-phone alignment for Japanese, full-width and ASCII commas,
+and full-width/ASCII question marks in the fourth beat. Deterministic synthesis
+also produced byte-identical WAVs for all three character-form variants, matching
+the accepted ellipsis-repaired fourth WAV exactly. Changing character width alone
+cannot improve this reported sample.
+
+Five distinct listening options now appear at the top of the same punctuation
+page: unchanged ordinary punctuation, commas removed, question mark replaced by
+a period, question mark removed, and commas removed with question-to-period.
+All generated valid finite nonempty 44.1 kHz audio. Only text varies; weights and
+settings are unchanged. The direct process exited normally without a persistent
+server. Evidence: `2026-09-26-tts-punctuation/marks-comparison.json` and its script,
+log and WAV files under `Voice/Artifacts/sbv2-rp`.
+
+Remaining risk: these variants do not establish subjective superiority. Removing
+the question mark also removes a sentence boundary in this frontend; replacing
+it with a period changes question prosody. Production ordinary punctuation is
+therefore unchanged pending listening evidence. No runtime/build/Startup changes
+were made in this follow-up, and no new execution blocker was encountered.
+
 ## Follow-up: Decorative punctuation in spoken dialogue
 
 Status: Complete (2026-09-26), requested after the user identified a metallic
