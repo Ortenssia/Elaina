@@ -3,6 +3,41 @@ import json
 from pathlib import Path
 
 _jtalk = None
+_user_dictionaries = {}
+
+
+def prepare_user_dictionary(engine):
+    """Compile immutable content versions; never replace another process's mmap."""
+    import hashlib
+    import sys
+    from importlib.metadata import version
+    from filelock import FileLock
+    from style_bert_vits2.nlp.japanese import user_dict, pyopenjtalk_worker
+
+    engine = Path(engine).resolve()
+    if engine in _user_dictionaries:
+        return _user_dictionaries[engine]
+    default = engine / "dict_data/default.csv"
+    source = engine / "dict_data/user_dict.json"
+    if not default.is_file():
+        raise RuntimeError("Default pronunciation dictionary is missing")
+    digest = hashlib.sha256(default.read_bytes())
+    digest.update(source.read_bytes() if source.is_file() else b"{}")
+    digest.update((version("pyopenjtalk-plus") + sys.platform).encode())
+    base = engine / "onnx-runtime/dictionary/sys.dic"
+    if base.is_file():
+        stat = base.stat()
+        digest.update(f"{stat.st_size}:{stat.st_mtime_ns}".encode())
+    destination = engine / "onnx-runtime/user-dictionaries" / (digest.hexdigest() + ".dic")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(destination) + ".lock", timeout=30):
+        if not destination.is_file():
+            user_dict.update_dict(default_dict_path=default, user_dict_path=source,
+                                  compiled_dict_path=destination)
+        else:
+            pyopenjtalk_worker.update_global_jtalk_with_user_dict(str(destination))
+    _user_dictionaries[engine] = destination
+    return destination
 
 
 def is_rp(config):
@@ -33,7 +68,7 @@ def prepare_dictionary(engine):
         dictionary = engine / "rp-runtime/dictionary"
         if not (dictionary / "sys.dic").is_file():
             raise RuntimeError("The RP training dictionary is missing")
-        user = engine / "dict_data/user.dic"
+        user = prepare_user_dictionary(engine)
         _jtalk = pyopenjtalk.OpenJTalk(dn_mecab=str(dictionary).encode("utf-8"),
             userdic=str(user).encode("utf-8") if user.is_file() else b"")
         # The legacy worker retains its own original dictionary instance.

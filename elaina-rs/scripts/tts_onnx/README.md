@@ -4,14 +4,16 @@ This adapter runs the existing Japanese Style-Bert-VITS2 exports on CUDA without
 importing PyTorch. Original weights, precision (FP32), voice controls and the
 original Python environment are retained. No renderer or clothing settings change.
 Model weights are externalized into ONNX data files to avoid embedding their
-large protobuf payloads in the inference process. The default balanced mode uses
-the DEFAULT convolution algorithm and `cudnn_conv_use_max_workspace=0`.
+large protobuf payloads in the inference process. Legacy balanced sessions use
+the DEFAULT convolution algorithm and `cudnn_conv_use_max_workspace=0`; the RP
+profile below uses its independently validated session settings.
 
 The default model is `Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400`;
 `Elaina/Elaina_e100_s41000` remains available for comparison. The adapter exposes
 `/health`, `/models/info` and the application's GET/POST `/voice` query contract.
-Only prepared exports appear in its catalog. Unexported models, non-Japanese
-speech and reference-audio style extraction require the original runtime. CUDA
+Only prepared exports appear in its catalog. The deployed JP-Extra models support
+Japanese synthesis. Reference-audio conditioning uses the accepted offline
+WeSpeaker ONNX encoder; unexported acoustic weights need an export first. CUDA
 initialization failure is explicit; CPU shape operations are allowed, but a
 CPU-only session is rejected. Windows CUDA DLL discovery changes only the child
 process environment. Linux has path/platform support but is not validated here.
@@ -49,7 +51,48 @@ voice. Both must reference the same installed identity. Remove the RP marker
 and restore the legacy default to roll back.
 
 `launch_webui.py` hosts the original official UI with a model-aware factory,
-so retained legacy and RP checkpoints use their respective implementations.
+so retained legacy and RP checkpoints use their respective implementations in a
+separate Torch research environment. The installed daily entry point is the
+official synthesis UI mounted at `http://127.0.0.1:5000/ui/`: it shares the API's
+resident ONNX model, tokenizer, dictionary and reference cache. Selecting another
+model through either interface still leaves only one acoustic checkpoint resident.
+Null-model weight merging requires a separate export and is hidden in this UI.
+
+### Unified startup and reference audio
+
+The application and `tts_service_launcher` resolve the same Rust service manifest.
+Both `Startup/WebUI/10_Style_Bert_VITS2_WebUI.bat` and
+`11_Style_Bert_VITS2_API_Server.bat` use that launcher. If Elaina already owns the
+service, open `/ui/` directly; the manual launcher refuses to take over an occupied
+port. Ctrl+C stops the service owned by the manual launcher. This port replaces
+the separate temporary WSL WebUI on 7860; the listening comparison remains on 7861.
+
+After a Windows Debug build of `tts_service_launcher`, run
+`python elaina-rs/scripts/tts_onnx/deploy_startup.py --project-root .` from the root
+to synchronize its executable and batch entry points. Set local deployment
+`rp-deployment.json.webui_enabled` to true to mount the UI. The validated UI
+dependency set is Gradio 4.44.1, gradio-client 1.3.0, FastAPI 0.115.6 and
+Pydantic 2.10.6; newer Pydantic schemas are incompatible with this upstream UI.
+
+`reference_audio_path` accepts a readable local WAV/FLAC or another libsndfile
+format, 0.1–30 seconds, up to 32 MiB and eight channels. Common sample rates from
+8–96 kHz are supported. Invalid, silent or missing references return HTTP 422.
+The encoder uses the original 16-kHz mono frontend, 80-bin centered Kaldi fbank,
+and a validated FP32 ResNet34-LM graph. Its small CPU ONNX session is loaded only
+on demand; acoustic/BERT synthesis remains on CUDA. The bounded in-memory cache
+holds 16 embeddings keyed by file contents, so replacing a file invalidates its
+entry without leaving stale emotion vectors. No Torch import or network download
+is required for reference synthesis.
+
+`export_style_encoder.py` exports the local original pyannote checkpoint.
+`verify_style_encoder.py` compares original and ONNX embeddings in separate
+environments, including stereo and resampling cases, before marking its manifest
+accepted. Place the accepted graph/manifest under `onnx-runtime/reference`.
+`kaldi-native-fbank==1.22.3` supplies the compatible feature frontend.
+
+User pronunciation dictionaries compile to immutable content versions under
+`onnx-runtime/user-dictionaries`, avoiding replacement of a dictionary mapped by
+another process. Source changes take effect on the next service start.
 
 ## Prepare
 

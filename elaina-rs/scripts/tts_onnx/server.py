@@ -11,7 +11,7 @@ from runtime_mode import MODES
 from model_catalog import refresh_catalog
 
 
-def create_app(engine, mode=None, *, candidate_mode=False, default_model=None):
+def create_app(engine, mode=None, *, candidate_mode=False, default_model=None, webui=False):
     from fastapi import FastAPI, HTTPException, Query
     from fastapi.responses import Response
     from scipy.io import wavfile
@@ -47,6 +47,7 @@ def create_app(engine, mode=None, *, candidate_mode=False, default_model=None):
     if sample_rate != 44100 or warmup_audio.size == 0:
         raise RuntimeError("ONNX voice warm-up did not produce audio")
     startup_seconds = time.perf_counter() - startup_started
+    webui_seconds = 0.0
     print(
         f"ONNX voice ready: model={selected_default} "
         f"acoustic_load={acoustic_load_seconds:.2f}s "
@@ -89,7 +90,9 @@ def create_app(engine, mode=None, *, candidate_mode=False, default_model=None):
                 "acoustic_load_seconds": round(acoustic_load_seconds, 3),
                 "first_inference_seconds": round(warmup_seconds, 3),
                 "startup_seconds": round(startup_seconds, 3),
+                "webui_setup_seconds": round(webui_seconds, 3),
                 "torch_imported": "torch" in sys.modules,
+                "reference_audio": voice.reference.status(),
                 "memory": {key: getattr(usage, key) for key in
                            ("rss", "peak_wset", "private", "peak_pagefile") if hasattr(usage, key)}}
 
@@ -121,8 +124,6 @@ def create_app(engine, mode=None, *, candidate_mode=False, default_model=None):
             identity, metadata = resolve(model_name, model_id)
         if language != "JP":
             reject("JP-Extra model only supports JP", "language")
-        if reference_audio_path:
-            reject("Reference-audio style extraction requires the PyTorch runtime", "reference_audio_path")
         if speaker_name is not None:
             if speaker_name not in metadata.spk2id:
                 reject(f"speaker_name={speaker_name} not found", "speaker_name")
@@ -134,8 +135,16 @@ def create_app(engine, mode=None, *, candidate_mode=False, default_model=None):
         if length <= 0 or split_interval < 0 or not 0 <= sdp_ratio <= 1:
             reject("Invalid synthesis timing controls", "length")
         with lock:
+            if reference_audio_path:
+                try:
+                    voice.reference.extract(reference_audio_path)
+                except ValueError as error:
+                    reject(str(error), "reference_audio_path")
+                except RuntimeError as error:
+                    raise HTTPException(503, detail=str(error)) from error
             sr, audio = voice.infer(
                 identity, unquote(text, encoding=encoding), language=language,
+                reference_audio_path=reference_audio_path,
                 speaker_id=speaker_id, sdp_ratio=sdp_ratio, noise=noise,
                 noise_w=noisew, length=length, line_split=auto_split,
                 split_interval=split_interval, assist_text=assist_text,
@@ -146,11 +155,18 @@ def create_app(engine, mode=None, *, candidate_mode=False, default_model=None):
         wavfile.write(stream, sr, audio)
         return Response(content=stream.getvalue(), media_type="audio/wav")
 
+    if webui:
+        from webui import mount_webui
+        webui_started = time.perf_counter()
+        app = mount_webui(app, voice, lock, selected_default)
+        webui_seconds = time.perf_counter() - webui_started
+        startup_seconds = time.perf_counter() - startup_started
     return app
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--webui", action="store_true", help="Serve the official synthesis UI at /ui/")
     parser.add_argument("--engine-root", type=Path, required=True)
     parser.add_argument("--port", type=int, default=5000)
     parser.add_argument("--default-model", help="Explicit prewarm identity for isolated verification")
@@ -164,7 +180,7 @@ def main():
     configure(args.engine_root)
     import uvicorn
     uvicorn.run(create_app(args.engine_root, args.mode, candidate_mode=args.candidate_mode,
-                          default_model=args.default_model), host="127.0.0.1", port=args.port,
+                          default_model=args.default_model, webui=args.webui), host="127.0.0.1", port=args.port,
                 log_level="info", access_log=False)
 
 

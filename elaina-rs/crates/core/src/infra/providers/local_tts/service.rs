@@ -237,7 +237,7 @@ pub(super) fn style_bert_onnx_command(
         && runtime_dir.join("bert/model_fp16.onnx").is_file()
         && runtime_dir.join("bert/model_fp16.onnx.data").is_file();
     if !ready {
-        if mode == "onnx" {
+        if mode == "onnx" || rp_enabled {
             return Err("ONNX voice runtime is not prepared and peak-RAM validated; run its setup/validation or select torch".into());
         }
         return Ok(None);
@@ -310,12 +310,6 @@ pub fn get_manifest(
     }
 
     let mut python_path = get_python_executable(&spec.env_type, &engine_dir, &project_root);
-    if !python_path.exists() {
-        return Err(format!(
-            "Python executable not found at: {}",
-            python_path.display()
-        ));
-    }
 
     // Assemble PYTHONPATH
     let mut python_paths = Vec::new();
@@ -365,11 +359,27 @@ pub fn get_manifest(
             python_path = onnx_python;
             args = onnx_args;
             args.extend(["--port".to_string(), spec.port.to_string()]);
+            let webui_enabled = std::fs::read(engine_dir.join("onnx-runtime/rp-deployment.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .is_some_and(|record| {
+                    record.get("webui_enabled").and_then(|v| v.as_bool()) == Some(true)
+                });
+            if webui_enabled {
+                args.push("--webui".into());
+            }
             tracing::info!("Using validated ONNX CUDA voice runtime (FP32)");
         }
     } else if spec.id == "gpt-sovits-v2proplus" {
         let mode = std::env::var("ELAINA_GPT_SOVITS_RUNTIME").unwrap_or_else(|_| "auto".into());
         args = gpt_sovits_command(&project_root, &engine_dir, &mode, args)?;
+    }
+
+    if !python_path.is_file() {
+        return Err(format!(
+            "Python executable not found at: {}",
+            python_path.display()
+        ));
     }
 
     Ok(crate::infra::supervisor::ExternalServiceManifest {

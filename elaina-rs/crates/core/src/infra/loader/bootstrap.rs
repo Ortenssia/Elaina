@@ -202,14 +202,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         event_bus.clone(),
     ));
     tts_service.start_idle_reaper();
-    if config.companion.prewarm_tts {
-        let warm_tts = tts_service.clone();
-        tokio::spawn(async move {
-            if let Err(error) = warm_tts.prewarm_selected_provider().await {
-                tracing::warn!("TTS prewarm degraded: {error}");
-            }
-        });
-    }
     let asr_service = Arc::new(AsrService::new_shared(shared_config.clone()));
     let interactive_voice = Arc::new(InteractiveVoiceCapability::new_shared(
         shared_config.clone(),
@@ -463,6 +455,17 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
 
     for provider in build_provider_catalog(&config) {
         registry.register_provider(provider)?;
+    }
+
+    // Prewarm performs synthesis through the registry, even if the HTTP service
+    // is already online. Start it only after every provider is registered.
+    if config.companion.prewarm_tts {
+        let warm_tts = tts_service.clone();
+        tokio::spawn(async move {
+            if let Err(error) = warm_tts.prewarm_selected_provider().await {
+                tracing::warn!("TTS prewarm degraded: {error}");
+            }
+        });
     }
 
     let dialogue_engine = Arc::new(DialogueEngine::spawn(

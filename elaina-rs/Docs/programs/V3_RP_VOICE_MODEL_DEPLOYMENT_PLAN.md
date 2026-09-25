@@ -1,5 +1,94 @@
 # V3-RP Final Voice Deployment
 
+## Follow-up: Inference entry points, reference audio and readiness
+
+Status: Complete (2026-09-26), explicitly requested by the user.
+
+Scope: finish the deployed SBV inference system. Unify the manual API and WebUI
+launchers with the installed RP-aware runtime; start application prewarming only
+after provider registration; support reference-audio conditioning through the
+same validated acoustic ONNX model. Investigate cold-start work and retain only
+changes with measured benefit and unchanged waveform behavior.
+
+Implementation and compatibility: use project-relative launch paths and explicit
+Windows/POSIX interpreter selection. Preserve old-model compatibility, configured
+model identity, GPU synthesis and existing user changes. Reuse the exact training
+style encoder and its frontend; validate reference embeddings against the Torch
+implementation before activation. Keep inference offline and cache repeated
+reference extraction with bounded lifetime/storage. Surface missing assets and
+invalid references explicitly rather than silently changing the voice.
+
+Verification: exercise the real manual launch command, HTTP reference-audio and
+default-model synthesis, model switching, invalid references, and the official
+WebUI. Check provider bootstrap after registration, build Windows Debug and run
+the application-native provider harness. Measure cold load and warm synthesis
+separately on the deployed RTX 4070 Laptop. Synchronize the verified Debug binary
+to repository Startup, preserve evidence, and commit only scoped changes.
+
+Rollback/risks: retain the accepted acoustic graph and prior runtime configuration.
+Any encoder export or startup cache must match source hashes and runtime options;
+reject numerical or latency regressions. Do not stop unrelated app/service
+processes. Record remaining cold-start costs honestly if the accepted graph cannot
+be made faster without changing its outputs.
+
+Results (evidence: Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure):
+
+- The project and both manual Startup batch files now use the same Rust service
+  manifest. The official synthesis UI is mounted at `http://127.0.0.1:5000/ui/`
+  and shares the API's single acoustic model and reference cache. The temporary
+  separate WSL UI was stopped. The comparison on 7861 remains available.
+- Provider registration now precedes the asynchronous prewarm task. The rebuilt
+  Windows provider harness logged successful warm-up and selected final-model
+  synthesis with no missing-catalog warning or fallback-engine request.
+- The exact WeSpeaker checkpoint (SHA-256
+  `366edf44f4c80889a3eb7a9d7bdf02c4aede3127f7dd15e274dcdb826b143c56`)
+  was exported with its original centered Kaldi frontend. Eleven embedding
+  comparisons, including stereo and resampling, passed (maximum relative L2
+  error 0.00001501). Six reference-conditioned waveform pairs had identical
+  sample counts and SNR at least 69.64 dB against original pyannote vectors.
+  The CPU reference encoder loads on demand; acoustic/BERT synthesis stays on
+  CUDA, with no Torch import. File-content caching is bounded to 16 vectors.
+- Actual batch-launched HTTP reference synthesis measured 0.968 s first use,
+  0.233 s repeated reference and 0.375 s neutral. Repeated deterministic audio
+  was identical; reference conditioning changed the neutral result. Invalid
+  references returned 422. The official Gradio API separately synthesized
+  neutral and uploaded-reference audio in 0.401 and 0.551 s.
+- Concurrent old-UI/new-service startup initially failed because Windows would
+  not replace the mapped user dictionary. Immutable content-keyed dictionary
+  versions now avoid that conflict and skip redundant compilation.
+- Gradio 4.44.1 failed API-schema generation with Pydantic 2.13.4. The deployment
+  now uses the same tested UI combination as the research UI: Pydantic 2.10.6,
+  FastAPI 0.115.6 and Gradio 4.44.1. The complete runtime passes `uv pip check`.
+- Cold manual readiness measured 35.55 s including Python/process startup and
+  the WebUI; the reported service initialization was 32.84 s, including 7.18 s
+  UI setup, 17.65 s acoustic load and 1.53 s initial GPU inference. These are
+  load costs; the warm synthesis measurements above exclude them.
+- An ORT-native serialization experiment preserved all nine deterministic WAVs
+  and reduced measured load from 31.43 to 23.58 s, but increased peak working
+  set from 1357.62 to 2973.02 MiB. It was rejected; generated cache graphs were
+  removed and measurements retained. Accepted acoustic weights/graphs remain
+  unchanged. Cold loading remains a measured limitation, not a claimed fix.
+- Windows Debug build passed. Fourteen focused Rust tests, twenty existing
+  Python adapter/rewrite tests and three reference-cache/input tests passed.
+  The new minimal production environment lacks the `onnx` graph-authoring
+  package; graph-authoring tests ran in the existing authoring environment.
+
+Startup sync: the verified Debug executable was copied to repository Startup,
+SHA-256 `4b83c72f4cff8abc060ead08d6ec9976c4a9525e6b007ae14ded6ace5970c5ac`.
+The new manual launcher was also synchronized, SHA-256
+`5ab6d5dfcaa9d03e9d7a12f229dc37c2b44aa5bd137b4b8abbf5ae07cb687a71`.
+Release was not rebuilt. Only task-owned verification processes are stopped.
+
+Engine dependency-lock commit: `e9839ca` (`chore: pin unified ONNX voice UI and
+reference dependencies`). Project integration commit name:
+`fix(tts): unify voice startup and enable ONNX reference conditioning`.
+The actual batch launcher completed its bounded run and shut down cleanly with
+exit code 0. A later model-switch probe overlapped that planned shutdown and was
+interrupted. The fresh owned run passed legacy-100 synthesis, switching back to
+the configured final model through a request without a model override, and
+Torch-free operation. Test services are stopped after verification so the next
+normal application launch owns its service lifecycle.
+
 ## Scope
 
 The user requests updating the existing Style-Bert v2 installation to use the

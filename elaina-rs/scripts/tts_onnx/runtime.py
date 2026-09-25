@@ -84,6 +84,7 @@ def configure(engine):
     os.environ["USE_TORCH"] = "0"
     os.environ["USE_TF"] = "0"
     os.environ["USE_FLAX"] = "0"
+    os.environ["GRADIO_ANALYTICS_ENABLED"] = "False"
     dictionary = engine / "onnx-runtime/dictionary"
     if not dictionary.is_dir():
         raise RuntimeError("Offline pronunciation dictionary missing; run setup_runtime.py")
@@ -148,14 +149,16 @@ def acoustic_session(graph, options, providers, retain_arena=False):
 class OnnxVoice:
     def __init__(self, engine, mode=None, *, candidate_mode=False):
         self.engine = configure(engine)
+        from reference_audio import ReferenceEncoder
+        self.reference = ReferenceEncoder(self.engine)
         self.requested_mode = requested_mode(self.engine, mode)
         self.candidate_mode = candidate_mode
         self.providers = cuda_providers()
         from style_bert_vits2.constants import Languages
         from style_bert_vits2.nlp import onnx_bert_models
-        from style_bert_vits2.nlp.japanese.user_dict import update_dict
+        from rp_adapter import prepare_user_dictionary
 
-        update_dict()
+        prepare_user_dictionary(self.engine)
         onnx_bert_models.load_tokenizer(
             Languages.JP, str(self.engine / "bert/deberta-v2-large-japanese-char-wwm")
         )
@@ -232,6 +235,7 @@ class OnnxVoice:
                     cudnn_conv_use_max_workspace="1")) for name, settings in providers]
         model = model_factory(graph, assets / "config.json", assets / "style_vectors.npy",
                          device="cuda", onnx_providers=providers)
+        model.style_vector_inference = self.reference.extract
         if profile in LATENCY_PROFILES:
             # Aggressive Conv fusions regressed the RP graph on deployed cuDNN.
             options = optimized_session_options(profile, rp=rp)
