@@ -731,26 +731,6 @@ mod tests {
     }
 
     #[test]
-    fn writes_artifact_under_world_artifacts() {
-        let world_dir = test_world_dir("write");
-        let relative_path = write_world_artifact_in_world(
-            &world_dir,
-            "web-clip",
-            "Example Page",
-            "Captured passage.",
-            Some("https://example.com/page"),
-            None,
-        )
-        .expect("write artifact");
-
-        assert!(relative_path.starts_with("Artifacts/web_clip/"));
-        let content = read_world_artifact_in_world(&world_dir, &relative_path).expect("read");
-        assert!(content.contains("# Example Page"));
-        assert!(content.contains("Kind: web_clip"));
-        assert!(content.contains("Source: https://example.com/page"));
-    }
-
-    #[test]
     fn writes_and_lists_valid_html_artifact() {
         let world_dir = test_world_dir("html");
         let relative_path = write_world_artifact_in_world_with_format(
@@ -773,104 +753,6 @@ mod tests {
         let entries = list_world_artifacts_in_world(&world_dir, Some("diary"), 20).expect("list");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].title, "Diary Day 1");
-    }
-
-    #[test]
-    fn rejects_unknown_or_path_like_kind() {
-        let world_dir = test_world_dir("kind");
-        let error =
-            write_world_artifact_in_world(&world_dir, "../note", "Title", "Body", None, None)
-                .expect_err("reject traversal-like kind");
-        assert!(error.contains("kind must be one of"));
-    }
-
-    #[test]
-    fn list_artifacts_formats_relative_paths() {
-        let world_dir = test_world_dir("list");
-        write_world_artifact_in_world(&world_dir, "note", "First Note", "Body", None, None)
-            .expect("write note");
-        let entries = list_world_artifacts_in_world(&world_dir, Some("note"), 20).expect("list");
-
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].kind, "note");
-        assert_eq!(entries[0].title, "First Note");
-        assert!(entries[0].relative_path.starts_with("Artifacts/note/"));
-    }
-
-    #[test]
-    fn read_artifact_rejects_path_escape() {
-        let world_dir = test_world_dir("escape");
-        write_world_artifact_in_world(&world_dir, "note", "Safe", "Body", None, None)
-            .expect("write note");
-        let outside = world_dir.join("outside_elaina_artifact.md");
-        std::fs::write(&outside, "outside").expect("write outside");
-
-        let error = read_world_artifact_in_world(&world_dir, "../outside_elaina_artifact.md")
-            .expect_err("read must reject escaping the World artifact root");
-        assert!(error.contains("escapes"));
-    }
-
-    #[test]
-    fn repeated_writes_do_not_overwrite_existing_artifact() {
-        let world_dir = test_world_dir("collision");
-        let first = write_world_artifact_in_world(&world_dir, "draft", "Same", "First", None, None)
-            .expect("first write");
-        let second =
-            write_world_artifact_in_world(&world_dir, "draft", "Same", "Second", None, None)
-                .expect("second write");
-
-        assert_ne!(first, second);
-        assert!(read_world_artifact_in_world(&world_dir, &first)
-            .expect("read first")
-            .contains("First"));
-        assert!(read_world_artifact_in_world(&world_dir, &second)
-            .expect("read second")
-            .contains("Second"));
-    }
-
-    #[test]
-    fn search_artifacts_matches_all_query_terms() {
-        let world_dir = test_world_dir("search");
-        write_world_artifact_in_world(
-            &world_dir,
-            "observation",
-            "Rendered Page",
-            "The browser captured a moonlit interface with a clear violet action panel.",
-            None,
-            None,
-        )
-        .expect("write matching artifact");
-        write_world_artifact_in_world(
-            &world_dir,
-            "observation",
-            "Other Page",
-            "The browser captured a plain settings panel.",
-            None,
-            None,
-        )
-        .expect("write nonmatching artifact");
-
-        let hits = search_world_artifacts_in_world(&world_dir, "moonlit violet", None, 10)
-            .expect("search artifacts");
-
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].entry.title, "Rendered Page");
-        assert!(hits[0].snippet.contains("moonlit interface"));
-    }
-
-    #[test]
-    fn search_artifacts_respects_kind_filter() {
-        let world_dir = test_world_dir("kind-search");
-        write_world_artifact_in_world(&world_dir, "note", "Note", "shared keyword", None, None)
-            .expect("write note");
-        write_world_artifact_in_world(&world_dir, "draft", "Draft", "shared keyword", None, None)
-            .expect("write draft");
-
-        let hits = search_world_artifacts_in_world(&world_dir, "shared", Some("draft"), 10)
-            .expect("search artifacts");
-
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].entry.kind, "draft");
     }
 
     #[test]

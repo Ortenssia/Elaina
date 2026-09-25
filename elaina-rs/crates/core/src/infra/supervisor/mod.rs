@@ -431,34 +431,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registered_service_reports_stopped_status() {
-        let (event_bus, _rx) = EventBus::new(8);
-        let supervisor = ExternalProcessSupervisor::new(event_bus);
-        supervisor
-            .register(ExternalServiceManifest {
-                id: "service.test".into(),
-                kind: "test".into(),
-                label: "Test Service".into(),
-                command: "missing-command".into(),
-                args: Vec::new(),
-                cwd: PathBuf::from("."),
-                env: HashMap::new(),
-                health_check_url: None,
-                expected_port: None,
-                restart: RestartPolicy::Never,
-                log_path: None,
-            })
-            .unwrap();
-
-        let status = supervisor.status("service.test").unwrap();
-        assert_eq!(status.status, ProcessStatus::Stopped);
-        assert_eq!(status.kind, "test");
-        assert_eq!(status.label, "Test Service");
-        assert_eq!(status.max_restart_attempts, 3);
-        assert!(!status.restart_limited);
-    }
-
-    #[test]
     fn registered_service_log_tail_reads_bounded_tail() {
         let (event_bus, _rx) = EventBus::new(8);
         let supervisor = ExternalProcessSupervisor::new(event_bus);

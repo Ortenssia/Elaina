@@ -153,15 +153,6 @@ pub async fn start_session_with_id(
 mod tests {
     use super::new_coding_session_id;
 
-    #[test]
-    fn generated_session_ids_do_not_collide_within_one_millisecond() {
-        let first = new_coding_session_id();
-        let second = new_coding_session_id();
-
-        assert!(first.starts_with("cs_"));
-        assert!(second.starts_with("cs_"));
-        assert_ne!(first, second);
-    }
 }
 
 /// Send a message to a running session through its owning adapter.

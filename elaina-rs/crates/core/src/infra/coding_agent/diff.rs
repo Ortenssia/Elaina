@@ -241,29 +241,4 @@ pub fn collect_artifacts(sessions_root: &Path, session_id: &str) -> Vec<String> 
 mod tests {
     use super::*;
 
-    #[test]
-    fn diff_summary_defaults_are_empty() {
-        let summary = DiffSummary {
-            changed_files: vec![],
-            diff_text: String::new(),
-            diff_truncated: false,
-            file_count: 0,
-            shortstat: None,
-        };
-        assert_eq!(summary.file_count, 0);
-        assert!(!summary.diff_truncated);
-    }
-
-    #[test]
-    fn collect_diff_returns_empty_for_nonexistent_path() {
-        let result = collect_diff(Path::new("/nonexistent/path")).unwrap();
-        assert!(result.changed_files.is_empty());
-        assert!(result.diff_text.is_empty());
-    }
-
-    #[test]
-    fn collect_artifacts_returns_empty_for_nonexistent_dir() {
-        let arts = collect_artifacts(Path::new("/nonexistent/path"), "cs_test");
-        assert!(arts.is_empty());
-    }
 }

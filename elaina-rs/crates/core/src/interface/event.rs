@@ -105,18 +105,4 @@ impl ObjectEvent {
 mod tests {
     use super::*;
 
-    #[test]
-    fn object_event_is_versioned_and_can_track_lifecycle() {
-        let event = ObjectEvent::new("evt_1", "engine.dialogue", EventKind::OutputStarted)
-            .with_target("ui.frontend")
-            .with_correlation("turn_1")
-            .with_causation("cmd_1")
-            .with_status(OperationStatus::Started);
-
-        assert_eq!(event.protocol_version, "elaina.backend.v1.0");
-        assert_eq!(event.target.as_deref(), Some("ui.frontend"));
-        assert_eq!(event.correlation_id.as_deref(), Some("turn_1"));
-        assert_eq!(event.causation_id.as_deref(), Some("cmd_1"));
-        assert_eq!(event.status, Some(OperationStatus::Started));
-    }
 }

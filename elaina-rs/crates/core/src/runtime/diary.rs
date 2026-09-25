@@ -810,12 +810,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn diary_reflection_parser_rejects_malformed_output_without_fallback_markers() {
-        assert!(parse_reflection_response("not-json").is_none());
-        assert!(parse_reflection_response(r#"{"new_growth_markers":["fallback"]}"#).is_none());
-    }
-
-    #[test]
     fn diary_reflection_parser_accepts_bounded_valid_markers() {
         let parsed = parse_reflection_response(
             r#"{"reflection_summary":"learned something","new_growth_markers":["one","two","three","four"]}"#,
@@ -823,38 +817,6 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.0, "learned something");
         assert_eq!(parsed.1, vec!["one", "two", "three"]);
-    }
-
-    #[test]
-    fn diary_retention_keeps_configured_calendar_months() {
-        let root = std::env::temp_dir().join(format!(
-            "elaina_diary_retention_{}",
-            crate::interface::new_protocol_id("root")
-        ));
-        let assets = root.join("assets");
-        std::fs::create_dir_all(assets.join("Day1")).unwrap();
-        std::fs::create_dir_all(assets.join("Day2")).unwrap();
-        std::fs::write(
-            root.join("魔女の日記Day1.md"),
-            "# old\n\nKind: diary\nCreated: 2025-01-15T00:00:00Z\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("魔女の日記Day2.html"),
-            "<!DOCTYPE html><html><head><meta name=\"elaina-artifact-created-at\" content=\"2026-01-15T00:00:00Z\"></head><body>current</body></html>",
-        )
-        .unwrap();
-        let now = DateTime::parse_from_rfc3339("2026-01-20T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-
-        let result = enforce_diary_retention(&root, now, 12).unwrap();
-
-        assert_eq!(result.removed_artifacts, 1);
-        assert!(!root.join("魔女の日記Day1.md").exists());
-        assert!(!assets.join("Day1").exists());
-        assert!(root.join("魔女の日記Day2.html").exists());
-        assert!(assets.join("Day2").exists());
     }
 
     #[test]

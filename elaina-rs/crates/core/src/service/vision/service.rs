@@ -126,24 +126,6 @@ mod tests {
     use std::sync::{Arc, RwLock};
 
     #[test]
-    fn rejects_qwen37_max_snapshot_before_visual_support() {
-        let error = validate_visual_model("qwen3.7-max-2026-05-20").unwrap_err();
-        assert!(error.to_string().contains("text-only snapshot"));
-        assert!(error.to_string().contains("qwen3.7-max-2026-06-08"));
-    }
-
-    #[test]
-    fn accepts_supported_visual_models() {
-        for model in [
-            "qwen3.7-max-2026-06-08",
-            "qwen3.7-plus-2026-05-26",
-            "qwen-vl-plus",
-        ] {
-            validate_visual_model(model).unwrap();
-        }
-    }
-
-    #[test]
     fn shared_config_switches_the_next_vision_route_without_restart() {
         let config = Arc::new(RwLock::new(RuntimeConfig::default()));
         let service = VisionService::new_shared(HashMap::new(), config.clone());

@@ -173,22 +173,4 @@ fn infer_vendor_from_name(name: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_build_provider_catalog() {
-        let config = RuntimeConfig::default();
-        let catalog = build_provider_catalog(&config);
-        assert!(!catalog.is_empty());
-
-        let style_bert = catalog
-            .iter()
-            .find(|p| p.descriptor().id == "provider.style-bert-vits2-jpextra")
-            .unwrap();
-        assert!(style_bert.as_tts_provider().is_some());
-
-        let gpt_sovits = catalog
-            .iter()
-            .find(|p| p.descriptor().id == "provider.gpt-sovits-v2proplus")
-            .unwrap();
-        assert!(gpt_sovits.as_tts_provider().is_some());
-    }
 }

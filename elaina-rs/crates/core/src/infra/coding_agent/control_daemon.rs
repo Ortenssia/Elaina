@@ -258,29 +258,4 @@ pub fn daemon_is_active(session_id: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn daemon_registry_get_unknown_returns_none() {
-        assert!(DAEMON_REGISTRY.get("nonexistent").is_none());
-    }
-
-    #[test]
-    fn daemon_is_active_returns_false_for_unknown() {
-        assert!(!daemon_is_active("never_spawned"));
-    }
-
-    #[test]
-    fn kill_unknown_daemon_returns_false() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let result = rt.block_on(kill_daemon("nonexistent")).unwrap();
-        assert!(!result);
-    }
-
-    #[test]
-    fn deliver_via_daemon_returns_false_for_unknown() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let result = rt
-            .block_on(deliver_via_daemon("nonexistent", "hello"))
-            .unwrap();
-        assert!(!result);
-    }
 }

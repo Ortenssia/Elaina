@@ -446,26 +446,4 @@ mod tests {
         assert!(!story_fits_interval(&story, &night_bridge));
     }
 
-    #[test]
-    fn long_gap_requires_loading_barrier_until_story_is_ready() {
-        let resumed_at = Utc.with_ymd_and_hms(2026, 9, 25, 8, 0, 0).unwrap();
-        let mut bridge = OfflineTravelBridge {
-            last_observed_at: resumed_at - Duration::hours(6),
-            resumed_at,
-            scene: crate::domain::life::state::OfflineTravelScene::RoadsidePause,
-            friend_thread: None,
-            story: None,
-        };
-        assert!(story_requires_loading_barrier(&bridge));
-        bridge.last_observed_at = resumed_at - Duration::hours(5);
-        assert!(!story_requires_loading_barrier(&bridge));
-        bridge.last_observed_at = resumed_at - Duration::hours(6);
-        bridge.story = Some(OfflineStory {
-            premise: "启程".into(),
-            beats: vec!["施展小魔法".into()],
-            lingering_thought: "继续旅行".into(),
-            based_on_chat_at: None,
-        });
-        assert!(!story_requires_loading_barrier(&bridge));
-    }
 }

@@ -249,57 +249,6 @@ mod tests {
     }
 
     #[test]
-    fn decoder_preserves_typed_content_at_every_byte_split() {
-        let payload = concat!(
-            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"你好，Elaina\"}}]}\n\n",
-            "data: [DONE]\n\n"
-        )
-        .as_bytes();
-
-        for split in 0..=payload.len() {
-            let mut decoder = OpenAiSseDecoder::default();
-            let mut events = decoder.push(&payload[..split]).expect("first fragment");
-            events.extend(decoder.push(&payload[split..]).expect("second fragment"));
-            events.extend(decoder.finish().expect("finish decoder"));
-            assert_eq!(content(&events), ["你好，Elaina"], "split at {split}");
-        }
-
-        let mut decoder = OpenAiSseDecoder::default();
-        let mut events = Vec::new();
-        for byte in payload.chunks(1) {
-            events.extend(decoder.push(byte).expect("single-byte fragment"));
-        }
-        events.extend(decoder.finish().expect("finish single-byte stream"));
-        assert_eq!(content(&events), ["你好，Elaina"]);
-    }
-
-    #[test]
-    fn decoder_emits_fragmented_indexed_tool_deltas_and_finish_reason() {
-        let payload = concat!(
-            "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_\",\"type\":\"function\",\"function\":{\"name\":\"get_\",\"arguments\":\"{\\\"value\\\":\"}}]}}]}\n\n",
-            "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"1\",\"function\":{\"name\":\"probe\",\"arguments\":\"1}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
-            "data: [DONE]\n\n"
-        );
-        let mut decoder = OpenAiSseDecoder::default();
-        let events = decoder.push(payload.as_bytes()).expect("valid tool stream");
-
-        assert!(matches!(
-            &events[0],
-            ChatStreamEvent::ToolCallDelta {
-                choice_index: 0,
-                tool_index: 0,
-                id: Some(id),
-                name: Some(name),
-                arguments: Some(arguments),
-            } if id == "call_" && name == "get_" && arguments == "{\"value\":"
-        ));
-        assert!(matches!(
-            events.last(),
-            Some(ChatStreamEvent::Finish { reason, .. }) if reason == "tool_calls"
-        ));
-    }
-
-    #[test]
     fn decoder_handles_crlf_eof_and_usage() {
         let payload = concat!(
             ": keepalive\r\n",

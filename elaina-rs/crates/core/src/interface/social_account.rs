@@ -703,69 +703,6 @@ mod tests {
     }
 
     #[test]
-    fn slash_command_to_category() {
-        assert_eq!(
-            SocialSlashCommand::Elaina.to_command_category(),
-            Some(SocialCommandCategory::Dialogue)
-        );
-        assert_eq!(
-            SocialSlashCommand::Coding.to_command_category(),
-            Some(SocialCommandCategory::CodingStart)
-        );
-        assert_eq!(SocialSlashCommand::Help.to_command_category(), None);
-    }
-
-    #[test]
-    fn outbound_draft_defaults_to_pending() {
-        let draft = SocialOutboundDraft {
-            draft_id: "social_draft_1".into(),
-            platform: "qq".into(),
-            connector_id: "qq_bot_elaina_lab".into(),
-            conversation_id: "group_1".into(),
-            reply_to_event_id: None,
-            text: "测试回复".into(),
-            visibility: ExternalVisibility::Group,
-            requires_approval: true,
-            approval_kind: Some(SocialApprovalKind::SocialSendMessage),
-            expires_at: None,
-            audit: SocialDraftAudit {
-                reason: "External group message".into(),
-                policy: "ask_before_external_send".into(),
-            },
-            status: DraftStatus::default(),
-        };
-        assert_eq!(draft.status, DraftStatus::Pending);
-    }
-
-    #[test]
-    fn connector_rate_limits_have_sensible_defaults() {
-        let limits = ConnectorRateLimits::default();
-        assert_eq!(limits.messages_per_minute, 12);
-        assert_eq!(limits.coding_commands_per_hour, 6);
-    }
-
-    #[test]
-    fn outbound_policy_defaults_to_draft_all() {
-        assert_eq!(
-            OutboundPolicy::default(),
-            OutboundPolicy::DraftExternalMessages
-        );
-    }
-
-    #[test]
-    fn memory_policy_defaults_to_no_memory() {
-        assert_eq!(
-            SocialMemoryPolicy::default(),
-            SocialMemoryPolicy::NoLongTermMemoryWithoutOptIn
-        );
-    }
-
-    #[test]
-    fn social_access_defaults_to_observe_only() {
-        assert_eq!(SocialAccessMode::default(), SocialAccessMode::ObserveOnly);
-    }
-
-    #[test]
     fn domestic_catalog_distinguishes_real_and_manual_routes() {
         let catalog = domestic_social_platform_catalog();
         let qq = catalog

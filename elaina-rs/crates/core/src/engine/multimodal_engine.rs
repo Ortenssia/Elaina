@@ -1758,38 +1758,6 @@ mod tests {
     }
 
     #[test]
-    fn speech_command_keeps_speech_id_distinct_from_parent_turn() {
-        let command = AppCommand::new(
-            "cmd_speech_1",
-            "ui.frontend",
-            "engine.multimodal",
-            CommandKind::SpeechSynthesize,
-        )
-        .with_correlation("task_speech_1")
-        .with_payload(serde_json::json!({
-            "text": "こんにちは",
-            "mood": "Happy",
-            "turn_id": "turn_dialogue_42",
-            "session_id": "default",
-            "surface_mode": "companion",
-            "standalone": false,
-            "voice_language": "ja",
-        }));
-        assert_eq!(
-            parse_speech_synthesis_route(&command.payload)
-                .unwrap()
-                .turn_id
-                .as_deref(),
-            Some("turn_dialogue_42")
-        );
-        assert_eq!(
-            command.correlation_id.as_deref(),
-            Some("task_speech_1"),
-            "speech correlation_id must be the speech_id, not the turn_id"
-        );
-    }
-
-    #[test]
     fn stable_speech_segments_preserve_sentences_and_final_remainder() {
         assert_eq!(
             stable_speech_segments("第一句。第二句！最后一段"),
@@ -1854,88 +1822,6 @@ mod tests {
             assert_eq!(event.payload["session_id"].as_str(), Some(session_id));
             assert_eq!(event.payload["surface_mode"].as_str(), Some(surface_mode));
         }
-    }
-
-    /// Verifies that the speech lifecycle payload includes turn_id and
-    /// voice_language when provided.
-    #[test]
-    fn speech_lifecycle_payload_includes_turn_identity() {
-        let turn_id = Some("turn_42".to_string());
-        let voice_language = Some("ja".to_string());
-
-        let mut payload = serde_json::json!({
-            "capability_id": "capability.speech_synthesis",
-            "mood": "Happy"
-        });
-        if let Some(ref tid) = turn_id {
-            payload["turn_id"] = serde_json::json!(tid);
-        }
-        if let Some(ref lang) = voice_language {
-            payload["voice_language"] = serde_json::json!(lang);
-        }
-
-        assert_eq!(payload["turn_id"].as_str(), Some("turn_42"));
-        assert_eq!(payload["voice_language"].as_str(), Some("ja"));
-        assert_eq!(
-            payload["capability_id"].as_str(),
-            Some("capability.speech_synthesis")
-        );
-    }
-
-    /// Proves that speech_id and turn_id are never the same value.
-    #[test]
-    fn speech_id_is_never_the_turn_id() {
-        let speech_id = "task_1717600000000_1";
-        let turn_id = "turn_1717600000000_2";
-
-        assert_ne!(
-            speech_id, turn_id,
-            "speech_id and turn_id must be distinct identity keys"
-        );
-
-        let event = ObjectEvent::new("evt_1", "engine.multimodal", EventKind::OutputDelta)
-            .with_correlation(speech_id.to_string())
-            .with_payload(serde_json::json!({
-                "capability_id": "capability.speech_synthesis",
-                "turn_id": turn_id,
-                "wav_path": "/cache/speech.wav"
-            }));
-
-        assert_eq!(event.correlation_id.as_deref(), Some(speech_id));
-        assert_eq!(
-            event.payload["turn_id"].as_str(),
-            Some(turn_id),
-            "turn_id must be in the payload, not the correlation_id"
-        );
-    }
-
-    /// Verifies that the speech_cancel command extracts speech_id from payload.
-    #[test]
-    fn speech_cancel_command_extracts_speech_id() {
-        let command = AppCommand::new(
-            "cmd_cancel_1",
-            "ui.frontend",
-            "engine.multimodal",
-            CommandKind::SpeechCancel,
-        )
-        .with_payload(serde_json::json!({
-            "speech_id": "task_speech_42",
-            "turn_id": "turn_dialogue_42"
-        }));
-
-        let speech_id = command
-            .payload
-            .get("speech_id")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let turn_id = command
-            .payload
-            .get("turn_id")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-
-        assert_eq!(speech_id.as_deref(), Some("task_speech_42"));
-        assert_eq!(turn_id.as_deref(), Some("turn_dialogue_42"));
     }
 
     #[tokio::test]

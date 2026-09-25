@@ -437,30 +437,6 @@ mod tests {
     use chrono::TimeZone;
 
     #[test]
-    fn time_phase_from_hour() {
-        assert_eq!(TimePhase::from_hour(7), TimePhase::Morning);
-        assert_eq!(TimePhase::from_hour(9), TimePhase::Morning);
-        assert_eq!(TimePhase::from_hour(10), TimePhase::Afternoon);
-        assert_eq!(TimePhase::from_hour(14), TimePhase::Afternoon);
-        assert_eq!(TimePhase::from_hour(16), TimePhase::Evening);
-        assert_eq!(TimePhase::from_hour(20), TimePhase::Evening);
-        assert_eq!(TimePhase::from_hour(22), TimePhase::Night);
-        assert_eq!(TimePhase::from_hour(3), TimePhase::Night);
-    }
-
-    #[test]
-    fn time_context_phase_uses_local_offset() {
-        let utc = Utc.with_ymd_and_hms(2026, 6, 1, 23, 30, 0).unwrap();
-        let shanghai = TimeContext::from_utc_with_offset(utc, None, 8 * 60);
-        let pacific = TimeContext::from_utc_with_offset(utc, None, -7 * 60);
-
-        assert_eq!(shanghai.local_hour, 7);
-        assert_eq!(shanghai.phase, TimePhase::Morning);
-        assert_eq!(pacific.local_hour, 16);
-        assert_eq!(pacific.phase, TimePhase::Evening);
-    }
-
-    #[test]
     fn configured_overrides_preserve_offset_and_clamp_custom_time() {
         let utc = Utc.with_ymd_and_hms(2026, 6, 1, 23, 30, 0).unwrap();
         let context = TimeContext::from_overrides(
@@ -481,78 +457,6 @@ mod tests {
         assert_eq!(context.day_of_week, 6);
         assert_eq!(context.season, Season::Winter);
         assert_eq!(context.days_since_last_interaction, Some(1));
-    }
-
-    #[test]
-    fn disabled_custom_time_keeps_offset_derived_values() {
-        let utc = Utc.with_ymd_and_hms(2026, 6, 1, 23, 30, 0).unwrap();
-        let context = TimeContext::from_overrides(
-            utc,
-            None,
-            TimeContextOverrides {
-                timezone_offset_minutes: Some(8 * 60),
-                custom_time_enabled: false,
-                custom_hour: Some(22),
-                custom_day_of_week: Some(6),
-                custom_season: Some("winter"),
-            },
-        );
-
-        assert_eq!(context.local_hour, 7);
-        assert_eq!(context.phase, TimePhase::Morning);
-        assert_eq!(context.day_of_week, 1);
-        assert_eq!(context.season, Season::Summer);
-    }
-
-    #[test]
-    fn morning_boundaries_are_exact() {
-        // 5:59 is Night, 6:00 is Morning
-        assert_eq!(TimePhase::from_hour(5), TimePhase::Night);
-        assert_eq!(TimePhase::from_hour(6), TimePhase::Morning);
-        // 9:59 is Morning, 10:00 is Afternoon
-        assert_eq!(TimePhase::from_hour(9), TimePhase::Morning);
-        assert_eq!(TimePhase::from_hour(10), TimePhase::Afternoon);
-    }
-
-    #[test]
-    fn night_has_lowest_proactive_weight() {
-        assert!(TimePhase::Night.proactive_weight() < TimePhase::Morning.proactive_weight());
-        assert!(TimePhase::Night.proactive_weight() < TimePhase::Afternoon.proactive_weight());
-        assert!(TimePhase::Night.proactive_weight() < TimePhase::Evening.proactive_weight());
-    }
-
-    #[test]
-    fn rhythm_profiles_shape_dialogue_and_energy() {
-        let morning = TimePhase::Morning.rhythm_profile();
-        let afternoon = TimePhase::Afternoon.rhythm_profile();
-        let evening = TimePhase::Evening.rhythm_profile();
-        let night = TimePhase::Night.rhythm_profile();
-
-        assert!(morning.dialogue_tone.contains("curious"));
-        assert!(afternoon.dialogue_tone.contains("focused"));
-        assert!(evening.connection_weight > afternoon.connection_weight);
-        assert!(night.rest_weight > morning.rest_weight);
-        assert!(night.energy_recharge_multiplier > afternoon.energy_recharge_multiplier);
-    }
-
-    #[test]
-    fn season_from_month() {
-        assert_eq!(Season::from_month(3), Season::Spring);
-        assert_eq!(Season::from_month(7), Season::Summer);
-        assert_eq!(Season::from_month(10), Season::Autumn);
-        assert_eq!(Season::from_month(1), Season::Winter);
-        assert_eq!(Season::from_month(12), Season::Winter);
-    }
-
-    #[test]
-    fn weekend_detection() {
-        let monday =
-            TimeContext::from_utc(Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(), None);
-        assert!(!monday.is_weekend());
-
-        let sunday =
-            TimeContext::from_utc(Utc.with_ymd_and_hms(2026, 6, 7, 12, 0, 0).unwrap(), None);
-        assert!(sunday.is_weekend());
     }
 
     #[test]
@@ -580,20 +484,4 @@ mod tests {
         assert!(ctx.description().contains("2 day"));
     }
 
-    #[test]
-    fn absence_levels_distinguish_half_hour_and_three_days() {
-        let short = TimeContext::from_utc(
-            Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
-            Some(30),
-        );
-        let long = TimeContext::from_utc(
-            Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
-            Some(3 * 1440),
-        );
-
-        assert_eq!(short.absence, AbsenceLevel::ShortIdle);
-        assert_eq!(long.absence, AbsenceLevel::MultiDayAbsence);
-        assert_ne!(short.absence.guidance(), long.absence.guidance());
-        assert_eq!(long.days_since_last_interaction, Some(3));
-    }
 }

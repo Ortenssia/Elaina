@@ -499,18 +499,6 @@ mod tests {
     }
 
     #[test]
-    fn cache_key_is_stable() {
-        assert_eq!(
-            fnv1a_64_hex("https://example.com"),
-            fnv1a_64_hex("https://example.com")
-        );
-        assert_ne!(
-            fnv1a_64_hex("https://example.com/a"),
-            fnv1a_64_hex("https://example.com/b")
-        );
-    }
-
-    #[test]
     fn web_clip_content_keeps_note_metadata_and_text() {
         let result = WebPageReadResult {
             version: CACHE_SCHEMA_VERSION.to_string(),

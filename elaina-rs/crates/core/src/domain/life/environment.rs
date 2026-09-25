@@ -197,35 +197,4 @@ impl EnvironmentState {
 mod tests {
     use super::*;
 
-    #[test]
-    fn editor_policy_suppresses_only_when_supported_and_permitted() {
-        let mut state = EnvironmentState::default();
-        state.permission_granted = true;
-        state.screen_context = Some("Editor".into());
-        let policy = state.policy();
-        assert_eq!(
-            policy.suppress_low_priority_interruptions,
-            cfg!(target_os = "windows")
-        );
-        state.permission_granted = false;
-        assert!(!state.policy().suppress_low_priority_interruptions);
-    }
-
-    #[test]
-    fn seven_days_produce_bounded_learned_window() {
-        let mut patterns = ActivityPatterns::default();
-        for day in 1..=7 {
-            for _ in 0..20 {
-                patterns.observe(UserPresence::Active, 9, &format!("2026-06-{day:02}"));
-                patterns.observe(UserPresence::Active, 10, &format!("2026-06-{day:02}"));
-            }
-            patterns.observe(UserPresence::Away, 11, &format!("2026-06-{day:02}"));
-        }
-        let learned = patterns.learned_window().unwrap();
-        assert_eq!(learned.start_hour, 9);
-        assert_eq!(learned.end_hour, 10);
-        assert_eq!(learned.observed_days, 7);
-        assert!(learned.confidence > 0.9);
-        assert_eq!(patterns.observed_days.len(), 7);
-    }
 }

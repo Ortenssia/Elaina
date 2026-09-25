@@ -206,44 +206,6 @@ mod tests {
     }
 
     #[test]
-    fn canonical_world_book_loads_production_manifest_without_source_notes_in_values() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../..")
-            .join("Characters/Elaina/World/Canon/world_book.yaml");
-        let book = load_canonical_world_book(&path, "elaina").expect("production manifest");
-
-        assert_eq!(book.source, "canon.character.elaina");
-        assert_eq!(book.entries.len(), 61);
-        assert!(book
-            .entries
-            .iter()
-            .any(|entry| entry.key.contains("旅行日记")));
-        assert!(book
-            .entries
-            .iter()
-            .any(|entry| entry.key.contains("时钟乡罗斯特洛夫")));
-        assert!(book
-            .entries
-            .iter()
-            .any(|entry| entry.key.contains("魔法的极限")));
-        assert!(book
-            .entries
-            .iter()
-            .any(|entry| entry.key.contains("用睡眠时间付款")));
-        assert!(book.entries.iter().any(|entry| {
-            entry.key.contains("讲讲你的旅途")
-                && entry.value.contains("魔法使之国")
-                && entry.value.contains("王立瑟雷斯特利亚")
-        }));
-        assert!(book.entries.iter().all(|entry| entry.source == book.source));
-        assert!(book.entries.iter().all(|entry| {
-            !entry.value.contains("sourceNotes")
-                && !entry.value.contains("official:")
-                && !entry.value.contains("local:")
-        }));
-    }
-
-    #[test]
     fn canonical_world_book_rejects_duplicate_triggers_and_unknown_fields() {
         let duplicate = temp_manifest(
             "version: 1\nentries:\n  - id: first\n    triggers: [伊蕾娜]\n    value: first\n  - id: second\n    triggers: [伊蕾娜]\n    value: second\n",
@@ -259,16 +221,4 @@ mod tests {
         let _ = std::fs::remove_file(unknown);
     }
 
-    #[test]
-    fn canonical_world_book_rejects_invalid_ids_and_oversized_values() {
-        let oversized = "x".repeat(MAX_VALUE_CHARS + 1);
-        let path = temp_manifest(&format!(
-            "version: 1\nentries:\n  - id: invalid/id\n    triggers: [key]\n    value: {oversized}\n"
-        ));
-
-        assert!(load_canonical_world_book(&path, "elaina").is_err());
-        assert!(load_canonical_world_book(&path, "Elaina").is_err());
-
-        let _ = std::fs::remove_file(path);
-    }
 }

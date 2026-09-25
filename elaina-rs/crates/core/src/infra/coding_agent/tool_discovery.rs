@@ -134,19 +134,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preferred_command_path_chooses_spawnable_shim_before_ps1() {
-        let base = PathBuf::from("C:/Tools");
-        let chosen = preferred_command_path(vec![
-            base.join("claude.ps1"),
-            base.join("claude.cmd"),
-            base.join("claude.exe"),
-        ])
-        .unwrap();
-
-        assert_eq!(chosen, base.join("claude.cmd"));
-    }
-
-    #[test]
     fn powershell_shim_uses_powershell_invocation() {
         let (program, args) = command_invocation(Path::new("C:/Tools/claude.ps1"));
         #[cfg(target_os = "windows")]

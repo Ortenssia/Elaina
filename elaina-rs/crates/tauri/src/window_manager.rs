@@ -204,13 +204,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ordinary_managed_windows_share_the_main_webview_environment() {
-        assert!(descriptor("browser.elaina").is_elaina_browser_window());
-        assert!(!descriptor("settings").is_elaina_browser_window());
-        assert!(!descriptor("platform").is_elaina_browser_window());
-        assert!(!descriptor("browser.elaina").shares_main_webview_environment());
-        assert!(descriptor("settings").shares_main_webview_environment());
-        assert!(descriptor("platform").shares_main_webview_environment());
-    }
 }

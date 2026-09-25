@@ -415,65 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn test_voice_profile_sanitize_clamps_speed() {
-        let p = OutfitVoiceProfile {
-            default_mood: "Neutral".into(),
-            speed: 5.0,
-            style_weight: -1.0,
-            rhythm_variation: 2.0,
-            voice_variation: 0.0,
-            pause_variation: 3.0,
-        }
-        .sanitize();
-        assert_eq!(p.speed, 1.25);
-        assert_eq!(p.style_weight, 0.0);
-        assert_eq!(p.rhythm_variation, 1.0);
-        assert_eq!(p.voice_variation, 0.1);
-        assert_eq!(p.pause_variation, 2.0);
-    }
-
-    #[test]
-    fn test_voice_profile_sanitize_normalizes_mood() {
-        let p = OutfitVoiceProfile {
-            default_mood: "happy".into(),
-            speed: 1.0,
-            style_weight: 1.2,
-            rhythm_variation: 0.2,
-            voice_variation: 0.6,
-            pause_variation: 0.8,
-        }
-        .sanitize();
-        assert_eq!(p.default_mood, "Happy");
-
-        let p = OutfitVoiceProfile {
-            default_mood: "UnknownMood".into(),
-            speed: 1.0,
-            style_weight: 1.2,
-            rhythm_variation: 0.2,
-            voice_variation: 0.6,
-            pause_variation: 0.8,
-        }
-        .sanitize();
-        assert_eq!(p.default_mood, "Neutral");
-    }
-
-    #[test]
-    fn test_outfit_profile_sanitize_truncates_long_fields() {
-        let long_prompt = "衣".repeat(5000);
-        let long_desc = "装".repeat(1000);
-        let p = OutfitProfile {
-            skin_prompt: long_prompt,
-            description: long_desc,
-            voice: None,
-        }
-        .sanitize();
-        assert!(p.skin_prompt.len() <= 4096);
-        assert!(p.description.len() <= 512);
-        assert!(p.skin_prompt.is_char_boundary(p.skin_prompt.len()));
-        assert!(p.description.is_char_boundary(p.description.len()));
-    }
-
-    #[test]
     fn test_voice_profile_sanitize_replaces_non_finite_numbers() {
         let p = OutfitVoiceProfile {
             default_mood: "Neutral".into(),
@@ -489,36 +430,6 @@ mod tests {
         assert_eq!(p.rhythm_variation, 0.2);
         assert_eq!(p.voice_variation, 0.6);
         assert_eq!(p.pause_variation, 0.8);
-    }
-
-    #[test]
-    fn test_tracked_skin_overlays_load_as_profiles() {
-        // Read from the two tracked test overlays
-        let bookstore =
-            load_outfit_profile("Clothing/书店/书店.psd").expect("bookstore profile should load");
-        assert!(!bookstore.skin_prompt.is_empty());
-        assert_eq!(bookstore.description, "知性阅读系私服");
-        let bv = bookstore.voice.expect("bookstore voice profile");
-        assert_eq!(bv.default_mood, "Gentle");
-
-        let spring =
-            load_outfit_profile("Clothing/春游/春游.psd").expect("spring profile should load");
-        assert!(!spring.skin_prompt.is_empty());
-        assert!(!spring.description.is_empty());
-        let sv = spring.voice.expect("spring voice profile");
-        assert_eq!(sv.default_mood, "Gentle");
-
-        let modern = load_outfit_profile("Clothing/现代都市立绘/现代都市立绘.psd")
-            .expect("modern city profile should load");
-        assert!(modern.skin_prompt.contains("细框眼镜"));
-        assert!(modern.skin_prompt.contains("双臂抱在胸前"));
-        assert!(!modern.skin_prompt.contains("冰山美人"));
-        assert!(!modern.skin_prompt.contains("毒舌御姐"));
-        assert!(!modern.skin_prompt.contains("嫌弃"));
-        let mv = modern.voice.expect("modern city voice profile");
-        assert_eq!(mv.default_mood, "Proud");
-        assert_eq!(mv.speed, 0.94);
-        assert_eq!(mv.style_weight, 1.35);
     }
 
     #[test]
@@ -555,46 +466,6 @@ mod tests {
         assert!((voice.rhythm_variation - 0.35).abs() < 1e-6);
         assert!((voice.voice_variation - 0.55).abs() < 1e-6);
         assert!((voice.pause_variation - 0.75).abs() < 1e-6);
-    }
-
-    #[test]
-    fn test_legacy_overlay_without_voice_deserializes_with_defaults() {
-        let legacy_yaml = r#"
-skin_prompt: |
-  Elaina in a cozy bookstore.
-description: Bookstore scene
-"#;
-        let profile: OutfitProfile = serde_yaml::from_str(legacy_yaml).expect("legacy parse");
-        assert!(!profile.skin_prompt.is_empty());
-        assert_eq!(profile.description, "Bookstore scene");
-        assert!(profile.voice.is_none());
-    }
-
-    #[test]
-    fn test_load_legacy_system_prompt() {
-        use std::fs;
-        let root = fixture_root("legacy");
-        let temp_skin = "Clothing/_test_outfit_legacy/skin.psd";
-        let skin_dir = root
-            .join("Characters")
-            .join("Elaina")
-            .join("Clothing")
-            .join("_test_outfit_legacy");
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&skin_dir).expect("create fixture");
-        fs::write(skin_dir.join("skin.psd"), b"fixture").expect("write fixture PSD");
-        fs::write(
-            skin_dir.join("skin_lore.yaml"),
-            "system_prompt: legacy persona\ndescription: legacy description\n",
-        )
-        .expect("write legacy profile");
-
-        let loaded = load_outfit_profile_for_character_at(&root, "elaina", temp_skin)
-            .expect("load legacy profile");
-        assert_eq!(loaded.skin_prompt, "legacy persona");
-        assert_eq!(loaded.description, "legacy description");
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

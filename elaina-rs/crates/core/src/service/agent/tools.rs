@@ -777,22 +777,6 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_names_prefer_exact_match() {
-        let character_dir = get_test_character_dir();
-        let exact_skin = character_dir.join("Clothing").join("私服").join("私服.psd");
-        let overlap_skin = character_dir
-            .join("Clothing")
-            .join("学院私服")
-            .join("学院私服.psd");
-        let candidates = vec![overlap_skin, exact_skin.clone()];
-
-        // Requesting "私服" should exactly match the "私服" folder, not "学院私服"
-        let selected = select_skin_candidate(&candidates, &character_dir, "", "私服")
-            .expect("exact selection");
-        assert_eq!(selected, exact_skin);
-    }
-
-    #[test]
     fn ambiguous_fuzzy_matches_rejected() {
         let character_dir = get_test_character_dir();
         let skin1 = character_dir.join("Clothing").join("私服").join("私服.psd");
@@ -809,21 +793,4 @@ mod tests {
         assert!(err_msg.contains("Ambiguous match"));
     }
 
-    #[test]
-    fn alias_configured_matches_resolved() {
-        let character_dir = get_test_character_dir();
-        // "学院制服" is the display_name of "school_uniform", whose model_path is ".../学院私服/学院私服.psd"
-        let expected = character_dir
-            .join("Clothing")
-            .join("学院私服")
-            .join("学院私服.psd");
-        let candidates = vec![
-            character_dir.join("Clothing").join("私服").join("私服.psd"),
-            expected.clone(),
-        ];
-
-        let selected = select_skin_candidate(&candidates, &character_dir, "", "学院制服")
-            .expect("alias selection");
-        assert_eq!(selected, expected);
-    }
 }

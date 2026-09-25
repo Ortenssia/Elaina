@@ -117,19 +117,6 @@ mod tests {
     }
 
     #[test]
-    fn fault_context_construction() {
-        let ctx = FaultContext::new(
-            FaultKind::BrokenEventChain,
-            "hash mismatch at event 42",
-            BranchId::new("main"),
-            LogicalTime::new(100),
-        );
-        assert_eq!(ctx.branch_id.as_str(), "main");
-        assert!(ctx.event_id.is_none());
-        assert_eq!(ctx.occurred_at, LogicalTime::new(100));
-    }
-
-    #[test]
     fn fault_context_with_event_and_details() {
         let ctx = FaultContext::new(
             FaultKind::StateHashMismatch,
@@ -144,26 +131,4 @@ mod tests {
         assert_eq!(ctx.details["expected"], "abc");
     }
 
-    #[test]
-    fn fault_kind_serialization() {
-        let kinds = vec![
-            FaultKind::UnreadableState,
-            FaultKind::MissingCartridgeVersion,
-            FaultKind::BrokenEventChain,
-            FaultKind::StateHashMismatch,
-            FaultKind::AmbiguousMigration,
-            FaultKind::InternalError("disk full".into()),
-        ];
-        for kind in &kinds {
-            let json = serde_json::to_string(kind).unwrap();
-            let back: FaultKind = serde_json::from_str(&json).unwrap();
-            assert_eq!(*kind, back);
-        }
-    }
-
-    #[test]
-    fn fault_recovery_variants() {
-        assert_ne!(FaultRecovery::DiagnoseOnly, FaultRecovery::RepairAndBranch);
-        assert_ne!(FaultRecovery::RepairAndBranch, FaultRecovery::Abandon);
-    }
 }

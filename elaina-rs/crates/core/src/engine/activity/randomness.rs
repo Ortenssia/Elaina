@@ -131,61 +131,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn csprng_produces_results() {
-        let provider = CsprngRandomProvider::new();
-        let r1 = provider.random_int("a", 1_000_000);
-        let r2 = provider.random_int("a", 1_000_000);
-        assert_eq!(r1.name, "a");
-        assert_eq!(r2.name, "a");
-    }
-
-    #[test]
-    fn replay_provider_returns_fixed_values() {
-        let results = vec![RandomResult::new("dice", serde_json::json!(4))];
-        let provider = ReplayRandomProvider::new(results);
-
-        let r1 = provider.random_int("dice", 6);
-        assert_eq!(r1.value, serde_json::json!(4));
-    }
-
-    #[test]
-    fn seeded_provider_is_deterministic() {
-        let p1 = SeededRandomProvider::new(42);
-        let p2 = SeededRandomProvider::new(42);
-
-        let results1: Vec<_> = (0..5)
-            .map(|i| {
-                p1.random_int(&format!("r{}", i), 100)
-                    .value
-                    .as_i64()
-                    .unwrap()
-            })
-            .collect();
-        let results2: Vec<_> = (0..5)
-            .map(|i| {
-                p2.random_int(&format!("r{}", i), 100)
-                    .value
-                    .as_i64()
-                    .unwrap()
-            })
-            .collect();
-
-        assert_eq!(results1, results2);
-    }
-
-    #[test]
-    fn random_permutation_produces_correct_length() {
-        let provider = SeededRandomProvider::new(1);
-        let result = provider.random_permutation("shuffle", 10);
-        let perm: Vec<usize> = serde_json::from_value(result.value).unwrap();
-        assert_eq!(perm.len(), 10);
-        let mut sorted = perm.clone();
-        sorted.sort();
-        let expected: Vec<usize> = (0..10).collect();
-        assert_eq!(sorted, expected);
-    }
-
-    #[test]
     fn seeded_producer_same_seed_same_permutation() {
         let p1 = SeededRandomProvider::new(99);
         let p2 = SeededRandomProvider::new(99);

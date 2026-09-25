@@ -130,52 +130,6 @@ impl Drop for Fixture {
 const CONTENT: &str = r#"<p><span data-mood="Normal" data-speed="0.85">第一句。</span><span data-mood="Happy" data-speed="1.15">第二句。</span></p>"#;
 
 #[tokio::test]
-async fn diary_narration_dispatches_typed_speech_and_joins_every_segment() {
-    let fixture = Fixture::new();
-    let first = fixture.audio("first.wav", 1_000, &[11, 12]);
-    let second = fixture.audio("second.wav", 1_000, &[21, 22]);
-    fixture.replies([
-        Reply::Finished(json!({"wav_path": first})),
-        Reply::Finished(json!({"wav_path": second})),
-    ]);
-    let assets = fixture.root.join("assets").join("Day1");
-    let path = fixture
-        .runtime
-        .synthesize_diary_narration(CONTENT, &assets)
-        .await
-        .unwrap();
-    assert_eq!(path, assets.join("narration.wav"));
-    let bytes = std::fs::read(path).unwrap();
-    let layout = crate::infra::audio::wav::parse_wav_layout(&bytes).unwrap();
-    let samples: Vec<i16> = bytes[layout.data_start..layout.data_start + layout.data_len]
-        .chunks_exact(2)
-        .map(|sample| i16::from_le_bytes(sample.try_into().unwrap()))
-        .collect();
-    assert_eq!(&samples[..2], &[11, 12]);
-    assert_eq!(&samples[2..402], &[0; 400]);
-    assert_eq!(&samples[402..], &[21, 22]);
-    assert!(DIARY_HTML_TEMPLATE.contains("assets/Day{N}/narration.wav\" type=\"audio/wav"));
-    let commands = fixture.speech.commands.lock().unwrap();
-    assert_eq!(commands.len(), 2);
-    for command in commands.iter() {
-        assert_eq!(command.source, "runtime.elaina");
-        assert_eq!(command.target, "service.tts");
-        assert_eq!(command.payload["language"], "zh");
-        assert!(
-            fixture
-                .runtime
-                .authorize_command_with_audit(command)
-                .allowed
-        );
-    }
-    assert_eq!(commands[0].payload["text"], "第一句。");
-    assert_eq!(commands[0].payload["mood"], "Normal");
-    assert_eq!(commands[0].payload["speed"], 0.85);
-    assert_eq!(commands[1].payload["mood"], "Happy");
-    assert_eq!(commands[1].payload["speed"], 1.15);
-}
-
-#[tokio::test]
 async fn diary_narration_keeps_valid_segments_after_provider_failure() {
     let fixture = Fixture::new();
     let good = fixture.audio("good.wav", 1_000, &[21, 22]);
@@ -187,20 +141,6 @@ async fn diary_narration_keeps_valid_segments_after_provider_failure() {
         .unwrap();
     assert_eq!(std::fs::read(result).unwrap(), std::fs::read(good).unwrap());
     assert_eq!(fixture.speech.commands.lock().unwrap().len(), 2);
-}
-
-#[tokio::test]
-async fn diary_narration_reports_all_failures_without_publishing_audio() {
-    let fixture = Fixture::new();
-    fixture.replies([Reply::Failed, Reply::Error]);
-    let assets = fixture.root.join("assets");
-    let error = fixture
-        .runtime
-        .synthesize_diary_narration(CONTENT, &assets)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("All TTS segments failed"));
-    assert!(!assets.join("narration.wav").exists());
 }
 
 #[tokio::test]

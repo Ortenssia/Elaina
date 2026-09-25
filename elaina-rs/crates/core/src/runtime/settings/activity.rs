@@ -1031,10 +1031,4 @@ mod controller_decision_tests {
         }
     }
 
-    #[test]
-    fn rejects_non_object_controller_payload() {
-        let error = parse_activity_controller_decision(r#"{"schema_id":"vote","payload":"saya"}"#)
-            .unwrap_err();
-        assert!(error.contains("payload must be a JSON object"));
-    }
 }

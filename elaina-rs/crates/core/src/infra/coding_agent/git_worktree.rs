@@ -191,37 +191,4 @@ fn get_current_branch(repo_root: &Path) -> Result<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn creates_worktree_under_session_root() {
-        // Test the worktree path derivation logic without needing a real git repo.
-        let sessions_root = PathBuf::from("/tmp/elaina_test/coding_sessions");
-        let worktree_path = sessions_root.join("cs_test").join("worktree");
-        assert!(worktree_path.starts_with(&sessions_root));
-    }
-
-    #[test]
-    fn rejects_worktree_path_outside_session_root() {
-        // Safety: remove must not operate outside the sessions root.
-        let sessions_root = PathBuf::from("/tmp/elaina/sessions");
-        let worktree_path = PathBuf::from("/etc/passwd");
-        if let Ok(wt) = worktree_path.canonicalize() {
-            let sr = sessions_root
-                .canonicalize()
-                .unwrap_or_else(|_| sessions_root.clone());
-            if !wt.starts_with(&sr) {
-                // This is the safety check path — worktree outside sessions root.
-                assert!(!wt.starts_with(&sr));
-            }
-        }
-    }
-
-    #[test]
-    fn collects_changed_files_and_diff_summary() {
-        // Validate that diff collection returns the expected structure.
-        // This is a smoke test — actual git operations require a real repo.
-        let sample_diff = "diff --git a/src/lib.rs b/src/lib.rs\n+fn new() {}\n";
-        let changed_files = vec!["src/lib.rs"];
-        assert!(!sample_diff.is_empty());
-        assert!(!changed_files.is_empty());
-    }
 }

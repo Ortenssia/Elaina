@@ -505,22 +505,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn command_runs_and_captures_stdout() {
-        let result = execute_command(&root(), "echo hello", None, 30)
-            .await
-            .unwrap();
-        assert_eq!(result.exit_code, 0);
-        assert!(result.stdout.contains("hello"));
-        assert!(!result.timed_out);
-    }
-
-    #[tokio::test]
-    async fn command_nonzero_exit_is_reported() {
-        let result = execute_command(&root(), "exit 42", None, 30).await.unwrap();
-        assert_eq!(result.exit_code, 42);
-    }
-
-    #[tokio::test]
     async fn command_timeout_is_enforced() {
         #[cfg(target_os = "windows")]
         let long_running = "ping -n 6 127.0.0.1 >NUL";

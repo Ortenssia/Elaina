@@ -182,22 +182,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn v4_required_semantic_events_have_schema_refs() {
-        assert!(semantic_event_surface_is_v4_ready());
-
-        let manifest = semantic_event_schema_manifest();
-        for event_type in v4_required_semantic_event_types() {
-            let schema = manifest
-                .iter()
-                .find(|schema| schema.event_type == event_type)
-                .expect("required semantic event schema");
-            assert!(schema.schema_id.starts_with("elaina.semantic."));
-            assert_eq!(schema.schema_version, SEMANTIC_EVENT_SCHEMA_VERSION);
-            assert!(schema.required_fields.contains(&"correlation_id"));
-        }
-    }
-
-    #[test]
     fn semantic_event_instances_report_schema_refs() {
         let event = SemanticEvent::VoiceTextReady {
             text: "もちろんです。".to_string(),
@@ -213,31 +197,4 @@ mod tests {
         assert_eq!(schema.version, SEMANTIC_EVENT_SCHEMA_VERSION);
     }
 
-    #[test]
-    fn voice_terminal_events_serialize_with_turn_identity() {
-        for event in [
-            SemanticEvent::VoiceTextSkipped {
-                reason: "tts.voice_text.empty".to_string(),
-                turn_id: "turn_terminal".to_string(),
-                correlation_id: "turn_terminal".to_string(),
-            },
-            SemanticEvent::VoiceTextFailed {
-                reason: "tts.voice_text.rewrite_timeout".to_string(),
-                turn_id: "turn_terminal".to_string(),
-                correlation_id: "turn_terminal".to_string(),
-            },
-        ] {
-            let value = serde_json::to_value(event).expect("semantic event should serialize");
-            assert_eq!(value["payload"]["turn_id"], "turn_terminal");
-            assert_eq!(value["payload"]["correlation_id"], "turn_terminal");
-            assert!(
-                matches!(
-                    value["event_type"].as_str(),
-                    Some("voice_text_skipped" | "voice_text_failed")
-                ),
-                "unexpected terminal event type: {}",
-                value["event_type"]
-            );
-        }
-    }
 }

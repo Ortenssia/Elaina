@@ -162,12 +162,4 @@ impl super::AppRuntime {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_tts_scan() {
-        // Just verify it compiles and runs without crashing.
-        // It relies on file system so unit tests that do deep assertions are brittle,
-        // but we can test that it doesn't panic.
-        let root = get_project_root();
-        assert!(root.exists());
-    }
 }

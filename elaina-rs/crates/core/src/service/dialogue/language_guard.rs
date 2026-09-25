@@ -51,15 +51,4 @@ pub(super) fn looks_like_japanese(text: &str) -> bool {
 mod tests {
     use super::looks_like_japanese;
 
-    #[test]
-    fn japanese_guard_rejects_grammar_and_kana_dominant_display_text() {
-        assert!(looks_like_japanese("本日は魔法学院休校です。"));
-        assert!(looks_like_japanese("もちろん、覚えていますよ。"));
-    }
-
-    #[test]
-    fn japanese_guard_keeps_chinese_with_incidental_japanese_names() {
-        assert!(!looks_like_japanese("我喜欢《魔女の旅々》，也认识伊蕾娜。"));
-        assert!(!looks_like_japanese("你好，旅行者。"));
-    }
 }

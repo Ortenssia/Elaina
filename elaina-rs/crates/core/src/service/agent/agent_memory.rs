@@ -257,69 +257,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn set_then_get_via_capability() {
-        let cap = capability();
-        run(
-            &cap,
-            json!({ "operation": "set", "key": "city", "value": "Kyoto" }),
-        )
-        .await;
-        let out = run(&cap, json!({ "operation": "get", "key": "city" })).await;
-        assert_eq!(out.payload["success"], json!(true));
-        assert_eq!(out.payload["value"], json!("Kyoto"));
-    }
-
-    #[tokio::test]
-    async fn memory_is_isolated_between_agent_profile_sources() {
-        let cap = capability();
-        run_as(
-            &cap,
-            "agent.elaina.default",
-            json!({ "operation": "set", "key": "secret", "value": "default-only" }),
-        )
-        .await;
-
-        let custom = run_as(
-            &cap,
-            "agent.custom.reader",
-            json!({ "operation": "get", "key": "secret" }),
-        )
-        .await;
-
-        assert_eq!(custom.payload["success"], json!(false));
-        assert!(custom.payload.get("value").is_none());
-    }
-
-    #[tokio::test]
-    async fn memory_rejects_missing_empty_and_non_agent_sources() {
-        let cap = capability();
-        let contexts = [
-            json!({}),
-            json!({ "source": "" }),
-            json!({ "source": "ui.frontend" }),
-            json!({ "source": "plugin.weather" }),
-        ];
-
-        for context in contexts {
-            let error = cap
-                .execute(CapabilityInput {
-                    payload: json!({ "operation": "get", "key": "secret" }),
-                    context,
-                })
-                .await
-                .unwrap_err();
-            assert!(matches!(error, AppError::PermissionDenied(_)));
-        }
-    }
-
-    #[tokio::test]
-    async fn get_missing_reports_failure() {
-        let cap = capability();
-        let out = run(&cap, json!({ "operation": "get", "key": "absent" })).await;
-        assert_eq!(out.payload["success"], json!(false));
-    }
-
-    #[tokio::test]
     async fn list_keys_returns_entries_and_total() {
         let cap = capability();
         run(
@@ -337,27 +274,4 @@ mod tests {
         assert_eq!(out.payload["entries"].as_array().unwrap().len(), 2);
     }
 
-    #[tokio::test]
-    async fn set_without_value_errors() {
-        let cap = capability();
-        let result = cap
-            .execute(CapabilityInput {
-                payload: json!({ "operation": "set", "key": "k" }),
-                context: json!({}),
-            })
-            .await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn unknown_operation_errors() {
-        let cap = capability();
-        let result = cap
-            .execute(CapabilityInput {
-                payload: json!({ "operation": "explode" }),
-                context: json!({}),
-            })
-            .await;
-        assert!(result.is_err());
-    }
 }

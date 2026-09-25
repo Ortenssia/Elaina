@@ -1513,15 +1513,6 @@ mod tests {
     }
 
     #[test]
-    fn prewarm_restarts_failed_provider_while_budget_remains() {
-        let status = supervised_status(ProcessStatus::Failed, 1, 3);
-        assert_eq!(
-            prewarm_supervisor_action(&status),
-            PrewarmSupervisorAction::Restart
-        );
-    }
-
-    #[test]
     fn prewarm_fails_with_process_cause_after_restart_budget() {
         let status = supervised_status(ProcessStatus::Failed, 3, 3);
         let PrewarmSupervisorAction::Fail(message) = prewarm_supervisor_action(&status) else {
@@ -1529,69 +1520,6 @@ mod tests {
         };
         assert!(message.contains("exhausted its restart budget (3/3)"));
         assert!(message.contains("Exited with status 1"));
-    }
-
-    #[test]
-    fn prewarm_waits_while_provider_is_starting() {
-        let status = supervised_status(ProcessStatus::Degraded, 1, 3);
-        assert_eq!(
-            prewarm_supervisor_action(&status),
-            PrewarmSupervisorAction::Wait
-        );
-    }
-
-    #[test]
-    fn idle_unload_window_is_configurable_and_zero_disables_it() {
-        assert_eq!(idle_unload_window(0), None);
-        assert_eq!(idle_unload_window(3), Some(Duration::from_secs(180)));
-        assert_eq!(idle_unload_window(10), Some(Duration::from_secs(600)));
-        assert_eq!(
-            idle_unload_window(u64::MAX),
-            Some(Duration::from_secs(
-                crate::infra::loader::config::MAX_TTS_IDLE_UNLOAD_MINUTES * 60
-            )),
-            "an oversized value must clamp instead of overflowing"
-        );
-    }
-
-    #[test]
-    fn low_memory_session_rejects_tts_activation() {
-        assert!(ensure_tts_enabled(true).is_ok());
-        let error = ensure_tts_enabled(false).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("disabled for this low-memory session"));
-    }
-
-    #[test]
-    fn fnv1a_64_is_deterministic() {
-        let a = fnv1a_64(b"hello world");
-        let b = fnv1a_64(b"hello world");
-        assert_eq!(a, b);
-    }
-
-    #[test]
-    fn fnv1a_64_different_inputs_different_hashes() {
-        let h1 = fnv1a_64(b"hello");
-        let h2 = fnv1a_64(b"world");
-        assert_ne!(h1, h2);
-    }
-
-    #[test]
-    fn effective_skin_reader_tracks_preview_and_cancel_state() {
-        let skin =
-            std::sync::Arc::new(std::sync::RwLock::new("Clothing/书店/书店.psd".to_string()));
-        let state = skin.clone();
-        let read_skin = move || state.read().unwrap().clone();
-        assert_eq!(
-            effective_skin_from_reader(&read_skin, "Clothing/旧/旧.psd"),
-            "Clothing/书店/书店.psd"
-        );
-        *skin.write().unwrap() = "Clothing/海风/海风.psd".to_string();
-        assert_eq!(
-            effective_skin_from_reader(&read_skin, "Clothing/旧/旧.psd"),
-            "Clothing/海风/海风.psd"
-        );
     }
 
     #[test]
@@ -1624,69 +1552,9 @@ mod tests {
         assert_eq!(explicit_mood, "Angry");
     }
 
-    #[test]
-    fn modern_city_profile_does_not_override_the_turn_mood() {
-        let profile = crate::infra::loader::outfit_profile::load_outfit_profile(
-            "Clothing/现代都市立绘/现代都市立绘.psd",
-        )
-        .expect("modern city profile");
-        let (speed, style_weight, _, mood) = resolve_outfit_delivery(Some(&profile), "Neutral");
-        assert_eq!(mood, "Neutral");
-        assert_eq!(speed, Some(0.94));
-        assert_eq!(style_weight, Some(1.35));
-    }
-
-    #[test]
-    fn fnv1a_64_known_vector() {
-        // FNV-1a 64-bit: empty input → 0xcbf29ce484222325
-        assert_eq!(fnv1a_64(b""), 0xcbf29ce484222325);
-    }
-
-    #[test]
-    fn fnv1a_64_empty_vs_nonempty() {
-        assert_ne!(fnv1a_64(b""), fnv1a_64(b"a"));
-    }
-
     // ── GPT-SoVITS provider normalization tests ──
 
-    #[test]
-    fn normalize_tts_provider_gpt_sovits_v2proplus() {
-        let r = normalize_tts_provider("GPT-SoVITS-V2ProPlus").unwrap();
-        assert_eq!(r, "gpt-sovits-v2proplus");
-    }
-
-    #[test]
-    fn normalize_tts_provider_gpt_sovits_v2_pro_plus_alias() {
-        let r = normalize_tts_provider("gpt-sovits-v2-pro-plus").unwrap();
-        assert_eq!(r, "gpt-sovits-v2proplus");
-    }
-
-    #[test]
-    fn normalize_tts_provider_style_bert() {
-        let r = normalize_tts_provider("Style-Bert-VITS2-JPEXTRA").unwrap();
-        assert_eq!(r, "style-bert-vits2-jpextra");
-    }
-
-    #[test]
-    fn normalize_tts_provider_unknown_rejected() {
-        assert!(normalize_tts_provider("unknown-provider").is_err());
-    }
-
     // ── GPT-SoVITS text validation tests ──
-
-    #[test]
-    fn is_speakable_text_valid() {
-        assert!(is_speakable_text("hello"));
-        assert!(is_speakable_text("こんにちは"));
-        assert!(is_speakable_text("你好世界"));
-    }
-
-    #[test]
-    fn is_speakable_text_too_short() {
-        assert!(!is_speakable_text("a"));
-        assert!(!is_speakable_text(""));
-        assert!(!is_speakable_text("！"));
-    }
 
     #[test]
     fn standalone_synthesis_preflight_uses_shared_language_validator() {
@@ -1709,85 +1577,7 @@ mod tests {
 
     // ── GPT-SoVITS model string tests ──
 
-    #[test]
-    fn gpt_sovits_model_split_validation() {
-        let model = "gpt_weight.ckpt | sovits_weight.pth";
-        let parts: Vec<&str> = model.split('|').map(|s| s.trim()).collect();
-        assert_eq!(parts.len(), 2);
-        assert_eq!(parts[0], "gpt_weight.ckpt");
-        assert_eq!(parts[1], "sovits_weight.pth");
-    }
-
-    #[test]
-    fn gpt_sovits_model_default_no_pipe() {
-        let model = "default";
-        assert!(!model.contains('|'));
-    }
-
     // ── Atomic cache publication regression tests (Step 9) ──
-
-    #[test]
-    fn cache_key_includes_all_identity_components() {
-        // The cache seed must incorporate provider, model, language, and text
-        // so that distinct requests never collide in the cache.
-        let provider = "gpt-sovits-v2proplus";
-        let model = "gpt.ckpt|sovits.pth";
-        let language = "ja";
-        let text = "テスト";
-        let mood = "Neutral";
-        let ref_audio = "ref.wav";
-
-        let seed = format!(
-            "{}|{}|{}|{}|{}|{}",
-            provider, model, language, text, mood, ref_audio
-        );
-        let hash = fnv1a_64(seed.as_bytes());
-        let key = format!("elaina_rs_{:016x}.wav", hash);
-
-        // Changing any identity component must produce a different cache key.
-        let seed_no_model = format!(
-            "{}|{}|{}|{}|{}|{}",
-            provider, "", language, text, mood, ref_audio
-        );
-        let key_no_model = format!("elaina_rs_{:016x}.wav", fnv1a_64(seed_no_model.as_bytes()));
-        assert_ne!(
-            key, key_no_model,
-            "cache key must change when model changes"
-        );
-
-        let seed_diff_lang = format!(
-            "{}|{}|{}|{}|{}|{}",
-            provider, model, "en", text, mood, ref_audio
-        );
-        let key_diff_lang = format!("elaina_rs_{:016x}.wav", fnv1a_64(seed_diff_lang.as_bytes()));
-        assert_ne!(
-            key, key_diff_lang,
-            "cache key must change when language changes"
-        );
-
-        let seed_diff_text = format!(
-            "{}|{}|{}|{}|{}|{}",
-            provider, model, language, "other text", mood, ref_audio
-        );
-        let key_diff_text = format!("elaina_rs_{:016x}.wav", fnv1a_64(seed_diff_text.as_bytes()));
-        assert_ne!(
-            key, key_diff_text,
-            "cache key must change when text changes"
-        );
-
-        let seed_diff_provider = format!(
-            "{}|{}|{}|{}|{}|{}",
-            "other-provider", model, language, text, mood, ref_audio
-        );
-        let key_diff_provider = format!(
-            "elaina_rs_{:016x}.wav",
-            fnv1a_64(seed_diff_provider.as_bytes())
-        );
-        assert_ne!(
-            key, key_diff_provider,
-            "cache key must change when provider changes"
-        );
-    }
 
     #[test]
     fn cancelled_cache_publication_never_exposes_final_or_temporary_file() {

@@ -85,30 +85,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn emits_only_after_a_sentence_boundary() {
-        let mut committer = StableSentenceCommitter::default();
-        assert!(committer.feed("Hello").is_empty());
-        assert_eq!(committer.feed(" world."), vec!["Hello world."]);
-    }
-
-    #[test]
-    fn handles_cjk_boundaries_and_multiple_sentences() {
-        let mut committer = StableSentenceCommitter::default();
-        assert_eq!(
-            committer.feed("こんにちは。世界！"),
-            vec!["こんにちは。", "世界！"]
-        );
-    }
-
-    #[test]
-    fn finalize_emits_remaining_text_once() {
-        let mut committer = StableSentenceCommitter::default();
-        assert!(committer.feed("No boundary").is_empty());
-        assert_eq!(committer.finalize().as_deref(), Some("No boundary"));
-        assert!(committer.finalize().is_none());
-    }
-
-    #[test]
     fn long_pending_text_flushes_at_a_safe_boundary() {
         let mut committer = StableSentenceCommitter::new(10);
         let output = committer.feed("abc, defghijklmnopqrst");

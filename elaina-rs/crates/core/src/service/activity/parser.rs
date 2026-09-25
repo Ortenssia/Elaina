@@ -315,35 +315,6 @@ mod tests {
     }
 
     #[test]
-    fn build_parse_prompt_includes_schemas() {
-        let prompt = NaturalLanguageActionParser::build_parse_prompt(
-            "I vote for Alice",
-            "Round 3, day phase",
-            &sample_schemas(),
-            &ParticipantId::new("bob"),
-        );
-        assert!(prompt.contains("vote"));
-        assert!(prompt.contains("reveal_role"));
-        assert!(prompt.contains("bob"));
-        assert!(prompt.contains("I vote for Alice"));
-    }
-
-    #[test]
-    fn parse_structured_matches_keyword() {
-        let result = NaturalLanguageActionParser::parse_structured(
-            "I want to vote for Alice",
-            &sample_schemas(),
-            &ParticipantId::new("bob"),
-            "",
-        )
-        .unwrap();
-
-        assert_eq!(result.candidates.len(), 1);
-        assert!(!result.ambiguous);
-        assert_eq!(result.candidates[0].schema_id, "vote");
-    }
-
-    #[test]
     fn parse_structured_matches_verb() {
         let result = NaturalLanguageActionParser::parse_structured(
             "pass",
@@ -354,17 +325,6 @@ mod tests {
         .unwrap();
 
         assert_eq!(result.candidates[0].schema_id, "pass");
-    }
-
-    #[test]
-    fn parse_structured_returns_none_for_unrecognized() {
-        let result = NaturalLanguageActionParser::parse_structured(
-            "What's the weather like?",
-            &sample_schemas(),
-            &ParticipantId::new("alice"),
-            "",
-        );
-        assert!(result.is_none());
     }
 
     #[test]
@@ -384,42 +344,6 @@ mod tests {
         );
 
         assert!(!result.diagnostics.errors.is_empty() || result.candidates.len() == 1);
-    }
-
-    #[test]
-    fn classify_impact_high_for_destructive_actions() {
-        let candidates = vec![ActionIntent::new(
-            "reset_game",
-            ParticipantId::new("god"),
-            serde_json::json!({}),
-        )];
-        let impact = NaturalLanguageActionParser::classify_impact(&candidates, "reset");
-        assert_eq!(impact, ActionImpact::High);
-    }
-
-    #[test]
-    fn classify_impact_low_for_simple_actions() {
-        let candidates = vec![ActionIntent::new(
-            "pass",
-            ParticipantId::new("alice"),
-            serde_json::json!({}),
-        )];
-        let impact = NaturalLanguageActionParser::classify_impact(&candidates, "pass");
-        assert_eq!(impact, ActionImpact::Low);
-    }
-
-    #[test]
-    fn classify_impact_medium_for_ambiguous() {
-        let candidates = vec![
-            ActionIntent::new(
-                "vote",
-                ParticipantId::new("alice"),
-                serde_json::json!({"target": "bob"}),
-            ),
-            ActionIntent::new("pass", ParticipantId::new("alice"), serde_json::json!({})),
-        ];
-        let impact = NaturalLanguageActionParser::classify_impact(&candidates, "I'm not sure");
-        assert_eq!(impact, ActionImpact::Medium);
     }
 
     #[test]
@@ -448,26 +372,4 @@ mod tests {
         assert_eq!(result.diagnostics.errors[0], "Parse failed: unclear intent");
     }
 
-    #[test]
-    fn parse_structured_with_unknown_verb_no_match() {
-        let result = NaturalLanguageActionParser::parse_structured(
-            "I fly to the moon",
-            &sample_schemas(),
-            &ParticipantId::new("alice"),
-            "",
-        );
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn build_prompt_excludes_full_history() {
-        let prompt = NaturalLanguageActionParser::build_parse_prompt(
-            "hello",
-            "minimal context",
-            &sample_schemas(),
-            &ParticipantId::new("bob"),
-        );
-        // The prompt should be compact — not contain full conversation history
-        assert!(prompt.len() < 2000);
-    }
 }

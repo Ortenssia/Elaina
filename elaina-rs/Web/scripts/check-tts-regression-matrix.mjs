@@ -7,12 +7,21 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 
 const run = (command, args, cwd) => {
   console.log(`\n> ${command} ${args.join(" ")}`);
+  const rustTest = command === "cargo" && args[0] === "test";
   const result = spawnSync(command, args, {
     cwd,
-    stdio: "inherit",
+    encoding: "utf8",
+    stdio: rustTest ? ["ignore", "pipe", "pipe"] : "inherit",
   });
+  if (rustTest) {
+    process.stdout.write(result.stdout ?? "");
+    process.stderr.write(result.stderr ?? "");
+  }
   if (result.status !== 0) {
     process.exit(result.status ?? 1);
+  }
+  if (rustTest && !/test result: ok\. [1-9]\d* passed;/.test(result.stdout ?? "")) {
+    throw new Error(`Rust regression filter executed no passing case: ${args.at(-1)}`);
   }
 };
 
@@ -20,7 +29,7 @@ const rustBehaviorTests = [
   "ambiguous_gpt_sovits_default_is_rejected_before_dispatch",
   "cancelled_speech_emits_exactly_one_terminal_event",
   "dialogue_interrupt_records_relationship_once_and_creates_one_cue",
-  "polite_stop_and_synthesis_replacement_have_zero_relationship_impact",
+  "non_social_interruptions_have_zero_relationship_impact",
   "target_language_validation_table",
   "japanese_dominant_text_allows_bounded_latin_terms",
   "latin_heavy_japanese_candidate_still_requires_rewrite",
@@ -64,12 +73,23 @@ const generalSettings = readFileSync(
   fileURLToPath(new URL("../src/UI/Settings/SettingsTabGeneral.tsx", import.meta.url)),
   "utf8",
 );
+const emotionSettings = readFileSync(
+  fileURLToPath(new URL("../src/UI/Settings/SettingsTabLumosHub.tsx", import.meta.url)),
+  "utf8",
+);
+const emotionOptions = readFileSync(
+  fileURLToPath(new URL("../src/Service/tts.ts", import.meta.url)),
+  "utf8",
+);
+if (!emotionSettings.includes("EMOTION_DECORATION_STYLE_OPTIONS.map")) {
+  throw new Error("Emotion style options are not connected to the settings selector");
+}
 for (const label of ["情绪表达风格", "克制", "自然", "活泼"]) {
-  if (!generalSettings.includes(label)) {
+  if (!(emotionSettings + emotionOptions).includes(label)) {
     throw new Error(`Missing emotion-decoration product label: ${label}`);
   }
 }
-if (generalSettings.includes("允许颜文字/Emoji/情绪词显示")) {
+if ((generalSettings + emotionSettings).includes("允许颜文字/Emoji/情绪词显示")) {
   throw new Error("Legacy display-only emotion-decoration toggle is still exposed");
 }
 

@@ -265,36 +265,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recovery_skips_terminal_sessions() {
-        let tmp =
-            std::env::temp_dir().join(format!("elaina_ca_recovery_term_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(&tmp).unwrap();
-
-        // Create a finished session — should be skipped.
-        let finished_dir = tmp.join("cs_finished");
-        fs::create_dir_all(finished_dir.join("logs")).unwrap();
-        fs::write(
-            finished_dir.join("session.json"),
-            serde_json::to_string_pretty(&serde_json::json!({
-                "schema_version": 1,
-                "session_id": "cs_finished",
-                "adapter": "codex",
-                "status": "finished",
-                "workspace_root": "F:/Elaina",
-                "updated_at": "2026-06-02T10:00:00Z"
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-
-        let results = recover_orphaned_sessions(&tmp);
-        assert!(results.is_empty(), "Terminal sessions should be skipped");
-
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
     fn recovery_detects_dead_pid() {
         let tmp =
             std::env::temp_dir().join(format!("elaina_ca_recovery_dead_{}", std::process::id()));

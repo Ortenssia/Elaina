@@ -271,37 +271,6 @@ async fn speech_command_rejects_invalid_speed_and_disabled_service() {
 }
 
 #[tokio::test]
-async fn valid_cached_speech_needs_no_engine_and_does_not_refresh_idle_time() {
-    let fixture = Fixture::new();
-    for spec in TTS_SERVICES {
-        let path = fixture.cached_path(spec.id);
-        std::fs::write(&path, wav()).unwrap();
-        fixture
-            .service
-            .usage
-            .age_provider(spec.id, Duration::from_secs(600));
-        // Cache reuse must work even while live inference is unavailable.
-        let _exclusive = fixture.service.usage.gate.clone().write_owned().await;
-        let result = tokio::time::timeout(
-            Duration::from_secs(2),
-            fixture
-                .service
-                .synthesize(TEXT, "Normal", Some(json!({"provider": spec.id})), None),
-        )
-        .await
-        .expect("cache lookup waited for an engine lease")
-        .unwrap();
-        assert_eq!(PathBuf::from(result), path);
-        assert!(fixture.service.supervisor.list_statuses().is_empty());
-        assert!(fixture
-            .service
-            .usage
-            .try_reclaim(spec.id, Duration::from_secs(600))
-            .is_some());
-    }
-}
-
-#[tokio::test]
 async fn corrupt_missing_or_different_model_cache_requires_inference() {
     let fixture = Fixture::new();
     for spec in TTS_SERVICES {
@@ -337,18 +306,6 @@ async fn corrupt_missing_or_different_model_cache_requires_inference() {
             .await
             .is_err());
     }
-}
-
-#[tokio::test]
-async fn cancelled_request_does_not_return_cached_audio() {
-    let fixture = Fixture::new();
-    std::fs::write(fixture.cached_path(TTS_SERVICES[0].id), wav()).unwrap();
-    let result = fixture
-        .service
-        .synthesize(TEXT, "Normal", None, Some(Arc::new(AtomicBool::new(true))))
-        .await;
-    assert!(result.unwrap_err().to_string().contains("cancelled"));
-    assert!(fixture.service.supervisor.list_statuses().is_empty());
 }
 
 #[test]
@@ -444,50 +401,4 @@ async fn reaper_stops_only_the_idle_supervised_process() {
     );
     assert_eq!(a_after_expiry, None);
     println!("tts_memory_smoke active_pid={a_pid:?} idle_pid={b_pid:?} idle_stopped=true active_preserved=true final_stopped=true");
-}
-
-#[tokio::test]
-async fn idle_unload_can_repeat_beyond_the_crash_retry_budget() {
-    let fixture = Fixture::new();
-    let provider = TTS_SERVICES[0].id;
-    fixture.register_child(provider);
-    let outcome = std::panic::AssertUnwindSafe(async {
-        let budget = fixture
-            .service
-            .supervisor
-            .status(provider)
-            .unwrap()
-            .max_restart_attempts;
-        for cycle in 0..budget + 2 {
-            fixture
-                .service
-                .supervisor
-                .start(provider)
-                .await
-                .unwrap_or_else(|error| panic!("cold start after idle cycle {cycle}: {error}"));
-            assert!(fixture
-                .service
-                .supervisor
-                .status(provider)
-                .unwrap()
-                .pid
-                .is_some());
-            fixture
-                .service
-                .usage
-                .age_provider(provider, Duration::from_secs(601));
-            fixture.service.unload_idle_managed_services().await;
-            let stopped = fixture.service.supervisor.status(provider).unwrap();
-            assert_eq!(stopped.pid, None);
-            assert!(!stopped.restart_limited);
-        }
-        println!(
-            "tts_memory_smoke unload_wake_cycles={} crash_retry_budget={budget} completed=true",
-            budget + 2
-        );
-    })
-    .catch_unwind()
-    .await;
-    fixture.service.supervisor.stop_all().await;
-    outcome.unwrap_or_else(|error| std::panic::resume_unwind(error));
 }

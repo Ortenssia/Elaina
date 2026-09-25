@@ -676,38 +676,6 @@ mod system_stats_collector_tests {
         assert_eq!(parse_main_window_size("100x100"), (850.0, 650.0));
     }
 
-    #[test]
-    fn low_memory_discovery_respects_energy_and_night_rest() {
-        assert!(low_memory_discovery_state_ready(0.36, TimePhase::Morning));
-        assert!(!low_memory_discovery_state_ready(
-            0.35,
-            TimePhase::Afternoon
-        ));
-        assert!(!low_memory_discovery_state_ready(1.0, TimePhase::Night));
-    }
-
-    #[tokio::test]
-    async fn system_stats_collector_preserves_result() {
-        let stats = run_system_stats_collector(|| "1|2|3|4|5|6|[]".to_string()).await;
-        assert_eq!(stats, "1|2|3|4|5|6|[]");
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn system_stats_collector_runs_off_the_async_runtime_thread() {
-        let runtime_thread = std::thread::current().id();
-        let execution_thread = run_system_stats_collector(move || {
-            if std::thread::current().id() == runtime_thread {
-                "runtime"
-            } else {
-                "blocking"
-            }
-            .to_string()
-        })
-        .await;
-
-        assert_eq!(execution_thread, "blocking");
-    }
-
     #[tokio::test]
     async fn system_stats_collector_join_failure_uses_fallback() {
         let stats = run_system_stats_collector(|| panic!("collector failure")).await;

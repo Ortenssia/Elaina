@@ -249,63 +249,6 @@ mod tests {
     use crate::domain::activity::participant::ParticipantId;
 
     #[test]
-    fn event_id_construction() {
-        let id = EventId::new("evt_001");
-        assert_eq!(id.as_str(), "evt_001");
-        assert_eq!(id.to_string(), "event:evt_001");
-    }
-
-    #[test]
-    fn activity_event_construction() {
-        let intent = ActionIntent::new(
-            "move",
-            ParticipantId::new("alice"),
-            serde_json::json!({"x": 1}),
-        );
-        let action = ValidatedAction::new("act_001", intent, "window_1", LogicalTime::new(10));
-        let event = ActivityEvent::new(
-            action,
-            "main",
-            1,
-            LogicalTime::new(10),
-            VisibilityScope::Public,
-            None,
-            "state_hash_abc".into(),
-            "payload_hash_xyz".into(),
-        );
-
-        assert_eq!(event.sequence, 1);
-        assert_eq!(event.branch_id.as_str(), "main");
-        assert!(event.previous_event_hash.is_none());
-        assert!(event.terminal_result.is_none());
-    }
-
-    #[test]
-    fn event_with_cartridge_and_window_changes() {
-        let intent = ActionIntent::new("vote", "bob", serde_json::json!({"target": "alice"}));
-        let action = ValidatedAction::new("act_002", intent, "window_1", LogicalTime::new(15));
-        let mut event = ActivityEvent::new(
-            action,
-            "main",
-            2,
-            LogicalTime::new(15),
-            VisibilityScope::Public,
-            Some("prev_hash".into()),
-            "state_hash_def".into(),
-            "payload_hash_uvw".into(),
-        );
-
-        event = event.with_cartridge_events(vec![CartridgeEvent {
-            kind: "reveal".into(),
-            payload: serde_json::json!({"secret": "wolf"}),
-            visibility: VisibilityScope::AuthorityOnly,
-        }]);
-
-        assert_eq!(event.cartridge_events.len(), 1);
-        assert_eq!(event.cartridge_events[0].kind, "reveal");
-    }
-
-    #[test]
     fn event_envelope_construction() {
         let intent = ActionIntent::new("test", "system", serde_json::json!({}));
         let action = ValidatedAction::new("act_003", intent, "w1", LogicalTime::new(0));

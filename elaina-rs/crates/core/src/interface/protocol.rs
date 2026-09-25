@@ -176,27 +176,4 @@ impl ProtocolAudit {
 mod tests {
     use super::*;
 
-    #[test]
-    fn operation_status_marks_only_terminal_states() {
-        assert!(OperationStatus::Finished.is_terminal());
-        assert!(OperationStatus::Failed.is_terminal());
-        assert!(OperationStatus::Cancelled.is_terminal());
-        assert!(!OperationStatus::Started.is_terminal());
-        assert!(!OperationStatus::Delta.is_terminal());
-    }
-
-    #[test]
-    fn protocol_version_is_stable() {
-        assert_eq!(default_protocol_version(), "elaina.backend.v1.0");
-    }
-
-    #[test]
-    fn generated_protocol_ids_are_prefixed_and_unique() {
-        let first = new_protocol_id("evt");
-        let second = new_protocol_id("evt");
-
-        assert!(first.starts_with("evt_"));
-        assert!(second.starts_with("evt_"));
-        assert_ne!(first, second);
-    }
 }

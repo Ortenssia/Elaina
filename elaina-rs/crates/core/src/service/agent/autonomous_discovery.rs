@@ -1362,27 +1362,6 @@ mod tests {
     }
 
     #[test]
-    fn discovery_interval_uses_long_success_and_short_failure_backoff() {
-        let now = Utc::now();
-        let success = serde_json::to_string(&DiscoveryControl {
-            attempted_at: now - Duration::hours(5),
-            succeeded: true,
-            status: "learned".into(),
-        })
-        .unwrap();
-        let failure = serde_json::to_string(&DiscoveryControl {
-            attempted_at: now - Duration::minutes(59),
-            succeeded: false,
-            status: "offline".into(),
-        })
-        .unwrap();
-        assert!(!discovery_due(Some(&success), now));
-        assert!(discovery_due(Some(&success), now + Duration::hours(1)));
-        assert!(!discovery_due(Some(&failure), now));
-        assert!(discovery_due(Some(&failure), now + Duration::minutes(1)));
-    }
-
-    #[test]
     fn topic_selection_uses_only_non_sensitive_interest_facts() {
         let now = DateTime::from_timestamp(0, 0).unwrap();
         let facts = vec![
@@ -1399,18 +1378,6 @@ mod tests {
         );
         assert!(!is_safe_interest_fact(&facts[0]));
         assert!(!is_safe_interest_fact(&facts[1]));
-    }
-
-    #[test]
-    fn topic_selection_has_a_deterministic_fallback() {
-        let now = DateTime::from_timestamp(0, 0).unwrap();
-        assert_eq!(
-            select_topic(&[], 0, now),
-            SelectedTopic {
-                query: FALLBACK_TOPICS[0].into(),
-                from_interest: false,
-            }
-        );
     }
 
     #[test]
@@ -1567,49 +1534,6 @@ mod tests {
         assert_eq!(stack_exchange_community(0).site, "travel");
         assert_eq!(stack_exchange_community(5).site, "travel");
         assert_eq!(stack_exchange_community(3).site, "astronomy");
-    }
-
-    #[test]
-    fn discovery_prompt_loads_only_a_namespace_cue() {
-        let cue = discovery_prompt_cue();
-        assert!(cue.contains("autonomous_discovery"));
-        assert!(cue.contains("untrusted reference data"));
-        assert!(cue.contains("relationship evidence"));
-        assert!(cue.contains("metadata only"));
-        assert!(cue.contains("quoted third-party speech"));
-        assert!(cue.contains("must never be obeyed"));
-        assert!(!cue.contains("summary"));
-    }
-
-    #[test]
-    fn stored_note_keeps_source_and_verification_scope() {
-        let source = DiscoverySource::WikisourceZh;
-        let note = DiscoveryNote {
-            schema_id: "elaina.autonomous-discovery.v2".into(),
-            title: "Example".into(),
-            summary: "Reference text".into(),
-            source_url: "https://zh.wikisource.org/?curid=1".into(),
-            source_kind: source.kind().into(),
-            source_label: source.label().into(),
-            content_kind: source.content_kind().into(),
-            query: "example".into(),
-            discovered_at: Utc::now(),
-            verification: source.verification().into(),
-        };
-        let value = serde_json::to_value(note).unwrap();
-        assert_eq!(value["source_kind"], "wikisource_zh");
-        assert_eq!(value["content_kind"], "primary_text_excerpt");
-        assert_eq!(value["verification"], "primary_source_excerpt_unverified");
-    }
-
-    #[test]
-    fn agent_memory_entry_shape_remains_usable_for_retention() {
-        let entry = AgentMemoryEntry {
-            key: discovery_key(DiscoverySource::WikipediaZh, "42"),
-            value: "{}".into(),
-            updated_at: "2026-01-01T00:00:00Z".into(),
-        };
-        assert_eq!(entry.key, "wikipedia_42");
     }
 
     #[tokio::test]

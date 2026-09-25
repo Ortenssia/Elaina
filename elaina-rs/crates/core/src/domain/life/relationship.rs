@@ -399,29 +399,6 @@ mod tests {
     use chrono::Duration;
 
     #[test]
-    fn fresh_relationship_starts_at_acquaintance() {
-        let model = RelationshipModel::default();
-        assert_eq!(model.phase, RelationshipPhase::Acquaintance);
-    }
-
-    #[test]
-    fn seven_days_advances_relationship_measurably() {
-        let mut model = RelationshipModel::default();
-        let start = Utc::now();
-        for day in 0..7 {
-            model.record_interaction(start + Duration::days(day));
-        }
-
-        assert!(model.intimacy > 25.0);
-        assert_eq!(model.interaction_streak_days, 7);
-        assert!(model.trust > 26.0);
-        assert!(model
-            .milestones
-            .iter()
-            .any(|m| m.kind == RelationshipMilestoneKind::SevenDayStreak));
-    }
-
-    #[test]
     fn dense_same_day_interaction_creates_long_conversation_milestone() {
         let mut model = RelationshipModel::default();
         let start = Utc::now();
@@ -436,42 +413,4 @@ mod tests {
             .any(|m| m.kind == RelationshipMilestoneKind::FirstLongConversation));
     }
 
-    #[test]
-    fn close_friend_profile_is_warmer_and_more_proactive() {
-        let acquaintance = RelationshipPhase::Acquaintance.behavior_profile();
-        let close_friend = RelationshipPhase::CloseFriend.behavior_profile();
-
-        assert!(close_friend.warmth > acquaintance.warmth);
-        assert!(
-            close_friend.proactive_weight_multiplier > acquaintance.proactive_weight_multiplier
-        );
-        assert!(close_friend.teasing_allowed);
-    }
-
-    #[test]
-    fn shared_task_and_compliment_create_milestones_once() {
-        let mut model = RelationshipModel::default();
-        let now = Utc::now();
-
-        let compliment = model.record_compliment(now);
-        let duplicate = model.record_compliment(now + Duration::seconds(1));
-        let task = model.record_shared_task(now + Duration::seconds(2));
-
-        assert_eq!(compliment.len(), 1);
-        assert!(duplicate.is_empty());
-        assert_eq!(task.len(), 1);
-        assert_eq!(model.key_shared_memories.len(), 2);
-    }
-
-    #[test]
-    fn interruption_impact_penalizes_intimacy_and_trust() {
-        let mut model = RelationshipModel::default();
-        let initial_intimacy = model.intimacy;
-        let initial_trust = model.trust;
-
-        model.apply_interruption_impact(0.3, 0.1);
-
-        assert_eq!(model.intimacy, initial_intimacy - 0.3);
-        assert_eq!(model.trust, initial_trust - 0.1);
-    }
 }

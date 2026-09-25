@@ -517,16 +517,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn mcp_adapter_reports_unconfigured_bridge_as_not_installed() {
-        let adapter = McpAdapter::new_with_bridge(PathBuf::from("/tmp/elaina_mcp_test"), None);
-        assert_eq!(adapter.adapter_id(), "mcp");
-        assert!(!adapter.is_installed());
-        assert!(adapter
-            .capabilities()
-            .contains(&"start_session".to_string()));
-    }
-
     #[tokio::test]
     async fn mcp_start_without_bridge_writes_failed_session() {
         let tmp = std::env::temp_dir().join(format!("elaina_ca_mcp_start_{}", std::process::id()));

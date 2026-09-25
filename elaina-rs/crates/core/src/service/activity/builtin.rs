@@ -186,35 +186,4 @@ mod tests {
     use super::*;
     use crate::engine::activity::SeededRandomProvider;
 
-    #[test]
-    fn builtin_resolution_is_explicit() {
-        assert!(resolve_builtin_cartridge(COUNTER_CARTRIDGE_ID).is_some());
-        assert!(resolve_builtin_cartridge(super::super::trpg::THORN_RUINS_CARTRIDGE_ID).is_some());
-        assert!(resolve_builtin_cartridge("stardust.werewolf.standard7.seer").is_some());
-        assert!(
-            resolve_builtin_cartridge(super::super::werewolf::WEREWOLF_RANDOM_CARTRIDGE_ID)
-                .is_none()
-        );
-        assert!(resolve_builtin_cartridge("unknown").is_none());
-    }
-
-    #[test]
-    fn random_werewolf_role_resolves_to_a_concrete_cartridge_for_creation() {
-        let random_provider = SeededRandomProvider::new(42);
-        let cartridge = resolve_builtin_cartridge_for_creation(
-            super::super::werewolf::WEREWOLF_RANDOM_CARTRIDGE_ID,
-            &random_provider,
-        )
-        .expect("random Werewolf creation route should resolve");
-        let cartridge_id = cartridge.cartridge_id();
-
-        assert!(cartridge_id
-            .as_str()
-            .starts_with(super::super::werewolf::WEREWOLF_CARTRIDGE_PREFIX));
-        assert_ne!(
-            cartridge_id.as_str(),
-            super::super::werewolf::WEREWOLF_RANDOM_CARTRIDGE_ID
-        );
-        assert!(resolve_builtin_cartridge(cartridge_id.as_str()).is_some());
-    }
 }

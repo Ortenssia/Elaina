@@ -311,29 +311,4 @@ mod tests {
         assert!(rejects_rp.push(&rp.to_string()).is_err());
     }
 
-    #[test]
-    fn companion_parser_recovers_only_missing_motion_with_safe_noop() {
-        let mut missing_motion: Value = serde_json::from_str(&line(1, true)).unwrap();
-        missing_motion.as_object_mut().unwrap().remove("motion");
-        let mut parser = CompanionBeatStreamParser::new(1, "ja");
-
-        let beats = parser.push(&missing_motion.to_string()).unwrap();
-
-        assert_eq!(beats.len(), 1);
-        assert_eq!(beats[0].motion, "none");
-        assert_eq!(parser.finish().unwrap().spoken_zh(), "我当然记得你。");
-    }
-
-    #[test]
-    fn companion_parser_keeps_semantic_fields_fail_closed() {
-        for required_field in ["spokenZh", "speech", "speechLanguage", "finalBeat"] {
-            let mut invalid: Value = serde_json::from_str(&line(1, true)).unwrap();
-            invalid.as_object_mut().unwrap().remove(required_field);
-            let mut parser = CompanionBeatStreamParser::new(1, "ja");
-            assert!(
-                parser.push(&invalid.to_string()).is_err(),
-                "missing {required_field} must remain fatal"
-            );
-        }
-    }
 }

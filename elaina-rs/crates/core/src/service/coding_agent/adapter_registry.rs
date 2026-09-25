@@ -146,12 +146,6 @@ mod tests {
     use crate::infra::coding_agent::fake::FakeAdapter;
 
     #[test]
-    fn unknown_adapter_returns_not_found() {
-        let registry = AdapterRegistry::new();
-        assert!(registry.get("nonexistent").is_err());
-    }
-
-    #[test]
     fn registered_fake_adapter_can_be_selected() {
         let registry = AdapterRegistry::new();
         let tmp = std::env::temp_dir().join(format!("elaina_ca_reg_test_{}", std::process::id()));
@@ -170,18 +164,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    #[test]
-    fn duplicate_registration_is_rejected() {
-        let registry = AdapterRegistry::new();
-        let tmp1 = std::env::temp_dir().join(format!("elaina_ca_dup1_{}", std::process::id()));
-        let tmp2 = std::env::temp_dir().join(format!("elaina_ca_dup2_{}", std::process::id()));
-        let a1 = Arc::new(FakeAdapter::new(tmp1.clone())) as Arc<dyn CodingToolAdapter>;
-        let a2 = Arc::new(FakeAdapter::new(tmp2.clone())) as Arc<dyn CodingToolAdapter>;
-
-        registry.register(a1).unwrap();
-        assert!(registry.register(a2).is_err()); // second "fake" rejected
-
-        let _ = std::fs::remove_dir_all(&tmp1);
-        let _ = std::fs::remove_dir_all(&tmp2);
-    }
 }

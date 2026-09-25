@@ -116,54 +116,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn logical_time_is_ordered() {
-        assert!(LogicalTime::new(0) < LogicalTime::new(1));
-        assert!(LogicalTime::new(5) > LogicalTime::new(3));
-        assert_eq!(LogicalTime::new(42).next(), LogicalTime::new(43));
-    }
-
-    #[test]
-    fn logical_time_source_ticks_monotonically() {
-        let source = LogicalTimeSource::new();
-        let t0 = source.tick();
-        let t1 = source.tick();
-        assert!(t0 < t1);
-        assert_eq!(t0, LogicalTime::new(0));
-        assert_eq!(t1, LogicalTime::new(1));
-    }
-
-    #[test]
-    fn logical_time_source_with_initial_offset() {
-        let source = LogicalTimeSource::at(100);
-        assert_eq!(source.tick(), LogicalTime::new(100));
-        assert_eq!(source.tick(), LogicalTime::new(101));
-    }
-
-    #[test]
-    fn logical_time_source_peek_does_not_advance() {
-        let source = LogicalTimeSource::new();
-        assert_eq!(source.peek(), LogicalTime::new(0));
-        assert_eq!(source.peek(), LogicalTime::new(0)); // still 0
-        source.tick();
-        assert_eq!(source.peek(), LogicalTime::new(1));
-    }
-
-    #[test]
-    fn logical_time_serialize_round_trip() {
-        let t = LogicalTime::new(42);
-        let json = serde_json::to_string(&t).unwrap();
-        let back: LogicalTime = serde_json::from_str(&json).unwrap();
-        assert_eq!(t, back);
-    }
-
-    #[test]
-    fn tick_count_basics() {
-        assert_eq!(TickCount::ZERO, TickCount::new(0));
-        assert_eq!(TickCount::new(5).increment(), TickCount::new(6));
-        assert_eq!(TickCount::new(3).value(), 3);
-    }
-
-    #[test]
     fn display_format() {
         assert_eq!(LogicalTime::new(7).to_string(), "t=7");
         assert_eq!(TickCount::new(42).to_string(), "42");

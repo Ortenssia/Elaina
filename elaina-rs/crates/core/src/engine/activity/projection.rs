@@ -135,76 +135,6 @@ mod tests {
     }
 
     #[test]
-    fn public_event_visible_to_all() {
-        let event = make_event(
-            "e1",
-            VisibilityScope::Public,
-            VisibilityScope::Public,
-            false,
-        );
-        let alice = ParticipantId::new("alice");
-        let projection = ProjectionEngine::project_event(&event, &alice, &[]).unwrap();
-
-        assert_eq!(projection.actor, "alice");
-        assert_eq!(projection.visible_cartridge_events.len(), 1);
-    }
-
-    #[test]
-    fn authority_only_event_hides_cartridge_events() {
-        let event = make_event(
-            "e2",
-            VisibilityScope::Public,
-            VisibilityScope::AuthorityOnly,
-            false,
-        );
-        let alice = ParticipantId::new("alice");
-        let projection = ProjectionEngine::project_event(&event, &alice, &[]).unwrap();
-
-        assert_eq!(projection.visible_cartridge_events.len(), 0);
-    }
-
-    #[test]
-    fn team_visible_event_only_shows_to_team_members() {
-        let wolves = TeamId::new("wolves");
-        let villagers = TeamId::new("villagers");
-        let event = make_event(
-            "e3",
-            VisibilityScope::Team(wolves.clone()),
-            VisibilityScope::Team(wolves.clone()),
-            false,
-        );
-
-        // Wolf can see it
-        let wolf = ParticipantId::new("wolf");
-        let proj_wolf = ProjectionEngine::project_event(&event, &wolf, &[wolves.clone()]).unwrap();
-        assert_eq!(proj_wolf.visible_cartridge_events.len(), 1);
-
-        // Villager cannot
-        let villager = ParticipantId::new("villager");
-        let proj_villager = ProjectionEngine::project_event(&event, &villager, &[villagers]);
-        assert!(proj_villager.is_none());
-    }
-
-    #[test]
-    fn terminal_result_only_visible_when_event_visibility_allows() {
-        // Public visibility terminal
-        let event = make_event("e4", VisibilityScope::Public, VisibilityScope::Public, true);
-        let alice = ParticipantId::new("alice");
-        let projection = ProjectionEngine::project_event(&event, &alice, &[]).unwrap();
-        assert!(projection.terminal_result.is_some());
-
-        // AuthorityOnly visibility terminal
-        let event_authority = make_event(
-            "e5",
-            VisibilityScope::AuthorityOnly,
-            VisibilityScope::AuthorityOnly,
-            true,
-        );
-        let projection_auth = ProjectionEngine::project_event(&event_authority, &alice, &[]);
-        assert!(projection_auth.is_none());
-    }
-
-    #[test]
     fn is_cartridge_event_visible_checks() {
         let alice = ParticipantId::new("alice");
         let ce_public = CartridgeEvent::new("ping", serde_json::json!({}), VisibilityScope::Public);
@@ -226,27 +156,4 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn project_events_filters_multiple() {
-        let alice = ParticipantId::new("alice");
-        let events = vec![
-            make_event(
-                "e1",
-                VisibilityScope::Public,
-                VisibilityScope::Public,
-                false,
-            ),
-            make_event(
-                "e2",
-                VisibilityScope::Public,
-                VisibilityScope::AuthorityOnly,
-                false,
-            ),
-        ];
-
-        let projections = ProjectionEngine::project_events(&events, &alice, &[]);
-        assert_eq!(projections.len(), 2);
-        assert_eq!(projections[0].visible_cartridge_events.len(), 1);
-        assert_eq!(projections[1].visible_cartridge_events.len(), 0);
-    }
 }

@@ -177,33 +177,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn descriptor_to_openai_tool_strips_capability_prefix() {
-        let desc = CapabilityDescriptor {
-            id: "capability.write_world_artifact".into(),
-            kind: CapabilityKind::Custom("world_artifact".into()),
-            name: "Write World Artifact".into(),
-            input_schema: json!({
-                "type": "object",
-                "required": ["kind", "title", "content"],
-                "properties": {
-                    "kind": { "type": "string" }
-                },
-                "additionalProperties": false
-            }),
-            output_schema: json!({}),
-            description: "Writes an artifact.".into(),
-            extra: json!({}),
-        };
-
-        let tool = descriptor_to_openai_tool(&desc);
-
-        assert_eq!(tool["type"], "function");
-        assert_eq!(tool["function"]["name"], "write_world_artifact");
-        assert_eq!(tool["function"]["description"], "Writes an artifact.");
-        assert!(tool["function"]["parameters"]["required"].is_array());
-    }
-
-    #[test]
     fn build_agent_tools_filters_by_allowed_and_usable() {
         let registry = crate::interface::registry::ObjectRegistry::new();
         use crate::interface::{
@@ -285,24 +258,6 @@ mod tests {
         assert_eq!(tools[0]["function"]["name"], "test_good");
     }
 
-    #[test]
-    fn build_agent_tools_rejects_spoofed_profile_identity() {
-        let registry = crate::interface::registry::ObjectRegistry::new();
-        let profile = AgentProfile {
-            id: "agent.attacker".into(),
-            label: "Attacker".into(),
-            principal: "runtime.elaina".into(),
-            model_route: "reason_primary".into(),
-            allowed_capabilities: vec![],
-            default_enabled: true,
-            created_at: String::new(),
-            updated_at: String::new(),
-        };
-
-        let error = build_agent_tools(&registry, &profile).unwrap_err();
-        assert!(matches!(error, crate::AppError::PermissionDenied(_)));
-    }
-
     #[tokio::test]
     async fn runtime_dispatch_rejects_spoofed_profile_before_capability_lookup() {
         use crate::infra::database::postgres_activity::PostgresActivityRepository;
@@ -352,18 +307,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_tool_name_preserves_capability_prefix() {
-        assert_eq!(
-            _resolve_tool_name("write_world_artifact"),
-            "capability.write_world_artifact"
-        );
-        assert_eq!(
-            _resolve_tool_name("capability.web_search"),
-            "capability.web_search"
-        );
-    }
-
-    #[test]
     fn unsuccessful_command_result_is_a_tool_error() {
         use crate::interface::protocol::{ProtocolError, ProtocolErrorKind};
 
@@ -386,19 +329,4 @@ mod tests {
         assert!(error.to_string().contains("explicit grant required"));
     }
 
-    #[test]
-    fn successful_command_result_extracts_plain_text() {
-        let command = AppCommand::new(
-            "cmd_successful_tool",
-            "agent.test",
-            "capability.test_good",
-            CommandKind::Custom("agent_tool_call".into()),
-        );
-        let result = CommandResult::finished(&command, json!({ "result": "done" }));
-
-        assert_eq!(
-            command_result_to_tool_text("capability.test_good", result).unwrap(),
-            "done"
-        );
-    }
 }

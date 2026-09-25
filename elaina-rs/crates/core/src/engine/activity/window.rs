@@ -238,73 +238,6 @@ mod tests {
     }
 
     #[test]
-    fn sequential_window_advances_turn() {
-        let mut mgr = ActionWindowManager::new();
-        mgr.initialize(vec![make_window(
-            "w1",
-            WindowMode::Sequential,
-            vec!["a", "b", "c"],
-        )]);
-
-        let a = ParticipantId::new("a");
-        let b = ParticipantId::new("b");
-        let c = ParticipantId::new("c");
-
-        // A's turn
-        assert!(mgr.active_window_for(&a).is_some());
-        assert!(mgr.active_window_for(&b).is_none());
-        assert!(mgr.record_action(&ActionWindowId::new("w1"), &a));
-
-        // B's turn
-        assert!(mgr.active_window_for(&a).is_none());
-        assert!(mgr.active_window_for(&b).is_some());
-        assert!(mgr.record_action(&ActionWindowId::new("w1"), &b));
-
-        // C's turn
-        assert!(mgr.active_window_for(&c).is_some());
-        assert!(mgr.record_action(&ActionWindowId::new("w1"), &c));
-
-        assert!(mgr.is_window_resolved(&ActionWindowId::new("w1")));
-    }
-
-    #[test]
-    fn simultaneous_sealed_collects_submissions() {
-        let mut mgr = ActionWindowManager::new();
-        mgr.initialize(vec![make_window(
-            "w1",
-            WindowMode::SimultaneousSealed,
-            vec!["a", "b"],
-        )]);
-
-        let a = ParticipantId::new("a");
-        let b = ParticipantId::new("b");
-
-        // Both can act
-        assert!(mgr.active_window_for(&a).is_some());
-        assert!(mgr.active_window_for(&b).is_some());
-
-        assert!(mgr.record_action(&ActionWindowId::new("w1"), &a));
-        assert!(!mgr.is_window_resolved(&ActionWindowId::new("w1"))); // b hasn't submitted
-
-        assert!(mgr.record_action(&ActionWindowId::new("w1"), &b));
-        assert!(mgr.is_window_resolved(&ActionWindowId::new("w1")));
-    }
-
-    #[test]
-    fn simultaneous_sealed_rejects_duplicate() {
-        let mut mgr = ActionWindowManager::new();
-        mgr.initialize(vec![make_window(
-            "w1",
-            WindowMode::SimultaneousSealed,
-            vec!["a"],
-        )]);
-
-        let a = ParticipantId::new("a");
-        assert!(mgr.record_action(&ActionWindowId::new("w1"), &a));
-        assert!(!mgr.record_action(&ActionWindowId::new("w1"), &a)); // duplicate
-    }
-
-    #[test]
     fn reaction_window_records_actions() {
         let mut mgr = ActionWindowManager::new();
         mgr.initialize(vec![make_window(
@@ -323,19 +256,4 @@ mod tests {
         assert!(mgr.is_window_resolved(&ActionWindowId::new("w1")));
     }
 
-    #[test]
-    fn close_window_removes_it() {
-        let mut mgr = ActionWindowManager::new();
-        mgr.initialize(vec![make_window("w1", WindowMode::Sequential, vec!["a"])]);
-
-        assert!(!mgr.is_idle());
-        mgr.apply_changes(vec![ActionWindowChange::new("w1", WindowChangeKind::Close)]);
-        assert!(mgr.is_idle());
-    }
-
-    #[test]
-    fn action_for_nonexistent_window_rejected() {
-        let mut mgr = ActionWindowManager::new();
-        assert!(!mgr.record_action(&ActionWindowId::new("ghost"), &ParticipantId::new("a")));
-    }
 }

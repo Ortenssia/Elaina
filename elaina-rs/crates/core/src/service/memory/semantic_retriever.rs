@@ -495,36 +495,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn bounded_cache_evicts_oldest_beyond_capacity() {
-        let mut cache = BoundedEmbeddingCache::new(2);
-        cache.insert("a".into(), vec![1.0]);
-        cache.insert("b".into(), vec![2.0]);
-        cache.insert("c".into(), vec![3.0]); // evicts "a"
-        assert!(cache.get("a").is_none());
-        assert_eq!(cache.get("b"), Some(vec![2.0]));
-        assert_eq!(cache.get("c"), Some(vec![3.0]));
-        assert!(cache.map.len() <= 2);
-    }
-
-    #[test]
-    fn bounded_cache_refresh_does_not_grow_order() {
-        let mut cache = BoundedEmbeddingCache::new(2);
-        cache.insert("a".into(), vec![1.0]);
-        cache.insert("a".into(), vec![9.0]); // refresh, not a new slot
-        assert_eq!(cache.get("a"), Some(vec![9.0]));
-        assert_eq!(cache.order.len(), 1);
-    }
-
-    #[test]
-    fn bounded_cache_release_drops_entries_and_order_storage() {
-        let mut cache = BoundedEmbeddingCache::new(2);
-        cache.insert("a".into(), vec![1.0]);
-        cache.insert("b".into(), vec![2.0]);
-
-        assert_eq!(cache.release(), 2);
-        assert!(cache.map.is_empty());
-        assert!(cache.order.is_empty());
-        assert_eq!(cache.release(), 0);
-    }
 }

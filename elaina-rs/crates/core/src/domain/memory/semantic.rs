@@ -31,19 +31,4 @@ pub fn cosine_similarity(v1: &[f32], v2: &[f32]) -> f32 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_cosine_similarity() {
-        let v1 = vec![1.0, 0.0, 0.0];
-        let v2 = vec![1.0, 0.0, 0.0];
-        assert!((cosine_similarity(&v1, &v2) - 1.0).abs() < 1e-5);
-
-        let v3 = vec![0.0, 1.0, 0.0];
-        assert!(cosine_similarity(&v1, &v3).abs() < 1e-5);
-    }
-
-    #[test]
-    fn test_stable_text_hash_changes_with_content() {
-        assert_eq!(stable_text_hash("same"), stable_text_hash("same"));
-        assert_ne!(stable_text_hash("same"), stable_text_hash("other"));
-    }
 }

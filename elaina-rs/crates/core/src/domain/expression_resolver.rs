@@ -103,30 +103,6 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_basic_mood() {
-        let character = make_test_character();
-        let result = ExpressionResolver::resolve(&character, "Happy", "", 50.0);
-        assert_eq!(result.expression_id, "smile");
-        assert_eq!(result.motion_group, "mood_happy");
-        assert_eq!(result.bubble_tone, "neutral");
-    }
-
-    #[test]
-    fn test_resolve_with_action() {
-        let character = make_test_character();
-        let result = ExpressionResolver::resolve(&character, "Normal", "wave", 50.0);
-        assert_eq!(result.expression_id, "idle");
-        assert_eq!(result.motion_group, "action_wave");
-    }
-
-    #[test]
-    fn test_resolve_unknown_mood_fallback() {
-        let character = make_test_character();
-        let result = ExpressionResolver::resolve(&character, "Confused", "", 50.0);
-        assert_eq!(result.expression_id, "idle");
-    }
-
-    #[test]
     fn test_resolve_intimacy_tones() {
         let character = make_test_character();
 

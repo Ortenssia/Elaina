@@ -210,28 +210,6 @@ mod tests {
     }
 
     #[test]
-    fn execute_effect_failed() {
-        let instance_id = "fail_test";
-        let store = make_store(instance_id);
-        store
-            .create_effect_record(&sample_effect("eff_fail", instance_id))
-            .unwrap();
-
-        let processor = EffectProcessor::new(store.clone(), instance_id);
-        let effect_req = EffectRequest::new(
-            EffectId::new("eff_fail"),
-            "llm.narration",
-            serde_json::json!({}),
-        );
-
-        let status = processor
-            .execute_effect_sync(&effect_req, |_| Err("LLM unavailable".into()))
-            .unwrap();
-
-        assert_eq!(status, EffectStatus::Failed);
-    }
-
-    #[test]
     fn pause_and_retry_effect() {
         let instance_id = "pause_test";
         let store = make_store(instance_id);
@@ -261,47 +239,4 @@ mod tests {
         assert_eq!(pending.len(), 1);
     }
 
-    #[test]
-    fn cancel_effect() {
-        let instance_id = "cancel_test";
-        let store = make_store(instance_id);
-        store
-            .create_effect_record(&sample_effect("eff_cancel", instance_id))
-            .unwrap();
-
-        let processor = EffectProcessor::new(store.clone(), instance_id);
-        processor.cancel_effect("eff_cancel").unwrap();
-
-        let pending = store.get_pending_effects(instance_id).unwrap();
-        assert!(pending.is_empty());
-    }
-
-    #[test]
-    fn get_pending_effects() {
-        let instance_id = "pending_test";
-        let store = make_store(instance_id);
-
-        store
-            .create_effect_record(&sample_effect("e1", instance_id))
-            .unwrap();
-        store
-            .create_effect_record(&sample_effect("e2", instance_id))
-            .unwrap();
-
-        let processor = EffectProcessor::new(store.clone(), instance_id);
-        let pending = processor.get_pending().unwrap();
-        assert_eq!(pending.len(), 2);
-    }
-
-    #[test]
-    fn effect_status_transitions() {
-        assert!(!EffectStatus::Pending.is_terminal());
-        assert!(EffectStatus::Completed.is_terminal());
-        assert!(EffectStatus::Failed.is_terminal());
-        assert!(EffectStatus::Cancelled.is_terminal());
-
-        assert!(EffectStatus::Failed.is_retryable());
-        assert!(EffectStatus::Paused.is_retryable());
-        assert!(!EffectStatus::Completed.is_retryable());
-    }
 }

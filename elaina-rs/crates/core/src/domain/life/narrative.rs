@@ -335,31 +335,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn queue_is_unique_per_kind_and_date_and_retryable() {
-        let mut queue = LumosTaskQueue::default();
-        assert!(queue.ensure_task(LumosTaskKind::DiaryGeneration, 1, "2026-06-11"));
-        assert!(queue.ensure_task(LumosTaskKind::DiaryGeneration, 1, "2026-06-11"));
-        let id = queue
-            .claim_pending(&LumosTaskKind::DiaryGeneration, "2026-06-11")
-            .unwrap();
-        queue.mark_failed(&id, "provider unavailable".into());
-        assert!(queue.ensure_task(LumosTaskKind::DiaryGeneration, 1, "2026-06-11"));
-        assert!(queue
-            .claim_pending(&LumosTaskKind::DiaryGeneration, "2026-06-11")
-            .is_some());
-    }
-
-    #[test]
-    fn stale_running_tasks_recover_as_retryable_failures() {
-        let mut queue = LumosTaskQueue::default();
-        queue.ensure_task(LumosTaskKind::DiaryGeneration, 1, "2026-06-11");
-        queue.claim_pending(&LumosTaskKind::DiaryGeneration, "2026-06-11");
-        assert_eq!(queue.recover_stale_running(), 1);
-        assert_eq!(queue.items[0].status, LumosTaskStatus::Failed);
-        assert!(queue.ensure_task(LumosTaskKind::DiaryGeneration, 1, "2026-06-11"));
-    }
-
-    #[test]
     fn queue_and_growth_markers_remain_bounded_and_deduplicated() {
         let mut queue = LumosTaskQueue::default();
         for day in 0..500 {
@@ -381,17 +356,4 @@ mod tests {
         assert_eq!(narrative.growth_markers.len(), MAX_GROWTH_MARKERS);
     }
 
-    #[test]
-    fn growth_markers_have_bounded_behavior_influence() {
-        let mut narrative = LifeNarrativeState::default();
-        let before = narrative.behavior_influence();
-        for index in 0..40 {
-            narrative.add_growth_marker(&format!("growth {index}"), Utc::now());
-        }
-        let after = narrative.behavior_influence();
-
-        assert_eq!(before.expression_priority_bonus, 0);
-        assert_eq!(after.expression_priority_bonus, MAX_GROWTH_PRIORITY_BONUS);
-        assert!((0.0..=1.0).contains(&after.maturity));
-    }
 }

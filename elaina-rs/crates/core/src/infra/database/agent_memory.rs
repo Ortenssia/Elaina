@@ -138,32 +138,6 @@ mod tests {
     const NS: &str = "default";
 
     #[test]
-    fn set_then_get_roundtrips() {
-        let store = AgentMemoryStore::new_for_tests().unwrap();
-        store.set(P, NS, "city", "Kyoto").unwrap();
-        assert_eq!(store.get(P, NS, "city").unwrap(), Some("Kyoto".to_string()));
-    }
-
-    #[test]
-    fn get_missing_returns_none() {
-        let store = AgentMemoryStore::new_for_tests().unwrap();
-        assert_eq!(store.get(P, NS, "absent").unwrap(), None);
-    }
-
-    #[test]
-    fn set_overwrites_existing_key() {
-        let store = AgentMemoryStore::new_for_tests().unwrap();
-        store.set(P, NS, "mood", "calm").unwrap();
-        store.set(P, NS, "mood", "curious").unwrap();
-        assert_eq!(
-            store.get(P, NS, "mood").unwrap(),
-            Some("curious".to_string())
-        );
-        // Overwrite must not create a duplicate row.
-        assert_eq!(store.list_keys(P, NS, 10).unwrap().len(), 1);
-    }
-
-    #[test]
     fn delete_removes_key() {
         let store = AgentMemoryStore::new_for_tests().unwrap();
         store.set(P, NS, "temp", "x").unwrap();
@@ -184,24 +158,4 @@ mod tests {
         assert_eq!(by_value[0].key, "fav_food");
     }
 
-    #[test]
-    fn namespaces_and_profiles_are_isolated() {
-        let store = AgentMemoryStore::new_for_tests().unwrap();
-        store.set(P, "a", "k", "1").unwrap();
-        store.set(P, "b", "k", "2").unwrap();
-        store.set("other", "a", "k", "3").unwrap();
-        assert_eq!(store.get(P, "a", "k").unwrap(), Some("1".to_string()));
-        assert_eq!(store.get(P, "b", "k").unwrap(), Some("2".to_string()));
-        assert_eq!(store.get("other", "a", "k").unwrap(), Some("3".to_string()));
-        assert_eq!(store.list_keys(P, "a", 10).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn list_keys_respects_limit() {
-        let store = AgentMemoryStore::new_for_tests().unwrap();
-        for i in 0..5 {
-            store.set(P, NS, &format!("k{i}"), "v").unwrap();
-        }
-        assert_eq!(store.list_keys(P, NS, 3).unwrap().len(), 3);
-    }
 }

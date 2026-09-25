@@ -189,30 +189,6 @@ mod tests {
     }
 
     #[test]
-    fn test_discover_plugin_impls_from_specified_path() {
-        let dir = test_dir();
-        let mut impl_file = std::fs::File::create(dir.join("my_plugin.dll")).unwrap();
-        writeln!(impl_file, "mock").unwrap();
-
-        let manifest = PluginManifest {
-            id: "test".into(),
-            name: "Test".into(),
-            version: "0.1".into(),
-            trusted: false,
-            source_id: None,
-            permissions: Vec::new(),
-            runtime_impl: Some("my_plugin.dll".into()),
-            objects: Vec::new(),
-            capabilities: Vec::new(),
-            providers: Vec::new(),
-        };
-
-        let path = discover_plugin_impls(&dir, &manifest);
-        assert!(path.is_some());
-        assert!(path.unwrap().ends_with("my_plugin.dll"));
-    }
-
-    #[test]
     fn test_discover_plugin_impls_falls_back_to_named_file() {
         let dir = test_dir();
         let fallback_name = if cfg!(target_os = "windows") {

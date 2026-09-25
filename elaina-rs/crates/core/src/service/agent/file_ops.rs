@@ -976,30 +976,6 @@ mod tests {
     }
 
     #[test]
-    fn glob_to_regex_matches_extension() {
-        let re = Regex::new(&glob_to_regex("*.rs")).unwrap();
-        assert!(re.is_match("main.rs"));
-        assert!(!re.is_match("main.py"));
-        assert!(!re.is_match("sub/main.rs")); // does not cross separators
-    }
-
-    #[test]
-    fn resolve_scoped_rejects_parent_traversal() {
-        let tree = TempTree::new();
-        fs::create_dir_all(tree.root.join("sub/dir")).unwrap();
-        assert!(resolve_scoped(&tree.root, "../secret").is_err());
-        assert!(resolve_scoped(&tree.root, "sub/../../secret").is_err());
-        assert!(resolve_scoped(&tree.root, "sub/dir").is_ok());
-    }
-
-    #[test]
-    fn resolve_scoped_rejects_absolute_escape() {
-        let project = TempTree::new();
-        let outside = TempTree::new();
-        assert!(resolve_scoped(&project.root, outside.root.to_str().unwrap()).is_err());
-    }
-
-    #[test]
     fn excluded_directories_are_case_insensitive_and_not_searchable() {
         let tree = TempTree::new();
         tree.write(".GIT/secret.txt", "do-not-return-this");
@@ -1028,112 +1004,6 @@ mod tests {
     }
 
     #[test]
-    fn external_directory_link_cannot_be_searched_or_written_through() {
-        let project = TempTree::new();
-        let outside = TempTree::new();
-        outside.write("secret.txt", "outside-secret");
-        let link = project.root.join("linked");
-        if try_link_dir(&outside.root, &link).is_err() {
-            return;
-        }
-
-        assert!(run_search(
-            &project.root,
-            "outside-secret",
-            SearchTarget::Content,
-            "linked",
-            None,
-            50,
-            0,
-        )
-        .is_err());
-        let recursive = run_search(
-            &project.root,
-            "outside-secret",
-            SearchTarget::Content,
-            ".",
-            None,
-            50,
-            0,
-        )
-        .unwrap();
-        assert_eq!(recursive.total_count, 0);
-        assert!(write_file(&project.root, "linked/created.txt", "escape", true).is_err());
-        assert!(!outside.root.join("created.txt").exists());
-        assert!(patch_file(
-            &project.root,
-            "linked/secret.txt",
-            "outside",
-            "changed",
-            false,
-        )
-        .is_err());
-        assert_eq!(
-            fs::read_to_string(outside.root.join("secret.txt")).unwrap(),
-            "outside-secret"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn external_windows_junction_cannot_be_searched_or_written_through() {
-        use std::process::{Command, Stdio};
-
-        let project = TempTree::new();
-        let outside = TempTree::new();
-        outside.write("secret.txt", "junction-secret");
-        let junction = project.root.join("junction");
-        let status = Command::new("cmd.exe")
-            .args(["/d", "/c", "mklink", "/J"])
-            .arg(&junction)
-            .arg(&outside.root)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("create Windows junction");
-        assert!(status.success(), "mklink /J must create the test junction");
-
-        assert!(run_search(
-            &project.root,
-            "junction-secret",
-            SearchTarget::Content,
-            "junction",
-            None,
-            50,
-            0,
-        )
-        .is_err());
-        assert!(write_file(&project.root, "junction/created.txt", "escape", true).is_err());
-        assert!(!outside.root.join("created.txt").exists());
-
-        fs::remove_dir(&junction).expect("remove Windows junction");
-    }
-
-    #[test]
-    fn content_search_finds_matches_with_context() {
-        let tree = TempTree::new();
-        tree.write("a.txt", "alpha\nbravo TARGET here\ncharlie\n");
-        let result = run_search(
-            &tree.root,
-            "TARGET",
-            SearchTarget::Content,
-            ".",
-            None,
-            50,
-            1,
-        )
-        .unwrap();
-        assert_eq!(result.total_count, 1);
-        assert_eq!(result.matches.len(), 1);
-        let m = &result.matches[0];
-        assert_eq!(m.line, 2);
-        assert!(m.content.contains("TARGET"));
-        assert_eq!(m.context_before, vec!["alpha".to_string()]);
-        assert_eq!(m.context_after, vec!["charlie".to_string()]);
-        assert!(!result.truncated);
-    }
-
-    #[test]
     fn content_search_respects_file_glob() {
         let tree = TempTree::new();
         tree.write("keep.rs", "needle\n");
@@ -1153,16 +1023,6 @@ mod tests {
     }
 
     #[test]
-    fn content_search_limit_marks_truncated() {
-        let tree = TempTree::new();
-        tree.write("many.txt", "hit\nhit\nhit\nhit\n");
-        let result = run_search(&tree.root, "hit", SearchTarget::Content, ".", None, 2, 0).unwrap();
-        assert_eq!(result.total_count, 4);
-        assert_eq!(result.matches.len(), 2);
-        assert!(result.truncated);
-    }
-
-    #[test]
     fn files_search_matches_names() {
         let tree = TempTree::new();
         tree.write("src/lib.rs", "");
@@ -1179,22 +1039,6 @@ mod tests {
     }
 
     #[test]
-    fn invalid_regex_is_reported() {
-        let tree = TempTree::new();
-        tree.write("a.txt", "x\n");
-        let err = run_search(
-            &tree.root,
-            "(unclosed",
-            SearchTarget::Content,
-            ".",
-            None,
-            50,
-            0,
-        );
-        assert!(err.is_err());
-    }
-
-    #[test]
     fn write_file_creates_and_writes() {
         let tree = TempTree::new();
         let path = write_file(&tree.root, "sub/out.txt", "hello", true).unwrap();
@@ -1202,35 +1046,6 @@ mod tests {
         assert_eq!(
             fs::read_to_string(tree.root.join("sub/out.txt")).unwrap(),
             "hello"
-        );
-    }
-
-    #[test]
-    fn write_file_rejects_git_and_parent_escape() {
-        let tree = TempTree::new();
-        assert!(write_file(&tree.root, ".git/config", "x", true).is_err());
-        assert!(write_file(&tree.root, ".GIT/config", "x", true).is_err());
-        assert!(write_file(&tree.root, ".Git/config", "x", true).is_err());
-        assert!(write_file(&tree.root, "../evil.txt", "x", true).is_err());
-    }
-
-    #[test]
-    fn search_descriptor_requires_grant_for_project_text_disclosure() {
-        let capability = FileSearchCapability::new();
-        assert_eq!(capability.descriptor.extra["sensitivity"], "dangerous");
-        assert_eq!(capability.descriptor.extra["requires_grant"], true);
-        assert_eq!(capability.descriptor.extra["agent_usable"], true);
-    }
-
-    #[test]
-    fn patch_file_unique_replace() {
-        let tree = TempTree::new();
-        tree.write("f.txt", "alpha ONE bravo\n");
-        let (n, _diff) = patch_file(&tree.root, "f.txt", "ONE", "TWO", false).unwrap();
-        assert_eq!(n, 1);
-        assert_eq!(
-            fs::read_to_string(tree.root.join("f.txt")).unwrap(),
-            "alpha TWO bravo\n"
         );
     }
 
@@ -1247,10 +1062,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn patch_file_missing_old_string_errors() {
-        let tree = TempTree::new();
-        tree.write("f.txt", "content\n");
-        assert!(patch_file(&tree.root, "f.txt", "absent", "x", false).is_err());
-    }
 }

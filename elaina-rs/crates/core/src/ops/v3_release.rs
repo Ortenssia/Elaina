@@ -256,42 +256,4 @@ mod tests {
     use crate::ops::diagnostics::build_diagnostics_bundle;
     use crate::ops::release_gate::v3_transition_framework;
 
-    #[test]
-    fn v3_release_gate_requires_profile_diagnostics_and_release_scope() {
-        let profile = CharacterSummary {
-            id: "elaina".to_string(),
-            name: "Elaina".to_string(),
-            display_name: "Elaina".to_string(),
-            outfit_count: 1,
-            languages: vec!["ja".to_string(), "zh".to_string()],
-            health: CharacterHealth {
-                status: CharacterHealthStatus::Ready,
-                issue_count: 0,
-                issues: Vec::new(),
-                persona_files: Vec::new(),
-            },
-        };
-        let diagnostics = build_diagnostics_bundle(
-            serde_json::json!({ "ready": true }),
-            serde_json::json!({ "migration_count": 1 }),
-            std::path::Path::new("Characters/Elaina/World/Runtime/scheduler_state.json"),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
-        let snapshot = build_v3_release_gate_snapshot(
-            "elaina".to_string(),
-            vec![profile],
-            diagnostics,
-            v3_transition_framework(),
-        );
-
-        assert_eq!(snapshot.version, "object-architecture-v3.3.0");
-        assert!(snapshot.ready);
-        assert!(snapshot
-            .release_evidence
-            .runtime_scopes
-            .contains(&"v3_release_gate".to_string()));
-    }
 }

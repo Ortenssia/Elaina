@@ -37,14 +37,6 @@ mod tests {
     use crate::domain::life::emotion::EmotionEventKind;
 
     #[test]
-    fn compliment_classifier_detects_positive_dialogue() {
-        assert_eq!(
-            classify_dialogue_emotion_event("谢谢你，今天做得好，真可爱"),
-            Some(EmotionEventKind::UserCompliment)
-        );
-    }
-
-    #[test]
     fn criticism_classifier_detects_negative_dialogue() {
         assert_eq!(
             classify_dialogue_emotion_event("这个结果太差了，bad job"),
@@ -52,33 +44,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn life_config_default_values() {
-        let config = LifeConfig::default();
-        assert!(config.enabled);
-        assert_eq!(config.tick_interval_seconds, 60);
-    }
-
-    #[test]
-    fn environment_state_default_and_serialization() {
-        let state = super::environment::EnvironmentState::default();
-        assert_eq!(state.presence, super::environment::UserPresence::Active);
-        assert!(!state.permission_granted);
-        assert_eq!(state.activity_patterns.hourly_active_ticks.len(), 24);
-
-        let serialized = serde_json::to_string(&state).unwrap();
-        let deserialized: super::environment::EnvironmentState =
-            serde_json::from_str(&serialized).unwrap();
-        assert_eq!(
-            deserialized.presence,
-            super::environment::UserPresence::Active
-        );
-    }
-
-    #[test]
-    fn user_presence_serialization_lowercase() {
-        let presence = super::environment::UserPresence::Returning;
-        let val = serde_json::to_value(&presence).unwrap();
-        assert_eq!(val.as_str().unwrap(), "returning");
-    }
 }

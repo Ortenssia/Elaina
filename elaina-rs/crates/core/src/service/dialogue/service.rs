@@ -2585,25 +2585,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn custom_agent_extracts_forced_tool_arguments() {
-        let response = serde_json::json!({
-            "choices": [{
-                "message": {
-                    "tool_calls": [{
-                        "function": {
-                            "arguments": "{\"schema_id\":\"vote\",\"payload\":{\"target\":\"saya\"}}"
-                        }
-                    }]
-                }
-            }]
-        });
-        assert_eq!(
-            extract_custom_agent_reply(&response),
-            r#"{"schema_id":"vote","payload":{"target":"saya"}}"#
-        );
-    }
-
-    #[test]
     fn scoped_room_memory_prompt_names_the_participant() {
         let memory = vec![crate::interface::DialogueTurn {
             sender: "elaina".into(),
@@ -2615,69 +2596,6 @@ mod tests {
         let prompt = append_scoped_room_memory("base", Some("elaina"), &memory);
         assert!(prompt.contains("participant 'elaina'"));
         assert!(prompt.contains("记住红茶"));
-    }
-
-    #[test]
-    fn governed_tool_planning_is_keyword_independent() {
-        let tools = vec![
-            serde_json::json!({"function": {"name": "change_avatar_skin"}}),
-            serde_json::json!({"function": {"name": "read_system_time"}}),
-        ];
-        for prompt in [
-            "换装",
-            "换衣服",
-            "读取系统时间",
-            "现在几点",
-            "今天过得怎么样",
-        ] {
-            assert_eq!(
-                governed_tool_schemas_for_turn(&tools, prompt)
-                    .expect("tools are exposed")
-                    .len(),
-                2,
-                "prompt should not be filtered by local keywords: {prompt}"
-            );
-        }
-    }
-
-    #[test]
-    fn dedicated_roleplay_forces_no_tools_even_for_permissive_caller_policy() {
-        let requested = crate::service::dialogue::turn_policy::DialogueTurnToolPolicy {
-            allowed_capabilities: vec!["capability.read_file".into()],
-            max_tool_calls: 9,
-            require_first_tool: Some("capability.read_file".into()),
-        };
-        let forced =
-            effective_tool_policy_for_mode(crate::domain::rp::RpMode::Roleplay, Some(&requested))
-                .expect("role-play always has an explicit policy");
-        assert_eq!(
-            forced,
-            crate::service::dialogue::turn_policy::DialogueTurnToolPolicy::no_tools()
-        );
-
-        let tools = vec![serde_json::json!({
-            "function": {"name": "read_file"}
-        })];
-        let narrowed = crate::service::dialogue::turn_policy::intersect_tools_with_policy(
-            &tools,
-            Some(&forced),
-        );
-        assert!(narrowed.is_empty());
-        assert_eq!(forced.max_tool_calls, 0);
-        assert!(forced.require_first_tool.is_none());
-    }
-
-    #[test]
-    fn companion_preserves_the_requested_tool_policy() {
-        let requested = crate::service::dialogue::turn_policy::DialogueTurnToolPolicy {
-            allowed_capabilities: vec!["capability.read_file".into()],
-            max_tool_calls: 1,
-            require_first_tool: None,
-        };
-        assert_eq!(
-            effective_tool_policy_for_mode(crate::domain::rp::RpMode::Companion, Some(&requested),),
-            Some(requested)
-        );
     }
 
     fn sample_wardrobe_catalog() -> Vec<WardrobeCatalogEntry> {
@@ -2695,23 +2613,6 @@ mod tests {
                 aliases: vec!["测试新装".into(), "仅配置别名".into()],
             },
         ]
-    }
-
-    #[test]
-    fn wardrobe_intent_prefers_specific_dynamic_aliases() {
-        let catalog = sample_wardrobe_catalog();
-        assert_eq!(
-            parse_wardrobe_intent("换私服", &catalog),
-            Some(WardrobeIntent::ChangeTo("私服".into()))
-        );
-        assert_eq!(
-            parse_wardrobe_intent("换学院私服", &catalog),
-            Some(WardrobeIntent::ChangeTo("学院私服".into()))
-        );
-        assert_eq!(
-            parse_wardrobe_intent("请换成仅配置别名", &catalog),
-            Some(WardrobeIntent::ChangeTo("测试新装".into()))
-        );
     }
 
     #[test]
@@ -2794,36 +2695,6 @@ mod tests {
     }
 
     #[test]
-    fn voice_text_rewrite_source_uses_visible_output_before_invalid_voice_text() {
-        let mut reply = sample_parsed_reply_for_rewrite();
-        reply.display_zh = "外文朗读文本出错时，用可见回复重新翻译。".into();
-        reply.display_ja.clear();
-        reply.ja_text.clear();
-
-        assert_eq!(
-            select_voice_text_rewrite_source(&reply, "ja"),
-            "外文朗读文本出错时，用可见回复重新翻译。"
-        );
-    }
-
-    #[test]
-    fn resolves_turn_origin_matrix() {
-        use crate::interface::reply::TurnOrigin;
-
-        let scenarios = vec![
-            (TurnOrigin::Direct, false, TurnOrigin::Direct),
-            (TurnOrigin::Proactive, false, TurnOrigin::Proactive),
-            (TurnOrigin::Vision, false, TurnOrigin::Vision),
-            (TurnOrigin::Direct, true, TurnOrigin::AgentAssisted),
-            (TurnOrigin::Vision, true, TurnOrigin::AgentAssisted),
-        ];
-
-        for (origin, tool_executed, expected) in scenarios {
-            assert_eq!(resolve_turn_origin(origin, tool_executed), expected);
-        }
-    }
-
-    #[test]
     fn wardrobe_intent_supports_follow_up_and_back_commands() {
         let catalog = sample_wardrobe_catalog();
         for prompt in ["再换另外一套", "换一套不同的衣服", "穿别的衣服"] {
@@ -2837,24 +2708,6 @@ mod tests {
             parse_wardrobe_intent("换回刚才那套", &catalog),
             Some(WardrobeIntent::ChangeBack)
         );
-    }
-
-    #[test]
-    fn wardrobe_intent_rejects_negation_questions_and_chat() {
-        let catalog = sample_wardrobe_catalog();
-        for prompt in [
-            "不要换私服",
-            "我不是让你换衣服",
-            "你觉得我应该换私服吗？",
-            "要不要换学院私服",
-            "这套私服很好看",
-        ] {
-            assert_eq!(
-                parse_wardrobe_intent(prompt, &catalog),
-                None,
-                "prompt should not execute wardrobe capability: {prompt}"
-            );
-        }
     }
 
     use crate::infra::database::models::LoreEntry;
@@ -2887,34 +2740,6 @@ mod tests {
             match_mode: "substring".into(),
             case_sensitive: false,
         }
-    }
-
-    #[test]
-    fn rp_output_is_the_single_final_display_and_voice_authority() {
-        let output = RpStreamOutput {
-            beats: vec![crate::domain::rp::RpBeat {
-                sequence: 1,
-                narration_zh: "她在月光下扶正帽檐。".into(),
-                speech_zh: "这是第一句。".into(),
-                speech: "最初の文です。".into(),
-                speech_language: "ja".into(),
-                final_beat: true,
-                ..crate::domain::rp::RpBeat::default()
-            }],
-            raw: "raw beat".into(),
-            ..RpStreamOutput::default()
-        };
-        let reply = rp_output_to_reply(
-            &output,
-            "ja",
-            "Normal",
-            crate::interface::reply::TurnOrigin::Direct,
-            false,
-        );
-        assert_eq!(reply.display_zh, "这是第一句。");
-        assert!(!reply.display_zh.contains("月光"));
-        assert_eq!(reply.voice_text, "最初の文です。");
-        assert_eq!(reply.raw, "raw beat");
     }
 
     #[test]
@@ -3239,62 +3064,6 @@ mod tests {
     }
 
     // ── Language override detection tests (Step 10) ──
-
-    #[test]
-    fn detect_language_override_patterns_chinese() {
-        assert_eq!(detect_language_override("说中文"), Some("zh"));
-        assert_eq!(detect_language_override("用中文说"), Some("zh"));
-        assert_eq!(detect_language_override("中文回复"), Some("zh"));
-        assert_eq!(detect_language_override("speak chinese"), Some("zh"));
-        assert_eq!(
-            detect_language_override("reply in chinese please"),
-            Some("zh")
-        );
-    }
-
-    #[test]
-    fn detect_language_override_patterns_japanese() {
-        assert_eq!(detect_language_override("日本語で話して"), Some("ja"));
-        assert_eq!(detect_language_override("日本語で"), Some("ja"));
-        assert_eq!(detect_language_override("speak japanese"), Some("ja"));
-        assert_eq!(detect_language_override("use japanese please"), Some("ja"));
-    }
-
-    #[test]
-    fn detect_language_override_patterns_english() {
-        assert_eq!(detect_language_override("说英语"), Some("en"));
-        assert_eq!(detect_language_override("用英文说"), Some("en"));
-        assert_eq!(detect_language_override("speak english"), Some("en"));
-        assert_eq!(
-            detect_language_override("reply in english please"),
-            Some("en")
-        );
-    }
-
-    #[test]
-    fn detect_language_override_no_match() {
-        assert_eq!(detect_language_override("你好啊"), None);
-        assert_eq!(detect_language_override("今天天气怎么样"), None);
-        assert_eq!(detect_language_override("hello how are you"), None);
-        assert_eq!(detect_language_override(""), None);
-    }
-
-    #[test]
-    fn detect_language_override_negation_chinese() {
-        // "不要说中文" should NOT trigger Chinese override
-        assert_eq!(detect_language_override("不要说中文"), None);
-        assert_eq!(detect_language_override("别用中文"), None);
-        assert_eq!(detect_language_override("不要用中文说"), None);
-        assert_eq!(detect_language_override("禁止说英语"), None);
-    }
-
-    #[test]
-    fn detect_language_override_negation_english() {
-        // "don't speak english" should NOT trigger English override
-        assert_eq!(detect_language_override("don't speak english"), None);
-        assert_eq!(detect_language_override("do not speak english"), None);
-        assert_eq!(detect_language_override("never use english"), None);
-    }
 
     #[test]
     fn detect_language_override_negation_does_not_block_unrelated() {

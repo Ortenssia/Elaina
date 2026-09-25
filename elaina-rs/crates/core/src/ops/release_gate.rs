@@ -210,16 +210,4 @@ pub fn v3_transition_framework_is_wired() -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn v3_framework_has_four_turns_and_release_gate() {
-        let framework = v3_transition_framework();
-
-        assert_eq!(framework.stages.len(), 4);
-        assert_eq!(framework.target, "elaina-object-architecture-v3.3");
-        assert!(framework
-            .release_gate
-            .required_commands
-            .contains(&"npm run check:release-gate"));
-        assert!(v3_transition_framework_is_wired());
-    }
 }

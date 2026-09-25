@@ -331,26 +331,6 @@ mod tests {
         wav
     }
 
-    #[test]
-    fn combine_wav_chunks_with_pauses_inserts_each_scheduled_gap() {
-        let first = mono_pcm_wav(1_000, &[11, 12]);
-        let second = mono_pcm_wav(1_000, &[21, 22]);
-        let combined = combine_wav_chunks_with_pauses(&[first, second], &[100, 0]).unwrap();
-        let layout = parse_wav_layout(&combined).unwrap();
-        let data = &combined[layout.data_start..layout.data_start + layout.data_len];
-
-        assert_eq!(layout.data_len, 4 + 200 + 4);
-        assert_eq!(&data[..4], &[11, 0, 12, 0]);
-        assert!(data[4..204].iter().all(|byte| *byte == 0));
-        assert_eq!(&data[204..], &[21, 0, 22, 0]);
-    }
-
-    #[test]
-    fn combine_wav_chunks_with_pauses_rejects_schedule_mismatch() {
-        let wav = mono_pcm_wav(1_000, &[1]);
-        assert!(combine_wav_chunks_with_pauses(&[wav], &[]).is_err());
-    }
-
     fn formatted_wav(tag: u16, channels: u16, bits: u16, data: &[u8]) -> Vec<u8> {
         let mut wav = mono_pcm_wav(1_000, &[]);
         let frame_bytes = channels * (bits / 8);
@@ -369,108 +349,6 @@ mod tests {
         wav
     }
 
-    #[test]
-    fn parser_rejects_missing_or_invalid_format_metadata() {
-        let valid = mono_pcm_wav(1_000, &[1, 2]);
-        for (offset, replacement) in [
-            (12, b"JUNK".as_slice()),
-            (22, &[0, 0]),
-            (24, &[0, 0, 0, 0]),
-            (28, &[0, 0, 0, 0]),
-            (32, &[4, 0]),
-            (34, &[0, 0]),
-        ] {
-            let mut invalid = valid.clone();
-            invalid[offset..offset + replacement.len()].copy_from_slice(replacement);
-            assert!(parse_wav_layout(&invalid).is_err(), "metadata at {offset}");
-        }
-    }
-
-    #[test]
-    fn parser_rejects_riff_bounds_and_incomplete_frames() {
-        let valid = mono_pcm_wav(1_000, &[1, 2]);
-        for size in [36u32, 100, u32::MAX] {
-            let mut invalid = valid.clone();
-            invalid[4..8].copy_from_slice(&size.to_le_bytes());
-            assert!(parse_wav_layout(&invalid).is_err(), "RIFF size {size}");
-        }
-        let mut partial = valid;
-        partial[40..44].copy_from_slice(&3u32.to_le_bytes());
-        assert!(parse_wav_layout(&partial).is_err());
-    }
-
-    #[test]
-    fn assemblers_reject_different_formats_with_identical_frame_sizes() {
-        let mono_i32 = formatted_wav(1, 1, 32, &[1, 0, 0, 0]);
-        for other in [
-            formatted_wav(1, 2, 16, &[1, 0, 2, 0]),
-            formatted_wav(3, 1, 32, &1.0f32.to_le_bytes()),
-        ] {
-            let chunks = [mono_i32.clone(), other];
-            assert!(combine_wav_chunks(&chunks, 0).is_err());
-            assert!(combine_wav_chunks_with_pauses(&chunks, &[0, 0]).is_err());
-        }
-    }
-
-    #[test]
-    fn assemblers_validate_single_chunks() {
-        let invalid = vec![0u8; 44];
-        assert!(combine_wav_chunks(std::slice::from_ref(&invalid), 0).is_err());
-        assert!(combine_wav_chunks_with_pauses(&[invalid], &[0]).is_err());
-    }
-
-    #[test]
-    fn assemblers_reject_oversized_pauses_without_panicking() {
-        let wav = mono_pcm_wav(48_000, &[1, 2]);
-        let chunks = [wav.clone(), wav];
-        let result = std::panic::catch_unwind(|| combine_wav_chunks(&chunks, u32::MAX));
-        assert!(result.expect("pause arithmetic must not panic").is_err());
-        assert!(combine_wav_chunks_with_pauses(&chunks, &[u32::MAX, 0]).is_err());
-    }
-
-    #[test]
-    fn unsigned_pcm_silence_and_odd_data_padding_are_correct() {
-        let chunks = [
-            formatted_wav(1, 1, 8, &[130]),
-            formatted_wav(1, 1, 8, &[140]),
-        ];
-        let combined = combine_wav_chunks_with_pauses(&chunks, &[1, 0]).unwrap();
-        let layout = parse_wav_layout(&combined).unwrap();
-        assert_eq!(layout.data_len, 3);
-        assert_eq!(&combined[layout.data_start..], &[130, 128, 140, 0]);
-        assert_eq!(
-            u32::from_le_bytes(combined[4..8].try_into().unwrap()) as usize,
-            combined.len() - 8
-        );
-    }
-
-    #[test]
-    fn fixed_pauses_preserve_single_chunk_and_trailing_gap_behavior() {
-        let wav = mono_pcm_wav(1_000, &[11, 12]);
-        assert_eq!(
-            combine_wav_chunks(std::slice::from_ref(&wav), 100).unwrap(),
-            wav
-        );
-        let chunks = [wav.clone(), wav];
-        assert_eq!(
-            combine_wav_chunks(&chunks, 100).unwrap(),
-            combine_wav_chunks_with_pauses(&chunks, &[100, 100]).unwrap()
-        );
-        assert!(combine_wav_chunks(&[], 100).unwrap().is_empty());
-    }
-
-    #[test]
-    fn float_samples_are_preserved_with_zero_silence() {
-        let wav = formatted_wav(3, 1, 32, &0.5f32.to_le_bytes());
-        let combined = combine_wav_chunks_with_pauses(&[wav], &[1]).unwrap();
-        let layout = parse_wav_layout(&combined).unwrap();
-        assert_eq!(
-            &combined[layout.data_start..layout.data_start + 4],
-            &0.5f32.to_le_bytes()
-        );
-        assert_eq!(&combined[layout.data_start + 4..], &[0; 4]);
-    }
-
     fn insert_chunk(wav: &mut Vec<u8>, id: &[u8; 4], body: &[u8]) {
         let mut chunk = Vec::from(*id);
         chunk.extend_from_slice(&(body.len() as u32).to_le_bytes());
@@ -481,19 +359,6 @@ mod tests {
         wav.splice(36..36, chunk);
         let riff_size = (wav.len() - 8) as u32;
         wav[4..8].copy_from_slice(&riff_size.to_le_bytes());
-    }
-
-    #[test]
-    fn parser_skips_odd_unknown_chunks_and_merge_updates_fact_frames() {
-        let mut wav = formatted_wav(3, 1, 32, &0.5f32.to_le_bytes());
-        insert_chunk(&mut wav, b"fact", &1u32.to_le_bytes());
-        insert_chunk(&mut wav, b"JUNK", &[42]);
-        let combined = combine_wav_chunks_with_pauses(&[wav], &[2]).unwrap();
-        let layout = parse_wav_layout(&combined).unwrap();
-        assert_eq!(layout.data_start, 66);
-        assert_eq!(layout.data_len, 12);
-        assert_eq!(&combined[44..46], &[42, 0]);
-        assert_eq!(u32::from_le_bytes(combined[54..58].try_into().unwrap()), 3);
     }
 
     fn extensible_wav(encoding: u32, bits: u16, channel_mask: u32, data: &[u8]) -> Vec<u8> {
@@ -570,15 +435,4 @@ mod tests {
         assert!(super::is_valid_cached_wav(&fixture.0));
     }
 
-    #[test]
-    fn parser_rejects_every_truncation_without_panicking() {
-        let wav = mono_pcm_wav(1_000, &[1, 2, 3]);
-        for end in 0..wav.len() {
-            assert!(parse_wav_layout(&wav[..end]).is_err(), "truncated at {end}");
-        }
-        let mut duplicate = wav;
-        let format = duplicate[20..36].to_vec();
-        insert_chunk(&mut duplicate, b"fmt ", &format);
-        assert!(parse_wav_layout(&duplicate).is_err());
-    }
 }

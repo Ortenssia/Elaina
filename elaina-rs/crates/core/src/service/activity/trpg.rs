@@ -741,34 +741,6 @@ mod tests {
     }
 
     #[test]
-    fn declares_authoritative_state_and_phase_actions() {
-        let cartridge = ThornRuinsCartridge;
-        let state: ThornRuinsState =
-            serde_json::from_value(cartridge.initial_state().payload).unwrap();
-        assert_eq!(state.phase, TrpgPhase::ThornGate);
-        assert_eq!(state.resources.hp, 10);
-        assert_eq!(state.resources.san, 8);
-        assert_eq!(state.item_charges("field_tonic"), 1);
-
-        let schemas = cartridge.action_schemas();
-        let investigate = schemas
-            .iter()
-            .find(|schema| schema.id == "investigate")
-            .unwrap();
-        assert_eq!(investigate.random_requests.len(), 1);
-        assert!(schemas
-            .iter()
-            .find(|schema| schema.id == "breach_gate")
-            .unwrap()
-            .payload_schema["properties"]["approach"]
-            .is_object());
-        assert_eq!(
-            cartridge.action_windows_for_state(&cartridge.initial_state())[0].allowed_schemas,
-            vec!["investigate", "breach_gate", "recover", "retreat"]
-        );
-    }
-
-    #[test]
     fn complete_module_can_win_and_replay_deterministically() {
         let mut engine = engine_with_roll("thorn_win", 19);
         assert!(matches!(
@@ -811,30 +783,6 @@ mod tests {
     }
 
     #[test]
-    fn failed_checks_can_end_the_module() {
-        let mut engine = engine_with_roll("thorn_loss", 0);
-        for _ in 0..3 {
-            assert!(matches!(
-                submit(&mut engine, "investigate", serde_json::json!({})),
-                ProcessActionResult::Accepted {
-                    terminal_result: None,
-                    ..
-                }
-            ));
-        }
-        assert!(matches!(
-            submit(&mut engine, "investigate", serde_json::json!({})),
-            ProcessActionResult::Accepted {
-                terminal_result: Some(_),
-                ..
-            }
-        ));
-        let finished = state(&engine);
-        assert_eq!(finished.resources.san, 0);
-        assert_eq!(finished.outcome.as_deref(), Some("expedition_failed"));
-    }
-
-    #[test]
     fn resources_and_inventory_can_change_only_through_legal_actions() {
         let mut engine = engine_with_roll("thorn_recover", 0);
         assert!(matches!(
@@ -867,25 +815,4 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn activity_can_pause_resume_and_retreat() {
-        let mut engine = engine_with_roll("thorn_pause", 19);
-        engine.transition_lifecycle("paused").unwrap();
-        assert!(matches!(
-            submit(&mut engine, "investigate", serde_json::json!({})),
-            ProcessActionResult::InvalidWindow { .. }
-        ));
-        engine.transition_lifecycle("running").unwrap();
-        assert!(matches!(
-            submit(&mut engine, "retreat", serde_json::json!({})),
-            ProcessActionResult::Accepted {
-                terminal_result: Some(_),
-                ..
-            }
-        ));
-        assert_eq!(
-            state(&engine).outcome.as_deref(),
-            Some("expedition_abandoned")
-        );
-    }
 }

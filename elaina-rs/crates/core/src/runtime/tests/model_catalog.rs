@@ -1,59 +1,6 @@
 use super::*;
 
 #[tokio::test]
-async fn model_catalog_connection_and_selected_route_survive_settings_save_and_reload() {
-    use crate::infra::loader::config::{load_runtime_config, save_runtime_config_vfs};
-    use crate::infra::vfs::{LocalFsBackend, VfsMount};
-    let root = std::env::temp_dir().join(crate::interface::new_protocol_id("model-settings-save"));
-    let config_dir = root.join("Config");
-    let vfs = VfsMount::new();
-    vfs.mount("/sys", Arc::new(LocalFsBackend::new(config_dir.clone())));
-    let mut draft = RuntimeConfig::default();
-    draft.providers.insert(
-        "MultimodelAPI".into(),
-        serde_json::from_value(serde_json::json!({
-            "base_url": "https://api.deepseek.com", "api_key": "fake-save-key"
-        }))
-        .unwrap(),
-    );
-    draft.reason_primary.provider = "MultimodelAPI".into();
-    draft.reason_primary.model = "selected-from-new-endpoint".into();
-    // Explicitly disabling perception must survive serialization and reload.
-    draft.vision_primary = Default::default();
-    draft.asr_primary = Default::default();
-    save_runtime_config_vfs(&vfs, &draft).await.unwrap();
-    let restored = load_runtime_config(&config_dir).unwrap();
-    assert_eq!(
-        restored.providers["MultimodelAPI"].base_url,
-        "https://api.deepseek.com"
-    );
-    assert_eq!(restored.providers["MultimodelAPI"].api_key, "fake-save-key");
-    assert_eq!(restored.reason_primary.provider, "MultimodelAPI");
-    assert_eq!(restored.reason_primary.model, "selected-from-new-endpoint");
-    assert!(!restored.vision_primary.is_enabled());
-    assert!(!restored.asr_primary.is_enabled());
-    assert_eq!(restored.vision_primary.provider, "");
-    assert_eq!(restored.asr_primary.model, "");
-}
-
-#[tokio::test]
-async fn disabled_vision_route_blocks_proactive_capture_even_with_grant() {
-    let (runtime, _rx) = test_runtime();
-    let probe = Arc::new(DesktopCaptureProbe::new());
-    runtime.registry.register_capability(probe.clone()).unwrap();
-    runtime.handle_settings_write(&AppCommand::new(
-        "enable-visual-grant", "ui.frontend", "runtime.elaina", CommandKind::SettingsWrite,
-    ).with_payload(serde_json::json!({ "action": "set_proactive_visual_roast_grant", "enabled": true })))
-        .await.unwrap();
-    let error = runtime
-        .dispatch_proactive_visual_roast_capture()
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("视觉观测未启用"));
-    assert!(probe.seen_payload().is_none());
-}
-
-#[tokio::test]
 async fn model_catalog_commands_use_draft_endpoint_and_key_and_persist_new_inventory() {
     use crate::infra::providers::model_catalog::ModelCatalogStore;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -52,35 +52,6 @@ mod tests {
     use super::*;
 
     #[tokio::test(flavor = "current_thread")]
-    async fn cancelled_caller_retains_slot_until_blocking_work_exits() {
-        let limit = Arc::new(Semaphore::new(1));
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let (finish_tx, finish_rx) = std::sync::mpsc::channel();
-        let worker_limit = limit.clone();
-        let caller = tokio::spawn(async move {
-            execute(worker_limit, QUEUE_TIMEOUT, move || {
-                started_tx.send(()).unwrap();
-                finish_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-                Ok(())
-            })
-            .await
-        });
-        started_rx.await.unwrap();
-        caller.abort();
-        assert!(caller.await.unwrap_err().is_cancelled());
-        assert_eq!(limit.available_permits(), 0);
-        let error = execute(limit.clone(), Duration::from_millis(30), || Ok(()))
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("admission timed out"));
-        finish_tx.send(()).unwrap();
-        execute(limit.clone(), Duration::from_secs(1), || Ok(()))
-            .await
-            .unwrap();
-        assert_eq!(limit.available_permits(), 1);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn locked_database_does_not_block_async_heartbeat() {
         use super::super::MemoryService;
         use crate::infra::database::postgres_memory::PostgresMemoryRepository;

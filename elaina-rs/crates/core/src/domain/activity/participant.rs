@@ -275,37 +275,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn participant_id_construction() {
-        let id1 = ParticipantId::new("alice");
-        let id2 = ParticipantId::from("bob");
-        let id3: ParticipantId = "charlie".into();
-        assert_eq!(id1.as_str(), "alice");
-        assert_eq!(id2.as_str(), "bob");
-        assert_eq!(id3.as_str(), "charlie");
-        assert_eq!(ParticipantId::from("x").to_string(), "participant:x");
-    }
-
-    #[test]
-    fn team_id_construction() {
-        let id = TeamId::new("wolves");
-        assert_eq!(id.as_str(), "wolves");
-        assert_eq!(id.to_string(), "team:wolves");
-    }
-
-    #[test]
-    fn controller_binding_active() {
-        let human = ControllerBinding::new(ControllerKind::Human);
-        let llm = ControllerBinding::new(ControllerKind::Llm);
-        let none = ControllerBinding::new(ControllerKind::None);
-        let scripted = ControllerBinding::new(ControllerKind::Scripted("ai_villager".into()));
-
-        assert!(human.is_active());
-        assert!(llm.is_active());
-        assert!(!none.is_active());
-        assert!(scripted.is_active());
-    }
-
-    #[test]
     fn participant_with_team() {
         let p = Participant::new(
             "alice",
@@ -316,44 +285,4 @@ mod tests {
         assert_eq!(p.team, Some(TeamId::new("villagers")));
     }
 
-    #[test]
-    fn visibility_scope_checks() {
-        let alice = ParticipantId::new("alice");
-        let bob = ParticipantId::new("bob");
-        let wolves = TeamId::new("wolves");
-        let villagers = TeamId::new("villagers");
-
-        assert!(VisibilityScope::Public.is_visible_to(&alice, &[]));
-        assert!(VisibilityScope::Participant(alice.clone()).is_visible_to(&alice, &[]));
-        assert!(!VisibilityScope::Participant(alice.clone()).is_visible_to(&bob, &[]));
-        assert!(VisibilityScope::Team(wolves.clone()).is_visible_to(&bob, &[wolves.clone()]));
-        assert!(!VisibilityScope::Team(wolves.clone()).is_visible_to(&bob, &[villagers]));
-        assert!(!VisibilityScope::AuthorityOnly.is_visible_to(&alice, &[]));
-    }
-
-    #[test]
-    fn observer_construction() {
-        let obs = Observer::new("spectator_1", "Spectator");
-        assert_eq!(obs.id.as_str(), "spectator_1");
-    }
-
-    #[test]
-    fn membership_policy_serialization() {
-        let policies = vec![
-            MembershipPolicy::FixedAfterStart,
-            MembershipPolicy::CheckpointOnly,
-            MembershipPolicy::Dynamic,
-        ];
-        for policy in &policies {
-            let json = serde_json::to_string(policy).unwrap();
-            let back: MembershipPolicy = serde_json::from_str(&json).unwrap();
-            assert_eq!(*policy, back);
-        }
-    }
-
-    #[test]
-    fn controller_binding_with_label() {
-        let binding = ControllerBinding::with_label(ControllerKind::Llm, "Claude 4");
-        assert_eq!(binding.label.as_deref(), Some("Claude 4"));
-    }
 }

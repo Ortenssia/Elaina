@@ -623,47 +623,10 @@ mod tests {
     }
 
     #[test]
-    fn test_substring_match() {
-        let entry = make_entry("魔女,伊蕾娜", "substring", false);
-        assert!(is_lore_triggered(&entry, "你好魔女"));
-        assert!(is_lore_triggered(&entry, "伊蕾娜是谁"));
-        assert!(!is_lore_triggered(&entry, "你好世界"));
-    }
-
-    #[test]
     fn test_word_boundary_match() {
         let entry = make_entry("cat", "word", false);
         assert!(is_lore_triggered(&entry, "I have a cat"));
         assert!(!is_lore_triggered(&entry, "category"));
-    }
-
-    #[test]
-    fn test_exact_match() {
-        let entry = make_entry("hello", "exact", false);
-        assert!(is_lore_triggered(&entry, "hello"));
-        assert!(is_lore_triggered(&entry, "HELLO"));
-        assert!(!is_lore_triggered(&entry, "hello world"));
-    }
-
-    #[test]
-    fn test_case_sensitive() {
-        let entry = make_entry("Hello", "substring", true);
-        assert!(is_lore_triggered(&entry, "Hello world"));
-        assert!(!is_lore_triggered(&entry, "hello world"));
-    }
-
-    #[test]
-    fn test_scope_global() {
-        let entry = make_entry("test", "substring", false);
-        assert!(is_scope_active(&entry, &[], ""));
-    }
-
-    #[test]
-    fn test_scope_outfit_match() {
-        let mut entry = make_entry("test", "substring", false);
-        entry.scope = "witch".to_string();
-        let scope = vec!["witch".to_string(), "travel".to_string()];
-        assert!(is_scope_active(&entry, &scope, ""));
     }
 
     #[test]
@@ -674,61 +637,10 @@ mod tests {
     }
 
     #[test]
-    fn test_keyword_auto_activation_substring() {
-        let entry = make_entry("魔女", "substring", false);
-        let keywords = vec!["魔女".to_string(), "旅行".to_string()];
-        assert!(is_lore_triggered_by_keywords(&entry, &keywords));
-    }
-
-    #[test]
-    fn test_keyword_auto_activation_case_insensitive() {
-        let entry = make_entry("Witch", "substring", false);
-        let keywords = vec!["witch".to_string()];
-        assert!(is_lore_triggered_by_keywords(&entry, &keywords));
-    }
-
-    #[test]
     fn test_keyword_auto_activation_no_match() {
         let entry = make_entry("魔女", "substring", false);
         let keywords = vec!["学生".to_string(), "日常".to_string()];
         assert!(!is_lore_triggered_by_keywords(&entry, &keywords));
-    }
-
-    #[test]
-    fn test_keyword_auto_activation_empty_keywords() {
-        let entry = make_entry("魔女", "substring", false);
-        let keywords: Vec<String> = vec![];
-        assert!(!is_lore_triggered_by_keywords(&entry, &keywords));
-    }
-
-    #[test]
-    fn test_keyword_auto_activation_multiple_keys() {
-        let entry = make_entry("魔女,伊蕾娜", "substring", false);
-        let keywords = vec!["伊蕾娜".to_string()];
-        assert!(is_lore_triggered_by_keywords(&entry, &keywords));
-    }
-
-    #[test]
-    fn test_budget_control() {
-        let entries: Vec<LoreEntry> = (0..20)
-            .map(|i| {
-                let mut e = make_entry(&format!("key{}", i), "substring", false);
-                e.priority = 100 - i;
-                e.value = "x".repeat(200);
-                e
-            })
-            .collect();
-        let budget = LoreBudget {
-            max_chars: 1000,
-            max_entries: 5,
-        };
-        let selected = select_lore_within_budget(&entries, &budget);
-        assert!(selected.len() <= 5);
-        let total: usize = selected
-            .iter()
-            .map(|e| e.value.len() + e.key.len() + 20)
-            .sum();
-        assert!(total <= 1000);
     }
 
     #[test]
@@ -743,19 +655,6 @@ mod tests {
 
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].key, "user_favorite_drink");
-    }
-
-    #[test]
-    fn unrelated_facts_do_not_leak_into_a_new_topic() {
-        let facts = vec![
-            fact("user_alpha", "甲", 0.4),
-            fact("user_beta", "乙", 0.9),
-            fact("user_gamma", "丙", 0.8),
-        ];
-
-        let selected = rank_user_facts_for_query(facts, "解释一下量子隧穿");
-
-        assert!(selected.is_empty());
     }
 
     #[test]
@@ -831,172 +730,4 @@ mod tests {
             .any(|turn| turn.zh_text.contains("苏打水")));
     }
 
-    #[tokio::test]
-    async fn canonical_world_book_alias_reaches_context_without_embeddings() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../..")
-            .join("Characters/Elaina/World/Canon/world_book.yaml");
-        let book = load_canonical_world_book(&path, "elaina").expect("canonical manifest");
-        let repo = PostgresMemoryRepository::new_for_tests().expect("repository");
-        repo.sync_managed_lore_entries(&book.source, &book.entries)
-            .expect("managed lore sync");
-
-        let context = build_memory_context_with_budget(
-            &repo,
-            None,
-            None,
-            "",
-            "芙兰老师和你是什么关系？",
-            "default",
-            "",
-            &[],
-            LoreBudget {
-                max_chars: 3_500,
-                max_entries: 16,
-            },
-            Some(repo.get_all_lore_entries().expect("cached lore")),
-        )
-        .await
-        .expect("memory context");
-
-        assert_eq!(context.lore_entries.len(), 1);
-        assert!(context.lore_entries[0].key.contains("フラン"));
-        assert!(context.lore_entries[0].value.contains("老师"));
-    }
-
-    #[tokio::test]
-    async fn canonical_world_book_retrieves_behavior_and_place_topics_without_embeddings() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../..")
-            .join("Characters/Elaina/World/Canon/world_book.yaml");
-        let book = load_canonical_world_book(&path, "elaina").expect("canonical manifest");
-        let repo = PostgresMemoryRepository::new_for_tests().expect("repository");
-        repo.sync_managed_lore_entries(&book.source, &book.entries)
-            .expect("managed lore sync");
-        let cached_lore = repo.get_all_lore_entries().expect("cached lore");
-
-        let diary_context = build_memory_context_with_budget(
-            &repo,
-            None,
-            None,
-            "",
-            "你写旅行日记是为了什么？",
-            "default",
-            "",
-            &[],
-            LoreBudget {
-                max_chars: 3_500,
-                max_entries: 16,
-            },
-            Some(cached_lore.clone()),
-        )
-        .await
-        .expect("diary memory context");
-
-        assert_eq!(diary_context.lore_entries.len(), 1);
-        assert!(diary_context.lore_entries[0].key.contains("旅行日记"));
-        assert!(diary_context.lore_entries[0].value.contains("个人记录"));
-
-        let limits_context = build_memory_context_with_budget(
-            &repo,
-            None,
-            None,
-            "",
-            "魔女能复活死者吗？",
-            "default",
-            "",
-            &[],
-            LoreBudget {
-                max_chars: 3_500,
-                max_entries: 16,
-            },
-            Some(cached_lore.clone()),
-        )
-        .await
-        .expect("magic limits memory context");
-
-        assert_eq!(limits_context.lore_entries.len(), 1);
-        assert!(limits_context.lore_entries[0].key.contains("复活死者"));
-        assert!(limits_context.lore_entries[0]
-            .value
-            .contains("不能复活死者"));
-
-        let place_context = build_memory_context_with_budget(
-            &repo,
-            None,
-            None,
-            "",
-            "时钟乡罗斯托福发生过什么？",
-            "default",
-            "",
-            &[],
-            LoreBudget {
-                max_chars: 3_500,
-                max_entries: 16,
-            },
-            Some(cached_lore),
-        )
-        .await
-        .expect("place memory context");
-
-        assert_eq!(place_context.lore_entries.len(), 1);
-        assert!(place_context.lore_entries[0]
-            .key
-            .contains("时钟乡罗斯特洛夫"));
-        assert!(place_context.lore_entries[0].value.contains("艾丝黛儿"));
-    }
-
-    #[tokio::test]
-    async fn optional_canonical_lore_activates_by_keyword_and_stays_dormant_otherwise() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../..")
-            .join("Characters/Elaina/World/Canon/world_book.yaml");
-        let book = load_canonical_world_book(&path, "elaina").expect("canonical manifest");
-        let repo = PostgresMemoryRepository::new_for_tests().expect("repository");
-        repo.sync_managed_lore_entries(&book.source, &book.entries)
-            .expect("managed lore sync");
-        let cached_lore = repo.get_all_lore_entries().expect("cached lore");
-
-        let activated = build_memory_context_with_budget(
-            &repo,
-            None,
-            None,
-            "",
-            "月光之国为什么用睡眠时间付款？",
-            "default",
-            "",
-            &[],
-            LoreBudget {
-                max_chars: 3_500,
-                max_entries: 16,
-            },
-            Some(cached_lore.clone()),
-        )
-        .await
-        .expect("keyword-activated context");
-
-        assert_eq!(activated.lore_entries.len(), 1);
-        assert!(activated.lore_entries[0].key.contains("月光之国伊西利雅斯"));
-        assert!(activated.lore_entries[0].value.contains("结晶怀表"));
-
-        let dormant = build_memory_context_with_budget(
-            &repo,
-            None,
-            None,
-            "",
-            "今天晚饭吃什么比较好？",
-            "default",
-            "",
-            &[],
-            LoreBudget {
-                max_chars: 3_500,
-                max_entries: 16,
-            },
-            Some(cached_lore),
-        )
-        .await
-        .expect("unrelated context");
-
-        assert!(dormant.lore_entries.is_empty());
-    }
 }

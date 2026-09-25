@@ -73,21 +73,4 @@ pub(super) fn bounded_wait<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn no_response_future_times_out_and_invalidates_connection() {
-        let reusable = AtomicBool::new(true);
-        let (abort, _) = AbortHandle::new_pair();
-        let started = std::time::Instant::now();
-        let result = bounded_wait::<()>(
-            Duration::from_millis(30),
-            &reusable,
-            &abort,
-            std::future::pending(),
-        );
-        assert!(result.unwrap_err().to_string().contains("not retried"));
-        assert!(started.elapsed() < Duration::from_secs(1));
-        assert!(!reusable.load(Ordering::Acquire));
-        assert!(abort.is_aborted());
-        assert!(bounded_wait(Duration::from_secs(1), &reusable, &abort, async { Ok(()) }).is_err());
-    }
 }

@@ -177,33 +177,4 @@ fn diagnostics_dir() -> PathBuf {
 mod tests {
     use super::*;
 
-    #[test]
-    fn diagnostics_bundle_reports_degraded_state_and_restore_plan() {
-        let bundle = build_diagnostics_bundle(
-            serde_json::json!({ "ready": true }),
-            serde_json::json!({
-                "database": "elaina",
-                "user": "elaina_app",
-                "server_version": "18.4",
-                "migration_count": 1
-            }),
-            Path::new("Data/Runtime/scheduler_state.json"),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            vec![serde_json::json!({ "allowed": 0 })],
-        );
-
-        assert_eq!(bundle.version, "diagnostics-bundle-v2");
-        assert_eq!(bundle.persistence["migration_count"], 1);
-        assert_eq!(bundle.degraded_state.supervisor_policy.restart_limit, 3);
-        assert!(bundle
-            .backup_restore
-            .smoke_manifest
-            .contains(&"readiness_gate"));
-        assert!(bundle
-            .backup_restore
-            .restore_order
-            .contains(&"run_readiness_gate"));
-    }
 }

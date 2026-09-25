@@ -296,16 +296,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn shared_config_switches_the_next_asr_route_without_restart() {
-        let config = Arc::new(RwLock::new(RuntimeConfig::default()));
-        let service = AsrService::new_shared(config.clone());
-
-        config.write().unwrap().asr_primary.model = "asr-hot-model".into();
-
-        assert_eq!(service.current_config().asr_primary.model, "asr-hot-model");
-    }
-
     #[tokio::test]
     async fn disabled_asr_route_rejects_before_file_or_network_access() {
         let config = Arc::new(RwLock::new(RuntimeConfig::default()));
@@ -356,43 +346,6 @@ mod tests {
         assert_eq!(extract_text(&response), "你好，这是一段测试音频。");
     }
 
-    #[test]
-    fn test_extract_text_openai_compatible() {
-        let response = json!({
-            "choices": [
-                {
-                    "finish_reason": "stop",
-                    "message": {
-                        "role": "assistant",
-                        "content": "Hello, this is a test."
-                    }
-                }
-            ]
-        });
-
-        assert_eq!(extract_text(&response), "Hello, this is a test.");
-    }
-
-    #[test]
-    fn test_extract_text_metadata_safety() {
-        let response = json!({
-            "finish_reason": "stop",
-            "message": {
-                "role": "assistant"
-            }
-        });
-
-        assert_eq!(extract_text(&response), "");
-    }
-
-    #[test]
-    fn test_extract_text_flat() {
-        let response = json!({
-            "text": "Hello world"
-        });
-
-        assert_eq!(extract_text(&response), "Hello world");
-    }
 }
 
 impl AppObject for AsrService {

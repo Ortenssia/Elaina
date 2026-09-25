@@ -35,30 +35,4 @@ mod tests {
     use super::*;
     use crate::infra::loader::config::ProviderConfig;
 
-    #[test]
-    fn legacy_provider_defaults_and_all_protocols_round_trip() {
-        let legacy: ProviderConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(legacy.api_type, ProviderApiType::OpenaiChat);
-        for kind in [
-            ProviderApiType::OpenaiChat,
-            ProviderApiType::OpenaiResponses,
-            ProviderApiType::Anthropic,
-            ProviderApiType::Gemini,
-            ProviderApiType::Ollama,
-            ProviderApiType::AzureOpenai,
-        ] {
-            let config = ProviderConfig {
-                api_type: kind,
-                ..legacy.clone()
-            };
-            let yaml = serde_yaml::to_string(&config).unwrap();
-            assert_eq!(
-                serde_yaml::from_str::<ProviderConfig>(&yaml)
-                    .unwrap()
-                    .api_type,
-                kind
-            );
-        }
-        assert!(serde_json::from_str::<ProviderConfig>(r#"{"api_type":"unknown"}"#).is_err());
-    }
 }

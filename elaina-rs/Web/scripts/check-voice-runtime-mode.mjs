@@ -16,6 +16,7 @@ const component = { exports: {} };
 new Function("require", "module", "exports", output.outputFiles[0].text)(require, component, component.exports);
 const { VoiceRuntimeModeSettings } = component.exports;
 const base = {
+  service: "style-bert-vits2-jpextra",
   available: true, unavailable_reason: null,
   policy: { saved_mode: "balanced", requested_mode: "balanced", effective_mode: "balanced",
     performance_available: true, reason: null, override_mode: null },

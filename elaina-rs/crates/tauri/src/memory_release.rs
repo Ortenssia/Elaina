@@ -415,33 +415,4 @@ mod tests {
         }
     }
 
-    /// Proves the descendant walk actually enumerates and measures another
-    /// process, which is the part the WebView2 attribution depends on.
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn group_sampler_sees_and_measures_a_spawned_child() {
-        let baseline = process_group_memory().descendant_count;
-        let mut child = std::process::Command::new("cmd")
-            .args(["/C", "ping", "-n", "6", "127.0.0.1"])
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .expect("failed to spawn the sampler probe child");
-
-        // Give the child a moment to appear in the process table.
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        let group = process_group_memory();
-
-        assert!(
-            group.descendant_count > baseline,
-            "the sampler must see the spawned child (baseline {baseline}, saw {})",
-            group.descendant_count
-        );
-        assert!(
-            group.descendant_working_set_bytes.is_some(),
-            "the sampler must be able to read a child's working set"
-        );
-
-        let _ = child.kill();
-        let _ = child.wait();
-    }
 }

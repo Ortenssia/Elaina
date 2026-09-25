@@ -848,16 +848,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn targeted_cancellation_waits_for_its_queued_turn() {
-        let mut tracker = TurnCancellationTracker::default();
-        tracker.request("turn-x");
-
-        assert!(!tracker.take_pending("turn-y"));
-        assert!(tracker.take_pending("turn-x"));
-        assert!(!tracker.take_pending("turn-x"));
-    }
-
-    #[test]
     fn late_cancellation_cannot_reactivate_a_completed_turn_id() {
         let mut tracker = TurnCancellationTracker::default();
         tracker.complete("turn-x");

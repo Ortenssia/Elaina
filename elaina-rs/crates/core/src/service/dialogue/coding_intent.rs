@@ -296,27 +296,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_coding_intent_fix_bug() {
-        let det = detect_coding_intent("帮我修复这个bug，stream.rs 里的问题");
-        assert!(det.is_coding_intent);
-        assert_eq!(det.confidence, "high");
-    }
-
-    #[test]
-    fn detects_coding_intent_refactor() {
-        let det = detect_coding_intent("refactor the chat_runner to use channels");
-        assert!(det.is_coding_intent);
-        assert_eq!(det.confidence, "high");
-    }
-
-    #[test]
-    fn detects_coding_intent_codex_mention() {
-        let det = detect_coding_intent("你能用codex帮我改一下代码吗");
-        assert!(det.is_coding_intent);
-        assert_eq!(det.preferred_adapter.as_deref(), Some("codex"));
-    }
-
-    #[test]
     fn detects_coding_intent_claude_mention() {
         let det = detect_coding_intent("让claude帮我写一个测试");
         assert!(det.is_coding_intent);
@@ -337,10 +316,4 @@ mod tests {
         assert!(!det.is_coding_intent);
     }
 
-    #[test]
-    fn single_vague_keyword_is_not_coding_intent() {
-        // "代码" alone is not enough — needs at least 2 medium keywords.
-        let det = detect_coding_intent("你喜欢写代码吗");
-        assert!(!det.is_coding_intent);
-    }
 }

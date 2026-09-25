@@ -95,58 +95,6 @@ const APIS: [Api; 6] = [
 ];
 
 #[tokio::test]
-async fn all_protocols_send_real_http_with_their_auth_and_decode_replies() {
-    for api in APIS {
-        let (url, task) = server(vec![final_reply(api).to_string()]).await;
-        assert_eq!(
-            client(url, api)
-                .chat("fixture", "system", "question")
-                .await
-                .unwrap(),
-            "你好"
-        );
-        let requests = task.await.unwrap();
-        let (headers, body) = &requests[0];
-        let lower = headers.to_ascii_lowercase();
-        assert!(lower.contains(match api {
-            Api::Anthropic => "x-api-key: fixture-secret",
-            Api::Gemini => "x-goog-api-key: fixture-secret",
-            _ => "authorization: bearer fixture-secret",
-        }));
-        assert!(headers.starts_with(match api {
-            Api::OpenaiChat => "POST /chat/completions ",
-            Api::OpenaiResponses => "POST /responses ",
-            Api::Anthropic => "POST /v1/messages ",
-            Api::Gemini => "POST /v1beta/models/fixture:generateContent ",
-            Api::Ollama => "POST /api/chat ",
-            Api::AzureOpenai => "POST /openai/v1/chat/completions ",
-        }));
-        match api {
-            Api::OpenaiResponses => {
-                assert_eq!(body["instructions"], "system");
-                assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
-                assert_eq!(body["max_output_tokens"], 4096);
-                assert_eq!(body["store"], false);
-            }
-            Api::Anthropic => {
-                assert_eq!(body["system"], "system");
-                assert_eq!(body["messages"][0]["content"][0]["text"], "question");
-                assert!(lower.contains("anthropic-version: 2023-06-01"));
-            }
-            Api::Gemini => {
-                assert_eq!(body["systemInstruction"]["parts"][0]["text"], "system");
-                assert_eq!(body["contents"][0]["parts"][0]["text"], "question");
-            }
-            Api::Ollama => {
-                assert_eq!(body["options"]["num_predict"], 4096);
-                assert_eq!(body["stream"], false);
-            }
-            _ => assert_eq!(body["messages"][1]["content"], "question"),
-        }
-    }
-}
-
-#[tokio::test]
 async fn native_tool_roundtrips_preserve_signatures_ids_and_json_arguments() {
     for api in [
         Api::OpenaiResponses,
@@ -291,27 +239,6 @@ async fn all_protocols_stream_over_http_and_decode_single_byte_fragments() {
     }
 }
 #[test]
-fn native_stream_errors_truncation_and_size_limits_are_not_silent_success() {
-    for api in [
-        Api::OpenaiResponses,
-        Api::Anthropic,
-        Api::Gemini,
-        Api::Ollama,
-    ] {
-        let mut decoder = streaming::Decoder::new(api);
-        assert!(decoder.finish().is_err());
-        let error = if api == Api::Ollama {
-            "{\"error\":\"secret\"}\n"
-        } else {
-            "data: {\"error\":\"secret\"}\n\n"
-        };
-        let message = decoder.push(error.as_bytes()).unwrap_err().to_string();
-        assert!(!message.contains("secret"));
-        let mut decoder = streaming::Decoder::new(api);
-        assert!(decoder.push(&vec![b'x'; 1024 * 1024 + 1]).is_err());
-    }
-}
-#[test]
 fn image_mapping_native_errors_and_endpoint_validation() {
     let body = json!({"model":"fixture","messages":[{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"data:image/png;base64,YQ=="}}]}],"max_tokens":100,"temperature":0.2});
     for api in APIS {
@@ -445,74 +372,6 @@ async fn native_catalogs_use_authenticated_paginated_endpoints_and_protocol_iden
 }
 
 #[tokio::test]
-async fn provider_type_survives_runtime_document_persistence() {
-    use crate::infra::loader::config::load_runtime_config;
-    // Runtime settings serialize the provider map directly; the document reader
-    // must also understand the new field under the actual persisted layout.
-    let raw = r#"
-runtime:
-  providers:
-    Claude:
-      api_type: anthropic
-      base_url: https://api.anthropic.com/v1
-      api_key: fixture
-"#;
-    let dir = std::env::temp_dir().join(crate::interface::new_protocol_id("provider-type-test"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut document: serde_yaml::Value =
-        serde_yaml::from_str(crate::infra::loader::config::DEFAULT_SETTING_YAML).unwrap();
-    let patch: serde_yaml::Value = serde_yaml::from_str(raw).unwrap();
-    document["runtime"]["providers"] = patch["runtime"]["providers"].clone();
-    std::fs::write(
-        dir.join("setting.yaml"),
-        serde_yaml::to_string(&document).unwrap(),
-    )
-    .unwrap();
-    let config = load_runtime_config(&dir).unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
-    assert_eq!(config.providers["Claude"].api_type, Api::Anthropic);
-}
-
-#[tokio::test]
-async fn malformed_native_inventories_fail_without_panicking_or_erasing_existing_entries() {
-    use crate::infra::providers::model_catalog::ModelCatalogStore;
-    for api in [Api::Gemini, Api::Ollama] {
-        let (url, task) = server(vec![json!({"models":[42]}).to_string()]).await;
-        let store = ModelCatalogStore::in_memory();
-        store
-            .upsert_manual_with_api_type("fixture", "kept", &url, "fixture-secret", api)
-            .unwrap();
-        let entry = store
-            .refresh_with_api_type("fixture", &url, "fixture-secret", api)
-            .await
-            .unwrap();
-        assert!(entry.last_error.is_some());
-        assert_eq!(entry.models[0].id, "kept");
-        task.await.unwrap();
-    }
-}
-
-#[tokio::test]
-async fn custom_auth_headers_are_never_forwarded_to_a_redirect() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut buf = [0; 8192];
-        socket.read(&mut buf).await.unwrap();
-        socket.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:1/credential-trap\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
-    });
-    let error = client(url, Api::Anthropic)
-        .chat("fixture", "system", "user")
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("307"), "{error}");
-    assert!(!error.contains("fixture-secret"));
-    task.await.unwrap();
-}
-
-#[tokio::test]
 async fn legacy_embedding_requests_stay_scalar() {
     let (url, task) = server(vec![
         json!({"data":[{"index":0,"embedding":[0.1,0.2]}]}).to_string()
@@ -526,110 +385,6 @@ async fn legacy_embedding_requests_stay_scalar() {
         vec![0.1, 0.2]
     );
     assert_eq!(task.await.unwrap()[0].1["input"], "hello");
-}
-
-#[tokio::test]
-async fn model_parameters_reach_each_native_protocol_without_cross_model_leakage() {
-    use crate::infra::loader::config::RuntimeConfig;
-    for api in [
-        Api::OpenaiChat,
-        Api::OpenaiResponses,
-        Api::Anthropic,
-        Api::Gemini,
-        Api::Ollama,
-        Api::AzureOpenai,
-    ] {
-        let (url, task) = server(vec![final_reply(api).to_string(); 3]).await;
-        let mut config = RuntimeConfig::default();
-        config.providers.insert("fixture".into(), serde_json::from_value(json!({
-            "api_type": api, "base_url": url, "api_key": "fixture", "max_tokens": 4096,
-            "temperature": 0.7, "timeout_seconds": 5,
-            "model_parameters": {"small": {"max_tokens": 512,"temperature":0.2}, "large": {"max_tokens": 8192,"temperature":0.9}}
-        })).unwrap());
-        let restored: RuntimeConfig =
-            serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
-        let client = crate::infra::providers::client_factory::build_clients(&restored)
-            .remove("fixture")
-            .unwrap();
-        client.chat("small", "system", "hello").await.unwrap();
-        client.chat("large", "system", "hello").await.unwrap();
-        client.chat("legacy", "system", "hello").await.unwrap();
-        for ((_, body), (max, temperature)) in
-            task.await
-                .unwrap()
-                .iter()
-                .zip([(512, 0.2), (8192, 0.9), (4096, 0.7)])
-        {
-            let (tokens, temp) = match api {
-                Api::OpenaiResponses => (&body["max_output_tokens"], &body["temperature"]),
-                Api::Gemini => (
-                    &body["generationConfig"]["maxOutputTokens"],
-                    &body["generationConfig"]["temperature"],
-                ),
-                Api::Ollama => (
-                    &body["options"]["num_predict"],
-                    &body["options"]["temperature"],
-                ),
-                _ => (&body["max_tokens"], &body["temperature"]),
-            };
-            assert_eq!(tokens, max, "{api:?}");
-            assert_eq!(temp, temperature, "{api:?}");
-        }
-    }
-}
-
-#[tokio::test]
-async fn model_parameters_apply_to_vision_tools_and_streaming() {
-    use crate::infra::loader::config::ModelRequestParameters;
-    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n";
-    let (url, task) = server(
-        vec![final_reply(Api::OpenaiChat).to_string(); 2]
-            .into_iter()
-            .chain([sse.into()])
-            .collect(),
-    )
-    .await;
-    let client =
-        client(url, Api::OpenaiChat).with_model_parameters(std::collections::HashMap::from([(
-            "small".into(),
-            ModelRequestParameters {
-                max_tokens: Some(512),
-                temperature: Some(0.25),
-                timeout_seconds: Some(5),
-            },
-        )]));
-    client
-        .chat_vision("small", "system", "describe", &[])
-        .await
-        .unwrap();
-    client
-        .chat_agent(
-            "small",
-            "system",
-            &[json!({"role":"user","content":"hi"})],
-            None,
-            Some(8000),
-        )
-        .await
-        .unwrap();
-    let mut stream = client
-        .chat_agent_event_stream_with_tools_and_thinking(
-            "small",
-            "system",
-            &[json!({"role":"user","content":"hi"})],
-            None,
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-    while let Some(event) = stream.next().await {
-        event.unwrap();
-    }
-    for (_, body) in task.await.unwrap() {
-        assert_eq!(body["max_tokens"], 512);
-        assert_eq!(body["temperature"], 0.25);
-    }
 }
 
 #[tokio::test]

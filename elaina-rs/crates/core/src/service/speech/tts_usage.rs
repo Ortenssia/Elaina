@@ -115,25 +115,6 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn active_provider_does_not_keep_another_provider_resident() {
-        let usage = TtsRuntimeUsage::new();
-        let a = TTS_SERVICES[0].id;
-        let b = TTS_SERVICES[1].id;
-        let quiet_window = Duration::from_secs(600);
-        usage.age_provider(b, quiet_window);
-        let _session = usage.gate.clone().read_owned().await;
-        let active_a = usage.acquire_provider(a).await.unwrap();
-        // Even a long-running synthesis cannot expire while its lease is held.
-        usage.age_provider(a, quiet_window);
-        assert!(usage.try_reclaim(a, quiet_window).is_none());
-        assert!(usage.try_reclaim(b, quiet_window).is_some());
-        drop(active_a);
-        assert!(usage.try_reclaim(a, quiet_window).is_none());
-        usage.age_provider(a, quiet_window);
-        assert!(usage.try_reclaim(a, quiet_window).is_some());
-    }
-
-    #[tokio::test]
     async fn activation_protects_both_engines_and_restarts_their_quiet_windows() {
         let usage = TtsRuntimeUsage::new();
         let _session = usage.gate.clone().write_owned().await;

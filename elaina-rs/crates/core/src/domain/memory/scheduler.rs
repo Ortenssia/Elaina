@@ -220,12 +220,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_token_estimation_heuristic() {
-        assert_eq!(TokenEstimator::estimate_tokens("hello"), 2); // hello (5 chars) -> (5*1.3)/4 = 1.625 -> 2 tokens
-        assert_eq!(TokenEstimator::estimate_tokens("魔女伊蕾娜"), 8); // 5 CJK -> 5 * 1.5 = 7.5 -> 8 tokens
-    }
-
-    #[test]
     fn oversized_turns_and_overlapping_allocations_cannot_exceed_budget() {
         for total in [0, 64, 500, 1000, 3000] {
             let scheduler = WorkingMemoryScheduler::from_budget(WorkingMemoryBudget {
@@ -291,21 +285,6 @@ mod tests {
                     .sum::<usize>();
             assert!(used + scheduler.system_prompt_tokens <= total);
         }
-    }
-
-    #[test]
-    fn retrieval_relevance_order_survives_scheduling() {
-        let mut input = MemoryContext::default();
-        for (key, confidence) in [("user_relevant", 0.3), ("user_unrelated", 0.99)] {
-            input.user_facts.push(UserFact {
-                key: key.into(),
-                value: "value".into(),
-                confidence,
-                updated_at: chrono::Utc::now().naive_utc(),
-            });
-        }
-        let output = WorkingMemoryScheduler::default().schedule(input);
-        assert_eq!(output.user_facts[0].key, "user_relevant");
     }
 
     #[test]

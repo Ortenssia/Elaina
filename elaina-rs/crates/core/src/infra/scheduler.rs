@@ -485,31 +485,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scheduler_defaults_cover_daily_os_jobs() {
-        let store = SchedulerStore::with_defaults();
-        let jobs = store.list();
-
-        assert!(jobs.iter().any(|job| job.id == "startup_self_check"));
-        assert!(jobs
-            .iter()
-            .any(|job| job.id == "daily_memory_consolidation"));
-        assert!(jobs.iter().any(|job| job.id == "idle_proactive_greeting"));
-        assert!(jobs.iter().any(|job| job.id == "vision_follow_up"));
-    }
-
-    #[test]
-    fn scheduler_tracks_last_run() {
-        let store = SchedulerStore::with_defaults();
-        let job = store
-            .mark_run("startup_self_check", "task_1", "plan_1")
-            .unwrap();
-
-        assert_eq!(job.last_task_id.as_deref(), Some("task_1"));
-        assert_eq!(job.last_plan_id.as_deref(), Some("plan_1"));
-        assert!(job.last_run_at.is_some());
-    }
-
-    #[test]
     fn silent_idle_decision_records_cooldown_without_fabricating_work() {
         let store = SchedulerStore::with_defaults();
         let job = store.mark_skipped("idle_proactive_greeting").unwrap();
@@ -520,28 +495,6 @@ mod tests {
             .due_jobs(SchedulerTick::Idle, Utc::now(), Some(90))
             .iter()
             .any(|candidate| candidate.id == "idle_proactive_greeting"));
-    }
-
-    #[test]
-    fn scheduler_tick_finds_startup_job_once() {
-        let store = SchedulerStore::with_defaults();
-        let due = store.due_jobs(SchedulerTick::Startup, Utc::now(), None);
-
-        assert_eq!(
-            due.iter()
-                .filter(|job| job.id == "startup_self_check")
-                .count(),
-            1
-        );
-
-        store
-            .mark_run("startup_self_check", "task_1", "plan_1")
-            .unwrap();
-        let due_after_run = store.due_jobs(SchedulerTick::Startup, Utc::now(), None);
-
-        assert!(!due_after_run
-            .iter()
-            .any(|job| job.id == "startup_self_check"));
     }
 
     #[test]

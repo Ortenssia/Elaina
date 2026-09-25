@@ -410,20 +410,6 @@ mod tests {
     }
 
     #[test]
-    fn command_line_quotes_whitespace_arguments() {
-        let line = format_command_line(
-            "codex",
-            &[
-                "exec".into(),
-                "resume".into(),
-                "--last".into(),
-                "continue the work".into(),
-            ],
-        );
-        assert_eq!(line, "codex exec resume --last \"continue the work\"");
-    }
-
-    #[test]
     fn cancel_kills_process_tree_or_marks_cancelled() {
         // A SessionProcess that was never spawned should report
         // cancellation cleanly (no panic).

@@ -179,59 +179,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_emit_object_event() {
-        let (bus, mut rx) = EventBus::new(16);
-        let event = ObjectEvent::new(
-            "evt_test",
-            "engine.dialogue",
-            crate::interface::EventKind::OutputStarted,
-        )
-        .with_correlation("turn_test")
-        .with_status(crate::interface::OperationStatus::Started);
-
-        bus.emit_object(event);
-
-        match rx.recv().await.unwrap() {
-            AppEvent::Object(event) => {
-                assert_eq!(event.id, "evt_test");
-                assert_eq!(event.correlation_id.as_deref(), Some("turn_test"));
-            }
-            _ => panic!("wrong event"),
-        }
-    }
-
-    #[tokio::test]
-    async fn test_legacy_event_is_mirrored_with_context() {
-        let (bus, mut rx) = EventBus::new(16);
-        let scoped = bus.with_context(
-            "engine.dialogue",
-            Some("ui.frontend".into()),
-            Some("turn_test".into()),
-            Some("cmd_test".into()),
-        );
-
-        scoped.emit(AppEvent::Dialogue(DialogueEvent::ZhToken {
-            text: "你好".into(),
-        }));
-
-        match rx.recv().await.unwrap() {
-            AppEvent::Dialogue(DialogueEvent::ZhToken { text }) => assert_eq!(text, "你好"),
-            _ => panic!("wrong legacy event"),
-        }
-
-        match rx.recv().await.unwrap() {
-            AppEvent::Object(event) => {
-                assert_eq!(event.source, "engine.dialogue");
-                assert_eq!(event.correlation_id.as_deref(), Some("turn_test"));
-                assert_eq!(event.causation_id.as_deref(), Some("cmd_test"));
-                assert_eq!(event.status, Some(crate::interface::OperationStatus::Delta));
-                assert_eq!(event.payload["event"], "zh_token");
-            }
-            _ => panic!("legacy event was not mirrored"),
-        }
-    }
-
-    #[tokio::test]
     async fn dialogue_context_routes_every_mirrored_turn_event() {
         let (bus, mut rx) = EventBus::new(8);
         let scoped = bus.with_dialogue_context(

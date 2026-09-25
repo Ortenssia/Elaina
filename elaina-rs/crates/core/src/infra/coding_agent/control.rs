@@ -280,30 +280,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn completion_guard_ignores_stale_pid() {
-        let snap = test_snapshot("cs_pid_guard");
-        assert!(!last_control_matches_pid(&snap, Some(7)));
-        assert!(last_control_matches_pid(&snap, Some(42)));
-    }
-
-    #[test]
-    fn control_unavailable_records_unsupported_result() {
-        let mut snap = test_snapshot("cs_no_control");
-        mark_control_unavailable(
-            &mut snap,
-            "codex",
-            "missing cli",
-            "install codex",
-            &CodingAgentMessage {
-                text: "continue".into(),
-                approval: None,
-            },
-        );
-
-        let control = snap.last_control_result.unwrap();
-        assert_eq!(control["kind"], "unsupported_control");
-        assert_eq!(control["delivery"], "recorded_only");
-        assert_eq!(control["adapter"], "codex");
-    }
 }

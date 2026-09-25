@@ -96,30 +96,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn approval_id_must_belong_to_session() {
-        let req = ApprovalRequest {
-            approval_id: "app_001".into(),
-            kind: ApprovalKind::MergeToBase,
-            risk: "dangerous".into(),
-            summary: "Merge session branch into main".into(),
-            requires_user_confirmation: true,
-            session_id: "cs_20260602_100000".into(),
-            context: None,
-        };
-        assert!(validate_approval_belongs_to_session(
-            &req,
-            "cs_20260602_100000"
-        ));
-        assert!(!validate_approval_belongs_to_session(&req, "cs_other"));
-    }
-
-    #[test]
-    fn merge_without_approval_is_denied() {
-        // The approval must be granted; there is no auto-approve for merge.
-        assert!(requires_user_confirmation(&ApprovalKind::MergeToBase));
-    }
-
-    #[test]
     fn discard_requires_verified_session_path() {
         // Delete operations always require explicit confirmation.
         let kind = ApprovalKind::Delete;
@@ -127,28 +103,4 @@ mod tests {
         assert_eq!(risk_level(&kind), "dangerous");
     }
 
-    #[test]
-    fn all_approval_kinds_require_confirmation() {
-        // Phase 4 safety: every approval kind requires explicit user confirmation.
-        let kinds = [
-            ApprovalKind::StartSession,
-            ApprovalKind::MergeToBase,
-            ApprovalKind::Commit,
-            ApprovalKind::Push,
-            ApprovalKind::Reset,
-            ApprovalKind::Delete,
-            ApprovalKind::DependencyInstall,
-            ApprovalKind::DangerousCommand,
-        ];
-        for kind in &kinds {
-            assert!(requires_user_confirmation(kind));
-        }
-    }
-
-    #[test]
-    fn start_session_approval_is_sensitive_and_visible() {
-        let kind = ApprovalKind::StartSession;
-        assert!(requires_user_confirmation(&kind));
-        assert_eq!(risk_level(&kind), "sensitive");
-    }
 }

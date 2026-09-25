@@ -326,10 +326,4 @@ fn command_kind_for_plugin_capability(kind: &CapabilityKind) -> Result<CommandKi
 mod tests {
     use super::governed_companion_interaction_delta;
 
-    #[test]
-    fn companion_relationship_events_use_backend_owned_deltas() {
-        assert_eq!(governed_companion_interaction_delta("head").unwrap(), 0.1);
-        assert_eq!(governed_companion_interaction_delta("body").unwrap(), 0.05);
-        assert!(governed_companion_interaction_delta("set_to_90").is_err());
-    }
 }

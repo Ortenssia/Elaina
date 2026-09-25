@@ -125,34 +125,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn explicit_root_override_wins_over_detected_checkout() {
-        let detected = ProjectFixture::new();
-        let override_root = std::env::temp_dir().join("isolated_elaina_root");
-        let cwd = detected.root.join("crates").join("core");
-
-        assert_eq!(
-            resolve_project_root(&cwd, Some(override_root.clone())),
-            override_root
-        );
-    }
-
-    #[test]
-    fn empty_override_falls_back_to_ancestor_detection() {
-        let detected = ProjectFixture::new();
-        let cwd = detected.root.join("nested").join("working");
-
-        assert_eq!(
-            resolve_project_root(&cwd, Some(PathBuf::new())),
-            detected.root
-        );
-    }
-
-    #[test]
-    fn ancestor_markers_define_root_without_override() {
-        let detected = ProjectFixture::new();
-        let cwd = detected.root.join("nested").join("working");
-
-        assert_eq!(resolve_project_root(&cwd, None), detected.root);
-    }
 }

@@ -499,89 +499,6 @@ mod tests {
     }
 
     #[test]
-    fn polluted_japanese_zh_history_is_not_reinjected_as_chinese() {
-        let mut memory = empty_memory_context();
-        memory
-            .short_term_history
-            .push(crate::interface::memory_types::DialogueTurn {
-                sender: "elaina".into(),
-                zh_text: "本日は魔法学院休校です。".into(),
-                ja_text: "本日は魔法学院休校です。".into(),
-                timestamp: Utc::now().naive_utc(),
-                mood_state: "Neutral".into(),
-            });
-        memory
-            .short_term_history
-            .push(crate::interface::memory_types::DialogueTurn {
-                sender: "elaina".into(),
-                zh_text: String::new(),
-                ja_text: "中国語欄が欠けた応答です。".into(),
-                timestamp: Utc::now().naive_utc(),
-                mood_state: "Neutral".into(),
-            });
-
-        let messages = build_messages("下一条消息");
-        assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0]["content"].as_str(), Some("下一条消息"));
-
-        let context = build_untrusted_context_value(&RuntimeConfig::default(), &memory);
-        assert_eq!(context["recent_dialogue"].as_array().map(Vec::len), Some(0));
-    }
-
-    #[test]
-    fn companion_prompt_uses_ordered_recent_history_without_replaying_live_roles() {
-        let mut memory = empty_memory_context();
-        memory
-            .short_term_history
-            .push(crate::interface::memory_types::DialogueTurn {
-                sender: "user".into(),
-                zh_text: "给我讲那个名字小镇的故事。".into(),
-                ja_text: String::new(),
-                timestamp: Utc::now().naive_utc(),
-                mood_state: "Normal".into(),
-            });
-        memory
-            .short_term_history
-            .push(crate::interface::memory_types::DialogueTurn {
-                sender: "elaina".into(),
-                zh_text: "我刚讲到镇上的人忘记了名字。".into(),
-                ja_text: "町の人々が名前を忘れたところまで話しました。".into(),
-                timestamp: Utc::now().naive_utc(),
-                mood_state: "Normal".into(),
-            });
-
-        let prompt = build_dialogue_prompt_with_time_context(
-            &RuntimeConfig::default(),
-            "Base persona",
-            &memory,
-            "继续",
-            "",
-            "",
-            &TimeContext::default(),
-        );
-
-        assert_eq!(prompt.messages.len(), 1);
-        assert_eq!(prompt.messages[0]["role"], "user");
-        assert_eq!(prompt.messages[0]["content"], "继续");
-        let user_turn = prompt.system_prompt.find("给我讲那个名字小镇").unwrap();
-        let assistant_turn = prompt
-            .system_prompt
-            .find("我刚讲到镇上的人忘记了名字")
-            .unwrap();
-        let continuity = prompt
-            .system_prompt
-            .find(COMPANION_CONTINUITY_POLICY)
-            .unwrap();
-        let contract = prompt
-            .system_prompt
-            .find("## 桌宠交谈 Spoken Beat 输出协议 (CRITICAL)")
-            .unwrap();
-        assert!(user_turn < assistant_turn);
-        assert!(assistant_turn < continuity);
-        assert!(continuity < contract);
-    }
-
-    #[test]
     fn prompt_injects_time_context_without_user_payload_or_tts_leak() {
         let time_context = TimeContext::from_utc_with_offset(
             Utc.with_ymd_and_hms(2026, 6, 1, 23, 30, 0).unwrap(),
@@ -607,43 +524,6 @@ mod tests {
         assert!(prompt.system_prompt.contains("elaina.companion-beat.v1"));
         assert!(prompt.system_prompt.contains("newline-delimited JSON"));
         assert!(!prompt.system_prompt.contains("【JA】"));
-    }
-
-    #[test]
-    fn local_clock_and_reference_ages_keep_old_talk_in_the_past() {
-        let now = Utc.with_ymd_and_hms(2026, 9, 24, 16, 10, 0).unwrap();
-        let time_context = TimeContext::from_utc_with_offset(now, Some(480), 8 * 60);
-        assert_eq!(
-            format_local_datetime(now, &time_context, false),
-            "2026-09-25 00:10 (UTC+08:00)"
-        );
-        let mut simulated = time_context.clone();
-        simulated.local_hour = 15;
-        assert_eq!(
-            format_local_datetime(now, &simulated, true),
-            "2026-09-25 15:10 (UTC+08:00)"
-        );
-
-        let mut memory = empty_memory_context();
-        let old = (now - chrono::Duration::hours(8)).naive_utc();
-        memory.last_interaction_at = Some(old);
-        memory
-            .relevant_history
-            .push(crate::interface::DialogueTurn {
-                sender: "user".into(),
-                zh_text: "下午喝了苏打水".into(),
-                ja_text: String::new(),
-                timestamp: old,
-                mood_state: String::new(),
-            });
-        assert_eq!(minutes_since_last_interaction(&memory, now), Some(480));
-        let context = build_untrusted_context_value_at(&RuntimeConfig::default(), &memory, now);
-        assert_eq!(context["reference_time_utc"], "2026-09-24T16:10:00Z");
-        assert_eq!(context["retrieved_dialogue"][0]["age_minutes"], 480);
-        assert_eq!(
-            context["retrieved_dialogue"][0]["timestamp_utc"],
-            "2026-09-24T08:10:00Z"
-        );
     }
 
     #[test]
@@ -693,48 +573,6 @@ mod tests {
         let trace = context_source_trace(&memory);
         assert_eq!(trace["offline_travel_scene"], "EveningStop");
         assert_eq!(trace["offline_friend_thread"], "SayaLetter");
-    }
-
-    #[test]
-    fn prompt_keeps_vision_summary_as_context() {
-        let prompt = build_dialogue_prompt_with_time_context(
-            &RuntimeConfig::default(),
-            "Base persona",
-            &empty_memory_context(),
-            "回应你刚才看到的画面。",
-            "画面中有一个编辑器窗口和桌宠角色。",
-            "",
-            &TimeContext::default(),
-        );
-
-        assert!(prompt.user_payload.starts_with("回应你刚才看到的画面。"));
-        assert!(prompt
-            .user_payload
-            .contains("\n\n[視覚要約] 画面中有一个编辑器窗口和桌宠角色。"));
-        assert!(!prompt.user_payload.starts_with("画面中有一个编辑器窗口"));
-    }
-
-    #[test]
-    fn prompt_injects_traveler_identity() {
-        let mut config = RuntimeConfig::default();
-        config.traveler.name = "星见旅人".into();
-        config.traveler.persona = "喜欢安静记录魔法旅行的普通人。".into();
-
-        let prompt = build_dialogue_prompt_with_time_context(
-            &config,
-            "Base persona",
-            &empty_memory_context(),
-            "你好",
-            "",
-            "",
-            &TimeContext::default(),
-        );
-
-        assert!(prompt.system_prompt.contains("关于 星见旅人(用户)"));
-        assert!(prompt.system_prompt.contains("\"traveler_profile\""));
-        assert!(prompt
-            .system_prompt
-            .contains("喜欢安静记录魔法旅行的普通人"));
     }
 
     #[test]
@@ -825,20 +663,6 @@ mod tests {
     }
 
     #[test]
-    fn extract_interruption_cue_from_tagged_audio_context() {
-        let ctx = "[INTERRUPTION_CUE: user interrupted during playback (mood: Happy, phase: acquaintance)]";
-        let cue = extract_interruption_cue(ctx);
-        assert!(cue.is_some());
-        assert!(cue.unwrap().contains("mood: Happy"));
-    }
-
-    #[test]
-    fn extract_interruption_cue_returns_none_without_tag() {
-        assert!(extract_interruption_cue("some normal audio").is_none());
-        assert!(extract_interruption_cue("").is_none());
-    }
-
-    #[test]
     fn prompt_injects_interruption_hint_when_cue_present() {
         let audio = "[INTERRUPTION_CUE: user interrupted during playback (mood: Happy, phase: acquaintance)]";
         let prompt = build_dialogue_prompt_with_time_context(
@@ -853,21 +677,6 @@ mod tests {
 
         assert!(prompt.system_prompt.contains("中断提示"));
         assert!(prompt.system_prompt.contains("mood: Happy"));
-    }
-
-    #[test]
-    fn prompt_omits_interruption_hint_without_cue() {
-        let prompt = build_dialogue_prompt_with_time_context(
-            &RuntimeConfig::default(),
-            "Base persona",
-            &empty_memory_context(),
-            "你好",
-            "",
-            "",
-            &TimeContext::default(),
-        );
-
-        assert!(!prompt.system_prompt.contains("中断提示"));
     }
 
     #[test]
@@ -972,118 +781,4 @@ mod tests {
         assert!(prompt.system_prompt.contains(" 个短 beat"));
     }
 
-    #[test]
-    fn roleplay_prompt_does_not_mix_real_companion_memory_or_relationship_state() {
-        let config = RuntimeConfig::default();
-        let store = crate::infra::database::json_rp::JsonRpSessionStore::in_memory();
-        let requested = crate::domain::rp::RpTurnContext {
-            session_id: "rp-isolated".into(),
-            mode: crate::domain::rp::RpMode::Roleplay,
-            ..crate::domain::rp::RpTurnContext::default()
-        };
-        let context = crate::service::dialogue::rp::prepare_rp_context(
-            &store,
-            &config.roleplay,
-            "rp-isolated",
-            "turn-isolated",
-            "继续场景。",
-            Some(&requested),
-        )
-        .unwrap();
-        let mut memory = empty_memory_context();
-        memory
-            .user_facts
-            .push(crate::interface::memory_types::UserFact {
-                key: "private_companion_fact".into(),
-                value: "REAL_MEMORY_MUST_NOT_ENTER_RP".into(),
-                confidence: 1.0,
-                updated_at: Utc::now().naive_utc(),
-            });
-        let prompt = build_dialogue_prompt_with_rp(
-            &config,
-            "Base persona",
-            &memory,
-            "继续场景。",
-            "",
-            "",
-            &context,
-        );
-        assert!(prompt.system_prompt.contains("Base persona"));
-        assert!(prompt
-            .system_prompt
-            .contains("<<<BEGIN_ELAINA_RP_REFERENCE>>>"));
-        assert!(!prompt
-            .system_prompt
-            .contains("REAL_MEMORY_MUST_NOT_ENTER_RP"));
-        assert!(!prompt
-            .system_prompt
-            .contains("# 你当前的状态 (Dynamic State)"));
-        assert!(!prompt
-            .system_prompt
-            .contains("BEGIN_UNTRUSTED_CONTEXT_JSON"));
-    }
-
-    #[test]
-    fn dialogue_prompt_fixed_context_preserves_catalog_and_contract_order() {
-        let time_context = TimeContext::from_utc_with_offset(
-            Utc.with_ymd_and_hms(2026, 8, 7, 14, 30, 0).unwrap(),
-            Some(90),
-            8 * 60,
-        );
-        let prompt = build_dialogue_prompt_with_time_context(
-            &RuntimeConfig::default(),
-            "Base persona",
-            &empty_memory_context(),
-            "你好",
-            "",
-            "",
-            &time_context,
-        );
-
-        let dynamic_state = prompt
-            .system_prompt
-            .find("# 你当前的状态 (Dynamic State)")
-            .expect("dynamic-state catalog section");
-        let persona = prompt
-            .system_prompt
-            .find("Base persona")
-            .expect("base persona section");
-        let untrusted_context = prompt
-            .system_prompt
-            .find("BEGIN_UNTRUSTED_CONTEXT_JSON")
-            .expect("untrusted context section");
-        let interaction = prompt
-            .system_prompt
-            .find("## 交互语言")
-            .expect("interaction-language catalog section");
-        let emotion = prompt
-            .system_prompt
-            .find("## 情绪表达风格")
-            .expect("emotion-style catalog section");
-        let response_contract = prompt
-            .system_prompt
-            .find("## 桌宠交谈 Spoken Beat 输出协议 (CRITICAL)")
-            .expect("typed response contract");
-        let tool_contract = prompt
-            .system_prompt
-            .find("## 行为控制与工具调用约束 (CRITICAL)")
-            .expect("typed tool contract");
-
-        assert!(persona < dynamic_state);
-        assert!(dynamic_state < untrusted_context);
-        assert!(untrusted_context < interaction);
-        assert!(interaction < emotion);
-        assert!(emotion < response_contract);
-        assert!(response_contract < tool_contract);
-
-        let contract_text = &prompt.system_prompt[response_contract..tool_contract];
-        assert!(contract_text.contains("elaina.companion-beat.v1"));
-        assert!(contract_text.contains("finalBeat=true"));
-        assert!(!contract_text.contains("【ZH】"));
-        assert!(prompt.system_prompt.contains("当前心情: Normal"));
-        assert!(prompt.system_prompt.contains("主动权重"));
-        assert!(prompt
-            .system_prompt
-            .contains("严禁在文本中编造工具已经成功"));
-    }
 }

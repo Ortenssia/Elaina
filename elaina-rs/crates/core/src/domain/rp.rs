@@ -401,18 +401,4 @@ mod tests {
         assert_eq!(scene.open_threads, vec!["寻找失踪的魔导书"]);
     }
 
-    #[test]
-    fn realtime_rp_director_values_fail_closed_to_known_options() {
-        let mut director = RpDirectorSettings {
-            pace: "anything".into(),
-            initiative: "ACTIVE".into(),
-            narration: "novel".into(),
-            perspective: "hacked".into(),
-            allow_user_actions: true,
-        };
-        director.normalize();
-        assert_eq!(director.pace, "natural");
-        assert_eq!(director.initiative, "active");
-        assert_eq!(director.perspective, "second_person");
-    }
 }

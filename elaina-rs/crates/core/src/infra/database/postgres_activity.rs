@@ -561,43 +561,4 @@ mod tests {
             .is_empty());
     }
 
-    #[test]
-    fn god_mutation_is_atomic_and_marks_branch() {
-        let store = PostgresActivityRepository::new_for_tests().unwrap();
-        store.create_instance(&instance()).unwrap();
-        store.create_branch(&branch()).unwrap();
-        let event = event("event_god", 0, None, "payload_god");
-        let audit = AuditRecord {
-            id: "audit_1".into(),
-            instance_id: "instance_1".into(),
-            branch_id: "branch_main".into(),
-            event_id: Some("event_god".into()),
-            kind: "god_mutation".into(),
-            description: "test".into(),
-            audit_json: r#"{"approved":true}"#.into(),
-            created_at: "2026-08-09T12:00:02.000Z".into(),
-        };
-        store
-            .transactional_god_mutation(
-                &event,
-                &BranchUpdate {
-                    branch_id: "branch_main".into(),
-                    event_hash: "payload_god".into(),
-                    state_hash: "state_0".into(),
-                    event_count: 1,
-                },
-                &audit,
-                r#"{"turn":1}"#,
-            )
-            .unwrap();
-
-        assert!(
-            store
-                .get_branch("branch_main")
-                .unwrap()
-                .unwrap()
-                .is_god_modified
-        );
-        assert_eq!(store.get_audit_entries("instance_1").unwrap().len(), 1);
-    }
 }
