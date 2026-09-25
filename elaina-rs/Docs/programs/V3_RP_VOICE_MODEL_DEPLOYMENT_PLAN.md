@@ -1,5 +1,87 @@
 # V3-RP Final Voice Deployment
 
+## Follow-up: Torch versus ONNX punctuation artifact audit
+
+Status: Complete (2026-09-26). The user asks whether ONNX causes the reported
+metallic artifacts around punctuation. Prior three-text parity checks did not
+cover the exact reported ellipsis/question inputs, so do not exclude that cause
+from the old acceptance record alone.
+
+Scope: compare the same final checkpoint through native Torch, the installed
+unsimplified baseline ONNX graph, and the currently selected accelerated ONNX
+graph. Use the four original dialogue beats, the fourth without its ellipsis,
+and the punctuation-free fourth beat. Keep Neutral, length and deterministic
+noise/duration settings identical. Preserve existing app settings and models.
+
+Affected surfaces: this record and root-derived local evidence scripts, feature
+arrays, WAVs and a listening page. Torch runs in the existing WSL CUDA environment;
+ONNX runs in the deployed Windows environment on the same RTX 4070 Laptop GPU.
+Execute GPU jobs sequentially and record software/profile identities and hashes.
+
+Verification: compare actual phoneme/tone/language IDs, BERT features, waveform
+lengths, correlation, global SNR, first-half-second error and worst active-window
+error. Confirm current-ONNX WAV reproduction of the user's existing fixtures.
+If disagreement appears, isolate frontend versus acoustic graph with shared
+input tensors before attributing the cause. Preserve direct listening pairs.
+
+Risks: deterministic parity applies to these inputs and settings, not all
+stochastic runs or unseen text. Close waveforms do not prove pleasing audio;
+they can show that both backends reproduce the same defect. Historical rejected
+onnxsim artifacts must not be selected or redeployed. No production source or
+Startup changes are planned for this diagnostic comparison.
+
+Commit name: `docs(tts): verify punctuation audio across Torch and ONNX`.
+
+
+Results (artifacts: `Voice/Artifacts/sbv2-rp/2026-09-26-punctuation-backends`):
+
+- Generated all six exact inputs through native Torch 2.14.0+cu130 in WSL
+  (Python 3.12.13, GPU FP32), baseline ONNX and current spatial-fp32 ONNX
+  in Windows (Python 3.12.6, ORT 1.23.2, CUDA provider) on the same RTX 4070
+  Laptop. Both ONNX runs selected balanced mode. Settings request performance,
+  but current runtime validation rejects that mode as missing/incompatible;
+  the current graph remains the accepted spatial-fp32 graph. The three paths
+  share checkpoint/config/style SHA-256
+  identities. The acoustic checkpoint SHA-256 is
+  `b6138da80176aceb408b121587eb9a67bf9fc68295a658f09a052f9fe9f67d93`.
+- All twelve Torch-to-ONNX comparisons have identical phone/tone/language
+  IDs and sample counts. BERT maximum absolute error is at most 6.152e-5;
+  waveform correlation is at least 0.9999999927. Global waveform SNR is
+  78.42-85.54 dB and maximum int16 sample error is at most 8/32768.
+- For the reported original fourth beat, baseline/current ONNX SNR is
+  83.24/82.49 dB. In the first 500 ms, maximum sample error is only 1/32768
+  for both, with SNR 85.85/84.77 dB. Current ONNX's worst active 500 ms
+  window for that beat is 75.66 dB. This checks local differences as well
+  as full-waveform averages; it does not measure perceived sound quality.
+- Current ONNX reproduced all six previous WAV fixtures byte for byte.
+  The original marks are preserved in the first four cases; the other two
+  remove the fourth beat's leading ellipsis or all punctuation respectively.
+  `comparison.json` stores every metric, software/provider configuration,
+  graph/data hashes and fixture-reproduction result. `index.html` places
+  the original fourth beat first with three direct listening alternatives.
+- The WSL diagnostic environment initially lacked FastAPI and the current
+  Japanese normalizer dependencies. Installed FastAPI 0.115.6 (Starlette
+  0.41.3, AnyIO 4.15.1), the existing local e2k 0.6.2 wheel and jaconv 0.5.0;
+  native synthesis then completed. No production environment was changed.
+- The first baseline run completed synthesis but failed its final no-Torch
+  guard because the diagnostic output directory named `torch` was visible
+  as an empty Python namespace package. Confirmed via `find_spec`, renamed
+  that evidence directory to `pytorch`, and reran baseline successfully.
+  Both final ONNX runs completed with no Torch module imported. This was
+  a diagnostic-script issue, not a production inference change.
+
+Conclusion: the reported deterministic fixtures are near-identical through
+native Torch and both ONNX graphs, including the problematic opening. Evidence
+does not support ONNX conversion/acceleration as the main cause of this reported
+artifact. Shared frontend conditioning and learned acoustic behavior remain
+candidates; this comparison cannot separate those causes or prove pleasant
+prosody. Do not generalize to untested stochastic settings, models or text.
+The historical rejected simplified export remains unused.
+
+Startup sync: not applicable. No production source, selected model, runtime
+settings or Startup binaries changed. The punctuation-free whole-sentence
+route with external pauses remains a listening candidate, not a new default.
+
 ## Follow-up: Punctuation-free acoustic input alternatives
 
 Status: Complete (2026-09-26). The user reports residual metallic artifacts
