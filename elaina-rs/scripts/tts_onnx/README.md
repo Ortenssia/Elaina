@@ -7,13 +7,49 @@ Model weights are externalized into ONNX data files to avoid embedding their
 large protobuf payloads in the inference process. The default balanced mode uses
 the DEFAULT convolution algorithm and `cudnn_conv_use_max_workspace=0`.
 
-The current validated model is `Elaina/Elaina_e100_s41000`. The adapter exposes
+The default model is `Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400`;
+`Elaina/Elaina_e100_s41000` remains available for comparison. The adapter exposes
 `/health`, `/models/info` and the application's GET/POST `/voice` query contract.
 Only prepared exports appear in its catalog. Unexported models, non-Japanese
 speech and reference-audio style extraction require the original runtime. CUDA
 initialization failure is explicit; CPU shape operations are allowed, but a
 CPU-only session is rejected. Windows CUDA DLL discovery changes only the child
 process environment. Linux has path/platform support but is not validated here.
+
+## RP final model deployment
+
+RP bundles with `model.n_tones=3` and `data.blank_tone_id=2` use the
+`style_bert_vits2_rp` namespace, preserving the trained Japanese-only vocabulary.
+Legacy bundles keep their original model class and dictionary. The namespaced
+package is installed by `install_rp_runtime.py` from the independent fork; its
+manifest records source and deployed file hashes. Place the exact training
+OpenJTalk dictionary under `rp-runtime/dictionary` alongside its hash manifest.
+
+The RP route uses Python 3.12 in `venv-onnx-rp`. The deployment verified
+onnxruntime-gpu 1.23.2, numpy 1.26.4, transformers 4.57.6,
+pyopenjtalk-plus 0.4.1.post9, and the training fork of e2k 0.6.2 at commit
+9920754e15d8c96404bef0bd81d424352fb7a48b. Install that exact e2k wheel, not just
+an unqualified package with the same version. The local deployment evidence
+contains the complete runtime lock and NVIDIA package versions.
+
+`export_rp_model.py` preserves the unsimplified FP32 trace. Do not reintroduce
+onnxsim without waveform acceptance: version 0.7.3 changed duration predictions.
+Use `verify_rp_export.py` in separate Torch and ONNX processes to compare phone,
+tone, BERT features and deterministic waveform outputs. The RP spatial FP32 profile uses BASIC graph optimization, two CPU threads,
+sleeping idle workers and HEURISTIC CUDA convolution with transient workspace.
+It does not retain the acoustic arena in balanced mode. Legacy options remain
+unchanged. Latency acceptance
+markers can be scoped under `onnx-runtime/validation/<family>/<checkpoint>`.
+
+After actual CUDA/HTTP acceptance, `onnx-runtime/rp-deployment.json` with
+`schema: 1`, `enabled: true`, and `python_env: "venv-onnx-rp"` selects that
+Python environment. `runtime-settings.json.default_model` controls service
+prewarming; the app's `runtime.models.tts_primary.model` selects the spoken
+voice. Both must reference the same installed identity. Remove the RP marker
+and restore the legacy default to roll back.
+
+`launch_webui.py` hosts the original official UI with a model-aware factory,
+so retained legacy and RP checkpoints use their respective implementations.
 
 ## Prepare
 

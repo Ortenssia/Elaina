@@ -22,6 +22,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--model", default="Elaina/Elaina_e100_s41000")
+    parser.add_argument("--switch-model", help="Exercise another installed frontend before returning to the default")
     parser.add_argument("--profile", choices=PROFILE_CHOICES)
     parser.add_argument("--text", default="こんにちは。音声の確認をしています。")
     parser.add_argument("--mode", choices=MODES)
@@ -44,7 +46,8 @@ def main():
     with (args.output / "server.log").open("wb") as log:
         process = subprocess.Popen(
             [sys.executable, "-B", str(Path(__file__).with_name("server.py")),
-             "--engine-root", str(args.engine_root.resolve()), "--port", str(port), *mode_args],
+             "--engine-root", str(args.engine_root.resolve()), "--port", str(port),
+             "--default-model", args.model, *mode_args],
             stdout=log, stderr=log, env=env,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
@@ -62,17 +65,20 @@ def main():
                         raise TimeoutError("ONNX server did not become healthy")
                     time.sleep(0.2)
             assert evidence["startup"]["runtime"] == "onnx-cuda"
-            assert evidence["startup"]["active_model"] == "Elaina/Elaina_e100_s41000"
+            assert evidence["startup"]["active_model"] == args.model
             assert evidence["startup"]["first_inference_seconds"] > 0
             assert evidence["startup"]["acoustic_load_seconds"] > 0
             with urllib.request.urlopen(url + "/models/info") as response:
                 catalog = json.load(response)
-            assert catalog["0"]["spk2id"].get("Elaina") is not None
+            family, weight = args.model.split("/", 1)
+            selected = next(value for value in catalog.values()
+                            if Path(value["model_path"]).stem == weight)
+            assert selected["spk2id"].get(family) is not None
             query = {"text": args.text, "encoding": "utf-8",
                      "language": "JP", "style": "Neutral", "style_weight": "1.2",
                      "length": "1.0", "sdp_ratio": "0.2", "noise": "0.6", "noisew": "0.8",
                      "auto_split": "false", "split_interval": "0.18",
-                     "model_name": "Elaina_e100_s41000", "speaker_name": "Elaina"}
+                     "model_name": weight, "speaker_name": family}
             request = urllib.request.Request(url + "/voice?" + urllib.parse.urlencode(query), method="POST")
             started = time.monotonic()
             with urllib.request.urlopen(request, timeout=60) as response:
@@ -104,9 +110,25 @@ def main():
                 except urllib.error.HTTPError as error:
                     assert error.code == 422
             evidence["invalid_requests_rejected"] = True
+            if args.switch_model:
+                switch_family, switch_weight = args.switch_model.split("/", 1)
+                switch_query = dict(query, model_name=switch_weight, speaker_name=switch_family)
+                with urllib.request.urlopen(url + "/voice?" + urllib.parse.urlencode(switch_query), timeout=60) as response:
+                    assert response.headers.get_content_type() == "audio/wav"
+                    (args.output / "switched-voice.wav").write_bytes(response.read())
+                with urllib.request.urlopen(url + "/health") as response:
+                    evidence["switched"] = json.load(response)
+                assert evidence["switched"]["active_model"] == args.switch_model
+            default_query = {k: v for k, v in query.items()
+                             if k not in ("model_name", "speaker_name")}
+            with urllib.request.urlopen(url + "/voice?" + urllib.parse.urlencode(default_query), timeout=60) as response:
+                assert response.headers.get_content_type() == "audio/wav"
+                assert len(response.read()) > 1000
             with urllib.request.urlopen(url + "/health") as response:
                 evidence["after_synthesis"] = json.load(response)
             assert not evidence["after_synthesis"]["torch_imported"]
+            assert evidence["after_synthesis"]["active_model"] == args.model
+            evidence["default_model_verified"] = True
         finally:
             if process.poll() is None:
                 parent = psutil.Process(process.pid)

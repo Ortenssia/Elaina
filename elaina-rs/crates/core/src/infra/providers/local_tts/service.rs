@@ -201,13 +201,33 @@ pub(super) fn style_bert_onnx_command(
                 && record.get("runtime").and_then(|v| v.as_str()) == Some("onnx-cuda")
                 && record.get("peak_ram_verified").and_then(|v| v.as_bool()) == Some(true)
         });
+    let rp_enabled = std::fs::read(runtime_dir.join("rp-deployment.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|record| {
+            record.get("schema").and_then(|v| v.as_u64()) == Some(1)
+                && record.get("enabled").and_then(|v| v.as_bool()) == Some(true)
+                && record.get("python_env").and_then(|v| v.as_str()) == Some("venv-onnx-rp")
+        });
     let python = get_python_executable(
         &PythonEnv::LocalVenv {
-            relative_dir: "venv-onnx",
+            relative_dir: if rp_enabled {
+                "venv-onnx-rp"
+            } else {
+                "venv-onnx"
+            },
         },
         engine_dir,
         project_root,
     );
+    if rp_enabled
+        && (!python.is_file()
+            || !engine_dir
+                .join("style_bert_vits2_rp/tts_model.py")
+                .is_file())
+    {
+        return Err("The selected RP voice runtime is incomplete; repair its Python environment and package".into());
+    }
     let server = project_root.join("elaina-rs/scripts/tts_onnx/server.py");
     let ready = validated
         && python.is_file()
@@ -498,6 +518,31 @@ mod tests {
         assert_eq!(selected, python);
         assert_eq!(args[0], "-B");
         assert_eq!(args[3], engine.to_string_lossy());
+        std::fs::write(
+            runtime.join("rp-deployment.json"),
+            br#"{"schema":1,"enabled":true,"python_env":"venv-onnx-rp"}"#,
+        )
+        .unwrap();
+        assert!(style_bert_onnx_command(&root, &engine, "auto").is_err());
+        let rp_python = get_python_executable(
+            &PythonEnv::LocalVenv {
+                relative_dir: "venv-onnx-rp",
+            },
+            &engine,
+            &root,
+        );
+        for path in [&rp_python, &engine.join("style_bert_vits2_rp/tts_model.py")] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        assert_eq!(
+            style_bert_onnx_command(&root, &engine, "auto")
+                .unwrap()
+                .unwrap()
+                .0,
+            rp_python,
+        );
+        std::fs::remove_file(runtime.join("rp-deployment.json")).unwrap();
         assert!(style_bert_onnx_command(&root, &engine, "torch")
             .unwrap()
             .is_none());

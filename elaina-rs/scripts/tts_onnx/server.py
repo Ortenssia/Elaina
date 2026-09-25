@@ -11,7 +11,7 @@ from runtime_mode import MODES
 from model_catalog import refresh_catalog
 
 
-def create_app(engine, mode=None, *, candidate_mode=False):
+def create_app(engine, mode=None, *, candidate_mode=False, default_model=None):
     from fastapi import FastAPI, HTTPException, Query
     from fastapi.responses import Response
     from scipy.io import wavfile
@@ -20,27 +20,27 @@ def create_app(engine, mode=None, *, candidate_mode=False):
         DEFAULT_NOISE, DEFAULT_NOISEW, DEFAULT_SDP_RATIO, DEFAULT_SPLIT_INTERVAL,
         DEFAULT_STYLE, DEFAULT_STYLE_WEIGHT,
     )
-    from style_bert_vits2.tts_model import TTSModel
+    from rp_adapter import model_factory, default_identity
 
     startup_started = time.perf_counter()
     voice = OnnxVoice(engine, mode, candidate_mode=candidate_mode)
     lock = threading.Lock()
     app = FastAPI(title="Elaina ONNX voice runtime")
     catalog = []
-    refresh_catalog(catalog, voice.engine, voice.providers, TTSModel)
+    refresh_catalog(catalog, voice.engine, voice.providers, model_factory)
     if not catalog:
         raise RuntimeError("No prepared ONNX voice exports; run prepare_assets.py")
 
     # Startup is not voice-ready until the selected model and its first CUDA
     # inference have completed. Otherwise the first real speech request pays
     # both costs (and may appear hung while the companion is already visible).
-    default_identity = catalog[0][0]
+    selected_default = default_identity(voice.engine, catalog, default_model)
     load_started = time.perf_counter()
-    voice.load(default_identity)
+    voice.load(selected_default)
     acoustic_load_seconds = time.perf_counter() - load_started
     warmup_started = time.perf_counter()
     sample_rate, warmup_audio = voice.infer(
-        default_identity, "準備できました。", language="JP",
+        selected_default, "準備できました。", language="JP",
         speaker_id=0, line_split=False, style="Neutral",
     )
     warmup_seconds = time.perf_counter() - warmup_started
@@ -48,7 +48,7 @@ def create_app(engine, mode=None, *, candidate_mode=False):
         raise RuntimeError("ONNX voice warm-up did not produce audio")
     startup_seconds = time.perf_counter() - startup_started
     print(
-        f"ONNX voice ready: model={default_identity} "
+        f"ONNX voice ready: model={selected_default} "
         f"acoustic_load={acoustic_load_seconds:.2f}s "
         f"first_inference={warmup_seconds:.2f}s "
         f"startup={startup_seconds:.2f}s",
@@ -68,6 +68,8 @@ def create_app(engine, mode=None, *, candidate_mode=False):
             if not matches:
                 reject(f"model_name={model_name} not found in prepared ONNX exports; use PyTorch for unexported models", "model_name")
             return matches[0]
+        if model_id is None:
+            return next(entry for entry in catalog if entry[0] == selected_default)
         if model_id < 0 or model_id >= len(catalog):
             reject(f"model_id={model_id} not found", "model_id")
         return catalog[model_id]
@@ -94,7 +96,7 @@ def create_app(engine, mode=None, *, candidate_mode=False):
     @app.get("/models/info")
     def models_info():
         with lock:
-            refresh_catalog(catalog, voice.engine, voice.providers, TTSModel)
+            refresh_catalog(catalog, voice.engine, voice.providers, model_factory)
             return {str(index): {"config_path": str(model.config_path),
                                 "model_path": str(model.model_path), "device": "cuda",
                                 "spk2id": model.spk2id, "id2spk": model.id2spk,
@@ -104,7 +106,7 @@ def create_app(engine, mode=None, *, candidate_mode=False):
     @app.api_route("/voice", methods=["GET", "POST"])
     def synthesize(
         text: str = Query(..., min_length=1, max_length=1000),
-        encoding: str = "utf-8", model_name: str = None, model_id: int = 0,
+        encoding: str = "utf-8", model_name: str = None, model_id: int | None = None,
         speaker_name: str = None, speaker_id: int = 0,
         sdp_ratio: float = DEFAULT_SDP_RATIO, noise: float = DEFAULT_NOISE,
         noisew: float = DEFAULT_NOISEW, length: float = DEFAULT_LENGTH,
@@ -115,7 +117,7 @@ def create_app(engine, mode=None, *, candidate_mode=False):
         reference_audio_path: str = None,
     ):
         with lock:
-            refresh_catalog(catalog, voice.engine, voice.providers, TTSModel)
+            refresh_catalog(catalog, voice.engine, voice.providers, model_factory)
             identity, metadata = resolve(model_name, model_id)
         if language != "JP":
             reject("JP-Extra model only supports JP", "language")
@@ -151,6 +153,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine-root", type=Path, required=True)
     parser.add_argument("--port", type=int, default=5000)
+    parser.add_argument("--default-model", help="Explicit prewarm identity for isolated verification")
     parser.add_argument("--mode", choices=MODES)
     parser.add_argument("--candidate-mode", action="store_true",
                         help="Validate performance mode before publishing its acceptance marker")
@@ -160,7 +163,8 @@ def main():
     from runtime import configure
     configure(args.engine_root)
     import uvicorn
-    uvicorn.run(create_app(args.engine_root, args.mode, candidate_mode=args.candidate_mode), host="127.0.0.1", port=args.port,
+    uvicorn.run(create_app(args.engine_root, args.mode, candidate_mode=args.candidate_mode,
+                          default_model=args.default_model), host="127.0.0.1", port=args.port,
                 log_level="info", access_log=False)
 
 

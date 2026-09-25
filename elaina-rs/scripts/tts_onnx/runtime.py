@@ -13,10 +13,19 @@ LATENCY_PROFILES = {
 PROFILE_CHOICES = ("auto", "baseline", *LATENCY_PROFILES)
 
 
-def latency_record(engine, profile="pointwise-fp32"):
+def latency_record(engine, profile="pointwise-fp32", identity=None):
     try:
         marker = LATENCY_PROFILES[profile][1]
-        record = json.loads((Path(engine) / "onnx-runtime" / marker).read_text(encoding="utf-8"))
+        root = Path(engine) / "onnx-runtime"
+        selected = root / marker
+        if identity is not None:
+            parts = identity.split("/")
+            if len(parts) != 2 or any(p in ("", ".", "..") or "\\" in p or ":" in p for p in parts):
+                return {}
+            scoped = root / "validation" / identity / marker
+            if scoped.is_file():
+                selected = scoped
+        record = json.loads(selected.read_text(encoding="utf-8"))
         identity = record.get("validated_model") if isinstance(record, dict) else None
         parts = identity.split("/") if isinstance(identity, str) else []
         if len(parts) != 2 or any(p in ("", ".", "..") or "\\" in p or ":" in p for p in parts):
@@ -26,13 +35,14 @@ def latency_record(engine, profile="pointwise-fp32"):
         return {}
 
 
-def optimized_session_options(profile="pointwise-fp32"):
+def optimized_session_options(profile="pointwise-fp32", *, rp=False):
     import onnxruntime as ort
     options = ort.SessionOptions()
-    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    options.graph_optimization_level = (ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+        if rp else ort.GraphOptimizationLevel.ORT_ENABLE_ALL)
     options.intra_op_num_threads = 2
     options.log_severity_level = 3
-    if profile == "spatial-fp32":
+    if profile == "spatial-fp32" or rp:
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return options
 
@@ -53,7 +63,7 @@ def acoustic_graph(engine, identity, mode=None):
     for profile in profiles:
         optimized = root / LATENCY_PROFILES[profile][0] / "models" / (identity + ".onnx")
         ready = optimized.is_file() and optimized.with_name(optimized.name + ".data").is_file()
-        record = latency_record(engine, profile)
+        record = latency_record(engine, profile, identity)
         approved = (record.get("schema") == 1 and record.get("profile") == profile
                     and record.get("latency_verified") is True
                     and record.get("waveform_verified") is True
@@ -83,6 +93,7 @@ def configure(engine):
 
 def cuda_providers():
     import onnxruntime as ort
+    ort.set_default_logger_severity(3)
 
     if sys.platform == "win32":
         from importlib.metadata import distribution
@@ -189,7 +200,7 @@ class OnnxVoice:
     def load(self, identity):
         if self.active_identity == identity:
             return self.active_model
-        from style_bert_vits2.tts_model import TTSModel
+        from rp_adapter import is_rp, model_factory, prepare_frontend
 
         parts = identity.split("/")
         if len(parts) != 2 or any(p in ("", ".", "..") or "\\" in p for p in parts):
@@ -213,10 +224,17 @@ class OnnxVoice:
             self.active_mode = None
             self.mode_reason = None
         assets = self.engine / "model_assets" / parts[0]
-        model = TTSModel(graph, assets / "config.json", assets / "style_vectors.npy",
+        rp = is_rp(assets / "config.json")
+        if rp:
+            prepare_frontend(self.engine, self.bert)
+            if profile in LATENCY_PROFILES:
+                providers = [(name, dict(settings, cudnn_conv_algo_search="HEURISTIC",
+                    cudnn_conv_use_max_workspace="1")) for name, settings in providers]
+        model = model_factory(graph, assets / "config.json", assets / "style_vectors.npy",
                          device="cuda", onnx_providers=providers)
         if profile in LATENCY_PROFILES:
-            options = optimized_session_options(profile)
+            # Aggressive Conv fusions regressed the RP graph on deployed cuDNN.
+            options = optimized_session_options(profile, rp=rp)
             model.onnx_session = acoustic_session(graph, options, providers,
                 retain_arena=performance and PERFORMANCE_POLICY["retain_acoustic_arena"])
         else:

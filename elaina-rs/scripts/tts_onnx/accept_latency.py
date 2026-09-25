@@ -48,6 +48,8 @@ def main():
     parser.add_argument("--comparison", type=Path, required=True)
     parser.add_argument("--http-smoke", type=Path, required=True)
     parser.add_argument("--profile", choices=LATENCY_PROFILES, default="pointwise-fp32")
+    parser.add_argument("--per-model", action="store_true",
+                        help="Preserve other models' acceptance records")
     parser.add_argument("--confirmation", type=Path,
                         help="Independent reverse-order comparison; required for spatial-fp32")
     args = parser.parse_args()
@@ -74,9 +76,11 @@ def main():
               "comparison": str(args.comparison.resolve()), "http_smoke": str(args.http_smoke.resolve())}
     if args.confirmation:
         record["confirmation"] = str(args.confirmation.resolve())
-    temporary = root / (marker_name + ".tmp")
+    marker_root = root / "validation" / identity if args.per_model else root
+    marker_root.mkdir(parents=True, exist_ok=True)
+    temporary = marker_root / (marker_name + ".tmp")
     temporary.write_text(json.dumps(record, indent=2), encoding="utf-8")
-    temporary.replace(root / marker_name)
+    temporary.replace(marker_root / marker_name)
     print(json.dumps(record))
 
 

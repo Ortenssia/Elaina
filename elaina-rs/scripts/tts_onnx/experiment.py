@@ -31,6 +31,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--model", default="Elaina/Elaina_e100_s41000")
     parser.add_argument("--threads", type=int, default=0)
     parser.add_argument("--no-spinning", action="store_true",
                         help="Let idle ORT workers sleep instead of competing with CUDA dispatch")
@@ -74,6 +75,12 @@ def main():
     # Production never imports this module or changes the ORT session class.
     class CandidateSession(original_session):
         def __init__(self, path_or_bytes, sess_options=None, providers=None, **kwargs):
+            # pyopenjtalk-plus also uses ORT for small CPU reading models.
+            # Tuning the voice graph must not alter those independent sessions.
+            if "onnx-runtime" not in Path(path_or_bytes).parts:
+                self.component = None
+                super().__init__(path_or_bytes, sess_options=sess_options, providers=providers, **kwargs)
+                return
             self.component = "bert" if Path(path_or_bytes).name == "model_fp16.onnx" else "acoustic"
             path_or_bytes = getattr(args, self.component) or path_or_bytes
             options = sess_options or ort.SessionOptions()
@@ -99,6 +106,8 @@ def main():
             sessions.append(self)
 
         def run_with_iobinding(self, *call_args, **call_kwargs):
+            if self.component is None:
+                return super().run_with_iobinding(*call_args, **call_kwargs)
             started = time.perf_counter()
             if self.component == "acoustic" and args.retain_arena:
                 call_kwargs["run_options"] = ort.RunOptions()
@@ -110,7 +119,7 @@ def main():
         ort.InferenceSession = CandidateSession
     started = time.perf_counter()
     voice = OnnxVoice(args.engine_root, args.mode, candidate_mode=args.candidate_mode)
-    model = voice.load("Elaina/Elaina_e100_s41000")
+    model = voice.load(args.model)
     load_seconds = time.perf_counter() - started
     records = []
     for repeat in range(args.rounds):
