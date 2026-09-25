@@ -212,6 +212,43 @@ pub(super) struct StyleBertProsodySegment {
     pub(super) pause_after_ms: u32,
 }
 
+/// The RP frontend expands each ellipsis into three period phones and retains
+/// decorative dashes. Use ordinary punctuation for acoustic pauses instead;
+/// leading decorations have no speech to pause after. Keep decimal points,
+/// single hyphens and Japanese vowel-length marks unchanged.
+fn normalize_style_bert_punctuation(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut output = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        let decoration = matches!(ch, '…' | '⋯' | '‥' | '—' | '―' | '–')
+            || (matches!(ch, '.' | '．' | '-') && chars.get(index + 1) == Some(&ch));
+        if !decoration {
+            output.push(ch);
+            index += 1;
+            continue;
+        }
+        index += 1;
+        while chars.get(index).is_some_and(|ch| {
+            matches!(ch, '…' | '⋯' | '‥' | '—' | '―' | '–' | '.' | '．' | '-')
+        }) {
+            index += 1;
+        }
+        let previous = output.chars().rfind(|ch| !ch.is_whitespace());
+        let next = chars[index..].iter().copied().find(|ch| !ch.is_whitespace());
+        if previous.is_some_and(|ch| ch.is_alphanumeric() || is_style_bert_closing_quote(ch)) {
+            match next {
+                None => output.push('。'),
+                Some(ch) if is_style_bert_closing_quote(ch) => output.push('。'),
+                Some(ch) if is_style_bert_boundary_suffix(ch) => {}
+                Some(_) => output.push('、'),
+            }
+        }
+    }
+    output.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Preserve a complete spoken beat whenever it fits the synthesis budget. The
 /// model needs both sides of a comma, hesitation or question to plan intonation.
 /// Only oversized beats require independent synthesis and an external pause.
@@ -223,7 +260,7 @@ pub(super) fn plan_style_bert_prosody(
     if !is_speakable_text(text) {
         return Vec::new();
     }
-    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let normalized = normalize_style_bert_punctuation(text);
     let chars = normalized.chars().collect::<Vec<_>>();
     let max_chars = max_chars.max(1);
     let pause_scale = style_bert_pause_scale(tuning);

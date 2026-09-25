@@ -194,7 +194,8 @@ fn style_bert_prosody_preserves_reported_dialogue_beats() {
     ] {
         let segments = plan_style_bert_prosody(text, 90, None);
         assert_eq!(segments.len(), 1, "{text}");
-        assert_eq!(segments[0].text, text);
+        let expected = text.trim_start_matches('…').replace("……", "、").replace("——", "、");
+        assert_eq!(segments[0].text, expected);
         assert_eq!(segments[0].pause_after_ms, 0);
     }
 }
@@ -227,13 +228,31 @@ fn style_bert_prosody_bounds_long_input_at_complete_sentences_or_late_clauses() 
 fn style_bert_prosody_keeps_punctuation_and_quoted_questions_together() {
     let text = "彼女は「一緒に来ますか？……」と言いました。その後も長い旅の話は続きます。";
     let segments = plan_style_bert_prosody(text, 24, None);
-    assert_eq!(segments[0].text, "彼女は「一緒に来ますか？……」と言いました。");
-    assert_eq!(segments.iter().map(|s| s.text.as_str()).collect::<String>(), text);
+    assert_eq!(segments[0].text, "彼女は「一緒に来ますか？」と言いました。");
+    assert_eq!(segments.iter().map(|s| s.text.as_str()).collect::<String>(), text.replace("……", ""));
     assert!(segments.iter().all(|s| s.text.chars().count() <= 24));
     // A decimal point is not a sentence boundary when the budget forces a cut.
     let text = "値段は3.14で、今日はゆっくり散歩をします。";
     let segments = plan_style_bert_prosody(text, 17, None);
     assert_eq!(segments[0].text, "値段は3.14で、");
+}
+
+#[test]
+fn style_bert_prosody_normalizes_decorations_without_changing_words() {
+    for (text, expected) in [
+        ("……で、どうしますか？", "で、どうしますか？"),
+        ("... で、どうしますか？", "で、どうしますか？"),
+        ("「……はい、行きます」", "「はい、行きます」"),
+        ("あの……その——一緒に来ますか？", "あの、その、一緒に来ますか？"),
+        ("はい……。本当？……そうです。", "はい。本当？そうです。"),
+        ("そうですね……", "そうですね。"),
+        ("コーヒー、ケーキは3.14です。A-Bです。", "コーヒー、ケーキは3.14です。A-Bです。"),
+    ] {
+        let segments = plan_style_bert_prosody(text, 90, None);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].text, expected);
+        assert_eq!(plan_style_bert_prosody(expected, 90, None), segments);
+    }
 }
 
 // ── Kana range consistency test (Step 13) ──

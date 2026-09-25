@@ -586,10 +586,10 @@ impl TtsService {
             cache_tuning.pause_variation,
             outfit_identity.unwrap_or_default(),
         );
-        // Cadence is part of the acoustic result. Old SBV cache entries were
-        // synthesized as separate clauses and must not survive this repair.
+        // Cadence and punctuation affect acoustics. Earlier SBV cached WAVs
+        // may contain fragmented clauses or repeated decorative phones.
         let cache_seed = if provider == "style-bert-vits2-jpextra" {
-            format!("sbv-continuous-beat-v1|{cache_seed}")
+            format!("sbv-continuous-beat-v2|{cache_seed}")
         } else {
             cache_seed
         };

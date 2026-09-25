@@ -1,5 +1,79 @@
 # V3-RP Final Voice Deployment
 
+## Follow-up: Decorative punctuation in spoken dialogue
+
+Status: Complete (2026-09-26), requested after the user identified a metallic
+artifact at the beginning of the fourth listening sample.
+
+Evidence: the fourth beat starts with `……`. The deployed RP frontend expands
+this into six consecutive period phones before the first spoken syllable.
+Vocabulary membership does not establish acoustic quality. The final training
+list has no dash phones and does not contain a six-period run.
+
+Scope: normalize decorative ellipses and dash runs in the application-owned SBV
+planner before synthesis. Remove leading decorations, use one ordinary pause
+inside speech, and avoid redundant punctuation beside sentence endings/quotes.
+Preserve Japanese commas, vowel-length marks, decimal points, displayed dialogue,
+model weights and synthesis settings. Advance the SBV audio cache version.
+The direct engine/WebUI text frontend is outside this application-layer repair.
+
+Compatibility: portable Rust text processing, no platform-specific paths or
+changes to other providers. Preserve unrelated working-tree changes.
+
+Verification: focused planner regressions, workspace check, Windows Debug build
+and native provider smoke. Regenerate the four listening beats through the actual
+planner with exactly the previous synthesis settings; retain originals and show
+the fourth sentence separately. Inspect its first phones to confirm removal of
+the six-period prefix. Listening acceptance remains with the user.
+
+Startup sync: deploy the rebuilt Debug app and launcher to repository Startup.
+Rollback/risk: replacing expressive punctuation changes hesitation timing;
+this removes a concrete problematic input pattern, not proof that every acoustic
+artifact is fixed. Preserve the old/new audio and input trace for comparison.
+
+Commit name: `fix(tts): normalize decorative punctuation before SBV synthesis`.
+
+Results (evidence: `Voice/Artifacts/sbv2-rp/2026-09-26-tts-punctuation`):
+
+- The actual Rust planner now sends `で、` at the start of beat four. The
+  frontend phone prefix changed from `_ . . . . . . d e ,` to `_ d e ,`.
+  Interior ellipses and decorative dashes become a single Japanese comma;
+  ordinary commas, vowel-length marks and decimal points are preserved.
+- All four original deterministic WAVs reproduced byte for byte against the
+  preceding listening experiment. The unchanged third beat also remained byte
+  identical. This verifies that the comparison changes input symbols only.
+  Beat four now lasts 6.3042 s versus 6.6641 s; neither waveform clips.
+- Four focused Rust planner tests passed; `cargo check --workspace` passed.
+  The listening page presents beat four first, then all other beats. The prior
+  page also links the new comparison and retains its original WAVs.
+- The synthesis cache version is now `sbv-continuous-beat-v2`. Old generated
+  audio cannot satisfy the new application's SBV cache lookups.
+
+- Windows Debug build passed. The rebuilt native provider harness completed
+  final-model synthesis and logged the fourth input beginning `で、`, confirming
+  the application path applies the fix. Receipt:
+  `Data/Runtime/release_evidence/tts_provider_smoke_20260925_191711.json`.
+  The harness appends timestamp digits, so listening fixtures were generated
+  separately from the exact original texts. Both task-owned server processes
+  were stopped after verification; unrelated processes were not stopped.
+
+Startup sync: verified Debug app SHA-256
+`8e0611f3395a1b4d604df9536d9485064287931ef4040d4347d8d5123ea84206`;
+launcher SHA-256
+`1f7a35a2b3fee979e3a43d4270a8bd59caf25337f03ef9cc11ae30fd2294c6e3`.
+Both are synchronized to repository Startup. Release is unchanged. Restart the
+app to load the new planner and cache version. Initial deployment hash checking
+used an unavailable helper in WSL Python; portable streamed hashing verified the
+completed copies. Existing unrelated compiler warnings and line-ending changes
+were not incorporated into this update.
+
+Listening follow-up: the user confirmed that removing the ellipsis eliminated
+the most obvious metallic artifact. The user still hears issues around commas
+and question marks; audit their normalized input and audio separately before
+changing ordinary punctuation. This is not acceptance of all acoustic quality.
+Direct WebUI input bypasses the application planner; this change governs app
+dialogue and the regenerated comparison fixtures.
+
 ## Follow-up: Continuous dialogue phrasing and playback pauses
 
 Status: Complete (2026-09-26), repair explicitly requested by the user.
