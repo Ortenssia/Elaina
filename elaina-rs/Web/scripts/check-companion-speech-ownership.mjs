@@ -46,6 +46,10 @@ function hookHarness() {
       if (!(index in slots)) slots[index] = typeof initial === "function" ? initial() : initial;
       return [slots[index], (next) => { slots[index] = typeof next === "function" ? next(slots[index]) : next; }];
     },
+    useReducer(reducer, initial) {
+      const [value, setValue] = api.useState(initial);
+      return [value, (event) => setValue((previous) => reducer(previous, event))];
+    },
     useRef(initial) {
       const index = cursor++;
       return slots[index] ??= { current: initial };
@@ -85,6 +89,7 @@ function fakeClock() {
   let nextId = 0;
   const timers = new Map();
   return {
+    now: () => now,
     setTimeout(fn, ms) {
       const id = ++nextId;
       timers.set(id, { fn, due: now + ms });
@@ -414,6 +419,92 @@ audio = await audioScenario(() => new Promise(() => {}));
 audio.clock.advance(8001);
 assert.equal(audio.started(), false);
 assert.equal(audio.result()?.status, "failed", "a stalled context resume must terminate playback");
+
+// Run the shared production audio queue with arrivals during the pause and
+// reentrant completion/cancellation. Lifecycle state-only tests miss this race.
+function queueScenario(surface = "companion") {
+  const clock = fakeClock();
+  globalThis.window = clock;
+  const harness = hookHarness();
+  const played = [];
+  const grant = { token: "grant-1", sessionId: "rp-1", turnId: "turn-1" };
+  const load = loader({
+    react: harness.api,
+    "./audio": {
+      playAudioWithLipSync(path, _volume, settled) {
+        played.push({ path, at: clock.now(), settled });
+        return { stop: (reason) => settled({ status: "stopped", reason }) };
+      },
+    },
+    "./audioSurfaceLease": {
+      readAudioSurfaceOwner: () => surface,
+      readRoleplayAudioGrant: () => grant,
+      subscribeAudioSurfaceOwner: () => noop,
+      subscribeRoleplayAudioGrant: () => noop,
+    },
+  });
+  const { useCompanionAudio } = load("src/Service/useCompanionAudio.ts");
+  const audio = harness.render(useCompanionAudio);
+  return {
+    clock, played, audio,
+    play(path, callbacks = {}) {
+      audio.playWav(path, { surface, sessionId: grant.sessionId,
+        roleplayGrantToken: grant.token, turnId: grant.turnId,
+        speechId: "speech-1", pauseAfterMs: 400, ...callbacks });
+    },
+  };
+}
+
+for (const surface of ["companion", "roleplay"]) {
+  const q = queueScenario(surface);
+  q.play("first.wav");
+  q.clock.advance(1000);
+  q.played[0].settled({ status: "completed" });
+  q.clock.advance(100);
+  q.play("second.wav");
+  assert.equal(q.played.length, 1, "new arrivals cannot bypass the reserved pause");
+  assert.equal(q.audio.getInterruptionRequest("direct_send").speech_id,
+    surface === "companion" ? "speech-1" : undefined);
+  q.clock.advance(299);
+  assert.equal(q.played.length, 1);
+  q.clock.advance(1);
+  assert.equal(q.played[1].at, 1400);
+  q.play("third.wav");
+  q.played[1].settled({ status: "completed" });
+  q.clock.advance(399);
+  assert.equal(q.played.length, 2, "already queued segments also respect the pause");
+  q.clock.advance(1);
+  assert.equal(q.played[2].path, "third.wav");
+}
+
+{
+  const q = queueScenario();
+  q.play("first.wav", { onCompleted: () => q.play("callback.wav") });
+  q.played[0].settled({ status: "completed" });
+  assert.equal(q.played.length, 1, "reserve the pause before completion callbacks run");
+  q.clock.advance(400);
+  assert.equal(q.played[1].path, "callback.wav");
+}
+
+for (const reentrant of [false, true]) {
+  const q = queueScenario();
+  let stopped = 0;
+  const replace = () => {
+    q.audio.stopAudio("replacement");
+    q.play("replacement.wav", { pauseAfterMs: 0 });
+  };
+  q.play("first.wav", reentrant ? { onCompleted: replace } : {});
+  q.play("obsolete.wav", { onStopped: () => { stopped += 1; } });
+  q.played[0].settled({ status: "completed" });
+  if (!reentrant) { q.clock.advance(100); replace(); }
+  assert.equal(stopped, 1);
+  assert.equal(q.played[1].path, "replacement.wav");
+  q.played[1].settled({ status: "completed" });
+  q.play("following.wav");
+  assert.equal(q.played[2].path, "following.wav", "old pauses must not delay a replacement");
+  q.clock.advance(1000);
+  assert.equal(q.played.length, 3, "cancelled timers must not replay stale segments");
+}
 
 const languageTemplate = readFileSync(resolve(root, "../../Config/prompts/dialogue.yaml"), "utf8");
 assert(languageTemplate.includes("末尾固定的当前表面输出协议"));

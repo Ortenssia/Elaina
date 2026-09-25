@@ -586,6 +586,13 @@ impl TtsService {
             cache_tuning.pause_variation,
             outfit_identity.unwrap_or_default(),
         );
+        // Cadence is part of the acoustic result. Old SBV cache entries were
+        // synthesized as separate clauses and must not survive this repair.
+        let cache_seed = if provider == "style-bert-vits2-jpextra" {
+            format!("sbv-continuous-beat-v1|{cache_seed}")
+        } else {
+            cache_seed
+        };
         let cache_hash = fnv1a_64(cache_seed.as_bytes());
         let cache_key = format!("elaina_rs_{:016x}.{ext}", cache_hash);
         let cache_path = self.cache_dir.join(&cache_key);

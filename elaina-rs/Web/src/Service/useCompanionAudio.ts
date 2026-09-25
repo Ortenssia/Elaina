@@ -103,7 +103,7 @@ export const useCompanionAudio = () => {
   }, []);
 
   const processQueue = useCallback(() => {
-    if (activeAudioRef.current !== null) return;
+    if (activeAudioRef.current !== null || queueAdvanceTimerRef.current !== null) return;
     if (queueRef.current.length === 0) {
       if (queueAdvanceTimerRef.current === null) speechOwnerRef.current = null;
       return;
@@ -144,6 +144,15 @@ export const useCompanionAudio = () => {
             activePlaybackRef.current = null;
             setAudioActive(false);
             mouthSignal.reset();
+            // Reserve the pause before callbacks can enqueue the next segment
+            // or replace this speech. Arrivals must respect the same deadline.
+            const pauseAfterMs = Math.max(0, Math.min(1500, next.callbacks.pauseAfterMs ?? 0));
+            if (result.status === "completed" && pauseAfterMs > 0) {
+              queueAdvanceTimerRef.current = window.setTimeout(() => {
+                queueAdvanceTimerRef.current = null;
+                processQueue();
+              }, pauseAfterMs);
+            }
           }
           if (result.status === "completed") {
             transitionSpeechPlayback("playback_completed");
@@ -155,16 +164,9 @@ export const useCompanionAudio = () => {
             transitionSpeechPlayback("playback_stopped");
             next.callbacks.onStopped?.(result.reason);
           }
-          if (!ownsPlaybackSlot) return;
-          const pauseAfterMs = Math.max(0, Math.min(1500, next.callbacks.pauseAfterMs ?? 0));
-          if (result.status === "completed" && pauseAfterMs > 0) {
-            queueAdvanceTimerRef.current = window.setTimeout(() => {
-              queueAdvanceTimerRef.current = null;
-              processQueue();
-            }, pauseAfterMs);
-          } else {
-            processQueue();
-          }
+          // A completion callback may have cancelled or replaced this speech.
+          if (!ownsPlaybackSlot || playbackGenerationRef.current !== playbackGeneration) return;
+          processQueue();
         },
         () => {
           transitionSpeechPlayback("audio_started");

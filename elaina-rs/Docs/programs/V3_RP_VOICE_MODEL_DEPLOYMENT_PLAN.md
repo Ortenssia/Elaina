@@ -1,5 +1,99 @@
 # V3-RP Final Voice Deployment
 
+## Follow-up: Continuous dialogue phrasing and playback pauses
+
+Status: Complete (2026-09-26), repair explicitly requested by the user.
+
+Scope: repair the confirmed phrase fragmentation and playback-pause race in
+Companion/RP speech. The reported four Japanese beats currently become eleven
+independent SBV synthesis requests. A controlled run of the actual frontend hook
+also starts newly arrived audio 100 ms into a requested 400 ms pause.
+
+Affected surfaces: the SBV text/prosody planner and its focused tests, the shared
+frontend audio queue and executable hook checks, the SBV synthesis cache version,
+and this record. Preserve unrelated working-tree changes, model weights, other
+providers' splitting policies and existing interruption/ownership contracts.
+
+Path/OS compatibility: the fixes are portable text and queue logic. Evidence and
+deployment paths derive from the project root; verify the deployed Windows ONNX
+runtime and rebuild both Web assets and the Windows Debug executable.
+
+Implementation steps:
+
+1. Reserve the segment pause before completion callbacks; prevent queue arrivals
+   or reentrant callbacks from advancing until its timer expires. Cancellation
+   must still clear that pause and reject stale audio.
+2. Preserve coherent Japanese beats within the existing synthesis size budget.
+   Only split oversized content, prefer complete sentences and late clause
+   boundaries, preserve punctuation runs/closing quotes, and avoid tiny trailing
+   fragments. Keep model-generated punctuation inside each synthesis request.
+3. Version SBV cached synthesis so the same dialogue cannot replay stale,
+   fragmented WAV files after the repair. Do not invalidate other engines.
+4. Verify regression scenarios and real model synthesis, preserve before/after
+   listening artifacts for the reported dialogue, then sync Debug Startup.
+
+Verification: executable production-hook tests with controlled arrival order,
+reentrant completion, cancellation and pause expiry; focused Rust planner/cache
+tests and workspace check; full Web build and Windows Debug build. Run the native
+provider path against the final epoch-200 ONNX model and compare request counts,
+durations and synthesis latency. Audio quality remains subject to listening;
+passing waveform/queue checks alone does not establish perceived naturalness.
+
+Startup sync plan: synchronize the verified Debug app and manual service launcher
+to repository Startup without replacing Release or stopping unrelated processes.
+
+Rollback/follow-up risks: longer continuous inputs can alter prosody and GPU
+latency; retain the 90-character synthesis budget and before/after evidence.
+Do not change LLM beat schemas or merge independently controlled emotions in this
+repair. Additional cross-beat prosody changes require evidence from this fix.
+
+Results (evidence: `Voice/Artifacts/sbv2-rp/2026-09-26-dialogue-phrasing`):
+
+- Actual Rust planner replay reduced the reported four beats from eleven
+  independent synthesis requests to four; the longest request is 84 characters,
+  within the unchanged 90-character budget. Punctuation, hesitations and the
+  complete alternative question now remain in their original spoken beats.
+- The production React hook passed controlled-time checks for arrivals during
+  a pause, prequeued audio, reentrant completion, cancellation/replacement, and
+  both Companion and RP ownership. The reproduced 400 ms pause is respected;
+  cancellation clears it instead of delaying the replacement speech.
+- Three focused Rust tests passed: the exact reported dialogue, oversized
+  input/sentence/clause fallback, and quoted questions/punctuation/decimals.
+  Workspace check and the full Web build passed. Legacy assertions requiring
+  fragmented synthesis were replaced; unrelated test-reduction work was left
+  to its owning update.
+- Using the final 200-epoch model with the same deterministic synthesis settings,
+  total warm generation time for this sample measured 6.4225 s before and
+  3.3000 s after. This single paired run is an example, not a general latency
+  guarantee. Each beat and both joined dialogues are preserved for listening.
+  The joined demonstration uses an explicitly labeled 300 ms gap between beats;
+  the app continues to honor each beat's requested pause.
+- The rebuilt native provider harness synthesized the alternative question as
+  one request through the selected final ONNX model and completed prewarming.
+  Receipt: `Data/Runtime/release_evidence/tts_provider_smoke_20260925_185309.json`.
+  Its existing timestamp suffix makes this an application-route smoke rather
+  than a listening fixture; the comparison files contain the exact dialogue.
+- SBV cache keys now include a cadence version, so earlier fragmented cached
+  WAVs cannot mask the repair. Other providers retain their cache identity.
+- Initial WSL Web bundling lacked the Linux Rollup optional binary in the shared
+  Windows node_modules. The existing Windows Node environment completed the
+  full build; no dependency reinstall or lockfile change was needed.
+
+Startup sync: Windows Debug and the manual launcher were rebuilt and copied to
+repository Startup. Debug SHA-256:
+`36b1e3658595f35421078af37a12444fec7ad5d4f60d5a2d02aed32010a9c0a8`;
+launcher SHA-256:
+`62c2ba923f08c467e457b16dee78f468525766b5f30ac7f0c94e662d372e1157`.
+The frontend was rebuilt before packaging the Debug executable. Release remains
+unchanged. A running app must be restarted to load the updated code.
+
+Remaining risks: listening acceptance remains the user's judgment. The model
+does not receive cross-beat acoustic context; this repair preserves existing
+beat emotions and requested pauses instead of introducing a new response schema.
+Exceptionally long unpunctuated text still requires a bounded fallback cut.
+
+Commit name: `fix(tts): preserve dialogue phrasing and honor playback pauses`.
+
 ## Follow-up: Inference entry points, reference audio and readiness
 
 Status: Complete (2026-09-26), explicitly requested by the user.

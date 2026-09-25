@@ -205,9 +205,6 @@ pub(super) fn split_oversized_sentence(sentence: &str, max_chars: usize) -> Vec<
 }
 
 const STYLE_BERT_DEFAULT_PAUSE_VARIATION: f64 = 0.8;
-const STYLE_BERT_MIN_CLAUSE_CHARS: usize = 12;
-const STYLE_BERT_MIN_REMAINING_CHARS: usize = 4;
-pub(super) const STYLE_BERT_MAX_PROSODY_SEGMENTS: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct StyleBertProsodySegment {
@@ -215,9 +212,9 @@ pub(super) struct StyleBertProsodySegment {
     pub(super) pause_after_ms: u32,
 }
 
-/// Plan deterministic cadence inside one spoken beat. The final segment has no
-/// internal trailing pause because beat-level `pauseAfterMs` is applied by the
-/// ordered playback layer after this complete WAV.
+/// Preserve a complete spoken beat whenever it fits the synthesis budget. The
+/// model needs both sides of a comma, hesitation or question to plan intonation.
+/// Only oversized beats require independent synthesis and an external pause.
 pub(super) fn plan_style_bert_prosody(
     text: &str,
     max_chars: usize,
@@ -226,146 +223,96 @@ pub(super) fn plan_style_bert_prosody(
     if !is_speakable_text(text) {
         return Vec::new();
     }
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars = normalized.chars().collect::<Vec<_>>();
+    let max_chars = max_chars.max(1);
     let pause_scale = style_bert_pause_scale(tuning);
-    let mut segments: Vec<StyleBertProsodySegment> = Vec::new();
-
-    for bounded_chunk in split_text_for_tts(text, max_chars) {
-        let chars = bounded_chunk.chars().collect::<Vec<_>>();
-        let mut current = String::new();
-        let mut spoken_chars = 0usize;
-
-        for (index, ch) in chars.iter().copied().enumerate() {
-            if is_closing_prosody_punctuation(ch) && spoken_chars == 0 && current.trim().is_empty()
-            {
-                if let Some(previous) = segments.last_mut() {
-                    previous.text.push(ch);
-                    continue;
-                }
-            }
-            current.push(ch);
-            if ch.is_alphanumeric() {
-                spoken_chars += 1;
-            }
-
-            let Some((base_pause_ms, minimum_clause_chars)) = prosody_boundary(ch) else {
-                continue;
-            };
-
-            let next = chars.get(index + 1).copied();
-            if matches!(ch, '…' | '.') && next == Some(ch) {
-                continue;
-            }
-
-            if spoken_chars == 0 {
-                if let Some(previous) = segments.last_mut() {
-                    previous.text.push_str(&current);
-                    previous.pause_after_ms = previous
-                        .pause_after_ms
-                        .max(scale_style_bert_pause(base_pause_ms, pause_scale));
-                    current.clear();
-                }
-                continue;
-            }
-
-            let remaining_spoken_chars = chars[index + 1..]
-                .iter()
-                .filter(|candidate| candidate.is_alphanumeric())
-                .count();
-            if spoken_chars < minimum_clause_chars
-                || (minimum_clause_chars > 1
-                    && remaining_spoken_chars < STYLE_BERT_MIN_REMAINING_CHARS)
-            {
-                continue;
-            }
-
-            push_style_bert_prosody_segment(
-                &mut segments,
-                &mut current,
-                scale_style_bert_pause(base_pause_ms, pause_scale),
-            );
-            spoken_chars = 0;
-        }
-
-        if has_style_bert_spoken_text(&current) {
-            push_style_bert_prosody_segment(
-                &mut segments,
-                &mut current,
-                scale_style_bert_pause(120, pause_scale),
-            );
-        } else if !current.is_empty() {
-            if let Some(previous) = segments.last_mut() {
-                previous.text.push_str(&current);
-            }
-        }
-    }
-
-    segments.retain(|segment| has_style_bert_spoken_text(&segment.text));
-    compact_style_bert_prosody_segments(&mut segments, max_chars);
-    if let Some(last) = segments.last_mut() {
-        last.pause_after_ms = 0;
+    let mut segments = Vec::new();
+    let mut start = 0;
+    while start < chars.len() {
+        let remaining = &chars[start..];
+        let count = if remaining.len() <= max_chars {
+            remaining.len()
+        } else {
+            style_bert_bounded_cut(remaining, max_chars)
+        };
+        let text = remaining[..count].iter().collect::<String>();
+        let pause = style_bert_boundary(remaining, count)
+            .map_or(120, |(_, pause)| pause);
+        segments.push(StyleBertProsodySegment {
+            text: text.trim().to_string(),
+            pause_after_ms: if start + count == chars.len() {
+                0
+            } else {
+                scale_style_bert_pause(pause, pause_scale)
+            },
+        });
+        start += count;
     }
     segments
 }
 
-pub(super) fn has_style_bert_spoken_text(text: &str) -> bool {
-    text.chars().any(|ch| ch.is_alphanumeric())
-}
-
-pub(super) fn compact_style_bert_prosody_segments(
-    segments: &mut Vec<StyleBertProsodySegment>,
-    max_chars: usize,
-) {
-    while segments.len() > STYLE_BERT_MAX_PROSODY_SEGMENTS {
-        let Some(weakest_boundary) = segments[..segments.len() - 1]
-            .iter()
-            .enumerate()
-            .filter(|(index, segment)| {
-                segment.text.chars().count() + segments[*index + 1].text.chars().count()
-                    <= max_chars
-            })
-            .min_by_key(|(_, segment)| segment.pause_after_ms)
-            .map(|(index, _)| index)
-        else {
-            break;
-        };
-        let next = segments.remove(weakest_boundary + 1);
-        segments[weakest_boundary].text.push_str(&next.text);
-        segments[weakest_boundary].pause_after_ms = next.pause_after_ms;
+/// Prefer the last complete sentence, then the last clause within the budget.
+/// Punctuation runs and closing quotes stay with the preceding speech. An
+/// unpunctuated oversized input still has a bounded character fallback.
+fn style_bert_bounded_cut(chars: &[char], max_chars: usize) -> usize {
+    let mut sentence_cut = None;
+    let mut clause_cut = None;
+    let mut quotes = Vec::new();
+    let minimum = (max_chars / 3).max(1);
+    let mut fallback = max_chars;
+    for index in 0..max_chars {
+        match chars[index] {
+            '「' => quotes.push('」'),
+            '『' => quotes.push('』'),
+            '（' | '(' => quotes.push(if chars[index] == '(' { ')' } else { '）' }),
+            ch if quotes.last() == Some(&ch) => { quotes.pop(); }
+            _ => {}
+        }
+        let cut = index + 1;
+        // Do not detach trailing punctuation/quotes from their preceding word.
+        if chars.get(cut).is_some_and(|ch| is_style_bert_boundary_suffix(*ch)) {
+            continue;
+        }
+        fallback = cut;
+        if !quotes.is_empty() || cut < minimum {
+            continue;
+        }
+        let Some((strong, _)) = style_bert_boundary(chars, cut) else { continue; };
+        if !chars[cut..].iter().any(|ch| ch.is_alphanumeric()) {
+            continue;
+        }
+        if strong {
+            sentence_cut = Some(cut);
+        } else if chars[cut..].iter().filter(|ch| ch.is_alphanumeric()).count() >= 4 {
+            clause_cut = Some(cut);
+        }
     }
+    sentence_cut.or(clause_cut).unwrap_or(fallback)
 }
 
-pub(super) fn push_style_bert_prosody_segment(
-    segments: &mut Vec<StyleBertProsodySegment>,
-    current: &mut String,
-    pause_after_ms: u32,
-) {
-    let text = current.trim().to_string();
-    current.clear();
-    if !text.is_empty() {
-        segments.push(StyleBertProsodySegment {
-            text,
-            pause_after_ms,
-        });
-    }
+fn is_style_bert_closing_quote(ch: char) -> bool {
+    matches!(ch, '」' | '』' | '）' | ')' | '】' | ']' | '〉' | '》' | '”' | '’')
 }
 
-pub(super) fn prosody_boundary(ch: char) -> Option<(u32, usize)> {
-    match ch {
-        '。' | '.' => Some((220, 1)),
-        '！' | '!' | '？' | '?' => Some((280, 1)),
-        '…' => Some((320, 1)),
-        '；' | ';' => Some((160, 8)),
-        '：' | ':' => Some((130, 8)),
-        '、' | '，' | ',' => Some((90, STYLE_BERT_MIN_CLAUSE_CHARS)),
+fn is_style_bert_boundary_suffix(ch: char) -> bool {
+    is_style_bert_closing_quote(ch)
+        || matches!(ch, '。' | '.' | '！' | '!' | '？' | '?' | '…' | '、' | '，' | ',' | '；' | ';' | '：' | ':')
+}
+
+fn style_bert_boundary(chars: &[char], cut: usize) -> Option<(bool, u32)> {
+    let end = chars[..cut].iter().rposition(|ch| !ch.is_whitespace() && !is_style_bert_closing_quote(*ch))?;
+    match chars[end] {
+        '。' => Some((true, 220)),
+        '.' if !(end > 0 && chars[end - 1].is_ascii_alphanumeric()
+            && chars.get(end + 1).is_some_and(char::is_ascii_alphanumeric)) => Some((true, 220)),
+        '！' | '!' | '？' | '?' => Some((true, 280)),
+        '…' => Some((false, 320)),
+        '；' | ';' => Some((false, 160)),
+        '：' | ':' => Some((false, 130)),
+        '、' | '，' | ',' => Some((false, 90)),
         _ => None,
     }
-}
-
-pub(super) fn is_closing_prosody_punctuation(ch: char) -> bool {
-    matches!(
-        ch,
-        '」' | '』' | '）' | ')' | '】' | ']' | '〉' | '》' | '”' | '’'
-    )
 }
 
 pub(super) fn style_bert_pause_scale(tuning: Option<StyleBertVoiceTuning>) -> f64 {

@@ -184,39 +184,56 @@ fn split_text_for_tts_single_oversized_sentence_is_split() {
 }
 
 #[test]
-fn style_bert_prosody_assigns_stronger_pauses_to_semantic_boundaries() {
-    let segments = plan_style_bert_prosody(
-        "旅の話をもう少し聞かせてくださいね、次はどこへ行きますか？……少し考えます。",
-        90,
-        None,
-    );
-
-    assert_eq!(segments.len(), 3);
-    assert_eq!(segments[0].text, "旅の話をもう少し聞かせてくださいね、");
-    assert_eq!(segments[0].pause_after_ms, 90);
-    assert_eq!(segments[1].text, "次はどこへ行きますか？……");
-    assert_eq!(segments[1].pause_after_ms, 320);
-    assert_eq!(segments[2].text, "少し考えます。");
-    assert_eq!(segments[2].pause_after_ms, 0);
+fn style_bert_prosody_preserves_reported_dialogue_beats() {
+    // Actual dialogue that previously expanded from four beats to eleven calls.
+    for text in [
+        "一番好きなもの、ですか……パンよりはずっと答えにくい質問ですね。",
+        "強いて言うなら、地図でまだ歩いていない区間ですかね。新しい国境線を見て、その先に私の知らない人や決まりごとがあると分かる——あの感覚は、どんな食べ物よりも癖になります。",
+        "もちろん、旅費が足りて、ベッドが柔らかくて、道中に面倒事が起きないことが前提ですけど。理想と現実は一緒に計算しないと。",
+        "……で、これを聞いてどうするんです？ 道案内でもしてくれるんですか、それとも一緒に来ますか。",
+    ] {
+        let segments = plan_style_bert_prosody(text, 90, None);
+        assert_eq!(segments.len(), 1, "{text}");
+        assert_eq!(segments[0].text, text);
+        assert_eq!(segments[0].pause_after_ms, 0);
+    }
 }
 
 #[test]
-fn style_bert_prosody_enforces_text_and_request_bounds() {
-    let long_text = "はい。".repeat(60);
-    let segments = plan_style_bert_prosody(&long_text, 90, None);
+fn style_bert_prosody_bounds_long_input_at_complete_sentences_or_late_clauses() {
+    let text = "今日は晴れです。明日は雨です。傘を忘れないでくださいね。";
+    let segments = plan_style_bert_prosody(text, 20, None);
+    assert_eq!(segments[0].text, "今日は晴れです。明日は雨です。");
+    assert_eq!(segments[0].pause_after_ms, 220);
+    assert_eq!(segments[1].text, "傘を忘れないでくださいね。");
 
-    assert!(segments.len() <= STYLE_BERT_MAX_PROSODY_SEGMENTS);
-    assert_eq!(
-        segments
-            .iter()
-            .map(|segment| segment.text.as_str())
-            .collect::<String>(),
-        long_text
-    );
-    assert!(segments
-        .iter()
-        .all(|segment| segment.text.chars().count() <= 90));
+    let text = "静かな森を歩いて、川を渡って、丘を越えて、遠くにある小さな村まで旅を続けます。";
+    let segments = plan_style_bert_prosody(text, 30, None);
+    assert_eq!(segments[0].text, "静かな森を歩いて、川を渡って、丘を越えて、");
+    assert_eq!(segments[0].pause_after_ms, 90);
+    assert_eq!(segments.iter().map(|s| s.text.as_str()).collect::<String>(), text);
+    assert!(segments.iter().all(|s| s.text.chars().count() <= 30));
     assert_eq!(segments.last().unwrap().pause_after_ms, 0);
+
+    let unpunctuated = "あ".repeat(201);
+    let segments = plan_style_bert_prosody(&unpunctuated, 90, None);
+    assert_eq!(segments.len(), 3);
+    assert!(segments.iter().all(|s| s.text.chars().count() <= 90));
+    assert_eq!(segments.iter().map(|s| s.text.as_str()).collect::<String>(), unpunctuated);
+    assert!(plan_style_bert_prosody("……！？", 90, None).is_empty());
+}
+
+#[test]
+fn style_bert_prosody_keeps_punctuation_and_quoted_questions_together() {
+    let text = "彼女は「一緒に来ますか？……」と言いました。その後も長い旅の話は続きます。";
+    let segments = plan_style_bert_prosody(text, 24, None);
+    assert_eq!(segments[0].text, "彼女は「一緒に来ますか？……」と言いました。");
+    assert_eq!(segments.iter().map(|s| s.text.as_str()).collect::<String>(), text);
+    assert!(segments.iter().all(|s| s.text.chars().count() <= 24));
+    // A decimal point is not a sentence boundary when the budget forces a cut.
+    let text = "値段は3.14で、今日はゆっくり散歩をします。";
+    let segments = plan_style_bert_prosody(text, 17, None);
+    assert_eq!(segments[0].text, "値段は3.14で、");
 }
 
 // ── Kana range consistency test (Step 13) ──
