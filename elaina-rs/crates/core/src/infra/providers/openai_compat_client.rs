@@ -9,7 +9,7 @@ use crate::Result;
 
 pub(crate) mod protocol;
 mod request_budget;
-use crate::infra::loader::config::ProviderApiType;
+use crate::infra::loader::config::{ModelRequestParameters, ProviderApiType};
 use protocol::streaming::Decoder;
 
 /// Shared model client; native wire formats are translated at the HTTP boundary.
@@ -17,6 +17,7 @@ use protocol::streaming::Decoder;
 pub struct OpenAiCompatClient {
     client: HttpClient,
     api_type: ProviderApiType,
+    model_parameters: std::collections::HashMap<String, ModelRequestParameters>,
     base_url: String,
     api_key: String,
     max_tokens: u32,
@@ -41,12 +42,47 @@ impl OpenAiCompatClient {
         Self {
             client,
             api_type: ProviderApiType::default(),
+            model_parameters: Default::default(),
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key: api_key.trim().to_string(),
             max_tokens,
             temperature,
             context_window_tokens: None,
             reserved_output_tokens: 0,
+        }
+    }
+
+    pub fn with_model_parameters(
+        mut self,
+        parameters: std::collections::HashMap<String, ModelRequestParameters>,
+    ) -> Self {
+        self.model_parameters = parameters;
+        self
+    }
+
+    fn max_tokens_for(&self, model: &str) -> u32 {
+        self.model_parameters
+            .get(model)
+            .and_then(|p| p.max_tokens)
+            .unwrap_or(self.max_tokens)
+    }
+
+    fn temperature_for(&self, model: &str) -> f64 {
+        self.model_parameters
+            .get(model)
+            .and_then(|p| p.temperature)
+            .unwrap_or(self.temperature)
+    }
+
+    fn request_for_model(&self, endpoint: String, model: &str) -> reqwest::RequestBuilder {
+        let request = self.client.post(endpoint);
+        match self
+            .model_parameters
+            .get(model)
+            .and_then(|p| p.timeout_seconds)
+        {
+            Some(seconds) => request.timeout(std::time::Duration::from_secs(u64::from(seconds))),
+            None => request,
         }
     }
 
@@ -61,12 +97,16 @@ impl OpenAiCompatClient {
 
     async fn send_chat(&self, body: Value, operation: &str) -> Result<reqwest::Response> {
         let body = self.prepare_chat_body(body).await?;
+        let model = body["model"].as_str().unwrap_or_default().to_string();
         let (endpoint, body) = protocol::request(self.api_type, &self.base_url, &body)?;
-        let response =
-            protocol::authenticate(self.api_type, self.client.post(endpoint), &self.api_key)
-                .json(&body)
-                .send()
-                .await?;
+        let response = protocol::authenticate(
+            self.api_type,
+            self.request_for_model(endpoint, &model),
+            &self.api_key,
+        )
+        .json(&body)
+        .send()
+        .await?;
         self.response_or_provider_error(response, operation).await
     }
 
@@ -166,8 +206,8 @@ impl OpenAiCompatClient {
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt}
             ],
-            "max_tokens": self.max_tokens,
-            "temperature": self.temperature,
+            "max_tokens": self.max_tokens_for(model),
+            "temperature": self.temperature_for(model),
         });
         apply_thinking_mode(&mut body, thinking_mode);
         let resp = self.send_chat(body, "Chat").await?;
@@ -233,8 +273,8 @@ impl OpenAiCompatClient {
         let mut body = json!({
             "model": model,
             "messages": full_messages,
-            "max_tokens": max_tokens_override.unwrap_or(self.max_tokens),
-            "temperature": self.temperature,
+            "max_tokens": max_tokens_override.map(|limit| limit.min(self.max_tokens_for(model))).unwrap_or_else(|| self.max_tokens_for(model)),
+            "temperature": self.temperature_for(model),
         });
         if let Some(tools) = tools {
             body["tools"] = json!(tools);
@@ -303,8 +343,8 @@ impl OpenAiCompatClient {
         let mut body = json!({
             "model": model,
             "messages": full_messages,
-            "max_tokens": self.max_tokens,
-            "temperature": self.temperature,
+            "max_tokens": self.max_tokens_for(model),
+            "temperature": self.temperature_for(model),
             "stream": true,
         });
         if let Some(tools) = tools {
@@ -399,8 +439,8 @@ impl OpenAiCompatClient {
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": content}
             ],
-            "max_tokens": self.max_tokens,
-            "temperature": 0.2,
+            "max_tokens": self.max_tokens_for(model),
+            "temperature": self.temperature_for(model),
         });
 
         let resp = self.send_chat(body, "Vision").await?;
@@ -421,11 +461,14 @@ impl OpenAiCompatClient {
             protocol::embeddings_request(self.api_type, &self.base_url, model, &[input])?;
         // Preserve the scalar request shape used by existing compatible services.
         body["input"] = json!(input);
-        let response =
-            protocol::authenticate(self.api_type, self.client.post(endpoint), &self.api_key)
-                .json(&body)
-                .send()
-                .await?;
+        let response = protocol::authenticate(
+            self.api_type,
+            self.request_for_model(endpoint, model),
+            &self.api_key,
+        )
+        .json(&body)
+        .send()
+        .await?;
         let response = self
             .response_or_provider_error(response, "Embeddings")
             .await?;
@@ -439,11 +482,14 @@ impl OpenAiCompatClient {
         }
         let (endpoint, body) =
             protocol::embeddings_request(self.api_type, &self.base_url, model, inputs)?;
-        let response =
-            protocol::authenticate(self.api_type, self.client.post(endpoint), &self.api_key)
-                .json(&body)
-                .send()
-                .await?;
+        let response = protocol::authenticate(
+            self.api_type,
+            self.request_for_model(endpoint, model),
+            &self.api_key,
+        )
+        .json(&body)
+        .send()
+        .await?;
         let response = self
             .response_or_provider_error(response, "Embeddings")
             .await?;

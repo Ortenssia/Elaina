@@ -1,5 +1,5 @@
 import React from "react";
-import type { ModelRoute } from "../../Service/tts";
+import { normalizeTtsProvider, type ModelRoute } from "../../Service/tts";
 import type { ModelChoiceGroup } from "../../Service/settings/modelRoutePolicy";
 
 export const modelChoiceValue = (provider: string, model: string) => JSON.stringify([provider, model]);
@@ -19,6 +19,21 @@ interface ModelRouteSelectProps {
 export const ModelRouteSelect: React.FC<ModelRouteSelectProps> = ({
   name, route, groups, optional = false, disabled, className, localWeights = false, onChange,
 }) => {
+  if (localWeights) {
+    const providers = [...new Map(groups.map((group) => [normalizeTtsProvider(group.provider), group])).values()];
+    const current = normalizeTtsProvider(route.provider);
+    return <label className="col-span-full block min-w-0">
+      <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">模型大类</span>
+      <select name={name} value={current} disabled={disabled} className={className} onChange={(event) => {
+        const group = providers.find((item) => normalizeTtsProvider(item.provider) === event.target.value);
+        if (group) onChange({ provider: group.provider, model: normalizeTtsProvider(group.provider) === current ? route.model : (group.models[0]?.id ?? "default") });
+      }}>
+        <option value="" disabled>请选择语音引擎</option>
+        {current && !providers.some((group) => normalizeTtsProvider(group.provider) === current) && <option value={current}>{route.provider}（当前引擎）</option>}
+        {providers.map((group) => <option key={group.provider} value={normalizeTtsProvider(group.provider)}>{normalizeTtsProvider(group.provider)}</option>)}
+      </select>
+    </label>;
+  }
   const bound = Boolean(route.provider.trim() && route.model.trim());
   const selected = groups.find((group) => group.provider === route.provider)
     ?.models.find((model) => model.id === route.model);

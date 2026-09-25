@@ -24,8 +24,8 @@ import{useSettingsController}from ${source('Service/useSettingsController.ts')};
 
 const noOp=()=>{};const notices=[];const notice=(text)=>notices.push(text);const confirmAction=async()=>true;
 let saved={
- reason_primary:{provider:'MainmodelAPI',model:'deepseek-flash'},reason_backup:{provider:'Backup',model:'fixture'},
- vision_primary:{provider:'',model:''},asr_primary:{provider:'',model:''},tts_primary:{provider:'fixture-tts',model:'default'},
+ reason_primary:{provider:'MainmodelAPI',model:'deepseek-flash'},reason_backup:{provider:'MainmodelAPI',model:'deepseek-flash'},
+ vision_primary:{provider:'MainmodelAPI',model:'vision-fixture'},asr_primary:{provider:'',model:''},tts_primary:{provider:'fixture-tts',model:'default'},
  providers:{MainmodelAPI:{base_url:'https://example.invalid/v1',api_key:'fixture',timeout_seconds:60,max_tokens:3000,temperature:0.5},
  Backup:{base_url:'https://example.invalid/v1',api_key:'fixture',timeout_seconds:45,max_tokens:2000,temperature:0.2}},
  companion:{skin:'',dialogue:{expansionBias:'balanced',speechLookahead:2},roast:{intervalMinutes:5},alarm_sound:'existing.wav',session_id:'default',mic_mode:'quick',interaction_language:'zh'},
@@ -77,30 +77,37 @@ const click=(id)=>document.getElementById(id).click();
  await wait(()=>field('记忆选取总预算'));assert(!cap().checked,'default cap enabled');
  assert(!document.body.textContent.includes('闹钟铃声')&&!document.body.textContent.includes('existing.wav'),'reminder still in preferences');
  for(const e of document.querySelectorAll('details'))e.open=true;
- for(const[label,value]of [['记忆选取总预算','16384'],['输出预留','2400'],['系统提示词预留','1800'],['事实分配比例','40'],['世界书分配比例','30'],['相关历史分配比例','50'],['历史对话最低预留','750'],['世界书字符上限','6000'],['世界书条目上限','24'],['MainmodelAPI 最大输出','4096'],['MainmodelAPI 等待时间','90'],['单轮工具调用上限','24']])await input(label,value);
- document.querySelector('[aria-label="增加MainmodelAPI 采样温度"]').click();await wait(()=>draft.providers.MainmodelAPI.temperature===0.55);
+ for(const[label,value]of [['记忆选取总预算','16384'],['输出预留','2400'],['系统提示词预留','1800'],['事实分配比例','40'],['世界书分配比例','30'],['相关历史分配比例','50'],['历史对话最低预留','750'],['世界书字符上限','6000'],['世界书条目上限','24'],['MainmodelAPI · deepseek-flash 最大输出','4096'],['MainmodelAPI · deepseek-flash 等待时间','90'],['MainmodelAPI · vision-fixture 最大输出','1800'],['单轮工具调用上限','24']])await input(label,value);
+ document.querySelector('[aria-label="增加MainmodelAPI · deepseek-flash 采样温度"]').click();await wait(()=>draft.providers.MainmodelAPI.model_parameters?.['deepseek-flash']?.temperature===0.55);
  cap().click();await wait(()=>field('完整请求上限'));click('flush');await wait(()=>ctl.autoSave.state.phase==='invalid');assert(writes===0,'blank cap persisted');
  await input('完整请求上限','1000');click('flush');await new Promise(r=>setTimeout(r,30));assert(writes===0,'impossible cap persisted');
  await input('完整请求上限','65536');click('flush');await wait(()=>writes===1);click('reload');await wait(()=>draft.memory.requestContextWindowTokens===65536);
  assert(saved.memory.contextWindowTokens===16384&&saved.memory.factsRatio===0.4&&saved.memory.loreRatio===0.3&&saved.memory.relevantHistoryRatio===0.5,'memory not saved');
  assert(saved.memory.maxLoreChars===6000&&saved.memory.maxLoreEntries===24&&saved.memory.minDialogueTokens===750,'lore/history not saved');
  assert(saved.memory.embeddingProvider==='keep'&&saved.memory.embeddingModel==='keep-model','embedding overwritten');
- assert(saved.providers.MainmodelAPI.max_tokens===4096&&saved.providers.MainmodelAPI.timeout_seconds===90&&saved.providers.MainmodelAPI.temperature===0.55,'provider not saved');
- assert(saved.providers.Backup.max_tokens===2000,'other provider overwritten');
+ assert(saved.providers.MainmodelAPI.model_parameters['deepseek-flash'].max_tokens===4096&&saved.providers.MainmodelAPI.model_parameters['deepseek-flash'].timeout_seconds===90&&saved.providers.MainmodelAPI.model_parameters['deepseek-flash'].temperature===0.55,'provider not saved');
+ assert(saved.providers.Backup.max_tokens===2000&&saved.providers.MainmodelAPI.max_tokens===3000,'legacy defaults overwritten');
+ assert(document.querySelectorAll('[data-model-parameters]').length===2,'shared model not deduplicated or unused provider shown');
+ assert(field('MainmodelAPI · vision-fixture 最大输出').value==='1800','other model inherited modified parameters');
+
  assert(saved.agent_runtime.max_iterations===24&&saved.agent_runtime.sandbox_dirs[0]==='keep'&&saved.agent_runtime.memory.max_entries===789,'agent overwritten');
  assert(saved.companion.alarm_sound==='existing.wav','sound overwritten');
  cap().click();await wait(()=>!field('完整请求上限'));click('flush');await wait(()=>writes===2);assert(!('requestContextWindowTokens'in saved.memory),'cap not cleared');
  click('reload');await wait(()=>!cap().checked);
- await input('MainmodelAPI 最大输出','');click('flush');await new Promise(r=>setTimeout(r,30));assert(writes===2,'empty output persisted');
- click('reload');await wait(()=>field('MainmodelAPI 最大输出').value==='4096');
- assert(getComputedStyle(field('MainmodelAPI 采样温度')).appearance==='textfield','native number chrome');
- assert(getComputedStyle(document.querySelector('[aria-label="增加MainmodelAPI 采样温度"]')).width==='32px','production control styles missing');
+ await input('MainmodelAPI · deepseek-flash 最大输出','');click('flush');await new Promise(r=>setTimeout(r,30));assert(writes===2,'empty output persisted');
+ click('reload');await wait(()=>field('MainmodelAPI · deepseek-flash 最大输出').value==='4096');
+ assert(getComputedStyle(field('MainmodelAPI · deepseek-flash 采样温度')).appearance==='textfield','native number chrome');
+ assert(getComputedStyle(document.querySelector('[aria-label="增加MainmodelAPI · deepseek-flash 采样温度"]')).width==='32px','production control styles missing');
  Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='语言与回应').click();await wait(()=>document.querySelector('select'));
  const select=document.querySelector('select');assert(getComputedStyle(select).appearance==='none','native select chrome');assert(getComputedStyle(select).colorScheme==='dark','light popup');
- Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='对话预算').click();await wait(()=>field('MainmodelAPI 采样温度'));
+ Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='对话预算').click();await wait(()=>field('MainmodelAPI · deepseek-flash 采样温度'));
  for(const e of document.querySelectorAll('details'))e.open=false;
- field('MainmodelAPI 采样温度').scrollIntoView({block:'center'});
- const p=document.createElement('pre');p.id='evidence';p.textContent=JSON.stringify({passed:true,writes,checks:['real settings controller flush/readback','unset and explicit caps','invalid and blank inputs','memory ratios and lore','provider parameters','agent and audio preservation','themed number/select chrome']});document.body.append(p);
+ field('MainmodelAPI · deepseek-flash 采样温度').scrollIntoView({block:'center'});
+ const primaryCard=Array.from(document.querySelectorAll('[data-model-parameters]')).find(e=>e.getAttribute('data-model-parameters')==='MainmodelAPI · deepseek-flash');
+ primaryCard.querySelector('button').click();await wait(()=>field('MainmodelAPI · deepseek-flash 最大输出').value==='3000');
+ click('flush');await wait(()=>writes===3);assert(!saved.providers.MainmodelAPI.model_parameters['deepseek-flash'],'reset override not removed');
+ assert(saved.providers.MainmodelAPI.model_parameters['vision-fixture'].max_tokens===1800,'reset removed another model');
+ const p=document.createElement('pre');p.id='evidence';p.textContent=JSON.stringify({passed:true,writes,checks:['real settings controller flush/readback','unset and explicit caps','invalid and blank inputs','memory ratios and lore','per-model independent values and shared-use dedupe','single-model reset preserves other overrides','agent and audio preservation','themed number/select chrome']});document.body.append(p);
 })().catch(e=>{const p=document.createElement('pre');p.id='evidence';p.textContent=JSON.stringify({passed:false,error:String(e),notices});document.body.append(p);});
 `);
 let server;

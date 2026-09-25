@@ -3237,3 +3237,114 @@ GenerateContent, not Vertex IAM; Azure uses OpenAI v1, not legacy dated endpoint
 These protocol choices do not add ASR/TTS adapters. Existing voice services retain
 their own configuration. Independent TTS, client reload and other concurrent work
 remains unstaged by this update.
+
+## Active model request parameters and provider preset correction (2026-09-25)
+
+Status: implemented and verified.
+Commit: `fix(settings): scope model parameters and validate voice weights`.
+
+Scope: fix the controlled quick-fill selection and provider-name/endpoint linkage;
+remove request-parameter controls from provider creation. Centralize maximum output,
+timeout and temperature in Star Tuning, scoped by provider plus exact model ID.
+Show currently bound request models with their uses, deduplicate shared models and
+retain inactive overrides for later reselection. Voice recognition and remote
+embedding expose supported request controls, not generation knobs they ignore.
+Local engines retain their engine-specific configuration, not fake HTTP controls.
+
+Affected surfaces: provider form, budget settings model/UI, provider config serde,
+validation, shared model client/factory and native ASR request timeout. Keep legacy
+provider defaults as migration fallbacks; existing YAML and ordinary Talk retain
+their behavior until an explicit per-model edit. Preserve autosave, provider rename
+and concurrent request-boundary client reload work.
+
+Implementation: add an optional map of model-specific request overrides inside
+provider configurations, resolve them at every model HTTP request (including
+streaming, tools, vision and embeddings), and validate before persistence. The
+budget cap check must compare enabled generative models, so an unused provider
+cannot block adding a connection or saving unrelated settings. Preset state must
+stay visible and names must follow explicit preset switches without stale labels.
+
+Path/OS compatibility: no machine-specific production paths or new OS dependencies.
+Verification: executable provider preset/form regressions, per-model independent
+and shared-use editing/autosave tests, serialization/migration/invalid-budget tests,
+real local HTTP fixtures for distinct model bodies and request timeouts, existing
+protocol and budget tests, Web build, workspace check and Windows debug build.
+Run hidden exact-artifact reliability/provider-window/audio smoke, deploy and
+recheck repository Startup. Use only disposable test data, never live credentials.
+
+Rollback/follow-up risks: native protocols and local engines expose different
+parameters; do not display controls that never reach a request. Existing active
+model limits inherit saved provider values. Persisted overrides must survive
+renames and switches, and discarded/invalid form drafts must not write settings.
+
+Extension from the activation error report: select the local TTS engine first and
+its concrete weights below it, consistently for GPT-SoVITS and Style-Bert. Share
+Style-Bert's effective runtime selection and weight inventory between discovery
+and activation validation. ONNX must offer prepared exports only; reject stale or
+incompatible selections before stopping the previous engine. Preserve existing
+weight selections visibly, explain unavailable weights, and keep transactional
+activation. Test distinct Torch/ONNX inventories, incomplete exports, stale route
+rejection and the two-level UI. Do not convert weights or switch backends silently.
+
+Implemented behavior and verification:
+
+- Provider presets now retain their displayed selection and replace the default
+  name, protocol and URL together; manual protocol/URL edits clear the preset
+  association. Credentials clear on preset/service switches. Creation contains
+  connection fields only, with model parameters moved to Star Tuning.
+- Per-provider `model_parameters` maps persist exact model IDs. Enabled reasoning,
+  backup and vision models expose generation settings; ASR and remote embeddings
+  expose timeout. Shared route uses deduplicate; unused overrides remain stored.
+  Reset removes one model's override only. Vision now uses the displayed model
+  temperature instead of a hidden fixed value. Agent-specific output limits may
+  lower, but cannot exceed, the configured model output limit.
+- TTS categories and weights are separate selectors. Style-Bert discovery and
+  activation use the same startup backend decision and weight inventory. ONNX
+  requires its exported graph/data pair plus model metadata. Unavailable weights
+  remain visible but disabled; stale selections fail before the old engine stops.
+  Local inspection confirmed e350_s118424 has only a safetensors weight while the
+  validated ONNX export is Elaina/Elaina_e100_s41000. No weights were converted.
+- Windows headless executable React regressions passed:
+  `node Web/scripts/check-provider-setup.mjs`,
+  `node Web/scripts/check-settings-budgets.mjs`,
+  `node Web/scripts/check-tts-selection.mjs`, and
+  `node Web/scripts/check-model-catalog.mjs`.
+  These exercise preset replacement, real autosave/bridge retries, independent
+  models at one provider, shared-use deduplication, reset isolation, grouped
+  engines, disabled unexported weights and concrete GPT/Style-Bert activation
+  payloads. They do not claim live audible synthesis or foreground visual QA.
+- Web production build and all its gates passed. Workspace offline check passed.
+- `cargo test -p elaina-core infra:: --lib --locked --offline`: 315 passed,
+  1 intentionally ignored, using a disposable PostgreSQL fixture. Includes real
+  HTTP capture for per-model values through all six native API protocols,
+  vision/tools/streaming and independent request timeouts, plus Torch/ONNX asset
+  inventory and persistence validation. Ordinary Talk with the canonical prompt
+  and 18 tool definitions also passed its focused regression. Focused TTS
+  activation tests passed (3), as did ASR route/extraction tests (6).
+- Initial test compilation referenced an unavailable UUID dependency; the fixture
+  now uses process/time-derived unique paths. A first UI fixture omitted the
+  runtime-mode refresh callback; the corrected executable fixture passed. An old
+  temporary PostgreSQL cluster was missing its pg_notify directory; a new isolated
+  cluster on port 55439 was initialized for acceptance instead of changing live
+  application persistence.
+
+Remaining limits: live provider/account-specific parameter support and real voice
+quality are not exercised by fixtures. Using e350 with ONNX still requires a real
+export; this change prevents the invalid selection, it does not synthesize an
+export. The integration build includes the concurrent request-time client reload
+and TTS lifecycle work already present in the shared workspace; this commit stages
+only this task's changes, leaving that work under its original ownership.
+
+Final artifact acceptance and Startup sync:
+
+- `cargo build -p elaina-tauri --locked --offline` passed after the Web build.
+- Frozen built executable and repository `Startup/elaina-tauri-debug.exe` both
+  passed `--reliability-smoke`, `--settings-window-smoke` and
+  `--audio-identity-smoke` in hidden background execution. Both embedded 8 Web
+  assets and shared SHA-256
+  `130ff528faa9a51dad9dfa6c18d54b57ff562bac8526222a2f2b01bd8bc1c167`.
+  Exact-artifact readback verified the production provider child, acknowledged
+  persistence/close, local HTTP behavior and silent audio-session identity.
+- Startup deployment completed with no retained previous executable. Restart
+  Elaina to load the rebuilt UI and code. The temporary PostgreSQL fixture was
+  stopped after acceptance; application persistence was not changed.

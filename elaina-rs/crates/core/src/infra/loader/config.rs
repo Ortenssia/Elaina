@@ -5,6 +5,9 @@ use std::path::Path;
 use crate::infra::loader::env::env_expand;
 use crate::Result;
 
+mod model_parameters;
+pub use model_parameters::ModelRequestParameters;
+
 mod api_type;
 pub use api_type::ProviderApiType;
 
@@ -16,6 +19,8 @@ const SETTING_FILE_NAME: &str = "setting.yaml";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderConfig {
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub model_parameters: HashMap<String, ModelRequestParameters>,
     #[serde(default)]
     pub api_type: ProviderApiType,
     #[serde(default)]
@@ -1096,7 +1101,10 @@ mod tests {
     #[test]
     fn semantic_embeddings_default_to_local_and_allow_explicit_disable() {
         let default_config = MemoryConfig::default();
-        assert_eq!(default_config.effective_embedding_provider(), Some("local_e5_small"));
+        assert_eq!(
+            default_config.effective_embedding_provider(),
+            Some("local_e5_small")
+        );
 
         let blank: MemoryConfig = serde_yaml::from_str("embeddingProvider: '  '\n").unwrap();
         assert_eq!(blank.effective_embedding_provider(), None);

@@ -57,6 +57,7 @@ fn client(url: String, api: Api) -> OpenAiCompatClient {
     config.providers.insert(
         "fixture".into(),
         ProviderConfig {
+            model_parameters: Default::default(),
             api_type: api,
             base_url: url,
             api_key: "fixture-secret".into(),
@@ -525,4 +526,155 @@ async fn legacy_embedding_requests_stay_scalar() {
         vec![0.1, 0.2]
     );
     assert_eq!(task.await.unwrap()[0].1["input"], "hello");
+}
+
+#[tokio::test]
+async fn model_parameters_reach_each_native_protocol_without_cross_model_leakage() {
+    use crate::infra::loader::config::RuntimeConfig;
+    for api in [
+        Api::OpenaiChat,
+        Api::OpenaiResponses,
+        Api::Anthropic,
+        Api::Gemini,
+        Api::Ollama,
+        Api::AzureOpenai,
+    ] {
+        let (url, task) = server(vec![final_reply(api).to_string(); 3]).await;
+        let mut config = RuntimeConfig::default();
+        config.providers.insert("fixture".into(), serde_json::from_value(json!({
+            "api_type": api, "base_url": url, "api_key": "fixture", "max_tokens": 4096,
+            "temperature": 0.7, "timeout_seconds": 5,
+            "model_parameters": {"small": {"max_tokens": 512,"temperature":0.2}, "large": {"max_tokens": 8192,"temperature":0.9}}
+        })).unwrap());
+        let restored: RuntimeConfig =
+            serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
+        let client = crate::infra::providers::client_factory::build_clients(&restored)
+            .remove("fixture")
+            .unwrap();
+        client.chat("small", "system", "hello").await.unwrap();
+        client.chat("large", "system", "hello").await.unwrap();
+        client.chat("legacy", "system", "hello").await.unwrap();
+        for ((_, body), (max, temperature)) in
+            task.await
+                .unwrap()
+                .iter()
+                .zip([(512, 0.2), (8192, 0.9), (4096, 0.7)])
+        {
+            let (tokens, temp) = match api {
+                Api::OpenaiResponses => (&body["max_output_tokens"], &body["temperature"]),
+                Api::Gemini => (
+                    &body["generationConfig"]["maxOutputTokens"],
+                    &body["generationConfig"]["temperature"],
+                ),
+                Api::Ollama => (
+                    &body["options"]["num_predict"],
+                    &body["options"]["temperature"],
+                ),
+                _ => (&body["max_tokens"], &body["temperature"]),
+            };
+            assert_eq!(tokens, max, "{api:?}");
+            assert_eq!(temp, temperature, "{api:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn model_parameters_apply_to_vision_tools_and_streaming() {
+    use crate::infra::loader::config::ModelRequestParameters;
+    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n";
+    let (url, task) = server(
+        vec![final_reply(Api::OpenaiChat).to_string(); 2]
+            .into_iter()
+            .chain([sse.into()])
+            .collect(),
+    )
+    .await;
+    let client =
+        client(url, Api::OpenaiChat).with_model_parameters(std::collections::HashMap::from([(
+            "small".into(),
+            ModelRequestParameters {
+                max_tokens: Some(512),
+                temperature: Some(0.25),
+                timeout_seconds: Some(5),
+            },
+        )]));
+    client
+        .chat_vision("small", "system", "describe", &[])
+        .await
+        .unwrap();
+    client
+        .chat_agent(
+            "small",
+            "system",
+            &[json!({"role":"user","content":"hi"})],
+            None,
+            Some(8000),
+        )
+        .await
+        .unwrap();
+    let mut stream = client
+        .chat_agent_event_stream_with_tools_and_thinking(
+            "small",
+            "system",
+            &[json!({"role":"user","content":"hi"})],
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+    for (_, body) in task.await.unwrap() {
+        assert_eq!(body["max_tokens"], 512);
+        assert_eq!(body["temperature"], 0.25);
+    }
+}
+
+#[tokio::test]
+async fn model_timeout_overrides_the_provider_without_affecting_other_models() {
+    use crate::infra::loader::config::ModelRequestParameters;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let mut replies = vec![];
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            replies.push(tokio::spawn(async move {
+                let mut request = [0u8; 4096];
+                socket.read(&mut request).await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(1400)).await;
+                let body = final_reply(Api::OpenaiChat).to_string();
+                let _ = socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }));
+        }
+        for reply in replies {
+            reply.await.unwrap();
+        }
+    });
+    let client = OpenAiCompatClient::new(url, "fixture".into(), 1, 1024, 0.7)
+        .with_model_parameters(std::collections::HashMap::from([(
+            "patient".into(),
+            ModelRequestParameters {
+                timeout_seconds: Some(4),
+                ..Default::default()
+            },
+        )]));
+    let (patient, impatient) = tokio::join!(
+        client.chat("patient", "system", "hi"),
+        client.chat("legacy", "system", "hi")
+    );
+    assert!(patient.is_ok());
+    assert!(impatient.is_err());
+    task.await.unwrap();
 }

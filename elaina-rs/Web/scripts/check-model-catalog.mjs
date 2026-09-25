@@ -30,6 +30,23 @@ function loader(overrides = {}) {
   return (path) => load(resolve(root, path));
 }
 
+// Parameters follow provider + model identity, not the number of bound routes.
+{
+  const { activeRequestModels, modelParameters } = loader()("src/Service/settings/modelParameters.ts");
+  const p = { max_tokens: 2048, temperature: 0.7, timeout_seconds: 30, model_parameters: { same: { max_tokens: 500 }, dormant: { max_tokens: 999 } } };
+  const c = { providers: { cloud: p, unused: p }, reason_primary: { provider: "cloud", model: "same" }, reason_backup: { provider: "cloud", model: "same" },
+    vision_primary: { provider: "cloud", model: "vision" }, asr_primary: { provider: "cloud", model: "asr" }, memory: { embeddingProvider: "cloud", embeddingModel: "embed" } };
+  const active = activeRequestModels(c);
+  assert.equal(active.length, 4);
+  assert.deepEqual(active[0].uses, ["主推理", "备用推理"]);
+  assert.equal(active[2].generation, false);
+  assert.equal(active[3].generation, false);
+  assert.deepEqual(modelParameters(p, "same"), { max_tokens: 500, temperature: 0.7, timeout_seconds: 30 });
+  assert.equal(modelParameters(p, "vision").max_tokens, 2048);
+  c.reason_primary.model = "dormant";
+  assert.equal(modelParameters(p, activeRequestModels(c)[0].model).max_tokens, 999);
+}
+
 // A deterministic hook scheduler lets us control command completion order.
 function hookHarness() {
   let cursor = 0;
@@ -188,6 +205,21 @@ selectFor(chooser("reason_primary", false)).props.onChange({ target: { value: ""
 assert.equal(runtimeConfig.reason_primary, previousPrimary, "required reasoning route cannot be disabled accidentally");
 runtimeConfig = { ...runtimeConfig, providers: { ...runtimeConfig.providers, Unsaved: oldConnection } };
 assert.deepEqual(render().routeModelGroups("vision_primary").find((group) => group.provider === "Unsaved").models, [], "grouped choices must drop old-source models immediately");
+// Local engine categories never expose individual weights in the top-level select.
+let voiceSelection;
+const voiceProps = { name: "tts_primary_model", route: { provider: "style-bert-vits2-jpextra", model: "Elaina/stale" },
+  groups: [{ provider: "Style-Bert-VITS2-JPEXTRA", models: [{ id: "Elaina/ready" }, { id: "Elaina/other" }] },
+    { provider: "GPT-SoVITS-V2ProPlus", models: [{ id: "voice.ckpt | voice.pth" }] }],
+  localWeights: true, onChange: (route) => { voiceSelection = route; } };
+const voiceHtml = renderToStaticMarkup(React.createElement(ModelRouteSelect, voiceProps));
+assert.match(voiceHtml, /模型大类/);
+assert(!voiceHtml.includes("Elaina/ready") && !voiceHtml.includes("voice.ckpt"));
+assert.equal(selectFor(voiceProps).props.value, "Style-Bert-VITS2-JPEXTRA");
+selectFor(voiceProps).props.onChange({ target: { value: "GPT-SoVITS-V2ProPlus" } });
+assert.deepEqual(voiceSelection, { provider: "GPT-SoVITS-V2ProPlus", model: "voice.ckpt | voice.pth" });
+selectFor(voiceProps).props.onChange({ target: { value: "Style-Bert-VITS2-JPEXTRA" } });
+assert.equal(voiceSelection.model, "Elaina/stale", "rendering/reselecting must not silently replace saved weights");
+
 const unavailable = renderToStaticMarkup(React.createElement(ModelRouteSelect, chooser("vision_primary")));
 assert.match(unavailable, /当前绑定，未在列表中/);
 assert.match(unavailable, /selected=""/);

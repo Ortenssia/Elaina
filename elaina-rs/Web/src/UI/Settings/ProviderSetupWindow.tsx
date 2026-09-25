@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { ProviderApiField } from "./ProviderApiField";
 import { changeProviderApi, PROVIDER_PRESETS, providerApiInfo } from "../../Service/settings/providerApiTypes";
-import { SettingsNumberField } from "./SettingsNumberField";
 import { settingsInput } from "./SettingsComponents";
 import { listenProviderSetup, sendProviderSetup, providerDraftError, newProviderConfig,
   providerSetupEvents as events, type ProviderSetupContext, type ProviderSetupResult,
@@ -12,6 +11,7 @@ export default function ProviderSetupWindow() {
   const [session] = useState(() => crypto.randomUUID());
   const [context, setContext] = useState<ProviderSetupContext | null>(null);
   const [name, setName] = useState("");
+  const [presetName, setPresetName] = useState("");
   const [config, setConfig] = useState(newProviderConfig);
   const [showKey, setShowKey] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -103,32 +103,25 @@ export default function ProviderSetupWindow() {
           <p className="text-xs leading-relaxed text-[var(--elaina-text-muted)]">选择服务预设或接口类型，填写连接信息。添加后即可选择该供应商的模型。</p>
           <fieldset disabled={busy || !!pending.current || added} className="space-y-4 disabled:opacity-70">
             <label className="block"><span className="mb-2 block text-xs font-semibold">快速填写</span>
-              <select id="provider-preset" aria-label="服务预设" className={settingsInput} value="" onChange={(event) => {
+              <select id="provider-preset" aria-label="服务预设" className={settingsInput} value={presetName} onChange={(event) => {
                 const preset = PROVIDER_PRESETS.find((entry) => entry.name === event.target.value);
                 if (!preset) return;
-                if (!name.trim()) setName(preset.name);
+                setPresetName(preset.name);
+                setName(preset.name);
                 setConfig({ ...config, api_type: preset.apiType, base_url: preset.baseUrl, api_key: "" });
               }}><option value="" disabled>选择常用服务（可选）</option>{PROVIDER_PRESETS.map((preset) => <option key={preset.name} value={preset.name}>{preset.name}</option>)}</select>
-              <span className="mt-1.5 block text-[10px] text-[var(--elaina-text-muted)]">预设填写接口类型和地址，切换服务会清空已填密钥。</span>
+              <span className="mt-1.5 block text-[10px] text-[var(--elaina-text-muted)]">预设填写名称、接口类型和地址，切换服务会清空已填密钥。</span>
             </label>
-            <ProviderApiField id="provider-api-type" value={config.api_type} onChange={(value) => setConfig(changeProviderApi(config, value))} />
+            <ProviderApiField id="provider-api-type" value={config.api_type} onChange={(value) => { setPresetName(""); setConfig(changeProviderApi(config, value)); }} />
             <div><label htmlFor="provider-name" className="mb-2 block text-xs font-semibold">供应商名称</label>
               <input id="provider-name" className={settingsInput} value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：我的模型服务" autoFocus autoComplete="off" /></div>
             <div><label htmlFor="provider-url" className="mb-2 block text-xs font-semibold">接口地址</label>
-              <input id="provider-url" className={settingsInput} type="url" value={config.base_url} onChange={(e) => setConfig({ ...config, base_url: e.target.value })} placeholder={providerApiInfo(config.api_type).baseUrl || "https://你的资源名.openai.azure.com/openai/v1"} spellCheck={false} autoComplete="off" />
+              <input id="provider-url" className={settingsInput} type="url" value={config.base_url} onChange={(e) => { setPresetName(""); setConfig({ ...config, base_url: e.target.value }); }} placeholder={providerApiInfo(config.api_type).baseUrl || "https://你的资源名.openai.azure.com/openai/v1"} spellCheck={false} autoComplete="off" />
               <p className="mt-1.5 text-[10px] text-[var(--elaina-text-muted)]">填写服务商提供的 Base URL，本地服务也可使用 HTTP 地址。</p></div>
             <div><label htmlFor="provider-key" className="mb-2 block text-xs font-semibold">API 密钥 <span className="font-normal text-[var(--elaina-text-muted)]">· 可选</span></label>
               <div className="flex gap-2"><input id="provider-key" className={settingsInput} type={showKey ? "text" : "password"} value={config.api_key} onChange={(e) => setConfig({ ...config, api_key: e.target.value })} placeholder="无需认证的本地服务可留空" autoComplete="new-password" spellCheck={false} />
                 <button type="button" aria-label={showKey ? "隐藏密钥" : "显示密钥"} onClick={() => setShowKey(!showKey)} className="shrink-0 rounded-lg border border-[var(--elaina-border-glass)] px-3 text-xs text-[var(--elaina-gold)] hover:bg-white/5">{showKey ? "隐藏" : "显示"}</button></div></div>
-            <details className="rounded-xl border border-[var(--elaina-border-glass)] bg-white/[0.025] p-4">
-              <summary className="cursor-pointer text-xs font-semibold text-[var(--elaina-gold)]">请求参数 <span className="ml-2 font-normal text-[var(--elaina-text-muted)]">可保留默认值</span></summary>
-              <div className="mt-4 space-y-4">
-                <SettingsNumberField label="最大输出" unit="tokens" value={config.max_tokens} min={1} onChange={(value) => setConfig({ ...config, max_tokens: value })} />
-                <SettingsNumberField label="等待时间" unit="秒" value={config.timeout_seconds} min={1} onChange={(value) => setConfig({ ...config, timeout_seconds: value })} />
-                <SettingsNumberField label="采样温度" value={config.temperature} max={2} step={0.05} onChange={(value) => setConfig({ ...config, temperature: value })} />
-                <p className="text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">添加后可在“星仪调律 → 对话预算”中统一调整。</p>
-              </div>
-            </details>
+            <p className="text-[10px] text-[var(--elaina-text-muted)]">启用模型后，可在「星仪调律 → 对话预算」分别调整每个模型的请求参数。</p>
           </fieldset>
           {error && <p role="alert" className="rounded-lg border border-rose-300/20 bg-rose-500/10 px-3 py-2 text-xs leading-relaxed text-rose-200">{error}</p>}
           {!context && <button type="button" onClick={() => void connect()} className="text-xs text-[var(--elaina-gold)] underline">重试连接设定书</button>}

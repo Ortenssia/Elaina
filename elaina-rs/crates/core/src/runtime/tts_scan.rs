@@ -8,6 +8,9 @@ pub enum TtsModelCatalogEntry {
     StyleBert {
         provider: String,
         models: Vec<String>,
+        runtime: String,
+        unavailable_models: Vec<String>,
+        unavailable_reason: Option<String>,
         supported_languages: Vec<String>,
         is_ready: bool,
     },
@@ -29,64 +32,24 @@ impl super::AppRuntime {
         let root = get_project_root();
 
         // 1. Style-Bert-VITS2-JPEXTRA
-        let mut sb_models = Vec::new();
-        let sb_assets = root.join("Voice/Engines/Style-Bert-VITS2/model_assets");
-        let sb_ready = sb_assets.is_dir();
-        if sb_ready {
-            if let Ok(dir_entries) = std::fs::read_dir(&sb_assets) {
-                for entry in dir_entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        let dir_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                        if dir_name.is_empty() || dir_name.starts_with('.') {
-                            continue;
-                        }
-                        if let Ok(files) = std::fs::read_dir(&path) {
-                            for f_entry in files.flatten() {
-                                let f_path = f_entry.path();
-                                if f_path.is_file() {
-                                    if let Some(ext) = f_path.extension().and_then(|e| e.to_str()) {
-                                        let ext_l = ext.to_lowercase();
-                                        if ext_l == "safetensors"
-                                            || ext_l == "onnx"
-                                            || ext_l == "pth"
-                                        {
-                                            if let Some(stem) =
-                                                f_path.file_stem().and_then(|s| s.to_str())
-                                            {
-                                                sb_models.push(format!("{}/{}", dir_name, stem));
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Sort: let's ensure Elaina/Elaina_e100_s41000 is first
-        sb_models.sort_by(|a, b| {
-            if a == "Elaina/Elaina_e100_s41000" {
-                std::cmp::Ordering::Less
-            } else if b == "Elaina/Elaina_e100_s41000" {
-                std::cmp::Ordering::Greater
-            } else {
-                a.cmp(b)
-            }
-        });
-
-        // Add default fallback
-        if sb_models.is_empty() {
-            sb_models.push("default".to_string());
-        }
-
+        let (runtime, models, unavailable_models, unavailable_reason) =
+            match crate::infra::providers::local_tts::style_bert_catalog::inventory(&root) {
+                Ok(catalog) => (
+                    catalog.runtime.to_string(),
+                    catalog.models,
+                    catalog.unavailable_models,
+                    None,
+                ),
+                Err(error) => ("unavailable".to_string(), vec![], vec![], Some(error)),
+            };
         entries.push(TtsModelCatalogEntry::StyleBert {
             provider: "style-bert-vits2-jpextra".to_string(),
-            models: sb_models,
+            is_ready: !models.is_empty(),
+            models,
+            runtime,
+            unavailable_models,
+            unavailable_reason,
             supported_languages: vec!["ja".to_string()],
-            is_ready: sb_ready,
         });
 
         // Helper to scan for GPT-SoVITS

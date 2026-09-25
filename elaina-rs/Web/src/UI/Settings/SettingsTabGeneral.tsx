@@ -269,6 +269,7 @@ interface RouteCardProps {
   voiceLanguage?: string;
   onVoiceLanguageChange?: (language: string) => void;
   isActiveTtsRoute?: boolean;
+  ttsCatalogEntry?: TtsModelCatalogEntry;
 }
 
 const LANGUAGE_LABELS: Record<string, string> = {
@@ -293,6 +294,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
   voiceLanguage,
   onVoiceLanguageChange,
   isActiveTtsRoute = false,
+  ttsCatalogEntry,
 }) => {
   const activationBusy = Boolean(
     ttsActivationState && !TERMINAL_ACTIVATION_PHASES.has(ttsActivationState.phase),
@@ -300,6 +302,8 @@ const RouteCard: React.FC<RouteCardProps> = ({
   const providerCap = ttsProviderMatrix.find(
     (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(route.provider)
   )?.capability;
+  const styleCatalog = ttsCatalogEntry?.type === "style-bert" ? ttsCatalogEntry : undefined;
+  const weightAvailable = routeKey !== "tts_primary" || Boolean(styleCatalog?.models.includes(route.model));
   const optional = routeKey === "vision_primary" || routeKey === "asr_primary";
 
   return (
@@ -337,6 +341,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
           route={route}
           groups={modelGroups}
           optional={optional}
+          localWeights={routeKey === "tts_primary"}
           disabled={activationBusy}
           className={modelInputClass}
           onChange={(selection) => {
@@ -352,6 +357,18 @@ const RouteCard: React.FC<RouteCardProps> = ({
             }
           }}
         />
+        {routeKey === "tts_primary" && <label className="col-span-full block min-w-0">
+          <span className="mb-1 block text-[10px] font-bold text-[var(--elaina-gold)]/80">模型权重{styleCatalog?.runtime ? ` · ${styleCatalog.runtime === "onnx" ? "ONNX" : styleCatalog.runtime === "torch" ? "PyTorch" : "不可用"}` : ""}</span>
+          <select name={`${routeKey}_weight`} value={route.model} disabled={activationBusy} className={modelInputClass}
+            onChange={(event) => onUpdateRoute(routeKey, { model: event.target.value })}>
+            <option value="" disabled>请选择权重</option>
+            {!weightAvailable && route.model && <option value={route.model} disabled>{route.model}（当前后端不可用）</option>}
+            {styleCatalog?.models.map((model) => <option key={model} value={model}>{model}</option>)}
+            {(styleCatalog?.unavailable_models ?? []).filter((model) => model !== route.model).map((model) => <option key={model} value={model} disabled>{model}（尚未导出 ONNX）</option>)}
+          </select>
+          {!weightAvailable && <span className="mt-1 block text-[10px] text-amber-200">{styleCatalog?.unavailable_reason || "请先选择当前后端可用的权重，再启动并应用。"}</span>}
+          {styleCatalog?.runtime === "onnx" && Boolean(styleCatalog.unavailable_models?.length) && <span className="mt-1 block text-[10px] text-[var(--elaina-text-muted)]">灰色权重尚未导出为 ONNX，当前后端无法加载。</span>}
+        </label>}
         {routeKey === "tts_primary" && providerCap && (
           <label className="col-span-full min-w-0 mt-1 block">
             <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
@@ -378,7 +395,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
           <div className="col-span-full flex justify-end mt-2">
             <button
               onClick={() => onActivateTtsProvider(route.provider, route.model, voiceLanguage || "ja")}
-              disabled={activationBusy || !route.model}
+              disabled={activationBusy || !weightAvailable || !route.model}
               className={`px-4 py-1.5 rounded border text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${
                 activationBusy
                   ? "animate-pulse border-cyan-300/35 bg-cyan-400/15 text-cyan-100 motion-reduce:animate-none"
@@ -944,6 +961,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                           description={description}
                           route={route}
                           modelGroups={onRouteModelGroups(key)}
+                          ttsCatalogEntry={catalogEntry}
                           syncing={syncingAll || Object.values(syncingState).some(Boolean)}
                           onSync={onSyncAllProviders}
                           onUpdateRoute={key === "tts_primary" ? updateTtsDraft : onUpdateRoute}

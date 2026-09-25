@@ -34,6 +34,9 @@ export type TtsModelCatalogEntry =
       type: "style-bert";
       provider: string;
       models: string[];
+      runtime?: "onnx" | "torch" | "unavailable";
+      unavailable_models?: string[];
+      unavailable_reason?: string | null;
       supported_languages: string[];
       is_ready: boolean;
     }
@@ -88,7 +91,14 @@ export interface ModelRoute {
 
 export type ProviderApiType = "openai_chat" | "openai_responses" | "anthropic" | "gemini" | "ollama" | "azure_openai";
 
+export interface ModelRequestParameters {
+  max_tokens?: number;
+  timeout_seconds?: number;
+  temperature?: number;
+}
+
 export interface ProviderConfig {
+  model_parameters?: Record<string, ModelRequestParameters>;
   api_type?: ProviderApiType;
   base_url: string;
   api_key: string;

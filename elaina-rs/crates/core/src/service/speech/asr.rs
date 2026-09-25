@@ -116,6 +116,7 @@ impl AsrService {
                 &provider.base_url,
                 &provider.api_key,
                 &route.model,
+                provider.model_timeout_seconds(&route.model),
             )
             .await;
         }
@@ -151,6 +152,7 @@ async fn transcribe_dashscope(
     base_url: &str,
     api_key: &str,
     model_name: &str,
+    timeout_seconds: u32,
 ) -> Result<String> {
     let api_url = if base_url.contains("/compatible-mode") {
         format!(
@@ -185,7 +187,7 @@ async fn transcribe_dashscope(
     });
 
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(u64::from(timeout_seconds)))
         .build()?;
     let data: serde_json::Value = client
         .post(api_url)

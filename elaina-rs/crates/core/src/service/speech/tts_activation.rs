@@ -340,6 +340,12 @@ async fn validate_route(
         )));
     }
 
+    if provider == "style-bert-vits2-jpextra" {
+        crate::infra::providers::local_tts::style_bert_catalog::inventory(
+            &crate::infra::loader::paths::get_project_root(),
+        ).and_then(|catalog| catalog.validate_model(model)).map_err(crate::AppError::Config)?;
+    }
+
     let provider_id = format!("provider.{provider}");
     let object = ctx
         .registry

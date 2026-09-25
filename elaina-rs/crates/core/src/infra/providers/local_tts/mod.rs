@@ -7,6 +7,7 @@ pub mod identity;
 pub mod runtime_mode;
 pub mod service;
 pub mod style_bert;
+pub mod style_bert_catalog;
 pub mod text;
 
 #[cfg(test)]

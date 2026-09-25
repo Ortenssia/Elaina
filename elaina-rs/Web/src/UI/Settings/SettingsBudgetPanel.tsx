@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { MemoryConfig, ProviderConfig, RuntimeConfig } from "../../Service/tts";
+import { activeRequestModels, modelParameters } from "../../Service/settings/modelParameters";
 import { budgetErrors } from "../../Service/settings/budgetSettings";
 import { SettingsNumberField as NumberField } from "./SettingsNumberField";
 
@@ -19,6 +20,7 @@ const Card = ({ title, children }: { title: string; children: ReactNode }) => (
 
 export function SettingsBudgetPanel({ config, onUpdateMemory, onUpdateProvider, onUpdateAgentLimit }: Props) {
   const memory = config.memory;
+  const activeModels = activeRequestModels(config);
   const errors = budgetErrors(config);
   const manualCap = memory?.requestContextWindowTokens != null;
   const recall = memory ? memory.contextWindowTokens - memory.reservedOutputTokens - memory.systemPromptTokens : 0;
@@ -40,7 +42,7 @@ export function SettingsBudgetPanel({ config, onUpdateMemory, onUpdateProvider, 
               hint="包含下方的输出与提示词预留，用于挑选记忆；不代表模型的完整上下文容量。" />
             <NumberField label="输出预留" unit="token" value={memory.reservedOutputTokens}
               onChange={(reservedOutputTokens) => onUpdateMemory({ reservedOutputTokens })}
-              hint="从记忆选取预算中留出的回复空间。完整请求检查取此值与提供商最大输出的较大者。" />
+              hint="从记忆选取预算中留出的回复空间。完整请求检查取此值与启用模型的最大输出的较大者。" />
           </div>
           <p className="mt-3 text-[11px] text-[var(--elaina-text-muted)]">扣除输出与系统提示词预留后，记忆可用约 <strong className="text-[var(--elaina-text-main)]">{Number.isFinite(recall) ? Math.max(0, recall).toLocaleString() : "—"}</strong> token。</p>
           <div className="mt-4 border-t border-[var(--elaina-border-glass)] pt-3">
@@ -74,23 +76,39 @@ export function SettingsBudgetPanel({ config, onUpdateMemory, onUpdateProvider, 
           </details>
         </Card>
       </>}
-      <Card title="模型回应参数">
-        <p className="mb-3 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">每个提供商独立保存；绑定到该提供商的模型共用这些值。模型选择与连接信息仍在「魔力回路」。</p>
+      <Card title="模型请求参数">
+        <p className="mb-3 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">按供应商和模型分别保存。同一模型用于多个位置时共享参数；暂时停用后保留设置。模型选择与连接信息在「魔力回路」。</p>
         <div className="grid gap-3">
-          {Object.entries(config.providers).map(([name, provider]) => <div key={name} className="rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/30 p-3">
-            <div className="mb-3 break-all text-xs font-bold text-[var(--elaina-text-main)]">{name}
-              {config.reason_primary.provider === name && <span className="ml-2 text-[10px] font-normal text-[var(--elaina-gold)]">当前主推理</span>}
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <NumberField label={`${name} 最大输出`} unit="token" min={1} value={provider.max_tokens}
-                onChange={(max_tokens) => onUpdateProvider(name, { max_tokens })} hint="实际支持的回复长度以所用模型为准。" />
-              <NumberField label={`${name} 等待时间`} unit="秒" min={1} value={provider.timeout_seconds}
-                onChange={(timeout_seconds) => onUpdateProvider(name, { timeout_seconds })} />
-              <NumberField label={`${name} 采样温度`} unit="0–2" max={2} step={0.05} value={provider.temperature}
-                onChange={(temperature) => onUpdateProvider(name, { temperature })} hint="越高越随机；具体支持范围以提供商为准。" />
-            </div>
-          </div>)}
-          {Object.keys(config.providers).length === 0 && <p className="text-[var(--elaina-text-muted)]">先在「魔力回路」添加提供商。</p>}
+          {activeModels.map(({ provider: name, model, uses, generation }) => {
+            const provider = config.providers[name];
+            const params = modelParameters(provider, model);
+            const label = `${name} · ${model}`;
+            const update = (patch: Partial<typeof params>) => onUpdateProvider(name, {
+              model_parameters: { ...provider.model_parameters, [model]: { ...provider.model_parameters?.[model], ...patch } },
+            });
+            return <div key={JSON.stringify([name, model])} data-model-parameters={label} className="rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/30 p-3">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 break-all text-xs font-bold text-[var(--elaina-text-main)]">{label}
+                  <span className="mt-1 block text-[10px] font-normal text-[var(--elaina-gold)]">{uses.join(" · ")}</span>
+                </div>
+                {provider.model_parameters?.[model] && <button type="button" className="text-[10px] text-[var(--elaina-gold)]" onClick={() => {
+                  const model_parameters = { ...provider.model_parameters };
+                  delete model_parameters[model];
+                  onUpdateProvider(name, { model_parameters });
+                }}>恢复默认参数</button>}
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {generation && <NumberField label={`${label} 最大输出`} unit="token" min={1} value={params.max_tokens}
+                  onChange={(max_tokens) => update({ max_tokens })} hint="模型单次回复上限，具体支持范围以服务商为准。" />}
+                <NumberField label={`${label} 等待时间`} unit="秒" min={1} value={params.timeout_seconds}
+                  onChange={(timeout_seconds) => update({ timeout_seconds })} />
+                {generation && <NumberField label={`${label} 采样温度`} min={0} max={2} step={0.05} value={params.temperature}
+                  onChange={(temperature) => update({ temperature })} hint="越高越随机；具体支持范围以服务商为准。" />}
+              </div>
+              {!generation && <p className="mt-2 text-[10px] text-[var(--elaina-text-muted)]">此模型不使用文本生成参数，仅设置请求等待时间。</p>}
+            </div>;
+          })}
+          {activeModels.length === 0 && <p className="text-[var(--elaina-text-muted)]">在「魔力回路」启用模型后，可在这里调整。语音引擎的权重和运行模式在对应引擎下设置。</p>}
         </div>
       </Card>
       {config.agent_runtime && <Card title="Agent 工具调用">

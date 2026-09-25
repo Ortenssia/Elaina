@@ -43,7 +43,6 @@ export function providerDraftError(name: string, config: ProviderConfig, context
     if (!Number.isInteger(value) || value < 1 || value > MAX_BUDGET_INTEGER) return `${label}须为大于 0 的整数。`;
   }
   if (!Number.isFinite(config.temperature) || config.temperature < 0 || config.temperature > 2) return "采样温度须在 0～2 之间。";
-  if (context.requestLimit != null && config.max_tokens >= context.requestLimit) return "最大输出须小于完整请求上限；可在星仪调律中调整。";
 }
 
 // Explicit labels keep credentials confined to these two app windows.
