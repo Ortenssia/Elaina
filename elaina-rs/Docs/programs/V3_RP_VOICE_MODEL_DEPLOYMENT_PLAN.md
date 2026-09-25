@@ -1,5 +1,70 @@
 # V3-RP Final Voice Deployment
 
+## Follow-up: Punctuation-free acoustic input alternatives
+
+Status: Complete (2026-09-26). The user reports residual metallic artifacts
+around ordinary punctuation and asks for a replacement for punctuation in TTS
+input. Displayed dialogue must retain its original text.
+
+Scope: build an executable listening comparison using the existing four beats
+and final model. Compare the accepted decorative-punctuation repair with (1)
+punctuation-free continuous synthesis and (2) punctuation-free whole-sentence
+synthesis with external PCM silence. Do not split at every comma or isolate the
+short opening `で`. Sentence boundaries are interpreted before removing marks.
+
+Affected surfaces: this planning record and local comparison scripts, WAV files,
+input/phone traces and listening HTML. This is a concrete candidate evaluation,
+not automatic selection of a new production default. Preserve existing audio.
+Use root-derived paths and the deployed Windows ONNX environment; no engine,
+weights, service settings, or production source changes are needed for this
+comparison. Keep model settings identical across variants.
+
+Verification: execute both routes through the real frontend and acoustic model;
+assert that generated phones contain no punctuation tokens, retain vowel-length
+marks and verify each inserted pause's frame count. Match the baseline WAVs to
+the prior experiment, check finite/nonempty audio, and label pauses explicitly.
+Use whole-sentence segmentation to avoid the previous comma-fragmentation bug.
+Retain the original four-beat boundaries and 300 ms demonstration beat gaps.
+
+Risks: removing question marks may flatten interrogative intonation; whole-
+sentence synthesis increases request count and resets acoustic context. No
+claim of audible improvement follows solely from token or waveform checks.
+The sample-only transformation is not yet a general policy for numbers, dates,
+abbreviations or symbols with spoken meaning. Do not introduce SSML or placeholder
+symbols that this engine has not been trained to interpret.
+
+Startup sync: not applicable to this artifact-only evaluation. The previous
+verified deployment remains current. Commit name:
+`docs(tts): evaluate punctuation-free speech with external pauses`.
+
+Results (artifacts: `Voice/Artifacts/sbv2-rp/2026-09-26-tts-punctuation`):
+
+- Executed `compare_plain.py` in the deployed ONNX environment against the
+  final epoch-200 model. All four control WAVs reproduced the preceding
+  ellipsis-repaired files byte for byte. Both alternatives have zero punctuation
+  phones in every synthesis request; Japanese vowel-length characters remain.
+- Continuous generation makes four requests. Whole-sentence generation makes
+  seven: one for beat one and two each for beats two through four. It never
+  isolates the short `で` opening or splits on each comma. The original old
+  fragmentation route made eleven requests for these same four beats.
+- Whole-sentence joins insert exactly 220, 220 and 280 ms of zero-valued PCM
+  respectively. Samples adjacent to these gaps are at most 33 in absolute
+  int16 units. No extra crossfade or waveform effect was introduced. Both
+  alternatives produced finite nonempty 44.1 kHz WAVs without importing Torch.
+- Single-run warm synthesis totals: control 3.0189 s, continuous without
+  punctuation 2.7934 s, complete sentences with external pauses 2.9951 s.
+  These are one-run observations, not general performance guarantees.
+- `plain.html` puts the fourth beat first and shows all four beats plus full
+  dialogues. The current `index.html` links and embeds the new comparison at
+  the top. Input traces, phone arrays and exact pause locations are recorded
+  in `plain-comparison.json`. The direct generation process exited normally.
+
+Remaining work: choose a production behavior based on listening acceptance.
+This comparison supplies an executable replacement approach but does not prove
+that either alternative eliminates every perceived artifact. Question melody
+and transitions between independently synthesized sentences remain tradeoffs.
+No production source or Startup deployment changed in this evaluation.
+
 ## Follow-up: Comma and question-mark format audit
 
 Status: Complete (2026-09-26). The user confirms the main ellipsis artifact
