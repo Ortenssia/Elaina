@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { ProviderApiField } from "./ProviderApiField";
+import { changeProviderApi, PROVIDER_PRESETS, providerApiInfo } from "../../Service/settings/providerApiTypes";
 import { SettingsNumberField } from "./SettingsNumberField";
 import { settingsInput } from "./SettingsComponents";
 import { listenProviderSetup, sendProviderSetup, providerDraftError, newProviderConfig,
@@ -98,12 +100,22 @@ export default function ProviderSetupWindow() {
       </header>
       <form onSubmit={submit} noValidate className="flex min-h-0 flex-1 flex-col">
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-6">
-          <p className="text-xs leading-relaxed text-[var(--elaina-text-muted)]">填写支持 OpenAI 兼容接口的连接信息，添加后即可在模型列表中选择。</p>
+          <p className="text-xs leading-relaxed text-[var(--elaina-text-muted)]">选择服务预设或接口类型，填写连接信息。添加后即可选择该供应商的模型。</p>
           <fieldset disabled={busy || !!pending.current || added} className="space-y-4 disabled:opacity-70">
+            <label className="block"><span className="mb-2 block text-xs font-semibold">快速填写</span>
+              <select id="provider-preset" aria-label="服务预设" className={settingsInput} value="" onChange={(event) => {
+                const preset = PROVIDER_PRESETS.find((entry) => entry.name === event.target.value);
+                if (!preset) return;
+                if (!name.trim()) setName(preset.name);
+                setConfig({ ...config, api_type: preset.apiType, base_url: preset.baseUrl, api_key: "" });
+              }}><option value="" disabled>选择常用服务（可选）</option>{PROVIDER_PRESETS.map((preset) => <option key={preset.name} value={preset.name}>{preset.name}</option>)}</select>
+              <span className="mt-1.5 block text-[10px] text-[var(--elaina-text-muted)]">预设填写接口类型和地址，切换服务会清空已填密钥。</span>
+            </label>
+            <ProviderApiField id="provider-api-type" value={config.api_type} onChange={(value) => setConfig(changeProviderApi(config, value))} />
             <div><label htmlFor="provider-name" className="mb-2 block text-xs font-semibold">供应商名称</label>
               <input id="provider-name" className={settingsInput} value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：我的模型服务" autoFocus autoComplete="off" /></div>
             <div><label htmlFor="provider-url" className="mb-2 block text-xs font-semibold">接口地址</label>
-              <input id="provider-url" className={settingsInput} type="url" value={config.base_url} onChange={(e) => setConfig({ ...config, base_url: e.target.value })} placeholder="https://api.example.com/v1" spellCheck={false} autoComplete="off" />
+              <input id="provider-url" className={settingsInput} type="url" value={config.base_url} onChange={(e) => setConfig({ ...config, base_url: e.target.value })} placeholder={providerApiInfo(config.api_type).baseUrl || "https://你的资源名.openai.azure.com/openai/v1"} spellCheck={false} autoComplete="off" />
               <p className="mt-1.5 text-[10px] text-[var(--elaina-text-muted)]">填写服务商提供的 Base URL，本地服务也可使用 HTTP 地址。</p></div>
             <div><label htmlFor="provider-key" className="mb-2 block text-xs font-semibold">API 密钥 <span className="font-normal text-[var(--elaina-text-muted)]">· 可选</span></label>
               <div className="flex gap-2"><input id="provider-key" className={settingsInput} type={showKey ? "text" : "password"} value={config.api_key} onChange={(e) => setConfig({ ...config, api_key: e.target.value })} placeholder="无需认证的本地服务可留空" autoComplete="new-password" spellCheck={false} />

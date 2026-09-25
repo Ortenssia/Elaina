@@ -350,7 +350,15 @@ fn score_lore_embeddings(
 }
 
 fn embedding_namespace(client: &OpenAiCompatClient, model: &str) -> String {
-    format!("{}::{model}", client.base_url())
+    if client.api_type() == crate::infra::loader::config::ProviderApiType::OpenaiChat {
+        format!("{}::{model}", client.base_url())
+    } else {
+        format!(
+            "{}::{}::{model}",
+            client.api_type().as_str(),
+            client.base_url()
+        )
+    }
 }
 
 fn local_e5_namespace(model: &str) -> String {

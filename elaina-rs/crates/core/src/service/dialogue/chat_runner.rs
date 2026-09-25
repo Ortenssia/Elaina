@@ -65,6 +65,10 @@ pub fn should_use_streaming_tool_loop(
     required_first_tool.is_none()
         && tools.is_some_and(|schemas| !schemas.is_empty())
         && selected_reason_route(config, model_route).supports_streaming_tools()
+        && config
+            .providers
+            .get(&selected_reason_route(config, model_route).provider)
+            .is_none_or(|provider| provider.api_type.supports_streaming_tools())
 }
 
 /// Decide whether the per-turn tool-call budget is exhausted.
@@ -117,12 +121,17 @@ pub fn tool_result_succeeded(name: &str, tool_result: &str) -> bool {
     if tool_result.trim().is_empty() {
         return false;
     }
-    if tool_result.trim_start().to_ascii_lowercase().starts_with("error executing tool:") {
+    if tool_result
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("error executing tool:")
+    {
         return false;
     }
     if let Ok(payload) = serde_json::from_str::<Value>(tool_result) {
         if payload.get("success").and_then(Value::as_bool) == Some(false)
-            || payload.get("ok").and_then(Value::as_bool) == Some(false) {
+            || payload.get("ok").and_then(Value::as_bool) == Some(false)
+        {
             return false;
         }
     }
@@ -253,9 +262,18 @@ mod tests {
 
     #[test]
     fn explicit_failure_payloads_do_not_count_as_success() {
-        assert!(!tool_result_succeeded("change_avatar_skin", r#"{"success":false,"error":"missing asset"}"#));
-        assert!(!tool_result_succeeded("read_web_page", "Error executing tool: grant required"));
-        assert!(tool_result_succeeded("read_web_page", "An article mentioning Error executing tool: in its body"));
+        assert!(!tool_result_succeeded(
+            "change_avatar_skin",
+            r#"{"success":false,"error":"missing asset"}"#
+        ));
+        assert!(!tool_result_succeeded(
+            "read_web_page",
+            "Error executing tool: grant required"
+        ));
+        assert!(tool_result_succeeded(
+            "read_web_page",
+            "An article mentioning Error executing tool: in its body"
+        ));
     }
 
     fn unused_dispatch(_name: &str, _args: &str) -> BoxFuture<'static, Result<String>> {
@@ -518,5 +536,32 @@ mod tests {
             "web_search",
             "Title: API key error handling\nSummary: A legitimate result snippet."
         ));
+    }
+    #[test]
+    fn native_routes_use_signature_preserving_planning_even_when_streaming_tools_was_enabled() {
+        use crate::infra::loader::config::ProviderApiType as Api;
+        use crate::infra::loader::config::{ProviderConfig, RuntimeConfig};
+        let mut config = RuntimeConfig::default();
+        config.reason_primary.provider = "fixture".into();
+        config.reason_primary.streaming_tools = true;
+        let tools = [serde_json::json!({"type":"function"})];
+        for api in [
+            Api::OpenaiChat,
+            Api::OpenaiResponses,
+            Api::Anthropic,
+            Api::Gemini,
+            Api::Ollama,
+            Api::AzureOpenai,
+        ] {
+            config.providers.insert(
+                "fixture".into(),
+                serde_json::from_value::<ProviderConfig>(serde_json::json!({"api_type":api}))
+                    .unwrap(),
+            );
+            assert_eq!(
+                should_use_streaming_tool_loop(&config, None, Some(&tools), None),
+                api.supports_streaming_tools()
+            );
+        }
     }
 }

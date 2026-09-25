@@ -19,7 +19,7 @@ use std::collections::{BTreeSet, HashMap};
 use crate::infra::loader::config::ProviderConfig;
 
 use crate::infra::providers::model_catalog::{
-    catalog_source_id, CatalogProvider, DEFAULT_REFRESH_TTL_SECS,
+    catalog_source_id_with_api_type, CatalogProvider, DEFAULT_REFRESH_TTL_SECS,
 };
 use crate::interface::command::AppCommand;
 use crate::{AppError, Result};
@@ -72,7 +72,12 @@ impl super::super::AppRuntime {
         let entry = match draft {
             Some(config) => {
                 self.model_catalog
-                    .refresh(&provider, &config.base_url, &config.api_key)
+                    .refresh_with_api_type(
+                        &provider,
+                        &config.base_url,
+                        &config.api_key,
+                        config.api_type,
+                    )
                     .await?
             }
             None => self.refresh_one_provider(&provider).await,
@@ -94,10 +99,11 @@ impl super::super::AppRuntime {
         for chunk in providers.chunks(MAX_PARALLEL_REFRESHES) {
             let mut handles = Vec::new();
             for (provider, config) in chunk {
-                handles.push(self.model_catalog.refresh(
+                handles.push(self.model_catalog.refresh_with_api_type(
                     provider,
                     &config.base_url,
                     &config.api_key,
+                    config.api_type,
                 ));
             }
             let results = futures::future::join_all(handles).await;
@@ -125,10 +131,11 @@ impl super::super::AppRuntime {
                 .unwrap_or_else(|_| CatalogProvider::unavailable(provider));
         };
         self.model_catalog
-            .refresh(
+            .refresh_with_api_type(
                 provider,
                 &provider_config.base_url,
                 &provider_config.api_key,
+                provider_config.api_type,
             )
             .await
             .unwrap_or_else(|error| {
@@ -149,11 +156,12 @@ impl super::super::AppRuntime {
             .map(|value| serde_json::from_value(value.clone()))
             .transpose()?;
         let entry = match config {
-            Some(config) => self.model_catalog.upsert_manual_for_source(
+            Some(config) => self.model_catalog.upsert_manual_with_api_type(
                 provider,
                 model,
                 &config.base_url,
                 &config.api_key,
+                config.api_type,
             )?,
             None => self.model_catalog.upsert_manual(provider, model)?,
         };
@@ -186,14 +194,21 @@ impl super::super::AppRuntime {
         let config = self.current_runtime_config();
         let mut targets = BTreeSet::new();
         for (name, provider) in config.providers.iter() {
-            if provider.base_url.trim().is_empty() || provider.api_key.trim().is_empty() {
+            if provider.base_url.trim().is_empty()
+                || provider.api_type == crate::infra::loader::config::ProviderApiType::AzureOpenai
+            {
                 continue;
             }
             if self
                 .model_catalog
                 .provider(name)
                 .map(|entry| {
-                    entry.source_id != catalog_source_id(&provider.base_url, &provider.api_key)
+                    entry.source_id
+                        != catalog_source_id_with_api_type(
+                            &provider.base_url,
+                            &provider.api_key,
+                            provider.api_type,
+                        )
                 })
                 .unwrap_or(true)
                 || self

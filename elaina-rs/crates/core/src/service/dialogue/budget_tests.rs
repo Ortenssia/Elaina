@@ -66,6 +66,7 @@ async fn ordinary_talk_with_canonical_prompt_and_eighteen_tools_reaches_http() {
         config.providers.insert(
             "fixture".into(),
             ProviderConfig {
+                api_type: Default::default(),
                 base_url: endpoint,
                 api_key: "fixture".into(),
                 timeout_seconds: 5,

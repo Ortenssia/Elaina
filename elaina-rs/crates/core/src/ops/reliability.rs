@@ -79,6 +79,7 @@ pub async fn run(quick: bool) -> Result<Value> {
     config.providers.insert(
         "fixture".into(),
         ProviderConfig {
+            api_type: Default::default(),
             base_url: format!("http://{address}/v1"),
             api_key: "local-fixture-only".into(),
             timeout_seconds: 5,

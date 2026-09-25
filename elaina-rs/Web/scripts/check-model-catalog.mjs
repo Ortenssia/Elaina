@@ -83,6 +83,20 @@ assert.equal(normalizeModelEndpoint("https://example.com?key=secret"), "");
 assert.equal(matchingCatalog(oldEntry, newConnection, { key: connectionKey(newConnection), id: newEntry.source_id }), undefined);
 assert.notEqual(await modelCatalogSourceId(newConnection), await modelCatalogSourceId({ ...newConnection, api_key: "other" }));
 
+// API format participates in identity without invalidating legacy OpenAI catalogs.
+assert.equal(await modelCatalogSourceId(newConnection), await modelCatalogSourceId({ ...newConnection, api_type: "openai_chat" }));
+const { PROVIDER_API_TYPES, changeProviderApi } = pure("src/Service/settings/providerApiTypes.ts");
+const identities = await Promise.all(PROVIDER_API_TYPES.map(({ value }) => modelCatalogSourceId({ ...newConnection, api_type: value })));
+assert.equal(new Set(identities).size, 6);
+const nativeConnection = { ...newConnection, api_type: "anthropic" };
+assert.equal(matchingCatalog(newEntry, nativeConnection, { key: connectionKey(nativeConnection), id: await modelCatalogSourceId(nativeConnection) }), undefined);
+const custom = changeProviderApi(newConnection, "gemini");
+assert.equal(custom.base_url, newConnection.base_url);
+assert.equal(custom.api_key, newConnection.api_key);
+const official = changeProviderApi(config("https://api.openai.com/v1"), "anthropic");
+assert.equal(official.base_url, "https://api.anthropic.com/v1");
+assert.equal(official.api_key, "");
+
 const harness = hookHarness();
 const initialLoad = deferred();
 const calls = [];

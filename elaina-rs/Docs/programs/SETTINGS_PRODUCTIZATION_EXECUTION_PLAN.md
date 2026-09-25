@@ -3136,3 +3136,104 @@ uses last-writer behavior. The verified integrated binary includes concurrent
 workspace changes; this commit stages owned edits only. Two prior manual-save
 help strings were superseded by the user's explicit automatic-save request.
 Commit name: `feat(settings): autosave edits and add a provider child window`.
+
+
+## Selectable provider API protocols (2026-09-25)
+
+Status: implemented and verified on main. Commit: `feat(providers): support selectable model API protocols`.
+
+User request: replace the OpenAI-only provider assumption with selectable mainstream
+API formats, including the independent provider window and existing provider cards.
+
+Scope: add a backward-compatible provider API type, shared protocol definitions in
+the settings UI, and native adapters for OpenAI Chat Completions, Responses,
+Anthropic Messages, Google Gemini, Ollama and Azure OpenAI v1. Preserve automatic
+saving and the current request-budget preflight. Normalize responses into the
+existing agent message contract; preserve native tool/thinking metadata on follow-up
+requests. Use bounded protocol-specific streaming decoders. Model discovery and
+catalog identity must follow the selected protocol. Embeddings must use the native
+endpoint or report unsupported, never silently call an incompatible endpoint.
+
+Compatibility: absent API type means the existing OpenAI Chat format. Do not edit
+live credentials or existing user configurations. Existing manual model IDs remain
+valid; Azure model IDs are deployment names. Keep unrelated concurrent TTS and
+request-time client reload edits intact. No foreground desktop automation or paid
+provider requests are part of acceptance.
+
+Verification: local HTTP protocol fixtures for authentication, request/response
+mapping, images, tool round trips, fragmented streams and provider errors;
+serialization/default tests; model catalog identity and native inventory tests;
+headless provider-form interaction and autosave tests; Web build/boundary gates;
+core tests and Windows Tauri build. Run the exact executable through the hidden
+reliability, settings-window and audio-identity harnesses, then synchronize and
+recheck the repository Startup executable.
+
+Risks: vendors differ in model-specific thinking and parameter support; validate
+against official API references and keep unsupported capabilities explicit. Live
+accounts/provider availability and Azure deployment discovery are not proved by
+local fixtures. Rollback is the isolated protocol commit; old configurations retain
+the OpenAI default.
+
+References: OpenAI Responses streaming and function calling documentation;
+Anthropic Messages API; Google generateContent API; Ollama chat API; Azure OpenAI
+v1 API lifecycle documentation (official vendor sites, checked 2026-09-25).
+
+
+### Implementation and acceptance results
+
+- Added six protocol choices to the independent provider window and existing
+  provider cards, plus twelve editable service presets. API type participates in
+  automatic saving and the shared client factory. An absent type retains the
+  OpenAI Chat default and its existing catalog/embedding cache identity.
+- Native request adapters cover system prompts, images, output limits, thinking
+  controls, authentication, tool schemas/results and response normalization.
+  Responses encrypted reasoning, Claude signed blocks and Gemini thought
+  signatures survive tool follow-up requests. Generated tool IDs remain unique.
+  Native protocols use the complete-message planner even if an old route opted
+  into OpenAI streaming tools; final text still streams from each native API.
+- SSE/NDJSON decoding tolerates byte-sized UTF-8 fragments, bounds retained frames
+  to 1 MiB and rejects provider errors or truncated native streams. Custom API-key
+  headers are not followed through redirects. Legacy scalar embedding requests
+  keep their string input shape; Gemini and Ollama use native embedding APIs.
+- Catalog refresh uses native authentication/endpoints and bounded Claude/Gemini
+  pagination (10-second total deadline, 4 MiB, 2000 models, 40 pages). Switching
+  API type invalidates cached inventories without exposing credentials. Azure v1
+  uses manually supplied deployment names; Claude embeddings and forced Ollama
+  tool selection return explicit unsupported errors.
+- `npm --prefix Web run build`: passed TypeScript, all configured protocol,
+  settings, ownership, platform and media gates, plus Vite production build.
+  Existing Vite dynamic/static-import advisories remain non-blocking.
+- `node Web/scripts/check-provider-setup.mjs`: passed actual form/parent bridge,
+  six API choices, presets, custom endpoint retention, credential clearing on
+  service changes, automatic persistence, cancellation, retry and lost-ack
+  idempotence. The headless screenshot was inspected for layout and theme; this
+  is not a foreground Windows interaction claim.
+- `node Web/scripts/check-settings-budgets.mjs` and the expanded
+  `check-model-catalog.mjs`: passed budget flush/readback, legacy identity,
+  six distinct protocol fingerprints, routing and credential isolation.
+- `cargo test -p elaina-core infra:: --lib --locked --offline` with an isolated
+  local PostgreSQL fixture: 307 passed, one intentionally ignored. The first
+  attempt lacked the fixture database and a new persistence fixture omitted
+  required model routes; both were corrected before the passing run.
+- Final focused core regressions: model clients/protocols 27 passed; dialogue
+  planning 18 passed; semantic retrieval 6 passed/1 ignored; agent runtime 24
+  passed/1 ignored. Ignored tests require live provider/local model resources.
+  HTTP fixtures verify all six actual endpoints/auth formats, real streaming,
+  multi-step tools, native embeddings, paginated catalogs, invalid responses,
+  redirect rejection and config-file loading. No paid provider calls were made.
+- `cargo check --workspace --locked --offline` and
+  `cargo build -p elaina-tauri --locked --offline`: passed on Windows.
+- Frozen build and repository `Startup/elaina-tauri-debug.exe` both passed
+  `--reliability-smoke`, `--settings-window-smoke`, and `--audio-identity-smoke`.
+  Native-window acceptance selected Anthropic in the real production child,
+  verified the submitted `api_type`, masked key, parent ownership and acknowledged
+  close. Both artifacts embedded 8 Web assets and shared SHA-256
+  `7ceb82fa1358d1e030a106be172c650c71b6f6504297af0323000369e3a4f47a`.
+  The owned PostgreSQL fixture was stopped after acceptance.
+
+Remaining limits: live account permissions, provider/model-specific parameter
+support and service availability were not tested. Gemini uses API-key
+GenerateContent, not Vertex IAM; Azure uses OpenAI v1, not legacy dated endpoints.
+These protocol choices do not add ASR/TTS adapters. Existing voice services retain
+their own configuration. Independent TTS, client reload and other concurrent work
+remains unstaged by this update.

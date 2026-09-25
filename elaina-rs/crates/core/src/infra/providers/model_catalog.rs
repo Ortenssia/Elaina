@@ -13,6 +13,8 @@
 //! from hard-coded model-name prefixes. Unknown capability is reported as
 //! `unknown` instead of hiding the model.
 
+use super::openai_compat_client::protocol;
+use crate::infra::loader::config::ProviderApiType;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -313,17 +315,28 @@ impl ModelCatalogStore {
         base_url: &str,
         api_key: &str,
     ) -> Result<CatalogProvider> {
+        self.refresh_with_api_type(provider, base_url, api_key, ProviderApiType::default())
+            .await
+    }
+
+    pub async fn refresh_with_api_type(
+        &self,
+        provider: &str,
+        base_url: &str,
+        api_key: &str,
+        api_type: ProviderApiType,
+    ) -> Result<CatalogProvider> {
         let token = crate::interface::new_protocol_id("model-refresh");
         self.mutate(|snapshot| {
             let entry = snapshot
                 .providers
                 .entry(provider.to_string())
                 .or_insert_with(|| CatalogProvider::empty(""));
-            bind_source(entry, base_url, api_key);
+            bind_source_with_api_type(entry, base_url, api_key, api_type);
             entry.refresh_token = token.clone();
             Ok(())
         })?;
-        let result = fetch_provider_models(base_url, api_key).await;
+        let result = fetch_provider_models_with_api_type(base_url, api_key, api_type).await;
         self.mutate(|snapshot| {
             let entry = snapshot
                 .providers
@@ -382,14 +395,31 @@ impl ModelCatalogStore {
         base_url: &str,
         api_key: &str,
     ) -> Result<CatalogProvider> {
-        self.upsert_manual_scoped(provider, model_id, Some((base_url, api_key)))
+        self.upsert_manual_with_api_type(
+            provider,
+            model_id,
+            base_url,
+            api_key,
+            ProviderApiType::default(),
+        )
+    }
+
+    pub fn upsert_manual_with_api_type(
+        &self,
+        provider: &str,
+        model_id: &str,
+        base_url: &str,
+        api_key: &str,
+        api_type: ProviderApiType,
+    ) -> Result<CatalogProvider> {
+        self.upsert_manual_scoped(provider, model_id, Some((base_url, api_key, api_type)))
     }
 
     fn upsert_manual_scoped(
         &self,
         provider: &str,
         model_id: &str,
-        source: Option<(&str, &str)>,
+        source: Option<(&str, &str, ProviderApiType)>,
     ) -> Result<CatalogProvider> {
         let model_id = model_id.trim().to_string();
         if model_id.is_empty() {
@@ -403,8 +433,8 @@ impl ModelCatalogStore {
                 .providers
                 .entry(provider.to_string())
                 .or_insert_with(|| CatalogProvider::empty(""));
-            if let Some((base_url, api_key)) = source {
-                bind_source(entry, base_url, api_key);
+            if let Some((base_url, api_key, api_type)) = source {
+                bind_source_with_api_type(entry, base_url, api_key, api_type);
             }
             match entry
                 .models
@@ -544,16 +574,34 @@ pub fn normalize_model_endpoint(base_url: &str) -> Result<String> {
 }
 
 pub fn catalog_source_id(base_url: &str, api_key: &str) -> String {
+    catalog_source_id_with_api_type(base_url, api_key, ProviderApiType::default())
+}
+
+pub fn catalog_source_id_with_api_type(
+    base_url: &str,
+    api_key: &str,
+    api_type: ProviderApiType,
+) -> String {
     let endpoint = normalize_model_endpoint(base_url).unwrap_or_default();
-    format!(
-        "{:x}",
-        Sha256::digest(format!("{endpoint}\n{}", api_key.trim()).as_bytes())
-    )
+    let mut identity = format!("{endpoint}\n{}", api_key.trim());
+    if api_type != ProviderApiType::OpenaiChat {
+        identity.push_str(&format!("\n{}", api_type.as_str()));
+    }
+    format!("{:x}", Sha256::digest(identity.as_bytes()))
 }
 
 fn bind_source(entry: &mut CatalogProvider, base_url: &str, api_key: &str) {
+    bind_source_with_api_type(entry, base_url, api_key, ProviderApiType::default());
+}
+
+fn bind_source_with_api_type(
+    entry: &mut CatalogProvider,
+    base_url: &str,
+    api_key: &str,
+    api_type: ProviderApiType,
+) {
     let endpoint = normalize_model_endpoint(base_url).unwrap_or_default();
-    let source_id = catalog_source_id(base_url, api_key);
+    let source_id = catalog_source_id_with_api_type(base_url, api_key, api_type);
     if entry.endpoint != endpoint || entry.source_id != source_id {
         *entry = CatalogProvider::empty(&host_of(&endpoint));
         entry.endpoint = endpoint;
@@ -622,6 +670,14 @@ fn apply_failure(entry: &mut CatalogProvider, error: String) {
 
 /// Fetch `{base_url}/models` and normalize the response.
 pub async fn fetch_provider_models(base_url: &str, api_key: &str) -> Result<Vec<DiscoveredModel>> {
+    fetch_provider_models_with_api_type(base_url, api_key, ProviderApiType::default()).await
+}
+
+pub async fn fetch_provider_models_with_api_type(
+    base_url: &str,
+    api_key: &str,
+    api_type: ProviderApiType,
+) -> Result<Vec<DiscoveredModel>> {
     let trimmed = normalize_model_endpoint(base_url)?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -629,55 +685,132 @@ pub async fn fetch_provider_models(base_url: &str, api_key: &str) -> Result<Vec<
         .build()
         .map_err(|error| AppError::Other(format!("Failed to build HTTP client: {error}")))?;
 
-    let url = format!("{trimmed}/models");
-    let mut request = client.get(&url);
-    if !api_key.trim().is_empty() {
-        request = request.header("Authorization", format!("Bearer {}", api_key.trim()));
-    }
-
-    let mut response = request
-        .send()
-        .await
-        .map_err(|error| AppError::Other(format!("Failed to send request: {error}")))?;
-    if !response.status().is_success() {
-        return Err(AppError::Other(format!(
-            "模型列表请求失败：HTTP {}；{}",
-            response.status(),
-            match response.status().as_u16() {
-                401 | 403 => "请检查该接口对应的 API Key 和访问权限",
-                404 => "请检查 Base URL 的 API 路径（服务可能要求 /v1）",
-                429 => "请求过于频繁，请稍后重试",
-                300..=399 => "接口返回重定向，请直接填写目标 API 地址",
-                _ => "请检查提供商服务状态",
-            }
-        )));
-    }
-    if response
-        .content_length()
-        .is_some_and(|size| size > MAX_CATALOG_BYTES)
-    {
-        return Err(AppError::Other("模型列表响应超过 4 MiB 上限".into()));
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| {
-        AppError::Other(format!("Failed to read model catalog response: {error}"))
-    })? {
-        // Also enforce the limit when Content-Length is absent or inaccurate.
-        if chunk.len() > MAX_CATALOG_BYTES as usize - body.len() {
-            return Err(AppError::Other("模型列表响应超过 4 MiB 上限".into()));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    let data: Value = serde_json::from_slice(&body)
-        .map_err(|error| AppError::Other(format!("Failed to parse JSON: {error}")))?;
-
-    let models = parse_models_payload(&data)?;
-    if data.get("has_more").and_then(Value::as_bool) == Some(true) {
-        return Err(AppError::Other(
-            "接口只返回了部分模型，当前尚不支持此分页协议".into(),
+    if api_type == ProviderApiType::AzureOpenai {
+        return Err(AppError::Unsupported(
+            "Azure 模型路由使用部署名称，请在模型列表中手动添加部署名称".into(),
         ));
     }
-    Ok(models)
+    let endpoint = protocol::base(api_type, &trimmed);
+    let url = format!(
+        "{endpoint}/{}",
+        if api_type == ProviderApiType::Ollama {
+            "api/tags"
+        } else {
+            "models"
+        }
+    );
+    let mut cursor = String::new();
+    let mut models = Vec::new();
+    let mut total_bytes = 0usize;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    for _ in 0..40 {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(AppError::Api("模型列表刷新超时".into()));
+        }
+        let mut request =
+            protocol::authenticate(api_type, client.get(&url).timeout(remaining), api_key);
+        if api_type == ProviderApiType::Gemini {
+            request = request.query(&[("pageSize", "100")]);
+            if !cursor.is_empty() {
+                request = request.query(&[("pageToken", &cursor)]);
+            }
+        } else if api_type == ProviderApiType::Anthropic {
+            request = request.query(&[("limit", "100")]);
+            if !cursor.is_empty() {
+                request = request.query(&[("after_id", &cursor)]);
+            }
+        }
+
+        let mut response = request
+            .send()
+            .await
+            .map_err(|error| AppError::Other(format!("Failed to send request: {error}")))?;
+        if !response.status().is_success() {
+            return Err(AppError::Other(format!(
+                "模型列表请求失败：HTTP {}；{}",
+                response.status(),
+                match response.status().as_u16() {
+                    401 | 403 => "请检查该接口对应的 API Key 和访问权限",
+                    404 => "请检查 Base URL 的 API 路径（服务可能要求 /v1）",
+                    429 => "请求过于频繁，请稍后重试",
+                    300..=399 => "接口返回重定向，请直接填写目标 API 地址",
+                    _ => "请检查提供商服务状态",
+                }
+            )));
+        }
+        if response
+            .content_length()
+            .is_some_and(|size| size > MAX_CATALOG_BYTES)
+        {
+            return Err(AppError::Other("模型列表响应超过 4 MiB 上限".into()));
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|error| {
+            AppError::Other(format!("Failed to read model catalog response: {error}"))
+        })? {
+            // Also enforce the limit when Content-Length is absent or inaccurate.
+            if chunk.len() > MAX_CATALOG_BYTES as usize - total_bytes {
+                return Err(AppError::Other("模型列表响应超过 4 MiB 上限".into()));
+            }
+            total_bytes += chunk.len();
+            body.extend_from_slice(&chunk);
+        }
+        let data: Value = serde_json::from_slice(&body)
+            .map_err(|error| AppError::Other(format!("Failed to parse JSON: {error}")))?;
+
+        let normalized = match api_type {
+            ProviderApiType::Gemini | ProviderApiType::Ollama => {
+                let entries = data["models"]
+                    .as_array()
+                    .ok_or_else(|| AppError::Api("接口未返回 models 列表".into()))?;
+                if entries.iter().any(|entry| !entry.is_object()) {
+                    return Err(AppError::Api("模型列表包含无效条目".into()));
+                }
+                serde_json::json!({"data": entries.iter().map(|entry| {
+                let mut row = entry.clone();
+                row["id"] = if api_type == ProviderApiType::Gemini {
+                    Value::String(entry["name"].as_str().unwrap_or("").trim_start_matches("models/").to_string())
+                } else { entry["name"].clone() };
+                if api_type == ProviderApiType::Gemini {
+                    let methods = entry["supportedGenerationMethods"].as_array();
+                    let mut capabilities = vec![];
+                    // Generation methods do not prove modalities; keep the existing name inference.
+                    if methods.is_some_and(|a| a.iter().any(|m| m == "embedContent" || m == "batchEmbedContents")) { capabilities.push("embedding"); }
+                    row["capabilities"] = serde_json::json!(capabilities);
+                }
+                row
+            }).collect::<Vec<_>>()})
+            }
+            _ => data.clone(),
+        };
+        models.extend(parse_models_payload(&normalized)?);
+        if models.len() > MAX_MODELS_PER_PROVIDER {
+            return Err(AppError::Api("模型列表超过 2000 项上限".into()));
+        }
+        let next = if api_type == ProviderApiType::Gemini {
+            data["nextPageToken"].as_str().unwrap_or("")
+        } else if api_type == ProviderApiType::Anthropic && data["has_more"] == true {
+            data["last_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| AppError::Api("模型分页响应缺少游标".into()))?
+        } else if data["has_more"] == true {
+            return Err(AppError::Other(
+                "接口只返回了部分模型，当前尚不支持此分页协议".into(),
+            ));
+        } else {
+            ""
+        };
+        if next.is_empty() {
+            return Ok(models);
+        }
+        if cursor == next {
+            return Err(AppError::Api("模型分页游标重复".into()));
+        }
+        cursor = next.to_string();
+    }
+    Err(AppError::Api("模型分页超过 40 页上限".into()))
 }
 
 fn parse_models_payload(data: &Value) -> Result<Vec<DiscoveredModel>> {

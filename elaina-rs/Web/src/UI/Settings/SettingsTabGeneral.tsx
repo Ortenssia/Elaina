@@ -1,4 +1,6 @@
 import React from "react";
+import { ProviderApiField } from "./ProviderApiField";
+import { providerApiInfo } from "../../Service/settings/providerApiTypes";
 import { budgetErrors } from "../../Service/settings/budgetSettings";
 import { SettingsBudgetPanel } from "./SettingsBudgetPanel";
 import { ModelRouteSelect } from "./ModelRouteSelect";
@@ -722,11 +724,12 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                       {CATALOG_STATUS_LABEL[status]}
                     </span>
                     <span className="rounded-full border border-blue-300/25 bg-blue-400/10 px-2 py-0.5 text-[10px] font-bold text-blue-200">
-                      OpenAI-compatible
+                      {providerApiInfo(provider.api_type).label}
                     </span>
                   </div>
                 </div>
 
+                <ProviderApiField value={provider.api_type} onChange={(api_type) => onUpdateProvider(name, { api_type })} />
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <label className="min-w-0">
                     <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
@@ -737,7 +740,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                       onChange={(e) => onUpdateProvider(name, { base_url: e.target.value })}
                       className={modelInputClass}
                       placeholder="例如 https://api.deepseek.com 或 http://127.0.0.1:1234/v1"
-                      title="接口地址 Base URL，例如 OpenAI-compatible 服务地址"
+                      title="接口地址 Base URL；接口类型改变后请核对地址"
                     />
                   </label>
                   <label className="min-w-0">

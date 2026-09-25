@@ -86,7 +86,10 @@ export interface ModelRoute {
   streaming_tools?: boolean;
 }
 
+export type ProviderApiType = "openai_chat" | "openai_responses" | "anthropic" | "gemini" | "ollama" | "azure_openai";
+
 export interface ProviderConfig {
+  api_type?: ProviderApiType;
   base_url: string;
   api_key: string;
   timeout_seconds: number;

@@ -11,7 +11,7 @@ export function normalizeModelEndpoint(baseUrl: string): string {
 
 // This key lives only in memory; never log or persist it.
 export const connectionKey = (config?: ProviderConfig) => config
-  ? `${normalizeModelEndpoint(config.base_url)}\n${config.api_key.trim()}` : "";
+  ? `${normalizeModelEndpoint(config.base_url)}\n${config.api_key.trim()}${config.api_type && config.api_type !== "openai_chat" ? `\n${config.api_type}` : ""}` : "";
 
 export async function modelCatalogSourceId(config: ProviderConfig): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(connectionKey(config)));

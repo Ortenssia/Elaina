@@ -1,5 +1,6 @@
 import { listen, emitTo, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ProviderConfig } from "../tts";
+import { PROVIDER_API_TYPES } from "./providerApiTypes";
 import { MAX_BUDGET_INTEGER } from "./budgetSettings";
 
 export const providerSetupEvents = {
@@ -27,15 +28,16 @@ export interface ProviderSetupResult {
 }
 
 export const newProviderConfig = (): ProviderConfig => ({
-  base_url: "", api_key: "", timeout_seconds: 30, max_tokens: 2048, temperature: 0.7,
+  api_type: "openai_chat", base_url: "", api_key: "", timeout_seconds: 30, max_tokens: 2048, temperature: 0.7,
 });
 
 export function providerDraftError(name: string, config: ProviderConfig, context: ProviderSetupContext): string | undefined {
   if (!name.trim()) return "请填写供应商名称。";
   if (context.names.includes(name.trim())) return "该供应商名称已存在，请换一个名称。";
+  if (!PROVIDER_API_TYPES.some((entry) => entry.value === (config.api_type ?? "openai_chat"))) return "请选择支持的接口类型。";
   try {
     const url = new URL(config.base_url.trim());
-    if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password) throw new Error();
+    if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password || url.search || url.hash) throw new Error();
   } catch { return "请填写有效的 HTTP 或 HTTPS 接口地址，密钥请放在单独的输入框中。"; }
   for (const [value, label] of [[config.max_tokens, "最大输出"], [config.timeout_seconds, "等待时间"]] as const) {
     if (!Number.isInteger(value) || value < 1 || value > MAX_BUDGET_INTEGER) return `${label}须为大于 0 的整数。`;

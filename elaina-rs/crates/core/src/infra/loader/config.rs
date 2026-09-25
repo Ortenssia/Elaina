@@ -5,6 +5,9 @@ use std::path::Path;
 use crate::infra::loader::env::env_expand;
 use crate::Result;
 
+mod api_type;
+pub use api_type::ProviderApiType;
+
 mod atomic;
 mod budgets;
 mod document;
@@ -13,6 +16,8 @@ const SETTING_FILE_NAME: &str = "setting.yaml";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderConfig {
+    #[serde(default)]
+    pub api_type: ProviderApiType,
     #[serde(default)]
     pub base_url: String,
     #[serde(default)]

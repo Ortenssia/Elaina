@@ -4,15 +4,19 @@ use futures::{stream, Stream, StreamExt};
 use reqwest::Client as HttpClient;
 use serde_json::{json, Value};
 
-use crate::infra::providers::openai_stream::{ChatStreamEvent, OpenAiSseDecoder};
+use crate::infra::providers::openai_stream::ChatStreamEvent;
 use crate::Result;
 
+pub(crate) mod protocol;
 mod request_budget;
+use crate::infra::loader::config::ProviderApiType;
+use protocol::streaming::Decoder;
 
-/// OpenAI-compatible HTTP client. All AI models accessed via the same API surface.
+/// Shared model client; native wire formats are translated at the HTTP boundary.
 #[derive(Clone)]
 pub struct OpenAiCompatClient {
     client: HttpClient,
+    api_type: ProviderApiType,
     base_url: String,
     api_key: String,
     max_tokens: u32,
@@ -30,18 +34,40 @@ impl OpenAiCompatClient {
         temperature: f64,
     ) -> Self {
         let client = HttpClient::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(timeout_seconds as u64))
             .build()
             .expect("Failed to build HTTP client");
         Self {
             client,
+            api_type: ProviderApiType::default(),
             base_url: base_url.trim_end_matches('/').to_string(),
-            api_key,
+            api_key: api_key.trim().to_string(),
             max_tokens,
             temperature,
             context_window_tokens: None,
             reserved_output_tokens: 0,
         }
+    }
+
+    pub fn with_api_type(mut self, api_type: ProviderApiType) -> Self {
+        self.api_type = api_type;
+        self
+    }
+
+    pub fn api_type(&self) -> ProviderApiType {
+        self.api_type
+    }
+
+    async fn send_chat(&self, body: Value, operation: &str) -> Result<reqwest::Response> {
+        let body = self.prepare_chat_body(body).await?;
+        let (endpoint, body) = protocol::request(self.api_type, &self.base_url, &body)?;
+        let response =
+            protocol::authenticate(self.api_type, self.client.post(endpoint), &self.api_key)
+                .json(&body)
+                .send()
+                .await?;
+        self.response_or_provider_error(response, operation).await
     }
 
     pub fn with_context_budget(
@@ -85,10 +111,6 @@ impl OpenAiCompatClient {
         })
         .await
         .map_err(|error| crate::AppError::Other(error.to_string()))?
-    }
-
-    fn endpoint(&self) -> String {
-        format!("{}/chat/completions", self.base_url)
     }
 
     async fn response_or_provider_error(
@@ -148,16 +170,8 @@ impl OpenAiCompatClient {
             "temperature": self.temperature,
         });
         apply_thinking_mode(&mut body, thinking_mode);
-        let body = self.prepare_chat_body(body).await?;
-        let resp = self
-            .client
-            .post(self.endpoint())
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .json(&body)
-            .send()
-            .await?;
-        let resp = self.response_or_provider_error(resp, "Chat").await?;
-        let data: Value = resp.json().await?;
+        let resp = self.send_chat(body, "Chat").await?;
+        let data = protocol::response(self.api_type, resp.json().await?)?;
         Ok(extract_text(&data))
     }
 
@@ -230,17 +244,9 @@ impl OpenAiCompatClient {
         }
         apply_thinking_mode(&mut body, thinking_mode);
 
-        let body = self.prepare_chat_body(body).await?;
-        let resp = self
-            .client
-            .post(self.endpoint())
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .json(&body)
-            .send()
-            .await?;
-        let resp = self.response_or_provider_error(resp, "Agent chat").await?;
-
-        Ok(resp.json().await?)
+        let resp = self.send_chat(body, "Agent chat").await?;
+        let data = protocol::response(self.api_type, resp.json().await?)?;
+        Ok(data)
     }
 
     // ── Streaming chat ─────────────────────────────────────────
@@ -309,21 +315,17 @@ impl OpenAiCompatClient {
         }
         apply_thinking_mode(&mut body, thinking_mode);
 
-        let body = self.prepare_chat_body(body).await?;
-        let resp = self
-            .client
-            .post(self.endpoint())
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()?;
+        if tools.is_some_and(|tools| !tools.is_empty()) && !self.api_type.supports_streaming_tools()
+        {
+            return Err(crate::AppError::Unsupported("Native API tool calls use the complete-message planner to preserve provider signatures".into()));
+        }
+        let resp = self.send_chat(body, "Streaming chat").await?;
 
         let source = Box::pin(resp.bytes_stream());
         let stream = stream::unfold(
             (
                 source,
-                OpenAiSseDecoder::default(),
+                Decoder::new(self.api_type),
                 VecDeque::<Result<ChatStreamEvent>>::new(),
                 false,
             ),
@@ -401,73 +403,51 @@ impl OpenAiCompatClient {
             "temperature": 0.2,
         });
 
-        let body = self.prepare_chat_body(body).await?;
-        let resp = self
-            .client
-            .post(self.endpoint())
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .json(&body)
-            .send()
-            .await?;
-        let resp = self.response_or_provider_error(resp, "Vision").await?;
-        let data: Value = resp.json().await?;
+        let resp = self.send_chat(body, "Vision").await?;
+        let data = protocol::response(self.api_type, resp.json().await?)?;
         Ok(extract_text(&data))
     }
 
     // ── Embeddings ─────────────────────────────────────────────
 
     pub async fn embeddings(&self, model: &str, input: &str) -> Result<Vec<f32>> {
-        let endpoint = format!("{}/embeddings", self.base_url);
-        let body = json!({
-            "model": model,
-            "input": input,
-        });
-        let resp = self
-            .client
-            .post(&endpoint)
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()?;
-        let data: Value = resp.json().await?;
-
-        let embedding_val = &data["data"][0]["embedding"];
-        if let Some(arr) = embedding_val.as_array() {
-            let vec: Vec<f32> = arr
-                .iter()
-                .filter_map(|v| v.as_f64().map(|f| f as f32))
-                .collect();
-            Ok(vec)
-        } else {
-            Err(crate::AppError::Api(format!(
-                "Failed to parse embedding from response: {:?}",
-                data
-            )))
+        if matches!(
+            self.api_type,
+            ProviderApiType::Gemini | ProviderApiType::Ollama | ProviderApiType::Anthropic
+        ) {
+            return Ok(self.embeddings_batch(model, &[input]).await?.remove(0));
         }
+        let (endpoint, mut body) =
+            protocol::embeddings_request(self.api_type, &self.base_url, model, &[input])?;
+        // Preserve the scalar request shape used by existing compatible services.
+        body["input"] = json!(input);
+        let response =
+            protocol::authenticate(self.api_type, self.client.post(endpoint), &self.api_key)
+                .json(&body)
+                .send()
+                .await?;
+        let response = self
+            .response_or_provider_error(response, "Embeddings")
+            .await?;
+        Ok(parse_embeddings_batch_response(&response.json().await?, 1)?.remove(0))
     }
 
-    /// Embed multiple inputs in a single OpenAI-compatible request. Returns
-    /// one vector per input, in the same order (results are re-ordered by the
-    /// response `index` field defensively).
+    /// Embed inputs using the selected API, retaining strict ordering checks.
     pub async fn embeddings_batch(&self, model: &str, inputs: &[&str]) -> Result<Vec<Vec<f32>>> {
         if inputs.is_empty() {
             return Ok(Vec::new());
         }
-        let endpoint = format!("{}/embeddings", self.base_url);
-        let body = json!({
-            "model": model,
-            "input": inputs,
-        });
-        let resp = self
-            .client
-            .post(&endpoint)
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()?;
-        let data: Value = resp.json().await?;
+        let (endpoint, body) =
+            protocol::embeddings_request(self.api_type, &self.base_url, model, inputs)?;
+        let response =
+            protocol::authenticate(self.api_type, self.client.post(endpoint), &self.api_key)
+                .json(&body)
+                .send()
+                .await?;
+        let response = self
+            .response_or_provider_error(response, "Embeddings")
+            .await?;
+        let data = protocol::embeddings_response(self.api_type, response.json().await?)?;
         parse_embeddings_batch_response(&data, inputs.len())
     }
 

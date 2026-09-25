@@ -105,6 +105,7 @@ mod tests {
         config.providers.insert(
             "budget-fixture".into(),
             ProviderConfig {
+                api_type: Default::default(),
                 base_url: String::new(),
                 api_key: String::new(),
                 timeout_seconds: 60,

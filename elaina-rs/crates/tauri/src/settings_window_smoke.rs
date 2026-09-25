@@ -49,6 +49,11 @@ pub(crate) fn run() -> i32 {
                             element.dispatchEvent(new Event('input', { bubbles:true }));
                             await new Promise(resolve => setTimeout(resolve, 30));
                           };
+                          const apiType = document.getElementById('provider-api-type');
+                          if (!apiType || apiType.options.length !== 6) return;
+                          apiType.value = 'anthropic';
+                          apiType.dispatchEvent(new Event('change', { bubbles:true }));
+                          await new Promise(resolve => setTimeout(resolve, 30));
                           await input('provider-name', 'NativeFixture');
                           await input('provider-url', 'http://127.0.0.1:12345/v1');
                           await input('provider-key', 'fixture-only');
@@ -70,6 +75,7 @@ pub(crate) fn run() -> i32 {
                     && value["config"]["base_url"] == "http://127.0.0.1:12345/v1"
                     && value["config"]["api_key"] == "fixture-only"
                     && value["config"]["max_tokens"] == 2048
+                    && value["config"]["api_type"] == "anthropic"
                     && ui_proof.load(Ordering::SeqCst);
                 valid_submission.store(valid, Ordering::SeqCst);
                 let _ = handle.emit_to("provider_setup", "provider-setup-result", serde_json::json!({ "request":value["request"] }));
