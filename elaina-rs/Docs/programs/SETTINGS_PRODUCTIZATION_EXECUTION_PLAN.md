@@ -3858,3 +3858,95 @@ recovery. The shared build includes unrelated existing workspace work; the commi
 stages only this loading/readiness/desktop-layout change and its planning record.
 
 Commit: `fix(companion): verify engine readiness and unlock desktop layout`.
+
+## Consistent bilingual capability presentation (2026-09-26)
+
+Status: complete; plan recorded before code changes, verified and synced to Startup.
+
+Scope: make all capabilities in Magic Tools follow the existing System Volume
+row: Chinese primary name, readable English secondary name, Chinese description
+and muted English description. Cover all built-in capabilities and the plugin
+permission list. Preserve stable capability IDs, profile switches and grants.
+
+Affected surfaces: SettingsTabExtensions and a shared capability presentation
+catalog. This is a UI presentation change; backend descriptors and security
+contracts remain authoritative and unchanged.
+
+Path/OS compatibility check: no filesystem or platform behavior is added. Copy
+continues to state actual platform constraints, including Windows system volume.
+Unknown third-party capabilities retain their original names/descriptions and use
+an explicit Chinese fallback when no Chinese presentation metadata is available.
+
+Implementation steps: centralize existing translations, fill missing built-in
+translations from their actual descriptors, and apply the same rendering hierarchy
+to both lists. Use human-readable English names instead of snake_case IDs; keep
+IDs independently copyable. Correct inaccurate existing descriptions while
+preserving the control behavior.
+
+Verification: full Windows frontend production build and its included gates;
+background rendering of the actual settings component with built-in and plugin
+fixtures, including long text and profile/grant controls. This small copy/layout
+change needs no new permanent test suite.
+
+Real-run plan: exercise the production component in headless Edge, inspect an
+output screenshot, and run the rebuilt debug artifact's existing windowless smoke.
+Do not launch foreground desktop automation or call external models.
+
+Startup sync plan: after the frontend build and Windows debug rebuild, verify the
+exact artifact and sync only repository Startup/elaina-tauri-debug.exe, comparing
+hashes. Preserve the release executable and running user processes.
+
+Rollback/follow-up risks: third-party descriptions may lack translations; label
+that honestly instead of pretending to translate unknown behavior. Existing
+shared-workspace changes must remain unstaged by this commit.
+
+Changed: extracted one UI-only presentation catalog with 41 bilingual entries
+(including the existing interactive-voice alias), covering built-in descriptors and
+coding-agent capabilities. Both the capability catalog and plugin grant list now
+share the same Chinese/English hierarchy, selectable IDs and wrapping behavior.
+Corrected World-artifact and avatar-skin descriptions; unknown plugin copy retains
+its original text and explicitly identifies missing translations. Added a coding
+category and retained unfamiliar categories previously omitted by the sorter.
+Profile switches expose accessible bilingual names and checked state.
+
+Verified: Windows `npm run build` passed TypeScript, all included repository gates
+and Vite. Descriptor inventory comparison found no missing production literal
+capability IDs (remaining IDs belonged to test fixtures). A temporary executable
+fixture rendered the real SettingsTabExtensions component and production CSS in
+headless Edge: 41 built-in presentations plus four plugin cases, unfamiliar
+categories, English-only/Chinese-only/empty plugin copy, long unbroken text at a
+660-pixel pane, profile toggles retaining exact IDs, grant/revoke source and target
+payloads, and zero browser exceptions all passed. Screenshots were inspected.
+No permanent implementation-mirroring tests were added.
+
+Real-run result: `cargo build -p elaina-tauri` passed on Windows. The exact rebuilt
+`target/debug/elaina-tauri.exe --reliability-smoke` exited zero with `ok: true`,
+eight embedded assets, governed settings reads and 12 deterministic loopback HTTP
+requests. No foreground window, external model request or live plugin call was
+needed. Evidence is under repository `temp/capability-bilingual/`: result.json,
+capabilities-bilingual.png, plugins-narrow.png, build logs, debug-smoke.log and
+startup-sync.json. The fixture script remains local and ignored.
+
+Startup sync result: copied the verified executable to repository
+`Startup/elaina-tauri-debug.exe`; source and target SHA-256 match:
+`63772b28c23bdc57227f5193feba57180c724b3f0b27052993a0cd44fad4c685`. Release and running processes remain untouched.
+
+Problems encountered: CodeGraph tools were unavailable; local source reads were
+the fallback. The supplied Windows clipboard image was readable through its WSL
+path. The first headless fixture blocked a remote font import; the fixture now
+uses local fonts. The long-plugin case revealed an implicit grid minimum-width
+overflow, fixed by allowing the plugin row to shrink. An initial build command
+used the repository root instead of Web; the final build used Web and passed.
+The hash helper required streaming SHA-256 for the installed Python version.
+Existing Rust unused-import and Vite chunk-size warnings did not fail checks.
+
+Remaining risks/follow-up: third-party capabilities without translations display
+an explicit fallback. Headless acceptance uses controlled profile/plugin IPC and
+a solid backdrop; native desktop transparency, foreground ergonomics and live
+provider behavior were not evaluated. The executable includes the current shared
+workspace; the commit contains only this UI change and its own planning section.
+Commit: fix(settings): unify bilingual capability presentation.
+
+Inspection note: the category sorter also omits registered coding and unfamiliar
+plugin categories entirely. Keep known categories ordered and retain unknown
+categories so every registered capability receives the bilingual presentation.

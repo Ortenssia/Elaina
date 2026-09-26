@@ -1,6 +1,7 @@
 import React from "react";
 import type { AgentProfile, CapabilityDescriptor, ProviderDescriptor, SecurityGrant } from "../../Service/commandBus";
 import { commandBus } from "../../Service/commandBus";
+import { getCapabilityPresentation, type CapabilityPresentation } from "./capabilityPresentation";
 interface McpEndpoint {
   id: string;
   label: string;
@@ -37,123 +38,6 @@ const pluginSourceFor = (capability: CapabilityDescriptor) => {
 
 // ── Capability metadata helpers ──────────────────────────────────────────
 
-const CAPABILITY_BILINGUAL_MAP: Record<string, { nameZh: string; nameEn: string; descZh: string; descEn: string }> = {
-  "capability.write_world_artifact": {
-    nameZh: "写入世界产物",
-    nameEn: "Write World Artifact",
-    descZh: "在本地目录创建或更新由 Elaina 创作的记忆与行为产物（如随笔、草稿等）。",
-    descEn: "Writes or updates Elaina-created action and memory artifacts under Characters/Elaina/World/Artifacts."
-  },
-  "capability.list_world_artifacts": {
-    nameZh: "列出世界产物",
-    nameEn: "List World Artifacts",
-    descZh: "检索并列出本地目录中所有已保存的 Elaina 行为或世界产物列表。",
-    descEn: "Lists Elaina-created action artifacts under Characters/Elaina/World/Artifacts."
-  },
-  "capability.read_world_artifact": {
-    nameZh: "读取世界产物",
-    nameEn: "Read World Artifact",
-    descZh: "根据相对路径读取单个已保存的 Elaina 行为与记忆产物内容。",
-    descEn: "Reads one Elaina-created artifact from Characters/Elaina/World/Artifacts by relative path."
-  },
-  "capability.search_world_artifacts": {
-    nameZh: "检索世界产物",
-    nameEn: "Search World Artifacts",
-    descZh: "按关键词快速搜索本地保存的 Elaina 行为与世界产物。",
-    descEn: "Searches Elaina-created World artifacts by keyword under Characters/Elaina/World/Artifacts."
-  },
-  "capability.manage_todos": {
-    nameZh: "待办事项管理",
-    nameEn: "Manage TODOs",
-    descZh: "管理并同步本地的 Markdown 待办事项清单（增删改查及勾选任务）。",
-    descEn: "Manages Elaina's local Markdown TODO checklist file under Characters/Elaina/World/TODO.md."
-  },
-  "capability.web_search": {
-    nameZh: "互联网搜索",
-    nameEn: "Web Search",
-    descZh: "通过配置的搜索引擎检索最新的网络资讯，扩展知识时效性。",
-    descEn: "Searches the web using the configured search backend to get current information."
-  },
-  "capability.read_web_page": {
-    nameZh: "读取网页内容",
-    nameEn: "Read Web Page",
-    descZh: "获取公开网页的纯文本内容，过滤多余元素（不执行 JS 脚本）。",
-    descEn: "Reads a public web page through a lightweight reader without executing JavaScript."
-  },
-  "capability.extract_web_links": {
-    nameZh: "提取网页链接",
-    nameEn: "Extract Web Links",
-    descZh: "从指定网页中提取超链接列表，用于网络爬行或深度检索。",
-    descEn: "Extracts public links from a page without executing JavaScript."
-  },
-  "capability.clip_web_page_to_world": {
-    nameZh: "网页剪藏",
-    nameEn: "Clip Web Page to World",
-    descZh: "剪藏指定网页的文本，并作为网络碎片记录保存到本地世界产物中。",
-    descEn: "Saves the extracted text of a web page as a web clip under Characters/Elaina/World/Artifacts."
-  },
-  "capability.open_elaina_browser": {
-    nameZh: "打开 Elaina 观测镜",
-    nameEn: "Open Elaina Browser",
-    descZh: "在数据隔离的专属 WebView 窗口中打开网页，防止与主浏览器混淆。",
-    descEn: "Opens a public URL in Elaina's dedicated isolated browser window."
-  },
-  "capability.close_elaina_browser": {
-    nameZh: "关闭 Elaina 观测镜",
-    nameEn: "Close Elaina Browser",
-    descZh: "关闭当前处于开启状态的 Elaina 观测镜窗口。",
-    descEn: "Closes Elaina's dedicated browser window if it is open."
-  },
-  "capability.clear_browser_page_cache": {
-    nameZh: "清理页面缓存",
-    nameEn: "Clear Page Cache",
-    descZh: "清理 Elaina 网络检索时留下的文本缓存，释放本地磁盘空间。",
-    descEn: "Clears Elaina's lightweight web page text cache under page_cache folder."
-  },
-  "capability.read_file": {
-    nameZh: "读取受控文件",
-    nameEn: "Read Controlled File",
-    descZh: "读取处于安全授权白名单范围内的项目源文件、配置文件或文档。",
-    descEn: "Reads a text file under an approved project source/config/docs/test area."
-  },
-  "capability.set_system_volume": {
-    nameZh: "系统音量调节",
-    nameEn: "Set System Volume",
-    descZh: "调节 Windows 操作系统主扬声器的输出音量大小（0 - 100）。",
-    descEn: "Sets the Windows system speaker volume percentage (0 to 100)."
-  },
-  "capability.change_avatar_skin": {
-    nameZh: "更换看板服装",
-    nameEn: "Change Dress & Skin",
-    descZh: "动态切换 Elaina 桌面看板娘的衣服打扮或 Live2D 视觉皮肤款式。",
-    descEn: "Changes Elaina's desktop avatar clothing or visual Live2D skin dynamically."
-  },
-  "capability.speech_recognition": {
-    nameZh: "语音识别 (ASR)",
-    nameEn: "Speech Recognition (ASR)",
-    descZh: "将人声录音转录为纯文本，实现人声麦克风输入对话。",
-    descEn: "Transcribes input speech audio into text for voice dialogue input."
-  },
-  "capability.speech_synthesis": {
-    nameZh: "语音合成 (TTS)",
-    nameEn: "Speech Synthesis (TTS)",
-    descZh: "将文字转换为 Elaina 的逼真语音音频播放，支持多种发音模型。",
-    descEn: "Synthesizes speech audio from text for realistic character voice playback."
-  },
-  "capability.interactive_voice": {
-    nameZh: "看板娘互动语音",
-    nameEn: "Interactive Voice Resolution",
-    descZh: "解析并匹配看板娘特定点击交互区域所触发的预制语音音频资源。",
-    descEn: "Resolves pre-recorded voice assets for specific desktop mascot interactions."
-  },
-  "capability.interactive_voice_lookup": {
-    nameZh: "看板娘互动语音",
-    nameEn: "Interactive Voice Resolution",
-    descZh: "解析并匹配看板娘特定点击交互区域所触发的预制语音音频资源。",
-    descEn: "Resolves pre-recorded voice assets for specific desktop mascot interactions."
-  }
-};
-
 const UI_CATEGORIES: Record<string, { label: string; icon: string }> = {
   knowledge: { label: "知识与记忆", icon: "📚" },
   web: { label: "网络观测", icon: "🌐" },
@@ -162,6 +46,8 @@ const UI_CATEGORIES: Record<string, { label: string; icon: string }> = {
   vision: { label: "视觉与媒体", icon: "👁️" },
   renderer: { label: "渲染效果", icon: "✨" },
   system: { label: "本地系统", icon: "⚙️" },
+  coding: { label: "编程协作", icon: "💻" },
+  unknown: { label: "其他能力", icon: "📋" },
   plugin: { label: "插件能力", icon: "🔌" },
 };
 
@@ -218,13 +104,39 @@ function groupCapabilitiesByCategory(
     groups.get(cat)!.push(cap);
   }
   // Sort groups by predefined category order
-  const order = ["knowledge", "web", "world", "voice", "vision", "renderer", "system", "plugin", "unknown"];
+  const order = ["knowledge", "web", "world", "voice", "vision", "renderer", "system", "coding", "plugin", "unknown"];
   const sorted = new Map<string, CapabilityDescriptor[]>();
   for (const key of order) {
     if (groups.has(key)) sorted.set(key, groups.get(key)!);
   }
+  for (const [key, caps] of groups) {
+    if (!sorted.has(key)) sorted.set(key, caps);
+  }
   return sorted;
 }
+
+const CapabilityDetails: React.FC<{
+  capabilityId: string;
+  presentation: CapabilityPresentation;
+  children?: React.ReactNode;
+}> = ({ capabilityId, presentation, children }) => (
+  <div className="min-w-0 flex flex-col gap-1 break-words">
+    <div className="flex items-center gap-2 flex-wrap">
+      <span lang="zh-CN" className="font-bold text-xs text-zinc-100">{presentation.nameZh}</span>
+      <span lang="en" className="max-w-full break-words text-[10px] text-zinc-400 font-mono">({presentation.nameEn})</span>
+      {children}
+    </div>
+    <div className="break-all text-[9px] text-zinc-500 font-mono tracking-wider select-all cursor-pointer hover:text-purple-300 transition-colors" title="点击选择 ID">
+      {capabilityId}
+    </div>
+    <div lang="zh-CN" className="text-[10.5px] text-zinc-300 leading-relaxed mt-1">
+      {presentation.descZh}
+    </div>
+    <div lang="en" className="text-[9.5px] text-zinc-500 leading-normal font-sans italic">
+      {presentation.descEn}
+    </div>
+  </div>
+);
 
 export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
   providers,
@@ -368,16 +280,10 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                       : false;
                     const isPlugin = !!pluginSourceFor(cap);
                     
-                    // Fetch bilingual details if available; otherwise format gracefully
-                    const bilingual = CAPABILITY_BILINGUAL_MAP[cap.id] || {
-                      nameZh: cap.name || cap.id.replace(/^capability\./, ""),
-                      nameEn: cap.id.replace(/^capability\./, ""),
-                      descZh: cap.description || "",
-                      descEn: ""
-                    };
+                    const bilingual = getCapabilityPresentation(cap);
 
                     return (
-                      <div key={cap.id} className="grid grid-cols-[auto_1fr_auto] gap-4 items-start px-3.5 py-3 hover:bg-white/[0.02] transition-colors duration-150">
+                      <div key={cap.id} className="grid grid-cols-[auto_minmax(0,1fr)] gap-4 items-start px-3.5 py-3 hover:bg-white/[0.02] transition-colors duration-150">
                         {/* Custom Toggle Switch instead of default checkbox */}
                         {selectedProfile && !isPlugin ? (
                           <button
@@ -388,6 +294,9 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                                 ? "bg-purple-600/90 shadow-[0_0_8px_rgba(147,51,234,0.45)]" 
                                 : "bg-black/40 border-[var(--elaina-border-glass)]"
                             }`}
+                            role="switch"
+                            aria-checked={checked}
+                            aria-label={`${bilingual.nameZh} (${bilingual.nameEn})`}
                             title={checked ? "点击禁用能力" : "点击启用能力"}
                           >
                             <span
@@ -400,38 +309,17 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                           <span className="w-9" />
                         )}
 
-                        <div className="min-w-0 flex flex-col gap-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-bold text-xs text-zinc-100">{bilingual.nameZh}</span>
-                            <span className="text-[10px] text-zinc-400 font-mono">({bilingual.nameEn})</span>
-                            {sensitivityBadge(cap.extra?.sensitivity)}
-                            {agentUsableBadge(!!cap.extra?.agent_usable)}
-                            {grantBadge(!!cap.extra?.requires_grant)}
-                            {execModelBadge(cap.extra?.execution_model)}
-                          </div>
-                          
-                          {/* Copyable mono capability ID */}
-                          <div className="text-[9px] text-zinc-500 font-mono tracking-wider select-all cursor-pointer hover:text-purple-300 transition-colors" title="点击选择并复制 ID">
-                            {cap.id}
-                          </div>
-
-                          {/* Bilingual Description */}
-                          <div className="text-[10.5px] text-zinc-300 leading-relaxed mt-1">
-                            {bilingual.descZh}
-                          </div>
-                          {bilingual.descEn && (
-                            <div className="text-[9.5px] text-zinc-500 leading-normal font-sans italic">
-                              {bilingual.descEn}
-                            </div>
+                        <CapabilityDetails capabilityId={cap.id} presentation={bilingual}>
+                          {sensitivityBadge(cap.extra?.sensitivity)}
+                          {agentUsableBadge(!!cap.extra?.agent_usable)}
+                          {grantBadge(!!cap.extra?.requires_grant)}
+                          {execModelBadge(cap.extra?.execution_model)}
+                          {isPlugin && (
+                            <span className="max-w-full break-all px-1.5 py-0.5 rounded bg-purple-500/15 border border-purple-500/20 text-purple-200 text-[9px] font-mono select-none">
+                              {pluginSourceFor(cap)}
+                            </span>
                           )}
-                        </div>
-
-                        {/* Plugin source indicator */}
-                        {isPlugin && (
-                          <span className="px-1.5 py-0.5 rounded bg-purple-500/15 border border-purple-500/20 text-purple-200 text-[9px] font-mono select-none">
-                            {pluginSourceFor(cap)}
-                          </span>
-                        )}
+                        </CapabilityDetails>
                       </div>
                     );
                   })}
@@ -662,25 +550,21 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
             const source = pluginSourceFor(capability);
             const grant = grants.find((item) => item.source === source && item.target === capability.id && item.allowed);
             return (
-              <div key={`${source}:${capability.id}`} className="flex items-center justify-between gap-3 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] p-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs text-purple-200 truncate">{capability.id}</span>
-                    <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-100 text-[10px]">{source}</span>
-                  </div>
-                  <div className="text-[11px] text-[var(--elaina-text-muted)] truncate">{capability.description || capability.name}</div>
-                </div>
+              <div key={`${source}:${capability.id}`} className="min-w-0 flex items-center justify-between gap-3 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] p-2">
+                <CapabilityDetails capabilityId={capability.id} presentation={getCapabilityPresentation(capability)}>
+                  <span className="max-w-full break-all px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-100 text-[10px]">{source}</span>
+                </CapabilityDetails>
                 {grant ? (
                   <button
                     onClick={() => onRevoke(source, capability.id)}
-                    className="px-3 py-1.5 rounded-lg bg-red-600/80 hover:bg-red-500 text-white text-xs font-bold"
+                    className="shrink-0 px-3 py-1.5 rounded-lg bg-red-600/80 hover:bg-red-500 text-white text-xs font-bold"
                   >
                     撤销授权
                   </button>
                 ) : (
                   <button
                     onClick={() => onGrant(source, capability.id, "User approved plugin capability from extensions panel")}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 text-white text-xs font-bold"
+                    className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 text-white text-xs font-bold"
                   >
                     授权调用
                   </button>
