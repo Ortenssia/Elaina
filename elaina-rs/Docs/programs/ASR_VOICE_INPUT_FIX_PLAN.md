@@ -204,3 +204,142 @@ Remaining risks/follow-up:
 Commit:
 
 - Planned commit subject: `fix: route voice input through asr transcript`.
+
+## 2026-09-26: Voice-input and companion regression repair
+
+Status: Completed. Reopened and repaired the reported regressions.
+
+Scope and evidence:
+
+- The screenshot's ASR failure is a hard-coded non-DashScope rejection before
+  any network request. Implement the configured provider protocol, preserving
+  the selected model, credentials, endpoint and timeout. Support Gemini native
+  audio and compatible audio input/transcription as appropriate; do not silently
+  substitute models or claim every text model supports audio.
+- Remove the duplicate recording-start system notice while retaining the
+  existing recording badge and companion response.
+- Restore the startup avatar in small windows. Keep the central quick-entry
+  star and a non-scrolling layout; avoid clipping the opening quote mid-line.
+- Prioritize the new layout-entry freeze report. Reproduce native resize/DPI
+  transitions in a hidden real Tauri/WebView window, inspect coordinate and
+  pending-operation behavior, and repair the identified issue. Keep character
+  alpha hit testing and layout-only zoom. Add bounded transition failure recovery.
+
+Affected surfaces: companion desktop geometry and entry state, loading UI,
+voice input hook, ASR provider dispatch/parser, focused browser/provider tests,
+and a Debug-only hidden native layout harness where required.
+
+Compatibility and security: use existing Tauri abstractions for geometry and
+configured provider protocols for audio. Derive fixture/evidence paths from
+runtime inputs. Never print keys or send private user recordings in tests.
+Use synthetic fixture audio for authorized live route checks if credentials
+and provider support are available. Keep unsupported protocol errors explicit.
+
+Verification: targeted loopback HTTP ASR request/response tests, production UI
+browser fixtures, hidden real Tauri geometry/event-loop acceptance, full Web
+build, workspace check and Debug app build. Keep native-vs-mocked evidence
+separate. Preserve unrelated local edits using a new baseline before staging.
+
+Startup sync: deploy only the final verified Debug executable into repository
+Startup with SHA-256 comparison and recoverable rename; do not kill the user's
+running app or change Release. Update this record with results and commit names.
+
+Risks: a UI timeout does not cancel an outstanding native mutation; avoid
+claiming rollback until native state is known. Provider audio capabilities and
+wire protocols differ even for models with similar names. Provider errors must
+retain actionable status without exposing request credentials or raw audio.
+
+Additional scope before implementation: recover previously persisted off-screen
+widgets and scene positions against the settled visible viewport at startup,
+after display changes and when locking layout. Preserve valid positions, persist
+repairs, and verify a remount. Do not constrain individual layout dragging to
+the old normal-window rectangle. The native fixture must verify its actual
+private Windows desktop identity, not rely on an environment assertion alone.
+
+Native diagnosis extends the coordinate contract: the actual WebView CSS pixel
+ratio can remain 1.5 while the window monitor scale is 2.0. Send an optional
+validated CSS pixel ratio with renderer hit-region updates and use the client
+origin for pointer conversion; retain native-scale fallback for older clients.
+Verify conversion and visible monitor rectangles, including nonrectangular
+virtual-desktop gaps.
+
+### Repair results
+
+Changed:
+
+- Restored the loading avatar at compact sizes, removed quote height clipping,
+  and removed the duplicate recording-start system notice. Central-star entry
+  and the non-scrolling startup presentation remain covered by browser checks.
+- Corrected physical outer/client origins across DPI boundaries, reconciled
+  settled resize events, and used the WebView's actual CSS pixel ratio when
+  rebasing the scene and converting pointer coordinates. Native monitor scale
+  was 2.0 while WebView DPR remained 1.5; the old hit-test conversion could
+  therefore make visible controls unclickable.
+- Recovered ordinary persisted off-screen offsets, including an off-screen
+  whole-scene position, at startup, resize and layout lock. Repairs preserve
+  placements fully covered by real monitor rectangles and avoid desktop gaps.
+  Native transitions are serialized, native geometry convergence is bounded,
+  and a delayed request produces a visible status without pretending to cancel
+  an outstanding native operation.
+- Added Gemini native inline audio, compatible input_audio chat requests and
+  dedicated multipart transcription requests. Preserve configured model and
+  timeout, redact provider errors, and exclude Gemini thought parts from text.
+
+Verified:
+
+- Full Web build and existing build gates passed. Headless production-component
+  loading fixtures passed at three window sizes, checking visible loaded avatar,
+  no scrolling, central-star entry, readiness and cleanup. Companion browser
+  fixture passed character alpha input, layout-only zoom, desktop expansion,
+  gesture cancellation, Escape, persistence and native-rejection scenarios.
+- Workspace cargo check passed. Six ASR loopback/parser tests passed, covering
+  native Gemini auth/model/payload, compatible audio, binary multipart framing,
+  actionable redacted errors, disabled routes and metadata-safe extraction.
+- The hidden real-Tauri fixture ran on a verified private Windows desktop,
+  without switching the user's desktop. Two real monitors (2560x1600 at 200%,
+  2560x1440 at 150%, left monitor origin -2560) reproduced the client-origin
+  mismatch. The fixed fixture expanded to 5120x1600 physical pixels, entered
+  and saved layout, retained event-loop responsiveness, recovered corrupted
+  offsets/scene position inside actual monitors and preserved repairs on remount.
+- A synthetic local SAPI WAV (no user recording) was sent through the actual
+  configured Ortensia endpoint. Selected gpt-6-luna-xhigh reached upstream but
+  returned HTTP 500 wrapping upstream 400: Audio input is not available.
+- A separate in-memory probe of catalog-listed gemini-3-flash-preview through
+  the same endpoint succeeded in 7.46 seconds: Hello Elena. This is a speech
+  recognition test. The synthetic source said Elaina; this spelling variation
+  is retained as a quality observation. Saved ASR settings were not changed.
+
+Evidence: Data/Runtime/input-layout-repair-20260926/ (ignored local artifacts).
+Final verification and deployment:
+
+- Final Web production build and companion regression replay passed. Three
+  native pointer-capture tests passed, including mixed-DPI CSS conversion;
+  six ASR tests passed and the manual live-provider test is ignored by default.
+- Final Debug app build passed. Replayed the complete private-desktop layout
+  and corrupt-layout recovery fixture against both target/debug/elaina-tauri.exe
+  and the exact deployed Startup/elaina-tauri-debug.exe; both returned passed.
+- Startup SHA-256 matches the built executable:
+  1250590e7f354fbc2110b9da9b9cc0ab5be9a3755a24b7772c404d891bc86337.
+  Previous Debug executable retained as
+  Startup/elaina-tauri-debug.pre-input-repair-20260926-193616.exe.
+  Release and saved model configuration were not changed; no user process was
+  terminated. Deployment metadata and test logs are in the evidence directory.
+- Build includes the existing workspace state. The commit stages only this
+  repair's changes using a pre-edit baseline and preserves unrelated edits.
+
+Problems encountered: adding reqwest multipart pulled an uncached dependency
+and encountered a Windows TLS registry-fetch failure. The repair instead uses
+an explicit binary multipart body covered by a loopback framing test, with no
+Cargo dependency/lock changes. The native harness scaffold handled Escape as
+window-close; native acceptance uses Save, while Escape remains covered in the
+companion browser fixture. Existing unrelated compiler warnings and a WebView
+cleanup warning remain; builds and owned native processes exited successfully.
+
+Remaining limits: synthetic provider audio does not certify microphone capture
+or general transcription quality. Gemini native transport has loopback coverage;
+the live successful route is compatible chat audio. Private-desktop native tests
+exercise production UI components/native geometry with fixture character data,
+not a foreground full conversation. Unsupported provider protocols remain
+explicitly rejected; native mutation cancellation is not claimed.
+
+Commit: `fix: recover companion layout and restore voice input`.

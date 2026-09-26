@@ -10,6 +10,7 @@ interface RenderObjectSnapshot {
   zIndex: number;
   bounds: Bounds | null;
   hitRegions: HitRegion[];
+  pixelRatio: number;
 }
 
 const coordinators = new Map<
@@ -25,6 +26,7 @@ const snapshotKey = (snapshot: RenderObjectSnapshot) =>
     snapshot.zIndex,
     snapshot.bounds,
     snapshot.hitRegions,
+    snapshot.pixelRatio,
   ]);
 
 const coordinatorFor = (objectId: string) => {
@@ -43,6 +45,7 @@ const coordinatorFor = (objectId: string) => {
         snapshot.zIndex,
         snapshot.bounds,
         snapshot.hitRegions,
+        snapshot.pixelRatio,
       ),
     onError: (error) => {
       console.error(`Failed to sync render object ${objectId}:`, error);
@@ -69,6 +72,7 @@ export function syncRenderObject(
       zIndex,
       bounds,
       hitRegions,
+      pixelRatio: globalThis.devicePixelRatio || 1,
     });
   } catch (error) {
     console.error(`Failed to sync render object ${objectId}:`, error);

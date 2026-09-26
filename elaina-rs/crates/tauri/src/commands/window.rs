@@ -178,6 +178,14 @@ pub async fn dispatch_window_command(
                 .unwrap_or_default();
 
             let state_guard = app.state::<ManagedAppState>();
+            if let Some(ratio) = command.payload.get("css_pixel_ratio")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|ratio| ratio.is_finite() && (0.25..=8.0).contains(ratio))
+            {
+                if let Ok(mut state) = state_guard.lock() {
+                    state.webview_css_pixel_ratio = Some(ratio);
+                }
+            }
             let app_ctx = {
                 match state_guard.lock() {
                     Ok(s) => match &s.app_context {

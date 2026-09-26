@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { desktopGeometryChanging, expandToDesktop, rebaseDesktopScene } from "../Service/desktopLayout";
+import { desktopGeometryChanging, expandToDesktop, rebaseDesktopScene, layoutVisibleAreas } from "../Service/desktopLayout";
 import MascotCanvas from "../components/MascotCanvas";
 import CameraPreview from "./CameraPreview";
 import WindowControls from "./WindowControls";
@@ -365,6 +365,7 @@ export default function CompanionStage(props: CompanionStageProps) {
 
   const [isLayoutEditable, setIsLayoutEditable] = useState(false);
   const [layoutPreparing, setLayoutPreparing] = useState(false);
+  const layoutTransition = useRef(false);
   const [layoutNotice, setLayoutNotice] = useState("");
   const [sceneLayout, setSceneLayout] = useState(loadSceneLayout);
   const { offsets: layoutOffsets, zoom: sceneScale, position: scenePosition } = sceneLayout;
@@ -435,7 +436,11 @@ export default function CompanionStage(props: CompanionStageProps) {
     };
 
     window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
+    window.addEventListener("elaina-desktop-geometry-settled", handleResize);
+    return () => {
+      window.removeEventListener("resize", handleResize);
+      window.removeEventListener("elaina-desktop-geometry-settled", handleResize);
+    };
   }, []);
 
   const baseRects = useMemo(() => {
@@ -448,8 +453,8 @@ export default function CompanionStage(props: CompanionStageProps) {
 
   const visibleOffsets = layoutOffsets;
   const clampPosition = (position: number, available: number, extent: number) => {
-    const end = available - extent - 8;
-    return Math.min(Math.max(position, Math.min(8, end)), Math.max(8, end));
+    const end = Math.max(8, available - extent - 8);
+    return Math.min(Math.max(position, 8), end);
   };
   const clampOffset = (id: string, offset: LayoutOffset, layout: typeof sceneLayout): LayoutOffset => {
     const rect = baseRects[id];
@@ -457,36 +462,70 @@ export default function CompanionStage(props: CompanionStageProps) {
     const originX = viewportSize.width * (1 - zoom) + layout.position.x;
     const originY = viewportSize.height * (1 - zoom) + layout.position.y;
     const ownScale = normalizeLayoutScale(offset.scale);
-    return normalizeLayoutOffset({
-      ...offset,
-      x: (clampPosition(originX + (rect.left + offset.x) * zoom, viewportSize.width, rect.width * ownScale * zoom) - originX) / zoom - rect.left,
-      y: (clampPosition(originY + (rect.top + offset.y) * zoom, viewportSize.height, rect.height * ownScale * zoom) - originY) / zoom - rect.top,
+    const x = originX + (rect.left + offset.x) * zoom;
+    const y = originY + (rect.top + offset.y) * zoom;
+    const width = rect.width * ownScale * zoom, height = rect.height * ownScale * zoom;
+    const areas = layoutVisibleAreas(viewportSize.width, viewportSize.height);
+    // Subtract the monitor rectangles from the widget: no uncovered piece means
+    // a valid placement, including a widget spanning adjacent displays.
+    let uncovered = [{ x, y, width, height }];
+    for (const area of areas) uncovered = uncovered.flatMap(piece => {
+      const left = Math.max(piece.x, area.x), top = Math.max(piece.y, area.y);
+      const right = Math.min(piece.x + piece.width, area.x + area.width), bottom = Math.min(piece.y + piece.height, area.y + area.height);
+      if (right <= left || bottom <= top) return [piece];
+      return [
+        { x: piece.x, y: piece.y, width: piece.width, height: top - piece.y },
+        { x: piece.x, y: bottom, width: piece.width, height: piece.y + piece.height - bottom },
+        { x: piece.x, y: top, width: left - piece.x, height: bottom - top },
+        { x: right, y: top, width: piece.x + piece.width - right, height: bottom - top },
+      ].filter(p => p.width > .5 && p.height > .5);
+    });
+    if (!uncovered.length) return offset;
+    const candidates = areas.map(area => ({
+      x: area.x + clampPosition(x - area.x, area.width, width),
+      y: area.y + clampPosition(y - area.y, area.height, height),
+      fits: width <= area.width && height <= area.height,
+    }));
+    const fitting = candidates.filter(candidate => candidate.fits);
+    const target = (fitting.length ? fitting : candidates).sort((a, b) =>
+      Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))[0];
+    return normalizeLayoutOffset({ ...offset,
+      x: (target.x - originX) / zoom - rect.left,
+      y: (target.y - originY) / zoom - rect.top,
     });
   };
 
-  const lastLayoutViewport = useRef<{ width: number; height: number } | null>((() => {
-    try { return JSON.parse(localStorage.getItem("elaina_layout_viewport") ?? "null"); }
-    catch { return null; }
-  })());
-  // Desktop transitions rebase the whole scene. Do not clamp widgets during
-  // resize; only recover clearly corrupt offsets on a stable viewport.
+  // Recover persisted layouts only on a settled surface, never during free
+  // layout dragging or the intermediate native unmaximize/resize steps.
   useEffect(() => {
-    const previous = lastLayoutViewport.current;
-    const changed = previous?.width !== viewportSize.width || previous?.height !== viewportSize.height;
-    lastLayoutViewport.current = viewportSize;
-    try { localStorage.setItem("elaina_layout_viewport", JSON.stringify(viewportSize)); } catch { /* Optional local preference. */ }
-    setSceneLayout(prev => {
-      const far = Math.max(viewportSize.width, viewportSize.height) * 4;
-      if (changed || !Object.values(prev.offsets).some(offset => Math.abs(offset.x) > far || Math.abs(offset.y) > far)) return prev;
-      const offsets = { ...prev.offsets };
-      for (const id of Object.keys(baseRects)) {
-        const before = offsets[id] ?? { x: 0, y: 0 };
-        const after = clampOffset(id, before, prev);
-        if (Math.abs(before.x - after.x) > .01 || Math.abs(before.y - after.y) > .01) offsets[id] = after;
-      }
-      return JSON.stringify(offsets) === JSON.stringify(prev.offsets) ? prev : { ...prev, offsets };
-    });
-  }, [viewportSize.width, viewportSize.height]);
+    if (isLayoutEditable || layoutPreparing || desktopGeometryChanging()) return;
+    const timer = window.setTimeout(() => {
+      if (desktopGeometryChanging()) return;
+      try { localStorage.setItem("elaina_layout_viewport", JSON.stringify(viewportSize)); } catch { /* Optional preference. */ }
+      setSceneLayout(prev => {
+        const areas = layoutVisibleAreas(viewportSize.width, viewportSize.height);
+        const anyVisible = Object.entries(baseRects).some(([id, rect]) => {
+          const offset = prev.offsets[id] ?? { x: 0, y: 0 };
+          const x = viewportSize.width * (1 - prev.zoom) + prev.position.x + (rect.left + offset.x) * prev.zoom;
+          const y = viewportSize.height * (1 - prev.zoom) + prev.position.y + (rect.top + offset.y) * prev.zoom;
+          return areas.some(area => x < area.x + area.width && x + rect.width * prev.zoom > area.x
+            && y < area.y + area.height && y + rect.height * prev.zoom > area.y);
+        });
+        // Recover a wholly lost scene as a group, preserving separation instead
+        // of stacking every widget at the nearest screen corner.
+        const layout = !anyVisible && (prev.position.x || prev.position.y)
+          ? { ...prev, position: { x: 0, y: 0 } } : prev;
+        const offsets = { ...layout.offsets };
+        for (const id of Object.keys(baseRects)) {
+          const before = offsets[id] ?? { x: 0, y: 0 };
+          const after = clampOffset(id, before, layout);
+          if (Math.abs(before.x - after.x) > .01 || Math.abs(before.y - after.y) > .01) offsets[id] = after;
+        }
+        return layout === prev && JSON.stringify(offsets) === JSON.stringify(prev.offsets) ? prev : { ...layout, offsets };
+      });
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [viewportSize.width, viewportSize.height, isLayoutEditable, layoutPreparing]);
 
   const handleOffsetChange = (id: string, offset: LayoutOffset) => {
     setSceneLayout(prev => ({
@@ -507,18 +546,25 @@ export default function CompanionStage(props: CompanionStageProps) {
     });
   };
   const enterLayout = async () => {
-    if (layoutPreparing) return;
+    if (layoutTransition.current || desktopGeometryChanging()) return;
+    layoutTransition.current = true;
     setLayoutPreparing(true);
+    let delayed = false;
+    const deadline = window.setTimeout(() => {
+      delayed = true;
+      setLayoutPreparing(false);
+      setLayoutNotice("桌面范围调整仍在等待系统响应，当前操作尚未完成。");
+    }, 8000);
     setLayoutNotice("");
     try {
       const { before, after } = await expandToDesktop();
       setSceneLayout(prev => ({ ...prev, ...rebaseDesktopScene(before, after, prev.position, prev.zoom) }));
       setViewportSize({ width: after.width, height: after.height });
-      setIsLayoutEditable(true);
-      showZoomControls();
+      if (!delayed) { setIsLayoutEditable(true); showZoomControls(); }
+      else setLayoutNotice("桌面范围已调整完成，可以再次进入布局模式。");
     } catch (error) {
-      setLayoutNotice(`无法扩展到整个桌面，已保留当前窗口：${String(error)}`);
-    } finally { setLayoutPreparing(false); }
+      setLayoutNotice(`无法扩展到整个桌面：${String(error)}`);
+    } finally { window.clearTimeout(deadline); layoutTransition.current = false; setLayoutPreparing(false); }
   };
   useEffect(() => {
     if (!isLayoutEditable) return;
@@ -554,6 +600,9 @@ export default function CompanionStage(props: CompanionStageProps) {
     if (!isLayoutEditable) return;
     setSceneLayout({ offsets: {}, zoom: 1, position: { x: 0, y: 0 } });
   };
+
+  const controlArea = layoutVisibleAreas(viewportSize.width, viewportSize.height)
+    .reduce((right, area) => area.x + area.width > right.x + right.width ? area : right);
 
   const getCameraRegions = useCallback(() => {
     if (!cameraPreviewRef.current) return [];
@@ -594,7 +643,7 @@ export default function CompanionStage(props: CompanionStageProps) {
         </InteractiveSurface>
       )}
       {isLayoutEditable && !mascotOnlyCapture && (
-        <InteractiveSurface regionId="companion_layout_controls" data-no-drag className="fixed top-4 right-4 z-[10000] flex flex-wrap items-center gap-2 pointer-events-auto rounded-full bg-slate-950/90 p-1">
+        <InteractiveSurface regionId="companion_layout_controls" data-no-drag style={{ top: controlArea.y + 16, right: Math.max(16, viewportSize.width - controlArea.x - controlArea.width + 16) }} className="fixed top-4 right-4 z-[10000] flex flex-wrap items-center gap-2 pointer-events-auto rounded-full bg-slate-950/90 p-1">
           <button
             onClick={handleResetLayout}
             className="px-4 py-2 bg-zinc-800/90 hover:bg-zinc-700/90 backdrop-blur-md border border-white/10 text-white text-xs font-bold rounded-full shadow-xl transition-all cursor-pointer hover:scale-105 active:scale-95"

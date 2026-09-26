@@ -73,6 +73,7 @@ export function useFreeWindowSize() {
       } finally {
         if (!disposed) {
           window.addEventListener("resize", save);
+          window.addEventListener("elaina-desktop-geometry-settled", save);
           listening = true;
           setIsWindowReady(true);
         }
@@ -82,7 +83,10 @@ export function useFreeWindowSize() {
     return () => {
       disposed = true;
       window.clearTimeout(timer);
-      if (listening) window.removeEventListener("resize", save);
+      if (listening) {
+        window.removeEventListener("resize", save);
+        window.removeEventListener("elaina-desktop-geometry-settled", save);
+      }
     };
   }, []);
   return { isDesktop, isWindowReady };

@@ -106,6 +106,11 @@ mod reliability_smoke;
 
 fn main() {
     #[cfg(all(debug_assertions, target_os = "windows"))]
+    if std::env::args().any(|arg| arg == "--companion-layout-smoke") {
+        std::process::exit(elaina_tauri::run_companion_layout_smoke());
+    }
+
+    #[cfg(all(debug_assertions, target_os = "windows"))]
     if std::env::args().any(|arg| arg == "--shortcut-smoke") {
         std::process::exit(elaina_tauri::run_shortcut_smoke());
     }

@@ -8,7 +8,8 @@ use crate::interface::{
     ObjectMetadata, ObjectType,
 };
 use crate::Result;
-use base64::Engine;
+#[path = "asr_provider.rs"]
+mod provider;
 
 pub struct AsrService {
     metadata: ObjectMetadata,
@@ -109,21 +110,8 @@ impl AsrService {
             crate::AppError::Config(format!("ASR provider {} is not configured", route.provider))
         })?;
 
-        if provider.base_url.contains("dashscope.aliyuncs.com") {
-            return transcribe_dashscope(
-                bytes,
-                ext,
-                &provider.base_url,
-                &provider.api_key,
-                &route.model,
-                provider.model_timeout_seconds(&route.model),
-            )
-            .await;
-        }
-
-        Err(crate::AppError::Api(
-            "OpenAI-compatible multipart ASR is not enabled in this Rust build; configure a DashScope MultimodelAPI route for voice dialogue.".into(),
-        ))
+        let data = provider::transcribe(bytes, ext, provider, &route.model).await?;
+        Ok(extract_text(&data).trim().to_string())
     }
 }
 
@@ -146,63 +134,18 @@ fn pcm_to_wav(pcm: &[u8], sample_rate: u32) -> Vec<u8> {
     out
 }
 
-async fn transcribe_dashscope(
-    bytes: &[u8],
-    ext: &str,
-    base_url: &str,
-    api_key: &str,
-    model_name: &str,
-    timeout_seconds: u32,
-) -> Result<String> {
-    let api_url = if base_url.contains("/compatible-mode") {
-        format!(
-            "{}/api/v1/services/aigc/multimodal-generation/generation",
-            base_url
-                .split("/compatible-mode")
-                .next()
-                .unwrap_or("https://dashscope.aliyuncs.com")
-        )
-    } else {
-        "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
-            .into()
-    };
-    let model = if model_name.to_lowercase().contains("omni") {
-        "qwen3-asr-flash"
-    } else {
-        model_name
-    };
-    let audio = format!(
-        "data:audio/{};base64,{}",
-        ext.trim_start_matches('.'),
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    );
-    let body = serde_json::json!({
-        "model": model,
-        "input": {
-            "messages": [{
-                "role": "user",
-                "content": [{ "audio": audio }]
-            }]
-        }
-    });
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(u64::from(timeout_seconds)))
-        .build()?;
-    let data: serde_json::Value = client
-        .post(api_url)
-        .bearer_auth(api_key)
-        .json(&body)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-
-    Ok(extract_text(&data).trim().to_string())
-}
-
 fn extract_text(value: &serde_json::Value) -> String {
+    if let Some(parts) = value
+        .pointer("/candidates/0/content/parts")
+        .and_then(Value::as_array)
+    {
+        return parts
+            .iter()
+            .filter(|part| part["thought"] != true)
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("");
+    }
     // 1. If it's a string, return it.
     if let Some(s) = value.as_str() {
         return s.to_string();
@@ -321,6 +264,30 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    #[ignore = "Requires explicit live config and synthetic audio paths"]
+    async fn live_configured_asr_fixture() {
+        let directory =
+            std::env::var("ELAINA_ASR_LIVE_CONFIG_DIR").expect("explicit config directory");
+        let audio = std::env::var("ELAINA_ASR_LIVE_AUDIO").expect("synthetic fixture audio path");
+        let mut config =
+            crate::infra::loader::config::load_runtime_config(std::path::Path::new(&directory))
+                .unwrap();
+        // Optional diagnostic probe; never writes the user's route configuration.
+        if let Ok(model) = std::env::var("ELAINA_ASR_LIVE_MODEL") {
+            config.asr_primary.model = model;
+        }
+        let model = config.asr_primary.model.clone();
+        let result = AsrService::new(config).transcribe_file(&audio).await;
+        match result {
+            Ok(text) => {
+                println!("ASR_LIVE_RESULT model={model} transcript={text}");
+                assert!(!text.trim().is_empty());
+            }
+            Err(error) => panic!("ASR_LIVE_RESULT model={model} error={error}"),
+        }
+    }
+
     #[test]
     fn test_extract_text_dashscope_multimodal() {
         let response = json!({
@@ -345,7 +312,6 @@ mod tests {
 
         assert_eq!(extract_text(&response), "你好，这是一段测试音频。");
     }
-
 }
 
 impl AppObject for AsrService {

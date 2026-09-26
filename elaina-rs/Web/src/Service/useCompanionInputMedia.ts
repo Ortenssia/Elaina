@@ -328,7 +328,6 @@ export const useCompanionInputMedia = ({
       setStatusText("recording");
       setMediaBusy(false);
       armSilenceAutoStop(stream);
-      showSystemNotice("我在听。说完会自动发送，也可以再点一次立即发送。", 5000);
     } catch (err) {
       micActiveRef.current = false;
       setMicActive(false);

@@ -68,6 +68,8 @@ const stage=()=>current.loadingSteps.find(s=>s.id==='tts');
 const reachable=element=>{assert(element,'Missing control');const r=element.getBoundingClientRect();assert(r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight,'Control outside viewport');const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);assert(element===hit||element.contains(hit),'Control is covered');};
 const fits=()=>{
  const content=document.querySelector('[data-loading-content]');
+ const avatar=document.querySelector('.loading-avatar');reachable(avatar);assert(getComputedStyle(avatar).display!=='none'&&avatar.getBoundingClientRect().height>=32,'Startup avatar hidden');
+ const avatarImage=avatar.querySelector('img');assert(avatarImage?.complete&&avatarImage.naturalWidth>0,'Startup avatar image failed');
  assert(content.scrollHeight<=content.clientHeight+1,'Loading content needs scrolling');
  assert(getComputedStyle(content).overflowY!=='auto','Loading page has a scrollable entry panel');
  for(const el of [skip(),document.querySelector('[role="progressbar"]'),document.querySelector('.loading-progress [role="status"]')])reachable(el);

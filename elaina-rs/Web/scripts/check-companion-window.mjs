@@ -36,6 +36,7 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
  invoke:async(name,args)=>{
   if(name==='plugin:event|listen')return ++id;
   if(name==='plugin:event|unlisten'||name==='plugin:window|set_always_on_top')return;
+  if(name==='plugin:window|outer_position')return {x:native.x,y:native.y};
   if(name==='plugin:window|inner_position')return {x:native.x,y:native.y};
   if(name==='plugin:window|inner_size')return {width:native.width,height:native.height};
   if(name==='plugin:window|scale_factor')return native.scale;
@@ -112,7 +113,7 @@ const layout=()=>document.querySelector('button[title^="微调UI布局"]');
  close(mascot().getBoundingClientRect().left,beforeDrag.left-900,'layout character drag clamped to old window');close(bubble.getBoundingClientRect().left,bubbleBefore.left,'layout character drag moved bubble');assert(clicks===1,'layout gesture triggered dialogue');
  const edit=bubble.querySelector('[data-no-drag]'),br=bubble.getBoundingClientRect();pointer(edit,'pointerdown',br.left+10,br.top+10);pointer(edit,'pointermove',30,40);pointer(edit,'pointerup',30,40);await pause(40);close(bubble.getBoundingClientRect().left,20,'bubble cannot reach desktop edge');
  const cancel=point(),saved=JSON.stringify(localStorage.getItem('elaina_layout_offsets'));pointer(cancel.c,'pointerdown',cancel.x,cancel.y);pointer(cancel.c,'pointercancel',cancel.x,cancel.y);pointer(cancel.c,'pointermove',cancel.x+100,cancel.y);pointer(cancel.c,'pointerup',cancel.x+100,cancel.y);await pause(40);assert(JSON.stringify(localStorage.getItem('elaina_layout_offsets'))===saved,'cancelled drag moved layout');
- window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await pause(50);assert(!slider()&&!document.querySelector('[data-native-interactive="companion_layout_controls"]'),'Escape did not lock zoom');
+ window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await pause(350);assert(!slider()&&!document.querySelector('[data-native-interactive="companion_layout_controls"]'),'Escape did not lock zoom');
  const z=zoom();const locked=point();wheel(locked.c,locked.x,locked.y);await pause(50);assert(zoom()===z,'locked layout still zooms');
  const persisted=localStorage.getItem('elaina_layout_offsets');remount();await pause(600);assert(localStorage.getItem('elaina_layout_offsets')===persisted&&zoom()===z&&!slider(),'reload lost layout/lock');
  const rebase=rebaseDesktopScene({x:200,y:100,width:850,height:650,scale:2},{x:-1920,y:-200,width:2560,height:933.333,scale:1.5},{x:-40,y:10},.5);

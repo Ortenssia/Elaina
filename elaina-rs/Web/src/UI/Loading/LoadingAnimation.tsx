@@ -54,7 +54,7 @@ export const LoadingStyles: React.FC = () => {
     <style>{`
       .loading-composition > * { flex-shrink: 0; }
       .loading-avatar { width: clamp(36px, 9vh, 64px) !important; height: clamp(36px, 9vh, 64px) !important; margin-bottom: 12px !important; }
-      .loading-quote { padding: 10px 20px !important; margin-bottom: 12px !important; max-height: 88px; overflow: hidden; }
+      .loading-quote { padding: 10px 20px !important; margin-bottom: 12px !important; max-height: none; }
       .loading-star-orbit { width: clamp(72px, 18vh, 116px) !important; height: clamp(72px, 18vh, 116px) !important; }
       .loading-star-orbit svg { max-width: 100%; max-height: 100%; pointer-events: none; }
       [data-skip-engine-loading]:focus-visible { outline: 2px solid #e8d5ff; outline-offset: 4px; }
@@ -63,11 +63,15 @@ export const LoadingStyles: React.FC = () => {
       .loading-dev-steps { max-height: 120px; overflow: hidden; }
       .loading-dev-console { height: 48px !important; overflow: hidden !important; }
       @media (max-height: 650px) {
-        .loading-avatar, .loading-dev-steps { display: none !important; }
+        .loading-dev-steps { display: none !important; }
+        .loading-avatar { width: 48px !important; height: 48px !important; margin-bottom: 8px !important; }
+        .loading-quote { font-size: 12px !important; line-height: 1.5 !important; max-width: 520px !important; }
       }
       @media (max-height: 520px) {
         .loading-quote, .loading-dev-console { display: none !important; }
         .loading-composition { gap: 0; }
+        .loading-avatar { width: 36px !important; height: 36px !important; margin-bottom: 4px !important; }
+        .loading-star-orbit { width: 64px !important; height: 64px !important; margin-bottom: 2px !important; }
       }
       @keyframes ls-spin { to { transform: rotate(360deg); } }
       @keyframes ls-float {

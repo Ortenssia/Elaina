@@ -2291,6 +2291,7 @@ export const commandBus = {
     zIndex: number,
     bounds: Bounds | null,
     hitRegions: HitRegion[],
+    pixelRatio = globalThis.devicePixelRatio || 1,
   ) =>
     dispatchProtocolCommand("window.main", "window_click_through_update", {
       object_id: objectId,
@@ -2298,6 +2299,7 @@ export const commandBus = {
       z_index: zIndex,
       bounds,
       hit_regions: hitRegions,
+      css_pixel_ratio: pixelRatio,
     }).then(() => undefined),
 
   listCharacters: () =>

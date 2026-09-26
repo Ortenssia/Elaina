@@ -28,6 +28,7 @@ pub struct AppState {
     pub event_bus: EventBus,
     pub window_manager: Option<Arc<window_manager::WindowManager>>,
     pub last_pointer_position: Option<(i32, i32)>,
+    pub webview_css_pixel_ratio: Option<f64>,
     pub last_user_activity_at: std::time::Instant,
     pub low_memory_sleeping: bool,
 }
@@ -765,6 +766,7 @@ pub fn run() {
             event_bus: forward_bus,
             window_manager: None,
             last_pointer_position: None,
+            webview_css_pixel_ratio: None,
             last_user_activity_at: std::time::Instant::now(),
             low_memory_sleeping: false,
         }))
@@ -929,18 +931,17 @@ pub fn run() {
                                             }
                                         }
 
-                                        let pos = match window.outer_position() {
+                                        let pos = match window.inner_position() {
                                             Ok(p) => p,
                                             Err(_) => continue,
                                         };
-                                        let size = match window.outer_size() {
+                                        let size = match window.inner_size() {
                                             Ok(s) => s,
                                             Err(_) => continue,
                                         };
-                                        let scale_factor = match window.scale_factor() {
-                                            Ok(sf) => sf,
-                                            Err(_) => continue,
-                                        };
+                                        let reported_scale = app_handle_for_loop.state::<ManagedAppState>()
+                                            .lock().ok().and_then(|s| s.webview_css_pixel_ratio);
+                                        let scale_factor = reported_scale.or_else(|| window.scale_factor().ok()).unwrap_or(1.0);
 
                                         let inside = cx >= pos.x
                                             && cx <= pos.x + size.width as i32
@@ -948,12 +949,7 @@ pub fn run() {
                                             && cy <= pos.y + size.height as i32;
                                         let mut hit = false;
                                         if inside {
-                                            let local_x = (cx - pos.x) as f64 / scale_factor;
-                                            let local_y = (cy - pos.y) as f64 / scale_factor;
-                                            let point = elaina_core::interface::renderer::Point {
-                                                x: local_x,
-                                                y: local_y,
-                                            };
+                                            let point = pointer_capture::css_pointer((cx, cy), (pos.x, pos.y), scale_factor);
 
                                             let app_ctx = {
                                                 if let Ok(s) =
@@ -1162,3 +1158,8 @@ pub fn run_settings_window_smoke() -> i32 {
 
 #[cfg(all(debug_assertions, target_os = "windows"))]
 pub fn run_shortcut_smoke() -> i32 { companion_shortcuts::smoke() }
+
+#[cfg(all(debug_assertions, target_os = "windows"))]
+mod companion_layout_smoke;
+#[cfg(all(debug_assertions, target_os = "windows"))]
+pub fn run_companion_layout_smoke() -> i32 { companion_layout_smoke::run() }
