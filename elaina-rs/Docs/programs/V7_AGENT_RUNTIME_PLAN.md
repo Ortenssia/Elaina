@@ -3182,3 +3182,41 @@ Step 2 implementation and verification:
 - Commit: `feat(coding-agent): expose governed session preparation`.
 - Final executable rerun after adding persisted principal attribution: all 3
   prepare/approval regressions passed (step2-prepare-executable.log).
+
+### Implementation step 3: shared interpretation and RAG authority
+
+Status: in progress. Scope: one trusted Companion interpretation policy shared
+by native streaming and the established planner; scoped RAG remains reference
+only. Add diagnostic events for semantic fallback without changing ranking,
+thresholds, queries or persistence. RP keeps its independent no-tools contract.
+Affected surfaces: dialogue prompt_contract, memory context_builder and prompt
+transport regressions. Compatibility: no new output record, no classifier HTTP
+request, no frontend or persisted protocol migration. Verification: dialogue and
+memory executable tests, protocol gate, Debug build and Startup hash sync.
+Real-run: existing mock-provider harness verifies both streamed calls and prompt
+transport; live paraphrase accuracy is measured in step 5. Rollback: revert the
+policy alone without restoring keyword routing or expanding profile permissions.
+Commit: `feat(dialogue): unify contextual request interpretation`.
+
+Step 3 result:
+- Added shared trusted interpretation guidance for conversation, explanation,
+  quotation, negation, symptoms, clarification and compound actions. Native
+  Function Calling remains the only execution protocol; no classification
+  record or extra provider round trip was added. RP retains no-tools authority.
+- Existing original-input retrieval, scope filters, budgets and keyword fallback
+  are reused. Semantic fallback now records mode/reason; reference data cannot
+  authorize operations, supply approval or override the current request.
+- Windows Debug build passed; dialogue executable suite 48 passed; streaming
+  mock-provider suite 2 passed (1 live compatibility probe left for step 5).
+  Protocol boundary passed. Memory executable suite 20 passed, 2 opt-in tests
+  ignored. The first memory run lacked ELAINA_DATABASE_URL; rerun loaded only
+  that value from project configuration and used auto-removed isolated schemas.
+  Production memory rows were not used as fixtures or modified.
+- Evidence: Data/Runtime/intent-20260926/step3-*.log, especially the explicitly
+  redirected memory executable log. Tests confirm retrieval scope, keyword
+  fallback, cached embedding ordering and known-lore prompt grounding. Live E5
+  semantic quality and live paraphrase selection remain unmeasured here.
+- Startup build/copy SHA-256:
+  `498ef9d86ea3d4d8383511e2ae636901252135fef9c6fea7ac792a07c9d59675`.
+- Concurrent TTS/search task edits were preserved, including speech pause policy.
+- Commit: `feat(dialogue): unify contextual request interpretation`.

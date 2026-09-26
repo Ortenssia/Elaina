@@ -224,8 +224,12 @@ async fn build_memory_context_inner(
                     budget.max_entries,
                 )
                 .await
-                .unwrap_or_default()
+                .unwrap_or_else(|error| {
+                    tracing::warn!(retrieval_mode = "keyword_fallback", reason = %error, "Local semantic recall failed");
+                    Vec::new()
+                })
             } else {
+                tracing::debug!(retrieval_mode = "keyword_fallback", reason = "local_e5_not_ready", "Semantic recall degraded");
                 Vec::new()
             }
         } else if let (Some(ret), Some(cli)) = (retriever, client) {
@@ -238,8 +242,12 @@ async fn build_memory_context_inner(
                 budget.max_entries,
             )
             .await
-            .unwrap_or_default()
+            .unwrap_or_else(|error| {
+                tracing::warn!(retrieval_mode = "keyword_fallback", reason = %error, "Remote semantic recall failed");
+                Vec::new()
+            })
         } else {
+            tracing::debug!(retrieval_mode = "keyword_fallback", reason = "embedding_unavailable", "Semantic recall degraded");
             Vec::new()
         };
 
