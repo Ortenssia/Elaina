@@ -177,7 +177,7 @@ fn set_system_volume(volume_percent: i32) -> String {
     #[cfg(target_os = "windows")]
     {
         let script = format!(
-            "$AudioCode = @'\n\
+            "$ErrorActionPreference = 'Stop'; $AudioCode = @'\n\
              using System;\n\
              using System.Runtime.InteropServices;\n\
              [Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n\
@@ -237,12 +237,14 @@ fn set_system_volume(volume_percent: i32) -> String {
             Ok(output) => {
                 if output.status.success() {
                     let out_str = String::from_utf8_lossy(&output.stdout);
-                    let readback_val = out_str
-                        .trim()
-                        .parse::<f32>()
-                        .ok()
-                        .map(|v| (v * 100.0).round() as i32)
-                        .unwrap_or(val);
+                    let Some(readback_val) = out_str.trim().parse::<f32>().ok()
+                        .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+                        .map(|value| (value * 100.0).round() as i32) else {
+                        return "Error: volume command returned no valid readback; outcome unknown.".into();
+                    };
+                    if (readback_val - val).abs() > 1 {
+                        return format!("Error: requested volume {val}% but read back {readback_val}%; outcome unknown.");
+                    }
                     format!(
                         "Success: Windows system volume set to {}%. Readback value: {}%.",
                         val, readback_val
@@ -260,12 +262,18 @@ fn set_system_volume(volume_percent: i32) -> String {
         use crate::infra::coding_agent::tool_discovery::find_command;
         if find_command("wpctl").is_some() {
             let volume_str = format!("{}%", val);
-            let _ = std::process::Command::new("wpctl")
+            let result = std::process::Command::new("wpctl")
                 .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &volume_str])
                 .status();
-            let _ = std::process::Command::new("wpctl")
+            if !result.is_ok_and(|status| status.success()) {
+                return "Error: system volume backend failed; outcome unknown.".into();
+            }
+            let result = std::process::Command::new("wpctl")
                 .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
                 .status();
+            if !result.is_ok_and(|status| status.success()) {
+                return "Error: system volume backend failed; outcome unknown.".into();
+            }
             return format!(
                 "Success: Linux system volume adjusted to approximately {}% via wpctl (PipeWire).",
                 val
@@ -274,23 +282,35 @@ fn set_system_volume(volume_percent: i32) -> String {
 
         if find_command("pactl").is_some() {
             let volume_str = format!("{}%", val);
-            let _ = std::process::Command::new("pactl")
+            let result = std::process::Command::new("pactl")
                 .args(["set-sink-volume", "@DEFAULT_SINK@", &volume_str])
                 .status();
-            let _ = std::process::Command::new("pactl")
+            if !result.is_ok_and(|status| status.success()) {
+                return "Error: system volume backend failed; outcome unknown.".into();
+            }
+            let result = std::process::Command::new("pactl")
                 .args(["set-sink-mute", "@DEFAULT_SINK@", "false"])
                 .status();
+            if !result.is_ok_and(|status| status.success()) {
+                return "Error: system volume backend failed; outcome unknown.".into();
+            }
             return format!("Success: Linux system volume adjusted to approximately {}% via pactl (PulseAudio).", val);
         }
 
         if find_command("amixer").is_some() {
             let volume_str = format!("{}%", val);
-            let _ = std::process::Command::new("amixer")
+            let result = std::process::Command::new("amixer")
                 .args(["sset", "Master", &volume_str])
                 .status();
-            let _ = std::process::Command::new("amixer")
+            if !result.is_ok_and(|status| status.success()) {
+                return "Error: system volume backend failed; outcome unknown.".into();
+            }
+            let result = std::process::Command::new("amixer")
                 .args(["sset", "Master", "unmute"])
                 .status();
+            if !result.is_ok_and(|status| status.success()) {
+                return "Error: system volume backend failed; outcome unknown.".into();
+            }
             return format!(
                 "Success: Linux system volume adjusted to approximately {}% via amixer.",
                 val

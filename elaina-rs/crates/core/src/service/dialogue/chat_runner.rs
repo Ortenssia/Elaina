@@ -124,12 +124,14 @@ pub fn tool_result_succeeded(name: &str, tool_result: &str) -> bool {
     if tool_result
         .trim_start()
         .to_ascii_lowercase()
-        .starts_with("error executing tool:")
+        .starts_with("error")
     {
         return false;
     }
     if let Ok(payload) = serde_json::from_str::<Value>(tool_result) {
-        if payload.get("success").and_then(Value::as_bool) == Some(false)
+        if payload.get("status").and_then(Value::as_str).is_some_and(|s| matches!(s, "failed" | "needs_input" | "pending_approval" | "unknown_outcome" | "not_executed"))
+            || payload.get("error").is_some_and(|value| !value.is_null())
+            || payload.get("success").and_then(Value::as_bool) == Some(false)
             || payload.get("ok").and_then(Value::as_bool) == Some(false)
         {
             return false;

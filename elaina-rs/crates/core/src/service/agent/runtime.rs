@@ -40,7 +40,8 @@
 
 mod streaming;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use super::tool_outcome::{ToolReceipt, ToolStatus};
 use std::time::Instant;
 
 use futures::future::BoxFuture;
@@ -50,7 +51,7 @@ use crate::infra::loader::config::{ModelRoute, RuntimeConfig};
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::service::dialogue::chat_runner::{
     budget_exhausted, forced_tool_choice, normalized_tool_name, single_use_tool_already_executed,
-    tool_name_matches, tool_result_succeeded, ToolPlanningResult,
+    tool_name_matches, ToolPlanningResult,
 };
 use crate::Result;
 
@@ -61,29 +62,26 @@ use crate::Result;
 /// back to the LLM.
 pub type ToolDispatchFn = Box<dyn Fn(&str, &str) -> BoxFuture<'static, Result<String>> + Send + Sync>;
 
-fn wrap_untrusted_tool_result(tool_name: &str, result: &Result<String>) -> String {
-    let (content, ok) = match result {
-        Ok(content) => (content.clone(), tool_result_succeeded(tool_name, content)),
-        Err(error) => (error.to_string(), false),
-    };
-    serde_json::json!({
-        "schema_id": "elaina.tool-result.v1",
-        "trust": "untrusted_tool_data",
-        "tool": tool_name,
-        "ok": ok,
-        "error": if ok { Value::Null } else { serde_json::json!({"message": content}) },
-        "content": content,
-    }).to_string()
-}
-
+#[cfg(test)]
 fn append_skipped_tool_results(messages: &mut Vec<Value>, tool_calls: &[Value], reason: &str) {
     for tool_call in tool_calls {
-        messages.push(serde_json::json!({
-            "role": "tool",
-            "tool_call_id": tool_call["id"],
-            "content": reason,
-        }));
+        messages.push(ToolReceipt::skipped(tool_call["id"].as_str().unwrap_or(""),
+            tool_call["function"]["name"].as_str().unwrap_or(""), 0, reason).to_tool_message());
     }
+}
+
+fn validate_native_calls(tool_calls: &[Value]) -> Result<()> {
+    let mut ids = HashSet::new();
+    for call in tool_calls {
+        let id = call["id"].as_str().filter(|s| !s.trim().is_empty());
+        let name = call["function"]["name"].as_str().filter(|s| !s.trim().is_empty());
+        let arguments = call["function"]["arguments"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
+        if id.is_none() || name.is_none() || !arguments.is_some_and(|v| v.is_object())
+            || call.get("type").is_some_and(|kind| kind != "function") || !ids.insert(id.unwrap_or("")) {
+            return Err(crate::AppError::Parse("Malformed, duplicated or incomplete native tool call".into()));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +134,10 @@ pub struct AgentRuntime {
     executed_tool_names: Vec<String>,
     successful_tool_names: Vec<String>,
     start_time: Option<Instant>,
+    receipts: Vec<ToolReceipt>,
+    delivered_calls: HashMap<String, (String, String, ToolReceipt)>,
+    uncertain_tools: HashSet<String>,
+    model_requests: usize,
 }
 
 impl AgentRuntime {
@@ -159,6 +161,7 @@ impl AgentRuntime {
             executed_tool_names: Vec::new(),
             successful_tool_names: Vec::new(),
             start_time: None,
+            receipts: Vec::new(), delivered_calls: HashMap::new(), uncertain_tools: HashSet::new(), model_requests: 0,
         }
     }
 
@@ -194,81 +197,71 @@ impl AgentRuntime {
         }
     }
 
+    pub fn model_requests(&self) -> usize { self.model_requests }
+
+    fn push_receipt(&mut self, messages: &mut Vec<Value>, receipt: ToolReceipt) {
+        tracing::info!(call_id = %receipt.call_id, capability = %receipt.tool,
+            execution_sequence = receipt.sequence, status = ?receipt.status, "Agent tool receipt");
+        messages.push(receipt.to_tool_message());
+        self.receipts.push(receipt);
+    }
+
+    fn skip_remaining(&mut self, messages: &mut Vec<Value>, calls: &[Value], reason: &str) {
+        for call in calls {
+            let receipt = ToolReceipt::skipped(call["id"].as_str().unwrap_or(""),
+                call["function"]["name"].as_str().unwrap_or(""), self.receipts.len() + 1, reason);
+            self.push_receipt(messages, receipt);
+        }
+    }
+
     async fn execute_tool_batch(
-        &mut self,
-        messages: &mut Vec<Value>,
-        tool_calls: &[Value],
+        &mut self, messages: &mut Vec<Value>, tool_calls: &[Value],
         dispatch_tool: &(dyn Fn(&str, &str) -> BoxFuture<'static, Result<String>> + Send + Sync),
     ) -> ToolBatchOutcome {
-        for (index, tool_call) in tool_calls.iter().enumerate() {
+        if validate_native_calls(tool_calls).is_err() {
+            self.skip_remaining(messages, tool_calls, "Malformed native tool batch; no calls executed.");
+            return ToolBatchOutcome::Stop;
+        }
+        for (index, call) in tool_calls.iter().enumerate() {
             if self.is_budget_exhausted() || self.is_iteration_ceiling_reached() {
-                append_skipped_tool_results(
-                    messages,
-                    &tool_calls[index..],
-                    "Tool call skipped: agent tool-call budget exhausted.",
-                );
+                self.skip_remaining(messages, &tool_calls[index..], "Tool-call budget exhausted.");
                 break;
             }
-
-            let function = &tool_call["function"];
-            let name = function["name"].as_str().unwrap_or("");
-            let arguments = function["arguments"].as_str().unwrap_or("{}");
-
-            if self.executed_tool_calls == 0 {
-                if let Some(required) = &self.required_first_tool {
-                    if !tool_name_matches(name, required) {
-                        self.executed_tool_calls += 1;
-                        messages.push(serde_json::json!({
-                            "role": "tool",
-                            "tool_call_id": tool_call["id"],
-                            "content": format!(
-                                "Tool policy rejected '{name}': the first tool must be '{}'.",
-                                normalized_tool_name(required)
-                            ),
-                        }));
-                        tracing::warn!(
-                            "Agent loop: first tool '{name}' did not match required '{required}', \
-                             returning degraded result"
-                        );
-                        append_skipped_tool_results(
-                            messages,
-                            &tool_calls[index + 1..],
-                            "Tool call skipped: planning stopped after a required-first-tool policy rejection.",
-                        );
-                        return ToolBatchOutcome::Stop;
-                    }
+            let id = call["id"].as_str().unwrap();
+            let name = call["function"]["name"].as_str().unwrap();
+            let arguments = call["function"]["arguments"].as_str().unwrap();
+            if let Some((old_name, old_args, cached)) = self.delivered_calls.get(id).cloned() {
+                self.executed_tool_calls += 1; // delivery still consumes the bounded loop budget
+                if name == old_name && arguments == old_args {
+                    messages.push(cached.to_tool_message());
+                    if cached.status == ToolStatus::Succeeded { continue; }
+                } else {
+                    self.push_receipt(messages, ToolReceipt::skipped(id,name,self.receipts.len()+1,
+                        "Repeated call ID has conflicting function or arguments; not executed."));
                 }
+                self.skip_remaining(messages, &tool_calls[index+1..], "Batch stopped after repeated call.");
+                break;
             }
-
-            if single_use_tool_already_executed(
-                name,
-                &self.single_use_tools,
-                &self.executed_tool_names,
-            ) {
-                self.executed_tool_calls += 1;
-                messages.push(serde_json::json!({
-                    "role": "tool",
-                    "tool_call_id": tool_call["id"],
-                    "content": format!(
-                        "Tool policy rejected repeated single-use tool '{}'.",
-                        normalized_tool_name(name)
-                    ),
-                }));
-                continue;
-            }
-
-            let tool_result = dispatch_tool(name, arguments).await;
-            if tool_result.as_ref().is_ok_and(|content| tool_result_succeeded(name, content)) {
-                self.record_success(name);
+            let required_rejection = self.executed_tool_calls == 0 && self.required_first_tool.as_ref().is_some_and(|required| !tool_name_matches(name,required));
+            let result = if required_rejection {
+                Err(crate::AppError::PermissionDenied(format!("The first tool must be {}",self.required_first_tool.as_deref().unwrap())))
+            } else if self.uncertain_tools.contains(normalized_tool_name(name)) {
+                Err(crate::AppError::PermissionDenied("Previous effect is unknown; automatic replay is blocked".into()))
+            } else if single_use_tool_already_executed(name,&self.single_use_tools,&self.executed_tool_names) {
+                Err(crate::AppError::PermissionDenied("Repeated single-use tool is blocked".into()))
             } else {
-                self.record_failure(name);
+                dispatch_tool(name,arguments).await
+            };
+            let cancelled = matches!(&result, Err(crate::AppError::Conflict { code, .. }) if code == "DIALOGUE_CANCELLED");
+            let receipt = ToolReceipt::new(id,name,self.receipts.len()+1,&result);
+            if receipt.status == ToolStatus::Succeeded { self.record_success(name); } else { self.record_failure(name); }
+            if receipt.status == ToolStatus::UnknownOutcome { self.uncertain_tools.insert(normalized_tool_name(name).into()); }
+            self.delivered_calls.insert(id.into(),(name.into(),arguments.into(),receipt.clone()));
+            self.push_receipt(messages,receipt.clone());
+            if receipt.status != ToolStatus::Succeeded {
+                self.skip_remaining(messages,&tool_calls[index+1..],"Not executed: previous action did not succeed; reconsider independent work separately.");
+                return if required_rejection || cancelled { ToolBatchOutcome::Stop } else { ToolBatchOutcome::Continue };
             }
-
-            messages.push(serde_json::json!({
-                "role": "tool",
-                "tool_call_id": tool_call["id"],
-                "content": wrap_untrusted_tool_result(name, &tool_result),
-            }));
         }
         ToolBatchOutcome::Continue
     }
@@ -318,6 +311,7 @@ impl AgentRuntime {
                 None
             };
 
+            self.model_requests += 1;
             // Call LLM with current messages + tools
             let response = match client
                 .chat_agent_with_tool_choice_and_thinking(
@@ -347,6 +341,11 @@ impl AgentRuntime {
                 return Ok(self.build_result());
             }
 
+            if message["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty())
+                && message["content"].as_str().is_some_and(|text| !text.trim().is_empty()) {
+                return Err(crate::AppError::Parse("Provider mixed visible content and native tool calls".into()));
+            }
+
             // Check for early-termination marker in content
             if let Some(content) = message["content"].as_str() {
                 if content.contains("##FINAL##") {
@@ -367,6 +366,7 @@ impl AgentRuntime {
                 return Ok(self.build_result());
             }
 
+            validate_native_calls(tool_calls)?;
             // Append the assistant message with tool calls
             messages.push(message);
             if self
@@ -410,17 +410,28 @@ mod tests {
         let dispatch = |name: &str, _: &str| -> BoxFuture<'static, Result<String>> {
             let fail = name == "read_web_page";
             Box::pin(async move {
-                if fail { Err(crate::AppError::PermissionDenied("grant required".into())) }
-                else { Ok("search result".into()) }
+                if fail {
+                    Err(crate::AppError::PermissionDenied("grant required".into()))
+                } else {
+                    Ok("search result".into())
+                }
             })
         };
         let mut messages = Vec::new();
-        runtime.execute_tool_batch(&mut messages, &calls, &dispatch).await;
-        assert_eq!(runtime.executed_tool_calls(), 2);
-        assert_eq!(runtime.build_result().successful_tool_names, vec!["web_search"]);
+        runtime
+            .execute_tool_batch(&mut messages, &calls, &dispatch)
+            .await;
+        assert_eq!(runtime.executed_tool_calls(), 1);
+        assert_eq!(
+            runtime.build_result().successful_tool_names,
+            Vec::<String>::new()
+        );
         let failed: Value = serde_json::from_str(messages[0]["content"].as_str().unwrap()).unwrap();
         assert_eq!(failed["ok"], false);
-        assert!(failed["error"]["message"].as_str().unwrap().contains("grant required"));
+        assert!(failed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("grant required"));
         assert_eq!(messages[0]["tool_call_id"], "failed");
     }
 
@@ -437,7 +448,95 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0]["tool_call_id"], "call_1");
         assert_eq!(messages[1]["tool_call_id"], "call_2");
-        assert_eq!(messages[0]["content"], "budget exhausted");
+        let receipt: Value = serde_json::from_str(messages[0]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(receipt["status"], "not_executed");
     }
 
+}
+
+#[cfg(test)]
+mod outcome_tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::{Arc,Mutex};
+    fn call(id: &str, name: &str, args: Value) -> Value {
+        json!({"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}})
+    }
+    #[tokio::test]
+    async fn pending_and_failed_batches_preserve_prior_success_and_skip_dependents() {
+        for result in [json!({"status":"pending_approval"}),json!({"success":false}),json!({"status":"needs_input"})] {
+            let log = Arc::new(Mutex::new(Vec::<String>::new()));
+            let captured = log.clone();
+            let dispatch = move |name:&str,_:&str| -> BoxFuture<'static, Result<String>> {
+                captured.lock().unwrap().push(name.into());
+                let text = if name == "prepare" { result.to_string() } else { "ok".into() };
+                Box::pin(async move { Ok(text) })
+            };
+            let mut runtime = AgentRuntime::new(10,None,None,&[]);
+            let mut messages=Vec::new();
+            runtime.execute_tool_batch(&mut messages,&[call("a","outfit",json!({})),call("b","prepare",json!({})),call("c","dependent",json!({}))],&dispatch).await;
+            assert_eq!(*log.lock().unwrap(),vec!["outfit","prepare"]);
+            assert_eq!(runtime.successful_tool_names,vec!["outfit"]);
+            assert_eq!(runtime.receipts[2].status,ToolStatus::NotExecuted);
+            // Independent work can be reconsidered on a later model step.
+            runtime.execute_tool_batch(&mut messages,&[call("d","information",json!({}))],&dispatch).await;
+            assert_eq!(runtime.receipts.last().unwrap().status,ToolStatus::Succeeded);
+        }
+    }
+    #[tokio::test]
+    async fn repeated_ids_do_not_repeat_effect_but_distinct_requested_calls_can() {
+        let count = Arc::new(Mutex::new(0)); let captured=count.clone();
+        let dispatch=move |_:&str,_:&str| -> BoxFuture<'static, Result<String>> {
+            *captured.lock().unwrap()+=1;Box::pin(async {Ok("ok".into())})
+        };
+        let mut runtime=AgentRuntime::new(10,None,None,&[]);let mut messages=Vec::new();
+        let first=call("same","mutation",json!({"n":1}));
+        runtime.execute_tool_batch(&mut messages,&[first.clone()],&dispatch).await;
+        runtime.execute_tool_batch(&mut messages,&[first],&dispatch).await;
+        runtime.execute_tool_batch(&mut messages,&[call("same","mutation",json!({"n":2}))],&dispatch).await;
+        assert_eq!(*count.lock().unwrap(),1);
+        runtime.execute_tool_batch(&mut messages,&[call("different","mutation",json!({"n":1}))],&dispatch).await;
+        assert_eq!(*count.lock().unwrap(),2);
+    }
+    #[tokio::test]
+    async fn unknown_effect_cancellation_and_malformed_batch_prevent_followup_effects() {
+        let count=Arc::new(Mutex::new(0));let captured=count.clone();
+        let dispatch=move |_:&str,_:&str| -> BoxFuture<'static, Result<String>> {
+            *captured.lock().unwrap()+=1;Box::pin(async {Err(crate::AppError::Api("connection lost after request".into()))})
+        };
+        let mut runtime=AgentRuntime::new(10,None,None,&[]);let mut messages=Vec::new();
+        runtime.execute_tool_batch(&mut messages,&[call("1","mutation",json!({})),call("2","later",json!({}))],&dispatch).await;
+        assert_eq!(runtime.receipts[0].status,ToolStatus::UnknownOutcome);
+        runtime.execute_tool_batch(&mut messages,&[call("3","mutation",json!({}))],&dispatch).await;
+        assert_eq!(*count.lock().unwrap(),1);
+        let bad=call("bad","mutation",json!([]));
+        runtime.execute_tool_batch(&mut messages,&[call("valid","other",json!({})),bad],&dispatch).await;
+        assert_eq!(*count.lock().unwrap(),1);
+        let cancelled=|_:&str,_:&str| -> BoxFuture<'static, Result<String>> {Box::pin(async {Err(crate::AppError::Conflict {code:"DIALOGUE_CANCELLED".into(),message:"cancelled".into(),details:Value::Null})})};
+        assert_eq!(runtime.execute_tool_batch(&mut messages,&[call("4","other",json!({})),call("5","later",json!({}))],&cancelled).await,ToolBatchOutcome::Stop);
+        assert_eq!(runtime.receipts.last().unwrap().status,ToolStatus::NotExecuted);
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use std::sync::{Arc,atomic::{AtomicBool,AtomicUsize,Ordering}};
+    #[tokio::test]
+    async fn cancellation_between_effects_preserves_completed_receipt_and_blocks_next() {
+        let cancel=Arc::new(AtomicBool::new(false));let effects=Arc::new(AtomicUsize::new(0));
+        let flag=cancel.clone();let count=effects.clone();
+        let dispatch=move |_:&str,_:&str| -> BoxFuture<'static, Result<String>> {
+            let flag=flag.clone();let count=count.clone();
+            Box::pin(async move {
+                if flag.load(Ordering::SeqCst) { return Err(crate::AppError::Conflict {code:"DIALOGUE_CANCELLED".into(),message:"cancelled".into(),details:Value::Null}); }
+                count.fetch_add(1,Ordering::SeqCst);flag.store(true,Ordering::SeqCst);Ok("ok".into())
+            })
+        };
+        let mut runtime=AgentRuntime::new(10,None,None,&[]);let mut messages=Vec::new();
+        let calls:Vec<_>=(1..=3).map(|n|serde_json::json!({"id":n.to_string(),"function":{"name":"mutation","arguments":"{}"}})).collect();
+        assert_eq!(runtime.execute_tool_batch(&mut messages,&calls,&dispatch).await,ToolBatchOutcome::Stop);
+        assert_eq!(effects.load(Ordering::SeqCst),1);
+        assert_eq!(runtime.receipts.iter().map(|r|r.status).collect::<Vec<_>>(),vec![ToolStatus::Succeeded,ToolStatus::NotExecuted,ToolStatus::NotExecuted]);
+    }
 }

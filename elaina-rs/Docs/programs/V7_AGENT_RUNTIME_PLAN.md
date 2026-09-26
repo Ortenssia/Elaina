@@ -3220,3 +3220,57 @@ Step 3 result:
   `498ef9d86ea3d4d8383511e2ae636901252135fef9c6fea7ac792a07c9d59675`.
 - Concurrent TTS/search task edits were preserved, including speech pause policy.
 - Commit: `feat(dialogue): unify contextual request interpretation`.
+
+### Implementation step 4: validated calls and ordered receipts
+
+Status: in progress. Scope: validate native arguments before dispatch; typed
+succeeded/failed/needs_input/pending_approval/unknown_outcome/not_executed receipts;
+stop a batch on incomplete outcomes, pair skipped calls, deduplicate call IDs and
+block unknown-effect replay; cancellation checks and exact-route result traces.
+Affected surfaces: agent runtime/tool adapter/schema/outcome, dialogue service
+and result accounting, system-volume capability/platform helper, executable tests.
+Inspection also found volume parameters defaulting to 50 and OS error strings
+being counted as success; repair these under the same truthful-outcome contract.
+Compatibility: keep existing tool-result schema id and fields, add status/call ID/
+sequence; preserve profile, required-first, single-use and RP restrictions. No
+new DAG or automatic resumption after approval. Verification: instrumented fake
+batch/admission/schema/cancellation tests, both provider paths, dialogue and
+memory regressions, workspace check, Debug build, silent tests and Startup sync.
+Real-run does not adjust user volume or invoke an external coding tool. Rollback:
+revert receipt changes separately, keeping approval identity and exact routing.
+Commit: `fix(agent): preserve ordered action outcomes`.
+
+Step 4 result:
+- Native calls now validate object arguments, required fields, types, enum,
+  additional properties and declared limits before runtime dispatch. Unsupported
+  schema assertions fail closed. Volume no longer defaults to 50 for bad input;
+  relative controls fail when current volume cannot be read. OS failures or
+  invalid/mismatched Windows readback cannot become successful volume receipts.
+- Added executor-owned receipt status, call ID and sequence while preserving
+  the untrusted tool-result envelope. Batches stop after any incomplete outcome
+  and return not_executed for remaining calls; independent work may be selected
+  in a later bounded step. Preparation is pending_approval, never coding success.
+- Repeated call IDs reuse recorded results without effects; conflicting repeats
+  are blocked. Unknown effects block automatic replay of the same capability.
+  Cancellation before the next dispatch preserves prior successful receipts.
+  Both model paths reject malformed native calls; the planner also rejects mixed
+  visible content/tool calls. Provider request counts are instrumented.
+- Exact wardrobe/volume routes keep audited dispatch, mark tool execution and
+  log typed outcome; cancelled turns cannot enter subsequent tool dispatch.
+- Verified Windows executable results: Agent 45 passed (4 unrelated opt-in live
+  tests ignored), dialogue 48 passed, coding-agent 8 passed. The first Agent run
+  lacked database configuration; a PowerShell-launched rerun also exposed the
+  existing unregistered exec scaffold's environment-sensitive ping timeout test.
+  Direct executable rerun with the same isolated DB configuration: all 45 passed;
+  targeted timeout rerun passed. No live volume mutation or coding CLI launch.
+- Workspace check, Debug build, protocol boundary, speech ownership and release
+  gates passed. Core boundary still reports the same 3 TTS test-layer imports;
+  no new violation in this step. Evidence: Data/Runtime/intent-20260926/step4-*.
+- Startup copy SHA-256 `79fadeb446655f313be11295217f849b9f0b954d899540d330706fc331dec87f`
+  matches Debug. The running image was retained under a previous-image filename
+  and the launcher target replaced; the running user process was not stopped.
+- Limits: receipts cannot undo an already completed effect. Cancellation is
+  checked before each dispatch; a dispatch already admitted/in progress can
+  finish and must retain its result. OS-specific audible/device quality is not
+  inferred from these background tests. Live semantic/latency gate follows.
+- Commit: `fix(agent): preserve ordered action outcomes`.

@@ -457,6 +457,7 @@ impl DialogueService {
             };
 
             let parsed_args = serde_json::json!({ "skin_name": skin_name_arg });
+            if self.is_cancelled() { return Err(cancelled_tool_turn()); }
             let execution_result = dispatch_dialogue_tool_call(
                 registry,
                 runtime,
@@ -466,6 +467,8 @@ impl DialogueService {
                 event_bus.correlation_id(),
             )
             .await?;
+            tracing::info!(turn_id = ?event_bus.correlation_id(), route = "exact_control",
+                capability = "change_avatar_skin", status = ?crate::service::agent::tool_outcome::ToolStatus::from_content("change_avatar_skin", &execution_result), "Dialogue route outcome");
 
             let (zh, ja) = if let Ok(parsed_res) =
                 serde_json::from_str::<serde_json::Value>(&execution_result)
@@ -530,7 +533,7 @@ impl DialogueService {
                 zh_text: zh.clone(),
                 action_text: "none".to_string(),
                 origin: origin.clone(),
-                tool_executed: false,
+                tool_executed: true,
             };
             let pipeline =
                 crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
@@ -549,12 +552,14 @@ impl DialogueService {
             parse_volume_intent(user_prompt)
         };
         if let Some(intent) = volume_intent {
-            let current_vol = crate::service::agent::tools::get_system_volume().unwrap_or(30);
             let target_vol = match intent {
                 VolumeIntent::Set(val) => val,
-                VolumeIntent::Adjust(delta) => (current_vol + delta).clamp(0, 100),
+                VolumeIntent::Adjust(delta) => (crate::service::agent::tools::get_system_volume()
+                    .ok_or_else(|| crate::AppError::Unsupported("Cannot read current system volume".into()))? + delta).clamp(0, 100),
                 VolumeIntent::Mute => 0,
                 VolumeIntent::Unmute => {
+                    let current_vol = crate::service::agent::tools::get_system_volume()
+                        .ok_or_else(|| crate::AppError::Unsupported("Cannot read current system volume".into()))?;
                     if current_vol == 0 {
                         20
                     } else {
@@ -584,6 +589,7 @@ impl DialogueService {
                 });
 
             let parsed_args = serde_json::json!({ "volume_percent": target_vol });
+            if self.is_cancelled() { return Err(cancelled_tool_turn()); }
             let execution_result = dispatch_dialogue_tool_call(
                 registry,
                 runtime,
@@ -593,6 +599,8 @@ impl DialogueService {
                 event_bus.correlation_id(),
             )
             .await?;
+            tracing::info!(turn_id = ?event_bus.correlation_id(), route = "exact_control",
+                capability = "set_system_volume", status = ?crate::service::agent::tool_outcome::ToolStatus::from_content("set_system_volume", &execution_result), "Dialogue route outcome");
 
             tracing::info!(
                 "Deterministic volume routing executed: target_vol={}, result={}",
@@ -665,7 +673,7 @@ impl DialogueService {
                 zh_text: zh.clone(),
                 action_text: "none".to_string(),
                 origin: origin.clone(),
-                tool_executed: false,
+                tool_executed: true,
             };
             let pipeline =
                 crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
@@ -886,7 +894,9 @@ impl DialogueService {
 
             // Shared tool-dispatch closure for the unified AgentRuntime loop.
             let tool_correlation_id = turn_id.clone();
+            let tool_cancel_flag = self.cancel_flag.clone();
             let dispatch = move |name: &str, args: &str| -> BoxFuture<'static, Result<String>> {
+                let cancelled = tool_cancel_flag.clone();
                 let reg = registry_ref.clone();
                 let rt = runtime_ref.clone();
                 let profile = captured_profile.clone();
@@ -894,10 +904,18 @@ impl DialogueService {
                 let n = name.to_string();
                 let a = args.to_string();
                 Box::pin(async move {
-                    let parsed_args: serde_json::Value =
-                        serde_json::from_str(&a)?;
+                    if cancelled.load(Ordering::SeqCst) { return Err(cancelled_tool_turn()); }
+                    let parsed_args: serde_json::Value = serde_json::from_str(&a)?;
 
-                    dispatch_dialogue_tool_call(reg, rt, profile, n, parsed_args, Some(correlation_id)).await
+                    dispatch_dialogue_tool_call(
+                        reg,
+                        rt,
+                        profile,
+                        n,
+                        parsed_args,
+                        Some(correlation_id),
+                    )
+                    .await
                 }) as BoxFuture<'static, Result<String>>
             };
 
@@ -1051,6 +1069,7 @@ impl DialogueService {
                     }));
                 }
 
+                if self.is_cancelled() { return Err(cancelled_tool_turn()); }
                 let final_request_started = std::time::Instant::now();
                 let mut stream = stream_agent_chat_with_route(
                     &config,
@@ -2662,4 +2681,9 @@ mod tests {
         // "不要说中文，日本語で" → should still match Japanese
         assert_eq!(detect_language_override("不要说中文，日本語で"), Some("ja"));
     }
+}
+
+fn cancelled_tool_turn() -> crate::AppError {
+    crate::AppError::Conflict { code: "DIALOGUE_CANCELLED".into(),
+        message: "Dialogue cancelled before tool dispatch".into(), details: serde_json::Value::Null }
 }

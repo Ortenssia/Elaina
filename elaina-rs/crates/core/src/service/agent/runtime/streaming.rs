@@ -322,6 +322,7 @@ impl AgentRuntime {
             };
 
             request_index += 1;
+            self.model_requests += 1;
             let request_started = std::time::Instant::now();
             tracing::info!(
                 phase = "model_http_request_start",

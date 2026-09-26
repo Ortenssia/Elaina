@@ -1175,6 +1175,7 @@ impl SystemVolumeCapability {
                     "properties": {
                         "volume_percent": {
                             "type": "integer",
+                            "minimum": 0, "maximum": 100,
                             "description": "Volume percentage from 0 (mute) to 100 (maximum)."
                         }
                     },
@@ -1223,10 +1224,12 @@ impl Capability for SystemVolumeCapability {
                 .payload
                 .get("volume_percent")
                 .and_then(Value::as_i64)
-                .unwrap_or(50) as i32;
+                .filter(|value| (0..=100).contains(value))
+                .ok_or_else(|| crate::AppError::Parse("volume_percent must be an integer between 0 and 100".into()))? as i32;
             let result = super::tools::set_system_volume_for_capability(volume_percent);
+            let status = if result.starts_with("Success:") { "succeeded" } else { "unknown_outcome" };
             Ok(CapabilityOutput {
-                payload: json!({ "result": result }),
+                payload: json!({ "status": status, "result": result }),
                 artifacts: vec![],
             })
         })

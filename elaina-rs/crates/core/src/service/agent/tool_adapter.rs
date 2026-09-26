@@ -98,7 +98,7 @@ pub async fn dispatch_capability(
         .iter()
         .any(|id| id == &capability_id)
     {
-        return Err(crate::AppError::Other(format!(
+        return Err(crate::AppError::PermissionDenied(format!(
             "Capability '{capability_id}' is not allowed by profile '{}'",
             context.profile.id
         )));
@@ -113,10 +113,11 @@ pub async fn dispatch_capability(
             .and_then(Value::as_bool)
             .unwrap_or(false);
         if !agent_usable {
-            return Err(crate::AppError::Other(format!(
+            return Err(crate::AppError::PermissionDenied(format!(
                 "Capability '{capability_id}' is not agent-usable"
             )));
         }
+        super::tool_schema::validate_arguments(&cap.descriptor().input_schema, &args)?;
     } else {
         return Err(crate::AppError::NotFound(format!(
             "Capability not found: {capability_id}"
@@ -148,11 +149,23 @@ fn command_result_to_tool_text(capability_id: &str, result: CommandResult) -> Re
             .as_ref()
             .map(|error| error.message.as_str())
             .unwrap_or("runtime dispatch returned an unsuccessful command result");
-        return Err(crate::AppError::Other(format!(
-            "Capability '{capability_id}' failed: {detail}"
-        )));
+        let message = format!("Capability '{capability_id}' failed: {detail}");
+        use crate::interface::ProtocolErrorKind;
+        return Err(match result.error.as_ref().map(|error| &error.kind) {
+            Some(ProtocolErrorKind::BadRequest) => crate::AppError::Parse(message),
+            Some(ProtocolErrorKind::Unauthorized | ProtocolErrorKind::PermissionDenied) => crate::AppError::PermissionDenied(message),
+            Some(ProtocolErrorKind::NotFound) => crate::AppError::NotFound(message),
+            Some(ProtocolErrorKind::Unsupported) => crate::AppError::Unsupported(message),
+            _ => crate::AppError::Other(message),
+        });
     }
 
+    if result.payload.get("status").is_some() || result.payload.get("ok").is_some() || result.payload.get("success").is_some() {
+        return Ok(result.payload.to_string());
+    }
+    if result.status != crate::interface::OperationStatus::Finished {
+        return Ok(serde_json::json!({"status":"unknown_outcome", "content":result.payload}).to_string());
+    }
     Ok(result
         .payload
         .get("result")
@@ -329,4 +342,39 @@ mod tests {
         assert!(error.to_string().contains("explicit grant required"));
     }
 
+}
+
+#[cfg(test)]
+mod schema_admission_tests {
+    use super::*;
+    use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
+    use futures::future::BoxFuture;
+    use serde_json::json;
+    struct RecordingRuntime(AtomicUsize);
+    impl AgentRuntimePort for RecordingRuntime {
+        fn dispatch_command<'a>(&'a self,command:AppCommand)->BoxFuture<'a,Result<CommandResult>> {
+            self.0.fetch_add(1,Ordering::SeqCst);
+            Box::pin(async move {Ok(CommandResult::finished(&command,json!({"status":"succeeded"})))})
+        }
+        fn active_character_id(&self)->String{"Elaina".into()}
+        fn effective_skin(&self)->String{String::new()}
+        fn previous_committed_skin(&self)->Option<String>{None}
+        fn commit_skin<'a>(&'a self,_:&'a str)->BoxFuture<'a,Result<Value>>{Box::pin(async{unreachable!()})}
+    }
+    #[tokio::test]
+    async fn invalid_parameters_and_excluded_profile_never_reach_runtime() {
+        let registry=ObjectRegistry::new();
+        registry.register_capability(Arc::new(crate::service::agent::capabilities::SystemVolumeCapability::new())).unwrap();
+        let runtime=RecordingRuntime(AtomicUsize::new(0));
+        let mut context=AgentToolExecutionContext {profile:AgentProfile{id:"agent.test".into(),principal:"agent.test".into(),label:"test".into(),model_route:"reason_primary".into(),allowed_capabilities:vec!["capability.set_system_volume".into()],default_enabled:true,created_at:String::new(),updated_at:String::new()},correlation_id:Some("test-turn".into())};
+        for args in [json!({}),json!({"volume_percent":101}),json!({"volume_percent":"30"}),json!({"volume_percent":30,"unexpected":true})] {
+            assert!(dispatch_capability(&runtime,&registry,&context,"set_system_volume",args).await.is_err());
+        }
+        assert_eq!(runtime.0.load(Ordering::SeqCst),0);
+        dispatch_capability(&runtime,&registry,&context,"set_system_volume",json!({"volume_percent":30})).await.unwrap();
+        assert_eq!(runtime.0.load(Ordering::SeqCst),1);
+        context.profile.allowed_capabilities.clear();
+        assert!(dispatch_capability(&runtime,&registry,&context,"set_system_volume",json!({"volume_percent":30})).await.is_err());
+        assert_eq!(runtime.0.load(Ordering::SeqCst),1);
+    }
 }
