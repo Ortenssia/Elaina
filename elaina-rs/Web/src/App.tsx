@@ -53,7 +53,6 @@ function MainWindow() {
   const runtime = useRuntimeSnapshot();
   const [skinRenderRevision, setSkinRenderRevision] = useState(0);
   const [companionCaptureSuppressed, setCompanionCaptureSuppressed] = useState(false);
-  const [journeyOpen, setJourneyOpen] = useState(false);
   const {
     intimacy,
     runtimeConfig,
@@ -525,9 +524,6 @@ function MainWindow() {
     showPlatform,
     showWelcomeBubble: companionInteractions.showWelcomeBubble,
     suppressWelcomeBubble: offlineJourney !== null,
-    onLoadingComplete: () => {
-      if (offlineJourney) setJourneyOpen(true);
-    },
   });
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -574,19 +570,19 @@ function MainWindow() {
         actions={companionStage.actions}
         model={companionStage.model}
         refs={companionStage.refs}
+        renderAside={(mascotRect, viewport) => offlineJourney && !loadingVisible && !showWizard && !showSettings && !showPlatform && (
+          <OfflineJourneyCard
+            key={offlineJourney.resumed_at}
+            bridge={offlineJourney}
+            mascotRect={mascotRect}
+            viewport={viewport}
+            onAsk={(scene) => submitUserPrompt(
+              `你愿意聊聊旅途手记里的这一幕吗：「${scene.slice(0, 100)}」`,
+              { turnContext: { origin: "direct" } },
+            )}
+          />
+        )}
       />
-      {offlineJourney && !loadingVisible && !showWizard && !showSettings && !showPlatform && (
-        <OfflineJourneyCard
-          bridge={offlineJourney}
-          open={journeyOpen}
-          onClose={() => setJourneyOpen(false)}
-          onOpen={() => setJourneyOpen(true)}
-          onAsk={(scene) => submitUserPrompt(
-            `你愿意聊聊旅途手记里的这一幕吗：「${scene.slice(0, 100)}」`,
-            { turnContext: { origin: "direct" } },
-          )}
-        />
-      )}
       <WindowControls onQuit={windowShell.quitApp} />
     </div>
   );

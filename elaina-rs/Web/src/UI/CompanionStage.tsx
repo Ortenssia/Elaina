@@ -11,6 +11,7 @@ import type { CompanionSpeechStopAction } from "./SpeechBubble";
 import UserSpeechBubble from "./UserSpeechBubble";
 import type { TtsServiceStatus } from "../Service/tts";
 import type { MouthSignal } from "../Service/mouthSignal";
+import InteractiveSurface from "../Renderer/InteractiveSurface";
 import { useRegisterHitRegion } from "../Renderer/HitRegionRegistry";
 
 export interface CompanionStageModel {
@@ -81,6 +82,7 @@ interface CompanionStageProps {
   actions: CompanionStageActions;
   model: CompanionStageModel;
   refs: CompanionStageRefs;
+  renderAside?: (mascotRect: LayoutRect, viewport: { width: number; height: number }) => React.ReactNode;
 }
 
 interface LayoutOffset {
@@ -279,51 +281,12 @@ function DraggableWrapper({
     e.stopPropagation();
   };
 
-  const getHitRegions = useCallback(() => {
-    if (!wrapperRef.current) return [];
-    
-    if (isEditable) {
-      const rect = wrapperRef.current.getBoundingClientRect();
-      return [{
-        id: `draggable_${id}`,
-        bounds: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
-        behavior: "interactive" as const
-      }];
-    }
-    
-    if (activeInteraction) {
-      if (interactionQuery) {
-        const els = wrapperRef.current.querySelectorAll(interactionQuery);
-        const regions: any[] = [];
-        els.forEach((el, index) => {
-          const rect = el.getBoundingClientRect();
-          if (rect.width > 0 && rect.height > 0) {
-            regions.push({
-              id: `draggable_${id}_child_${index}`,
-              bounds: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
-              behavior: "interactive" as const
-            });
-          }
-        });
-        return regions;
-      } else {
-        const rect = wrapperRef.current.getBoundingClientRect();
-        return [{
-          id: `draggable_${id}`,
-          bounds: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
-          behavior: "interactive" as const
-        }];
-      }
-    }
-    
-    return [];
-  }, [id, isEditable, activeInteraction, interactionQuery]);
-
-  useRegisterHitRegion(`draggable_wrapper_${id}`, isEditable || activeInteraction, getHitRegions);
-
   return (
-    <div
-      ref={wrapperRef}
+    <InteractiveSurface
+      regionId={`draggable_wrapper_${id}`}
+      elementRef={wrapperRef}
+      active={isEditable || activeInteraction}
+      regionSelector={isEditable ? undefined : interactionQuery}
       style={{
         left: `${baseRect.left + offset.x}px`,
         top: `${baseRect.top + offset.y}px`,
@@ -382,7 +345,7 @@ function DraggableWrapper({
         </div>
       )}
       {children}
-    </div>
+    </InteractiveSurface>
   );
 }
 
@@ -639,6 +602,13 @@ export default function CompanionStage(props: CompanionStageProps) {
             />
           </div>
       </DraggableWrapper>
+
+      {!mascotOnlyCapture && props.renderAside?.({
+        left: baseRects.mascot.left + (layoutOffsets.mascot?.x ?? 0),
+        top: baseRects.mascot.top + (layoutOffsets.mascot?.y ?? 0),
+        width: baseRects.mascot.width * (layoutOffsets.mascot?.scale ?? 1),
+        height: baseRects.mascot.height * (layoutOffsets.mascot?.scale ?? 1),
+      }, viewportSize)}
 
       {!mascotOnlyCapture && (
         <CapabilityBubbleContainer

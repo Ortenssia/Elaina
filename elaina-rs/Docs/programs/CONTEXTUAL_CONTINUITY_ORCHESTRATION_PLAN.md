@@ -201,3 +201,112 @@ by the background smoke alone.
   about 6.6 seconds. The process exited after about 20 seconds in the
   stripped-down verification root. Visual layout and click ergonomics remain
   unverified by background evidence.
+
+## Journey notification interaction repair — plan (2026-09-26)
+
+Scope: Replace the automatically expanded startup journey with a compact,
+click-to-expand notification. Make both collapsed and expanded surfaces work
+with native desktop-overlay hit testing and keep them beside the character.
+
+Affected surfaces: OfflineJourneyCard, main-window startup visibility, companion
+stage layout integration, and focused executable frontend interaction coverage.
+The story generation and persistence contract stays as implemented.
+
+Path/OS compatibility check: Use CSS viewport coordinates and the existing
+HitRegionRegistry transport. No platform-specific input workaround or absolute
+production paths. Browser-only verification must distinguish DOM interaction
+from native window delivery.
+
+Implementation steps:
+1. Keep the story collapsed until the user opens it. Position the compact
+   reminder and bounded reader using the actual companion layout, with viewport
+   clamping and a non-overlapping side placement where space permits.
+2. Register only visible reminder/reader rectangles as native interactive
+   regions, updating with layout and expansion. Remove them when hidden.
+3. Exercise open, navigation, question, collapse/reopen, keyboard behavior,
+   changed geometry and cleanup with an executable UI harness.
+
+Verification: Build Web, run focused selection/layout/interaction checks and
+existing build gates. Build Windows Tauri debug using the rebuilt frontend.
+
+Real-run plan: Use background-silent component execution for click and region
+contracts, then a bounded hidden run of the exact executable with startup logs.
+Do not infer native click ergonomics or perceived visual quality from logs.
+
+Startup sync plan: Sync the verified debug executable to repository-root Startup
+and compare SHA-256; leave any already running user process alone.
+
+Rollback/follow-up risks: Narrow windows may not fit a full-width reader beside
+an enlarged character; use available space and a compact scrollable reader.
+Preserve unrelated dirty changes and only commit the focused repair.
+
+### Shared interaction entry follow-up (2026-09-26)
+
+The user identified the architectural cause: rendering a component must not
+require a separate, easily forgotten native-region registration. Introduce a
+shared InteractiveSurface that owns its DOM node and native registry lifecycle.
+Migrate the journey notification, window controls and the stage's draggable
+interaction wrapper to it. Keep the registry's low-level provider API for
+non-DOM/specialized sources. Existing explicit active states and child-region
+queries remain supported; do not capture the transparent viewport. Update the
+window-shell gate to enforce this entry and exercise the shared surface through
+the journey UI/protocol harness. Repeat the frontend/native builds after this
+change. The native artifact smoke can use the existing isolated reliability
+fixture instead of starting another live companion against user LifeState.
+
+### Repair results (2026-09-26)
+
+Changed:
+- Removed automatic startup expansion. The reminder opens a bounded reader only
+  after a user click, retains its selected scene across collapse/reopen, and
+  stays outside the character rectangle where a suitable free area exists.
+  The stage supplies current character position/scale and viewport dimensions;
+  camera-only/suppressed capture also suppresses the reminder.
+- Added InteractiveSurface as the shared DOM/native interaction entry and
+  migrated journey surfaces, window controls and draggable stage wrappers.
+  It registers live bounds, excludes hidden/offscreen areas, supports active
+  states and selected child surfaces, and unregisters on unmount. Documented
+  this entry in the renderer README and updated the window-shell gate.
+- Scoped arrow/Escape handling to the reader, preserved keyboard focus, and
+  handled busy/failed questions without an unhandled promise rejection.
+
+Verified:
+- Windows Node 24 frontend `npm run build` passed all existing gates and Vite.
+- `node --experimental-strip-types scripts/check-offline-journey.mjs` passed.
+- `node scripts/check-offline-journey-ui.mjs` with bundled Playwright supplied
+  through NODE_PATH passed in headless Chromium: initially collapsed, explicit
+  open, previous/next boundaries, scene tabs, close/reopen, selected-scene
+  question success/busy/failure, scoped keys/focus, registry cleanup, shared
+  surface active/hidden/unmount lifecycle, and non-overlap at four layouts
+  (1280x900, 960x680, 850x650, 720x900). Before clicks the harness asserts that
+  the actual command bus emitted an interactive rectangle covering the target.
+  Only the Tauri IPC receiver is mocked. A headless fixture screenshot was
+  inspected; it uses a placeholder character rectangle, not the live costume.
+- Windows `cargo build -p elaina-tauri --offline` passed with rebuilt Web assets.
+
+Real-run result:
+- Hidden exact-debug-executable `--reliability-smoke` passed with its isolated
+  configuration/database fixture and deterministic loopback provider. Its
+  successful report confirmed eight embedded assets, current JS/CSS references,
+  and the governed settings command. This is artifact/core evidence, not an
+  assertion of physical native pointer delivery or live foreground ergonomics.
+- The first artifact smoke lacked ELAINA_DATABASE_URL. The final command loaded
+  only the configured connection into the diagnostic child without logging it;
+  production LifeState and the running user process were left alone.
+
+Startup sync result: Replaced repository-root Startup/elaina-tauri-debug.exe
+with the verified debug executable; SHA-256 matches
+`b150aef947d01125ca079485b1e05649e7ef6af735c0ede07b2a916c7360db7f`.
+
+Problems encountered: WSL-to-Windows executable arguments and NODE_PATH needed
+Windows path/environment forwarding. The initial test attempted to advance
+past the final scene; the corrected scenario resets to the first scene before
+checking each new viewport.
+
+Remaining risks/follow-up: No foreground native click/visual acceptance was
+performed. A viewport almost entirely occupied by an enlarged character has
+no non-overlapping reading area; the current fallback clamps the small reader
+to the viewport. Specialized non-DOM sources still use the low-level registry;
+new companion DOM surfaces must use InteractiveSurface.
+
+Commit: `fix(ui): unify interactive surfaces and collapse journey reminders`.

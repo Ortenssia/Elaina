@@ -209,8 +209,9 @@ if (/windowSizePref:\s*runtimeConfig\?\.companion\.window_size\s*\?\?\s*"desktop
 }
 
 if (!/<WindowControls onQuit=\{windowShell\.quitApp\}/.test(files.app)
-  || !/useRegisterHitRegion\("main_window_controls",\s*true,\s*getHitRegions\)/.test(files.windowControls)) {
-  violations.push("main window controls must stay mounted and register an interactive hit region");
+  || !/regionId="main_window_controls"/.test(files.windowControls)
+  || !/import InteractiveSurface/.test(files.windowControls)) {
+  violations.push("main window controls must use the shared native InteractiveSurface");
 }
 
 if (!/appWindow\.minimize\(\)/.test(files.windowControls)
