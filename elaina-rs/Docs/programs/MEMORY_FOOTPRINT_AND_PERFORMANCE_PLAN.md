@@ -2312,3 +2312,96 @@ and committed, with Debug Startup synchronized after every batch. CodeGraph was
 incrementally refreshed. Event counterfactuals, actual E5 worker lifetime and
 native WebView process-group measurements are recorded separately; no claim of
 a new full production startup-memory total or long-duration acceptance is made.
+
+## 2026-09-27 sub-1GB system-memory feasibility with resident voice
+
+Scope: test whether the configured Elaina RP v3 voice can remain loaded while
+Elaina and all owned children use less than 1,000,000,000 bytes of system RAM.
+GPU memory is outside this budget. Preserve the current voice identity and
+quality unless a separately measured alternative is explicitly selected.
+Affected surfaces: isolated ONNX voice host experiments first; the voice runtime
+and its tests only if a measured, quality-preserving improvement is found. The
+application and WebView are included in final process-tree accounting.
+Path/OS compatibility check: keep engine/model paths relative to the configured
+project root. Keep Windows process counters in the measurement harness; production
+changes, if any, must preserve a clear non-Windows fallback.
+Implementation steps: (1) reproduce current balanced/performance voice resident
+and synthesis memory; (2) attribute host, ONNX sessions and reusable buffers;
+(3) trial one bounded intervention at a time in disposable processes; (4) promote
+only a measurable change that preserves waveform/HTTP behavior and startup; (5)
+measure a warm full-app process tree and compare it with the strict byte budget.
+Verification: use the existing real CUDA voice experiment and HTTP smoke,
+waveform comparisons, targeted voice tests, and workspace gates for changed code.
+Any functional change requires a rebuilt Debug executable and background-silent
+acceptance. Measure working set, private working set where possible, commit and
+VRAM separately; do not use working-set trimming as success evidence.
+Real-run plan: use owned hidden processes and fixed RP model, Japanese short and
+long synthesis, repeated warm requests, and process-tree sampling. Never terminate
+an unrelated user process or use physical media/external providers.
+Startup sync plan: if a functional application change passes, build the Windows
+Debug executable, copy it into repository Startup, verify hash and smoke the exact
+artifact. No Release or OS-login autostart deployment.
+Rollback/follow-up risks: allocator, graph precision or provider changes can alter
+voice quality, latency, or GPU pressure; reject changes lacking evidence. Existing
+107+ unrelated dirty files must be preserved and excluded from staging. If the
+voice alone cannot fit the budget, report the measured limit rather than claiming
+whole-app success. Commit only validated task changes and push per repository rule.
+
+### Resident voice feasibility experiment result (2026-09-27)
+
+Changed: disabled ONNX prepacking only for the shared Japanese BERT session in
+the selected spatial profile. The acoustic model, FP32 graphs, voice identity,
+provider, synthesis parameters and output contract are unchanged. This was the
+only candidate promoted to production. The configured prewarm flag is true and
+idle unload is disabled, so the RP voice is intended to stay resident.
+
+Measurement: independent Windows processes with the actual RP v3 checkpoint,
+spatial-fp32 graph, six deterministic Japanese utterances (17/51/92 characters,
+two rounds), and RTX 4070 Laptop CUDA provider. The requested performance mode
+fell back to balanced because its validation marker was unavailable; the
+production candidate was measured in balanced mode against that effective
+baseline. Baseline voice-process peak working set was 1354.01 MiB and final
+private commit 4225.82 MiB. With BERT prepacking disabled these were 1315.70
+and 4177.88 MiB, reductions of 38.31 and 47.94 MiB. Stage probe after the
+second long utterance recorded private working set (USS) 1105.37 -> 1069.43
+MiB. The six resulting WAV files were byte-for-byte identical. The production
+experiment loaded the same graph and reported no Torch import. HTTP smoke used
+the real CUDA server, verified model and two WAV responses, rejected invalid
+requests, and confirmed health/default voice after synthesis.
+
+Attribution: fresh voice process after model load was about 613 MiB working set.
+The first BERT run lifted it to 1071 MiB; the first acoustic run lifted it to
+1252 MiB. This is why optimizing file size alone is insufficient. An isolated
+full-FP16 BERT candidate halved external weight bytes to 651753472 but increased
+voice peak working set to 1615.90 MiB and private working set to 1360.94 MiB;
+long-utterance waveform SNR was only 11.93 dB against baseline. It was rejected.
+BERT arena shrinkage and disabled memory patterns produced no useful RAM saving;
+disabling acoustic prepacking saved about 6 MiB in one run and was not promoted.
+The BERT FP16 converter initially emitted inconsistent Cast types; the repaired
+candidate was used solely to falsify that option and is not deployed.
+
+Verification: 23 ONNX script tests passed in the Python 3.12 tooling environment;
+CUDA production experiment and HTTP smoke passed; `cargo check --offline
+--workspace` and `cargo build --offline -p elaina-tauri` passed. The first
+unit-test attempt used the RP runtime, which lacks the `onnx` development
+package; it was rerun with the project's tooling Python and passed. The first
+voice baseline attempt likewise used the non-RP virtual environment and was
+rerun in `venv-onnx-rp`. The exact Debug and copied Startup executables passed
+background `--reliability-smoke` with 12 deterministic requests each.
+
+Startup sync: rebuilt Debug executable and repository Startup copy match SHA256
+28190b74af634c409b7783a9952e359e4c58b0e1b6105cb283c99d51619740e3
+(62232576 bytes). The binary hash is unchanged because this update is a Python
+runtime change loaded from disk; both artifact lifecycle smokes passed. No
+Release or OS-login autostart changes.
+
+Remaining risks: the strict 1,000,000,000-byte whole-process-tree target was not
+met. The voice process alone still exceeded it after synthesis, even by private
+working set, so a concurrent full-GUI run cannot pass that strict peak gate.
+Long-session growth, dedicated VRAM peak and audible listening quality were not
+measured; deterministic waveform equality covers only the tested texts. Reaching
+the target with the same voice will require a larger engine/runtime architecture
+change or an explicitly accepted model/quality tradeoff. Experimental scripts,
+logs and WAV evidence are under `Data/Runtime/tts_under_1gb_20260927/` and are
+not deployed. Existing unrelated dirty files were excluded from this update.
+Commit: perf(tts): reduce resident BERT memory by disabling prepacking.
