@@ -15,6 +15,7 @@ interface MascotCanvasProps {
   mood?: string; // e.g. "Normal", "Happy", "Teasing", "Sulking", "Angry", "Proud", "Sad", "Depressed"
   motionGroup?: string; // "Idle", "Tap", "Flick"
   renderScale?: number;
+  displayScale?: number;
   onDialogueTrigger?: (text: string) => void;
   onPartClick?: (partName: string) => void;
   onHoverChange?: (hovered: boolean) => void;
@@ -31,7 +32,7 @@ const BODY_KEYWORDS = [
   "脖", "颈", "衣", "裙", "腿", "脚", "鞋", "手", "身体"
 ];
 
-export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood = "Normal", motionGroup = "Idle", renderScale = 2, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
+export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood = "Normal", motionGroup = "Idle", renderScale = 2, displayScale = 1, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [layout, setLayout] = useState<MascotLayout | null>(null);
@@ -134,7 +135,8 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
   }, [layout]);
 
   // Cache the canvas content rect. Reading getBoundingClientRect() inside the
-  // RAF loop forces a synchronous layout (reflow) every frame.
+  // RAF loop forces a synchronous layout (reflow) every frame. CSS transforms
+  // do not trigger ResizeObserver, so scene zoom also invalidates this cache.
   const canvasRectRef = useRef<{ width: number; height: number } | null>(null);
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -147,7 +149,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
     const ro = new ResizeObserver(measure);
     ro.observe(canvas);
     return () => ro.disconnect();
-  }, [loading]);
+  }, [loading, displayScale]);
 
   // Main rendering loop
   useEffect(() => {
@@ -439,6 +441,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
+    e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     dragStateRef.current = {
@@ -515,7 +518,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
           onLostPointerCapture={() => { dragStateRef.current = null; }}
           onPointerEnter={handlePointerEnter}
           onPointerLeave={handlePointerLeave}
-          className="w-full h-full max-w-full max-h-full bg-transparent cursor-pointer pointer-events-auto"
+          className="w-full h-full max-w-full max-h-full bg-transparent cursor-grab active:cursor-grabbing touch-none pointer-events-auto"
         />
       )}
     </div>

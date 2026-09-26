@@ -3593,3 +3593,117 @@ Remaining risks/follow-up: the integration artifact includes the shared
 workspace's concurrent work; this commit includes only this window/zoom feature
 and its planning record. Foreground visual/interactive acceptance and Linux/macOS
 native behavior remain unverified under the background-silent engineering policy.
+
+
+## Companion group zoom and transient controls repair (2026-09-26)
+
+Status: implemented and verified.
+
+Scope: correct the previous mascot-only zoom after user screenshot feedback.
+Scale the companion, speech bubbles, badges and controls as one scene with a
+shared stable origin. Preserve relative layout, native dragging from blank space
+and the mascot, and layout editing at every zoom. Show zoom controls only while
+zooming, then hide after inactivity rather than on ordinary hover.
+
+Affected surfaces: companion stage geometry and persistence, mascot canvas
+measurement/pointer lifecycle as needed, General settings help, and the existing
+executable companion-window browser regression. Preserve unrelated workspace work.
+
+Path/OS compatibility check: CSS/DOM geometry and Tauri native dragging stay
+portable; no new absolute paths or permissions. Keep window resize handles
+outside scene scaling so native resizing remains accessible.
+
+Implementation steps: replace independently resized mascot bounds with one
+scene transform; migrate legacy mascot scale once without leaving its zoom-induced
+translation; convert layout-edit pointer deltas into scene coordinates. Keep
+render/hit geometry synchronized with the transformed scene. Use a separately
+timed zoom HUD, keep it available throughout a slider gesture, hide it after
+inactivity, and clean up timers on unmount/capture.
+
+Verification: extend the production React/browser fixture with proportional
+geometry and relative position assertions, shrink/enlarge round trips at edges,
+post-zoom click/native drag routing using actual DOM hit targets, scaled layout
+editing, storage migration/reload, and HUD idle/interaction timing. Run the full
+Web build and Windows debug build, plus hidden executable smoke acceptance.
+
+Real-run plan: use deterministic headless browser interaction and the supported
+hidden exact-artifact smoke; do not infer native foreground drag ergonomics or
+pixel quality from mocked IPC. No routine foreground desktop automation.
+
+Startup sync plan: deploy the verified Windows Debug executable to repository
+Startup, compare its hash and recheck hidden native smoke. Leave the Release
+executable and existing live user processes intact.
+
+Rollback/follow-up risks: oversized content can be clipped by a small window;
+retain unscaled zoom recovery controls and window edges. Migrate legacy scale
+without erasing independently positioned widgets. Preserve authored relative
+positions during zoom; viewport resize behavior is verified separately.
+
+Commit: `fix(companion): scale the scene together and hide idle zoom controls`.
+
+Implementation and verification results:
+
+- Replaced independent mascot geometry changes with one scene transform for the
+  mascot, badges, bubbles, text, camera, cards and controls. Zoom preserves logical
+  positions and uses the scene bottom-right as a stable origin. Window resize
+  handles and transient zoom recovery controls stay outside the transform.
+- Migrated the previous mascot scale to a separate remembered scene zoom once,
+  removing the translation introduced by its old bottom-center zoom formula while
+  preserving widget offsets. Repeated zoom no longer stores clamped positions,
+  and rapid wheel events accumulate against the latest scene scale.
+- Converted layout-edit pointer deltas into scene coordinates and suppressed
+  browser default pointer handling. Canvas measurements now invalidate on scene
+  zoom because CSS transforms do not notify ResizeObserver. Actual DOM hit-target
+  tests verify click/native-drag routing after shrink and enlargement.
+- Ordinary hover and layout-edit mode no longer reveal the size slider. Wheel
+  zoom shows it; it hides two seconds after the last action, stays visible while
+  the pointer is held, and resumes hiding after release or cancellation. Capture
+  and unmount clear its timer. Bubble scrolling and form controls keep their own
+  behavior. Settings help now describes whole-scene zoom and the transient HUD.
+
+Verified:
+
+- Windows full Web production build passed TypeScript, all configured gates,
+  and Vite. Existing mixed-import and bundle-size advisories remain non-blocking.
+- Windows production-component headless browser regression passed. It compares
+  all six widget rectangles and rendered text at 25%, 50%, 100%, 160% and 300%,
+  checks unchanged relative positions/offsets and edge-clamped zoom round trips,
+  canvas backing resolution, actual DOM hit targets after zoom, scaled layout
+  drag distances, rapid wheel bursts, one-time legacy migration and reload,
+  HUD idle/held/cancel timing, window resize and capture cleanup. Native motion
+  is represented by the isolated Tauri IPC boundary; no foreground OS drag
+  ergonomics or pixel-quality claim is made.
+- Windows `cargo check --workspace --locked --offline` passed. A pre-existing
+  unused HashMap import in the concurrent dialogue work emitted a warning.
+
+- Windows `cargo build -p elaina-tauri --locked --offline` passed after the Web
+  build. The exact seven compiled frontend payloads were verified inside the
+  frozen executable: their compressed byte sequences exist in the executable
+  and decompress to SHA-256-identical current Web assets, including scene/HUD
+  feature markers.
+
+Real-run result: the frozen Debug executable and deployed Startup executable
+both passed hidden `--settings-window-smoke`, including native parent ownership,
+real production form submission and acknowledged close. This verifies compiled
+WebView integration; the changed companion behavior is covered by the browser
+fixture above, not by the provider-window smoke itself.
+
+Startup sync result: deployed the verified Debug build to repository
+`Startup/elaina-tauri-debug.exe`. Both artifacts share SHA-256
+`479ba79c835bc11e30f198a550268f57fc185a141427a28b83687ffab8f17eb0`.
+Evidence: `%TEMP%/elaina-group-zoom-acceptance-mBCjr4/built-evidence.json`,
+`startup-evidence.json`, `browser-evidence.log`, `cargo-check.log` and
+`cargo-build.log`. No running user process was stopped; restart the Debug app
+to load the updated scene. The Release executable was not modified.
+
+Problems encountered: the first artifact check searched plaintext inside the
+executable, but Tauri embeds compressed assets. Replaced that invalid check with
+exact compressed-payload matching and decompressed SHA-256 comparison; it passed.
+The existing WebView teardown diagnostic (1412) accompanied successful smoke
+results with exit zero. No functional regression fixture failures occurred.
+
+Remaining risks/follow-up: large zoom can exceed a small window; the unscaled
+HUD and window edges allow recovery. Foreground native drag ergonomics, perceived
+visual quality and Linux/macOS end-to-end behavior remain unverified. The shared
+build includes pre-existing concurrent work; this commit contains only the
+scene-zoom repair, its settings help, regression additions and planning record.
