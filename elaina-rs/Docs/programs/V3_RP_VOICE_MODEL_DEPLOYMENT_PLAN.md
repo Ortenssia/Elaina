@@ -1,5 +1,94 @@
 # V3-RP Final Voice Deployment
 
+
+## Follow-up: User-requested Debug Startup refresh
+
+Status: Complete (2026-09-26). The user requests rebuilding the current
+application and syncing the project Startup deployment after the frontend audit.
+This is an explicit transition from read-only diagnosis to build/deployment.
+
+Scope: rebuild the current workspace Web assets and Windows Debug application,
+plus its manual voice launcher. Preserve the current production text policy,
+weights and runtime settings. The punctuation-free external-pause experiment
+remains an evaluation artifact; this refresh does not implement that policy.
+Preserve all pre-existing uncommitted work and record the built working-tree
+identity instead of claiming a clean-commit build.
+
+Affected surfaces: this record, generated Web/dist and target artifacts, local
+build evidence, Startup/elaina-tauri-debug.exe and tts_service_launcher.exe,
+and the existing voice-launcher deployment script's two batch entry points.
+Compatibility: use the available native Windows Node/Rust tools from WSL;
+derive project paths from the working directory. Deploy only to repository
+Startup, retaining the Release executable and unrelated running processes.
+
+Implementation: capture existing artifact hashes and repository state; run the
+full Web build before Cargo so the executable embeds fresh assets; build the
+Debug app and launcher. Use the existing voice-launcher deployment helper,
+copy the Debug application, and compare source/destination SHA-256 values.
+
+Verification/real-run plan: execute the exact built and/or deployed app's
+background native smoke entry points to check embedded UI/audio behavior;
+verify the deployed launcher resolves the configured ONNX command. Observe
+exit codes and logs, with bounded process lifetimes and ownership-aware cleanup.
+Startup sync: verify both deployed hashes and the Debug batch target. Retain
+previous artifacts for rollback before replacement. If a build/check fails,
+repair a concrete build blocker within scope or report the failure; do not
+replace a working deployment with an unverified build.
+
+Risks: existing unrelated working-tree edits are included in the requested
+current-workspace build; this verification cannot establish every product
+feature or perceptual TTS quality. No new training or model export is required.
+Commit name: `docs(tts): refresh verified Debug Startup deployment`.
+
+Results (evidence: `Voice/Artifacts/sbv2-rp/2026-09-26-startup-refresh`):
+
+- Full native Windows `npm.cmd --prefix elaina-rs/Web run build` passed,
+  including TypeScript and its protocol/UI/lifecycle/release/boundary checks.
+  Web/dist/index.html was regenerated at 13:16:48 Asia/Taipei. Vite finished
+  successfully with its existing mixed static/dynamic import warnings.
+- Windows `cargo build --locked -p elaina-tauri -p elaina-core --bin
+  elaina-tauri --bin tts_service_launcher` passed in 1m24s after the Web
+  build. Only generated build/deployment outputs and this record changed
+  through this task; pre-existing source edits remain uncommitted.
+- The built app's `--settings-window-smoke` passed: native ownership, hidden
+  windows, real provider form submission and acknowledged closure. Its
+  `--audio-identity-smoke` also passed: an actual hidden WebView2 zero-gain
+  audio session received the expected identity without changing volume or
+  four foreign sessions. Both processes exited zero. A Chromium class-
+  unregister warning appeared during settings-fixture cleanup; the fixture
+  still returned all success assertions and exited normally.
+- Backed up the previous Debug app, voice launcher and two voice batch entry
+  points under the evidence directory's rollback folder. Used the existing
+  `deploy_startup.py` helper and synchronized the fresh app to repository
+  Startup. The Release executable and runtime-settings.json SHA-256 values
+  remain unchanged. The Debug batch still selects elaina-tauri-debug.exe.
+- Source and Startup SHA-256 values match for the Debug app:
+  `c3ebb4d1e4ba028a4265bb699f2941f432e79a8eb4a0fe5fc5f1e919941adcfa`;
+  and the voice launcher:
+  `1f7a35a2b3fee979e3a43d4270a8bd59caf25337f03ef9cc11ae30fd2294c6e3`.
+- Executed `--audio-identity-smoke` on Startup/elaina-tauri-debug.exe itself;
+  it passed with its icon path resolving to that deployed executable. The
+  deployed voice launcher's `--print-command` exited zero and resolved the
+  ONNX environment/server with port 5000 and WebUI enabled.
+
+Problems resolved: the first PowerShell build wrapper returned without output
+or a fresh dist, so it was not accepted as a build; the native Windows Python
+subprocess route completed the actual build and recorded exit/time evidence.
+The first deployment audit tried to parse the launcher's entire mixed log/JSON
+stdout as JSON. Its rollback restored all four previous files and was hash-
+verified. Retried with JSON-line parsing, retained raw logs, and completed the
+sync and deployed-artifact verification. Production launcher code was unchanged.
+
+Startup sync: complete at 13:20 Asia/Taipei. Smoke processes exited, and only
+task-owned fixture children were eligible for cleanup. Existing user processes
+were not stopped. No persistent app window or voice service was launched.
+
+Remaining limits: these checks validate the build, embedded settings UI and
+Windows audio identity, not a full live dialogue or new perceptual TTS quality.
+The production punctuation policy is unchanged; punctuation-free whole-sentence
+synthesis with external pauses remains an evaluation candidate. Rollback copies
+are retained. Commit: `docs(tts): refresh verified Debug Startup deployment`.
+
 ## Follow-up: Torch versus ONNX punctuation artifact audit
 
 Status: Complete (2026-09-26). The user asks whether ONNX causes the reported
