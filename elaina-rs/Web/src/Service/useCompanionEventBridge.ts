@@ -21,6 +21,7 @@ import { acceptsVoiceTextOutcome, voiceTextOutcomeNotice } from "./voiceTextOutc
 import type { TtsServiceStatus } from "./tts";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 import type { AudioStopReason } from "./audio";
+import type { WaitingSpeechControl } from "./waitingSpeech";
 import {
   isProactiveDialogueGenerationCurrent,
   isProactiveRoastFollowUp,
@@ -116,6 +117,7 @@ const isCanonicalRouteId = (value: unknown): value is string => (
 );
 
 interface CompanionEventBridgeOptions {
+  waitingSpeech?: WaitingSpeechControl;
   sessionId: string;
   audio: CompanionAudioController;
   bubbles: CompanionBubbleController;
@@ -157,6 +159,7 @@ interface CompanionEventBridgeOptions {
 const VOICE_OUTCOME_WATCHDOG_MS = 15000;
 
 export const useCompanionEventBridge = ({
+  waitingSpeech,
   sessionId,
   audio,
   bubbles,
@@ -186,6 +189,8 @@ export const useCompanionEventBridge = ({
   roleplaySurfaceResolved,
   voiceEnabled,
 }: CompanionEventBridgeOptions) => {
+  const waitingSpeechRef = useRef(waitingSpeech);
+  waitingSpeechRef.current = waitingSpeech;
   const objectRuntimeStateRef = useRef(createObjectRuntimeState());
   const sessionIdRef = useRef(sessionId);
   const sessionTransitioningRef = useRef(false);
@@ -309,6 +314,7 @@ export const useCompanionEventBridge = ({
   const retireCompanionSpeech = useCallback((
     reason: AudioStopReason = "speech_cancelled",
   ) => {
+    waitingSpeechRef.current?.cancel();
     clearPendingVoiceFinish();
     const speechId = activeSpeechOperationIdRef.current;
     const turnId = dialogueStream.getCurrentTurnId() ?? undefined;
@@ -707,6 +713,7 @@ export const useCompanionEventBridge = ({
     }
 
     if (effect.role === "dialogue" && (effect.phase === "failed" || effect.phase === "cancelled")) {
+      waitingSpeechRef.current?.cancel();
       // Dialogue cancellation and multimodal cancellation are delivered by
       // different actors. Retire the local queue before clearing its identity
       // so a late speech terminal cannot leave already-buffered audio playing.
@@ -736,6 +743,11 @@ export const useCompanionEventBridge = ({
       resetVoiceTextGate();
       streamOpenRef.current = true;
       dialogueStream.beginStream(effect.dialogueBeginMood, effect.operationId);
+      waitingSpeechRef.current?.begin(effect.operationId);
+    }
+    if (effect.operationId === dialogueStream.getCurrentTurnId()
+      && (effect.zhText || effect.jaText || effect.enText || effect.streamFinished)) {
+      waitingSpeechRef.current?.answerReady();
     }
     if (effect.zhText) {
       streamOpenRef.current = true;
@@ -818,6 +830,7 @@ export const useCompanionEventBridge = ({
         return;
       }
       const playbackTurnId = effect.turnId;
+      waitingSpeechRef.current?.answerReady();
 
       if (!effect.ttsWavPath || !voiceEnabledRef.current) {
         if (activeSpeechOperationIdRef.current === effect.operationId) {
@@ -923,6 +936,7 @@ export const useCompanionEventBridge = ({
       const inc = incrementalRef.current;
       if (!inc || inc.speechId !== effect.operationId) return;
       if (!effect.ttsSegmentWavPath || !voiceEnabledRef.current) return;
+      waitingSpeechRef.current?.answerReady();
       const sequence = effect.ttsSegmentSequence ?? 0;
       const readySegments = enqueueOrderedSpeechSegment(inc.ordered, sequence, {
         wavPath: effect.ttsSegmentWavPath,

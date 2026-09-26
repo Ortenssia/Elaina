@@ -12,6 +12,7 @@ import { useSettingsController } from "./Service/useSettingsController";
 import { useRuntimeBootstrap } from "./Service/useRuntimeBootstrap";
 import { useRuntimeSnapshot } from "./Service/useRuntimeSnapshot";
 import { useCompanionAudio } from "./Service/useCompanionAudio";
+import { useCompanionWaitingSpeech } from "./Service/useCompanionWaitingSpeech";
 import { useCompanionChatController } from "./Service/useCompanionChatController";
 import { useCompanionDialogueStream } from "./Service/useCompanionDialogueStream";
 import { useCompanionEventBridge } from "./Service/useCompanionEventBridge";
@@ -371,7 +372,15 @@ function MainWindow() {
     showSystemNotice,
   });
 
+  const waitingSpeech = useCompanionWaitingSpeech({
+    audio: companionAudio,
+    config: runtimeConfig,
+    voiceEnabled,
+    statusText,
+    wardrobeIdentity: `${runtime.snapshot.currentSkinPath}:${skinRenderRevision}`,
+  });
   const companionEventBridge = useCompanionEventBridge({
+    waitingSpeech,
     sessionId: runtimeConfig?.companion.session_id ?? "default",
     audio: companionAudio,
     bubbles: speechBubbles,
@@ -409,6 +418,7 @@ function MainWindow() {
       }
     },
     onCharacterChanged: async (_id) => {
+      setSkinRenderRevision((revision) => revision + 1);
       // Reload skins for the new character without full page reload
       try {
         const { commandBus } = await import("./Service/commandBus");
@@ -466,10 +476,10 @@ function MainWindow() {
     hasActiveAudio: companionAudio.audioActive,
     baseControlsVisible,
     buildMark: BUILD_MARK,
-    bubbleActionText,
-    bubbleText,
-    bubbleSubtitleText,
-    bubbleVisible,
+    bubbleActionText: waitingSpeech.bubble ? "" : bubbleActionText,
+    bubbleText: waitingSpeech.bubble?.text ?? bubbleText,
+    bubbleSubtitleText: waitingSpeech.bubble?.subtitle ?? bubbleSubtitleText,
+    bubbleVisible: waitingSpeech.bubble !== null || bubbleVisible,
     cameraOpen,
     cameraVideoRef,
     currentSkinPath: runtime.snapshot.currentSkinPath,
@@ -497,7 +507,7 @@ function MainWindow() {
     activeTtsProvider: runtimeConfig?.tts_primary.provider,
     onCaptureCameraFrame: captureCameraFrame,
     onDesktopVision: handleDesktopVision,
-    onHideBubble: speechBubbles.hideBubble,
+    onHideBubble: () => { waitingSpeech.cancel(); speechBubbles.hideBubble(); },
     onMascotDialogue: (text) => {
       void submitUserPrompt(text, { turnContext: { origin: "direct" } });
     },

@@ -108,7 +108,7 @@ function fakeClock() {
   };
 }
 
-function companionScenario() {
+function companionScenario(waitingSpeech) {
   const clock = fakeClock();
   globalThis.window = clock;
   globalThis.clearTimeout = clock.clearTimeout;
@@ -175,6 +175,7 @@ function companionScenario() {
       exports,
     );
     useCompanionEventBridge({
+      waitingSpeech,
       sessionId: "default",
       audio,
       bubbles,
@@ -431,8 +432,8 @@ function queueScenario(surface = "companion") {
   const load = loader({
     react: harness.api,
     "./audio": {
-      playAudioWithLipSync(path, _volume, settled) {
-        played.push({ path, at: clock.now(), settled });
+      playAudioWithLipSync(path, _volume, settled, started) {
+        played.push({ path, at: clock.now(), settled, started });
         return { stop: (reason) => settled({ status: "stopped", reason }) };
       },
     },
@@ -516,6 +517,206 @@ for (const reentrant of [false, true]) {
   q.clock.advance(1000);
   assert.equal(q.played.length, 3, "cancelled timers must not replay stale segments");
 }
+
+// Waiting speech runs the production scheduler and audio queue together.
+const flushPromises = () => new Promise((resolve) => setImmediate(resolve));
+function waitingScenario(prepare) {
+  const q = queueScenario();
+  const shown = [];
+  const requests = [];
+  let available = true;
+  let idle = true;
+  let clears = 0;
+  const { createWaitingSpeech } = loader()("src/Service/waitingSpeech.ts");
+  const speech = createWaitingSpeech({
+    now: q.clock.now, setTimer: q.clock.setTimeout, clearTimer: q.clock.clearTimeout,
+    available: () => available,
+    canPrepare: () => available && idle && !q.audio.hasActiveAudio(),
+    playbackIntent: q.audio.currentPlaybackIntent,
+    prepare: async (text, language) => {
+      requests.push({ text, language });
+      return prepare ? prepare(text, language) : `${language}-${requests.length}.wav`;
+    },
+    play: (path, turnId, onStarted, onSettled) => q.audio.playWaitingCue(path, {
+      turnId, onStarted, onCompleted: onSettled, onFailed: onSettled, onStopped: onSettled,
+    }),
+    cancelPlayback: q.audio.cancelWaitingCue,
+    show: (phrase) => shown.push(phrase.id),
+    clear: () => { clears += 1; },
+  });
+  speech.configure("voice-A", "ja");
+  return {
+    ...q, speech, requests, shown, clears: () => clears,
+    setAvailable(value) { available = value; },
+    begin(id = "turn-wait") { idle = false; speech.begin(id); },
+    async warm() {
+      for (let i = 0; i < 3; i++) { q.clock.advance(3000); await flushPromises(); }
+    },
+  };
+}
+
+{
+  const w = waitingScenario();
+  await w.warm();
+  assert.equal(w.requests.length, 3);
+  w.begin();
+  w.clock.advance(1499);
+  assert.equal(w.played.length, 0);
+  w.clock.advance(1);
+  assert.equal(w.played.length, 1);
+  assert.equal(w.shown.length, 0, "buffering must not show a spoken cue");
+  w.played[0].started();
+  assert.deepEqual(w.shown, ["hmm"]);
+  assert.equal(w.audio.getInterruptionRequest("direct_send").turn_id, undefined,
+    "an acknowledgement must not count as interrupted answer playback");
+  w.speech.answerReady();
+  assert.equal(w.clears(), 1);
+  w.play("reply.wav", { pauseAfterMs: 0 });
+  assert.equal(w.played.length, 1, "audible cue finishes naturally before reply");
+  w.clock.advance(250);
+  w.played[0].settled({ status: "completed" });
+  assert.equal(w.played[1].path, "reply.wav");
+  assert.equal(w.played[1].at, w.clock.now(), "no added silence after the cue");
+  assert.equal(w.clears(), 1, "cue completion cannot erase the answer bubble");
+  w.played[1].settled({ status: "completed" });
+  w.clock.advance(30000);
+  assert.equal(w.played.length, 2, "one cue per turn, never a loop");
+  assert.equal(w.requests.length, 3, "waiting never dispatches synthesis");
+}
+
+for (const action of ["answer", "cancel", "mute", "replace", "dispose", "identity"]) {
+  const w = waitingScenario(); await w.warm(); w.begin(); w.clock.advance(1000);
+  if (action === "answer") w.speech.answerReady();
+  if (action === "cancel") w.speech.cancel();
+  if (action === "mute") w.setAvailable(false);
+  if (action === "replace") w.audio.stopAudio("replacement");
+  if (action === "dispose") w.speech.dispose();
+  if (action === "identity") w.speech.configure("voice-B", "zh");
+  w.clock.advance(10000);
+  assert.equal(w.played.length, 0, `${action} invalidates the waiting deadline`);
+}
+
+{
+  const w = waitingScenario(); await w.warm(); w.begin(); w.clock.advance(1500);
+  w.play("fast-reply.wav", { pauseAfterMs: 0 });
+  assert.equal(w.played[1].path, "fast-reply.wav", "reply cancels a buffering cue immediately");
+  w.played[0].started();
+  assert.equal(w.shown.length, 0, "a stale media callback cannot reveal a cancelled cue");
+}
+{
+  const w = waitingScenario(); await w.warm(); w.begin(); w.clock.advance(1500);
+  w.played[0].started(); w.speech.cancel();
+  assert.equal(w.audio.hasActiveAudio(), false, "explicit cancellation stops audible cue");
+  assert.equal(w.clears(), 1);
+}
+{
+  const w = waitingScenario(); await w.warm();
+  w.play("real-reply.wav"); w.begin(); w.clock.advance(1500);
+  w.played[0].settled({ status: "completed" }); w.clock.advance(30000);
+  assert.equal(w.played.length, 1, "waiting speech cannot queue behind a reply");
+}
+{
+  const w = waitingScenario(); w.begin(); w.clock.advance(1500);
+  assert.equal(w.played.length, 0); assert.equal(w.requests.length, 0, "cold cache is silent");
+}
+{
+  const w = waitingScenario(() => Promise.reject(new Error("provider unavailable")));
+  await w.warm(); w.begin(); w.clock.advance(1500);
+  assert.equal(w.played.length, 0, "preparation failure is optional and silent");
+}
+{
+  let resolvePreparation;
+  const w = waitingScenario(() => new Promise((resolve) => { resolvePreparation = resolve; }));
+  w.clock.advance(3000);
+  w.speech.configure("voice-B", "zh");
+  resolvePreparation("obsolete-voice.wav"); await flushPromises();
+  w.begin(); w.clock.advance(1500);
+  assert.equal(w.played.length, 0, "late preparation cannot publish into a new voice cache");
+}
+{
+  const w = waitingScenario(); await w.warm(); w.begin("first"); w.clock.advance(1500);
+  w.played[0].started(); w.played[0].settled({ status: "completed" }); w.speech.answerReady();
+  w.begin("too-soon"); w.clock.advance(1500);
+  assert.equal(w.played.length, 1, "nearby turns respect the cooldown");
+  w.speech.answerReady(); w.clock.advance(15000); w.begin("third"); w.clock.advance(1500);
+  w.played[1].started();
+  assert.deepEqual(w.shown, ["hmm", "thinking"], "adjacent audible cues use different phrases");
+  w.played[1].settled({ status: "completed" }); w.speech.answerReady();
+  w.clock.advance(15000); w.begin("third"); w.clock.advance(1500);
+  assert.equal(w.played.length, 2, "duplicate begin cannot rearm a completed turn");
+  w.begin("fourth"); w.clock.advance(1500); w.played[2].started();
+  assert.deepEqual(w.shown, ["hmm", "thinking", "moment"], "all prepared phrases participate in rotation");
+  w.played[2].started();
+  assert.equal(w.shown.length, 3, "buffer recovery does not repeat a cue presentation");
+}
+for (const language of ["ja", "zh", "en"]) {
+  const w = waitingScenario(); w.speech.configure(`voice-${language}`, language); await w.warm();
+  assert(w.requests.every((request) => request.language === language));
+  assert.equal(w.requests[0].text, { ja: "えっと。", zh: "嗯……", en: "Hmm." }[language]);
+}
+{
+  const events = [];
+  const s = companionScenario({
+    begin: (turn) => events.push(["begin", turn]),
+    answerReady: () => events.push(["answer"]), cancel: () => events.push(["cancel"]),
+  });
+  s.begin();
+  assert.deepEqual(events.slice(0, 2), [["begin", "turn-original"], ["answer"]],
+    "the routed first Companion beat cancels waiting before rendering reply text");
+  s.emit(false, "", "failed");
+  assert(events.some(([event]) => event === "cancel"), "dialogue failure cancels waiting");
+}
+console.log("cached waiting speech timing, priority, invalidation and lifecycle checks passed");
+
+// Exercise the React adapter and its existing service.tts command boundary.
+{
+  const q = queueScenario();
+  const harness = hookHarness();
+  const requests = [];
+  let online = false;
+  const load = loader({
+    react: harness.api,
+    "./audioSurfaceLease": { readAudioSurfaceOwner: () => "companion", subscribeAudioSurfaceOwner: () => noop },
+    "./commandBus": {
+      commandBus: { getTtsServiceStatus: async () => [{ service: "style-bert-vits2-jpextra", online }] },
+      dispatchProtocolPayload: async (target, kind, payload) => {
+        requests.push({ target, kind, payload }); return { wav_path: "prepared-cue.wav" };
+      },
+    },
+  });
+  const { useCompanionWaitingSpeech } = load("src/Service/useCompanionWaitingSpeech.ts");
+  const options = {
+    audio: q.audio, voiceEnabled: true, statusText: "ready", wardrobeIdentity: "skin-A",
+    config: {
+      tts_primary: { provider: "Style-Bert-VITS2-JPEXTRA", model: "selected-model" },
+      companion: { tts_speech_language: "zh", session_id: "default", display_primary_language: "zh",
+        display_subtitle_language: "ja", display_subtitle_enabled: true },
+    },
+  };
+  const render = () => harness.render(() => useCompanionWaitingSpeech(options));
+  let cues = render();
+  q.clock.advance(3000); await flushPromises();
+  assert.equal(requests.length, 0, "optional preparation must not start a cold engine");
+  online = true; q.clock.advance(30000); await flushPromises();
+  assert.equal(requests.length, 1, "a warming engine can recover on a bounded retry");
+  assert.deepEqual(requests[0], {
+    target: "service.tts", kind: "speech_synthesize",
+    payload: { text: "えっと。", mood: "Normal", language: "ja",
+      provider: "Style-Bert-VITS2-JPEXTRA", model: "selected-model" },
+  });
+  options.statusText = "thinking"; cues = render(); cues.begin("turn-adapter");
+  q.clock.advance(1500); q.played[0].started(); cues = render();
+  assert.deepEqual(cues.bubble, { text: "嗯……", subtitle: "えっと。" });
+  cues.answerReady(); cues = render();
+  assert.equal(cues.bubble, null, "the temporary overlay clears independently of reply text");
+  q.played[0].settled({ status: "completed" });
+  options.wardrobeIdentity = "skin-B"; cues = render(); q.clock.advance(16000);
+  cues.begin("new-wardrobe"); q.clock.advance(1500);
+  assert.equal(q.played.length, 1, "wardrobe change invalidates cached audio immediately");
+  options.voiceEnabled = false; cues = render(); q.clock.advance(30000);
+  assert.equal(requests.length, 1, "muting cannot dispatch idle preparation");
+}
+console.log("waiting speech React adapter, language, idle preparation and overlay checks passed");
 
 const languageTemplate = readFileSync(resolve(root, "../../Config/prompts/dialogue.yaml"), "utf8");
 assert(languageTemplate.includes("末尾固定的当前表面输出协议"));

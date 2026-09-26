@@ -37,6 +37,8 @@ export interface CompanionAudioPlaybackCallbacks {
   onFailed?: (error: unknown) => void;
   onStopped?: (reason: AudioStopReason) => void;
   pauseAfterMs?: number;
+  /** Optional cached acknowledgement, below reply audio in priority. */
+  waitingCue?: boolean;
 }
 
 export const useCompanionAudio = () => {
@@ -56,6 +58,8 @@ export const useCompanionAudio = () => {
     speechId?: string;
     elapsedSeconds: number;
     durationSeconds: number;
+    waitingCue: boolean;
+    started: boolean;
   };
   const activePlaybackRef = useRef<PlaybackOwner | null>(null);
   // Retain the exact stream owner while advancing between ordered segments.
@@ -129,6 +133,8 @@ export const useCompanionAudio = () => {
       speechId: next.callbacks.speechId,
       elapsedSeconds: 0,
       durationSeconds: 0,
+      waitingCue: next.callbacks.waitingCue === true,
+      started: false,
     };
     activePlaybackRef.current = playbackOwner;
     speechOwnerRef.current = playbackOwner;
@@ -169,6 +175,8 @@ export const useCompanionAudio = () => {
           processQueue();
         },
         () => {
+          if (playbackGenerationRef.current !== playbackGeneration) return;
+          playbackOwner.started = true;
           transitionSpeechPlayback("audio_started");
           next.callbacks.onStarted?.();
         },
@@ -300,6 +308,12 @@ export const useCompanionAudio = () => {
     if (expectedSpeechRef.current?.speechId === speechId) expectedSpeechRef.current = null;
   }, []);
 
+  const cancelWaitingCue = useCallback((finishStarted: boolean = true) => {
+    const active = activePlaybackRef.current;
+    if (!active?.waitingCue || (finishStarted && active.started)) return;
+    activeAudioRef.current?.stop("replacement");
+  }, []);
+
   const playWav = useCallback(
     (wavPath: string, callbacks: CompanionAudioPlaybackCallbacks = {}) => {
       const playbackSurface = callbacks.surface ?? "companion";
@@ -312,11 +326,23 @@ export const useCompanionAudio = () => {
         normalizedCallbacks.onStopped?.("window_change");
         return;
       }
+      if (!callbacks.waitingCue) cancelWaitingCue(true);
       queueRef.current.push({ wavPath, callbacks: normalizedCallbacks });
       processQueue();
     },
-    [ownsPlaybackEntry, processQueue],
+    [cancelWaitingCue, ownsPlaybackEntry, processQueue],
   );
+
+  const playWaitingCue = useCallback((
+    wavPath: string,
+    callbacks: CompanionAudioPlaybackCallbacks,
+  ): boolean => {
+    // Never let an acknowledgement join the queue behind a real reply.
+    if (activeAudioRef.current || queueAdvanceTimerRef.current !== null
+      || queueRef.current.length || readAudioSurfaceOwner() !== "companion") return false;
+    playWav(wavPath, { ...callbacks, surface: "companion", waitingCue: true, pauseAfterMs: 0 });
+    return activePlaybackRef.current?.waitingCue === true;
+  }, [playWav]);
 
   const hasActiveAudio = useCallback(
     () => activeAudioRef.current !== null || speechOwnerRef.current !== null,
@@ -326,7 +352,8 @@ export const useCompanionAudio = () => {
   const getInterruptionRequest = useCallback(
     (kind: DialogueInterruptionKind): DialogueInterruptionRequest => {
       const candidate = activePlaybackRef.current ?? speechOwnerRef.current;
-      const playback = candidate?.surface === "companion" ? candidate : null;
+      // Waiting cues carry no relationship/answer playback credit.
+      const playback = candidate?.surface === "companion" && !candidate.waitingCue ? candidate : null;
       const resolvedKind =
         kind === "direct_send" && !playback ? "synthesis_replaced" : kind;
       const duration = playback?.durationSeconds ?? 0;
@@ -385,6 +412,8 @@ export const useCompanionAudio = () => {
     isPlaybackIntentCurrent,
     mouthSignal,
     playWav,
+    playWaitingCue,
+    cancelWaitingCue,
     speechPhase,
     stopAudio,
     hasActiveAudio,

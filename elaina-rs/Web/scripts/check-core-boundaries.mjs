@@ -122,6 +122,11 @@ const KNOWN_DEBT = [].map(([ruleId, path, line, source]) => ({
 // These include line identity: moving or changing one fails closed and requires
 // an explicit review instead of silently broadening the exception.
 const TEST_ONLY_MATCHES = [
+  ["infra-provider-concrete-layer", "infra/providers/local_tts/tests.rs", 308, "let clean = crate::service::speech::tts_preflight::clean_voice_text("],
+  ["infra-provider-concrete-layer", "infra/providers/local_tts/tests.rs", 349, "use crate::service::dialogue::companion_stream::CompanionBeatStreamParser;"],
+  ["infra-provider-concrete-layer", "infra/providers/local_tts/tests.rs", 475, "let clean = crate::service::speech::tts_preflight::clean_voice_text(input);"],
+  ["service-concrete-layer", "service/agent/runtime/intent_acceptance.rs", 178, "runtime: Arc<crate::runtime::AppRuntime>,"],
+  ["service-concrete-layer", "service/agent/runtime/intent_acceptance.rs", 195, "let runtime = Arc::new(crate::runtime::AppRuntime::new_with_root("],
   ["engine-direct-infra", "engine/activity/effects.rs", 145, "use crate::infra::database::postgres_activity::PostgresActivityRepository;"],
   ["engine-direct-infra", "engine/activity/test_cartridges.rs", 23, "use crate::infra::database::postgres_activity::PostgresActivityRepository;"],
   ["engine-raw-external-io", "engine/life/mod.rs", 922, 'std::fs::create_dir_all(&path).expect("create test dir");'],
@@ -129,7 +134,7 @@ const TEST_ONLY_MATCHES = [
   ["engine-raw-external-io", "engine/life/mod.rs", 985, "std::fs::write(&state_path, future).unwrap();"],
   ["engine-raw-external-io", "engine/life/mod.rs", 994, "assert_eq!(std::fs::read(&state_path).unwrap(), future);"],
   ["service-concrete-layer", "service/social_account/tests.rs", 23, "use crate::runtime::AppRuntime;"],
-  ["service-concrete-layer", "service/agent/tool_adapter.rs", 267, "use crate::runtime::AppRuntime;"],
+  ["service-concrete-layer", "service/agent/tool_adapter.rs", 280, "use crate::runtime::AppRuntime;"],
   ["service-concrete-layer", "service/activity/mod.rs", 15, "use crate::engine::activity::{ActivityService, ProcessActionResult, SeededRandomProvider};"],
   ["service-concrete-layer", "service/activity/builtin.rs", 187, "use crate::engine::activity::SeededRandomProvider;"],
   ["service-concrete-layer", "service/activity/trpg.rs", 707, "use crate::engine::activity::{ActivityService, ProcessActionResult, ReplayRandomProvider};"],

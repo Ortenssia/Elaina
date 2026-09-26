@@ -6452,3 +6452,170 @@ Shared Startup verification follow-up (2026-09-26):
   Evidence: `Data/Runtime/tts-natural-cadence-20260926/final-startup.json`.
 - Documentation-only follow-up: no additional code, model, settings or release
   changes. Commit: `docs(tts): record final shared Startup verification`.
+
+
+## Step 45 - Cached Waiting Speech For Desktop Companion (2026-09-26)
+
+Status: Complete (2026-09-26).
+
+Scope:
+
+- Add a short, optional spoken waiting acknowledgement to Desktop Companion
+  after 1500 ms without a first response. Cover routed text and ASR turns and
+  their initial tool wait. At most one cue per turn, with a cooldown and no
+  immediate phrase repetition. Roleplay room narration remains room-owned.
+- Prepare a small Japanese/Chinese/English phrase set through the existing
+  service.tts speech_synthesize contract while idle and the selected provider
+  is already online. Reuse backend acoustic caching; never request synthesis
+  from the waiting deadline. Skip missing/failed cache entries quietly.
+- Keep cues ephemeral: no conversation history, LLM prompts, relationships or
+  reply text changes. Show a matching temporary bubble only during playback.
+
+Affected surfaces:
+
+- Web Companion audio queue, event bridge, App wiring, a local waiting-speech
+  controller/hook and deterministic executable Web checks. No persisted setting,
+  command kind, backend payload schema or Rust service changes are planned.
+
+Path/OS compatibility check:
+
+- Use backend-returned audio paths and existing platform-neutral Web playback.
+  Invalidate prepared clips when provider/model/language/wardrobe/session change.
+- Preserve concurrent workspace edits with baseline snapshots and selective
+  staging. CodeGraph tools are unavailable; inspect the known owning files.
+
+Implementation steps:
+
+1. Implement cache preparation and a cancellable once-per-turn waiting timer.
+2. Give waiting audio lower priority than reply audio. Never queue a waiting cue
+   behind speech; cancel buffering cues when a reply arrives, let an already
+   audible short cue finish naturally, then play the reply without added gaps.
+3. Cancel on text/reply arrival, completion, error, replacement, mute, surface
+   switch and unmount. Clear only cue-owned temporary presentation.
+4. Add deterministic production-hook tests for timing, priority, invalidation,
+   cooldown, failure and interruption races; retain existing ownership tests.
+
+Verification:
+
+- Focused waiting-speech and existing speech lifecycle/ownership checks, full
+  Web build and its gates, then Debug Tauri build. Review task-only staged diff.
+
+Real-run plan:
+
+- Execute production hooks under controlled clocks and actual queue callbacks.
+  Use a hidden exact-artifact audio smoke after deployment. Prepare real short
+  clips through the existing TTS service/provider when available; preserve
+  structured evidence. Do not infer subjective naturalness from silent checks.
+
+Startup sync plan:
+
+- Build Web/dist before the Debug executable, copy the verified executable to
+  repository Startup and compare SHA-256. Leave release artifacts unchanged.
+
+Rollback/follow-up risks:
+
+- Cold or disabled engines have no cue until an idle warm-up is possible.
+  One already-dispatched idle synthesis may finish after a turn starts; no
+  further preparation is dispatched while busy, and replies never wait on the
+  preparation promise. Optional cues must never become a turn failure.
+- A currently audible cue adds only its natural short remainder. Perceived
+  timing and voice style require listening; subjective quality is unverified.
+
+Commit planned: `feat(speech): add cached Companion waiting cues`.
+
+
+Step 45 verification adjustment (before gate maintenance):
+
+- The first full Web build reached the core boundary gate and failed on six
+  test-only references and one stale test line identity. Reviewed the owning
+  modules: local_tts/tests.rs and agent/runtime/intent_acceptance.rs are included
+  only under cfg(test); tool_adapter.rs uses an inline cfg(test) module.
+- Update only the exact TEST_ONLY_MATCHES entries for the three existing TTS
+  integration assertions, two runtime acceptance fixture references and the
+  relocated adapter test import. Keep production debt empty and preserve all
+  boundary match rules. Run the gate and its own fixture tests, then rebuild.
+
+
+Result record for Step 45:
+
+Changed:
+
+- Added a disposable waiting controller and React adapter for Companion turns.
+  After 1500 ms without reply text/audio, play at most one prepared short cue.
+  A 15-second cooldown and rotation cover all three phrases without consecutive
+  repetition. Japanese-only providers use Japanese speech with translated
+  temporary display text; Chinese/English routes use their own phrase sets.
+- Prepare one clip at a time after three idle seconds through the existing
+  service.tts speech_synthesize command and acoustic disk cache. Check selected
+  provider availability first, bound failed/offline retries, and never request
+  synthesis from the waiting deadline. Missing clips are simply skipped.
+- Reply audio cancels a buffering cue immediately. Already audible cues finish
+  naturally, then reply audio starts with zero additional delay. Acknowledgements
+  cannot queue behind replies or earn relationship interruption credit.
+- First reply content, terminal outcomes, mute, replacement, surface changes,
+  session/voice/wardrobe changes and disposal retire pending cues. A separate
+  temporary bubble overlay cannot erase or persist into the actual reply.
+- Updated six exact test-only boundary entries after verifying their cfg(test)
+  ownership. Production rules and the empty production-debt list are unchanged.
+
+Verified:
+
+- Production waiting controller, audio queue, event bridge and React adapter
+  executable checks passed: 1500-ms threshold, fast answers, cold/failed cache,
+  once per turn, cooldown, full phrase rotation, buffering priority, natural
+  completion, zero added gap, mute/cancellation/replacement, stale callbacks,
+  voice/wardrobe invalidation, late preparation, offline recovery, language
+  routing and temporary bubble ownership. Existing Companion/RP ownership,
+  interruption and explicit-pause regressions also passed.
+- TypeScript compilation and all Web build gates passed, including protocol,
+  shell, render synchronization, speech lifecycle, RP, mouth signal, release,
+  Linux compatibility, core boundaries, settings, model catalog and media routing.
+  The core boundary gate self-test also passed.
+- Windows Node completed Vite bundling after those gates. The updated dist
+  index and main bundle were generated before the Windows Tauri build.
+- `cargo build --offline -p elaina-tauri --bin elaina-tauri` passed. The existing
+  service cache command test ran from the current Windows core test executable:
+  1 passed, confirming cached paths and language/provider overrides without
+  starting model processes. No Rust product code changed in this step.
+
+Real-run result:
+
+- The active Elaina RP Style-Bert ONNX model generated all three Japanese cues
+  through real HTTP inference: えっと (708 ms), うーん (499 ms), and
+  ちょっと待ってね (1057 ms). All WAVs are mono 44.1 kHz. Synthesis took
+  775/412/489 ms respectively; replay uses prepared files rather than inference.
+- Used a hidden, bounded provider launcher owned by this verification. Final
+  process/port checks confirm it exited and port 5000 closed. Local settings
+  remained unchanged. Samples and logs are in
+  `Data/Runtime/tts-waiting-cues-20260926/`.
+- Exact copied Startup executable passed the hidden zero-gain audio identity
+  smoke with exit code 0; five foreign audio sessions and their volume remained
+  unchanged. Foreground chat, listening and perceived timing were not tested.
+
+Startup sync result:
+
+- Rebuilt frontend and Debug executable deployed to repository
+  `Startup/elaina-tauri-debug.exe`; source/destination SHA-256:
+  `C5C178A488DC08E203BE78DC736E99EA49AD438843BC4CEA4C0388CB725691DA`.
+- Release executable unchanged. Keep the evidence directory's Startup hash and
+  smoke records with this result; no OS-login autostart deployment was used.
+
+Problems encountered:
+
+- The first Web build exposed pre-existing test-only boundary registration drift;
+  exact reviewed entries were corrected and the gate plus self-test passed.
+- WSL Node reached Vite but the shared node_modules contained Windows Rollup
+  binaries only. Used the bundled Windows Node for TypeScript and Vite without
+  reinstalling dependencies or changing the lockfile. The normal bundle-size
+  advisory and unrelated unused HashMap Rust warning remain.
+
+Remaining risks/follow-up:
+
+- Cues apply to Desktop Companion; Roleplay room narration remains room-owned.
+  A cold engine, missing cache, failed preparation or recent cue stays silent.
+- An already-dispatched short idle preparation can finish after a turn begins;
+  no further preparations start while busy and the reply path does not await it.
+- Subjective delivery remains unverified. Real samples establish short valid
+  audio; controlled-clock tests establish priority and cancellation behavior.
+
+Commit: `feat(speech): add cached Companion waiting cues`.
