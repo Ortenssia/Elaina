@@ -185,7 +185,6 @@ class OnnxVoice:
                 raise RuntimeError("Incompatible or already initialized upstream BERT cache; select baseline")
             options = optimized_session_options(self.session_profile)
             options.enable_cpu_mem_arena = False
-            options.add_session_config_entry("session.disable_prepacking", "1")
             cache[Languages.JP] = ort.InferenceSession(
                 str(self.engine / "onnx-runtime/bert/model_fp16.onnx"),
                 sess_options=options, providers=self.providers,

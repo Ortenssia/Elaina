@@ -2405,3 +2405,69 @@ change or an explicitly accepted model/quality tradeoff. Experimental scripts,
 logs and WAV evidence are under `Data/Runtime/tts_under_1gb_20260927/` and are
 not deployed. Existing unrelated dirty files were excluded from this update.
 Commit: perf(tts): reduce resident BERT memory by disabling prepacking.
+
+### BERT prepacking latency audit and rollback gate (2026-09-27)
+
+Scope: address the user's concern that the 38 MiB voice-process saving does not
+materially advance the 1 GB whole-app target and may cost inference latency.
+Affected surfaces: disposable real-CUDA benchmark artifacts; the ONNX BERT
+session option and this planning record if rollback is warranted.
+Path/OS compatibility: use the existing root-relative RP model/engine paths and
+Windows-only timing harness; a possible source rollback is platform neutral.
+Implementation steps: benchmark the exact pre-change runtime and current runtime
+in fresh processes in both execution orders. Separate cold load, first synthesis
+and warm medians by utterance length. Compare memory and deterministic WAV hashes.
+If a repeatable latency regression is material relative to the small memory gain,
+remove the prepacking override and restore the tested default. Otherwise retain
+it only if the evidence supports no meaningful penalty.
+Verification: real CUDA paired runs, WAV equality, targeted Python tests, and
+workspace gates for a source rollback. Repeat HTTP smoke and exact Debug/Startup
+background acceptance if production source changes.
+Real-run plan: owned hidden Python processes, the deployed RP checkpoint and
+three fixed Japanese texts over repeated rounds. Do not stop user processes.
+Startup sync plan: if source changes, rebuild Debug, copy to repository Startup,
+verify hash, and smoke the exact artifact. No Release or OS-login autostart.
+Rollback/follow-up risks: timing varies with GPU contention and cold caches;
+report both orders and avoid promoting a 38 MiB result as a solution to 1 GB.
+Preserve unrelated dirty files; commit only this task's verified correction.
+
+#### Latency audit result and rollback (2026-09-27)
+
+Four fresh real-CUDA RP processes ran in baseline/current/current/baseline
+order. The baseline imported the exact parent-commit runtime; both branches
+used the same production spatial FP32 graph, balanced mode, three Japanese
+texts and eight rounds. Round zero was excluded from warm medians. The warm
+short medians were 0.290/0.332 s with default prepacking and 0.291/0.334 s
+without it (current +0.3%/+0.8% in the two orders). Middle medians were
+0.472/0.509 versus 0.476/0.524 s (+0.7%/+2.8%). Long medians were
+0.837/0.891 versus 0.836/0.876 s (-0.1%/-1.8%). First synthesis did not show
+a slowdown (1.435/1.635 versus 1.415/1.444 s), while cold model load varied
+in both directions. All 48 paired WAV files were byte-for-byte identical.
+Voice peak working set was 1360.69/1360.63 MiB with default prepacking and
+1319.59/1319.48 MiB without it, a repeatable saving near 41 MiB.
+
+Decision: the small memory saving cannot make the voice process, let alone the
+whole application, fit the strict 1 GB system-memory target. Short and middle
+warm inference showed a small repeatable delay. Restored the original BERT
+session option so the repository again uses default prepacking and keeps the
+previous latency profile. This supersedes the prior one-line production change;
+its experiment record remains as evidence, not an active recommendation.
+
+Verification after rollback: the real CUDA HTTP voice smoke passed for the RP
+model, including health, repeated WAV output, invalid-request rejection and
+default model identity. The 23 ONNX script tests and offline Debug Tauri build
+passed. The exact Debug and copied Startup artifacts passed background
+`--reliability-smoke` with 12 fixture requests each. Startup source/copy SHA256
+remains 28190b74af634c409b7783a9952e359e4c58b0e1b6105cb283c99d51619740e3
+(62232576 bytes); the binary is unchanged because this is a Python runtime
+option. No Release or OS-login autostart change. The disposable paired results,
+WAVs and rollback HTTP logs are under
+`Data/Runtime/tts_under_1gb_20260927/paired_latency/`.
+
+Remaining risks: user-observed end-to-end speech latency and long-term GPU
+contention were not measured. The 1 GB goal remains unmet; memory experiments
+that yield only tens of MiB should not be treated as progress toward that gate.
+A substantial reduction requires changes to the resident voice runtime/model
+ownership and concurrent UI/embedding memory budget, with a whole-process-tree
+acceptance test. Existing unrelated working-tree changes remain unstaged.
+Commit: perf(tts): restore BERT prepacking after latency audit.
