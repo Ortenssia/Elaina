@@ -1,4 +1,6 @@
+use super::lore_snapshot::LoreSnapshot;
 use chrono::{NaiveDateTime, Utc};
+use std::sync::Arc;
 
 use crate::domain::memory::models::MemoryContext;
 use crate::domain::memory::scheduler::{WorkingMemoryBudget, WorkingMemoryScheduler};
@@ -48,7 +50,7 @@ pub async fn build_memory_context(
     outfit_scope: &[String],
     memory_budget: WorkingMemoryBudget,
     lore_budget: LoreBudget,
-    cached_lore: Option<Vec<LoreEntry>>,
+    cached_lore: Option<Arc<LoreSnapshot>>,
 ) -> Result<MemoryContext> {
     build_memory_context_with_keywords(
         repo,
@@ -81,7 +83,7 @@ pub async fn build_memory_context_with_keywords(
     outfit_keywords: &[String],
     memory_budget: WorkingMemoryBudget,
     lore_budget: LoreBudget,
-    cached_lore: Option<Vec<LoreEntry>>,
+    cached_lore: Option<Arc<LoreSnapshot>>,
 ) -> Result<MemoryContext> {
     let raw_context = build_memory_context_inner(
         repo,
@@ -112,7 +114,7 @@ pub async fn build_memory_context_with_budget(
     active_skin: &str,
     outfit_scope: &[String],
     budget: LoreBudget,
-    cached_lore: Option<Vec<LoreEntry>>,
+    cached_lore: Option<Arc<LoreSnapshot>>,
 ) -> Result<MemoryContext> {
     build_memory_context_inner(
         repo,
@@ -143,7 +145,7 @@ async fn build_memory_context_inner(
     outfit_scope: &[String],
     outfit_keywords: &[String],
     budget: LoreBudget,
-    cached_lore: Option<Vec<LoreEntry>>,
+    cached_lore: Option<Arc<LoreSnapshot>>,
 ) -> Result<MemoryContext> {
     let stored_history = repo.get_recent_dialogue_turns(12, session_id)?;
     let last_interaction_at = stored_history.last().map(|turn| turn.timestamp);
@@ -165,7 +167,7 @@ async fn build_memory_context_inner(
     if !user_query.trim().is_empty() {
         let all_lore = match cached_lore {
             Some(entries) => entries,
-            None => repo.get_all_lore_entries()?,
+            None => Arc::new(LoreSnapshot::new(repo.get_all_lore_entries()?)),
         };
         let query_clean = user_query.to_lowercase();
         let active_skin_clean = active_skin.to_lowercase();
@@ -173,7 +175,8 @@ async fn build_memory_context_inner(
         let mut all_active_in_scope = Vec::new();
         let mut keyword_triggered = Vec::new();
 
-        for entry in all_lore {
+        let mut history_by_depth = std::collections::HashMap::new();
+        for (entry, matcher) in all_lore.entries.iter().zip(&all_lore.matchers) {
             if !entry.is_active {
                 continue;
             }
@@ -182,33 +185,34 @@ async fn build_memory_context_inner(
                 continue;
             }
 
-            all_active_in_scope.push(entry.clone());
+            all_active_in_scope.push(entry);
 
-            let mut triggered = is_lore_triggered(&entry, user_query);
+            let mut triggered = matcher.matches(user_query, &query_clean);
 
             if !triggered && !entry.case_sensitive {
-                triggered = is_lore_triggered(&entry, &query_clean);
+                triggered = matcher.matches(&query_clean, &query_clean);
             }
 
             if !triggered && entry.scan_depth > 0 && !short_term_history.is_empty() {
                 let depth = (entry.scan_depth as usize).min(short_term_history.len());
-                let start_idx = short_term_history.len() - depth;
-                let recent_turns = &short_term_history[start_idx..];
-                let combined_history: String = recent_turns
-                    .iter()
-                    .map(|t| format!("{} {}", t.zh_text, t.ja_text))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-
-                triggered = is_lore_triggered(&entry, &combined_history);
+                let (history, folded) = history_by_depth.entry(depth).or_insert_with(|| {
+                    let history = short_term_history[short_term_history.len() - depth..]
+                        .iter()
+                        .map(|turn| format!("{} {}", turn.zh_text, turn.ja_text))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let folded = history.to_lowercase();
+                    (history, folded)
+                });
+                triggered = matcher.matches(history, folded);
             }
 
             if !triggered && !outfit_keywords.is_empty() {
-                triggered = is_lore_triggered_by_keywords(&entry, outfit_keywords);
+                triggered = matcher.matches_keywords(outfit_keywords);
             }
 
             if triggered {
-                keyword_triggered.push(entry);
+                keyword_triggered.push(entry.clone());
             }
         }
 
@@ -229,7 +233,11 @@ async fn build_memory_context_inner(
                     Vec::new()
                 })
             } else {
-                tracing::debug!(retrieval_mode = "keyword_fallback", reason = "local_e5_not_ready", "Semantic recall degraded");
+                tracing::debug!(
+                    retrieval_mode = "keyword_fallback",
+                    reason = "local_e5_not_ready",
+                    "Semantic recall degraded"
+                );
                 Vec::new()
             }
         } else if let (Some(ret), Some(cli)) = (retriever, client) {
@@ -247,7 +255,11 @@ async fn build_memory_context_inner(
                 Vec::new()
             })
         } else {
-            tracing::debug!(retrieval_mode = "keyword_fallback", reason = "embedding_unavailable", "Semantic recall degraded");
+            tracing::debug!(
+                retrieval_mode = "keyword_fallback",
+                reason = "embedding_unavailable",
+                "Semantic recall degraded"
+            );
             Vec::new()
         };
 
@@ -479,7 +491,8 @@ fn is_scope_active(entry: &LoreEntry, outfit_scope: &[String], active_skin: &str
     false
 }
 
-fn is_lore_triggered(entry: &LoreEntry, text: &str) -> bool {
+#[cfg(test)]
+pub(super) fn is_lore_triggered(entry: &LoreEntry, text: &str) -> bool {
     let keys: Vec<String> = entry.key.split(',').map(|s| s.trim().to_string()).collect();
 
     let any_primary = match entry.match_mode.as_str() {
@@ -552,7 +565,8 @@ fn is_lore_triggered(entry: &LoreEntry, text: &str) -> bool {
     true
 }
 
-fn is_lore_triggered_by_keywords(entry: &LoreEntry, keywords: &[String]) -> bool {
+#[cfg(test)]
+pub(super) fn is_lore_triggered_by_keywords(entry: &LoreEntry, keywords: &[String]) -> bool {
     let keys: Vec<String> = entry.key.split(',').map(|s| s.trim().to_string()).collect();
     for keyword in keywords {
         if keyword.trim().is_empty() {
@@ -721,7 +735,7 @@ mod tests {
                 "",
                 &[],
                 LoreBudget::default(),
-                Some(Vec::new()),
+                Some(Arc::new(LoreSnapshot::new(Vec::new()))),
             )
         };
         let fresh = build("今晚有什么新想法？").await.unwrap();
@@ -737,5 +751,4 @@ mod tests {
             .iter()
             .any(|turn| turn.zh_text.contains("苏打水")));
     }
-
 }

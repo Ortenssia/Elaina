@@ -10,13 +10,14 @@ pub mod consolidator;
 pub mod context_builder;
 pub mod local_e5;
 pub mod lore_builder;
+pub mod lore_snapshot;
 pub mod maintenance;
 pub mod profile_builder;
 pub mod semantic_retriever;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Once, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde_json::Value;
@@ -60,7 +61,7 @@ pub struct MemoryService {
     local_e5: LocalE5Embedder,
     /// Cached world-book snapshot with the time it was read, refreshed after
     /// [`LORE_CACHE_TTL`]. Avoids a full lore table scan on every turn.
-    lore_cache: Arc<RwLock<Option<(Instant, Vec<LoreEntry>)>>>,
+    lore_cache: Arc<lore_snapshot::LoreCache>,
     consolidation_worker_started: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -114,7 +115,7 @@ impl MemoryService {
             config,
             retriever: Arc::new(SemanticMemoryRetriever::new()),
             local_e5: LocalE5Embedder::new(),
-            lore_cache: Arc::new(RwLock::new(None)),
+            lore_cache: Arc::new(lore_snapshot::LoreCache::default()),
             consolidation_worker_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -192,12 +193,7 @@ impl MemoryService {
     /// untouched in the repository.
     pub fn release_transient_caches(&self) -> TransientMemoryRelease {
         let embedding_entries_cleared = self.retriever.release_embedding_cache();
-        let lore_cache_cleared = self
-            .lore_cache
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-            .is_some();
+        let lore_cache_cleared = self.lore_cache.release();
         TransientMemoryRelease {
             embedding_entries_cleared,
             lore_cache_cleared,
@@ -206,32 +202,8 @@ impl MemoryService {
 
     /// Return the world-book entries, reusing the cached snapshot when it is
     /// newer than [`LORE_CACHE_TTL`] and otherwise doing one fresh full read.
-    fn cached_lore_snapshot(&self) -> Result<Vec<LoreEntry>> {
-        {
-            let guard = self.lore_cache.read().map_err(|_| {
-                crate::AppError::Other("Lore snapshot cache read lock poisoned".into())
-            })?;
-            if let Some((read_at, entries)) = guard.as_ref() {
-                if read_at.elapsed() < LORE_CACHE_TTL {
-                    return Ok(entries.clone());
-                }
-            }
-        }
-
-        // Serialize refreshes and check again after acquiring the write lock.
-        // Without this double-check, concurrent callers can all read the full
-        // table and a slower stale read can overwrite a newer snapshot.
-        let mut guard = self.lore_cache.write().map_err(|_| {
-            crate::AppError::Other("Lore snapshot cache write lock poisoned".into())
-        })?;
-        if let Some((read_at, entries)) = guard.as_ref() {
-            if read_at.elapsed() < LORE_CACHE_TTL {
-                return Ok(entries.clone());
-            }
-        }
-        let entries = self.repo.get_all_lore_entries()?;
-        *guard = Some((Instant::now(), entries.clone()));
-        Ok(entries)
+    fn cached_lore_snapshot(&self) -> Result<Arc<lore_snapshot::LoreSnapshot>> {
+        self.lore_cache.get_or_load(LORE_CACHE_TTL, || self.repo.get_all_lore_entries())
     }
 
     /// Canned replies are limited to a fresh conversation. No embedding work

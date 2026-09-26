@@ -1920,3 +1920,45 @@ terminal lifecycle handling. Existing user changes remain unstaged.
 Evidence: Data/Runtime/runtime_perf_20260926/engine-{tests,check,build,debug-smoke,
 startup-smoke}.log and engine-deployment.json.
 Commit name: perf(engine): isolate and bound multimodal perception.
+
+### Update 2 result: shared lore and prepared matching
+
+Changed: lore cache hits clone an Arc instead of the full world book. A separate
+refresh mutex serializes database reads and preparation without holding the
+snapshot state lock. Generation checks prevent an in-flight refresh from
+republishing after release. Snapshot readers retain valid immutable data.
+Each snapshot prepares keyword/secondary-key normalization and word/regex
+matchers once. Context assembly reuses folded query/history text per scan depth
+and passes borrowed lore entries into semantic retrieval, cloning only selected
+keyword/semantic results. TTL, matching rules and stable ranking are unchanged.
+
+Verified: 27 memory tests passed with three existing optional fixtures ignored;
+this includes isolated PostgreSQL integration, canonical-lore retrieval, namespace
+and dimension handling, release behavior, eight concurrent readers, refresh
+failure/retry and release-during-load. Prepared matchers agree with the frozen
+previous matching functions across Unicode, modes, invalid regex, case and
+secondary-key combinations. Core boundary check, workspace check and Debug
+Tauri build passed. The additional ignored timing fixture was run explicitly.
+
+Timing: 512 warm word matchers, native Windows Debug, 11 alternating samples
+following two warmups: previous p50 2232.0139 ms; prepared p50 3.7956 ms.
+Preparation is paid on snapshot construction/refresh, excluded from this warm
+comparison. This is not a full-request, Release or total-memory improvement claim.
+
+Real-run result: exact Debug and Startup --reliability-smoke passed with 12 local
+HTTP requests each, old-history recall, session isolation and current embedded
+assets. Startup sync result: SHA256 17eb6048e5aab98071f186eb08215e053376e496ce83a56618f2097684946775; 61537280 bytes.
+
+Problems encountered: one existing test supplied an owned empty snapshot and
+was updated to the shared snapshot API. A test-only LoreEntry import is now
+unused in non-test builds; it does not affect behavior. Existing unrelated
+warnings remain. User-owned provider/configuration changes in memory/mod.rs
+were kept in the working tree and excluded from the staged patch.
+
+Remaining risks: prepared regexes retain memory until cache/readers release the
+snapshot; refresh still pays database and rule-compilation cost. No production
+RSS or live-provider latency claim. Public Rust context-builder snapshot types
+now use Arc<LoreSnapshot>; wire protocols and database schema are unchanged.
+Evidence: Data/Runtime/runtime_perf_20260926/memory-{tests,benchmark,check,build,
+debug-smoke,startup-smoke}.log and memory-deployment.json.
+Commit name: perf(memory): share lore snapshots and reuse query preparation.

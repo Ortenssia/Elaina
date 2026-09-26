@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::sync::{Arc, RwLock};
@@ -232,13 +233,13 @@ impl SemanticMemoryRetriever {
             .collect()
     }
 
-    pub async fn rank_lore_entries(
+    pub async fn rank_lore_entries<L: Borrow<LoreEntry> + Sync>(
         &self,
         repo: &dyn MemoryRepo,
         client: &OpenAiCompatClient,
         model: &str,
         query: &str,
-        entries: &[LoreEntry],
+        entries: &[L],
         limit: usize,
     ) -> Result<Vec<ScoredLoreEntry>> {
         if entries.is_empty() || query.trim().is_empty() {
@@ -251,6 +252,7 @@ impl SemanticMemoryRetriever {
         let mut texts: Vec<String> = Vec::with_capacity(entries.len() + 1);
         texts.push(query.to_string());
         for entry in entries {
+            let entry = entry.borrow();
             texts.push(format!("{} {}", entry.key, entry.value));
         }
 
@@ -266,13 +268,13 @@ impl SemanticMemoryRetriever {
         ))
     }
 
-    pub async fn rank_lore_entries_local(
+    pub async fn rank_lore_entries_local<L: Borrow<LoreEntry> + Sync>(
         &self,
         repo: &dyn MemoryRepo,
         local: &LocalE5Embedder,
         model: &str,
         query: &str,
-        entries: &[LoreEntry],
+        entries: &[L],
         limit: usize,
     ) -> Result<Vec<ScoredLoreEntry>> {
         if entries.is_empty() || query.trim().is_empty() {
@@ -352,8 +354,8 @@ impl PartialEq for RankedCandidate {
 
 impl Eq for RankedCandidate {}
 
-fn score_lore_embeddings<E: AsRef<[f32]>>(
-    entries: &[LoreEntry],
+fn score_lore_embeddings<E: AsRef<[f32]>, L: Borrow<LoreEntry>>(
+    entries: &[L],
     embeddings: &[E],
     limit: usize,
     threshold: f32,
@@ -398,7 +400,7 @@ fn score_lore_embeddings<E: AsRef<[f32]>>(
     selected
         .into_iter()
         .map(|candidate| ScoredLoreEntry {
-            entry: entries[candidate.index].clone(),
+            entry: entries[candidate.index].borrow().clone(),
             similarity: candidate.similarity,
         })
         .collect()
@@ -420,10 +422,11 @@ fn local_e5_namespace(model: &str) -> String {
     format!("local-e5::{model}::prefix-v1")
 }
 
-fn local_e5_input_texts(query: &str, entries: &[LoreEntry]) -> Vec<String> {
+fn local_e5_input_texts<L: Borrow<LoreEntry>>(query: &str, entries: &[L]) -> Vec<String> {
     let mut texts = Vec::with_capacity(entries.len() + 1);
     texts.push(format!("query: {}", query.trim()));
     for entry in entries {
+        let entry = entry.borrow();
         texts.push(format!("passage: {} {}", entry.key, entry.value));
     }
     texts
@@ -435,7 +438,10 @@ mod tests {
 
     #[test]
     fn local_e5_uses_distinct_prefix_and_cache_namespace() {
-        assert_eq!(local_e5_input_texts(" 旅行 ", &[]), vec!["query: 旅行"]);
+        assert_eq!(
+            local_e5_input_texts(" 旅行 ", &[] as &[LoreEntry]),
+            vec!["query: 旅行"]
+        );
         assert_eq!(
             local_e5_namespace("intfloat/multilingual-e5-small"),
             "local-e5::intfloat/multilingual-e5-small::prefix-v1"
