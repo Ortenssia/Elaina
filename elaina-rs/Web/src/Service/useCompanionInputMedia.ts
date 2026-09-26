@@ -27,6 +27,7 @@ export const useCompanionInputMedia = ({
   const micStartedAtRef = useRef<number>(0);
   const silenceFrameRef = useRef<number | null>(null);
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStartingRef = useRef(false);
   const cameraStreamRef = useRef<MediaStream | null>(null);
   // Ref 版本用于同步判断，避免 React state 异步导致的竞态
   const micActiveRef = useRef(false);
@@ -37,11 +38,14 @@ export const useCompanionInputMedia = ({
   // A generation also invalidates pending permission/conversion work if the
   // user disables then re-enables input before that work finishes.
   const visionGeneration = useRef(0);
+  const cameraGeneration = useRef(0);
   const asrGeneration = useRef(0);
 
   useEffect(() => {
     if (visionEnabled) return;
     ++visionGeneration.current;
+    ++cameraGeneration.current;
+    cameraStartingRef.current = false;
     cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
     cameraStreamRef.current = null;
     setCameraOpen(false);
@@ -67,13 +71,14 @@ export const useCompanionInputMedia = ({
   useEffect(() => {
     if (cameraOpen && cameraVideoRef.current && cameraStreamRef.current) {
       cameraVideoRef.current.srcObject = cameraStreamRef.current;
-      void cameraVideoRef.current.play();
+      void cameraVideoRef.current.play().catch(error => console.warn("Camera preview playback failed:", error));
     }
   }, [cameraOpen]);
 
   useEffect(() => {
     return () => {
       ++visionGeneration.current;
+      ++cameraGeneration.current;
       ++asrGeneration.current;
       cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
       if (silenceFrameRef.current !== null) cancelAnimationFrame(silenceFrameRef.current);
@@ -182,30 +187,29 @@ export const useCompanionInputMedia = ({
   };
 
   const toggleCamera = async () => {
-    if (cameraOpen) {
+    if (cameraOpen || cameraStartingRef.current) {
+      ++cameraGeneration.current;
+      cameraStartingRef.current = false;
       cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
       cameraStreamRef.current = null;
       setCameraOpen(false);
       return;
     }
     if (!requireInput("vision")) return;
-    const generation = visionGeneration.current;
+    const generation = ++cameraGeneration.current;
+    cameraStartingRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-      if (!enabledRef.current.vision || generation !== visionGeneration.current) {
+      if (!enabledRef.current.vision || generation !== cameraGeneration.current) {
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
       cameraStreamRef.current = stream;
       setCameraOpen(true);
-      setTimeout(() => {
-        if (cameraVideoRef.current) {
-          cameraVideoRef.current.srcObject = stream;
-          void cameraVideoRef.current.play();
-        }
-      }, 0);
     } catch (err) {
-      showSystemNotice("摄像头打开失败：" + err, 8000);
+      if (generation === cameraGeneration.current) showSystemNotice("摄像头打开失败：" + err, 8000);
+    } finally {
+      if (generation === cameraGeneration.current) cameraStartingRef.current = false;
     }
   };
 

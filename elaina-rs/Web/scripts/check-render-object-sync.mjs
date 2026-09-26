@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import "./check-alpha-hit-test.mjs";
 import "./check-mascot-residency.mjs";
+import "./check-camera-placement.mjs";
 
 const sourcePath = fileURLToPath(
   new URL("../src/Renderer/RenderObjectSyncCoordinator.ts", import.meta.url),

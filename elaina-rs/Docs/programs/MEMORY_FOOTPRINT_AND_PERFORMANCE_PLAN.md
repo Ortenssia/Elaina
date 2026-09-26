@@ -2272,3 +2272,43 @@ Batch 4 clarification before implementation: in addition to placement, remove
 redundant delayed video attachment and invalidate pending camera opens on close.
 Verify synthetic stream track cleanup and capture through the existing media
 hook, without accessing a physical camera or external vision provider.
+
+### Batch 4 result (2026-09-27)
+
+Changed: camera preview now lives outside the transformed companion scene. Its
+placement uses the real toolbar rect and monitor work areas clipped to the
+WebView viewport, converted from physical to CSS coordinates. It prefers free
+space around the toolbar and adapts to small work areas. Video uses contain to
+preserve the whole frame, with separate capture/close controls. Camera opening
+has generation cancellation; redundant delayed attachment was removed and close
+stops owned media tracks. Native-monitor API failure falls back to viewport bounds.
+Verified: full Web build including camera placement, alpha, budget, media routing,
+protocol and other existing gates; workspace check and rebuilt Debug Tauri.
+Real-run: Debug and copied Startup private-desktop camera fixtures passed with
+synthetic 640x480 video through the actual CompanionStage and input-media hook.
+Tested 0.5x/1x/3x scene zoom, restored/moved layout, real multi-monitor work areas,
+DPI transition from 1.5 to 2, and 480x360 viewport. Preview is outside the transform;
+controls pass elementFromPoint visibility checks, remain within the panel/work
+area and avoid the toolbar. Capture invoked the local frame/vision stubs once;
+closing ended every synthetic track. Cancelling a deferred getUserMedia result
+also ended its tracks without reopening the panel. Physical camera, external
+vision provider and foreground visual acceptance were not used.
+Exact Debug and Startup --reliability-smoke passed (12 fixture requests each).
+Startup sync: SHA256 28190b74af634c409b7783a9952e359e4c58b0e1b6105cb283c99d51619740e3,
+62232576 bytes, repository Startup/elaina-tauri-debug.exe.
+Problems: no application/test failure; existing compiler/chunk-size warnings and
+nonfatal WebView unregister-class teardown diagnostic remain.
+Remaining risks: native work-area fallback uses viewport bounds on unsupported
+platforms; physical camera drivers and perceived presentation remain unverified.
+Extremely small areas that cannot contain both toolbar and preview prioritize
+keeping preview controls accessible. Existing user edits were preserved and not
+staged; a SHA256 comparison of 107 pre-existing files found no unrelated changes.
+Evidence: Data/Runtime/residency_20260926/camera-*.log, camera-deployment.json,
+preservation.json, codegraph-sync.log and codegraph-status.log.
+Commit: fix(camera): anchor full-frame preview within monitor work areas.
+
+Execution status: all four repair batches are implemented, independently verified
+and committed, with Debug Startup synchronized after every batch. CodeGraph was
+incrementally refreshed. Event counterfactuals, actual E5 worker lifetime and
+native WebView process-group measurements are recorded separately; no claim of
+a new full production startup-memory total or long-duration acceptance is made.

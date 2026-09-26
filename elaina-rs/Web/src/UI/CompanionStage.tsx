@@ -829,17 +829,6 @@ export default function CompanionStage(props: CompanionStageProps) {
       )}
 
       {!mascotOnlyCapture && (
-      <CameraPreview
-        panelRef={cameraPreviewRef}
-        cameraOpen={cameraOpen}
-        keyboardOpen={keyboardOpen}
-        mediaBusy={mediaBusy}
-        cameraVideoRef={cameraVideoRef}
-        onCapture={onCaptureCameraFrame}
-      />
-      )}
-
-      {!mascotOnlyCapture && (
       <DraggableWrapper
         id="controlBar"
         baseRect={baseRects.controlBar}
@@ -874,6 +863,19 @@ export default function CompanionStage(props: CompanionStageProps) {
       </DraggableWrapper>
       )}
       </div>
+      {!mascotOnlyCapture && (
+      <CameraPreview
+        panelRef={cameraPreviewRef}
+        cameraOpen={cameraOpen}
+        anchorRef={controlBarRef}
+        layoutKey={`${sceneScale}:${scenePosition.x}:${scenePosition.y}:${visibleOffsets.controlBar?.x}:${visibleOffsets.controlBar?.y}:${visibleOffsets.controlBar?.scale}:${viewportSize.width}:${viewportSize.height}`}
+        onClose={onToggleCamera}
+        mediaBusy={mediaBusy}
+        cameraVideoRef={cameraVideoRef}
+        onCapture={onCaptureCameraFrame}
+      />
+      )}
+
       <LumosHandbook open={handbookOpen && !mascotOnlyCapture && !companionCaptureSuppressed && !showSettings}
         onClose={() => setHandbookOpen(false)} anchor={{
           left: viewportSize.width * (1 - sceneScale) + scenePosition.x + (baseRects.mascot.left + (visibleOffsets.mascot?.x ?? 0)) * sceneScale,
