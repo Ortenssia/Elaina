@@ -2205,3 +2205,34 @@ warnings remain. Geometry is still cloned once when building native summaries;
 E5 and WebView residency are addressed by subsequent batches.
 Evidence: Data/Runtime/residency_20260926/events-*.log and events-deployment.json.
 Commit: fix(runtime): release consumed render events and compact snapshots.
+
+### Batch 2 result (2026-09-27)
+
+Changed: removed bootstrap E5 warmup. Nonempty semantic demand initiates loading
+and indexing in the background, with keyword fallback until ready. Readiness is
+passive. The worker expires after five idle minutes (checked every 30 seconds),
+retries failed loads after 60 seconds, and uses generation-scoped indexing to
+reject stale publication/restarts. Explicit release and low-memory sleep cancel
+loading or let admitted inference finish before dropping the owned worker.
+Cancelled callers cannot abandon half-completed JSON exchanges. Durable vectors
+and world-book records remain intact. Memory-release reports include E5 status.
+Verified: 32 memory-module tests passed (5 opt-in tests excluded), including
+four new lifecycle cases with real disposable Python protocol workers; the real
+E5/PostgreSQL semantic paraphrase test also passed. Workspace check, core-boundary
+and release gates passed, followed by a Debug application build.
+Real-run: exact Debug --e5-memory-smoke completed two load/infer/release/reload
+cycles using provisioned weights and no remote provider. Cold descendants: zero.
+Python working sets after inference: 1130614784 and 1131200512 bytes; after each
+release the entire owned descendant count returned to zero. This is a worker
+lifecycle probe, not full GUI startup memory. Exact Debug and Startup reliability
+smokes passed with 12 deterministic HTTP requests each.
+Startup sync: SHA256 23198bf946f591b3415138472c9fb8cd2ffad2f4c290544ddc8840b4d6d58adf,
+62219264 bytes, repository Startup Debug executable updated.
+Problems: no new verification failure; existing compiler warnings persist.
+Remaining risks: first semantic demand after unloading pays local model startup
+latency and uses keyword fallback; sustained semantic traffic keeps E5 loaded.
+Release during active work completes asynchronously (at most inference timeout)
+and reports that status rather than claiming immediate termination. OS allocators
+and WebView remain separate from this worker measurement; Linux was not run.
+Evidence: Data/Runtime/residency_20260926/e5-*.log and e5-deployment.json.
+Commit: perf(memory): load E5 on demand and release idle workers.

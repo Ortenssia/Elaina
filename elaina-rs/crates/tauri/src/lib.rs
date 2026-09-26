@@ -22,6 +22,10 @@ mod memory_release;
 #[cfg(debug_assertions)]
 mod render_memory_smoke;
 #[cfg(debug_assertions)]
+mod e5_memory_smoke;
+#[cfg(debug_assertions)]
+pub use e5_memory_smoke::run as run_e5_memory_smoke;
+#[cfg(debug_assertions)]
 pub use render_memory_smoke::run as run_render_memory_smoke;
 mod companion_shortcuts;
 pub mod mobile_server;
@@ -207,6 +211,8 @@ fn enter_low_memory_sleep(app_handle: &tauri::AppHandle) {
     tracing::info!("Entered low-memory sleep; WebViews closed and Lumos runtime retained");
 
     if let Some(context) = app_context {
+        let release = context.memory_service.release_transient_caches();
+        tracing::info!(local_e5 = release.local_e5_release, "Released transient memory for low-memory sleep");
         tauri::async_runtime::spawn(async move {
             context.process_supervisor.stop_all().await;
         });

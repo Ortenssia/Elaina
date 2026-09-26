@@ -152,7 +152,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         clients.clone(),
         shared_config.clone(),
     ));
-    memory_service.warm_local_embeddings();
     memory_service.start_consolidation_worker();
 
     let dialogue_service = Arc::new(

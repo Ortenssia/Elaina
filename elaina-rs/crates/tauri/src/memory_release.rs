@@ -40,6 +40,7 @@ pub struct MemoryReleaseReport {
     pub working_set_reduced_bytes: Option<u64>,
     pub embedding_entries_cleared: usize,
     pub lore_cache_cleared: bool,
+    pub local_e5_release: &'static str,
     pub tts_services_stopped: usize,
     pub active_speech_skipped: bool,
     pub actions: Vec<String>,
@@ -102,6 +103,7 @@ pub async fn release_memory(
             tts_release.services_stopped
         ));
     }
+    actions.push(format!("Local E5 worker release: {}", memory_release.local_e5_release));
     actions.push(trim.detail);
     if group_before.descendant_count > 0 {
         actions.push(format!(
@@ -127,6 +129,7 @@ pub async fn release_memory(
         working_set_reduced_bytes,
         embedding_entries_cleared: memory_release.embedding_entries_cleared,
         lore_cache_cleared: memory_release.lore_cache_cleared,
+        local_e5_release: memory_release.local_e5_release,
         tts_services_stopped: tts_release.services_stopped,
         active_speech_skipped: tts_release.active_speech_skipped,
         actions,
@@ -190,7 +193,7 @@ pub(crate) fn current_process_memory() -> ProcessMemorySnapshot {
 }
 
 #[cfg(target_os = "windows")]
-fn process_group_memory() -> ProcessGroupMemorySnapshot {
+pub(crate) fn process_group_memory() -> ProcessGroupMemorySnapshot {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -318,7 +321,7 @@ fn working_set_of(pid: u32) -> Option<u64> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn process_group_memory() -> ProcessGroupMemorySnapshot {
+pub(crate) fn process_group_memory() -> ProcessGroupMemorySnapshot {
     let self_snapshot = current_process_memory();
     ProcessGroupMemorySnapshot {
         self_working_set_bytes: self_snapshot.working_set_bytes,

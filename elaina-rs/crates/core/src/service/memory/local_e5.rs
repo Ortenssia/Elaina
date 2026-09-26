@@ -1,40 +1,57 @@
-//! Persistent, optional CPU embedding worker. Loading never blocks a Talk turn.
-
-use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::Mutex as AsyncMutex;
-use tokio::time::timeout;
+//! Demand-loaded CPU embeddings with bounded residency. Cold turns use keywords.
 
 use crate::infra::loader::paths::get_project_root;
 use crate::{AppError, Result};
+use futures::future::BoxFuture;
+use serde_json::{json, Value};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio::task::AbortHandle;
+use tokio::time::timeout;
 
 pub const LOCAL_E5_PROVIDER: &str = "local_e5_small";
 pub const LOCAL_E5_MODEL: &str = "intfloat/multilingual-e5-small";
 const EMBED_TIMEOUT: Duration = Duration::from_secs(10);
 const START_TIMEOUT: Duration = Duration::from_secs(120);
-
+const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const RETRY_DELAY: Duration = Duration::from_secs(60);
 type SharedWorker = Arc<AsyncMutex<Worker>>;
+type Starter = Arc<dyn Fn() -> BoxFuture<'static, Result<Worker>> + Send + Sync>;
 
-enum State {
-    Unstarted,
-    Starting,
+enum Phase {
+    Dormant,
+    Starting(AbortHandle),
     Ready(SharedWorker),
-    Failed,
+    // Weak ownership prevents a release from killing a request already admitted.
+    // New demand cannot create a second model until the old lease is gone.
+    Draining(Weak<AsyncMutex<Worker>>, Option<Instant>),
+    Failed(Instant),
 }
-
+struct State {
+    phase: Phase,
+    epoch: u64,
+    last_use: Instant,
+    index_started: bool,
+    index_ready: bool,
+}
+impl Drop for State {
+    fn drop(&mut self) {
+        if let Phase::Starting(task) = &self.phase {
+            task.abort();
+        }
+    }
+}
 #[derive(Clone)]
 pub struct LocalE5Embedder {
     state: Arc<Mutex<State>>,
-    index_started: Arc<AtomicBool>,
-    index_ready: Arc<AtomicBool>,
+    start: Starter,
+    idle_timeout: Duration,
+    generation: Option<u64>,
 }
-
 struct Worker {
     _child: Child,
     stdin: ChildStdin,
@@ -44,79 +61,208 @@ struct Worker {
 
 impl LocalE5Embedder {
     pub fn new() -> Self {
+        Self::with_starter(Arc::new(|| Box::pin(Worker::start())), IDLE_TIMEOUT)
+    }
+    fn with_starter(start: Starter, idle_timeout: Duration) -> Self {
         Self {
-            state: Arc::new(Mutex::new(State::Unstarted)),
-            index_started: Arc::new(AtomicBool::new(false)),
-            index_ready: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(Mutex::new(State {
+                phase: Phase::Dormant,
+                epoch: 0,
+                last_use: Instant::now(),
+                index_started: false,
+                index_ready: false,
+            })),
+            start,
+            idle_timeout,
+            generation: None,
         }
     }
-
-    pub fn begin_indexing(&self) -> bool {
-        !self.index_started.swap(true, Ordering::AcqRel)
+    /// Demand, not observation, starts loading. Returns a generation for the
+    /// background indexer so release/reload cannot publish an obsolete result.
+    pub fn begin_indexing(&self) -> Option<u64> {
+        let (epoch, _) = self.demand()?;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.epoch != epoch || state.index_started || state.index_ready {
+            return None;
+        }
+        state.index_started = true;
+        Some(epoch)
     }
-
-    pub fn mark_index_ready(&self) {
-        self.index_ready.store(true, Ordering::Release);
+    pub fn for_generation(&self, epoch: u64) -> Self {
+        Self {
+            generation: Some(epoch),
+            ..self.clone()
+        }
     }
-
-    pub fn is_index_ready(&self) -> bool {
-        self.index_ready.load(Ordering::Acquire) && self.is_ready()
+    pub fn finish_indexing(&self, epoch: u64, success: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.epoch == epoch && matches!(state.phase, Phase::Ready(_)) {
+            state.index_started = false;
+            state.index_ready = success;
+        }
     }
-
-    /// Starts loading in a background task on first use and returns immediately.
+    pub fn is_current(&self, epoch: u64) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.epoch == epoch && matches!(state.phase, Phase::Starting(_) | Phase::Ready(_))
+    }
     pub fn is_ready(&self) -> bool {
-        self.ready_worker().is_some()
+        matches!(
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).phase,
+            Phase::Ready(_)
+        )
     }
-
-    fn ready_worker(&self) -> Option<SharedWorker> {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        match &*state {
-            State::Ready(worker) => Some(worker.clone()),
-            State::Starting | State::Failed => None,
-            State::Unstarted => {
-                *state = State::Starting;
-                let shared = self.state.clone();
-                tokio::spawn(async move {
-                    match timeout(START_TIMEOUT, Worker::start()).await {
-                        Ok(Ok(worker)) => {
-                            tracing::info!("Local E5 semantic retrieval is ready");
-                            *shared.lock().unwrap_or_else(|error| error.into_inner()) =
-                                State::Ready(Arc::new(AsyncMutex::new(worker)));
-                        }
-                        Ok(Err(error)) => {
-                            tracing::warn!(%error, "Local E5 unavailable; keyword lore retrieval remains active");
-                            *shared.lock().unwrap_or_else(|error| error.into_inner()) =
-                                State::Failed;
-                        }
-                        Err(_) => {
-                            tracing::warn!(
-                                "Local E5 startup timed out; keyword lore retrieval remains active"
-                            );
-                            *shared.lock().unwrap_or_else(|error| error.into_inner()) =
-                                State::Failed;
-                        }
+    pub fn is_index_ready(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.index_ready && matches!(state.phase, Phase::Ready(_))
+    }
+    fn demand(&self) -> Option<(u64, Option<SharedWorker>)> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.generation.is_some_and(|epoch| {
+            epoch != state.epoch || !matches!(state.phase, Phase::Ready(_) | Phase::Starting(_))
+        }) {
+            return None;
+        }
+        if let Phase::Draining(worker, retry) = &state.phase {
+            if worker.strong_count() != 0 {
+                return None;
+            }
+            state.phase = retry.map(Phase::Failed).unwrap_or(Phase::Dormant);
+        }
+        if let Phase::Failed(retry) = state.phase {
+            if Instant::now() < retry {
+                return None;
+            }
+            state.phase = Phase::Dormant;
+        }
+        state.last_use = Instant::now();
+        match &state.phase {
+            Phase::Ready(worker) => return Some((state.epoch, Some(worker.clone()))),
+            Phase::Starting(_) => return Some((state.epoch, None)),
+            Phase::Dormant => {}
+            _ => return None,
+        }
+        state.epoch += 1;
+        state.index_started = false;
+        state.index_ready = false;
+        let epoch = state.epoch;
+        let shared = Arc::downgrade(&self.state);
+        let start = self.start.clone();
+        let idle_timeout = self.idle_timeout;
+        let task = tokio::spawn(async move {
+            let result = timeout(START_TIMEOUT, start()).await;
+            let Some(owner) = shared.upgrade() else {
+                return;
+            };
+            {
+                let mut state = owner.lock().unwrap_or_else(|e| e.into_inner());
+                if state.epoch != epoch || !matches!(state.phase, Phase::Starting(_)) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(worker)) => {
+                        state.phase = Phase::Ready(Arc::new(AsyncMutex::new(worker)));
+                        state.last_use = Instant::now();
+                        tracing::info!("Local E5 loaded on semantic demand");
                     }
-                });
-                None
+                    outcome => {
+                        tracing::warn!(error = ?outcome.err(), "Local E5 unavailable; keyword fallback, retry after backoff");
+                        state.phase = Phase::Failed(Instant::now() + RETRY_DELAY);
+                        state.index_started = false;
+                        return;
+                    }
+                }
             }
+            drop(owner);
+            // Weak references avoid keeping an unused MemoryService/model alive.
+            loop {
+                tokio::time::sleep(idle_timeout.min(Duration::from_secs(30))).await;
+                let Some(owner) = shared.upgrade() else {
+                    return;
+                };
+                let mut state = owner.lock().unwrap_or_else(|e| e.into_inner());
+                if state.epoch != epoch || !matches!(state.phase, Phase::Ready(_)) {
+                    return;
+                }
+                if expire_idle(&mut state, Instant::now(), idle_timeout) {
+                    tracing::info!("Local E5 unloaded after idle timeout");
+                    return;
+                }
+            }
+        });
+        state.phase = Phase::Starting(task.abort_handle());
+        Some((epoch, None))
+    }
+    /// Release is nonblocking. A started request owns its lease through response
+    /// or timeout; dropping a caller cannot cancel a half-written JSON exchange.
+    pub fn release(&self) -> &'static str {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.epoch += 1;
+        state.index_started = false;
+        state.index_ready = false;
+        match std::mem::replace(&mut state.phase, Phase::Dormant) {
+            Phase::Starting(task) => {
+                task.abort();
+                "loading_cancelled"
+            }
+            Phase::Ready(worker) => {
+                let active = Arc::strong_count(&worker) > 1;
+                state.phase = Phase::Draining(Arc::downgrade(&worker), None);
+                if active {
+                    "after_active_request"
+                } else {
+                    "unloading"
+                }
+            }
+            Phase::Draining(worker, _) if worker.strong_count() > 0 => {
+                state.phase = Phase::Draining(worker, None);
+                "after_active_request"
+            }
+            _ => "already_unloaded",
         }
     }
-
     pub async fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        let worker = self
-            .ready_worker()
-            .ok_or_else(|| AppError::Other("Local E5 worker is loading or unavailable".into()))?;
-        let result = timeout(EMBED_TIMEOUT, worker.lock().await.embed_batch(texts)).await;
-        match result {
-            Ok(Ok(embeddings)) => Ok(embeddings),
-            outcome => {
-                *self.state.lock().unwrap_or_else(|error| error.into_inner()) = State::Failed;
-                Err(AppError::Other(format!(
-                    "Local E5 worker failed: {outcome:?}"
-                )))
+        let (epoch, worker) = self
+            .demand()
+            .ok_or_else(|| AppError::Other("Local E5 unavailable".into()))?;
+        let worker = worker.ok_or_else(|| AppError::Other("Local E5 loading".into()))?;
+        let shared = Arc::downgrade(&self.state);
+        let texts = texts.to_vec();
+        tokio::spawn(async move {
+            let result = timeout(EMBED_TIMEOUT, async {
+                worker.lock().await.embed_batch(&texts).await
+            })
+            .await;
+            if let Some(owner) = shared.upgrade() {
+                let mut state = owner.lock().unwrap_or_else(|e| e.into_inner());
+                if state.epoch == epoch {
+                    state.last_use = Instant::now();
+                    if !matches!(&result, Ok(Ok(_))) {
+                        state.index_started = false;
+                        state.index_ready = false;
+                        state.phase = Phase::Draining(
+                            Arc::downgrade(&worker),
+                            Some(Instant::now() + RETRY_DELAY),
+                        );
+                    }
+                }
             }
-        }
+            result.map_err(|_| AppError::Other("Local E5 inference timed out".into()))?
+        })
+        .await
+        .map_err(|e| AppError::Other(format!("Local E5 task failed: {e}")))?
     }
+}
+fn expire_idle(state: &mut State, now: Instant, idle: Duration) -> bool {
+    let idle_worker =
+        matches!(&state.phase, Phase::Ready(worker) if Arc::strong_count(worker) == 1);
+    if !idle_worker || now.saturating_duration_since(state.last_use) < idle {
+        return false;
+    }
+    state.phase = Phase::Dormant;
+    state.epoch += 1;
+    state.index_started = false;
+    state.index_ready = false;
+    true
 }
 
 impl Worker {
@@ -133,10 +279,12 @@ impl Worker {
         let interpreter = std::env::var("ELAINA_EMBEDDING_PYTHON")
             .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
         let mut command = Command::new(interpreter);
+        command.arg("-u").arg(script).arg(model_dir);
+        Self::start_command(command).await
+    }
+
+    async fn start_command(mut command: Command) -> Result<Self> {
         command
-            .arg("-u")
-            .arg(script)
-            .arg(model_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -218,5 +366,208 @@ impl Worker {
             result.extend(embeddings);
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn fixture(idle: Duration) -> (LocalE5Embedder, Arc<AtomicUsize>) {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let counter = starts.clone();
+        let start: Starter = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                let interpreter = std::env::var("ELAINA_EMBEDDING_PYTHON")
+                    .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
+                let mut command = Command::new(interpreter);
+                command.args([
+                    "-u",
+                    "-c",
+                    r#"import json,sys,time
+print(json.dumps({'status':'ready','dimension':384}),flush=True)
+for line in sys.stdin:
+ r=json.loads(line)
+ if r['texts']==['slow']: time.sleep(0.15)
+ print(json.dumps({'id':r['id'],'embeddings':[[0.1]*384 for _ in r['texts']]}),flush=True)
+"#,
+                ]);
+                Worker::start_command(command).await
+            })
+        });
+        (LocalE5Embedder::with_starter(start, idle), starts)
+    }
+    async fn wait_ready(local: &LocalE5Embedder) {
+        timeout(START_TIMEOUT + Duration::from_secs(5), async {
+            while !local.is_ready() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("worker ready");
+    }
+    async fn worker(local: &LocalE5Embedder) -> SharedWorker {
+        match &local.state.lock().unwrap().phase {
+            Phase::Ready(worker) => worker.clone(),
+            _ => panic!("not ready"),
+        }
+    }
+    #[tokio::test]
+    async fn observations_are_passive_and_idle_timer_unloads() {
+        let (local, starts) = fixture(Duration::from_millis(100));
+        for _ in 0..10 {
+            assert!(!local.is_ready());
+            assert!(!local.is_index_ready());
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
+        local.begin_indexing().unwrap();
+        wait_ready(&local).await;
+        assert_eq!(
+            local.embed_batch(&["query: hello".into()]).await.unwrap()[0].len(),
+            384
+        );
+        timeout(Duration::from_secs(5), async {
+            while local.is_ready() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        local.begin_indexing().unwrap();
+        wait_ready(&local).await;
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+        local.release();
+    }
+    #[tokio::test]
+    async fn release_drains_admitted_request_and_rejects_stale_indexer() {
+        let (local, starts) = fixture(IDLE_TIMEOUT);
+        let epoch = local.begin_indexing().unwrap();
+        let old = local.for_generation(epoch);
+        wait_ready(&local).await;
+        let held = worker(&local).await;
+        let lock = held.lock().await;
+        let request_local = local.clone();
+        let request =
+            tokio::spawn(async move { request_local.embed_batch(&["slow".into()]).await });
+        while Arc::strong_count(&held) < 3 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(local.release(), "after_active_request");
+        assert!(local.begin_indexing().is_none());
+        assert!(old.embed_batch(&["stale".into()]).await.is_err());
+        old.finish_indexing(epoch, true);
+        assert!(!local.is_index_ready());
+        drop(lock);
+        drop(held);
+        assert!(request.await.unwrap().is_ok());
+        local.begin_indexing().unwrap();
+        wait_ready(&local).await;
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+        assert!(old.embed_batch(&["stale".into()]).await.is_err());
+        local.release();
+    }
+    #[tokio::test]
+    async fn release_cancels_startup_and_failure_has_retry_backoff() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let counter = starts.clone();
+        let local = LocalE5Embedder::with_starter(
+            Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { futures::future::pending().await })
+            }),
+            IDLE_TIMEOUT,
+        );
+        let epoch = local.begin_indexing().unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(local.release(), "loading_cancelled");
+        assert!(!local.is_current(epoch));
+        assert!(!local.is_ready());
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        let fail = LocalE5Embedder::with_starter(
+            Arc::new(|| Box::pin(async { Err(AppError::Other("fixture load failure".into())) })),
+            IDLE_TIMEOUT,
+        );
+        fail.begin_indexing().unwrap();
+        tokio::task::yield_now().await;
+        assert!(fail.begin_indexing().is_none());
+        {
+            fail.state.lock().unwrap().phase = Phase::Failed(Instant::now());
+        }
+        assert!(fail.begin_indexing().is_some());
+        fail.release();
+    }
+    #[tokio::test]
+    async fn cancelled_caller_does_not_desynchronize_worker() {
+        let (local, _) = fixture(IDLE_TIMEOUT);
+        local.begin_indexing().unwrap();
+        wait_ready(&local).await;
+        let held = worker(&local).await;
+        let request_local = local.clone();
+        let request =
+            tokio::spawn(async move { request_local.embed_batch(&["slow".into()]).await });
+        while Arc::strong_count(&held) < 3 {
+            tokio::task::yield_now().await;
+        }
+        request.abort();
+        assert!(local.embed_batch(&["next".into()]).await.is_ok());
+        drop(held);
+        local.release();
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    fn exited(pid: u32) -> bool {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::{
+                Foundation::CloseHandle,
+                System::Threading::{OpenProcess, WaitForSingleObject},
+            };
+            unsafe {
+                let handle = OpenProcess(0x00100000, 0, pid);
+                if handle.is_null() {
+                    return true;
+                }
+                let result = WaitForSingleObject(handle, 0);
+                CloseHandle(handle);
+                result == 0
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            !std::path::Path::new(&format!("/proc/{pid}")).exists()
+        }
+    }
+    #[tokio::test]
+    #[ignore = "requires provisioned local E5 weights and Python dependencies"]
+    #[cfg(any(windows, target_os = "linux"))]
+    async fn real_model_releases_process_and_reloads() {
+        let local = LocalE5Embedder::new();
+        assert!(!local.is_ready());
+        for cycle in 0..2 {
+            local.begin_indexing().unwrap();
+            wait_ready(&local).await;
+            let held = worker(&local).await;
+            let pid = held.lock().await._child.id().unwrap();
+            drop(held);
+            assert!(!exited(pid));
+            let vector = local
+                .embed_batch(&["query: 伊蕾娜为什么成为魔女".into()])
+                .await
+                .unwrap();
+            assert_eq!(vector[0].len(), 384);
+            assert!(vector[0].iter().all(|v| v.is_finite()));
+            assert_eq!(local.release(), "unloading");
+            timeout(Duration::from_secs(10), async {
+                while !exited(pid) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("owned E5 process must exit");
+            println!("E5_REAL_CYCLE cycle={cycle} pid={pid} dimensions=384 exited=true");
+        }
     }
 }

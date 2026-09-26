@@ -106,6 +106,10 @@ mod reliability_smoke;
 
 fn main() {
     #[cfg(debug_assertions)]
+    if std::env::args().any(|arg| arg == "--e5-memory-smoke") {
+        std::process::exit(elaina_tauri::run_e5_memory_smoke());
+    }
+    #[cfg(debug_assertions)]
     if std::env::args().any(|arg| arg == "--render-memory-smoke") {
         std::process::exit(elaina_tauri::run_render_memory_smoke());
     }

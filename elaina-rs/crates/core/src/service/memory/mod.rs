@@ -50,6 +50,7 @@ use semantic_retriever::SemanticMemoryRetriever;
 pub struct TransientMemoryRelease {
     pub embedding_entries_cleared: usize,
     pub lore_cache_cleared: bool,
+    pub local_e5_release: &'static str,
 }
 
 #[derive(Clone)]
@@ -129,65 +130,41 @@ impl MemoryService {
             .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
     }
 
-    /// Begin loading the configured local embedding model during bootstrap.
-    /// The background worker cannot delay UI startup or a Talk turn.
+    /// Called on nonempty semantic demand, never during bootstrap. Cold turns
+    /// continue with keyword retrieval while this generation warms its index.
     pub fn warm_local_embeddings(&self) {
         let config = self.current_config();
         let model = std::env::var("ELAINA_EMBEDDING_MODEL")
             .unwrap_or_else(|_| config.memory.embedding_model.clone());
-        if config.memory.effective_embedding_provider() == Some(LOCAL_E5_PROVIDER)
-            && model == LOCAL_E5_MODEL
-            && self.local_e5.begin_indexing()
-        {
-            self.local_e5.is_ready();
-            let local = self.local_e5.clone();
-            let repo = self.repo.clone();
-            let retriever = self.retriever.clone();
-            tokio::spawn(async move {
-                for _ in 0..480 {
-                    if local.is_ready() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(250)).await;
+        if config.memory.effective_embedding_provider() != Some(LOCAL_E5_PROVIDER)
+            || model != LOCAL_E5_MODEL { return; }
+        let Some(epoch) = self.local_e5.begin_indexing() else { return; };
+        let local = self.local_e5.for_generation(epoch);
+        let repo = self.repo.clone();
+        let retriever = self.retriever.clone();
+        tokio::spawn(async move {
+            while local.is_current(epoch) && !local.is_ready() {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            if !local.is_current(epoch) { return; }
+            let completion = local.clone();
+            let result = blocking::run_async(move || async move {
+                let entries = repo.get_all_lore_entries()?.into_iter()
+                    .filter(|entry| entry.is_active).collect::<Vec<_>>();
+                if !local.is_current(epoch) {
+                    return Err(crate::AppError::Other("E5 indexing released".into()));
                 }
-                if !local.is_ready() {
-                    tracing::warn!("Local E5 lore indexing skipped because the model did not load");
-                    return;
-                }
-                let result = blocking::run_async(move || async move {
-                let entries = match repo.get_all_lore_entries() {
-                    Ok(entries) => entries
-                        .into_iter()
-                        .filter(|entry| entry.is_active)
-                        .collect::<Vec<_>>(),
-                    Err(error) => {
-                        tracing::warn!(%error, "Local E5 lore indexing could not read world-book entries");
-                        return Err(error);
-                    }
-                };
-                if let Err(error) = retriever
-                    .rank_lore_entries_local(
-                        repo.as_ref(),
-                        &local,
-                        &model,
-                        "旅途与魔法",
-                        &entries,
-                        0,
-                    )
-                    .await
-                {
-                    tracing::warn!(%error, "Local E5 lore indexing failed; keyword retrieval remains active");
-                    return Err(error);
-                }
-                    local.mark_index_ready();
-                    Ok(entries.len())
-                }).await;
-                match result {
-                    Ok(entries) => tracing::info!(entries, "Local E5 lore index is ready"),
-                    Err(error) => tracing::warn!(%error, "Local E5 lore indexing did not finish"),
-                }
-            });
-        }
+                retriever.rank_lore_entries_local(
+                    repo.as_ref(), &local, &model, "旅途与魔法", &entries, 0,
+                ).await?;
+                Ok(entries.len())
+            }).await;
+            completion.finish_indexing(epoch, result.is_ok());
+            match result {
+                Ok(entries) => tracing::info!(entries, "Local E5 lore index is ready"),
+                Err(error) => tracing::warn!(%error, "Local E5 indexing deferred; keyword retrieval remains active"),
+            }
+        });
     }
 
     /// Release only reconstructible process-local caches. Durable dialogue,
@@ -199,6 +176,7 @@ impl MemoryService {
         TransientMemoryRelease {
             embedding_entries_cleared,
             lore_cache_cleared,
+            local_e5_release: self.local_e5.release(),
         }
     }
 
@@ -257,7 +235,7 @@ impl MemoryService {
             .unwrap_or_else(|_| config.memory.embedding_model.clone());
         let use_local = config.memory.effective_embedding_provider() == Some(LOCAL_E5_PROVIDER)
             && embedding_model == LOCAL_E5_MODEL;
-        if use_local {
+        if use_local && !user_query.trim().is_empty() {
             self.warm_local_embeddings();
         }
         let client = if use_local {
