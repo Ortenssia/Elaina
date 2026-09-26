@@ -26,6 +26,9 @@ impl super::super::AppRuntime {
         }
 
         // Delegate to domain scope files in priority order.
+        if matches!(action, "save_handbook_entry" | "flag_handbook_entry" | "illustrate_handbook") {
+            return self.write_handbook(action, command);
+        }
         if let Some(result) = self.dispatch_activity_write(action, command).await {
             return result;
         }

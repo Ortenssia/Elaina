@@ -13,6 +13,7 @@ impl super::super::AppRuntime {
         command: &AppCommand,
     ) -> Result<serde_json::Value> {
         let scope = payload_str(command, "scope")?;
+        if scope == "lumos_handbook" { return self.handbook_snapshot(command); }
 
         if scope == "tts_export" {
             return serde_json::to_value(self.tts_exports.snapshot()).map_err(AppError::from);

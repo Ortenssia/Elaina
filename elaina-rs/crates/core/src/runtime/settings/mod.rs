@@ -16,6 +16,7 @@ mod coding_agent;
 pub(crate) mod config;
 mod diagnostics;
 mod life;
+mod handbook;
 mod memory;
 mod model_catalog;
 mod tts_export;

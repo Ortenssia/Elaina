@@ -8,6 +8,7 @@ import type { CapabilityBubbleData } from "./CapabilityBubble";
 import ChatPanel from "./ChatPanel";
 import ControlBar from "./ControlBar";
 import HeaderBadges from "./HeaderBadges";
+import LumosHandbook from "./LumosHandbook";
 import type { BootstrapStep } from "../Service/useRuntimeBootstrap";
 import SpeechBubble from "./SpeechBubble";
 import type { CompanionSpeechStopAction } from "./SpeechBubble";
@@ -106,7 +107,7 @@ interface LayoutRect {
 }
 
 const DEFAULT_LAYOUT_RECTS: Record<string, (viewportWidth: number, viewportHeight: number) => LayoutRect> = {
-  badges: (vw) => ({ left: vw - 40 - 330, top: 15, width: 330, height: 48 }),
+  badges: (vw) => ({ left: vw - 40 - 420, top: 15, width: 420, height: 48 }),
   bubble: (vw, vh) => ({ left: vw - 370 - 330, top: vh - 285 - 150, width: 330, height: 150 }),
   userBubble: (vw, vh) => ({ left: vw - 370 - 330, top: vh - 125 - 120, width: 330, height: 120 }),
   mascot: (vw, vh) => ({ left: vw - 20 - 330, top: vh - 65 - 500, width: 330, height: 500 }),
@@ -300,6 +301,7 @@ function DraggableWrapper({
 }
 
 export default function CompanionStage(props: CompanionStageProps) {
+  const [handbookOpen, setHandbookOpen] = useState(false);
   const {
     actions,
     model,
@@ -691,6 +693,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           isLayoutEditable={isLayoutEditable}
           onToggleLayoutEditable={() => { if (isLayoutEditable) setIsLayoutEditable(false); else void enterLayout(); }}
           onResetLayout={handleResetLayout}
+          onOpenHandbook={() => setHandbookOpen(true)}
         />
       </DraggableWrapper>
       )}
@@ -871,6 +874,12 @@ export default function CompanionStage(props: CompanionStageProps) {
       </DraggableWrapper>
       )}
       </div>
+      <LumosHandbook open={handbookOpen && !mascotOnlyCapture && !companionCaptureSuppressed && !showSettings}
+        onClose={() => setHandbookOpen(false)} anchor={{
+          left: viewportSize.width * (1 - sceneScale) + scenePosition.x + (baseRects.mascot.left + (visibleOffsets.mascot?.x ?? 0)) * sceneScale,
+          right: viewportSize.width * (1 - sceneScale) + scenePosition.x + (baseRects.mascot.left + (visibleOffsets.mascot?.x ?? 0) + baseRects.mascot.width * (visibleOffsets.mascot?.scale ?? 1)) * sceneScale,
+          top: viewportSize.height * (1 - sceneScale) + scenePosition.y + (baseRects.mascot.top + (visibleOffsets.mascot?.y ?? 0)) * sceneScale,
+        }} />
     </InteractiveSurface>
   );
 }

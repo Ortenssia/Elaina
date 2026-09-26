@@ -271,6 +271,12 @@ impl DialogueService {
             vision_context,
             audio_context,
         );
+        let prompt = match self.runtime.as_ref().and_then(|weak| weak.upgrade())
+            .map(|runtime| runtime.handbook_context(user_prompt)).transpose() {
+            Ok(Some(reference)) => prompt.with_handbook_reference(&reference),
+            Ok(None) => prompt,
+            Err(error) => { tracing::warn!("Lumos handbook reference unavailable: {error}"); prompt }
+        };
 
         let client = self
             .clients
@@ -772,6 +778,14 @@ impl DialogueService {
                     audio_context,
                 )
             };
+            let prompt = if !is_roleplay_surface {
+                match self.runtime.as_ref().and_then(|weak| weak.upgrade())
+                    .map(|runtime| runtime.handbook_context(user_prompt)).transpose() {
+                    Ok(Some(reference)) => prompt.with_handbook_reference(&reference),
+                    Ok(None) => prompt,
+                    Err(error) => { tracing::warn!("Lumos handbook reference unavailable: {error}"); prompt }
+                }
+            } else { prompt };
             if let Some(context) = rp_context.as_mut() {
                 context.finalize_trace(&prompt.system_prompt);
             }

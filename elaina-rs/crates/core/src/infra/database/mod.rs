@@ -1,4 +1,5 @@
 pub mod agent_memory;
+pub mod handbook;
 pub mod json_rp;
 pub mod models;
 pub mod postgres;

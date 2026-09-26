@@ -74,13 +74,14 @@ impl Capability for ImageGenerationCapability {
                 title.trim()
             };
             let image = generate(&config, prompt).await?;
-            let payload = persist(
+            let mut payload = persist(
                 &crate::infra::loader::paths::get_elaina_world_dir(),
                 title,
                 prompt,
                 &image,
             )
             .await?;
+            payload["model"] = json!(format!("{} / {}", config.image_primary.provider, config.image_primary.model));
             let event = ObjectEvent::new(
                 new_protocol_id("evt_image"),
                 "capability.generate_image",

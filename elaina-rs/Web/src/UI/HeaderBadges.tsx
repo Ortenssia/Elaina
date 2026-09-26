@@ -13,6 +13,7 @@ interface HeaderBadgesProps {
   isLayoutEditable: boolean;
   onToggleLayoutEditable: () => void;
   onResetLayout: () => void;
+  onOpenHandbook?: () => void;
 }
 
 const MoveIcon = () => (
@@ -200,6 +201,11 @@ export default function HeaderBadges(props: HeaderBadgesProps) {
       >
         {statusLabel}
       </div>
+
+      {props.onOpenHandbook && <button
+        type="button" onClick={props.onOpenHandbook} aria-label="打开 Lumos 手记"
+        className="pointer-events-auto rounded-full border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-glass)] px-3 py-1 text-[11px] text-[var(--elaina-gold)] backdrop-blur-md"
+      >✦ Lumos</button>}
 
       <button
         onClick={onToggleLayoutEditable}

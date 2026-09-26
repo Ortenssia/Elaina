@@ -64,6 +64,7 @@ pub struct AppRuntime {
     pub agent_profile_store: Arc<JsonAgentProfileStore>,
     pub rp_session_store: Arc<JsonRpSessionStore>,
     pub model_catalog: Arc<ModelCatalogStore>,
+    pub handbook: Arc<crate::infra::database::handbook::HandbookStore>,
     pub(crate) tts_exports: crate::infra::providers::local_tts::export_job::ExportJobs,
     pub tasks: TaskStore,
     pub action_plans: ActionPlanStore,
@@ -197,6 +198,7 @@ impl AppRuntime {
             agent_profile_store,
             rp_session_store,
             model_catalog,
+            handbook: Arc::new(crate::infra::database::handbook::HandbookStore::new(project_root)),
             tts_exports: crate::infra::providers::local_tts::export_job::ExportJobs::new(project_root),
             tasks: TaskStore::from_records(task_records),
             action_plans: ActionPlanStore::from_plans(action_plans),
@@ -912,6 +914,10 @@ impl AgentRuntimePort for AppRuntime {
 
     fn active_character_id(&self) -> String {
         self.get_active_character_id()
+    }
+
+    fn handbook_context(&self, query: &str) -> Result<serde_json::Value> {
+        Ok(self.handbook.read(&self.get_active_character_id())?.dialogue_context(query))
     }
 
     fn effective_skin(&self) -> String {
