@@ -6437,3 +6437,18 @@ Remaining risks/follow-up:
   cleanup/cache behavior was tested, but no live GPT-SoVITS audio was generated.
 
 Commit: `fix(tts): preserve natural continuous speech timing`.
+
+
+Shared Startup verification follow-up (2026-09-26):
+
+- Implementation commit: `9000055` (`fix(tts): preserve natural continuous
+  speech timing`). Its 11 reviewed files were checked against the committed
+  blobs; unrelated request-interpretation edits were left for their own task.
+- A subsequent shared build/deployment from the concurrent dialogue task
+  replaced the initially verified Startup executable. The final file matches
+  the current Debug build, contains the new `sbv-natural-timing-v4` cache marker,
+  and again passed the hidden zero-gain audio smoke with exit code 0.
+- Final Startup SHA-256: `498EF9D86EA3D4D8383511E2AE636901252135FEF9C6FEA7AC792A07C9D59675`.
+  Evidence: `Data/Runtime/tts-natural-cadence-20260926/final-startup.json`.
+- Documentation-only follow-up: no additional code, model, settings or release
+  changes. Commit: `docs(tts): record final shared Startup verification`.
